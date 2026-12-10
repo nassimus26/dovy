@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Queries that mix data models: vectors, places, shapes, graphs and time
+// series read through table functions and joined with tables and
+// documents in one SQL statement, in one transaction.
+
+import dovydb.*
+import dovydb_vectors.{VectorSearch, createVectorIndex, VectorConfig, Vectors}
+import dovydb_geo.{GeoWithin, GeoNearest, ShapesContaining, ShapesInBox, createGeoIndex, createShapeIndex, Places, Shapes, GeoPoint, GeoBox, Shape}
+import dovydb_graph.{GraphMatch, GraphNeighbours, createGraph, Graphs}
+import dovydb_timeseries.{SeriesRange, SeriesBuckets, createTimeSeries, TimeSeriesModel}
+
+internal fun Result<T, DbError>.sure<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+internal fun mixedSession(name: String): Session {
+    let db = open(name)
+    let t = db.begin()
+    let catalog = Catalog([Tables(), Buckets(), Vectors(), Places(), Shapes(), Graphs(), TimeSeriesModel()])
+    let vectors = createVectorIndex(catalog, t, "products_v", VectorConfig(3)).sure()
+    vectors.add(t, "p1", [1.0, 0.0, 0.0]).sure()
+    vectors.add(t, "p2", [0.9, 0.1, 0.0]).sure()
+    vectors.add(t, "p3", [0.0, 1.0, 0.0]).sure()
+    vectors.add(t, "p4", [0.0, 0.0, 1.0]).sure()
+    let places = createGeoIndex(catalog, t, "stores").sure()
+    places.put(t, "louvre", GeoPoint(48.8606, 2.3376)).sure()
+    places.put(t, "bastille", GeoPoint(48.8532, 2.3692)).sure()
+    places.put(t, "lyon", GeoPoint(45.7640, 4.8357)).sure()
+    let zones = createShapeIndex(catalog, t, "zones").sure()
+    zones.put(t, "centre", Shape.Box(GeoBox(48.85, 2.32, 48.87, 2.35))).sure()
+    zones.put(t, "east", Shape.Polygon([GeoPoint(48.84, 2.36), GeoPoint(48.84, 2.40), GeoPoint(48.87, 2.38)])).sure()
+    let g = createGraph(catalog, t, "social").sure()
+    for n in ["ada", "alan", "grace"] {
+        g.addNode(t, n, ["Person"]).sure()
+    }
+    g.addNode(t, "acme", ["Company"]).sure()
+    g.addNode(t, "initech", ["Company"]).sure()
+    _ = g.addEdge(t, "ada", "knows", "alan").sure()
+    _ = g.addEdge(t, "ada", "knows", "grace").sure()
+    _ = g.addEdge(t, "alan", "works_at", "acme").sure()
+    _ = g.addEdge(t, "grace", "works_at", "initech").sure()
+    let ts = createTimeSeries(catalog, t, "metrics").sure()
+    for i in 0..<10 {
+        ts.append(t, "sales.p1", i * 10, f64(i)).sure()
+        ts.append(t, "sales.p3", i * 10, f64(i * 2)).sure()
+    }
+    match t.commit() {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    let s = Session(db, functions = [VectorSearch(), GeoWithin(), GeoNearest(), ShapesContaining(), ShapesInBox(), GraphMatch(), GraphNeighbours(), SeriesRange(), SeriesBuckets()])
+    ok(s, "create table products (id text, name text, store text)")
+    ok(s, "insert into products values ('p1', 'pen', 'louvre'), ('p2', 'pencil', 'bastille'), ('p3', 'ink', 'lyon'), ('p4', 'paper', 'louvre')")
+    ok(s, "create table companies (id text, name text, city text)")
+    ok(s, "insert into companies values ('acme', 'Acme', 'Paris'), ('initech', 'Initech', 'Lyon')")
+    return s
+}
+
+test "vector search joined with a table, filtered and ordered" {
+    let s = mixedSession("mixed-vectors")
+    assert q(s, "select p.name from vector_search('products_v', '[1, 0, 0]', 2) v join products p on p.id = v.id order by v.distance") == ["pen", "pencil"]
+    assert q(s, "select p.name from vector_search('products_v', \$1, 4, true) v join products p on p.id = v.id where p.store = 'louvre' order by v.distance", [Datum.S("[0, 0, 1]")]) == ["paper", "pen"]
+}
+
+test "places, shapes and a vector search in one query" {
+    let s = mixedSession("mixed-geo")
+    // Products like `pen`, sold in a store within 5 km of the Louvre.
+    assert q(s, "select p.name, g.id from vector_search('products_v', '[1, 0, 0]', 3) v join products p on p.id = v.id join geo_within('stores', 48.8606, 2.3376, 5000) g on g.id = p.store order by v.distance") ==
+        ["pen|louvre", "pencil|bastille"]
+    assert q(s, "select id from geo_nearest('stores', 45.0, 5.0, 1)") == ["lyon"]
+    assert q(s, "select id from shapes_containing('zones', 48.86, 2.34)") == ["centre"]
+    assert q(s, "select count(*) from shapes_in_box('zones', 48.0, 2.0, 49.0, 3.0)") == ["2"]
+}
+
+test "graph patterns in SQL, joined with tables" {
+    let s = mixedSession("mixed-graph")
+    assert q(s, "select m.path, c.city from graph_match('social', 'ada', 'knows>, works_at>:Company') m join companies c on c.id = m.end order by c.city") ==
+        ["ada/grace/initech|Lyon", "ada/alan/acme|Paris"]
+    assert q(s, "select count(*) from graph_match('social', 'acme', '<works_at, <knows:Person')") == ["1"]
+    assert q(s, "select id from graph_neighbours('social', 'ada', 'knows') order by id") == ["alan", "grace"]
+    assert q(s, "select id from graph_neighbours('social', 'alan', '', 'both') order by id") == ["acme", "ada"]
+}
+
+test "time series joined with tables, and table functions refuse bad arguments" {
+    let s = mixedSession("mixed-series")
+    // `to` is excluded.
+    let got = q(s, "select sum(r.value), max(r.ts) from series_range('metrics', 'sales.p1', 0, 50) r")
+    assert got == ["10|40"] or got == ["10.0|40"] or fail(got.join(";"))
+    assert q(s, "select b.ts, b.value from series_buckets('metrics', 'sales.p3', 0, 99, 50, 'sum') b order by b.ts") == ["0|20", "50|70"]
+    assert q(s, "select count(*) from series_range('metrics', 'nothing', 0, 99)") == ["0"]
+    assert code(s, "select * from no_such_function(1)") == "42883"
+    assert code(s, "select * from geo_within('stores', 1)") == "42883"
+    assert code(s, "select * from geo_within('stores', 'x', 2, 3)") == "22023"
+    assert code(s, "select * from vector_search('missing', '[1, 0, 0]', 1)") == "42P01"
+    assert code(s, "select * from graph_neighbours('social', 'ada', 'knows', 'up')") == "22023"
+    assert code(s, "select * from geo_within('stores', 48.0, 2.0, 1000) for update") == "0A000"
+}

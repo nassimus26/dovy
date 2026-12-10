@@ -13,11 +13,24 @@ import {
   ServerOptions,
   TransportKind,
 } from "vscode-languageclient/node";
+import { DovyTests, TestSummary } from "./testing";
 
 let client: LanguageClient | undefined;
 let output: vscode.LogOutputChannel;
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+/** What the extension tells other extensions and its tests. */
+export interface DovyApi {
+  /** Whether `dovy lsp` is running. */
+  serverRunning(): boolean;
+  /** Why the server last failed to start, if it did. */
+  serverError(): string | undefined;
+  /** Runs every test in the workspace through the Test Explorer. */
+  runTests(): Promise<TestSummary>;
+}
+
+let lastError: string | undefined;
+
+export async function activate(context: vscode.ExtensionContext): Promise<DovyApi> {
   output = vscode.window.createOutputChannel("Dovy", { log: true });
   context.subscriptions.push(output);
 
@@ -28,6 +41,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.commands.registerCommand("dovy.runFile", (uri?: vscode.Uri) => runFile(uri)),
     vscode.commands.registerCommand("dovy.debugFile", (uri?: vscode.Uri) => debugFile(uri)),
+    vscode.commands.registerCommand("dovy.showGeneratedCode", () => showGeneratedCode()),
     vscode.debug.registerDebugAdapterDescriptorFactory("dovy", new DovyDebugAdapterFactory()),
     vscode.debug.registerDebugConfigurationProvider("dovy", new DovyDebugConfigurationProvider()),
     vscode.tasks.registerTaskProvider("dovy", new DovyTaskProvider()),
@@ -39,7 +53,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
   );
 
+  const tests = new DovyTests(dovyPath, extraEnv);
+  context.subscriptions.push(tests);
+  void tests.discover();
+
   await startServer(context);
+  return {
+    serverRunning: () => client?.isRunning() ?? false,
+    serverError: () => lastError,
+    runTests: () => tests.runAll(),
+  };
 }
 
 export async function deactivate(): Promise<void> {
@@ -92,13 +115,19 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
     await client.start();
   } catch (e) {
     client = undefined;
-    const choice = await vscode.window.showErrorMessage(
-      `Could not start the Dovy language server with \`${command} lsp\`: ${e}. Set \`dovy.path\` to the dovy binary.`,
-      "Open Settings",
-    );
-    if (choice === "Open Settings") {
-      await vscode.commands.executeCommand("workbench.action.openSettings", "dovy.path");
-    }
+    lastError = `${command} lsp: ${e}`;
+    output.error(`Could not start the Dovy language server: ${lastError}`);
+    // Not awaited: activation must not wait for someone to answer.
+    void vscode.window
+      .showErrorMessage(
+        `Could not start the Dovy language server with \`${command} lsp\`: ${e}. Set \`dovy.path\` to the dovy binary.`,
+        "Open Settings",
+      )
+      .then((choice) => {
+        if (choice === "Open Settings") {
+          void vscode.commands.executeCommand("workbench.action.openSettings", "dovy.path");
+        }
+      });
   }
 }
 
@@ -112,6 +141,37 @@ async function stopServer(): Promise<void> {
       // The server may already be gone.
     }
   }
+}
+
+/**
+ * Opens, beside the editor, what the compiler wrote for the type around the
+ * cursor (`@Data`, `@Derive` and the other generators), from the server's
+ * `dovy/generatedCode` request.
+ */
+export async function showGeneratedCode(): Promise<vscode.TextDocument | undefined> {
+  const editor = vscode.window.activeTextEditor;
+  if (editor === undefined || editor.document.languageId !== "dovy") {
+    void vscode.window.showWarningMessage("Put the cursor in a Dovy type first.");
+    return undefined;
+  }
+  if (client === undefined) {
+    void vscode.window.showWarningMessage("The Dovy language server is not running.");
+    return undefined;
+  }
+  const result = await client.sendRequest<{ type: string; code: string } | null>("dovy/generatedCode", {
+    textDocument: { uri: editor.document.uri.toString() },
+    position: editor.selection.active,
+  });
+  if (result === null || result === undefined) {
+    void vscode.window.showInformationMessage("The compiler generates nothing for the type here.");
+    return undefined;
+  }
+  const doc = await vscode.workspace.openTextDocument({
+    language: "dovy",
+    content: `// Generated for ${result.type}\n\n${result.code}\n`,
+  });
+  await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
+  return doc;
 }
 
 function currentDovyFile(uri?: vscode.Uri): vscode.Uri | undefined {

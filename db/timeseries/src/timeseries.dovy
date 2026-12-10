@@ -1,0 +1,402 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The time-series model: stores in the catalog, each holding named series
+// of points (a timestamp in nanoseconds, never negative, and a real).
+// New points land in a head, one key each; once a series' head holds
+// `CHUNK` points it is sealed into compressed chunks: timestamps as
+// zigzag varints of the difference of differences, and values as varints
+// of their differences when they are all whole numbers, else 8 bytes
+// each. A range read takes the chunks that overlap it and the head;
+// aggregation by time buckets downsamples; retention drops whole chunks
+// and trims the one it cuts.
+//
+// Keys, under the store's physical name `p` (series names hold no `/`):
+// - `T/p/s/<series>`: the series exists.
+// - `T/p/h/<series>/<ts, 8 bytes>`: a head point.
+// - `T/p/c/<series>/<first ts, 8 bytes>`: a chunk.
+
+import dovydb.*
+
+// Points a chunk holds at most, and a head before it is sealed.
+pub const CHUNK: Int = 1024
+
+pub enum Aggregate { Avg, Min, Max, Sum, Count, First, Last }
+
+// The model, for the catalog.
+pub shared class TimeSeriesModel() : DataModel {
+    pub get model: String = "time series"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        let low = "T/$physical/".bytes()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            kv.kvDelete(k)?
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun tsError(detail: String, state: String): DbError = DbError(DbErrorKind.Schema, detail, state)
+
+pub fun createTimeSeries(catalog: Catalog, kv: any Kv, name: String): Result<TimeSeries, DbError> {
+    let entry = catalog.create(kv, name, "time series", Bytes.empty())?
+    return Ok(TimeSeries(entry.name, entry.physical))
+}
+
+pub fun timeSeries(catalog: Catalog, kv: any Kv, name: String): Result<TimeSeries, DbError> {
+    let entry = catalog.find(kv, name)? ?? return Err(tsError("time series \"$name\" does not exist", "42P01"))
+    if entry.model != "time series" {
+        return Err(tsError("\"$name\" is not a time series store", "42809"))
+    }
+    return Ok(TimeSeries(entry.name, entry.physical))
+}
+
+// ------------------------------------------------------------ encoding
+
+internal fun putUvarint(out: ByteBuffer, v: Int) {
+    var x = v
+    while x >= 128 {
+        out.add(u8(x % 128 + 128))
+        x = x / 128
+    }
+    out.add(u8(x))
+}
+
+internal fun zigzag(v: Int): Int = if v >= 0 { v * 2 } else { -v * 2 - 1 }
+
+internal fun unzigzag(v: Int): Int = if v % 2 == 0 { v / 2 } else { -(v + 1) / 2 }
+
+internal class ChunkReader(internal data: Bytes, internal var at: Int = 0) {
+    internal fun uvarint(): Int {
+        var out = 0
+        var scale = 1
+        while at < data.count {
+            let b = data.readU8(at)
+            at += 1
+            out += (b % 128) * scale
+            if b < 128 {
+                break
+            }
+            scale *= 128
+        }
+        return out
+    }
+
+    internal fun fixed8(): Int {
+        let v = data.readI64(at, true)
+        at += 8
+        return v
+    }
+}
+
+// Whether `x` is a whole number small enough to keep as a varint.
+internal fun whole(x: f64): Bool = x >= -1.0e15 and x <= 1.0e15 and f64(floorWhole(x)) == x
+
+// The integer part of a whole `x` within +-1e15, by halving (the language
+// has no float truncation yet).
+internal fun floorWhole(x: f64): Int {
+    if x < 0.0 {
+        return -floorWhole(-x)
+    }
+    var lo = 0
+    var hi = 1
+    while f64(hi) <= x {
+        hi *= 2
+    }
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if f64(mid) <= x {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    return lo
+}
+
+// A chunk: its count, last timestamp, value kind, then the columns.
+pub fun encodeChunk(points: List<(Int, f64)>): Bytes {
+    let out = ByteBuffer()
+    putUvarint(out, points.count)
+    putUvarint(out, points[points.count - 1].0)
+    let integral = points.all({ whole(it.1) })
+    out.add(u8(if integral { 1 } else { 0 }))
+    var prev = 0
+    var delta = 0
+    for (ts, _) in points {
+        let d = ts - prev
+        putUvarint(out, zigzag(d - delta))
+        delta = d
+        prev = ts
+    }
+    var last = 0
+    for (_, v) in points {
+        if integral {
+            let n = floorWhole(v)
+            putUvarint(out, zigzag(n - last))
+            last = n
+        } else {
+            out.addI64(__f64Bits(v), true)
+        }
+    }
+    return out.toBytes()
+}
+
+pub fun decodeChunk(data: Bytes): List<(Int, f64)> {
+    let r = ChunkReader(data)
+    let count = r.uvarint()
+    _ = r.uvarint()
+    let integral = data.readU8(r.at) == 1
+    r.at += 1
+    var stamps = List<Int>()
+    var prev = 0
+    var delta = 0
+    for _ in 0..<count {
+        delta += unzigzag(r.uvarint())
+        prev += delta
+        stamps.add(prev)
+    }
+    var out = List<(Int, f64)>()
+    var last = 0
+    for i in 0..<count {
+        if integral {
+            last += unzigzag(r.uvarint())
+            out.add((stamps[i], f64(last)))
+        } else {
+            out.add((stamps[i], __f64FromBits(r.fixed8())))
+        }
+    }
+    return out
+}
+
+internal fun chunkLast(data: Bytes): Int {
+    let r = ChunkReader(data)
+    _ = r.uvarint()
+    return r.uvarint()
+}
+
+internal fun byTime(a: (Int, f64), b: (Int, f64)): Int = if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 }
+
+// What a series holds, to show and test the compression.
+pub value SeriesStats(pub headPoints: Int, pub chunks: Int, pub chunkBytes: Int, pub points: Int)
+
+// A time-series store.
+pub value TimeSeries(pub name: String, pub physical: String) {
+    internal fun key(text: String): Bytes = "T/$physical/$text".bytes()
+
+    internal fun headKey(series: String, ts: Int): Bytes = key("h/$series/").add(beKey(ts))
+
+    internal fun chunkKey(series: String, first: Int): Bytes = key("c/$series/").add(beKey(first))
+
+    // Add a point; a point at the same time replaces it.
+    pub fun append(kv: any Kv, series: String, ts: Int, value: f64): Result<Unit, DbError> = appendAll(kv, series, [(ts, value)])
+
+    pub fun appendAll(kv: any Kv, series: String, points: List<(Int, f64)>): Result<Unit, DbError> {
+        if series == "" or series.contains("/") {
+            return Err(tsError("a series name is a non-empty string without `/`", "22023"))
+        }
+        kv.kvPut(key("s/$series"), Bytes.empty())?
+        for (ts, v) in points {
+            if ts < 0 {
+                return Err(tsError("a timestamp is never negative", "22008"))
+            }
+            kv.kvPut(headKey(series, ts), ByteBuffer().addI64(__f64Bits(v), true).toBytes())?
+        }
+        let low = key("h/$series/")
+        if (kv.kvScan(low, after(low))?).count >= CHUNK {
+            seal(kv, series)?
+        }
+        return Ok(Unit)
+    }
+
+    // The series' names.
+    pub fun series(kv: any Kv): Result<List<String>, DbError> {
+        let low = key("s/")
+        var out = List<String>()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            out.add(k.slice(low.count, k.count).decodeUtf8() ?? "")
+        }
+        return Ok(out)
+    }
+
+    internal fun head(kv: any Kv, series: String): Result<List<(Int, f64)>, DbError> {
+        let low = key("h/$series/")
+        var out = List<(Int, f64)>()
+        for (k, v) in kv.kvScan(low, after(low))? {
+            out.add((k.readI64(low.count, true), __f64FromBits(v.readI64(0, true))))
+        }
+        return Ok(out)
+    }
+
+    // The chunks whose span meets `from..<to`: each first timestamp, key
+    // and data.
+    internal fun chunks(kv: any Kv, series: String, from: Int, to: Int): Result<List<(Int, Bytes, Bytes)>, DbError> {
+        let low = key("c/$series/")
+        var out = List<(Int, Bytes, Bytes)>()
+        for (k, v) in kv.kvScan(low, chunkKey(series, to))? {
+            let first = k.readI64(low.count, true)
+            if chunkLast(v) >= from {
+                out.add((first, k, v))
+            }
+        }
+        return Ok(out)
+    }
+
+    // Move the head into chunks, merged with the chunks it overlaps.
+    pub fun seal(kv: any Kv, series: String): Result<Unit, DbError> {
+        let fresh = head(kv, series)?
+        if fresh.isEmpty {
+            return Ok(Unit)
+        }
+        let from = fresh[0].0
+        let to = fresh[fresh.count - 1].0 + 1
+        var merged: Map<Int, f64> = Map()
+        for (_, k, data) in chunks(kv, series, from, to)? {
+            for (ts, v) in decodeChunk(data) {
+                merged[ts] = v
+            }
+            kv.kvDelete(k)?
+        }
+        for (ts, v) in fresh {
+            merged[ts] = v
+            kv.kvDelete(headKey(series, ts))?
+        }
+        var all = List<(Int, f64)>()
+        for (ts, v) in merged {
+            all.add((ts, v))
+        }
+        all = all.sortedWith { a, b -> byTime(a, b) }
+        var i = 0
+        while i < all.count {
+            let part = all.drop(i).take(CHUNK)
+            kv.kvPut(chunkKey(series, part[0].0), encodeChunk(part))?
+            i += CHUNK
+        }
+        return Ok(Unit)
+    }
+
+    // The points of `series` at `from` or later and before `to`, in time
+    // order.
+    pub fun range(kv: any Kv, series: String, from: Int = 0, to: Int = 9223372036854775807): Result<List<(Int, f64)>, DbError> {
+        var merged: Map<Int, f64> = Map()
+        for (_, _, data) in chunks(kv, series, from, to)? {
+            for (ts, v) in decodeChunk(data) {
+                if ts >= from and ts < to {
+                    merged[ts] = v
+                }
+            }
+        }
+        let low = key("h/$series/")
+        for (k, v) in kv.kvScan(low.add(beKey(from)), low.add(beKey(to)))? {
+            merged[k.readI64(low.count, true)] = __f64FromBits(v.readI64(0, true))
+        }
+        var out = List<(Int, f64)>()
+        for (ts, v) in merged {
+            out.add((ts, v))
+        }
+        return Ok(out.sortedWith { a, b -> byTime(a, b) })
+    }
+
+    // The newest point, or null.
+    pub fun latest(kv: any Kv, series: String): Result<(Int, f64)?, DbError> {
+        let all = range(kv, series)?
+        if all.isEmpty {
+            return Ok(null)
+        }
+        return Ok(all[all.count - 1])
+    }
+
+    // One point a bucket of `bucket` nanoseconds (buckets start at
+    // multiples of it), aggregated by `fn`, for the buckets with points.
+    pub fun aggregate(kv: any Kv, series: String, from: Int, to: Int, bucket: Int, fn: Aggregate): Result<List<(Int, f64)>, DbError> {
+        if bucket <= 0 {
+            return Err(tsError("a bucket is longer than zero", "22023"))
+        }
+        var out = List<(Int, f64)>()
+        var start = -1
+        var values = List<f64>()
+        for (ts, v) in range(kv, series, from, to)? {
+            let b = ts - ts % bucket
+            if b != start and not values.isEmpty {
+                out.add((start, fold(values, fn)))
+                values = []
+            }
+            start = b
+            values.add(v)
+        }
+        if not values.isEmpty {
+            out.add((start, fold(values, fn)))
+        }
+        return Ok(out)
+    }
+
+    // Aggregate `source` into the series `target`, bucket by bucket.
+    pub fun downsample(kv: any Kv, source: String, target: String, from: Int, to: Int, bucket: Int, fn: Aggregate): Result<Int, DbError> {
+        let points = aggregate(kv, source, from, to, bucket, fn)?
+        appendAll(kv, target, points)?
+        return Ok(points.count)
+    }
+
+    // Remove every point older than `ts`, in every series; how many.
+    pub fun dropBefore(kv: any Kv, ts: Int): Result<Int, DbError> {
+        var removed = 0
+        for s in series(kv)? {
+            for (_, k, data) in chunks(kv, s, 0, ts)? {
+                let points = decodeChunk(data)
+                let kept = points.filter { it.0 >= ts }
+                removed += points.count - kept.count
+                kv.kvDelete(k)?
+                if not kept.isEmpty {
+                    kv.kvPut(chunkKey(s, kept[0].0), encodeChunk(kept))?
+                }
+            }
+            let low = key("h/$s/")
+            for (k, _) in kv.kvScan(low, low.add(beKey(ts)))? {
+                kv.kvDelete(k)?
+                removed += 1
+            }
+        }
+        return Ok(removed)
+    }
+
+    pub fun stats(kv: any Kv, series: String): Result<SeriesStats, DbError> {
+        let h = head(kv, series)?
+        let low = key("c/$series/")
+        var n = 0
+        var bytes = 0
+        var points = h.count
+        for (_, v) in kv.kvScan(low, after(low))? {
+            n += 1
+            bytes += v.count
+            points += decodeChunk(v).count
+        }
+        return Ok(SeriesStats(h.count, n, bytes, points))
+    }
+}
+
+internal fun fold(values: List<f64>, fn: Aggregate): f64 {
+    match fn {
+        Aggregate.Count -> return f64(values.count)
+        Aggregate.First -> return values[0]
+        Aggregate.Last -> return values[values.count - 1]
+        else -> {}
+    }
+    var sum = 0.0
+    var low = values[0]
+    var high = values[0]
+    for v in values {
+        sum += v
+        if v < low {
+            low = v
+        }
+        if v > high {
+            high = v
+        }
+    }
+    return match fn {
+        Aggregate.Sum -> sum
+        Aggregate.Min -> low
+        Aggregate.Max -> high
+        else -> sum / f64(values.count)
+    }
+}

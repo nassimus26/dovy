@@ -2674,48 +2674,25 @@ mod tests {
         files.retain(|p| p.extension().is_some_and(|e| e == "dovy"));
         files.sort();
         assert!(!files.is_empty());
+        // The packages of the standard library: the directories of `std/`.
+        let std_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+        let packages: Vec<String> = std::fs::read_dir(&std_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         for path in files {
             let src = std::fs::read_to_string(&path).unwrap();
             // Its bindings and the standard packages it imports are added
             // by the `dovy` command, which the conformance suite runs,
             // verifier included.
-            if src.contains("\nimport c ")
-                || src.contains("\nimport time.")
-                || src.contains("import math.")
-                || src.contains("\nimport fs")
-                || src.contains("\nimport collections")
-                || src.contains("\nimport sync")
-                || src.contains("\nimport resilience")
-                || src.contains("\nimport schedule")
-                || src.contains("\nimport cache")
-                || src.contains("\nimport log")
-                || src.contains("\nimport metrics")
-                || src.contains("\nimport trace")
-                || src.contains("\nimport events")
-                || src.contains("\nimport memory")
-                || src.contains("\nimport net")
-                || src.contains("\nimport http")
-                || src.contains("\nimport crypto")
-                || src.contains("\nimport tls")
-                || [
-                    "json",
-                    "toml",
-                    "yaml",
-                    "csv",
-                    "xml",
-                    "validation",
-                    "config",
-                    "web",
-                    "sql",
-                    "postgres",
-                    "mysql",
-                    "sqlite",
-                    "mongo",
-                    "docs",
-                ]
-                .iter()
-                .any(|p| src.contains(&format!("\nimport {p}\n")))
-            {
+            let standard = |line: &str| {
+                let Some(rest) = line.strip_prefix("import ") else { return false };
+                let first: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                first == "c" || packages.contains(&first)
+            };
+            if src.lines().any(standard) {
                 continue;
             }
             let p = lower(&src);

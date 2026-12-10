@@ -66,110 +66,416 @@ pub fn run(job: &mut Job) {
     imp::run(job);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod imp {
     use super::*;
-    use core::ffi::{c_char, c_int, c_void};
+    use core::ffi::c_int;
 
-    unsafe extern "C" {
-        fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
-        fn connect(fd: c_int, addr: *const u8, len: u32) -> c_int;
-        fn bind(fd: c_int, addr: *const u8, len: u32) -> c_int;
-        fn listen(fd: c_int, backlog: c_int) -> c_int;
-        fn accept(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
-        fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
-        fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
-        fn sendto(fd: c_int, buf: *const c_void, len: usize, flags: c_int, addr: *const u8, alen: u32) -> isize;
-        fn recvfrom(fd: c_int, buf: *mut c_void, len: usize, flags: c_int, addr: *mut u8, alen: *mut u32) -> isize;
-        fn close(fd: c_int) -> c_int;
-        fn shutdown(fd: c_int, how: c_int) -> c_int;
-        fn getsockname(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
-        fn getpeername(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
-        fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
-        fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32) -> c_int;
-        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
-        fn inet_pton(family: c_int, text: *const c_char, out: *mut c_void) -> c_int;
-        fn inet_ntop(family: c_int, addr: *const c_void, out: *mut c_char, len: u32) -> *const c_char;
-        fn getaddrinfo(node: *const c_char, service: *const c_char, hints: *const u8, res: *mut *mut AddrInfo)
-        -> c_int;
-        fn freeaddrinfo(res: *mut AddrInfo);
-        fn strlen(s: *const c_char) -> usize;
-        #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
-        #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-        #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
-        fn errno_location() -> *mut c_int;
-    }
+    #[cfg(unix)]
+    mod os {
+        use core::ffi::{c_char, c_int, c_void};
 
-    /// `struct addrinfo`: the BSDs put the name before the address,
-    /// Linux after.
-    #[repr(C)]
-    pub struct AddrInfo {
-        flags: c_int,
-        family: c_int,
-        socktype: c_int,
-        protocol: c_int,
-        addrlen: u32,
-        #[cfg(not(target_os = "linux"))]
-        canonname: *mut c_char,
-        addr: *const u8,
+        /// A socket: a descriptor.
+        pub type Sock = c_int;
+        pub const INVALID: Sock = -1;
+
+        unsafe extern "C" {
+            pub fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+            pub fn connect(fd: c_int, addr: *const u8, len: u32) -> c_int;
+            pub fn bind(fd: c_int, addr: *const u8, len: u32) -> c_int;
+            pub fn listen(fd: c_int, backlog: c_int) -> c_int;
+            pub fn accept(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
+            pub fn recv(fd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize;
+            pub fn send(fd: c_int, buf: *const c_void, len: usize, flags: c_int) -> isize;
+            pub fn sendto(fd: c_int, buf: *const c_void, len: usize, flags: c_int, addr: *const u8, alen: u32)
+            -> isize;
+            pub fn recvfrom(
+                fd: c_int,
+                buf: *mut c_void,
+                len: usize,
+                flags: c_int,
+                addr: *mut u8,
+                alen: *mut u32,
+            ) -> isize;
+            pub fn close(fd: c_int) -> c_int;
+            pub fn shutdown(fd: c_int, how: c_int) -> c_int;
+            pub fn getsockname(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
+            pub fn getpeername(fd: c_int, addr: *mut u8, len: *mut u32) -> c_int;
+            pub fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+            pub fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32) -> c_int;
+            pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+            pub fn inet_pton(family: c_int, text: *const c_char, out: *mut c_void) -> c_int;
+            pub fn inet_ntop(family: c_int, addr: *const c_void, out: *mut c_char, len: u32) -> *const c_char;
+            pub fn getaddrinfo(
+                node: *const c_char,
+                service: *const c_char,
+                hints: *const u8,
+                res: *mut *mut AddrInfo,
+            ) -> c_int;
+            pub fn freeaddrinfo(res: *mut AddrInfo);
+            pub fn strlen(s: *const c_char) -> usize;
+            #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
+            #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
+            #[cfg_attr(any(target_os = "freebsd", target_os = "android"), link_name = "__error")]
+            pub fn errno_location() -> *mut c_int;
+        }
+
+        /// `struct addrinfo`: the BSDs put the name before the address,
+        /// Linux after.
+        #[repr(C)]
+        pub struct AddrInfo {
+            pub flags: c_int,
+            pub family: c_int,
+            pub socktype: c_int,
+            pub protocol: c_int,
+            pub addrlen: u32,
+            #[cfg(not(target_os = "linux"))]
+            pub canonname: *mut c_char,
+            pub addr: *const u8,
+            #[cfg(target_os = "linux")]
+            pub canonname: *mut c_char,
+            pub next: *mut AddrInfo,
+        }
+
         #[cfg(target_os = "linux")]
-        canonname: *mut c_char,
-        next: *mut AddrInfo,
+        pub mod c {
+            pub const AF_INET6: i32 = 10;
+            pub const SOCK_NONBLOCK: i32 = 0o4000;
+            pub const SOCK_CLOEXEC: i32 = 0o2000000;
+            pub const SOL_SOCKET: i32 = 1;
+            pub const SO_REUSEADDR: i32 = 2;
+            pub const SO_ERROR: i32 = 4;
+            pub const SO_KEEPALIVE: i32 = 9;
+            pub const SO_BROADCAST: i32 = 6;
+            pub const IPV6_V6ONLY: i32 = 26;
+            pub const IPPROTO_IPV6: i32 = 41;
+            pub const EAGAIN: i32 = 11;
+            pub const EINPROGRESS: i32 = 115;
+            pub const MSG_NOSIGNAL: i32 = 0x4000;
+            pub const ECONNREFUSED: i32 = 111;
+            pub const ECONNRESET: i32 = 104;
+            pub const EADDRINUSE: i32 = 98;
+            pub const EADDRNOTAVAIL: i32 = 99;
+            pub const ENOTCONN: i32 = 107;
+            pub const ETIMEDOUT: i32 = 110;
+            pub const EHOSTUNREACH: i32 = 113;
+            pub const ENETUNREACH: i32 = 101;
+            pub const ECONNABORTED: i32 = 103;
+            pub const EINTR: i32 = 4;
+            pub const EPIPE: i32 = 32;
+            pub const ENOENT: i32 = 2;
+            pub const EPERM: i32 = 1;
+            pub const EACCES: i32 = 13;
+            pub const EBADF: i32 = 9;
+        }
+        #[cfg(not(target_os = "linux"))]
+        pub mod c {
+            #[cfg(target_os = "freebsd")]
+            pub const AF_INET6: i32 = 28;
+            #[cfg(not(target_os = "freebsd"))]
+            pub const AF_INET6: i32 = 30;
+            pub const SOL_SOCKET: i32 = 0xffff;
+            pub const SO_REUSEADDR: i32 = 4;
+            pub const SO_ERROR: i32 = 0x1007;
+            pub const SO_KEEPALIVE: i32 = 8;
+            pub const SO_BROADCAST: i32 = 0x20;
+            pub const SO_NOSIGPIPE: i32 = 0x1022;
+            pub const IPV6_V6ONLY: i32 = 27;
+            pub const IPPROTO_IPV6: i32 = 41;
+            pub const EAGAIN: i32 = 35;
+            pub const EINPROGRESS: i32 = 36;
+            pub const MSG_NOSIGNAL: i32 = 0;
+            pub const ECONNREFUSED: i32 = 61;
+            pub const ECONNRESET: i32 = 54;
+            pub const EADDRINUSE: i32 = 48;
+            pub const EADDRNOTAVAIL: i32 = 49;
+            pub const ENOTCONN: i32 = 57;
+            pub const ETIMEDOUT: i32 = 60;
+            pub const EHOSTUNREACH: i32 = 65;
+            pub const ENETUNREACH: i32 = 51;
+            pub const ECONNABORTED: i32 = 53;
+            pub const EINTR: i32 = 4;
+            pub const EPIPE: i32 = 32;
+            pub const ENOENT: i32 = 2;
+            pub const EPERM: i32 = 1;
+            pub const EACCES: i32 = 13;
+            pub const EBADF: i32 = 9;
+            pub const F_SETFL: i32 = 4;
+            pub const F_SETFD: i32 = 2;
+            pub const O_NONBLOCK: i32 = 4;
+        }
+
+        pub fn errno() -> i32 {
+            // SAFETY: errno is thread-local and always readable.
+            unsafe { *errno_location() }
+        }
+
+        /// A new non-blocking socket, closed on exec, or `INVALID`.
+        pub fn open(family: c_int, kind: c_int) -> Sock {
+            // SAFETY: plain system calls.
+            unsafe {
+                #[cfg(target_os = "linux")]
+                let fd = socket(family, kind | c::SOCK_NONBLOCK | c::SOCK_CLOEXEC, 0);
+                #[cfg(not(target_os = "linux"))]
+                let fd = socket(family, kind, 0);
+                #[cfg(not(target_os = "linux"))]
+                if fd >= 0 {
+                    setup_accepted(fd);
+                }
+                fd
+            }
+        }
+
+        /// Make a socket `accept` gave non-blocking and closed on exec.
+        pub fn setup_accepted(fd: Sock) {
+            // SAFETY: plain system calls on the descriptor.
+            unsafe {
+                #[cfg(target_os = "linux")]
+                {
+                    fcntl(fd, 4, 0o4000);
+                    fcntl(fd, 2, 1);
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    fcntl(fd, c::F_SETFL, c::O_NONBLOCK);
+                    fcntl(fd, c::F_SETFD, 1);
+                    let one: c_int = 1;
+                    setsockopt(fd, c::SOL_SOCKET, c::SO_NOSIGPIPE, (&raw const one).cast(), 4);
+                }
+            }
+        }
+
+        /// The system's `inet_ntop`.
+        pub unsafe fn ntop(family: c_int, addr: *const c_void, out: *mut c_char, len: u32) -> *const c_char {
+            // SAFETY: the caller's.
+            unsafe { inet_ntop(family, addr, out, len) }
+        }
+
+        /// UDP sockets need nothing more.
+        pub fn setup_udp(_: Sock) {}
+
+        pub fn startup() {}
     }
 
-    #[cfg(target_os = "linux")]
-    mod c {
-        pub const AF_INET6: i32 = 10;
-        pub const SOCK_NONBLOCK: i32 = 0o4000;
-        pub const SOCK_CLOEXEC: i32 = 0o2000000;
-        pub const SOL_SOCKET: i32 = 1;
-        pub const SO_REUSEADDR: i32 = 2;
-        pub const SO_ERROR: i32 = 4;
-        pub const SO_KEEPALIVE: i32 = 9;
-        pub const SO_BROADCAST: i32 = 6;
-        pub const IPV6_V6ONLY: i32 = 26;
-        pub const IPPROTO_IPV6: i32 = 41;
-        pub const EAGAIN: i32 = 11;
-        pub const EINPROGRESS: i32 = 115;
-        pub const MSG_NOSIGNAL: i32 = 0x4000;
-        pub const ECONNREFUSED: i32 = 111;
-        pub const ECONNRESET: i32 = 104;
-        pub const EADDRINUSE: i32 = 98;
-        pub const EADDRNOTAVAIL: i32 = 99;
-        pub const ENOTCONN: i32 = 107;
-        pub const ETIMEDOUT: i32 = 110;
-        pub const EHOSTUNREACH: i32 = 113;
-        pub const ENETUNREACH: i32 = 101;
+    /// Winsock: the calls of the BSD sockets, with sockets that are
+    /// handles, errors from `WSAGetLastError` and lengths that are `int`.
+    #[cfg(windows)]
+    pub(crate) mod os {
+        use core::ffi::{c_char, c_int, c_void};
+        use core::sync::atomic::{AtomicBool, Ordering};
+
+        /// A socket: a handle.
+        pub type Sock = usize;
+        pub const INVALID: Sock = !0;
+
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            fn WSAStartup(version: u16, data: *mut u8) -> c_int;
+            fn WSAGetLastError() -> c_int;
+            fn socket(af: c_int, kind: c_int, protocol: c_int) -> Sock;
+            fn ioctlsocket(s: Sock, cmd: i32, arg: *mut u32) -> c_int;
+            fn WSAIoctl(
+                s: Sock,
+                code: u32,
+                input: *const c_void,
+                input_len: u32,
+                output: *mut c_void,
+                output_len: u32,
+                returned: *mut u32,
+                overlapped: *mut c_void,
+                routine: *const c_void,
+            ) -> c_int;
+            pub fn connect(s: Sock, addr: *const u8, len: u32) -> c_int;
+            pub fn bind(s: Sock, addr: *const u8, len: u32) -> c_int;
+            pub fn listen(s: Sock, backlog: c_int) -> c_int;
+            #[link_name = "accept"]
+            fn ws_accept(s: Sock, addr: *mut u8, len: *mut u32) -> Sock;
+            #[link_name = "recv"]
+            fn ws_recv(s: Sock, buf: *mut c_void, len: c_int, flags: c_int) -> c_int;
+            #[link_name = "send"]
+            fn ws_send(s: Sock, buf: *const c_void, len: c_int, flags: c_int) -> c_int;
+            #[link_name = "sendto"]
+            fn ws_sendto(s: Sock, buf: *const c_void, len: c_int, flags: c_int, addr: *const u8, alen: u32) -> c_int;
+            #[link_name = "recvfrom"]
+            fn ws_recvfrom(s: Sock, buf: *mut c_void, len: c_int, flags: c_int, addr: *mut u8, alen: *mut u32)
+            -> c_int;
+            fn closesocket(s: Sock) -> c_int;
+            pub fn shutdown(s: Sock, how: c_int) -> c_int;
+            pub fn getsockname(s: Sock, addr: *mut u8, len: *mut u32) -> c_int;
+            pub fn getpeername(s: Sock, addr: *mut u8, len: *mut u32) -> c_int;
+            pub fn setsockopt(s: Sock, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+            pub fn getsockopt(s: Sock, level: c_int, name: c_int, value: *mut c_void, len: *mut u32) -> c_int;
+            pub fn inet_pton(family: c_int, text: *const c_char, out: *mut c_void) -> c_int;
+            fn inet_ntop(family: c_int, addr: *const c_void, out: *mut c_char, len: usize) -> *const c_char;
+            pub fn getaddrinfo(
+                node: *const c_char,
+                service: *const c_char,
+                hints: *const u8,
+                res: *mut *mut AddrInfo,
+            ) -> c_int;
+            pub fn freeaddrinfo(res: *mut AddrInfo);
+        }
+
+        unsafe extern "C" {
+            pub fn strlen(s: *const c_char) -> usize;
+        }
+
+        /// `ADDRINFOA`: the name before the address, the length a `size_t`.
+        #[repr(C)]
+        pub struct AddrInfo {
+            pub flags: c_int,
+            pub family: c_int,
+            pub socktype: c_int,
+            pub protocol: c_int,
+            pub addrlen: usize,
+            pub canonname: *mut c_char,
+            pub addr: *const u8,
+            pub next: *mut AddrInfo,
+        }
+
+        /// The `WSAE` codes, under the names of their `errno` twins.
+        pub mod c {
+            pub const AF_INET6: i32 = 23;
+            pub const SOL_SOCKET: i32 = 0xffff;
+            pub const SO_REUSEADDR: i32 = 4;
+            pub const SO_ERROR: i32 = 0x1007;
+            pub const SO_KEEPALIVE: i32 = 8;
+            pub const SO_BROADCAST: i32 = 0x20;
+            pub const IPV6_V6ONLY: i32 = 27;
+            pub const IPPROTO_IPV6: i32 = 41;
+            /// `WSAEWOULDBLOCK`, which a non-blocking `connect` gives too.
+            pub const EAGAIN: i32 = 10035;
+            pub const EINPROGRESS: i32 = 10035;
+            pub const MSG_NOSIGNAL: i32 = 0;
+            pub const ECONNREFUSED: i32 = 10061;
+            pub const ECONNRESET: i32 = 10054;
+            pub const EADDRINUSE: i32 = 10048;
+            pub const EADDRNOTAVAIL: i32 = 10049;
+            pub const ENOTCONN: i32 = 10057;
+            pub const ETIMEDOUT: i32 = 10060;
+            pub const EHOSTUNREACH: i32 = 10065;
+            pub const ENETUNREACH: i32 = 10051;
+            pub const EINTR: i32 = 10004;
+            /// Sending after a shutdown: `WSAESHUTDOWN`.
+            pub const EPIPE: i32 = 10058;
+            pub const ECONNABORTED: i32 = 10053;
+            pub const ENOENT: i32 = 2;
+            pub const EPERM: i32 = 10013;
+            pub const EACCES: i32 = 10013;
+            /// `WSAENOTSOCK`.
+            pub const EBADF: i32 = 10038;
+        }
+
+        static STARTED: AtomicBool = AtomicBool::new(false);
+
+        /// Start Winsock, once.
+        pub fn startup() {
+            if !STARTED.swap(true, Ordering::AcqRel) {
+                let mut data = [0u8; 512];
+                // SAFETY: `data` has room for `WSADATA`.
+                unsafe { WSAStartup(0x0202, data.as_mut_ptr()) };
+            }
+        }
+
+        pub fn errno() -> i32 {
+            // SAFETY: no preconditions.
+            unsafe { WSAGetLastError() }
+        }
+
+        /// A new non-blocking socket, not inherited, or `INVALID`.
+        pub fn open(family: c_int, kind: c_int) -> Sock {
+            startup();
+            // SAFETY: plain calls.
+            unsafe {
+                let s = socket(family, kind, 0);
+                if s != INVALID {
+                    setup_accepted(s);
+                }
+                s
+            }
+        }
+
+        /// Sockets `accept` gives inherit non-blocking from their listener;
+        /// set it anyway.
+        pub fn setup_accepted(s: Sock) {
+            let mut one: u32 = 1;
+            // SAFETY: `FIONBIO` takes a `u_long`.
+            unsafe { ioctlsocket(s, 0x8004667e_u32 as i32, &raw mut one) };
+        }
+
+        /// A UDP socket does not fail its next receive because an earlier
+        /// send drew an ICMP port unreachable (`SIO_UDP_CONNRESET` off).
+        pub fn setup_udp(s: Sock) {
+            let off: i32 = 0;
+            let mut returned = 0u32;
+            // SAFETY: the ioctl takes a `BOOL`.
+            unsafe {
+                WSAIoctl(
+                    s,
+                    0x9800000C,
+                    (&raw const off).cast(),
+                    4,
+                    core::ptr::null_mut(),
+                    0,
+                    &raw mut returned,
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                )
+            };
+        }
+
+        pub unsafe fn accept(s: Sock, addr: *mut u8, len: *mut u32) -> Sock {
+            // SAFETY: the caller's.
+            unsafe { ws_accept(s, addr, len) }
+        }
+
+        pub unsafe fn recv(s: Sock, buf: *mut c_void, len: usize, flags: c_int) -> isize {
+            // SAFETY: the caller's.
+            unsafe { ws_recv(s, buf, len.min(i32::MAX as usize) as c_int, flags) as isize }
+        }
+
+        pub unsafe fn send(s: Sock, buf: *const c_void, len: usize, flags: c_int) -> isize {
+            // SAFETY: the caller's.
+            unsafe { ws_send(s, buf, len.min(i32::MAX as usize) as c_int, flags) as isize }
+        }
+
+        pub unsafe fn sendto(
+            s: Sock,
+            buf: *const c_void,
+            len: usize,
+            flags: c_int,
+            addr: *const u8,
+            alen: u32,
+        ) -> isize {
+            // SAFETY: the caller's.
+            unsafe { ws_sendto(s, buf, len.min(i32::MAX as usize) as c_int, flags, addr, alen) as isize }
+        }
+
+        pub unsafe fn recvfrom(
+            s: Sock,
+            buf: *mut c_void,
+            len: usize,
+            flags: c_int,
+            addr: *mut u8,
+            alen: *mut u32,
+        ) -> isize {
+            // SAFETY: the caller's.
+            unsafe { ws_recvfrom(s, buf, len.min(i32::MAX as usize) as c_int, flags, addr, alen) as isize }
+        }
+
+        pub unsafe fn close(s: Sock) -> c_int {
+            // SAFETY: the caller's.
+            unsafe { closesocket(s) }
+        }
+
+        pub unsafe fn ntop(family: c_int, addr: *const c_void, out: *mut c_char, len: u32) -> *const c_char {
+            // SAFETY: the caller's.
+            unsafe { inet_ntop(family, addr, out, len as usize) }
+        }
     }
-    #[cfg(not(target_os = "linux"))]
-    mod c {
-        #[cfg(target_os = "freebsd")]
-        pub const AF_INET6: i32 = 28;
-        #[cfg(not(target_os = "freebsd"))]
-        pub const AF_INET6: i32 = 30;
-        pub const SOL_SOCKET: i32 = 0xffff;
-        pub const SO_REUSEADDR: i32 = 4;
-        pub const SO_ERROR: i32 = 0x1007;
-        pub const SO_KEEPALIVE: i32 = 8;
-        pub const SO_BROADCAST: i32 = 0x20;
-        pub const SO_NOSIGPIPE: i32 = 0x1022;
-        pub const IPV6_V6ONLY: i32 = 27;
-        pub const IPPROTO_IPV6: i32 = 41;
-        pub const EAGAIN: i32 = 35;
-        pub const EINPROGRESS: i32 = 36;
-        pub const MSG_NOSIGNAL: i32 = 0;
-        pub const ECONNREFUSED: i32 = 61;
-        pub const ECONNRESET: i32 = 54;
-        pub const EADDRINUSE: i32 = 48;
-        pub const EADDRNOTAVAIL: i32 = 49;
-        pub const ENOTCONN: i32 = 57;
-        pub const ETIMEDOUT: i32 = 60;
-        pub const EHOSTUNREACH: i32 = 65;
-        pub const ENETUNREACH: i32 = 51;
-        pub const F_SETFL: i32 = 4;
-        pub const F_SETFD: i32 = 2;
-        pub const O_NONBLOCK: i32 = 4;
-    }
+
+    use os::*;
+
     const AF_UNIX: c_int = 1;
     const AF_INET: c_int = 2;
     const SOCK_STREAM: c_int = 1;
@@ -177,32 +483,27 @@ mod imp {
     const IPPROTO_TCP: c_int = 6;
     /// `TCP_NODELAY` is 1 everywhere.
     const TCP_NODELAY: c_int = 1;
-    const EINTR: i32 = 4;
-    const EPIPE: i32 = 32;
-
-    fn errno() -> i32 {
-        // SAFETY: errno is thread-local and always readable.
-        unsafe { *errno_location() }
-    }
 
     /// The status of the failure `e` is.
     fn status(e: i32) -> i64 {
         let kind = match e {
-            2 => 1,
-            1 | 13 => 2,
+            e if e == c::ENOENT => 1,
+            e if e == c::EPERM || e == c::EACCES => 2,
             e if e == c::ECONNREFUSED => CONNECTION_REFUSED,
             e if e == c::ECONNRESET => CONNECTION_RESET,
             e if e == c::EADDRINUSE => ADDRESS_IN_USE,
             e if e == c::EADDRNOTAVAIL => ADDRESS_NOT_AVAILABLE,
-            EPIPE => BROKEN_PIPE,
+            e if e == c::EPIPE => BROKEN_PIPE,
             e if e == c::ENOTCONN => NOT_CONNECTED,
             e if e == c::ETIMEDOUT => TIMED_OUT,
             e if e == c::EHOSTUNREACH => HOST_UNREACHABLE,
             e if e == c::ENETUNREACH => NETWORK_UNREACHABLE,
-            9 => 10,
+            e if e == c::EBADF => 10,
             _ => 9,
         };
-        kind * 10000 + i64::from(e)
+        // The system's code is kept below 10000: Winsock's run past it
+        // (`WSAECONNREFUSED` is 10061), and would change the kind.
+        kind * 10000 + i64::from(e) % 10000
     }
 
     fn failed() -> i64 {
@@ -221,11 +522,11 @@ mod imp {
         }
 
         fn family(&self) -> c_int {
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", windows)))]
             {
                 c_int::from(self.bytes[1])
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             {
                 c_int::from(u16::from_ne_bytes([self.bytes[0], self.bytes[1]]))
             }
@@ -233,12 +534,12 @@ mod imp {
 
         fn set_family(&mut self, family: c_int, len: u32) {
             self.len = len;
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", windows)))]
             {
                 self.bytes[0] = len as u8;
                 self.bytes[1] = family as u8;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             {
                 self.bytes[..2].copy_from_slice(&(family as u16).to_ne_bytes());
             }
@@ -315,10 +616,10 @@ mod imp {
         // SAFETY: the address holds the family's structure; `text` has room.
         unsafe {
             if family == AF_INET {
-                inet_ntop(AF_INET, a.bytes.as_ptr().add(4).cast(), text.as_mut_ptr().cast(), 64);
+                ntop(AF_INET, a.bytes.as_ptr().add(4).cast(), text.as_mut_ptr().cast(), 64);
                 job.push(b"4 ");
             } else if family == c::AF_INET6 {
-                inet_ntop(c::AF_INET6, a.bytes.as_ptr().add(8).cast(), text.as_mut_ptr().cast(), 64);
+                ntop(c::AF_INET6, a.bytes.as_ptr().add(8).cast(), text.as_mut_ptr().cast(), 64);
                 job.push(b"6 ");
             } else {
                 job.push(b"u ");
@@ -336,32 +637,20 @@ mod imp {
 
     /// A new non-blocking socket of `family` and `kind`, watched by the
     /// poller, and its handle; -1 with `job.status` set when that fails.
-    fn new_socket(job: &mut Job, family: c_int, kind: c_int) -> (c_int, i64) {
-        // SAFETY: plain system calls.
-        unsafe {
-            #[cfg(target_os = "linux")]
-            let fd = socket(family, kind | c::SOCK_NONBLOCK | c::SOCK_CLOEXEC, 0);
-            #[cfg(not(target_os = "linux"))]
-            let fd = socket(family, kind, 0);
-            if fd < 0 {
-                job.status = failed();
-                return (-1, -1);
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                fcntl(fd, c::F_SETFL, c::O_NONBLOCK);
-                fcntl(fd, c::F_SETFD, 1);
-                let one: c_int = 1;
-                setsockopt(fd, c::SOL_SOCKET, c::SO_NOSIGPIPE, (&raw const one).cast(), 4);
-            }
-            let handle = crate::fiber::watch_fd(fd as usize);
-            if handle < 0 {
-                close(fd);
-                job.status = UNSUPPORTED_STATUS;
-                return (-1, -1);
-            }
-            (fd, handle)
+    fn new_socket(job: &mut Job, family: c_int, kind: c_int) -> (Sock, i64) {
+        let fd = open(family, kind);
+        if fd == INVALID {
+            job.status = failed();
+            return (INVALID, -1);
         }
+        let handle = crate::fiber::watch_fd(fd as usize);
+        if handle < 0 {
+            // SAFETY: the new socket, closed once.
+            unsafe { close(fd) };
+            job.status = UNSUPPORTED_STATUS;
+            return (INVALID, -1);
+        }
+        (fd, handle)
     }
 
     const UNSUPPORTED_STATUS: i64 = 8 * 10000;
@@ -386,7 +675,7 @@ mod imp {
 
     /// Close the socket `handle`; nothing if it was closed already.
     fn close_handle(handle: i64) {
-        let fd = (handle & 0xFFFF_FFFF) as c_int;
+        let fd = (handle & 0xFFFF_FFFF) as Sock;
         if crate::fiber::forget_fd(handle) {
             // SAFETY: the package's descriptor, closed once.
             unsafe { close(fd) };
@@ -395,10 +684,10 @@ mod imp {
 
     /// The socket the next word names, or `None` with `job.status` set
     /// when it is closed.
-    fn socket_of<'a>(job: &mut Job, w: &mut impl Iterator<Item = &'a [u8]>) -> Option<(c_int, i64)> {
+    fn socket_of<'a>(job: &mut Job, w: &mut impl Iterator<Item = &'a [u8]>) -> Option<(Sock, i64)> {
         let handle = number(w.next());
         match crate::fiber::fd_of(handle) {
-            Some(fd) => Some((fd as c_int, handle)),
+            Some(fd) => Some((fd as Sock, handle)),
             None => {
                 job.status = CLOSED_STATUS;
                 None
@@ -418,14 +707,14 @@ mod imp {
                     return;
                 };
                 let (fd, handle) = new_socket(job, addr.family(), SOCK_STREAM);
-                if fd < 0 {
+                if fd == INVALID {
                     return;
                 }
                 // SAFETY: `addr` holds `len` bytes of a socket address.
                 let r = unsafe { connect(fd, addr.bytes.as_ptr(), addr.len) };
                 if r != 0 {
                     let e = errno();
-                    if e != c::EINPROGRESS && e != EINTR {
+                    if e != c::EINPROGRESS && e != c::EINTR {
                         job.status = status(e);
                         close_handle(handle);
                         return;
@@ -465,13 +754,15 @@ mod imp {
                 };
                 let kind = if job.op == LISTEN { SOCK_STREAM } else { SOCK_DGRAM };
                 let (fd, handle) = new_socket(job, addr.family(), kind);
-                if fd < 0 {
+                if fd == INVALID {
                     return;
                 }
                 let one: c_int = 1;
                 // SAFETY: options of int size; `addr` holds its length.
                 unsafe {
-                    if addr.family() != AF_UNIX {
+                    // On Windows the option lets another socket take the
+                    // port; ports there are free again without it.
+                    if addr.family() != AF_UNIX && cfg!(unix) {
                         setsockopt(fd, c::SOL_SOCKET, c::SO_REUSEADDR, (&raw const one).cast(), 4);
                     }
                     if addr.family() == c::AF_INET6 {
@@ -481,6 +772,7 @@ mod imp {
                     }
                     if kind == SOCK_DGRAM {
                         setsockopt(fd, c::SOL_SOCKET, c::SO_BROADCAST, (&raw const one).cast(), 4);
+                        setup_udp(fd);
                     }
                     if bind(fd, addr.bytes.as_ptr(), addr.len) != 0
                         || (kind == SOCK_STREAM && listen(fd, backlog.clamp(1, 65535) as c_int) != 0)
@@ -498,25 +790,12 @@ mod imp {
                     let mut addr = Addr::empty();
                     // SAFETY: `addr` has room for any address.
                     let new = unsafe { accept(fd, addr.bytes.as_mut_ptr(), &raw mut addr.len) };
-                    if new >= 0 {
-                        // SAFETY: plain system calls on the new descriptor.
-                        unsafe {
-                            #[cfg(target_os = "linux")]
-                            {
-                                fcntl(new, 4, 0o4000);
-                                fcntl(new, 2, 1);
-                            }
-                            #[cfg(not(target_os = "linux"))]
-                            {
-                                fcntl(new, c::F_SETFL, c::O_NONBLOCK);
-                                fcntl(new, c::F_SETFD, 1);
-                                let one: c_int = 1;
-                                setsockopt(new, c::SOL_SOCKET, c::SO_NOSIGPIPE, (&raw const one).cast(), 4);
-                            }
-                            if addr.family() != AF_UNIX {
-                                let one: c_int = 1;
-                                setsockopt(new, IPPROTO_TCP, TCP_NODELAY, (&raw const one).cast(), 4);
-                            }
+                    if new != INVALID {
+                        setup_accepted(new);
+                        if addr.family() != AF_UNIX {
+                            let one: c_int = 1;
+                            // SAFETY: an int option.
+                            unsafe { setsockopt(new, IPPROTO_TCP, TCP_NODELAY, (&raw const one).cast(), 4) };
                         }
                         let new_handle = crate::fiber::watch_fd(new as usize);
                         if new_handle < 0 {
@@ -531,7 +810,7 @@ mod imp {
                         return;
                     }
                     let e = errno();
-                    if e == EINTR || e == 53 || e == 103 {
+                    if e == c::EINTR || e == c::ECONNABORTED {
                         // Interrupted, or the connection aborted before it
                         // was taken: take the next.
                         continue;
@@ -583,7 +862,7 @@ mod imp {
                         return;
                     }
                     let e = errno();
-                    if e == EINTR {
+                    if e == c::EINTR {
                         continue;
                     }
                     if e != c::EAGAIN {
@@ -627,7 +906,7 @@ mod imp {
                         continue;
                     }
                     let e = errno();
-                    if e == EINTR {
+                    if e == c::EINTR {
                         continue;
                     }
                     if e != c::EAGAIN {
@@ -686,6 +965,7 @@ mod imp {
 
     /// `a`: a host name. The addresses it has, one a line, IPv4 first.
     fn resolve(job: &mut Job, host: &[u8]) {
+        startup();
         if host.is_empty() || host.len() > 253 {
             job.status = HOST_NOT_FOUND * 10000;
             return;
@@ -697,7 +977,7 @@ mod imp {
         // SAFETY: `a` is NUL-terminated; `res` is freed below.
         let r = unsafe { getaddrinfo(job.a.cast(), core::ptr::null(), hints.as_ptr(), &raw mut res) };
         if r != 0 || res.is_null() {
-            job.status = HOST_NOT_FOUND * 10000 + i64::from(r.unsigned_abs() as i32);
+            job.status = HOST_NOT_FOUND * 10000 + i64::from(r.unsigned_abs() % 10000);
             return;
         }
         let mut seen: [[u8; 64]; 16] = [[0; 64]; 16];
@@ -737,16 +1017,6 @@ mod imp {
         }
         // SAFETY: from getaddrinfo, freed once.
         unsafe { freeaddrinfo(res) };
-    }
-}
-
-#[cfg(not(unix))]
-mod imp {
-    use super::*;
-
-    /// Not yet on Windows (chapter 25.10, known deviations).
-    pub fn run(job: &mut Job) {
-        job.status = 8 * 10000;
     }
 }
 
@@ -879,12 +1149,123 @@ pub mod poll {
         }
     }
 
+    /// Windows has no edge-triggered readiness for sockets: the poller asks
+    /// `WSAPoll` about the sockets fibers wait on, each round, and a fiber
+    /// that starts waiting wakes it through a loopback UDP socket
+    /// connected to itself, which every round watches too.
+    #[cfg(windows)]
+    mod imp {
+        use core::ffi::{c_int, c_void};
+
+        #[repr(C)]
+        struct PollFd {
+            sock: usize,
+            events: i16,
+            revents: i16,
+        }
+
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            fn WSAPoll(fds: *mut PollFd, n: u32, timeout: c_int) -> c_int;
+            fn socket(af: c_int, kind: c_int, protocol: c_int) -> usize;
+            fn bind(s: usize, addr: *const u8, len: u32) -> c_int;
+            fn connect(s: usize, addr: *const u8, len: u32) -> c_int;
+            fn getsockname(s: usize, addr: *mut u8, len: *mut u32) -> c_int;
+            fn send(s: usize, buf: *const c_void, len: c_int, flags: c_int) -> c_int;
+            fn recv(s: usize, buf: *mut c_void, len: c_int, flags: c_int) -> c_int;
+            fn ioctlsocket(s: usize, cmd: i32, arg: *mut u32) -> c_int;
+        }
+
+        const POLLRDNORM: i16 = 0x100;
+        const POLLWRNORM: i16 = 0x10;
+        const POLLERR: i16 = 0x1;
+        const POLLHUP: i16 = 0x2;
+        const POLLNVAL: i16 = 0x4;
+
+        /// The waking socket, as the poller's handle.
+        pub fn create() -> i64 {
+            crate::net::imp::os::startup();
+            // SAFETY: plain calls; `addr` is a `sockaddr_in` for
+            // 127.0.0.1, port 0 until bound.
+            unsafe {
+                let s = socket(2, 2, 0);
+                if s == !0 {
+                    return -1;
+                }
+                let mut addr = [0u8; 16];
+                addr[0] = 2;
+                addr[4..8].copy_from_slice(&[127, 0, 0, 1]);
+                let mut len = 16u32;
+                if bind(s, addr.as_ptr(), 16) != 0
+                    || getsockname(s, addr.as_mut_ptr(), &raw mut len) != 0
+                    || connect(s, addr.as_ptr(), 16) != 0
+                {
+                    return -1;
+                }
+                let mut one = 1u32;
+                ioctlsocket(s, 0x8004667e_u32 as i32, &raw mut one);
+                s as i64
+            }
+        }
+
+        pub fn add(_: i64, _: usize) -> bool {
+            true
+        }
+
+        /// Make the poller ask again: a fiber started waiting.
+        pub fn wake(handle: i64) {
+            // SAFETY: one byte to the waking socket.
+            unsafe { send(handle as usize, b"w".as_ptr().cast(), 1, 0) };
+        }
+
+        /// Wait until one of `wants` (socket, read, write) is ready, or a
+        /// wake: what is ready, in `out`.
+        pub fn wait_for(handle: i64, wants: &[(usize, bool, bool)], out: &mut [(usize, bool, bool)]) -> usize {
+            let n = wants.len() + 1;
+            let fds = crate::raw_alloc(n * core::mem::size_of::<PollFd>()).cast::<PollFd>();
+            // SAFETY: `fds` has room for `n` entries.
+            unsafe {
+                fds.write(PollFd { sock: handle as usize, events: POLLRDNORM, revents: 0 });
+                for (i, &(sock, read, write)) in wants.iter().enumerate() {
+                    let mut events = 0;
+                    if read {
+                        events |= POLLRDNORM;
+                    }
+                    if write {
+                        events |= POLLWRNORM;
+                    }
+                    fds.add(i + 1).write(PollFd { sock, events, revents: 0 });
+                }
+                let r = WSAPoll(fds, n as u32, -1);
+                let mut count = 0;
+                if r > 0 {
+                    if (*fds).revents != 0 {
+                        let mut buf = [0u8; 64];
+                        while recv(handle as usize, buf.as_mut_ptr().cast(), 64, 0) > 0 {}
+                    }
+                    for i in 1..n {
+                        let e = &*fds.add(i);
+                        if e.revents == 0 || count == out.len() {
+                            continue;
+                        }
+                        let both = e.revents & (POLLERR | POLLHUP | POLLNVAL) != 0;
+                        out[count] = (e.sock, e.revents & POLLRDNORM != 0 || both, e.revents & POLLWRNORM != 0 || both);
+                        count += 1;
+                    }
+                }
+                crate::raw_free(fds.cast());
+                count
+            }
+        }
+    }
+
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
         target_os = "freebsd",
         target_os = "linux",
-        target_os = "android"
+        target_os = "android",
+        windows
     )))]
     mod imp {
         pub fn create() -> i64 {
@@ -900,5 +1281,9 @@ pub mod poll {
         }
     }
 
-    pub use imp::{add, create, wait};
+    #[cfg(not(windows))]
+    pub use imp::wait;
+    pub use imp::{add, create};
+    #[cfg(windows)]
+    pub use imp::{wait_for, wake};
 }

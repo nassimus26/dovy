@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Time series: chunk encoding both ways, sealing and compression, range
+// reads across chunks and the head, points out of order and replaced,
+// downsampling, retention, and series in transactions.
+
+import dovydb.*
+import fs
+
+internal fun Result<T, DbError>.sure<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+internal fun Result<T, DbError>.errorCode<T>(): String = match self {
+    Ok(_) -> "ok"
+    Err(e) -> e.sqlState
+}
+
+fun tsModels(): Catalog = Catalog([Tables(), Buckets(), TimeSeriesModel()])
+
+const SECOND: Int = 1000000000
+const START: Int = 1765000000000000000
+
+test "chunks encode and decode both kinds of values" {
+    let whole = [(START, 20.0), (START + SECOND, 21.0), (START + 2 * SECOND, 19.0), (START + 4 * SECOND, -3.0)]
+    assert decodeChunk(encodeChunk(whole)) == whole
+    let reals = [(5, 0.25), (7, -1.5e-3), (100, 3.141592653589793)]
+    assert decodeChunk(encodeChunk(reals)) == reals
+    // A regular series of whole numbers takes a few bytes a point.
+    var regular = List<(Int, f64)>()
+    for i in 0..<1000 {
+        regular.add((START + i * SECOND, f64(1000 + i % 7)))
+    }
+    let encoded = encodeChunk(regular)
+    assert encoded.count < 4000
+    assert decodeChunk(encoded) == regular
+}
+
+test "sealing, ranges and replaced points" {
+    let db = Db.open(".dovy-build/ts-test-range-${__wallNanos()}").sure()
+    let t = db.begin()
+    let store = createTimeSeries(tsModels(), t, "metrics").sure()
+    var points = List<(Int, f64)>()
+    for i in 0..<2500 {
+        points.add((START + i * SECOND, f64(i % 100)))
+    }
+    store.appendAll(t, "cpu", points).sure()
+    let stats = store.stats(t, "cpu").sure()
+    assert stats.points == 2500
+    assert stats.chunks >= 2
+    assert stats.headPoints < CHUNK
+    assert stats.chunkBytes < 2500 * 4
+    let window = store.range(t, "cpu", START + 1000 * SECOND, START + 1010 * SECOND).sure()
+    assert window.count == 10
+    assert window[0] == (START + 1000 * SECOND, 0.0)
+    assert store.range(t, "cpu").sure().count == 2500
+    // An old point arriving late, and a point replaced.
+    store.append(t, "cpu", START + 5 * SECOND, 99.5).sure()
+    store.append(t, "cpu", START - SECOND, 1.0).sure()
+    store.seal(t, "cpu").sure()
+    let early = store.range(t, "cpu", START - SECOND, START + 6 * SECOND).sure()
+    assert early.count == 7
+    assert early[0] == (START - SECOND, 1.0)
+    assert early[6] == (START + 5 * SECOND, 99.5)
+    assert (store.latest(t, "cpu").sure() ?? (0, 0.0)) == (START + 2499 * SECOND, 99.0)
+    assert store.append(t, "cpu", -1, 0.0).errorCode() == "22008"
+    assert store.append(t, "a/b", 1, 0.0).errorCode() == "22023"
+    _ = t.commit().sure()
+    db.close()
+}
+
+test "downsampling and retention" {
+    let db = Db.open(".dovy-build/ts-test-down-${__wallNanos()}").sure()
+    let t = db.begin()
+    let store = createTimeSeries(tsModels(), t, "metrics").sure()
+    var points = List<(Int, f64)>()
+    for i in 0..<3600 {
+        points.add((i * SECOND, f64(i % 60)))
+    }
+    store.appendAll(t, "temp", points).sure()
+    store.append(t, "other", 10 * SECOND, 5.0).sure()
+    let minute = 60 * SECOND
+    let avg = store.aggregate(t, "temp", 0, 3600 * SECOND, minute, Aggregate.Avg).sure()
+    assert avg.count == 60
+    assert avg[0] == (0, 29.5)
+    assert avg[59].0 == 59 * minute
+    assert store.aggregate(t, "temp", 0, 120 * SECOND, minute, Aggregate.Max).sure() == [(0, 59.0), (minute, 59.0)]
+    assert store.aggregate(t, "temp", 30 * SECOND, 90 * SECOND, minute, Aggregate.Count).sure() == [(0, 30.0), (minute, 30.0)]
+    assert store.aggregate(t, "temp", 0, minute, minute, Aggregate.First).sure() == [(0, 0.0)]
+    assert store.aggregate(t, "temp", 0, minute, minute, Aggregate.Last).sure() == [(0, 59.0)]
+    assert store.aggregate(t, "temp", 0, minute, minute, Aggregate.Sum).sure() == [(0, 1770.0)]
+    assert store.downsample(t, "temp", "temp_1m", 0, 3600 * SECOND, minute, Aggregate.Min).sure() == 60
+    assert store.range(t, "temp_1m").sure().count == 60
+    assert store.series(t).sure() == ["other", "temp", "temp_1m"]
+    // Keep the last half hour.
+    let removed = store.dropBefore(t, 1800 * SECOND).sure()
+    assert removed == 1800 + 1 + 30
+    assert store.range(t, "temp").sure().count == 1800
+    assert store.range(t, "temp").sure()[0].0 == 1800 * SECOND
+    assert store.range(t, "other").sure().isEmpty
+    _ = t.commit().sure()
+    db.close()
+}
+
+test "series commit and roll back with the rest" {
+    let dir = ".dovy-build/ts-test-txn-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).sure()
+    let setup = db.begin()
+    let store = createTimeSeries(tsModels(), setup, "m").sure()
+    store.append(setup, "x", 1, 1.0).sure()
+    setup.commit().sure()
+    let undone = db.begin()
+    store.append(undone, "x", 2, 2.0).sure()
+    undone.rollback()
+    let snapshot = db.begin(Isolation.RepeatableRead)
+    let writer = db.begin()
+    store.append(writer, "x", 3, 3.0).sure()
+    writer.commit().sure()
+    assert store.range(snapshot, "x").sure() == [(1, 1.0)]
+    snapshot.commit().sure()
+    let r = db.begin()
+    assert store.range(r, "x").sure() == [(1, 1.0), (3, 3.0)]
+    assert timeSeries(tsModels(), r, "m").sure().physical == store.physical
+    r.commit().sure()
+    db.close()
+}

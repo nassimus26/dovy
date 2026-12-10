@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// NumPy's `.npy` files (14.7): tensors written and read back, through a
+// file and in memory, and arrays as NumPy writes them in Fortran order,
+// big-endian, as halves, bytes and booleans.
+
+import fs
+import tensor.{Tensor, matrix, vector, scalar, loadNpy, saveNpy, encodeNpy, decodeNpy}
+
+// An `.npy` file of version 1 with `header`, padded as NumPy pads it,
+// then `data`.
+fun npy(header: String, data: List<Int>): Bytes {
+    var text = header
+    while (10 + text.byteCount + 1) % 64 != 0 {
+        text = text + " "
+    }
+    text = text + "\n"
+    let b = ByteBuffer()
+    b.add(u8(0x93))
+    b.addText("NUMPY")
+    b.add(u8(1))
+    b.add(u8(0))
+    b.addU16(text.byteCount)
+    b.addText(text)
+    for d in data {
+        b.add(u8(d))
+    }
+    return b.toBytes()
+}
+
+fun main(): Result<Unit> {
+    let dir = fs.join("/tmp", "dovy-npy-${__wallNanos()}")
+    fs.createDir(dir, parents = true)?
+    let path = fs.join(dir, "m.npy")
+
+    // Round trips.
+    let m: Tensor<f32> = matrix([[f32(0.5), f32(1)], [f32(-2), f32(3.25)], [f32(4), f32(5)]])
+    saveNpy(m, path)?
+    let back: Tensor<f32> = loadNpy(path)?
+    print(back)
+    let bytes = fs.readBytes(path)?
+    print(bytes.count)
+    print(bytes.slice(10, 21).decodeUtf8())
+    let wide: Tensor<f64> = matrix([[1.0, 2.0], [3.0, 4.0]])
+    let tw: Tensor<f64> = decodeNpy(encodeNpy(wide.t))?
+    print(tw)
+    let ints: Tensor<Int> = vector([1152921504606846976, -3, 7])
+    let ti: Tensor<Int> = decodeNpy(encodeNpy(ints))?
+    print(ti)
+    let one: Tensor<f64> = scalar(2.5)
+    let ts: Tensor<f64> = decodeNpy(encodeNpy(one))?
+    print(ts.shape)
+    print(ts.item())
+
+    // As NumPy writes them: Fortran order, big-endian halves, bytes,
+    // booleans read as numbers.
+    let fortran = npy("{'descr': '<i2', 'fortran_order': True, 'shape': (2, 3), }", [1, 0, 4, 0, 2, 0, 5, 0, 3, 0, 6, 0])
+    let tf: Tensor<Int> = decodeNpy(fortran)?
+    print(tf)
+    let halves = npy("{'descr': '>f2', 'fortran_order': False, 'shape': (3,), }", [0x3E, 0x00, 0xC0, 0x00, 0x7B, 0xFF])
+    let th: Tensor<f32> = decodeNpy(halves)?
+    print(th)
+    let small = npy("{'descr': '|u1', 'fortran_order': False, 'shape': (1, 2), }", [1, 255])
+    let tu: Tensor<f32> = decodeNpy(small)?
+    print(tu)
+    let flags = npy("{'descr': '|b1', 'fortran_order': False, 'shape': (2,), }", [1, 0])
+    let tb: Tensor<Int> = decodeNpy(flags)?
+    print(tb)
+
+    // Errors.
+    match decodeNpy<f32>(npy("{'descr': '<U3', 'fortran_order': False, 'shape': (1,), }", [65, 0, 0, 0])) {
+        Ok(_) -> print("read")
+        Err(e) -> print(e.message)
+    }
+    match decodeNpy<f32>(Bytes.of([u8(1), u8(2)])) {
+        Ok(_) -> print("read")
+        Err(e) -> print(e.message)
+    }
+    fs.remove(path)?
+    fs.removeDir(dir)?
+    return Ok(())
+}

@@ -46,6 +46,11 @@ pub struct Unit {
     /// A C library, `[lib] type = "c"` (chapter 15.2): built from
     /// `src/lib.dovy`, with no `fun main`.
     pub library: bool,
+    /// A Python extension module, `[lib] type = "python"` (chapter 15.3):
+    /// a library whose `@Export`s Python imports; its C code.
+    pub python_module: Option<crate::python::Extension>,
+    /// The interpreter `[python] version` pins for the target (12.11).
+    pub python_home: Option<crate::python::Pinned>,
     /// `[profile.dev] deps = "release"`: dev builds compile dependencies
     /// and the standard library with LLVM (chapter 21.8).
     pub release_deps: bool,
@@ -239,6 +244,8 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             embed_sbom: false,
             migrations: Vec::new(),
             python_env: None,
+            python_module: None,
+            python_home: None,
             packages: Vec::new(),
             package_only: false,
         };
@@ -256,18 +263,21 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let src = root.join("src");
     let library = match graph.packages[0].manifest.lib_type.as_deref() {
         None => false,
-        Some("c") => true,
+        Some("c") | Some("python") => true,
         Some(other) => {
             return Err(format!(
-                "[lib] type = \"{other}\" is not supported yet; this compiler builds applications and C libraries (`type = \"c\"`)"
+                "[lib] type = \"{other}\" is not supported yet; this compiler builds applications, C libraries (`type = \"c\"`) and Python modules (`type = \"python\"`)"
             ));
         }
     };
+    let python_module = graph.packages[0].manifest.lib_type.as_deref() == Some("python");
     if library && !src.join("lib.dovy").is_file() {
-        return Err(format!(
-            "{} has no src/lib.dovy; a C library (`[lib] type = \"c\"`) is built from it",
-            root.display()
-        ));
+        let kind = if python_module {
+            "a Python module (`[lib] type = \"python\"`)"
+        } else {
+            "a C library (`[lib] type = \"c\"`)"
+        };
+        return Err(format!("{} has no src/lib.dovy; {kind} is built from it", root.display()));
     }
     let package_only = !library && !src.join("main.dovy").is_file();
     if package_only && !has_sources(&src) {
@@ -292,7 +302,12 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         file_scope.extend(std::iter::repeat_n(i, found.len()));
         files.extend(found);
         let deps = p.deps.iter().map(|(k, d)| (k.clone(), graph.packages[*d].name.clone())).collect();
-        scopes.push(dovy_hir::ProjectScope { prefix: p.name.clone(), deps, migrated: p.manifest.migrated });
+        scopes.push(dovy_hir::ProjectScope {
+            prefix: p.name.clone(),
+            deps,
+            migrated: p.manifest.migrated,
+            python_module: i == 0 && p.manifest.lib_type.as_deref() == Some("python"),
+        });
     }
     let out_dir = match cross_dir(triple) {
         Some(t) => root.join("target").join(t).join("dev"),
@@ -301,6 +316,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let c_libs = c_libraries(&root, &graph, triple, deps)?;
     let migrations = migrations(&root)?;
     let python = crate::python::environment(&root, &graph, triple, deps)?;
+    let python_home = crate::python::pinned(&root, &graph, deps, crate::targets::name_of(triple))?;
     let mut unit = Unit {
         executable: out_dir.join(exe_name(&name, triple)),
         name,
@@ -316,6 +332,8 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         embed_sbom: graph.packages[0].manifest.embed_sbom,
         migrations,
         python_env: None,
+        python_module: None,
+        python_home,
         packages: graph
             .packages
             .iter()
@@ -335,6 +353,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             .collect(),
         package_only,
     };
+    if python_module {
+        unit.python_module = Some(crate::python::add_extension(&mut unit)?);
+    }
     crate::cimport::add_bindings(&mut unit)?;
     crate::stdlib::add(&mut unit);
     crate::python::add_environment(&mut unit, python.as_deref());
@@ -475,8 +496,13 @@ pub fn package_name(raw: &str) -> String {
 
 /// `dovy new <name>`: a project that prints a greeting.
 pub fn create(dir: &Path) -> Result<(), String> {
+    // An existing directory is fine while it holds no project and no
+    // sources: an IDE's new-project wizard makes the directory first.
     if dir.exists() {
-        return Err(format!("{} already exists", dir.display()));
+        let taken = |rel: &str| dir.join(rel).exists();
+        if !dir.is_dir() || taken("dovy.toml") || taken("src") {
+            return Err(format!("{} already exists", dir.display()));
+        }
     }
     let raw = dir.file_name().ok_or("give the project a name")?.to_string_lossy();
     let name = package_name(&raw);

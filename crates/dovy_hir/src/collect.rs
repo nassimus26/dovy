@@ -496,6 +496,18 @@ impl Cx {
                     1 => None,
                     2 => match self.pkgs.alias(file, &names[0].text().to_string()) {
                         Some(pkg) => Some(pkg),
+                        // `module.Class`, a class of a stubbed Python module (15.3).
+                        None if let Some(Item::Adt(id)) = self.pkgs.python_class(
+                            file,
+                            &names[0].text().to_string(),
+                            &names[1].text().to_string(),
+                        ) =>
+                        {
+                            if targs.is_some() {
+                                self.error(file, node.text_range(), "a Python class takes no type arguments", None);
+                            }
+                            return Ty::Adt(id);
+                        }
                         // `c.Int` and the other C types (chapter 15.2).
                         None if names[0].text() == "c" => {
                             let name = names[1].text().to_string();
@@ -1640,6 +1652,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         ("Mul", Operator::Bin(BinOp::Mul)),
         ("Div", Operator::Bin(BinOp::Div)),
         ("Rem", Operator::Bin(BinOp::Rem)),
+        ("MatMul", Operator::Bin(BinOp::MatMul)),
         ("Pow", Operator::Bin(BinOp::Pow)),
         ("BitAnd", Operator::Bin(BinOp::BitAnd)),
         ("BitOr", Operator::Bin(BinOp::BitOr)),
@@ -1873,7 +1886,9 @@ fn weak_field_ok(cx: &Cx, ty: Ty, mutable: bool) -> bool {
         .inner(ty)
         .and_then(|t| cx.hir.adt_of(t))
         .is_some_and(|(id, _)| cx.hir.adts[id.0 as usize].kind == AdtKind::Class);
-    mutable && (class || ty == Ty::Error)
+    // A type parameter's type: weak where the parameter is a class.
+    let param = cx.hir.inner(ty).is_some_and(|t| matches!(t, Ty::Param(_)));
+    mutable && (class || param || ty == Ty::Error)
 }
 
 /// The type parameters a declaration introduces: `<T, U>`.
@@ -3695,7 +3710,7 @@ fn adt_impls(
 /// The methods of the prelude's operator traits, which a type may
 /// implement several times with different right operands (4.7).
 pub(crate) const OPERATOR_METHODS: &[&str] =
-    &["add", "sub", "mul", "div", "rem", "pow", "bitAnd", "bitOr", "bitXor", "shl", "shr"];
+    &["add", "sub", "mul", "div", "rem", "pow", "bitAnd", "bitOr", "bitXor", "shl", "shr", "matmul"];
 
 fn implements_member(cx: &Cx, imp: &Impl, name: &str) -> bool {
     cx.hir.traits[imp.trait_ref.trait_.0 as usize].members.iter().any(|m| m.name == name)

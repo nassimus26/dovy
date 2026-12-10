@@ -104,6 +104,14 @@ pub const IMMORTAL: u64 = 1 << 63;
 /// targets).
 pub const OBJECT_HEADER: u32 = 16;
 
+/// The size class of a heap block of `size` bytes, header included: the
+/// runtime carves blocks of up to 256 bytes from its own pages, in steps
+/// of 16 bytes, and every block of such a size comes from them (the
+/// runtime's `pool`). 0 for a larger block.
+pub fn size_class(size: u32) -> u32 {
+    if size <= 256 { size.div_ceil(16).max(1) } else { 0 }
+}
+
 /// The offsets in a list's block of its length and of its first element.
 pub const LIST_LEN: u32 = 16;
 /// The bits of a block's count that say whether anything but one strong
@@ -961,10 +969,12 @@ pub enum RuntimeFn {
     /// given the work list of the destruction it is part of: a block whose
     /// last reference goes joins that list directly (chapter 10.12).
     ReleaseInto,
-    /// `(block, list, depth, drop)`: `ReleaseInto` from a drop function, of
-    /// a field whose class is known exactly and has no `close()`. `drop`
-    /// is that class's drop function, or null when it holds nothing, and
-    /// `depth` how many drop functions deep the destruction is. The
+    /// `(block, list, depth, drop, class)`: `ReleaseInto` from a drop
+    /// function, of a field whose class is known exactly and has no
+    /// `close()`. `drop` is that class's drop function, or null when it
+    /// holds nothing, `depth` how many drop functions deep the destruction
+    /// is, and `class` the size class of its instances ([`size_class`]), 0
+    /// when they are too large to have one. The
     /// release backend destroys a block with one plain reference in
     /// place, calling `drop` directly, while the depth is small; anything
     /// else is `ReleaseInto` (chapter 10.12).
@@ -1101,6 +1111,31 @@ pub enum RuntimeFn {
     /// a type that can be part of a cycle (chapter 23.7). Without this
     /// call, which [`opt::components`] adds, the collector is left out.
     UseCycles,
+    /// `(list, index) -> value`: element `index` of a `List<Int>`'s block
+    /// read atomically, for the lock-free collections (chapter 28.4).
+    AtomicLoad,
+    /// `(list, index, value)`: an atomic store.
+    AtomicStore,
+    /// `(list, index, value) -> old`: an atomic exchange.
+    AtomicSwap,
+    /// `(list, index, expected, value) -> old`: compare and swap.
+    AtomicCas,
+    /// `(list, index, n) -> old`: an atomic add.
+    AtomicAdd,
+    /// `(block) -> word`: a reference kept in an atomic word, retained.
+    WordOf,
+    /// `(word) -> block`: the block a word names, retained.
+    WordRef,
+    /// `(word)`: give up a word's reference now.
+    WordRelease,
+    /// `(word)`: give it up once no operation can still hold the block.
+    WordRetire,
+    /// `()`: enter an operation of a lock-free collection.
+    EpochEnter,
+    /// `()`: leave it.
+    EpochLeave,
+    /// `() -> stripe`: this thread's stripe of a striped counter.
+    Stripe,
 }
 
 /// The bytes of a `shared class` instance's lock, before its fields.
@@ -1215,6 +1250,18 @@ impl RuntimeFn {
             RuntimeFn::EffectNew => "dovy_rt_effect_new",
             RuntimeFn::MainEnd => "dovy_rt_main_end",
             RuntimeFn::UseCycles => "dovy_rt_use_cycles",
+            RuntimeFn::AtomicLoad => "dovy_rt_atomic_load",
+            RuntimeFn::AtomicStore => "dovy_rt_atomic_store",
+            RuntimeFn::AtomicSwap => "dovy_rt_atomic_swap",
+            RuntimeFn::AtomicCas => "dovy_rt_atomic_cas",
+            RuntimeFn::AtomicAdd => "dovy_rt_atomic_add",
+            RuntimeFn::WordOf => "dovy_rt_word_of",
+            RuntimeFn::WordRef => "dovy_rt_word_ref",
+            RuntimeFn::WordRelease => "dovy_rt_word_release",
+            RuntimeFn::WordRetire => "dovy_rt_word_retire",
+            RuntimeFn::EpochEnter => "dovy_rt_epoch_enter",
+            RuntimeFn::EpochLeave => "dovy_rt_epoch_leave",
+            RuntimeFn::Stripe => "dovy_rt_stripe",
         }
     }
 
@@ -1264,7 +1311,7 @@ impl RuntimeFn {
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
-            RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr], None),
+            RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr, I64], None),
             RuntimeFn::WeakLoad => (&[Ptr], Some(Ptr)),
             RuntimeFn::FiberStart => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::FiberWait | RuntimeFn::FiberJoin => (&[Ptr], None),
@@ -1282,6 +1329,15 @@ impl RuntimeFn {
             | RuntimeFn::UseCycles
             | RuntimeFn::EffectNew
             | RuntimeFn::MainEnd => (&[], None),
+            RuntimeFn::AtomicLoad => (&[I64, I64], Some(I64)),
+            RuntimeFn::AtomicStore => (&[I64, I64, I64], None),
+            RuntimeFn::AtomicSwap | RuntimeFn::AtomicAdd => (&[I64, I64, I64], Some(I64)),
+            RuntimeFn::AtomicCas => (&[I64, I64, I64, I64], Some(I64)),
+            RuntimeFn::WordOf => (&[Ptr], Some(I64)),
+            RuntimeFn::WordRef => (&[I64], Some(Ptr)),
+            RuntimeFn::WordRelease | RuntimeFn::WordRetire => (&[I64], None),
+            RuntimeFn::EpochEnter | RuntimeFn::EpochLeave => (&[], None),
+            RuntimeFn::Stripe => (&[], Some(I64)),
             RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
             RuntimeFn::TimeoutArm => (&[I64], Some(I64)),
             RuntimeFn::TimeoutDisarm => (&[I64], None),

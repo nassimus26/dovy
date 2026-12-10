@@ -9,6 +9,15 @@
 //! only computes: names, literals, operators, `if` and `let`, so that no
 //! stage can see in what order the others ran. Its elements and its
 //! accumulator hold no reference, so nothing in the loop is counted.
+//!
+//! A failure is the one thing a stage shows of its order: stage by stage,
+//! the first stage that fails on any element fails the chain, where one
+//! loop meets the first element that fails any stage. With at most one
+//! part that can fail the two agree. With more, the loop sends its
+//! failures to a block that drops the failure and runs the chain again
+//! stage by stage, from the source already computed, which fails as
+//! written; the loop itself is unchanged. Before a `forEach`, whose
+//! action is seen, stages that can fail are not fused with it.
 
 use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
@@ -40,6 +49,9 @@ enum Stage {
 impl FnLower<'_, '_> {
     /// The call `e` as one loop, when it ends a chain that can be fused.
     pub(super) fn fused(&mut self, e: ExprId) -> Option<Val> {
+        if !self.stage_by_stage.is_empty() {
+            return None;
+        }
         let (name, recv, args) = self.list_call(e)?;
         let end = match (name, args.as_slice()) {
             ("fold", [init, op]) => End::Fold(*init, *op),
@@ -86,6 +98,15 @@ impl FnLower<'_, '_> {
         if !lambdas.iter().all(|&f| self.pure_lambda(f)) {
             return None;
         }
+        // The parts that can fail: with two or more, which failure ends
+        // the chain depends on the order.
+        let mut failing = lambdas.iter().filter(|&&f| self.fails(self.lambda_body(f))).count();
+        match end {
+            End::ForEach(_) if failing > 0 => return None,
+            End::Sum | End::SumOf(_) if self.ty(e) == Ty::INT => failing += 1,
+            _ => {}
+        }
+        let again = failing > 1;
         let plain = |f: &mut Self, t: Ty| !f.l.managed(t) && f.l.mty(t).is_some();
         let elem = self.l.list_elem(self.ty(source))?;
         let mut tys = vec![elem];
@@ -140,6 +161,17 @@ impl FnLower<'_, '_> {
             _ => self.int(0, acc_m),
         };
         self.assign(acc, Rvalue::Use(first));
+        // What the loop's failures go to, and what the chain run again
+        // does not compute twice: the source and the first accumulator.
+        let again = again.then(|| {
+            let init = self.temp(acc_m);
+            self.assign(init, Rvalue::Use(Operand::Copy(acc)));
+            let mut known = vec![(source, Val::Op(Operand::Copy(Place::local(block, MTy::Ptr))))];
+            if let End::Fold(i, _) = end {
+                known.push((i, Val::Op(Operand::Copy(init))));
+            }
+            (self.new_block(), known)
+        });
         // The list a collecting chain builds, with room for every element:
         // nothing else holds it, so adding never reallocates.
         let out = match end {
@@ -163,7 +195,12 @@ impl FnLower<'_, '_> {
         self.term_to(Terminator::Goto(head), head);
         let more = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(i), n, site));
         self.term_to(Terminator::Branch { cond: more, then: body, els: exit }, body);
+        // A cancellation is not a stage's failure: it leaves as it is.
         self.poll();
+        let outer = self.forced_unwind;
+        if let Some((b, _)) = &again {
+            self.forced_unwind = Some(*b);
+        }
         let elem_m = self.l.mty(elem)?;
         let place = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), Operand::Copy(i), elem)?;
         let mut current = self.temp(elem_m);
@@ -226,6 +263,36 @@ impl FnLower<'_, '_> {
         let one = self.int(1, MTy::I64);
         self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
         self.term_to(Terminator::Goto(head), exit);
+        self.forced_unwind = outer;
+        if let Some((failed, known)) = again {
+            let after = self.new_block();
+            self.term_to(Terminator::Goto(after), failed);
+            let exn = self.exn_local();
+            let f = Operand::Copy(Place::local(exn, MTy::Ptr));
+            self.push(crate::Stmt::Call {
+                dest: None,
+                callee: crate::Callee::Runtime(crate::RuntimeFn::Release),
+                args: vec![f],
+            });
+            self.stage_by_stage = known;
+            self.open_temps();
+            let v = self.expr_inner(e);
+            self.stage_by_stage.clear();
+            match out {
+                Some(slot) => {
+                    let ty = self.ty(e);
+                    let v = self.take(v, ty);
+                    self.release(Val::Op(Operand::Copy(slot)), ty);
+                    self.store(slot, v);
+                }
+                None => {
+                    let v = self.op(v, acc_m);
+                    self.assign(acc, Rvalue::Use(v));
+                }
+            }
+            self.close_temps();
+            self.term_to(Terminator::Goto(after), after);
+        }
         Some(match end {
             End::ForEach(_) => Val::None,
             End::Collect => Val::Op(Operand::Copy(out.expect("made above"))),
@@ -297,16 +364,53 @@ impl FnLower<'_, '_> {
         matches!(&self.body.expr(f).kind, ExprKind::Lambda { body, .. } if self.pure(*body))
     }
 
+    /// Whether the computation `e`, which is `pure`, can fail: integer
+    /// arithmetic that can overflow or divide by zero.
+    fn fails(&self, e: ExprId) -> bool {
+        let int = |x: ExprId| matches!(self.ty(x), Ty::Int(_));
+        match &self.body.expr(e).kind {
+            ExprKind::Lit(_) | ExprKind::Local(_) => false,
+            ExprKind::Unary(op, a) => (*op == hir::UnOp::Neg && int(*a)) || self.fails(*a),
+            ExprKind::Lift(a) => self.fails(*a),
+            ExprKind::Binary(op, a, b) => {
+                use hir::BinOp as B;
+                let here = int(*a)
+                    && match op {
+                        B::Add | B::Sub | B::Mul | B::Pow | B::MatMul => true,
+                        // A constant divisor other than 0 and -1 divides
+                        // every number; a constant count below the width
+                        // shifts every number.
+                        B::Div | B::Rem => {
+                            !matches!(self.body.expr(*b).kind, ExprKind::Lit(hir::Lit::Int(d)) if d != 0 && d != -1)
+                        }
+                        B::Shl | B::Shr => {
+                            !matches!(self.body.expr(*b).kind, ExprKind::Lit(hir::Lit::Int(d)) if (0..8).contains(&d))
+                        }
+                        _ => false,
+                    };
+                here || self.fails(*a) || self.fails(*b)
+            }
+            ExprKind::Logic(_, a, b) => self.fails(*a) || self.fails(*b),
+            ExprKind::If { cond, then, els } => {
+                self.fails(*cond) || self.fails(*then) || els.is_some_and(|x| self.fails(x))
+            }
+            ExprKind::Block { stmts, tail } => {
+                stmts.iter().any(|s| match s {
+                    hir::Stmt::Let { init: Some(i), .. } => self.fails(*i),
+                    hir::Stmt::Expr(x) => self.fails(*x),
+                    _ => true,
+                }) || tail.is_some_and(|t| self.fails(t))
+            }
+            _ => true,
+        }
+    }
+
     fn pure(&self, e: ExprId) -> bool {
         match &self.body.expr(e).kind {
             ExprKind::Lit(_) | ExprKind::Local(_) => true,
             ExprKind::Unary(_, a) | ExprKind::Lift(a) => self.pure(*a),
-            ExprKind::Binary(op, a, b) => {
-                // Division by zero fails; so do overflows, which every
-                // order of the stages meets at the same element.
-                let _ = op;
-                self.pure(*a) && self.pure(*b)
-            }
+            // These can fail: see `fails`.
+            ExprKind::Binary(_, a, b) => self.pure(*a) && self.pure(*b),
             ExprKind::Logic(_, a, b) => self.pure(*a) && self.pure(*b),
             ExprKind::If { cond, then, els } => {
                 self.pure(*cond) && self.pure(*then) && els.is_none_or(|x| self.pure(x))

@@ -97,6 +97,8 @@ Rust prevents data races with the `Send` and `Sync` traits. Dovy derives the sam
 
 *Today:* fibers, channels, `select`, cancellation and `shared class` are implemented, with the sharing checks.
 
+The lock-free collections of `sync` ([28.4](../spec/28-collections-and-streams.md#284-thread-safe-collections)) need one more piece: a reader may load a reference that a writer unlinks at the same moment. They keep their links in atomic words; a word holds a counted reference, a reader loads and retains it inside an *epoch*, and a writer that unlinks a word *retires* it rather than releasing it. The runtime releases a retired word two epochs later, once every thread that was inside an operation has left it, so a reader never retains freed memory, and the counts stay the only ownership there is.
+
 ### `Box`, the stack and escape analysis
 
 Rust puts everything on the stack unless it is boxed. Dovy stores values inline, in locals, fields and arrays, guaranteed, so a `List<Point>` is one flat buffer. Class instances go on the heap by default, and the compiler moves one to the stack when it proves the object never leaves its function ([10.2](../spec/10-memory.md#102-layout)). `Box<T>` exists for the rare case where a value must be shared by reference.

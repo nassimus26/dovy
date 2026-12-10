@@ -55,6 +55,10 @@ const ALLOCATE: i64 = 22;
 const STAT: i64 = 23;
 /// The allocator's use (`memory.stats()`), computed on the fiber.
 const MEMORY: i64 = 24;
+/// Ask for huge pages under a list's elements (`Bytes.allocate(size,
+/// hugePages = true)`): `a` is the list block's address and the byte
+/// count, in decimal; the result is "1" when the system took the advice.
+const HUGE_PAGES: i64 = 25;
 
 /// Flags added to an operation, in thousands: bytes rather than text, and
 /// direct I/O, whose transfers go through a buffer aligned to
@@ -238,7 +242,12 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     if a.contains(&0) || (matches!(op, RENAME) && b.contains(&0)) {
         job.status = INVALID_DATA * 10000;
     } else if op == MEMORY {
-        let mut first = true;
+        let (taken, stack) = fiber::memory_of_current();
+        job.push(b"fiber ");
+        job.push_int(taken as i64);
+        job.push(b" ");
+        job.push_int(stack as i64);
+        let mut first = false;
         crate::pool::stats(&mut |label: &[u8], v: i64| {
             if label != b" " && !first {
                 job.push(b"\n");
@@ -247,6 +256,9 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
             job.push(label);
             job.push_int(v);
         });
+    } else if op == HUGE_PAGES {
+        let advised = huge_pages(a);
+        job.push(if advised { b"1" } else { b"0" });
     } else if crate::crypto::owns(op) {
         // Computation, without waiting: on this fiber.
         crate::crypto::run(&mut job);
@@ -277,6 +289,41 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
         out.write(s);
     }
     fiber::set_fs_status(job.status);
+}
+
+/// Advise transparent huge pages for the whole 2 MiB pages inside the
+/// elements of the list block at the address in `text`: Linux only, where
+/// `madvise(MADV_HUGEPAGE)` asks the kernel to back them with huge pages
+/// as they are first touched. Elsewhere, and for buffers smaller than a
+/// huge page, nothing is done.
+fn huge_pages(text: &[u8]) -> bool {
+    let mut words = text.split(|b| *b == b' ').map(|w| {
+        w.iter()
+            .try_fold(0usize, |v, b| b.is_ascii_digit().then(|| v.wrapping_mul(10).wrapping_add(usize::from(b - b'0'))))
+    });
+    let (Some(Some(block)), Some(Some(len))) = (words.next(), words.next()) else { return false };
+    if block == 0 {
+        return false;
+    }
+    let start = block + crate::LIST_HEAD;
+    const HUGE: usize = 2 << 20;
+    let (from, to) = (start.next_multiple_of(HUGE), (start + len) / HUGE * HUGE);
+    if to <= from {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
+        }
+        // SAFETY: the range lies inside the list's elements, which the
+        // caller holds; advice changes no contents.
+        unsafe { madvise(from as *mut u8, to - from, 14) == 0 }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// The status of the fiber's last `dovy_rt_fs`.
@@ -688,11 +735,7 @@ mod imp {
                         return;
                     };
                     let mut buf = [0u8; 256];
-                    let r = if job.b.read() == b'l' {
-                        lstat(a, buf.as_mut_ptr())
-                    } else {
-                        stat(a, buf.as_mut_ptr())
-                    };
+                    let r = if job.b.read() == b'l' { lstat(a, buf.as_mut_ptr()) } else { stat(a, buf.as_mut_ptr()) };
                     if r != 0 {
                         job.status = failed();
                         return;

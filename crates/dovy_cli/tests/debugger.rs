@@ -115,16 +115,12 @@ impl Drop for Kill {
     }
 }
 
-#[test]
-#[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
-fn stops_on_a_line_and_shows_dovy_values() {
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("prog.dovy");
-    std::fs::write(&source, PROGRAM).unwrap();
-
+/// `dovy dap` started in `dir` and initialized, or None when this
+/// machine has no `lldb-dap`.
+fn start(dir: &std::path::Path) -> Option<(Session, Kill)> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .arg("dap")
-        .current_dir(dir.path())
+        .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -180,9 +176,20 @@ fn stops_on_a_line_and_shows_dovy_values() {
         BufReader::new(stderr).read_to_string(&mut err).unwrap();
         assert!(err.contains("lldb-dap was not found"), "dovy dap stopped: {err}");
         eprintln!("skipped: lldb-dap is not installed");
-        return;
+        return None;
     };
     assert_eq!(first["success"], true, "{first}");
+    Some((s, child))
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
+fn stops_on_a_line_and_shows_dovy_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("prog.dovy");
+    std::fs::write(&source, PROGRAM).unwrap();
+
+    let Some((mut s, child)) = start(dir.path()) else { return };
 
     s.send("launch", json!({ "program": source.display().to_string(), "cwd": dir.path().display().to_string() }));
     s.wait("initialized", |m| m["event"] == "initialized");
@@ -220,6 +227,49 @@ fn stops_on_a_line_and_shows_dovy_values() {
     assert!(main.contains(&("name".into(), "\"Dovy\"".into())), "{main:?}");
     assert!(main.contains(&("total".into(), "0".into())), "{main:?}");
 
+    s.send("disconnect", json!({ "terminateDebuggee": true }));
+    drop(s);
+    drop(child);
+}
+
+/// Fibers parked in a channel show as threads, each with its Dovy stack
+/// (chapter 20.3), beside the carriers lldb lists.
+#[test]
+#[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
+fn parked_fibers_show_as_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("fibers.dovy");
+    std::fs::write(
+        &source,
+        "fun waitFor(jobs: Channel<Int>): Int {\n    let job = jobs.receive() ?? 0\n    return job\n}\n\nfun stopHere(n: Int): Int = n + 1\n\nfun main() {\n    let jobs = Channel<Int>(capacity = 2)\n    let a = async { waitFor(jobs) }\n    let b = async { waitFor(jobs) }\n    sleep(50ms)\n    print(stopHere(1))\n    jobs.send(1)\n    jobs.send(2)\n    print(await a + await b)\n}\n",
+    )
+    .unwrap();
+    let Some((mut s, child)) = start(dir.path()) else { return };
+    s.send("launch", json!({ "program": source.display().to_string(), "cwd": dir.path().display().to_string() }));
+    s.wait("initialized", |m| m["event"] == "initialized");
+    let bps = s.request(
+        "setBreakpoints",
+        json!({ "source": { "path": source.display().to_string() }, "breakpoints": [{ "line": 6 }] }),
+    );
+    assert_eq!(bps["breakpoints"][0]["verified"], true, "{bps}\n{}", diagnose());
+    s.request("configurationDone", json!({}));
+    s.wait("stopped", |m| m["event"] == "stopped");
+    let threads = s.request("threads", json!({}));
+    let fibers: Vec<&Value> = threads["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("fiber ")))
+        .collect();
+    assert_eq!(fibers.len(), 2, "{threads}");
+    for fiber in fibers {
+        let stack = s.request("stackTrace", json!({ "threadId": fiber["id"] }));
+        let names: Vec<&str> =
+            stack["stackFrames"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+        assert!(names.contains(&"waitFor"), "{stack}");
+        let wait = stack["stackFrames"].as_array().unwrap().iter().find(|f| f["name"] == "waitFor").unwrap();
+        assert_eq!(wait["line"], 2, "{stack}");
+    }
     s.send("disconnect", json!({ "terminateDebuggee": true }));
     drop(s);
     drop(child);

@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Several tasks over shared layers (14.9, 27.8): one forward pass, each
+// task's gradients from its own backward pass, and gradient surgery
+// (PCGrad) when two tasks pull against each other.
+
+import tensor.{Tensor, tensor, randn}
+import ml.{Parameter, Sequential, Linear, Tanh, Adam, mse, gradients, projectConflicts}
+
+fun main() {
+    let shared = Sequential([Linear(3, 8, seed = 1), Tanh()])
+    let headA = Linear(8, 1, seed = 2)
+    let headB = Linear(8, 1, seed = 3)
+    let x: Tensor<f32> = randn([16, 3], seed = 4)
+    let ya = x.sum(1, keep = true)
+    let yb = (x * f32(0) - x).sum(1, keep = true) + f32(1)
+
+    // Two backward passes from one forward pass give the same gradients
+    // as two forward passes.
+    let h = shared.forward(x)
+    let la = mse(headA.forward(h), ya)
+    let lb = mse(headB.forward(h), yb)
+    let ga = gradients(shared, headA.backward(la.grad))
+    let gb = gradients(shared, headB.backward(lb.grad))
+    shared.forward(x)
+    let again = gradients(shared, headA.backward(mse(headA.forward(h), ya).grad))
+    print(ga.count)
+    print(ga[0].toList() == again[0].toList())
+    print(shared.parameters()[0].grad.toList().all { it == f32(0) })
+
+    // Surgery on two gradients that conflict: [1, 0] and [-1, 1] become
+    // [0.5, 0.5] and [0, 1], which sum to [0.5, 1.5].
+    let p = Parameter(tensor([f32(0), f32(0)], [2]))
+    let g1: Tensor<f32> = tensor([f32(1), f32(0)], [2])
+    let g2: Tensor<f32> = tensor([f32(-1), f32(1)], [2])
+    projectConflicts([p], [[g1], [g2]])
+    print(p.grad)
+    // Gradients that agree are summed unchanged.
+    let q = Parameter(tensor([f32(0), f32(0)], [2]))
+    projectConflicts([q], [[g1], [g1]])
+    print(q.grad)
+    projectConflicts(shared.parameters(), [ga, gb])
+    print(shared.parameters()[0].grad.shape)
+
+    // Training both heads with surgery lowers both losses.
+    var all = shared.parameters()
+    all.addAll(headA.parameters())
+    all.addAll(headB.parameters())
+    let adam = Adam(all, rate = f32(0.01))
+    for p in all {
+        p.zeroGrad()
+    }
+    let first = la.value + lb.value
+    var last = f32(0)
+    for step in 0..<150 {
+        let hidden = shared.forward(x)
+        let a = mse(headA.forward(hidden), ya)
+        let b = mse(headB.forward(hidden), yb)
+        let fromA = gradients(shared, headA.backward(a.grad))
+        let fromB = gradients(shared, headB.backward(b.grad))
+        projectConflicts(shared.parameters(), [fromA, fromB])
+        adam.step()
+        last = a.value + b.value
+    }
+    print(last < first / f32(10))
+}

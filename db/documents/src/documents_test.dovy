@@ -1,0 +1,219 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Documents end to end: inserting and reading, filters with operators and
+// arrays, sorting and paging, updates, indexes that queries use (and
+// unique ones), and documents changed in the same transaction as rows,
+// rolled back and isolated like them.
+
+import dovydb.*
+import fs
+import json
+import json.{JsonValue}
+
+fun openDocs(name: String): Database {
+    let dir = ".dovy-build/documents-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return match Database.open(dir) {
+        Ok(db) -> db
+        Err(e) -> fail(e.message)
+    }
+}
+
+fun doc(text: String): JsonValue = match json.parse(text) {
+    Ok(v) -> v
+    Err(e) -> fail("$text: ${e.message}")
+}
+
+internal fun Result<T, DbError>.need<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+internal fun Result<T, DbError>.state<T>(): String = match self {
+    Ok(_) -> "ok"
+    Err(e) -> e.sqlState
+}
+
+// The `name` of each document, in order.
+fun names(docs: List<JsonValue>): List<String> = docs.map { d ->
+    match d.get("name") {
+        JsonValue.Str(s) -> s
+        else -> "?"
+    }
+}
+
+fun people(t: Transaction): Collection {
+    let c = createCollection(Catalog([Tables(), Buckets(), Documents()]), t, "people").need()
+    for text in [
+        "{\"_id\": \"ada\", \"name\": \"Ada\", \"age\": 36, \"city\": \"London\", \"tags\": [\"math\", \"code\"], \"address\": {\"zip\": \"N1\"}}",
+        "{\"_id\": \"alan\", \"name\": \"Alan\", \"age\": 41, \"city\": \"London\", \"tags\": [\"code\"]}",
+        "{\"_id\": \"grace\", \"name\": \"Grace\", \"age\": 85, \"city\": \"New York\", \"tags\": [\"navy\", \"code\"], \"address\": {\"zip\": \"10001\"}}",
+        "{\"_id\": \"edsger\", \"name\": \"Edsger\", \"age\": 72.5, \"city\": \"Austin\"}",
+    ] {
+        _ = c.insert(t, doc(text)).need()
+    }
+    return c
+}
+
+test "documents are inserted, read, replaced and deleted" {
+    let db = openDocs("crud")
+    let t = db.begin()
+    let c = people(t)
+    assert (c.get(t, "ada").need()?.get("city") ?? JsonValue.Null) == JsonValue.Str("London")
+    let fresh = c.insert(t, doc("{\"name\": \"Barbara\"}")).need()
+    assert fresh != ""
+    assert (idOf(c.get(t, fresh).need() ?? JsonValue.Null) ?? "") == fresh
+    assert c.insert(t, doc("{\"_id\": \"ada\"}")).state() == "23505"
+    assert c.insert(t, doc("[1, 2]")).state() == "22023"
+    assert c.replace(t, "alan", doc("{\"name\": \"Alan\", \"age\": 42}")).need()
+    assert (c.get(t, "alan").need()?.get("age") ?? JsonValue.Null) == JsonValue.Integer(42)
+    assert (c.get(t, "alan").need()?.get("_id") ?? JsonValue.Null) == JsonValue.Str("alan")
+    assert c.delete(t, "alan").need()
+    assert not c.delete(t, "alan").need()
+    assert c.get(t, "alan").need() == null
+    assert c.count(t).need() == 4
+    t.commit().need()
+    // A second handle finds the collection in the catalog.
+    let r = db.begin()
+    let again = collection(Catalog([Tables(), Buckets(), Documents()]), r, "people").need()
+    assert again.count(r).need() == 4
+    assert collection(Catalog([Tables(), Buckets(), Documents()]), r, "nobody").state() == "42P01"
+    r.commit().need()
+    db.close()
+}
+
+test "filters, sorting and paging" {
+    let db = openDocs("filters")
+    let t = db.begin()
+    let c = people(t)
+    let byName = [("name", true)]
+    assert names(c.find(t, doc("{\"city\": \"London\"}"), byName).need()) == ["Ada", "Alan"]
+    assert names(c.find(t, doc("{\"age\": {\"\$gte\": 40, \"\$lt\": 80}}"), byName).need()) == ["Alan", "Edsger"]
+    assert names(c.find(t, doc("{\"tags\": \"code\"}"), byName).need()) == ["Ada", "Alan", "Grace"]
+    assert names(c.find(t, doc("{\"tags\": {\"\$in\": [\"navy\", \"math\"]}}"), byName).need()) == ["Ada", "Grace"]
+    assert names(c.find(t, doc("{\"address.zip\": \"10001\"}")).need()) == ["Grace"]
+    assert names(c.find(t, doc("{\"address\": {\"\$exists\": false}}"), byName).need()) == ["Alan", "Edsger"]
+    assert names(c.find(t, doc("{\"\$or\": [{\"age\": {\"\$gt\": 80}}, {\"city\": \"Austin\"}]}"), byName).need()) == ["Edsger", "Grace"]
+    assert names(c.find(t, doc("{\"city\": {\"\$ne\": \"London\"}, \"age\": {\"\$lt\": 80}}")).need()) == ["Edsger"]
+    // A string never compares with a number.
+    assert c.find(t, doc("{\"age\": {\"\$gt\": \"a\"}}")).need().isEmpty
+    assert names(c.find(t, doc("{}"), [("age", false)], skip = 1, limit = 2).need()) == ["Edsger", "Alan"]
+    assert names(c.find(t, doc("{}"), [("city", true), ("age", false)]).need()) == ["Edsger", "Alan", "Ada", "Grace"]
+    t.commit().need()
+    db.close()
+}
+
+test "updates change matching documents" {
+    let db = openDocs("updates")
+    let t = db.begin()
+    let c = people(t)
+    assert c.update(t, doc("{\"city\": \"London\"}"), doc("{\"\$inc\": {\"age\": 1}, \"\$set\": {\"address.country\": \"UK\"}}")).need() == 2
+    let ada = c.get(t, "ada").need() ?? JsonValue.Null
+    assert (ada.get("age") ?? JsonValue.Null) == JsonValue.Integer(37)
+    assert valuesAtPath(ada, "address.zip") == [JsonValue.Str("N1")]
+    assert valuesAtPath(ada, "address.country") == [JsonValue.Str("UK")]
+    assert c.update(t, doc("{\"_id\": \"grace\"}"), doc("{\"\$push\": {\"tags\": \"cobol\"}, \"\$unset\": {\"address\": \"\"}}")).need() == 1
+    assert names(c.find(t, doc("{\"tags\": \"cobol\"}")).need()) == ["Grace"]
+    assert c.find(t, doc("{\"address.zip\": \"10001\"}")).need().isEmpty
+    assert c.update(t, doc("{}"), doc("{\"\$set\": {\"_id\": \"x\"}}")).state() == "22023"
+    assert c.deleteWhere(t, doc("{\"age\": {\"\$gt\": 70}}")).need() == 2
+    assert c.count(t).need() == 2
+    t.commit().need()
+    db.close()
+}
+
+test "indexes on paths serve queries and stay in step" {
+    let db = openDocs("indexes")
+    let t = db.begin()
+    let c = people(t)
+    c.createIndex(t, "city").need()
+    c.createIndex(t, "age").need()
+    c.createIndex(t, "tags").need()
+    assert c.createIndex(t, "city").state() == "42P07"
+    let plan = c.explain(t, doc("{\"city\": \"London\"}")).need()
+    assert (plan.index ?? "") == "city"
+    assert plan.documentsRead == 2
+    assert names(c.find(t, doc("{\"city\": \"London\"}"), [("name", true)]).need()) == ["Ada", "Alan"]
+    // A range, and a range of reals and integers together.
+    assert c.explain(t, doc("{\"age\": {\"\$gt\": 50}}")).need().documentsRead == 2
+    assert names(c.find(t, doc("{\"age\": {\"\$gt\": 50}}"), [("age", true)]).need()) == ["Edsger", "Grace"]
+    assert names(c.find(t, doc("{\"age\": {\"\$gte\": 36, \"\$lte\": 41}}"), [("age", true)]).need()) == ["Ada", "Alan"]
+    // An array is indexed by its elements.
+    assert c.explain(t, doc("{\"tags\": \"navy\"}")).need().documentsRead == 1
+    assert names(c.find(t, doc("{\"tags\": {\"\$in\": [\"math\", \"navy\"]}}"), [("name", true)]).need()) == ["Ada", "Grace"]
+    // Writes keep the entries in step.
+    _ = c.update(t, doc("{\"_id\": \"alan\"}"), doc("{\"\$set\": {\"city\": \"Manchester\"}}")).need()
+    assert names(c.find(t, doc("{\"city\": \"London\"}")).need()) == ["Ada"]
+    assert names(c.find(t, doc("{\"city\": \"Manchester\"}")).need()) == ["Alan"]
+    _ = c.delete(t, "ada").need()
+    assert c.find(t, doc("{\"city\": \"London\"}")).need().isEmpty
+    assert c.explain(t, doc("{\"name\": \"Grace\"}")).need().index == null
+    c.dropIndex(t, "city").need()
+    assert c.explain(t, doc("{\"city\": \"Austin\"}")).need().index == null
+    assert c.dropIndex(t, "city").state() == "42704"
+    t.commit().need()
+    db.close()
+}
+
+test "unique indexes refuse a second value" {
+    let db = openDocs("unique")
+    let t = db.begin()
+    let c = createCollection(Catalog([Tables(), Buckets(), Documents()]), t, "users").need()
+    _ = c.insert(t, doc("{\"email\": \"a@x\"}")).need()
+    _ = c.insert(t, doc("{\"email\": \"a@x\"}")).need()
+    assert c.createIndex(t, "email", unique = true).state() == "23505"
+    _ = c.deleteWhere(t, doc("{}")).need()
+    c.createIndex(t, "email", unique = true).need()
+    let id = c.insert(t, doc("{\"email\": \"a@x\"}")).need()
+    assert c.insert(t, doc("{\"email\": \"a@x\"}")).state() == "23505"
+    // Replacing a document by itself keeps its own value.
+    assert c.replace(t, id, doc("{\"email\": \"a@x\", \"name\": \"A\"}")).need()
+    // A refused write leaves the indexes as they were.
+    let other = c.insert(t, doc("{\"email\": \"b@x\"}")).need()
+    assert c.replace(t, other, doc("{\"email\": \"a@x\"}")).state() == "23505"
+    assert c.find(t, doc("{\"email\": \"b@x\"}")).need().count == 1
+    assert c.explain(t, doc("{\"email\": \"b@x\"}")).need().documentsRead == 1
+    t.commit().need()
+    db.close()
+}
+
+test "documents and rows share transactions" {
+    let db = openDocs("mixed")
+    let catalog = Catalog([Tables(), Buckets(), Documents()])
+    let setup = db.begin()
+    let orders = catalog.createTable(setup, "orders", [Column("id", ColumnType.Integer), Column("amount", ColumnType.Float)]).need()
+    let c = createCollection(catalog, setup, "carts").need()
+    setup.commit().need()
+    // A transaction that writes both and rolls back leaves neither.
+    let undone = db.begin()
+    _ = orders.insert(undone, [Datum.I(1), Datum.F(9.5)]).need()
+    _ = c.insert(undone, doc("{\"_id\": \"c1\", \"items\": 3}")).need()
+    undone.rollback()
+    let check = db.begin()
+    assert orders.scan(check).need().0.isEmpty
+    assert c.get(check, "c1").need() == null
+    check.commit().need()
+    // One that commits keeps both; a snapshot taken before sees neither.
+    let before = db.begin(Isolation.RepeatableRead)
+    assert c.count(before).need() == 0
+    let done = db.begin()
+    _ = orders.insert(done, [Datum.I(2), Datum.F(3.0)]).need()
+    _ = c.insert(done, doc("{\"_id\": \"c2\", \"items\": 1}")).need()
+    done.commit().need()
+    assert c.count(before).need() == 0
+    before.commit().need()
+    let after = db.begin()
+    assert orders.scan(after).need().0.count == 1
+    assert c.count(after).need() == 1
+    after.commit().need()
+    // Two transactions changing one document: the second writer waits for
+    // the first's row lock, then fails at repeatable read.
+    let a = db.begin(Isolation.RepeatableRead)
+    let b = db.begin(Isolation.RepeatableRead)
+    assert c.replace(a, "c2", doc("{\"items\": 2}")).need()
+    a.commit().need()
+    assert c.replace(b, "c2", doc("{\"items\": 5}")).state() == "40001"
+    b.rollback()
+    db.close()
+}

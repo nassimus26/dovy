@@ -1,0 +1,812 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Tensor<T>` on the CPU (chapter 14.7): an n-dimensional array of `f32`,
+// `f64` or `Int` with copy-on-write storage, strided views (a transpose
+// or a slice copies nothing), broadcasting, the arithmetic operators,
+// `@` for the matrix product, reductions along an axis and the functions
+// a network needs (`exp`, `relu`, `softmax`). Element-wise work and the
+// matrix product run on `Simd` lanes when the operands are contiguous.
+// Fusion, GPUs and the MLIR backend come later (Phase 5); this is the
+// type they build on, with the same API.
+//
+// Tensors are made by the package's functions (`tensor`, `matrix`,
+// `zeros`, `randn`...), which know the element type: each tensor carries
+// its `Kind`, the conversions its methods need, until compile-time
+// reflection works inside generic types and they become `Tensor.zeros`.
+
+@Foreign
+unsafe fun exp(x: f64): f64
+@Foreign
+unsafe fun log(x: f64): f64
+@Foreign
+unsafe fun tanh(x: f64): f64
+@Foreign
+unsafe fun cos(x: f64): f64
+@Foreign
+unsafe fun sin(x: f64): f64
+
+// The C library's functions under names no method hides; `ml` uses them
+// too, since a foreign function is declared once per program.
+pub fun expOf(x: f64): f64 = unsafe { exp(x) }
+pub fun logOf(x: f64): f64 = unsafe { log(x) }
+pub fun tanhOf(x: f64): f64 = unsafe { tanh(x) }
+pub fun cosOf(x: f64): f64 = unsafe { cos(x) }
+
+// The lanes of the vector loops: `Simd<T, 8>`.
+const LANES = 8
+
+// What a tensor's methods need to know of its element type.
+pub value Kind<T>(
+    internal name: String,
+    internal zero: T,
+    internal one: T,
+    internal toFloat: shared (T) -> f64,
+    internal fromFloat: shared (f64) -> T,
+)
+
+// The kind of `T`: `f32`, `f64` or `Int`.
+pub fun kindOf<T>(): Kind<T> {
+    comptime if T.name == "f32" {
+        return Kind("f32", f32(0), f32(1), { x -> f64(x) }, { x -> f32(x) })
+    } else if T.name == "f64" {
+        return Kind("f64", 0.0, 1.0, { x -> x }, { x -> x })
+    } else if T.name == "Int" {
+        return Kind("Int", 0, 1, { x -> f64(x) }, { x -> Int(x) })
+    }
+    fail("a Tensor holds f32, f64 or Int, not ${T.name}")
+}
+
+// --- Making tensors ---
+
+// `values`, read in row-major order, with `shape`.
+pub fun tensor<T: Add + Sub + Mul + Div + Ord>(values: List<T>, shape: List<Int>): Tensor<T> {
+    if product(shape) != values.count {
+        fail("tensor: ${values.count} values cannot have the shape ${shape}")
+    }
+    return Tensor(values, shape, rowMajor(shape), 0, kindOf())
+}
+
+// A tensor of one dimension.
+pub fun vector<T: Add + Sub + Mul + Div + Ord>(values: List<T>): Tensor<T> =
+    Tensor(values, [values.count], [1], 0, kindOf())
+
+// The rows of a matrix; every row has the same length.
+pub fun matrix<T: Add + Sub + Mul + Div + Ord>(rows: List<List<T>>): Tensor<T> {
+    let cols = if rows.count == 0 { 0 } else { rows[0].count }
+    var values: List<T> = []
+    values.reserve(rows.count * cols)
+    for row in rows {
+        if row.count != cols {
+            fail("matrix: rows of ${cols} and ${row.count} elements")
+        }
+        values.addAll(row)
+    }
+    return Tensor(values, [rows.count, cols], [cols, 1], 0, kindOf())
+}
+
+// A single number, a tensor of rank 0.
+pub fun scalar<T: Add + Sub + Mul + Div + Ord>(value: T): Tensor<T> = Tensor([value], [], [], 0, kindOf())
+
+pub fun full<T: Add + Sub + Mul + Div + Ord>(shape: List<Int>, value: T): Tensor<T> =
+    Tensor(repeated(value, product(shape)), shape, rowMajor(shape), 0, kindOf())
+
+pub fun zeros<T: Add + Sub + Mul + Div + Ord>(shape: List<Int>): Tensor<T> {
+    let k: Kind<T> = kindOf()
+    return Tensor(repeated(k.zero, product(shape)), shape, rowMajor(shape), 0, k)
+}
+
+pub fun ones<T: Add + Sub + Mul + Div + Ord>(shape: List<Int>): Tensor<T> {
+    let k: Kind<T> = kindOf()
+    return Tensor(repeated(k.one, product(shape)), shape, rowMajor(shape), 0, k)
+}
+
+// `0, 1, ..., n - 1`.
+pub fun arange<T: Add + Sub + Mul + Div + Ord>(n: Int): Tensor<T> {
+    let k: Kind<T> = kindOf()
+    var values: List<T> = []
+    values.reserve(n)
+    for i in 0..<n {
+        values.add(k.fromFloat(f64(i)))
+    }
+    return Tensor(values, [n], [1], 0, k)
+}
+
+// The identity matrix of size `n`.
+pub fun eye<T: Add + Sub + Mul + Div + Ord>(n: Int): Tensor<T> {
+    let k: Kind<T> = kindOf()
+    var values = repeated(k.zero, n * n)
+    for i in 0..<n {
+        values[i * n + i] = k.one
+    }
+    return Tensor(values, [n, n], [n, 1], 0, k)
+}
+
+// Samples of the standard normal distribution, from `seed`: the same seed
+// gives the same tensor on every machine.
+pub fun randn<T: Add + Sub + Mul + Div + Ord>(shape: List<Int>, seed: Int = 0): Tensor<T> {
+    let k: Kind<T> = kindOf()
+    let n = product(shape)
+    var values: List<T> = []
+    values.reserve(n)
+    let random = XorShift(seed)
+    while values.count < n {
+        // Box-Muller: two samples from two uniform numbers.
+        let u = random.unit()
+        let v = random.unit()
+        let r = (-2.0 * unsafe { log(u) }).sqrt()
+        let a = 6.283185307179586 * v
+        values.add(k.fromFloat(r * unsafe { cos(a) }))
+        if values.count < n {
+            values.add(k.fromFloat(r * unsafe { sin(a) }))
+        }
+    }
+    return Tensor(values, shape, rowMajor(shape), 0, k)
+}
+
+// Samples of the uniform distribution on `[low, high)`.
+pub fun uniform<T: Add + Sub + Mul + Div + Ord>(shape: List<Int>, low: f64 = 0.0, high: f64 = 1.0, seed: Int = 0): Tensor<T> {
+    let k: Kind<T> = kindOf()
+    let n = product(shape)
+    var values: List<T> = []
+    values.reserve(n)
+    let random = XorShift(seed)
+    for i in 0..<n {
+        values.add(k.fromFloat(low + (high - low) * random.unit()))
+    }
+    return Tensor(values, shape, rowMajor(shape), 0, k)
+}
+
+pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
+    internal data: List<T>,
+    internal dims: List<Int>,
+    internal steps: List<Int>,
+    internal start: Int,
+    internal kind: Kind<T>,
+) : Add, Sub, Mul, Div, Neg, MatMul, Add<T, Tensor<T>>, Sub<T, Tensor<T>>, Mul<T, Tensor<T>>, Div<T, Tensor<T>> {
+
+    // --- Shape ---
+
+    pub get shape: List<Int> = dims
+    pub get rank: Int = dims.count
+    // The number of elements.
+    pub get count: Int = product(dims)
+
+    // Whether the elements are in row-major order without gaps, so loops
+    // can run over `data` directly.
+    pub get isContiguous: Bool = steps == rowMajor(dims)
+
+    // The element at `index`, one number per dimension.
+    pub fun at(index: List<Int>): T = data[offset(index)]
+
+    // The only element of a tensor of one element.
+    pub fun item(): T {
+        if count != 1 {
+            fail("item() needs one element; the shape is ${dims}")
+        }
+        return data[start]
+    }
+
+    // The elements in row-major order, as a new list.
+    pub fun toList(): List<T> {
+        if isContiguous {
+            return segment(data, start, start + count)
+        }
+        var out: List<T> = []
+        out.reserve(count)
+        let index = Odometer(dims)
+        while index.more {
+            out.add(data[start + index.dot(steps)])
+            index.advance()
+        }
+        return out
+    }
+
+    // The rows of a matrix as lists.
+    pub fun toRows(): List<List<T>> {
+        if rank != 2 {
+            fail("toRows() needs a matrix; the shape is ${dims}")
+        }
+        let all = toList()
+        var rows: List<List<T>> = []
+        for i in 0..<dims[0] {
+            rows.add(segment(all, i * dims[1], (i + 1) * dims[1]))
+        }
+        return rows
+    }
+
+    // The same elements laid out in row-major order; `self` when they
+    // already are.
+    pub fun contiguous(): Tensor<T> = if isContiguous { self } else { Tensor(toList(), dims, rowMajor(dims), 0, kind) }
+
+    // The same elements with another shape of the same size; one
+    // dimension may be `-1`, worked out from the others.
+    pub fun reshaped(shape: List<Int>): Tensor<T> {
+        var wanted = shape
+        var known = 1
+        var unknown = -1
+        for (i, d) in shape.indexed() {
+            if d == -1 {
+                unknown = i
+            } else {
+                known *= d
+            }
+        }
+        if unknown >= 0 {
+            wanted[unknown] = if known == 0 { 0 } else { count / known }
+        }
+        if product(wanted) != count {
+            fail("cannot reshape ${dims} to ${shape}")
+        }
+        let c = contiguous()
+        return Tensor(c.data, wanted, rowMajor(wanted), c.start, kind)
+    }
+
+    // The axes in reverse order; for a matrix, the transpose. A view.
+    pub get t: Tensor<T> = Tensor(data, dims.reversed(), steps.reversed(), start, kind)
+
+    // The axes `a` and `b` swapped. A view.
+    pub fun transposed(a: Int = -2, b: Int = -1): Tensor<T> {
+        let i = axis(a)
+        let j = axis(b)
+        var d = dims
+        var s = steps
+        d[i] = dims[j]
+        d[j] = dims[i]
+        s[i] = steps[j]
+        s[j] = steps[i]
+        return Tensor(data, d, s, start, kind)
+    }
+
+    // Elements `from..<until` along `along`. A view.
+    pub fun slice(along: Int, from: Int, until: Int): Tensor<T> {
+        let a = axis(along)
+        if from < 0 or until > dims[a] or from > until {
+            fail("slice ${from}..<${until} is outside 0..<${dims[a]} on axis ${a}")
+        }
+        var d = dims
+        d[a] = until - from
+        return Tensor(data, d, steps, start + from * steps[a], kind)
+    }
+
+    // Row `i` of the first axis, with one dimension less. A view.
+    pub fun row(i: Int): Tensor<T> {
+        if rank == 0 or i < 0 or i >= dims[0] {
+            fail("row ${i} is outside a tensor of shape ${dims}")
+        }
+        return Tensor(data, segment(dims, 1, dims.count), segment(steps, 1, steps.count), start + i * steps[0], kind)
+    }
+
+    // The rows of the first axis at `indices`, in their order, copied:
+    // `x.rows([2, 0])` stacks row 2 then row 0. Batches and embeddings
+    // gather with it.
+    pub fun rows(indices: List<Int>): Tensor<T> {
+        if rank == 0 {
+            fail("rows of a tensor of rank 0")
+        }
+        let c = contiguous()
+        let size = if dims[0] == 0 { 0 } else { count / dims[0] }
+        var out: List<T> = []
+        out.reserve(indices.count * size)
+        for i in indices {
+            if i < 0 or i >= dims[0] {
+                fail("row ${i} is outside a tensor of shape ${dims}")
+            }
+            let from = c.start + i * size
+            for k in 0..<size {
+                out.add(c.data[from + k])
+            }
+        }
+        var d = dims
+        d[0] = indices.count
+        return Tensor(out, d, rowMajor(d), 0, kind)
+    }
+
+    // --- Element-wise ---
+
+    // `f` applied to every element.
+    pub fun map(f: (T) -> T): Tensor<T> {
+        let values = toList()
+        var out: List<T> = []
+        out.reserve(values.count)
+        for x in values {
+            out.add(f(x))
+        }
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
+
+    // `f` of the elements of `self` and `other` at the same place, after
+    // broadcasting both to one shape.
+    pub fun zip(other: Tensor<T>, f: (T, T) -> T): Tensor<T> {
+        let shape = broadcast(dims, other.dims)
+        let a = expandedSteps(dims, steps, shape)
+        let b = expandedSteps(other.dims, other.steps, shape)
+        var out: List<T> = []
+        out.reserve(product(shape))
+        let index = Odometer(shape)
+        while index.more {
+            out.add(f(data[start + index.dot(a)], other.data[other.start + index.dot(b)]))
+            index.advance()
+        }
+        return Tensor(out, shape, rowMajor(shape), 0, kind)
+    }
+
+    pub fun add(other: Tensor<T>): Tensor<T> = combine(other, 0)
+    pub fun sub(other: Tensor<T>): Tensor<T> = combine(other, 1)
+    pub fun mul(other: Tensor<T>): Tensor<T> = combine(other, 2)
+    pub fun div(other: Tensor<T>): Tensor<T> = combine(other, 3)
+    pub fun add(other: T): Tensor<T> = withScalar(other, 0)
+    pub fun sub(other: T): Tensor<T> = withScalar(other, 1)
+    pub fun mul(other: T): Tensor<T> = withScalar(other, 2)
+    pub fun div(other: T): Tensor<T> = withScalar(other, 3)
+    pub fun neg(): Tensor<T> = withScalar(kind.zero - kind.one, 2)
+
+    // `max(x, 0)` for every element.
+    pub fun relu(): Tensor<T> {
+        let zero = kind.zero
+        return map({ x -> if x > zero { x } else { zero } })
+    }
+
+    // The exponential of every element.
+    pub fun exp(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(expOf(k.toFloat(x))) })
+    }
+
+    // The natural logarithm of every element.
+    pub fun log(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(logOf(k.toFloat(x))) })
+    }
+
+    // The hyperbolic tangent of every element.
+    pub fun tanh(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(tanhOf(k.toFloat(x))) })
+    }
+
+    // The square root of every element.
+    pub fun sqrt(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(k.toFloat(x).sqrt()) })
+    }
+
+    // --- Reductions ---
+
+    // The sum of all elements, or the sums along `axis`, which goes away
+    // unless `keep` leaves it with size 1. A sum of everything is a
+    // tensor of rank 0: `.item()` gives the number.
+    pub fun sum(axis: Int? = null, keep: Bool = false): Tensor<T> {
+        if axis == null {
+            return Tensor([total(toList(), kind.zero)], whole(keep), whole(keep), 0, kind)
+        }
+        return reduce(axis, keep, kind.zero, { a, b -> a + b })
+    }
+
+    // The mean of all elements, or along `axis`.
+    pub fun mean(axis: Int? = null, keep: Bool = false): Tensor<T> {
+        let n = if axis == null { count } else { dims[self.axis(axis)] }
+        return sum(axis, keep) / kind.fromFloat(f64(n))
+    }
+
+    // The largest element, or the largest along `axis`.
+    pub fun max(axis: Int? = null, keep: Bool = false): Tensor<T> = extreme(axis, keep, true)
+
+    // The smallest element, or the smallest along `axis`.
+    pub fun min(axis: Int? = null, keep: Bool = false): Tensor<T> = extreme(axis, keep, false)
+
+    // Where the largest element is along `along`, as indices.
+    pub fun argmax(along: Int = -1): Tensor<Int> {
+        let a = axis(along)
+        if dims[a] == 0 {
+            fail("argmax along an empty axis")
+        }
+        var outer = dims
+        outer[a] = 1
+        var out: List<Int> = []
+        out.reserve(product(outer))
+        let index = Odometer(outer)
+        while index.more {
+            let base = start + index.dot(steps)
+            var best = data[base]
+            var at = 0
+            for i in 1..<dims[a] {
+                let x = data[base + i * steps[a]]
+                if x > best {
+                    best = x
+                    at = i
+                }
+            }
+            out.add(at)
+            index.advance()
+        }
+        var shape = dims
+        shape.removeAt(a)
+        return tensor(out, shape)
+    }
+
+    // `exp(x) / sum(exp(x))` along `along`, after subtracting the largest
+    // element, so large inputs do not overflow.
+    pub fun softmax(along: Int = -1): Tensor<T> {
+        let a = axis(along)
+        let e = (self - max(a, keep = true)).exp()
+        return e / e.sum(a, keep = true)
+    }
+
+    // --- Matrix product ---
+
+    // `self @ other`: matrices (`[m, k] @ [k, n]`), a matrix and a vector,
+    // two vectors, or stacks of matrices whose leading dimensions
+    // broadcast.
+    pub fun matmul(other: Tensor<T>): Tensor<T> {
+        if rank == 0 or other.rank == 0 {
+            fail("@ needs at least one dimension on each side: ${dims} @ ${other.dims}")
+        }
+        if rank == 1 and other.rank == 1 {
+            return (self * other).sum()
+        }
+        if rank == 1 {
+            let r = reshaped([1, count]).matmul(other)
+            var shape = segment(other.dims, 0, other.rank - 2)
+            shape.add(other.dims[other.rank - 1])
+            return r.reshaped(shape)
+        }
+        if other.rank == 1 {
+            return matmul(other.reshaped([other.count, 1])).reshaped(segment(dims, 0, rank - 1))
+        }
+        let m = dims[rank - 2]
+        let k = dims[rank - 1]
+        let n = other.dims[other.rank - 1]
+        if other.dims[other.rank - 2] != k {
+            fail("@ needs the inner dimensions to match: ${dims} @ ${other.dims}")
+        }
+        let batch = broadcast(segment(dims, 0, rank - 2), segment(other.dims, 0, other.rank - 2))
+        var left = batch
+        left.add(m)
+        left.add(k)
+        var right = batch
+        right.add(k)
+        right.add(n)
+        var shape = batch
+        shape.add(m)
+        shape.add(n)
+        let a = expandTo(left).contiguous()
+        let b = other.expandTo(right).contiguous()
+        let stacks = product(batch)
+        var c = repeated(kind.zero, stacks * m * n)
+        for s in 0..<stacks {
+            gemm(a.data, a.start + s * m * k, b.data, b.start + s * k * n, &c, s * m * n, m, k, n)
+        }
+        return Tensor(c, shape, rowMajor(shape), 0, kind)
+    }
+
+    // --- Text ---
+
+    pub fun show(): String {
+        if rank == 0 {
+            return "${data[start]}"
+        }
+        return "Tensor${dims}(${nested(0, start)})"
+    }
+
+    // --- Internals ---
+
+    fun axis(a: Int): Int {
+        let i = if a < 0 { dims.count + a } else { a }
+        if i < 0 or i >= dims.count {
+            fail("axis ${a} is outside a tensor of rank ${dims.count}")
+        }
+        return i
+    }
+
+    fun offset(index: List<Int>): Int {
+        if index.count != dims.count {
+            fail("an index of ${index.count} numbers for a tensor of rank ${dims.count}")
+        }
+        var at = start
+        for (d, i) in index.indexed() {
+            if i < 0 or i >= dims[d] {
+                fail("index ${i} is outside 0..<${dims[d]} on axis ${d}")
+            }
+            at += i * steps[d]
+        }
+        return at
+    }
+
+    // The shape of a reduction of every axis: none, or all of size 1.
+    fun whole(keep: Bool): List<Int> = if keep { repeated(1, dims.count) } else { [] }
+
+    // A view with `shape`, which `dims` broadcasts to: repeated axes get a
+    // step of 0.
+    fun expandTo(shape: List<Int>): Tensor<T> = Tensor(data, shape, expandedSteps(dims, steps, shape), start, kind)
+
+    fun extreme(axis: Int?, keep: Bool, largest: Bool): Tensor<T> {
+        let pick = { x: T, y: T -> if (if largest { y > x } else { y < x }) { y } else { x } }
+        if axis == null {
+            let values = toList()
+            if values.count == 0 {
+                fail("max() and min() need an element")
+            }
+            var best = values[0]
+            for x in values {
+                best = pick(best, x)
+            }
+            return Tensor([best], whole(keep), whole(keep), 0, kind)
+        }
+        if dims[self.axis(axis)] == 0 {
+            fail("max() and min() along an empty axis")
+        }
+        return reduce(axis, keep, kind.zero, pick)
+    }
+
+    // `f` folded along `along`, from the first element (or `empty` when the
+    // axis has none).
+    fun reduce(along: Int, keep: Bool, empty: T, f: (T, T) -> T): Tensor<T> {
+        let a = axis(along)
+        var outer = dims
+        outer[a] = 1
+        var out: List<T> = []
+        out.reserve(product(outer))
+        let index = Odometer(outer)
+        while index.more {
+            let base = start + index.dot(steps)
+            var acc = if dims[a] > 0 { data[base] } else { empty }
+            for i in 1..<dims[a] {
+                acc = f(acc, data[base + i * steps[a]])
+            }
+            out.add(acc)
+            index.advance()
+        }
+        var shape = outer
+        if not keep {
+            shape.removeAt(a)
+        }
+        return Tensor(out, shape, rowMajor(shape), 0, kind)
+    }
+
+    // `self op other` for the four arithmetic operators, on lanes when
+    // both are contiguous with one shape.
+    fun combine(other: Tensor<T>, op: Int): Tensor<T> {
+        if dims == other.dims and isContiguous and other.isContiguous {
+            let x = segment(data, start, start + count)
+            let y = segment(other.data, other.start, other.start + count)
+            return Tensor(lanewise(x, y, op, kind.zero), dims, rowMajor(dims), 0, kind)
+        }
+        return zip(other, { x, y -> apply(op, x, y) })
+    }
+
+    fun withScalar(k: T, op: Int): Tensor<T> {
+        let values = toList()
+        var out: List<T> = []
+        out.reserve(values.count)
+        for x in values {
+            out.add(apply(op, x, k))
+        }
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
+
+    fun nested(along: Int, at: Int): String {
+        var parts: List<String> = []
+        for i in 0..<dims[along] {
+            let here = at + i * steps[along]
+            parts.add(if along == dims.count - 1 { "${data[here]}" } else { nested(along + 1, here) })
+        }
+        return "[" + parts.join(", ") + "]"
+    }
+}
+
+// --- Helpers ---
+
+fun product(shape: List<Int>): Int {
+    var n = 1
+    for d in shape {
+        if d < 0 {
+            fail("a dimension cannot be negative: ${shape}")
+        }
+        n *= d
+    }
+    return n
+}
+
+fun repeated<T>(value: T, n: Int): List<T> {
+    var out: List<T> = []
+    out.reserve(n)
+    for i in 0..<n {
+        out.add(value)
+    }
+    return out
+}
+
+// Elements `from..<until` of `list`, copied.
+fun segment<T>(list: List<T>, from: Int, until: Int): List<T> {
+    var out: List<T> = []
+    out.reserve(until - from)
+    for i in from..<until {
+        out.add(list[i])
+    }
+    return out
+}
+
+// The steps of a row-major layout of `shape`.
+fun rowMajor(shape: List<Int>): List<Int> {
+    var steps = repeated(0, shape.count)
+    var step = 1
+    var i = shape.count - 1
+    while i >= 0 {
+        steps[i] = step
+        step *= shape[i]
+        i -= 1
+    }
+    return steps
+}
+
+// The shape two shapes broadcast to (NumPy's rule): aligned from the
+// right, each pair equal or one of them 1.
+fun broadcast(a: List<Int>, b: List<Int>): List<Int> {
+    let n = if a.count > b.count { a.count } else { b.count }
+    var out: List<Int> = []
+    for i in 0..<n {
+        let x = if i < n - a.count { 1 } else { a[i - (n - a.count)] }
+        let y = if i < n - b.count { 1 } else { b[i - (n - b.count)] }
+        if x != y and x != 1 and y != 1 {
+            fail("shapes ${a} and ${b} do not broadcast")
+        }
+        out.add(if x == 1 { y } else { x })
+    }
+    return out
+}
+
+// The steps that read a tensor of `dims` and `steps` as one of `shape`,
+// which `dims` broadcasts to.
+fun expandedSteps(dims: List<Int>, steps: List<Int>, shape: List<Int>): List<Int> {
+    let pad = shape.count - dims.count
+    if pad < 0 {
+        fail("${dims} cannot broadcast to ${shape}")
+    }
+    var out: List<Int> = []
+    for i in 0..<shape.count {
+        if i < pad {
+            out.add(0)
+        } else if dims[i - pad] == shape[i] {
+            out.add(steps[i - pad])
+        } else if dims[i - pad] == 1 {
+            out.add(0)
+        } else {
+            fail("${dims} cannot broadcast to ${shape}")
+        }
+    }
+    return out
+}
+
+fun apply<T: Add + Sub + Mul + Div>(op: Int, x: T, y: T): T = match op {
+    0 -> x + y
+    1 -> x - y
+    2 -> x * y
+    else -> x / y
+}
+
+// The sum of `values`, eight lanes at a time.
+fun total<T: Add + Sub + Mul + Div>(values: List<T>, zero: T): T {
+    var i = 0
+    var acc = zero
+    if values.count >= LANES {
+        var lanes: Simd<T, 8> = Simd.load(values, 0)
+        i = LANES
+        while i + LANES <= values.count {
+            let v: Simd<T, 8> = Simd.load(values, i)
+            lanes = lanes + v
+            i += LANES
+        }
+        acc = lanes.sum()
+    }
+    while i < values.count {
+        acc = acc + values[i]
+        i += 1
+    }
+    return acc
+}
+
+// `a[i] op b[i]` for every `i`, eight lanes at a time.
+fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T): List<T> {
+    let n = a.count
+    var out = repeated(zero, n)
+    var i = 0
+    while i + LANES <= n {
+        let u: Simd<T, 8> = Simd.load(a, i)
+        let v: Simd<T, 8> = Simd.load(b, i)
+        let r = match op {
+            0 -> u + v
+            1 -> u - v
+            2 -> u * v
+            else -> u / v
+        }
+        out.store(i, r)
+        i += LANES
+    }
+    while i < n {
+        out[i] = apply(op, a[i], b[i])
+        i += 1
+    }
+    return out
+}
+
+// `c[m, n] += a[m, k] @ b[k, n]`, row-major, from the offsets given, in
+// the i-k-j order: the innermost loop runs along rows of `b` and `c` in
+// lanes of eight.
+fun gemm<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    ao: Int,
+    b: List<T>,
+    bo: Int,
+    c: inout List<T>,
+    co: Int,
+    m: Int,
+    k: Int,
+    n: Int,
+) {
+    let full = n - n % LANES
+    for i in 0..<m {
+        let row = co + i * n
+        for p in 0..<k {
+            let x = a[ao + i * k + p]
+            let s: Simd<T, 8> = Simd.splat(x)
+            let brow = bo + p * n
+            var j = 0
+            while j < full {
+                let bv: Simd<T, 8> = Simd.load(b, brow + j)
+                let cv: Simd<T, 8> = Simd.load(c, row + j)
+                c.store(row + j, cv + bv * s)
+                j += LANES
+            }
+            while j < n {
+                c[row + j] = c[row + j] + x * b[brow + j]
+                j += 1
+            }
+        }
+    }
+}
+
+// Counts through every index of a shape in row-major order.
+class Odometer(dims: List<Int>) {
+    internal var index: List<Int> = repeated(0, dims.count)
+    internal var more: Bool = not dims.any { it == 0 }
+
+    // `index · steps`.
+    internal fun dot(steps: List<Int>): Int {
+        var at = 0
+        for (d, i) in index.indexed() {
+            at += i * steps[d]
+        }
+        return at
+    }
+
+    internal fun advance() {
+        var d = dims.count - 1
+        while d >= 0 {
+            index[d] = index[d] + 1
+            if index[d] < dims[d] {
+                return
+            }
+            index[d] = 0
+            d -= 1
+        }
+        more = false
+    }
+}
+
+// xorshift64: a small generator whose sequence is the same everywhere.
+class XorShift(seed: Int) {
+    var state: u64 = u64(0x9e3779b97f4a7c15) ^ u64(seed & 0x7fffffffffffffff)
+
+    internal fun next(): u64 {
+        var x = state
+        x = x ^ (x << u64(13))
+        x = x ^ (x >> u64(7))
+        x = x ^ (x << u64(17))
+        state = x
+        return x
+    }
+
+    // A number in `(0, 1)`, never 0 (Box-Muller takes its logarithm).
+    internal fun unit(): f64 = (f64(next() >> u64(11)) + 0.5) / 9007199254740992.0
+}

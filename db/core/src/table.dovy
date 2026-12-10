@@ -1,0 +1,262 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sorted tables: the immutable files a memtable flushes into and that
+// compaction merges. A table is data blocks of about 4 KB, each entry an
+// internal key and a value or a deletion; an index with each block's last
+// key; a Bloom filter of its user keys; and a footer that finds them. Each
+// block ends with its CRC-32C, checked when it is read.
+
+import fs.{File, IoError}
+
+const BLOCK: Int = 4096
+const MAGIC: Int = 0x446F7679444231  // "DovyDB1"
+const FOOTER: Int = 40
+const BLOOM_BITS_PER_KEY: Int = 10
+const BLOOM_PROBES: Int = 7
+
+// One version of a key: its value, or null for a deletion.
+internal value Entry(internal ikey: IKey, internal value: Bytes?)
+
+internal fun putEntry(out: ByteBuffer, e: Entry) {
+    let k = encodeIKey(e.ikey)
+    putVarint(out, k.count)
+    out.addBytes(k)
+    let v = e.value
+    if v == null {
+        out.add(u8(0))
+    } else {
+        out.add(u8(1))
+        putVarint(out, v.count)
+        out.addBytes(v)
+    }
+}
+
+internal fun readEntry(r: Reader): Entry {
+    let k = decodeIKey(r.take(r.varint()))
+    let kind = r.fixed(1)
+    let value: Bytes? = if kind == 1 { r.take(r.varint()) } else { null }
+    return Entry(k, value)
+}
+
+internal fun sealBlock(out: ByteBuffer, plain: Bytes, ring: Keyring? = null, id: Int = 0) {
+    var body = plain
+    if ring != null {
+        body = ring.seal(plain, blockAad(id, out.count))
+    }
+    out.addBytes(body)
+    putFixed(out, crc32c(body), 4)
+}
+
+internal fun blockAad(id: Int, at: Int): Bytes = "sst $id $at".bytes()
+
+// A checked block's body, opened when the table is sealed.
+internal fun unsealBlock(ring: Keyring?, path: String, id: Int, at: Int, body: Bytes): Result<Bytes, any Error> {
+    let r = ring ?? return Ok(body)
+    return match r.open(body, blockAad(id, at), "block at byte $at of $path") {
+        Ok(p) -> Ok(p)
+        Err(e) -> Err(e)
+    }
+}
+
+internal fun bloomHashes(key: Bytes): (Int, Int) = (crc32c(key), crc32c(key, 0x9E3779B9) | 1)
+
+// Write `entries`, in internal-key order, as table `path`.
+internal fun writeTable(path: String, entries: List<Entry>, id: Int = 0, ring: Keyring? = null): Result<Unit, IoError> {
+    let out = ByteBuffer()
+    var index = ByteBuffer()
+    var block = ByteBuffer()
+    var last: Entry? = null
+    var keys = List<Bytes>()
+    for e in entries {
+        if keys.isEmpty or compareBytes(keys[keys.count - 1], e.ikey.key) != 0 {
+            keys.add(e.ikey.key)
+        }
+        putEntry(block, e)
+        last = e
+        if block.count >= BLOCK {
+            let at = out.count
+            sealBlock(out, block.toBytes(), ring, id)
+            let k = encodeIKey(e.ikey)
+            putVarint(index, k.count)
+            index.addBytes(k)
+            putVarint(index, at)
+            putVarint(index, out.count - at)
+            block = ByteBuffer()
+        }
+    }
+    let tail = last
+    if block.count > 0 and tail != null {
+        let at = out.count
+        sealBlock(out, block.toBytes(), ring, id)
+        let k = encodeIKey(tail.ikey)
+        putVarint(index, k.count)
+        index.addBytes(k)
+        putVarint(index, at)
+        putVarint(index, out.count - at)
+    }
+    let indexAt = out.count
+    sealBlock(out, index.toBytes(), ring, id)
+    let indexLength = out.count - indexAt
+    var bits = keys.count * BLOOM_BITS_PER_KEY
+    if bits < 64 {
+        bits = 64
+    }
+    // Whole bytes, since a reader takes the size from the filter's bytes.
+    bits = (bits + 7) / 8 * 8
+    var filter = List<u8>()
+    for _ in 0..<bits / 8 {
+        filter.add(u8(0))
+    }
+    for key in keys {
+        let (h1, h2) = bloomHashes(key)
+        for i in 0..<BLOOM_PROBES {
+            let bit = (h1 + i * h2) % bits
+            filter[bit / 8] = u8(Int(filter[bit / 8]) | (1 << (bit % 8)))
+        }
+    }
+    let bloomAt = out.count
+    sealBlock(out, Bytes(filter), ring, id)
+    let bloomLength = out.count - bloomAt
+    putFixed(out, indexAt, 8)
+    putFixed(out, indexLength, 8)
+    putFixed(out, bloomAt, 8)
+    putFixed(out, bloomLength, 8)
+    putFixed(out, MAGIC, 8)
+    let file = File.create(path)?
+    file.writeBytes(out.toBytes())?
+    file.finish()?
+    return Ok(Unit)
+}
+
+pub enum CorruptionKind { Checksum, Format }
+
+// A table that failed its checks.
+pub value Corruption(pub path: String, pub detail: String) : Error {
+    pub get message: String = "corrupt table $path: $detail"
+}
+
+internal value BlockHandle(internal last: IKey, internal at: Int, internal length: Int)
+
+// An open table.
+internal class Sst(internal id: Int, internal path: String, internal file: File, internal blocks: List<BlockHandle>, internal filter: Bytes, internal ring: Keyring? = null) {
+    internal static fun open(id: Int, path: String, ring: Keyring? = null): Result<Sst, any Error> {
+        let file = File.open(path)?
+        let size = file.size()?
+        if size < FOOTER {
+            return Err(Corruption(path, "shorter than its footer"))
+        }
+        let footer = file.readBytesAt(size - FOOTER, FOOTER)?
+        if fixedAt(footer, 32, 8) != MAGIC {
+            return Err(Corruption(path, "no table magic"))
+        }
+        let index = unsealBlock(ring, path, id, fixedAt(footer, 0, 8), checked(path, file.readBytesAt(fixedAt(footer, 0, 8), fixedAt(footer, 8, 8))?)?)?
+        let filter = unsealBlock(ring, path, id, fixedAt(footer, 16, 8), checked(path, file.readBytesAt(fixedAt(footer, 16, 8), fixedAt(footer, 24, 8))?)?)?
+        var blocks = List<BlockHandle>()
+        let r = Reader(index)
+        while r.left > 0 {
+            let last = decodeIKey(r.take(r.varint()))
+            let at = r.varint()
+            let length = r.varint()
+            blocks.add(BlockHandle(last, at, length))
+        }
+        if r.bad {
+            return Err(Corruption(path, "a malformed index"))
+        }
+        return Ok(Sst(id, path, file, blocks, filter, ring))
+    }
+
+    // Whether the table may hold `key`.
+    internal fun mayHold(key: Bytes): Bool {
+        let bits = filter.count * 8
+        let (h1, h2) = bloomHashes(key)
+        for i in 0..<BLOOM_PROBES {
+            let bit = (h1 + i * h2) % bits
+            if (Int(filter[bit / 8]) & (1 << (bit % 8))) == 0 {
+                return false
+            }
+        }
+        return true
+    }
+
+    internal fun block(i: Int): Result<List<Entry>, any Error> {
+        let h = blocks[i]
+        let body = unsealBlock(ring, path, id, h.at, checked(path, file.readBytesAt(h.at, h.length)?)?)?
+        let r = Reader(body)
+        var out = List<Entry>()
+        while r.left > 0 {
+            out.add(readEntry(r))
+        }
+        if r.bad {
+            return Err(Corruption(path, "a malformed block"))
+        }
+        return Ok(out)
+    }
+
+    // The first block whose last key is at or after `k`.
+    internal fun firstBlock(k: IKey): Int {
+        var low = 0
+        var high = blocks.count
+        while low < high {
+            let mid = (low + high) / 2
+            if compareIKeys(blocks[mid].last, k) < 0 {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low
+    }
+
+    // The newest version of `key` at or before `ts`, if the table has one.
+    internal fun get(key: Bytes, ts: Int): Result<Entry?, any Error> {
+        if not mayHold(key) {
+            return Ok(null)
+        }
+        let target = IKey(key, ts)
+        let i = firstBlock(target)
+        if i >= blocks.count {
+            return Ok(null)
+        }
+        for e in block(i)? {
+            if compareIKeys(e.ikey, target) >= 0 {
+                return Ok(if compareBytes(e.ikey.key, key) == 0 { e } else { null })
+            }
+        }
+        return Ok(null)
+    }
+
+    // Every version of the keys in `low..<high` (no upper bound when null).
+    internal fun range(low: Bytes, high: Bytes?): Result<List<Entry>, any Error> {
+        var out = List<Entry>()
+        var i = firstBlock(IKey(low, 9223372036854775807))
+        while i < blocks.count {
+            for e in block(i)? {
+                if compareBytes(e.ikey.key, low) < 0 {
+                    continue
+                }
+                if high != null and compareBytes(e.ikey.key, high) >= 0 {
+                    return Ok(out)
+                }
+                out.add(e)
+            }
+            i += 1
+        }
+        return Ok(out)
+    }
+
+    internal fun close() {
+        file.close()
+    }
+}
+
+internal fun checked(path: String, block: Bytes): Result<Bytes, Corruption> {
+    if block.count < 4 {
+        return Err(Corruption(path, "a block shorter than its checksum"))
+    }
+    let body = block.slice(0, block.count - 4)
+    if crc32c(body) != fixedAt(block, block.count - 4, 4) {
+        return Err(Corruption(path, "a block fails its checksum"))
+    }
+    return Ok(body)
+}

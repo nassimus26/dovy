@@ -214,6 +214,15 @@ pub fn update(names: &[String], offline: bool) -> Result<(), String> {
                 eprintln!("Added Python package {} {}", f.name, f.version.as_deref().unwrap_or(""))
             }
             _ if f.kind == "python" => {}
+            Some(o) if f.kind == "interpreter" && o.version != f.version => eprintln!(
+                "Updated the Python interpreter {} -> {}",
+                o.version.as_deref().unwrap_or(""),
+                f.version.as_deref().unwrap_or("")
+            ),
+            None if f.kind == "interpreter" => {
+                eprintln!("Added the Python interpreter {}", f.version.as_deref().unwrap_or(""))
+            }
+            _ if f.kind == "interpreter" => {}
             Some(o) if o.commit != f.commit => eprintln!("Updated C library {} {} -> {}", f.name, label(o), label(&f)),
             None => eprintln!("Added C library {} {}", f.name, label(&f)),
             _ => {}
@@ -255,8 +264,24 @@ fn label(g: &Graph, i: usize) -> String {
 }
 
 /// `dovy tree`.
-pub fn tree(offline: bool) -> Result<(), String> {
+pub fn tree(json: bool, offline: bool) -> Result<(), String> {
     let g = project::graph(&root()?, &DepOptions { offline, ..Default::default() })?;
+    if json {
+        let packages: Vec<serde_json::Value> = g
+            .packages
+            .iter()
+            .skip(1)
+            .map(|p| {
+                serde_json::json!({
+                    "name": p.name,
+                    "version": p.locked.as_ref().and_then(|l| l.version.clone()),
+                    "root": p.root.to_string_lossy(),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::Value::Array(packages));
+        return Ok(());
+    }
     fn walk(g: &Graph, i: usize, prefix: &str, seen: &mut Vec<usize>, out: &mut String) {
         let deps = &g.packages[i].deps;
         for (n, (_, d)) in deps.iter().enumerate() {
@@ -315,9 +340,20 @@ pub fn why(name: &str, offline: bool) -> Result<(), String> {
 }
 
 /// `dovy fetch`: everything in the lock file, into the cache.
-pub fn fetch(offline: bool) -> Result<(), String> {
-    let g = project::graph(&root()?, &DepOptions { offline, dev: true, ..Default::default() })?;
+pub fn fetch(targets: &[String], offline: bool) -> Result<(), String> {
+    let root = root()?;
+    let opts = DepOptions { offline, dev: true, ..Default::default() };
+    let g = project::graph(&root, &opts)?;
     eprintln!("Fetched {} package{}", g.packages.len() - 1, if g.packages.len() == 2 { "" } else { "s" });
+    let host = vec![crate::targets::host_name().to_string()];
+    for t in if targets.is_empty() { &host } else { targets } {
+        if !crate::targets::TARGETS.iter().any(|(n, _)| n == t) {
+            return Err(format!("`{t}` is not a target; `dovy targets` lists them"));
+        }
+        if crate::python::environment_for(&root, &g, &opts, t)?.is_some() {
+            eprintln!("Installed the Python packages for {t}");
+        }
+    }
     Ok(())
 }
 

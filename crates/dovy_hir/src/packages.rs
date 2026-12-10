@@ -126,6 +126,13 @@ impl Packages {
         self.python.get(&(file, name.to_string())).cloned()
     }
 
+    /// The typed wrapper of the class `class` of the Python module `file`
+    /// imports under `name`, when the module's stub declares it (15.3).
+    pub fn python_class(&self, file: usize, name: &str, class: &str) -> Option<Item> {
+        let (target, pkg) = self.python_module(file, name)?;
+        self.items[pkg].get(&format!("__PyStub_{}_{class}", target.replace('.', "__"))).cloned()
+    }
+
     /// Whether `file` works with Python: it imports a Python module or the
     /// `python` package, whose values are `dyn` by design (chapter 15.3).
     pub fn uses_python(&self, file: usize) -> bool {
@@ -135,6 +142,11 @@ impl Packages {
         self.imports.get(file).is_some_and(|list| {
             list.iter().any(|i| self.names.get(i.pkg).is_some_and(|n| n == "std.python" || n.ends_with(".std.python")))
         })
+    }
+
+    /// Whether `file` is in a Python extension module (chapter 15.3).
+    pub fn in_python_module(&self, file: usize) -> bool {
+        self.file_scope.get(file).and_then(|s| self.scopes.get(*s)).is_some_and(|s| s.python_module)
     }
 
     /// Whether package `pkg` is in a project marked `migrated`.

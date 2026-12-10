@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Attention of the `ml` package (14.9), on `[batch, positions, size]`
+// tensors: `softmax(q k^T / sqrt(d)) v` in `heads` heads, with a causal
+// mask for language models.
+
+import tensor.{Tensor, zeros, tensor}
+
+// Self-attention over `size` features split into `heads` heads of
+// `size / heads`. When `causal`, position `i` sees positions up to `i`
+// only. Its projections are `query`, `key`, `value` and `output`.
+pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: Int = 0) : Layer {
+    pub let query: Linear = Linear(size, size, seed = seed * 4 + 1)
+    pub let key: Linear = Linear(size, size, seed = seed * 4 + 2)
+    pub let value: Linear = Linear(size, size, seed = seed * 4 + 3)
+    pub let output: Linear = Linear(size, size, seed = seed * 4 + 4)
+    var q: Tensor<f32> = zeros([0])
+    var k: Tensor<f32> = zeros([0])
+    var v: Tensor<f32> = zeros([0])
+    var weights: Tensor<f32> = zeros([0])
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 3 or x.shape[2] != size {
+            fail("MultiHeadAttention takes [batch, positions, ${size}], not ${x.shape}")
+        }
+        if size % heads != 0 {
+            fail("MultiHeadAttention: ${size} features do not split into ${heads} heads")
+        }
+        shape = x.shape
+        q = split(query.forward(x))
+        k = split(key.forward(x))
+        v = split(value.forward(x))
+        var scores = (q @ k.transposed(-2, -1)) * scale()
+        if causal {
+            scores = scores + mask(shape[1])
+        }
+        weights = scores.softmax(-1)
+        return output.forward(merge(weights @ v))
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let dcontext = split(output.backward(grad))
+        let dweights = dcontext @ v.transposed(-2, -1)
+        let dv = weights.transposed(-2, -1) @ dcontext
+        // The softmax's adjoint, row by row: p * (d - sum(d * p)).
+        let dscores = weights * (dweights - (dweights * weights).sum(-1, keep = true)) * scale()
+        let dq = dscores @ k
+        let dk = dscores.transposed(-2, -1) @ q
+        return query.backward(merge(dq)) + key.backward(merge(dk)) + value.backward(merge(dv))
+    }
+
+    pub fun named(): List<(String, Parameter)> {
+        var out: List<(String, Parameter)> = []
+        for (prefix, layer) in [("query", query), ("key", key), ("value", value), ("output", output)] {
+            for (name, p) in layer.named() {
+                out.add(("${prefix}.${name}", p))
+            }
+        }
+        return out
+    }
+
+    fun scale(): f32 = f32(1.0 / f64(size / heads).sqrt())
+
+    // [b, t, size] to [b, heads, t, size / heads].
+    fun split(x: Tensor<f32>): Tensor<f32> = x.reshaped([shape[0], shape[1], heads, size / heads]).transposed(1, 2)
+
+    // [b, heads, t, size / heads] to [b, t, size].
+    fun merge(x: Tensor<f32>): Tensor<f32> = x.transposed(1, 2).reshaped([shape[0], shape[1], size])
+}
+
+// `[t, t]`: 0 on and below the diagonal, a large negative number above,
+// so the softmax gives later positions no weight.
+fun mask(t: Int): Tensor<f32> {
+    var out: List<f32> = []
+    out.reserve(t * t)
+    for i in 0..<t {
+        for j in 0..<t {
+            out.add(if j > i { f32(-1e9) } else { f32(0) })
+        }
+    }
+    return tensor(out, [t, t])
+}

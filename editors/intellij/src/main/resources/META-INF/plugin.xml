@@ -17,6 +17,9 @@
           linked to their lines.</li>
       <li>Debugging through <code>dovy dap</code>: line breakpoints with conditions, stepping, threads, variables
           and evaluation.</li>
+      <li>Test results as a tree, from <code>dovy test --format teamcity</code>, with each test linked to its source.</li>
+      <li>Dovy in File &gt; New &gt; Project, through <code>dovy new</code>.</li>
+      <li>The dependencies in <code>dovy.lock</code> under External Libraries, so their sources open and navigate.</li>
       <li>Settings &gt; Languages &amp; Frameworks &gt; Dovy for the path to <code>dovy</code>.</li>
     </ul>
     ]]></description>
@@ -42,6 +45,9 @@
         <applicationService serviceImplementation="dev.dovy.intellij.DovySettings"/>
         <applicationConfigurable parentId="language" instance="dev.dovy.intellij.DovySettingsConfigurable"
                                  id="dev.dovy.settings" displayName="Dovy"/>
+
+        <newProjectWizard.languageGenerator implementation="dev.dovy.intellij.project.DovyNewProjectWizard"/>
+        <additionalLibraryRootsProvider implementation="dev.dovy.intellij.project.DovyLibraries"/>
 
         <configurationType implementation="dev.dovy.intellij.run.DovyConfigurationType"/>
         <runConfigurationProducer implementation="dev.dovy.intellij.run.DovyRunConfigurationProducer"/>

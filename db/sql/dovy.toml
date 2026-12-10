@@ -1,0 +1,20 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB's relational model: a SQL subset over the core's row and column
+# tables, with secondary indexes, run in the core's transactions.
+[package]
+name = "dovydb_sql"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_documents = { path = "../documents" }
+
+# The other models, to test queries that mix them with tables.
+[dev-dependencies]
+dovydb_vectors = { path = "../vectors" }
+dovydb_geo = { path = "../geo" }
+dovydb_graph = { path = "../graph" }
+dovydb_timeseries = { path = "../timeseries" }

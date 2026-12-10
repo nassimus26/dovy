@@ -1120,6 +1120,15 @@ pub value SortedMultiSet<T>(counts: SortedMap<T, Int> = SortedMap(), total: Int 
 
 // A multimap kept in key order: several values for each key.
 pub value SortedMultiMap<K, V>(map: SortedMap<K, List<V>> = SortedMap(), total: Int = 0) {
+    // Built from a literal too (chapter 28.3): `let x: SortedMultiMap<String, Int> = ["a": 1]`.
+    pub static fun of(entries: List<(K, V)>): SortedMultiMap<K, V> {
+        var out = SortedMultiMap<K, V>()
+        for (k, v) in entries {
+            out.put(k, v)
+        }
+        return out
+    }
+
     pub static fun by<P>(key: (K) -> P): SortedMultiMap<K, V> = SortedMultiMap(SortedMap<K, List<V>>.by(key))
 
     // The number of values, under all keys.

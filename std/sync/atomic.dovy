@@ -4,54 +4,125 @@
 // Atomics (chapter 28.4): `Atomic<T>`, `AtomicArray<T>`, `Counter` and
 // `SeqLock<T>`.
 // Every operation takes effect at one instant, as if the fibers using it
-// took turns. For now each is a `shared class` whose operations hold its
-// lock for a few steps; the processor's atomic instructions replace the
-// bodies once the runtime exposes them, with the same API.
+// took turns. `Atomic`, `AtomicArray`, `Counter` and the reads of `SeqLock` use the
+// processor's atomic instructions on words kept in a `List<Int>` that
+// only the prelude's `__atomic` functions change.
+
+// The object a word of an `AtomicRef` refers to: one value, never
+// changed, so readers share it without a lock.
+internal shared class Boxed<T>(internal let value: T)
+
+// `n` words set to 0, for the `__atomic` functions. Built element by
+// element, so that the list's block is the collection's own.
+internal fun zeroWords(n: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 0..<n {
+        out.add(0)
+    }
+    return out
+}
+
+// Loads the object word `i` of `words` refers to, retained, inside an
+// epoch, so that a writer replacing it meanwhile cannot free it first.
+internal fun loadRef<T>(words: List<Int>, i: Int): T {
+    let at = __address(words)
+    __epochEnter()
+    let r = __wordRef<T>(__atomicLoad(at, i))
+    __epochLeave()
+    return r
+}
+
+// Swaps the object word `i` refers to for `object` if it is still
+// `expected` (by identity), and says whether it did; the replaced object
+// is released once no reader can hold it.
+internal fun casRef<T>(words: List<Int>, i: Int, expected: T, object: T): Bool {
+    let at = __address(words)
+    let old = __address(expected)
+    let w = __wordOf(object)
+    if __atomicCas(at, i, old, w) == old {
+        __wordRetire(old)
+        return true
+    }
+    __wordRelease(w)
+    return false
+}
+
+// Replaces the object word `i` refers to with `object` and gives back the
+// one it held.
+internal fun swapRef<T>(words: List<Int>, i: Int, object: T): T {
+    let old = __atomicSwap(__address(words), i, __wordOf(object))
+    let r = __wordRef<T>(old)
+    __wordRetire(old)
+    return r
+}
 
 // One value that many fibers read and change: `load`, `store`, `swap`,
-// `compareAndSet` and `update { }`, and arithmetic on integers.
-pub shared class Atomic<T>(initial: T) {
-    var current: T = initial
+// `compareAndSet` and `update { }`, and arithmetic on integers. The value
+// is kept in an object that a word refers to: `load` reads the word, and
+// a change publishes a new object with one compare-and-swap, so `load` is
+// wait-free and the changes are lock-free.
+pub shared class Atomic<T>(initial: T) : Closeable {
+    let words: List<Int> = zeroWords(1)
+
+    init {
+        __atomicStore(__address(words), 0, __wordOf(Boxed(initial)))
+    }
+
+    fun box(): Boxed<T> = loadRef(words, 0)
 
     // The value now.
-    pub fun load(): T = current
+    pub fun load(): T = box().value
 
     pub fun store(value: T) {
-        current = value
+        _ = swapRef(words, 0, Boxed(value))
     }
 
     // Stores `value` and returns the value it replaces.
-    pub fun swap(value: T): T {
-        let old = current
-        current = value
-        return old
-    }
+    pub fun swap(value: T): T = swapRef(words, 0, Boxed(value)).value
 
     // Replaces the value with `change(value)` and returns the new value.
-    // `change` must have no effect other than its result.
+    // `change` may run more than once, when another fiber changed the
+    // value meanwhile, so it must have no effect other than its result.
     pub fun update(change: (T) -> T): T {
-        current = change(current)
-        return current
+        while true {
+            let old = box()
+            let next = change(old.value)
+            if casRef(words, 0, old, Boxed(next)) {
+                return next
+            }
+        }
     }
 
     // As `update`, returning the value it replaced.
     pub fun getAndUpdate(change: (T) -> T): T {
-        let old = current
-        current = change(current)
-        return old
+        while true {
+            let old = box()
+            if casRef(words, 0, old, Boxed(change(old.value))) {
+                return old.value
+            }
+        }
     }
 
     // Stores `value` if `matches` accepts the value now, and says whether
     // it did: what `compareAndSet` is built on.
     internal fun storeIf(matches: (T) -> Bool, value: T): Bool {
-        if not matches(current) {
-            return false
+        while true {
+            let old = box()
+            if not matches(old.value) {
+                return false
+            }
+            if casRef(words, 0, old, Boxed(value)) {
+                return true
+            }
         }
-        current = value
-        return true
     }
 
-    pub fun show(): String = "$current"
+    // Gives up the value when the atomic goes.
+    pub fun close() {
+        __wordRelease(__atomicSwap(__address(words), 0, 0))
+    }
+
+    pub fun show(): String = "${load()}"
 }
 
 // Stores `value` if the value now is `expected` (`==` on values, `===`
@@ -77,107 +148,153 @@ pub fun Atomic<Int>.max(n: Int): Int = update { if it > n { it } else { n } }
 // Keeps the smaller of the value and `n`; returns the new value.
 pub fun Atomic<Int>.min(n: Int): Int = update { if it < n { it } else { n } }
 
-// A fixed number of values, each changed atomically on its own.
-pub shared class AtomicArray<T>(size: Int, initial: T) {
-    var items: List<T> = []
+// A fixed number of values, each changed atomically on its own: a word
+// per element refers to its value, as in `Atomic`, so loads are wait-free
+// and changes are compare-and-swap loops.
+pub shared class AtomicArray<T>(size: Int, initial: T) : Closeable {
+    let words: List<Int> = zeroWords(size)
+
+    init {
+        let at = __address(words)
+        for i in 0..<size {
+            __atomicStore(at, i, __wordOf(Boxed(initial)))
+        }
+    }
 
     pub get count: Int = size
 
-    pub fun load(index: Int): T {
-        fill()
-        return items[index]
+    fun box(index: Int): Boxed<T> {
+        if index < 0 or index >= size {
+            fail("index $index is out of range for an AtomicArray of $size")
+        }
+        return loadRef(words, index)
     }
 
+    pub fun load(index: Int): T = box(index).value
+
     pub fun store(index: Int, value: T) {
-        fill()
-        items[index] = value
+        _ = box(index)
+        _ = swapRef(words, index, Boxed(value))
     }
 
     // Stores `value` at `index` and returns the value it replaces.
     pub fun swap(index: Int, value: T): T {
-        fill()
-        let old = items[index]
-        items[index] = value
-        return old
+        _ = box(index)
+        return swapRef(words, index, Boxed(value)).value
     }
 
-    // Replaces the value at `index` with `change(value)` and returns it.
+    // Replaces the value at `index` with `change(value)` and returns it;
+    // `change` may run more than once.
     pub fun update(index: Int, change: (T) -> T): T {
-        fill()
-        let next = change(items[index])
-        items[index] = next
-        return next
+        while true {
+            let old = box(index)
+            let next = change(old.value)
+            if casRef(words, index, old, Boxed(next)) {
+                return next
+            }
+        }
     }
 
-    // The values at one instant.
+    // The values, each as it was when read.
     pub fun snapshot(): List<T> {
-        fill()
-        return items
+        var out: List<T> = []
+        for i in 0..<size {
+            out.add(load(i))
+        }
+        return out
     }
 
-    fun fill() {
-        while items.count < size {
-            items.add(initial)
+    pub fun close() {
+        let at = __address(words)
+        for i in 0..<size {
+            __wordRelease(__atomicSwap(at, i, 0))
         }
     }
 }
 
 // A sum that many fibers add to: `add` is cheap, `sum` reads the total.
+// The sum is kept in 16 stripes a cache line apart, and each thread adds
+// to its own with one atomic add, so `add` is wait-free and threads
+// adding at once do not fight over one line; `sum` reads the 16.
 pub shared class Counter() {
-    var total = 0
+    let words: List<Int> = zeroWords(128)
 
     pub fun add(n: Int) {
-        total += n
+        _ = __atomicAdd(__address(words), (__stripe() % 16) * 8, n)
     }
 
     pub fun increment() {
-        total += 1
+        add(1)
     }
 
     pub fun decrement() {
-        total -= 1
+        add(-1)
     }
 
-    // The sum of everything added since the last `reset`.
-    pub fun sum(): Int = total
+    // The sum of everything added since the last `reset`: exact when no
+    // `add` is in progress.
+    pub fun sum(): Int {
+        let at = __address(words)
+        var total = 0
+        for s in 0..<16 {
+            total += __atomicLoad(at, s * 8)
+        }
+        return total
+    }
 
-    // Sets the sum back to 0 and returns what it was.
+    // Sets the sum back to 0 and returns what it was; an `add` meanwhile
+    // counts in this sum or the next, never in neither.
     pub fun reset(): Int {
-        let old = total
-        total = 0
-        return old
+        let at = __address(words)
+        var total = 0
+        for s in 0..<16 {
+            total += __atomicSwap(at, s * 8, 0)
+        }
+        return total
     }
 
-    pub fun show(): String = "$total"
+    pub fun show(): String = "${sum()}"
 }
 
 // A small value that many fibers read and a few write (28.4): `read` gives
 // a copy, `write` replaces it, and `update { }` computes the next value
 // from the current one. A reader never sees half of a write. For state
-// such as index page headers and routing tables. For now it takes the
-// object's lock, like the other types here; the optimistic read that
-// retries rather than locking comes with the atomic instructions.
-pub shared class SeqLock<T>(initial: T) {
-    var current: T = initial
-    var writes = 0
+// such as index page headers and routing tables. A word refers to the
+// value now, so `read` loads it with no lock and never waits; writers
+// take turns on the object's lock and publish each new value whole.
+pub shared class SeqLock<T>(initial: T) : Closeable {
+    // The value's word, then the number of writes.
+    let words: List<Int> = zeroWords(2)
+    var turns = 0
+
+    init {
+        __atomicStore(__address(words), 0, __wordOf(Boxed(initial)))
+    }
 
     // A copy of the value.
-    pub fun read(): T = current
+    pub fun read(): T = loadRef<Boxed<T>>(words, 0).value
 
     pub fun write(value: T) {
-        current = value
-        writes += 1
+        turns += 1
+        _ = swapRef(words, 0, Boxed(value))
+        _ = __atomicAdd(__address(words), 1, 1)
     }
 
     // Replaces the value with `change(value)` and returns the new value;
     // other writers wait meanwhile, so `change` must not wait itself.
     pub fun update(change: (T) -> T): T {
-        current = change(current)
-        writes += 1
-        return current
+        turns += 1
+        let next = change(read())
+        _ = swapRef(words, 0, Boxed(next))
+        _ = __atomicAdd(__address(words), 1, 1)
+        return next
     }
 
     // How many writes there have been: a reader that sees the same number
     // twice saw no write in between.
-    pub get version: Int = writes
+    pub get version: Int = __atomicLoad(__address(words), 1)
+
+    pub fun close() {
+        __wordRelease(__atomicSwap(__address(words), 0, 0))
+    }
 }

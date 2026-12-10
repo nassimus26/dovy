@@ -8,6 +8,8 @@ cargo test --workspace          # unit tests, the spec-example corpus and end-to
 target/debug/dovy new hello && cd hello && ../target/debug/dovy run
 ```
 
+The repository is split into modules: `core` (the crates and `std/`) and the Dovy projects built on it (`db/`, `ui/`, `ai/`, `packages/`), each built only when named (`./build.sh db`, `./build.sh --list`). `core` never depends on another module, and a module depends only on `core` and the modules it declares; see [Building by module](docs/03-building-by-module.md). `DOVY_MODULES=core cargo test --workspace` skips the modules' tests.
+
 ## Layout
 
 | Crate | What it does |

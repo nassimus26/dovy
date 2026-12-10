@@ -1,0 +1,66 @@
+# Storage format
+
+How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in [decisions.md](../../spec/decisions.md) ("Dovy-DB storage engine").
+
+## The decision: a log-structured merge tree
+
+Every data model writes ordinary versioned keys into one key space, and one engine per node stores that key space as an **LSM tree**: commits go to a write-ahead log and an in-memory sorted table (the memtable); a full memtable is written out as an immutable sorted file (a table, often called an SSTable); background compaction merges tables.
+
+It was chosen in the database's design ([First projects, 3.3](../../docs/first-projects/01-sharded-database.md#33-storage-engine)) for four reasons, in order of weight:
+
+1. **The cluster needs files it can ship.** Dovy-DB's second milestone shards the key space into ranges replicated by Raft. Moving a range or catching up a replica is cheapest when the data is in immutable sorted files that can be copied whole and checked by checksum; a B-tree's pages are changed in place and must be copied at one consistent moment or rebuilt row by row. The same property makes hot backups simple: a backup pins the current tables (they never change), copies them, and copies the log written since. Incremental backups and the shared-table object store come from the same fact.
+2. **Writes are sequential.** A commit appends to one file and syncs it once (and concurrent commits share that sync); flushes and compactions write whole files from start to end. On SSDs, sequential writes keep the drive's own write amplification low and its lifetime long; on cloud volumes they get the full bandwidth that random page writes do not.
+3. **MVCC fits it naturally.** Each key is stored with its commit timestamp, newest first, so a snapshot read is a seek to `(key, snapshot timestamp)`; old versions are dropped by compaction once no open snapshot can see them. A B-tree must keep old versions elsewhere (an undo log, as InnoDB and Oracle do) or in the heap with a vacuum process (as PostgreSQL does).
+4. **It compresses.** Immutable blocks can be compressed whole (planned, see below), and column chunks are already encoded per column; pages that are rewritten in place compress poorly and fragment.
+
+The costs, accepted knowingly:
+
+- **Read amplification**: a point read may look in the memtable and in several tables. Bloom filters (10 bits per key, about 1% false positives) skip the tables that do not hold the key, and a block index finds the one block to read.
+- **Space amplification** until compaction runs: overwritten and deleted keys stay in older tables for a while.
+- **Write amplification from compaction**: each key is rewritten each time it is merged. Today's compaction is the simplest kind (see below), so this is the first thing to improve.
+
+## Alternatives considered
+
+| Design | Used by | Why not, for Dovy-DB |
+|---|---|---|
+| B+tree with pages updated in place, a WAL and a buffer pool | PostgreSQL, InnoDB, SQL Server, SQLite | Best read latency and no compaction; but pages are not shippable files, MVCC needs a separate undo or vacuum mechanism, and random page writes cost more on SSDs and cloud disks. The strongest alternative; a B+tree would be the choice for a single-node OLTP database that never moves data between machines |
+| Copy-on-write B-tree, no WAL | LMDB, BoltDB | Excellent reads and simple recovery, but one writer at a time, every commit rewrites the path from leaf to root (high write amplification for small transactions), and free-page reuse fragments the file |
+| Hybrid: LSM for writes, B-tree-like read structures | WiredTiger (both), Bw-tree, TiKV's Titan for large values | More moving parts than a first version should carry; the LSM's interface (ordered keys, snapshots, files) leaves room to add a read-optimised layer later without changing any data model |
+| Separate engines per model (a B-tree for rows, files for columns, a graph store) | Many multi-model products glued together | Loses the single transaction, backup and replication path that lets one transaction touch a table, a document and a vector index |
+
+## On disk, today
+
+A database directory holds:
+
+| File | Content |
+|---|---|
+| `MANIFEST` | The next file id, the commit clock, the first log segment still needed, and the ids of the live tables. Replaced atomically: written to a staging name, synced, then renamed, then the directory synced |
+| `wal-NNNNNN.log` | Log segments. A new one starts at each open, flush and `rotateLog` |
+| `NNNNNN.sst` | Tables, immutable once written |
+
+**Log records.** Each committed transaction is one record: its length (4 bytes) and CRC-32C (4 bytes), then the commit timestamp, wall-clock time (for point-in-time recovery) and its changes (key, and value or deletion). A commit returns after `fdatasync` of its record; commits that arrive while a sync is running are written together and share the next one (group commit).
+
+**Tables.** Entries `(key, commit timestamp) -> value or deletion` sorted by key, then newest timestamp first, in data blocks of about 4 KiB; each block ends with its CRC-32C. After the data blocks come an index block (the last key, offset and length of each data block), the Bloom filter (whole bytes, 7 probes), and a 40-byte footer with the index and filter positions and a magic number. A table is opened by reading the footer, then the index and filter, all checked.
+
+**Compaction.** When there are more than `maxTables` tables (4 by default), all of them are merged into one, keeping of each key every version an open snapshot may still read, and dropping deletions with nothing under them. This is full compaction, which is simple and correct but rewrites everything each time; leveled compaction (bounded rewrite per level) is the planned replacement.
+
+**Column tables** are not a separate file format. A chunk of up to 65,536 rows is stored as keys of the same engine: per column, the encoded values (run lengths, a dictionary, bit packing from the minimum, or plain, whichever is smallest) and their statistics (minimum, maximum, null count). The row-format delta store and the delete marks are keys too, so column tables get snapshots, locks, recovery and backups from the engine unchanged, and a scan reads only the keys of the columns it names.
+
+**Recovery.** Open reads the manifest, opens the tables it names, removes files it does not name (half-written tables, staging files a crash left), then replays the log segments in order. A record that is short or fails its checksum ends the newest segment (the write a crash cut short, never acknowledged): that tail is cut off before anything new is written. A bad record in a segment that later segments follow is damage, and opening fails with `XX001` rather than replaying around a gap. A block that fails its checksum is reported, never read as data. Tested in `db/core/src/crash_test.dovy`.
+
+## Measured, and what is next
+
+A first benchmark against SQLite (WAL journal, `synchronous = full`, same machine, same Dovy program driving both: `db/bench`) shows durable commits at about 0.7x SQLite's rate with one writer and about 2.4 times its single-writer rate with 16 concurrent writers through group commit, but bulk loads, point reads and scans one to two orders of magnitude slower. Those numbers come from the engine's present simplicity, not from the LSM design: tables are read through whole-block decoding into lists without a block cache, scans materialise every row, the engine runs on one fiber, and compaction is full. The work to close the gap, in order: a block cache and in-place block reads, streaming iterators instead of lists, leveled compaction, block compression, and the vectorised column scan.
+
+## When to revisit
+
+- If point-read latency stays far behind a B-tree after the block cache and leveled compaction land, add a read-optimised layer (a B-tree index over the newest level) rather than replace the engine.
+- If a deployment is single-node, read-heavy and never moves data, a B+tree engine could be offered as a second engine behind the same key-value interface (`Kv`), since no data model depends on the LSM directly.
+
+## Encryption at rest
+
+Encryption is decided in [decisions.md](../../spec/decisions.md) ("Dovy-DB encryption at rest") and specified in [Security](security.md): per database (every file), per table or collection, and per column or field, with envelope keys and rotation.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.

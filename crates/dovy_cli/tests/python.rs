@@ -11,8 +11,11 @@ use std::process::{Command, Output};
 /// Whether a Python the bridge can embed is installed.
 fn python() -> bool {
     let config = std::env::var("DOVY_PYTHON_CONFIG").unwrap_or_else(|_| "python3-config".into());
-    let embeds = Command::new(&config).args(["--ldflags", "--embed"]).output().is_ok_and(|o| o.status.success());
-    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    // Windows has no `python3-config`; `dovy` links the interpreter's
+    // `libs/python3XY.lib` instead.
+    let embeds = cfg!(windows)
+        || Command::new(&config).args(["--ldflags", "--embed"]).output().is_ok_and(|o| o.status.success());
+    let python = interpreter();
     let recent = Command::new(python)
         .args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"])
         .status()
@@ -21,6 +24,30 @@ fn python() -> bool {
         eprintln!("skipped: no Python 3.12 or newer with python3-config");
     }
     embeds && recent
+}
+
+/// A `file://` URL of a directory, with forward slashes and three slashes
+/// before a Windows drive (`file:///C:/...`), as pip reads it.
+fn file_url(path: &Path) -> String {
+    let s = path.display().to_string().replace('\\', "/");
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
+}
+
+/// The Python `dovy` uses: `DOVY_PYTHON`, else `python3` (`python` on Windows).
+fn interpreter() -> String {
+    std::env::var("DOVY_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into())
+}
+
+/// A Python 3.12 or newer to import an extension module.
+fn module_python() -> bool {
+    let recent = Command::new(interpreter())
+        .args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !recent {
+        eprintln!("skipped: no Python 3.12 or newer");
+    }
+    recent
 }
 
 fn run(dir: &Path, name: &str, source: &str) -> Output {
@@ -114,7 +141,12 @@ fn an_exception_through_dyn_fails_the_program() {
     let tmp = tempfile::tempdir().unwrap();
     let out = run(tmp.path(), "fails.dovy", "import py \"math\"\n\nfun main() {\n    print(math.sqrt(-1.0))\n}\n");
     assert!(!out.status.success());
-    assert!(text(&out.stderr).contains("ValueError: expected a nonnegative input"), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    // Python before 3.14 words the error differently.
+    assert!(
+        err.contains("ValueError: expected a nonnegative input") || err.contains("ValueError: math domain error"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -185,7 +217,8 @@ fun main() {
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
-        text(&out.stdout),
+        // Python before 3.14 words the error differently.
+        text(&out.stdout).replace("math domain error", "expected a nonnegative input, got -1.0"),
         "Ok(4)\nerror: ValueError: expected a nonnegative input, got -1.0\n6\n2\n2\n[4, 5]\n\
          265252859812191058636308480000000\ntrue\n[\n  3,\n  1\n]\n{\"a\": 2, \"b\": 1}\n10\na\nb\n\
          5/6\n1\n1/2\ntrue\ntext in a buffer\n"
@@ -239,7 +272,7 @@ fn python_dependencies_install_into_a_locked_environment() {
     assert!(made.success());
     let project = tmp.path().join("app");
     std::fs::create_dir_all(project.join("src")).unwrap();
-    let index = format!("file://{}", wheels.join("greet").display());
+    let index = file_url(&wheels.join("greet"));
     std::fs::write(
         project.join("dovy.toml"),
         format!(
@@ -387,7 +420,120 @@ fun main() {
     let bad =
         Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").current_dir(root).env("NO_COLOR", "1").output().unwrap();
     assert!(!bad.status.success());
-    assert!(text(&bad.stderr).contains("src/main.dovy"), "{}", text(&bad.stderr));
+    assert!(text(&bad.stderr).replace('\\', "/").contains("src/main.dovy"), "{}", text(&bad.stderr));
+}
+
+#[test]
+fn stubs_give_classes_and_tuples_static_types() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("stubs")).unwrap();
+    std::fs::create_dir_all(root.join("py")).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(
+        root.join("py/geo.py"),
+        "import math\n\nclass Point:\n    def __init__(self, x, y=0.0):\n        self.x = x\n        self.y = y\n    def norm(self):\n        return math.hypot(self.x, self.y)\n    def moved(self, dx, dy):\n        return Point(self.x + dx, self.y + dy)\n    @property\n    def label(self):\n        return f\"({self.x:g}, {self.y:g})\"\n    @staticmethod\n    def parse(text):\n        x, y = text.split(\",\")\n        return Point(float(x), float(y))\n    @classmethod\n    def unit(cls):\n        return cls(1.0, 0.0)\n\ndef origin():\n    return Point(0.0)\n\ndef distance(a, b):\n    return math.hypot(a.x - b.x, a.y - b.y)\n\ndef divmod_(a, b):\n    return divmod(a, b)\n\ndef split(text):\n    return tuple(text.split(\",\"))\n\ndef swap(t):\n    return (t[1], t[0])\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("stubs/geo.pyi"),
+        "class Point:\n    x: float\n    y: float\n    def __init__(self, x: float, y: float = 0.0) -> None: ...\n    def norm(self) -> float: ...\n    def moved(self, dx: float, dy: float) -> Point: ...\n    @property\n    def label(self) -> str: ...\n    @staticmethod\n    def parse(text: str) -> Point: ...\n    @classmethod\n    def unit(cls) -> Point: ...\n\ndef origin() -> Point: ...\ndef distance(a: Point, b: Point) -> float: ...\ndef divmod_(a: int, b: int) -> tuple[int, int]: ...\ndef split(text: str) -> tuple[str, ...]: ...\ndef swap(t: tuple[int, str]) -> tuple[str, int]: ...\n",
+    )
+    .unwrap();
+    let main = r#"import py "geo"
+import python.{PyError}
+
+// The stub's classes are types.
+fun far(p: geo.Point, q: geo.Point): Result<f64, PyError> = geo.distance(p, q)
+
+fun walk(): Result<f64, PyError> {
+    let p = geo.Point(3.0, 4.0)?
+    let q = p.moved(1.0, -1.0)?
+    print(q.label)
+    let x: f64 = q.x
+    print(x)
+    return geo.distance(q, geo.origin()?)
+}
+
+fun main() {
+    print(walk())
+    match geo.divmod_(17, 5) {
+        Ok((q, r)) -> print("$q rem $r")
+        Err(e) -> print(e.type)
+    }
+    print(geo.split("a,b,c"))
+    print(geo.swap((1, "one")))
+    match geo.Point(2.0) {
+        Ok(p) -> print(p.norm())
+        Err(e) -> print(e.type)
+    }
+    // Static and class methods are called on the class.
+    match geo.Point.parse("6,8") {
+        Ok(p) -> print(far(p, geo.Point.unit().orFail("no unit point")))
+        Err(e) -> print(e.type)
+    }
+    match geo.Point.parse("nope") {
+        Ok(p) -> print(p.label)
+        Err(e) -> print(e.type)
+    }
+}
+"#;
+    std::fs::write(root.join("src/main.dovy"), main).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("run")
+        .current_dir(root)
+        .env("NO_COLOR", "1")
+        .env("PYTHONPATH", root.join("py"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "(4, 3)\n4\nOk(5)\n3 rem 2\nOk([a, b, c])\nOk((one, 1))\nOk(2)\nOk(9.433981132056603)\nValueError\n"
+    );
+    // A wrong class or tuple is caught when the program is compiled.
+    std::fs::write(
+        root.join("src/main.dovy"),
+        "import py \"geo\"\n\nfun main() {\n    print(geo.swap((\"one\", 1)))\n}\n",
+    )
+    .unwrap();
+    let bad =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").current_dir(root).env("NO_COLOR", "1").output().unwrap();
+    assert!(!bad.status.success());
+}
+
+#[test]
+fn matrices_cross_as_nested_lists_and_multiply_with_at() {
+    if !python() {
+        return;
+    }
+    let has_numpy = Command::new(interpreter()).args(["-c", "import numpy"]).status().is_ok_and(|s| s.success());
+    if !has_numpy {
+        eprintln!("skipped: no NumPy");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "m.dovy",
+        r#"import py "numpy" as np
+
+fun main() {
+    let a: dyn = np.array([[1.0, 2.0], [3.0, 4.0]])
+    let b: dyn = np.array([[1, 0], [0, 1]])
+    let p = a @ b @ a
+    print(p.tolist() as List<List<f64>>)
+    let singles: List<f32> = [f32(0.5), f32(1.5)]
+    print(np.array(singles).sum())
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "[[7, 10], [15, 22]]\n2.0\n");
 }
 
 #[test]
@@ -529,7 +675,7 @@ fn each_target_gets_its_own_wheel_in_the_lock_file() {
     assert!(made.success());
     let project = tmp.path().join("app");
     std::fs::create_dir_all(project.join("src")).unwrap();
-    let index = format!("file://{}", wheels.display());
+    let index = file_url(&wheels);
     std::fs::write(
         project.join("dovy.toml"),
         format!(
@@ -547,10 +693,11 @@ fn each_target_gets_its_own_wheel_in_the_lock_file() {
     assert!(!text(&out.stdout).contains(tag), "{}", text(&out.stdout));
     let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
     assert!(lock.contains("artifacts = [") && !lock.contains(tag), "{lock}");
-    // A build for another target adds that target's wheel next to this
-    // machine's, and unpacks it for that target. Whether the rest of the
-    // cross build links depends on the toolchains installed.
-    let _ = dovy(&["build", "--target", target]);
+    // Another target (a build for it, or `dovy fetch --target`) adds that
+    // target's wheel next to this machine's, and unpacks it for that
+    // target.
+    let out = dovy(&["fetch", "--target", target]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
     let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
     let line = format!("{{ target = \"{target}\", file = \"fast-1.0-py3-none-{tag}.whl\", sha256 = ");
     assert!(lock.contains(&line), "{lock}");
@@ -562,7 +709,8 @@ fn each_target_gets_its_own_wheel_in_the_lock_file() {
     assert!(module.contains(tag), "{module}");
     // Locked, the wheel is checked against its hash and unpacked again.
     std::fs::remove_dir_all(&site).unwrap();
-    let _ = dovy(&["build", "--target", target]);
+    let out = dovy(&["fetch", "--target", target]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(site.join("fast/__init__.py").is_file());
     assert_eq!(std::fs::read_to_string(project.join("dovy.lock")).unwrap(), lock);
     // The machine's own environment still installs from the lock file.
@@ -570,4 +718,300 @@ fn each_target_gets_its_own_wheel_in_the_lock_file() {
     let out = dovy(&["run"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!text(&out.stdout).contains(tag), "{}", text(&out.stdout));
+}
+
+/// Wheels of `fast` for three platforms, the Windows one needing `helper`
+/// there only, in a directory pip reads as an index.
+const MAKE_MARKER_WHEELS: &str = r#"import zipfile, os, hashlib, base64, sys
+root = sys.argv[1]
+os.makedirs(root, exist_ok=True)
+def wheel(name, tag, meta=""):
+    files = {
+        f"{name}/__init__.py": f"TAG = {tag!r}\n",
+        f"{name}-1.0.dist-info/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n{meta}",
+        f"{name}-1.0.dist-info/WHEEL": f"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: false\nTag: {tag}\n",
+    }
+    rec = []
+    with zipfile.ZipFile(os.path.join(root, f"{name}-1.0-{tag}.whl"), "w") as z:
+        for n, t in files.items():
+            z.writestr(n, t)
+            h = base64.urlsafe_b64encode(hashlib.sha256(t.encode()).digest()).rstrip(b"=").decode()
+            rec.append(f"{n},sha256={h},{len(t)}")
+        rec.append(f"{name}-1.0.dist-info/RECORD,,")
+        z.writestr(f"{name}-1.0.dist-info/RECORD", "\n".join(rec) + "\n")
+needs = "Requires-Dist: helper; sys_platform == 'win32'\n"
+v = "cp%d%d" % sys.version_info[:2]
+import sysconfig
+host = sysconfig.get_platform().replace("-", "_").replace(".", "_")
+if host.startswith("linux_"):
+    host = "manylinux_2_17_" + host[len("linux_"):]
+for tag in [host, "win_amd64", "macosx_11_0_arm64"]:
+    wheel("fast", f"{v}-{v}-{tag}", needs)
+wheel("helper", "py3-none-any")
+"#;
+
+#[test]
+fn each_target_locks_its_own_wheel() {
+    if !python() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let wheels = tmp.path().join("wheels");
+    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    let made = Command::new(&python).arg("-I").arg("-c").arg(MAKE_MARKER_WHEELS).arg(&wheels).status().unwrap();
+    assert!(made.success());
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let index = file_url(&wheels);
+    std::fs::write(
+        project.join("dovy.toml"),
+        format!(
+            "[package]\nname = \"app\"\n\n[python-dependencies]\nfast = {{ version = \"1.0\", index = \"{index}\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(project.join("src/main.dovy"), "import py \"fast\"\n\nfun main() {\n    print(fast.TAG)\n}\n")
+        .unwrap();
+    let dovy = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(&project).env("NO_COLOR", "1").output().unwrap()
+    };
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(lock.contains("artifacts = [\n    { target = "), "{lock}");
+    if !cfg!(windows) {
+        assert!(!lock.contains("helper"), "helper is for Windows only: {lock}");
+    }
+    // Other targets add their wheels, with the dependencies their markers
+    // ask for, and install them in a directory of their own.
+    let out = dovy(&["fetch", "--target", "windows-x64", "--target", "macos-arm64"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(lock.contains("{ target = \"windows-x64\", file = \"fast-1.0-"), "{lock}");
+    assert!(lock.contains("win_amd64.whl\", sha256 = \""), "{lock}");
+    assert!(lock.contains("{ target = \"macos-arm64\", file = \"fast-1.0-"), "{lock}");
+    assert!(lock.contains("{ target = \"windows-x64\", file = \"helper-1.0-py3-none-any.whl\""), "{lock}");
+    let windows = std::fs::read_dir(project.join("target/python"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with("-windows-x64"))
+        .unwrap();
+    let init = std::fs::read_to_string(windows.join("site/fast/__init__.py")).unwrap();
+    assert!(init.contains("win_amd64"), "{init}");
+    assert!(windows.join("site/helper/__init__.py").is_file());
+    // Locked targets install offline from the lock file, unchanged.
+    std::fs::remove_dir_all(project.join("target")).unwrap();
+    let out = dovy(&["--offline", "fetch", "--target", "windows-x64"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = dovy(&["--offline", "run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(std::fs::read_to_string(project.join("dovy.lock")).unwrap(), lock);
+    // A target with no wheel is named before anything is compiled.
+    let out = dovy(&["fetch", "--target", "linux-x64-musl"]);
+    assert!(!out.status.success());
+    let err = text(&out.stderr);
+    assert!(err.contains("linux-x64-musl") && err.contains("no wheel") && err.contains("targets = [...]"), "{err}");
+    // `targets` restricts a package to some targets.
+    std::fs::write(
+        project.join("dovy.toml"),
+        format!(
+            "[package]\nname = \"app\"\n\n[python-dependencies]\nfast = {{ version = \"1.0\", index = \"{index}\", targets = [\"linux-x64\", \"linux-arm64\", \"macos-arm64\", \"macos-x64\", \"windows-x64\", \"windows-arm64\"] }}\n"
+        ),
+    )
+    .unwrap();
+    let out = dovy(&["fetch", "--target", "linux-x64-musl"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+}
+
+#[test]
+fn a_python_module_exports_functions_and_values() {
+    // A module needs only a Python to import it, and on Windows the MSVC
+    // tools, not `python3-config`.
+    if !(if cfg!(windows) { module_python() } else { python() }) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("fasttext");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("dovy.toml"), "[package]\nname = \"fasttext\"\n\n[lib]\ntype = \"python\"\n").unwrap();
+    std::fs::write(
+        project.join("src/lib.dovy"),
+        r#"@Export
+pub fun tokenize(text: String): List<String> = text.split(" ")
+
+@Export
+pub fun add(a: Int, b: Int): Int = a + b
+
+@Export
+pub value Span(start: Int, end: Int)
+
+@Export
+pub fun widen(s: Span, by: Int): Span = Span(s.start - by, s.end + by)
+
+@Export("first")
+pub fun firstOf(items: List<Int>): Int = items[0]
+
+@Export
+pub fun halve(x: f64): Result<f64> {
+    if x < 0.0 {
+        return Err(Invalid("negative"))
+    }
+    return Ok(x / 2.0)
+}
+
+value Invalid(pub message: String) : Error
+
+@Export
+pub fun greet(name: String, greeting: String = "Hello", times: Int = 1, end: String? = "!"): String {
+    var s = ""
+    for i in 0..<times {
+        s = s + "$greeting, $name${end ?? ""} "
+    }
+    return s.trim()
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("build")
+        .current_dir(&project)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let python = interpreter();
+    let script = r#"
+import threading
+import fasttext as f
+print(f.tokenize("a b c"))
+print(f.add(2, b=3))
+s = f.Span(1, 4)
+print(f.widen(s, 2), f.widen(s, 2) == f.Span(-1, 6), hash(s) == hash(f.Span(1, 4)))
+print(f.first([7, 8]), f.halve(3))
+print(f.greet("Ada"), "|", f.greet("Ada", "Hi"), "|", f.greet("Ada", times=2), "|", f.greet(name="Bo", end=None), "|", f.greet("Cy", "Yo", 1, "?"))
+for call in [lambda: f.halve(-1.0), lambda: f.add("x", 1), lambda: f.add(1), lambda: f.first([]), lambda: f.add(1, 2, 3), lambda: f.greet()]:
+    try:
+        call()
+    except Exception as e:
+        print(type(e).__name__, str(e).splitlines()[0])
+try:
+    s.start = 2
+except AttributeError:
+    print("immutable")
+totals = []
+def work(i):
+    totals.append(sum(f.add(i, j) for j in range(100)))
+threads = [threading.Thread(target=work, args=(i,)) for i in range(4)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print(sorted(totals))
+"#;
+    let run =
+        Command::new(&python).args(["-c", script]).env("PYTHONPATH", project.join("target/dev")).output().unwrap();
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert_eq!(
+        text(&run.stdout),
+        "['a', 'b', 'c']\n5\nSpan(start=-1, end=6) True True\n7 1.5\nHello, Ada! | Hi, Ada! | Hello, Ada! Hello, Ada! | Hello, Bo | Yo, Cy?\nRuntimeError negative\n\
+         TypeError add(): the argument `a` must be Int\nTypeError add() is missing the argument `b`\n\
+         RuntimeError index out of range\nTypeError add() takes 2 arguments (3 given)\nTypeError greet() is missing the argument `name`\nimmutable\n\
+         [4950, 5050, 5150, 5250]\n"
+    );
+}
+
+/// A relocatable interpreter's archive, as python-build-standalone names
+/// them, made of links into the installed Python: `python/bin/python3`,
+/// its shared library, standard library and headers.
+const MAKE_INTERPRETER: &str = r#"import io, os, sys, sysconfig, tarfile
+out = sys.argv[1]
+os.makedirs(out, exist_ok=True)
+v = "%d.%d" % sys.version_info[:2]
+libdir = sysconfig.get_config_var("LIBDIR")
+real = os.path.realpath(os.path.join(libdir, sysconfig.get_config_var("LDLIBRARY")))
+links = {
+    "python/bin/python3": os.path.realpath(sys.executable),
+    f"python/lib/libpython{v}.so": real,
+    f"python/lib/{os.path.basename(real)}": real,
+    f"python/lib/python{v}": sysconfig.get_paths()["stdlib"],
+    f"python/include/python{v}": sysconfig.get_paths()["include"],
+}
+for patch in [1, 7]:
+    name = f"cpython-{v}.{patch}+20990101-x86_64-unknown-linux-gnu-install_only.tar.gz"
+    with tarfile.open(os.path.join(out, name), "w:gz") as t:
+        for path, target in links.items():
+            info = tarfile.TarInfo(path)
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            t.addfile(info)
+print(v)
+"#;
+
+#[test]
+fn a_pinned_interpreter_is_downloaded_locked_and_shipped() {
+    if !python() || !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("interpreters");
+    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| "python3".into());
+    let made = Command::new(&python).arg("-I").arg("-c").arg(MAKE_INTERPRETER).arg(&source).output().unwrap();
+    assert!(made.status.success(), "{}", text(&made.stderr));
+    let version = text(&made.stdout).trim().to_string();
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join("dovy.toml"),
+        format!("[package]\nname = \"app\"\n\n[python]\nversion = \"{version}\"\n"),
+    )
+    .unwrap();
+    std::fs::write(project.join("src/main.dovy"), "import py \"sys\"\n\nfun main() {\n    print(sys.prefix)\n}\n")
+        .unwrap();
+    let home = tmp.path().join("dovy-home");
+    let dovy = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(args)
+            .current_dir(&project)
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", &home)
+            .env("DOVY_PYTHON_SOURCE", format!("file://{}", source.display()))
+            .env_remove("PYTHONHOME")
+            .output()
+            .unwrap()
+    };
+    // The newest patch of the version is downloaded, locked with its hash,
+    // and found by the program at start-up.
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let prefix = text(&out.stdout);
+    assert!(prefix.contains("dovy-home") && prefix.contains(&format!("cpython-{version}.7+")), "{prefix}");
+    let lock = std::fs::read_to_string(project.join("dovy.lock")).unwrap();
+    assert!(
+        lock.contains("kind     = \"interpreter\"") && lock.contains(&format!("version  = \"{version}.7\"")),
+        "{lock}"
+    );
+    assert!(lock.contains("{ target = \"linux-x64\", file = \"cpython-"), "{lock}");
+    // A release build ships it next to the executable.
+    let out = dovy(&["build", "--release"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(project.join("target/release/lib/cpython/lib").is_dir());
+    let run = Command::new(project.join("target/release/app")).env_remove("PYTHONHOME").output().unwrap();
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert!(text(&run.stdout).trim().ends_with("target/release/lib/cpython"), "{}", text(&run.stdout));
+    // The lock file keeps the patch, offline too, and a changed archive is
+    // refused.
+    std::fs::remove_dir_all(&home).unwrap();
+    let archive = source.join(format!("cpython-{version}.7+20990101-x86_64-unknown-linux-gnu-install_only.tar.gz"));
+    let keep = std::fs::read(&archive).unwrap();
+    std::fs::write(&archive, b"changed").unwrap();
+    let out = dovy(&["run"]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains("checksum"), "{}", text(&out.stderr));
+    std::fs::write(&archive, keep).unwrap();
+    let out = dovy(&["run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = dovy(&["--offline", "run"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(std::fs::read_to_string(project.join("dovy.lock")).unwrap(), lock);
 }

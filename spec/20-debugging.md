@@ -38,6 +38,8 @@ With thousands of fibers, a list of OS threads is useless. The debugger works in
 - Stepping stays on the current fiber. Other fibers keep running or are held, as chosen.
 - Deadlock detection: when every fiber in a scope is waiting, the debugger and the runtime report the cycle of locks and channels.
 
+Status: parked and ready fibers are shown as threads by `dovy dap`, named `fiber N`, beside the carriers' OS threads, each with its whole stack (Dovy frames, lines and variables). The runtime keeps its live fibers in a list a debugger reads, `dovy_debug_fibers` (the field offsets, the stack size and the newest fiber), and `dovy dap` loads an lldb operating-system plugin that walks it when the program stops and gives each fiber off its carrier the registers its last switch saved, so lldb unwinds it with the program's own tables (x64 and Arm64; Windows waits for the PDB debugger). Not yet: the task tree, what a waiting fiber waits for, logical stacks, holding other fibers while stepping, and deadlock cycles in the debugger.
+
 ## 20.4 Stack traces
 
 ```

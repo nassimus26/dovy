@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `objectstore` (chapter 17): objects in S3 and the services that speak
+// its protocol (MinIO, Ceph, R2, GCS's interoperability mode...), over
+// `http`, with requests signed by AWS Signature Version 4.
+//
+//     let bucket = S3("https://s3.eu-west-3.amazonaws.com", "backups", "eu-west-3", Credentials(key, secret))
+//     bucket.put("2026/12/10/BACKUP", data)?
+//     let back = bucket.get("2026/12/10/BACKUP")?          // null when absent
+//     for name in bucket.list("2026/")? { ... }
+//
+// Buckets are addressed by path (`endpoint/bucket/key`), which every
+// such service accepts.
+
+import http.{Client, Headers, Response, HttpError, Url, percentEncode}
+import crypto
+import time.{Instant}
+
+pub value Credentials(pub accessKey: String, @Hidden pub secretKey: String, pub sessionToken: String = "")
+
+// A failed request: the HTTP status (0 when none came back), and the
+// service's error code and message when it sent them.
+pub value StoreError(pub status: Int, pub code: String, pub detail: String) : Error {
+    pub get message: String = if status == 0 { "object store: $detail" } else { "object store: $status $code: $detail" }
+}
+
+pub class S3(
+    pub endpoint: String,
+    pub bucket: String,
+    pub region: String = "us-east-1",
+    internal credentials: Credentials,
+    internal client: Client = Client(),
+) {
+    // Stores `data` under `key`, replacing what was there.
+    pub fun put(key: String, data: Bytes): Result<Unit, StoreError> {
+        _ = request("PUT", key, "", data, [200])?
+        return Ok(Unit)
+    }
+
+    // The object under `key`, or null when there is none.
+    pub fun get(key: String): Result<Bytes?, StoreError> {
+        let r = request("GET", key, "", Bytes.empty(), [200, 404])?
+        if r.status == 404 {
+            return Ok(null)
+        }
+        return Ok(r.body)
+    }
+
+    // Deletes `key`; deleting what is not there succeeds.
+    pub fun delete(key: String): Result<Unit, StoreError> {
+        _ = request("DELETE", key, "", Bytes.empty(), [200, 204, 404])?
+        return Ok(Unit)
+    }
+
+    // Every key that starts with `prefix`, in order, over as many pages as
+    // the service sends.
+    pub fun list(prefix: String = ""): Result<List<String>, StoreError> {
+        var out = List<String>()
+        var token = ""
+        while true {
+            var params = [("list-type", "2"), ("prefix", prefix)]
+            if token != "" {
+                params.add(("continuation-token", token))
+            }
+            let r = request("GET", "", canonicalQuery(params), Bytes.empty(), [200])?
+            let text = r.body.decodeUtf8() ?? ""
+            out.addAll(xmlValues(text, "Key"))
+            let more = xmlValues(text, "IsTruncated")
+            let next = xmlValues(text, "NextContinuationToken")
+            if more.isEmpty or more[0] != "true" or next.isEmpty {
+                break
+            }
+            token = next[0]
+        }
+        return Ok(out)
+    }
+
+    internal fun request(method: String, key: String, query: String, body: Bytes, expected: List<Int>): Result<Response, StoreError> {
+        let base = match Url.parse(endpoint) {
+            Ok(u) -> u
+            Err(e) -> return Err(StoreError(0, "", e.message))
+        }
+        let standard = (base.scheme == "https" and base.port == 443) or (base.scheme == "http" and base.port == 80)
+        let host = if standard { base.host } else { "${base.host}:${base.port}" }
+        let path = "/${encodePath(bucket)}${if key == "" { "" } else { "/${encodePath(key)}" }}"
+        let payload = crypto.sha256(body).hex()
+        let amzDate = amzDateOf(Instant.now())
+        var signed = [("host", host), ("x-amz-content-sha256", payload), ("x-amz-date", amzDate)]
+        if credentials.sessionToken != "" {
+            signed.add(("x-amz-security-token", credentials.sessionToken))
+        }
+        let authorization = signV4(method, path, query, signed, payload, credentials, region, "s3", amzDate)
+        var headers = Headers().with("Host", host).with("Authorization", authorization)
+        for (n, v) in signed {
+            if n != "host" {
+                headers = headers.with(n, v)
+            }
+        }
+        let url = "${base.scheme}://$host$path${if query == "" { "" } else { "?$query" }}"
+        let r = match client.send(method, url, body, headers) {
+            Ok(v) -> v
+            Err(e) -> return Err(StoreError(0, "", e.message))
+        }
+        if not expected.any({ it == r.status }) {
+            let text = r.body.decodeUtf8() ?? ""
+            let code = xmlValues(text, "Code")
+            let msg = xmlValues(text, "Message")
+            return Err(StoreError(r.status, if code.isEmpty { "" } else { code[0] }, if msg.isEmpty { text } else { msg[0] }))
+        }
+        return Ok(r)
+    }
+}
+
+// `20150830T123600Z`.
+pub fun amzDateOf(at: Instant): String =
+    "${at.iso().replace("-", "").replace(":", "").take(15)}Z"
+
+// A path's segments percent-encoded, `/` kept.
+pub fun encodePath(path: String): String = path.split("/").map { percentEncode(it) }.join("/")
+
+// The query string of SigV4: each name and value percent-encoded, sorted
+// by name, then value.
+pub fun canonicalQuery(params: List<(String, String)>): String {
+    let pairs = params.map { (percentEncode(it.0), percentEncode(it.1)) }
+    let sorted = pairs.sortedWith { a, b -> if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else if a.1 < b.1 { -1 } else if a.1 > b.1 { 1 } else { 0 } }
+    return sorted.map { "${it.0}=${it.1}" }.join("&")
+}
+
+// The `Authorization` header of AWS Signature Version 4 for a request:
+// `path` already encoded, `query` already canonical, `headers` the ones
+// to sign (names lower case), `payloadHash` the hex SHA-256 of the body,
+// `amzDate` the request's `x-amz-date`.
+pub fun signV4(
+    method: String,
+    path: String,
+    query: String,
+    headers: List<(String, String)>,
+    payloadHash: String,
+    credentials: Credentials,
+    region: String,
+    service: String,
+    amzDate: String,
+): String {
+    let sorted = headers.map { (it.0.lower(), it.1.trim()) }.sortedWith { a, b -> if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 } }
+    let canonicalHeaders = sorted.map { "${it.0}:${it.1}\n" }.join("")
+    let signedHeaders = sorted.map { it.0 }.join(";")
+    let canonicalRequest = "$method\n$path\n$query\n$canonicalHeaders\n$signedHeaders\n$payloadHash"
+    let day = amzDate.take(8)
+    let scope = "$day/$region/$service/aws4_request"
+    let toSign = "AWS4-HMAC-SHA256\n$amzDate\n$scope\n${crypto.sha256(canonicalRequest.bytes()).hex()}"
+    var key = crypto.hmac("AWS4${credentials.secretKey}".bytes(), day.bytes())
+    key = crypto.hmac(key, region.bytes())
+    key = crypto.hmac(key, service.bytes())
+    key = crypto.hmac(key, "aws4_request".bytes())
+    let signature = crypto.hmac(key, toSign.bytes()).hex()
+    return "AWS4-HMAC-SHA256 Credential=${credentials.accessKey}/$scope, SignedHeaders=$signedHeaders, Signature=$signature"
+}
+
+// The text of every `<tag>...</tag>` in `xml`, in order, with the five
+// predefined entities decoded.
+internal fun xmlValues(xml: String, tag: String): List<String> {
+    var out = List<String>()
+    let open = "<$tag>"
+    let close = "</$tag>"
+    var at = 0
+    while true {
+        let start = xml.__find(open, at)
+        if start < 0 {
+            break
+        }
+        let from = start + open.byteCount
+        let end = xml.__find(close, from)
+        if end < 0 {
+            break
+        }
+        out.add(unescape(xml.__slice(from, end)))
+        at = end + close.byteCount
+    }
+    return out
+}
+
+internal fun unescape(text: String): String =
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")

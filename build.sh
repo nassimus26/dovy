@@ -2,16 +2,18 @@
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# Build Dovy: the compiler with Cargo (`core`), then the groups of the
-# workspace in dovy.toml (chapter 12.6).
+# Build Dovy by module (docs/03-building-by-module.md): `core`, the
+# compiler and the standard library, with Cargo, then the modules named,
+# which are the groups of the workspace in dovy.toml (chapter 12.6).
 #
-#   ./build.sh                  the compiler
+#   ./build.sh                  core only
 #   ./build.sh core             the same
-#   ./build.sh drivers kafka    the compiler, then those groups
-#   ./build.sh all              the compiler and every member
-#   ./build.sh --test kafka     the compiler, then test those groups
+#   ./build.sh db ui            core, then the database and the UI
+#   ./build.sh all              core and every module
+#   ./build.sh --test db        core, then test the database
+#   ./build.sh --list           the modules and their directories
 #
-# Each group is built by the compiler just built, with
+# Each module is built by the compiler just built, with
 # `dovy build --group <names>` (or `dovy test --group`).
 set -eu
 cd "$(dirname "$0")"
@@ -23,7 +25,13 @@ for arg in "$@"; do
         --test) action=test ;;
         core) ;;
         -h|--help)
-            sed -n '5,15p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '5,17p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        --list)
+            echo "core       crates/ std/ (built by Cargo)"
+            sed -n '/^\[workspace.groups\]/,/^\[/p' dovy.toml | grep '=' | grep -v '^default' |
+                sed 's/ *= */ /; s/[]["",]//g' | awk '{ printf "%-10s", $1; for (i = 2; i <= NF; i++) printf " %s", $i; print "" }'
             exit 0
             ;;
         -*)

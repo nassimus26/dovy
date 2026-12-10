@@ -42,9 +42,11 @@ private fun PsiElement.prevToken(): PsiElement? {
 
 private fun PsiElement.isIdentifier(text: String) = node.elementType == DovyTokens.IDENTIFIER && this.text == text
 
+private fun PsiElement.isKeyword(text: String) = node.elementType == DovyTokens.KEYWORD && this.text == text
+
 /** `main` in `fun main(`. */
 fun isMainName(e: PsiElement): Boolean =
-    e.isIdentifier("main") && e.prevToken()?.isIdentifier("fun") == true && e.nextToken()?.text == "("
+    e.isIdentifier("main") && e.prevToken()?.isKeyword("fun") == true && e.nextToken()?.text == "("
 
 /** The name of the test that `test "name"` at [e] declares, or null. */
 fun testName(e: PsiElement): String? {

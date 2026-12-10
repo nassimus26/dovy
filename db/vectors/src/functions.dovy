@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Vector search in SQL: `vector_search(index, query, k)` gives the `k`
+// nearest vectors to `query` (a JSON array of numbers, as text) as rows
+// of `id` and `distance`, nearest first, to join with tables:
+//
+//     select p.name, v.distance
+//     from vector_search('products', $1, 5) v join products p on p.id = v.id
+//
+// A fourth argument `true` asks for the exact search instead of HNSW.
+
+import dovydb.*
+
+pub class VectorSearch() : TableFunction {
+    pub fun functionName(): String = "vector_search"
+
+    pub fun functionColumns(): List<Column> = [Column("id", ColumnType.Text), Column("distance", ColumnType.Float)]
+
+    pub fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let name = functionName()
+        argCount(name, args, 3, 4)?
+        let index = vectorIndex(catalog, kv, argText(name, args, 0)?)?
+        let query = parseVector(argText(name, args, 1)?) ?? return Err(DbError(DbErrorKind.Schema, "$name: the query is a JSON array of numbers", "22P02"))
+        let k = argInt(name, args, 2)?
+        let exact = args.count == 4 and (match args[3] {
+            Datum.B(b) -> b
+            else -> false
+        })
+        let hits = if exact { index.exact(kv, query, k)? } else { index.search(kv, query, k)? }
+        return Ok(hits.map { [Datum.S(it.id), Datum.F(it.distance)] })
+    }
+}
+
+// `[1, 2.5, -3]` or `1, 2.5, -3`.
+pub fun parseVector(text: String): List<f64>? {
+    var t = text.trim()
+    if t.startsWith("[") and t.endsWith("]") {
+        t = t.drop(1).take(t.charCount() - 2)
+    }
+    var out = List<f64>()
+    if t.trim() == "" {
+        return out
+    }
+    for part in t.split(",") {
+        let v = part.trim().toFloat() ?? return null
+        out.add(v)
+    }
+    return out
+}

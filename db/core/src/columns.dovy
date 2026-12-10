@@ -1,0 +1,903 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Row tables and column tables, under the same transactions.
+//
+// A row table keeps each row as one key, `R/<table>/<row id>`, which is
+// best for reading and writing whole rows. A column table keeps its rows
+// in chunks of up to `CHUNK_ROWS`, each column of a chunk encoded apart
+// (run lengths, a dictionary, bit packing from the minimum, or plain,
+// whichever is smallest) with the minimum, maximum and null count of
+// each column, so a scan reads only the columns it names and skips the
+// chunks whose statistics rule them out. New rows go first to a delta
+// store of row-format keys, which `moveRows` turns into chunks; a delete
+// of a row already in a chunk is a mark key. Every key is an ordinary
+// versioned key of the engine, so snapshots, isolation levels, locks,
+// commits and recovery treat both kinds of tables alike: a snapshot
+// sees a chunk and its delete marks exactly as they were at its time.
+
+pub enum ColumnType { Integer, Float, Text, Boolean }
+
+pub value Column(pub name: String, pub type: ColumnType)
+
+pub enum Datum {
+    Null
+    I(value: Int)
+    F(value: f64)
+    S(value: String)
+    B(value: Bool)
+
+    pub get isNull: Bool = match self {
+        Datum.Null -> true
+        else -> false
+    }
+}
+
+pub enum Storage { Rows, Columns }
+
+// Rows that SQL reads as a relation, written `from name(args) alias` or
+// joined: how the other data models (vectors, places, shapes, graphs,
+// time series) meet tables in one query. Each model's package provides
+// its functions; a SQL session is given the ones the program links.
+pub trait TableFunction {
+    fun functionName(): String
+    fun functionColumns(): List<Column>
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError>
+}
+
+internal fun argError(function: String, detail: String): DbError =
+    DbError(DbErrorKind.Schema, "$function: $detail", "22023")
+
+// The arguments of table functions, checked.
+pub fun argCount(function: String, args: List<Datum>, least: Int, most: Int): Result<Unit, DbError> {
+    if args.count < least or args.count > most {
+        let expected = if least == most { "$least" } else { "$least to $most" }
+        return Err(DbError(DbErrorKind.Schema, "function $function takes $expected arguments, not ${args.count}", "42883"))
+    }
+    return Ok(Unit)
+}
+
+pub fun argText(function: String, args: List<Datum>, i: Int): Result<String, DbError> = match args[i] {
+    Datum.S(v) -> Ok(v)
+    Datum.I(v) -> Ok("$v")
+    else -> Err(argError(function, "argument ${i + 1} must be text"))
+}
+
+pub fun argInt(function: String, args: List<Datum>, i: Int): Result<Int, DbError> = match args[i] {
+    Datum.I(v) -> Ok(v)
+    Datum.S(v) -> match v.trim().toInt() {
+        null -> Err(argError(function, "argument ${i + 1} must be an integer"))
+        else -> Ok(v.trim().toInt() ?? 0)
+    }
+    else -> Err(argError(function, "argument ${i + 1} must be an integer"))
+}
+
+pub fun argFloat(function: String, args: List<Datum>, i: Int): Result<f64, DbError> = match args[i] {
+    Datum.F(v) -> Ok(v)
+    Datum.I(v) -> Ok(f64(v))
+    Datum.S(v) -> match v.trim().toFloat() {
+        null -> Err(argError(function, "argument ${i + 1} must be a number"))
+        else -> Ok(v.trim().toFloat() ?? 0.0)
+    }
+    else -> Err(argError(function, "argument ${i + 1} must be a number"))
+}
+
+// The operations of a transaction that tables need, from the engine's
+// own transactions (`Txn`) and from those of a shared `Database`.
+pub trait Kv {
+    fun kvGet(key: Bytes): Result<Bytes?, DbError>
+    fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError>
+    fun kvDelete(key: Bytes): Result<Unit, DbError>
+    fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError>
+}
+
+pub const CHUNK_ROWS: Int = 65536
+
+// A row and its id.
+pub value Row(pub id: Int, pub values: List<Datum>)
+
+// Bounds on one column for a scan: rows whose value is in `low..high`
+// (both included; either may be null).
+pub value Range(pub column: Int, pub low: Datum = Datum.Null, pub high: Datum = Datum.Null)
+
+// What a scan read, to show and to test that chunks were skipped.
+pub value ScanStats(pub chunksRead: Int, pub chunksSkipped: Int, pub deltaRows: Int)
+
+// ------------------------------------------------------------ encoding
+
+pub fun beKey(n: Int, width: Int = 8): Bytes {
+    let out = ByteBuffer()
+    putFixed(out, n, width)
+    return out.toBytes()
+}
+
+internal fun putDatum(out: ByteBuffer, d: Datum) {
+    match d {
+        Datum.Null -> out.add(u8(0))
+        Datum.I(v) -> {
+            out.add(u8(1))
+            out.addI64(v)
+        }
+        Datum.F(v) -> {
+            out.add(u8(2))
+            out.addI64(__f64Bits(v))
+        }
+        Datum.S(v) -> {
+            out.add(u8(3))
+            let b = v.bytes()
+            putVarint(out, b.count)
+            out.addBytes(b)
+        }
+        Datum.B(v) -> out.add(u8(if v { 5 } else { 4 }))
+    }
+}
+
+internal fun readDatum(r: Reader): Datum {
+    let tag = r.fixed(1)
+    if tag == 1 {
+        return Datum.I(r.take(8).readI64(0))
+    }
+    if tag == 2 {
+        return Datum.F(__f64FromBits(r.take(8).readI64(0)))
+    }
+    if tag == 3 {
+        return Datum.S(r.take(r.varint()).decodeUtf8() ?? "")
+    }
+    if tag == 4 or tag == 5 {
+        return Datum.B(tag == 5)
+    }
+    return Datum.Null
+}
+
+internal fun encodeRow(values: List<Datum>): Bytes {
+    let out = ByteBuffer()
+    putVarint(out, values.count)
+    for v in values {
+        putDatum(out, v)
+    }
+    return out.toBytes()
+}
+
+internal fun decodeRow(b: Bytes): List<Datum> {
+    let r = Reader(b)
+    var out = List<Datum>()
+    for _ in 0..<r.varint() {
+        out.add(readDatum(r))
+    }
+    return out
+}
+
+// Integer encodings of a column chunk.
+const PLAIN: Int = 0
+const RUNS: Int = 1
+const DICTIONARY: Int = 2
+const PACKED: Int = 3
+
+internal fun bitsFor(range: Int): Int {
+    var bits = 0
+    while bits < 62 and (1 << bits) <= range {
+        bits += 1
+    }
+    return bits
+}
+
+// The smallest encoding of `values`, tagged with its kind.
+internal fun encodeInts(values: List<Int>): Bytes {
+    var candidates = List<Bytes>()
+    // Plain.
+    let plain = ByteBuffer()
+    plain.add(u8(PLAIN))
+    for v in values {
+        plain.addI64(v)
+    }
+    candidates.add(plain.toBytes())
+    // Runs of equal values.
+    let runs = ByteBuffer()
+    runs.add(u8(RUNS))
+    var i = 0
+    while i < values.count {
+        var j = i + 1
+        while j < values.count and values[j] == values[i] {
+            j += 1
+        }
+        putVarint(runs, j - i)
+        runs.addI64(values[i])
+        i = j
+    }
+    candidates.add(runs.toBytes())
+    // A dictionary of up to 256 values, one byte per row.
+    var dict = List<Int>()
+    var small = true
+    for v in values {
+        if not dict.contains(v) {
+            dict.add(v)
+            if dict.count > 256 {
+                small = false
+                break
+            }
+        }
+    }
+    if small and values.count > 0 {
+        let d = ByteBuffer()
+        d.add(u8(DICTIONARY))
+        putVarint(d, dict.count)
+        for v in dict {
+            d.addI64(v)
+        }
+        for v in values {
+            d.add(u8(dict.indexOf(v) ?? 0))
+        }
+        candidates.add(d.toBytes())
+    }
+    // Bit packing from the minimum, when the range is small enough.
+    if values.count > 0 {
+        var low = values[0]
+        var high = values[0]
+        for v in values {
+            if v < low {
+                low = v
+            }
+            if v > high {
+                high = v
+            }
+        }
+        let limit = 1 << 61
+        if low > -limit and high < limit {
+            let width = bitsFor(high - low)
+            let p = ByteBuffer()
+            p.add(u8(PACKED))
+            p.addI64(low)
+            p.add(u8(width))
+            var acc = 0
+            var have = 0
+            for v in values {
+                var x = v - low
+                var left = width
+                while left > 0 {
+                    let take = if 8 - have < left { 8 - have } else { left }
+                    acc = acc | ((x & ((1 << take) - 1)) << have)
+                    x = x >> take
+                    have += take
+                    left -= take
+                    if have == 8 {
+                        p.add(u8(acc))
+                        acc = 0
+                        have = 0
+                    }
+                }
+            }
+            if have > 0 {
+                p.add(u8(acc))
+            }
+            candidates.add(p.toBytes())
+        }
+    }
+    var best = candidates[0]
+    for c in candidates {
+        if c.count < best.count {
+            best = c
+        }
+    }
+    return best
+}
+
+internal fun decodeInts(b: Bytes, count: Int): List<Int> {
+    var out = List<Int>()
+    let kind = Int(b[0])
+    if kind == PLAIN {
+        for i in 0..<count {
+            out.add(b.readI64(1 + i * 8))
+        }
+    } else if kind == RUNS {
+        let r = Reader(b, 1)
+        while out.count < count and not r.bad {
+            let n = r.varint()
+            let v = r.take(8).readI64(0)
+            for _ in 0..<n {
+                out.add(v)
+            }
+        }
+    } else if kind == DICTIONARY {
+        let r = Reader(b, 1)
+        let n = r.varint()
+        var dict = List<Int>()
+        for _ in 0..<n {
+            dict.add(r.take(8).readI64(0))
+        }
+        for i in 0..<count {
+            out.add(dict[r.fixed(1)])
+        }
+    } else {
+        let low = b.readI64(1)
+        let width = Int(b[9])
+        var at = 10
+        var acc = 0
+        var have = 0
+        for _ in 0..<count {
+            var x = 0
+            var got = 0
+            while got < width {
+                if have == 0 {
+                    acc = Int(b[at])
+                    at += 1
+                    have = 8
+                }
+                let take = if have < width - got { have } else { width - got }
+                x = x | ((acc & ((1 << take) - 1)) << got)
+                acc = acc >> take
+                have -= take
+                got += take
+            }
+            out.add(low + x)
+        }
+    }
+    return out
+}
+
+// Text: a dictionary when values repeat, otherwise plain.
+internal fun encodeTexts(values: List<String>): Bytes {
+    var dict = List<String>()
+    var codes = List<Int>()
+    for v in values {
+        var at = dict.indexOf(v)
+        if at == null {
+            dict.add(v)
+            at = dict.count - 1
+        }
+        codes.add(at ?? 0)
+    }
+    let out = ByteBuffer()
+    if dict.count * 2 <= values.count {
+        out.add(u8(DICTIONARY))
+        putVarint(out, dict.count)
+        for v in dict {
+            let b = v.bytes()
+            putVarint(out, b.count)
+            out.addBytes(b)
+        }
+        out.addBytes(encodeInts(codes))
+    } else {
+        out.add(u8(PLAIN))
+        for v in values {
+            let b = v.bytes()
+            putVarint(out, b.count)
+            out.addBytes(b)
+        }
+    }
+    return out.toBytes()
+}
+
+internal fun decodeTexts(b: Bytes, count: Int): List<String> {
+    var out = List<String>()
+    let r = Reader(b, 1)
+    if Int(b[0]) == DICTIONARY {
+        var dict = List<String>()
+        for _ in 0..<r.varint() {
+            dict.add(r.take(r.varint()).decodeUtf8() ?? "")
+        }
+        for c in decodeInts(b.drop(r.at), count) {
+            out.add(dict[c])
+        }
+    } else {
+        for _ in 0..<count {
+            out.add(r.take(r.varint()).decodeUtf8() ?? "")
+        }
+    }
+    return out
+}
+
+// One column of one chunk: a null bitmap when any value is null, then
+// its values in the encoding of its type.
+internal fun encodeColumn(type: ColumnType, values: List<Datum>): Bytes {
+    let out = ByteBuffer()
+    var nulls = 0
+    for v in values {
+        if v.isNull {
+            nulls += 1
+        }
+    }
+    putVarint(out, nulls)
+    if nulls > 0 {
+        var present = List<Int>()
+        for v in values {
+            present.add(if v.isNull { 0 } else { 1 })
+        }
+        let p = encodeInts(present)
+        putVarint(out, p.count)
+        out.addBytes(p)
+    }
+    match type {
+        ColumnType.Integer -> {
+            var xs = List<Int>()
+            for v in values {
+                xs.add(match v {
+                    Datum.I(x) -> x
+                    else -> 0
+                })
+            }
+            out.addBytes(encodeInts(xs))
+        }
+        ColumnType.Boolean -> {
+            var xs = List<Int>()
+            for v in values {
+                xs.add(match v {
+                    Datum.B(x) -> if x { 1 } else { 0 }
+                    else -> 0
+                })
+            }
+            out.addBytes(encodeInts(xs))
+        }
+        ColumnType.Float -> {
+            // The bits of each float: runs and dictionaries still apply.
+            var xs = List<Int>()
+            for v in values {
+                xs.add(match v {
+                    Datum.F(x) -> __f64Bits(x)
+                    else -> 0
+                })
+            }
+            out.addBytes(encodeInts(xs))
+        }
+        ColumnType.Text -> {
+            var xs = List<String>()
+            for v in values {
+                xs.add(match v {
+                    Datum.S(x) -> x
+                    else -> ""
+                })
+            }
+            out.addBytes(encodeTexts(xs))
+        }
+    }
+    return out.toBytes()
+}
+
+internal fun decodeColumn(type: ColumnType, b: Bytes, count: Int): List<Datum> {
+    let r = Reader(b)
+    let nulls = r.varint()
+    var present = List<Int>()
+    if nulls > 0 {
+        present = decodeInts(r.take(r.varint()), count)
+    }
+    let rest = b.drop(r.at)
+    var out = List<Datum>()
+    match type {
+        ColumnType.Integer -> {
+            for x in decodeInts(rest, count) {
+                out.add(Datum.I(x))
+            }
+        }
+        ColumnType.Boolean -> {
+            for x in decodeInts(rest, count) {
+                out.add(Datum.B(x == 1))
+            }
+        }
+        ColumnType.Float -> {
+            for x in decodeInts(rest, count) {
+                out.add(Datum.F(__f64FromBits(x)))
+            }
+        }
+        ColumnType.Text -> {
+            for x in decodeTexts(rest, count) {
+                out.add(Datum.S(x))
+            }
+        }
+    }
+    if nulls > 0 {
+        for i in 0..<count {
+            if present[i] == 0 {
+                out[i] = Datum.Null
+            }
+        }
+    }
+    return out
+}
+
+// Compare two non-null values of one column type.
+pub fun compareDatums(a: Datum, b: Datum): Int = match a {
+    Datum.I(x) -> match b {
+        Datum.I(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
+        else -> 0
+    }
+    Datum.F(x) -> match b {
+        Datum.F(y) -> if x < y { -1 } else if x > y { 1 } else { 0 }
+        else -> 0
+    }
+    Datum.S(x) -> match b {
+        Datum.S(y) -> compareBytes(x.bytes(), y.bytes())
+        else -> 0
+    }
+    Datum.B(x) -> match b {
+        Datum.B(y) -> (if x { 1 } else { 0 }) - (if y { 1 } else { 0 })
+        else -> 0
+    }
+    Datum.Null -> 0
+}
+
+internal fun inRange(v: Datum, r: Range): Bool {
+    if v.isNull {
+        return false
+    }
+    if not r.low.isNull and compareDatums(v, r.low) < 0 {
+        return false
+    }
+    if not r.high.isNull and compareDatums(v, r.high) > 0 {
+        return false
+    }
+    return true
+}
+
+// ------------------------------------------------------------ tables
+
+// A table of either kind. It keeps no state of its own beyond the next
+// row id, which it hands out to every transaction that inserts.
+pub shared class Table(pub name: String, pub columns: List<Column>, pub storage: Storage) {
+    let ids = RowIds()
+
+    internal fun prefix(part: String): Bytes = "${if storage == Storage.Rows { "R" } else { "C" }}/$name/$part".bytes()
+
+    internal fun takeId(): Int = ids.take()
+
+    internal fun seen(id: Int) {
+        ids.seen(id)
+    }
+
+    // Find the highest row id in use, so that ids are never reused after
+    // a reopen.
+    pub fun recover(kv: any Kv): Result<Unit, DbError> {
+        if storage == Storage.Rows {
+            for (k, _) in kv.kvScan(prefix(""), after(prefix("")))? {
+                seen(fixedAt(k, k.count - 8, 8))
+            }
+            return Ok(Unit)
+        }
+        for (k, _) in kv.kvScan(prefix("d/"), after(prefix("d/")))? {
+            seen(fixedAt(k, k.count - 8, 8))
+        }
+        for (_, m) in kv.kvScan(prefix("m/"), after(prefix("m/")))? {
+            seen(ChunkMeta.decode(m).maxRow)
+        }
+        return Ok(Unit)
+    }
+
+    // Insert `values`, one per column in order; the new row's id.
+    pub fun insert(kv: any Kv, values: List<Datum>): Result<Int, DbError> {
+        let id = takeId()
+        let part = if storage == Storage.Rows { "" } else { "d/" }
+        kv.kvPut(prefix(part).add(beKey(id)), encodeRow(values))?
+        return Ok(id)
+    }
+
+    // The row `id` of a row table, or null.
+    pub fun get(kv: any Kv, id: Int): Result<List<Datum>?, DbError> {
+        let raw = kv.kvGet(prefix("").add(beKey(id)))? ?? return Ok(null)
+        return Ok(decodeRow(raw))
+    }
+
+    // Delete the row `id`; whether it was there.
+    pub fun delete(kv: any Kv, id: Int): Result<Bool, DbError> {
+        if storage == Storage.Rows {
+            let key = prefix("").add(beKey(id))
+            if kv.kvGet(key)? == null {
+                return Ok(false)
+            }
+            kv.kvDelete(key)?
+            return Ok(true)
+        }
+        let delta = prefix("d/").add(beKey(id))
+        if kv.kvGet(delta)? != null {
+            kv.kvDelete(delta)?
+            return Ok(true)
+        }
+        for (k, m) in kv.kvScan(prefix("m/"), after(prefix("m/")))? {
+            let meta = ChunkMeta.decode(m)
+            if id < meta.minRow or id > meta.maxRow {
+                continue
+            }
+            let chunk = fixedAt(k, k.count - 8, 8)
+            let ids = decodeInts(kv.kvGet(columnKey(chunk, -1))? ?? Bytes.empty(), meta.rows)
+            let at = ids.indexOf(id) ?? continue
+            let mark = prefix("x/").add(beKey(chunk)).add(beKey(at, 4))
+            if kv.kvGet(mark)? != null {
+                return Ok(false)
+            }
+            kv.kvPut(mark, Bytes.empty())?
+            return Ok(true)
+        }
+        return Ok(false)
+    }
+
+    // Replace the row `id`: in place in a row table; in a column table, a
+    // delete and an insert under a new id, which is returned.
+    pub fun update(kv: any Kv, id: Int, values: List<Datum>): Result<Int?, DbError> {
+        if storage == Storage.Rows {
+            let key = prefix("").add(beKey(id))
+            if kv.kvGet(key)? == null {
+                return Ok(null)
+            }
+            kv.kvPut(key, encodeRow(values))?
+            return Ok(id)
+        }
+        if not delete(kv, id)? {
+            return Ok(null)
+        }
+        return Ok(insert(kv, values)?)
+    }
+
+    internal fun columnKey(chunk: Int, column: Int): Bytes =
+        prefix("c/").add(beKey(chunk)).add(beKey(column + 1, 2))
+
+    // The rows visible to `kv` whose values are within every range of
+    // `ranges`, with only the columns `select` names (all when null), in
+    // the order of row ids within the delta and the chunks.
+    pub fun scan(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = []): Result<(List<Row>, ScanStats), DbError> {
+        var wanted = List<Int>()
+        for i in 0..<columns.count {
+            if select == null or select.contains(i) {
+                wanted.add(i)
+            }
+        }
+        var out = List<Row>()
+        var read = 0
+        var skipped = 0
+        var deltaRows = 0
+        if storage == Storage.Columns {
+            for (k, m) in kv.kvScan(prefix("m/"), after(prefix("m/")))? {
+                let meta = ChunkMeta.decode(m)
+                let chunk = fixedAt(k, k.count - 8, 8)
+                var possible = true
+                for r in ranges {
+                    if not meta.mayHold(r) {
+                        possible = false
+                    }
+                }
+                if not possible {
+                    skipped += 1
+                    continue
+                }
+                read += 1
+                let ids = decodeInts(kv.kvGet(columnKey(chunk, -1))? ?? Bytes.empty(), meta.rows)
+                var deleted = Set<Int>()
+                let marks = prefix("x/").add(beKey(chunk))
+                for (mk, _) in kv.kvScan(marks, after(marks))? {
+                    deleted.add(fixedAt(mk, mk.count - 4, 4))
+                }
+                // Decode the filtered columns and the selected ones, once.
+                var decoded = Map<Int, List<Datum>>()
+                var needed = List<Int>()
+                needed.addAll(wanted)
+                for r in ranges {
+                    if not needed.contains(r.column) {
+                        needed.add(r.column)
+                    }
+                }
+                for c in needed {
+                    let raw = kv.kvGet(columnKey(chunk, c))? ?? Bytes.empty()
+                    decoded[c] = decodeColumn(columns[c].type, raw, meta.rows)
+                }
+                for i in 0..<meta.rows {
+                    if deleted.contains(i) {
+                        continue
+                    }
+                    var keep = true
+                    for r in ranges {
+                        if not inRange((decoded[r.column] ?? [])[i], r) {
+                            keep = false
+                        }
+                    }
+                    if keep {
+                        var values = List<Datum>()
+                        for c in wanted {
+                            values.add((decoded[c] ?? [])[i])
+                        }
+                        out.add(Row(ids[i], values))
+                    }
+                }
+            }
+        }
+        let part = if storage == Storage.Rows { "" } else { "d/" }
+        for (k, v) in kv.kvScan(prefix(part), after(prefix(part)))? {
+            if storage == Storage.Rows and k.count != prefix("").count + 8 {
+                continue
+            }
+            deltaRows += 1
+            let all = decodeRow(v)
+            var keep = true
+            for r in ranges {
+                if not inRange(all[r.column], r) {
+                    keep = false
+                }
+            }
+            if keep {
+                var values = List<Datum>()
+                for c in wanted {
+                    values.add(all[c])
+                }
+                out.add(Row(fixedAt(k, k.count - 8, 8), values))
+            }
+        }
+        return Ok((out, ScanStats(read, skipped, deltaRows)))
+    }
+
+    // Move the rows of the delta store into new chunks of up to `limit`
+    // rows, in one transaction: a snapshot sees them either in the delta
+    // or in a chunk, never twice or not at all. The number moved.
+    pub fun moveRows(kv: any Kv, limit: Int = CHUNK_ROWS): Result<Int, DbError> {
+        if storage != Storage.Columns {
+            return Ok(0)
+        }
+        let pending = kv.kvScan(prefix("d/"), after(prefix("d/")))?
+        var start = 0
+        var chunk = 1
+        for (k, _) in kv.kvScan(prefix("m/"), after(prefix("m/")))? {
+            let n = fixedAt(k, k.count - 8, 8)
+            if n >= chunk {
+                chunk = n + 1
+            }
+        }
+        while start < pending.count {
+            let end = if start + limit < pending.count { start + limit } else { pending.count }
+            var ids = List<Int>()
+            var rows = List<List<Datum>>()
+            for i in start..<end {
+                let (k, v) = pending[i]
+                ids.add(fixedAt(k, k.count - 8, 8))
+                rows.add(decodeRow(v))
+                kv.kvDelete(k)?
+            }
+            writeChunk(kv, chunk, ids, rows)?
+            chunk += 1
+            start = end
+        }
+        return Ok(pending.count)
+    }
+
+    internal fun writeChunk(kv: any Kv, chunk: Int, ids: List<Int>, rows: List<List<Datum>>): Result<Unit, DbError> {
+        kv.kvPut(columnKey(chunk, -1), encodeInts(ids))?
+        var mins = List<Datum>()
+        var maxs = List<Datum>()
+        for c in 0..<columns.count {
+            var values = List<Datum>()
+            var low = Datum.Null
+            var high = Datum.Null
+            for r in rows {
+                let v = r[c]
+                values.add(v)
+                if not v.isNull {
+                    if low.isNull or compareDatums(v, low) < 0 {
+                        low = v
+                    }
+                    if high.isNull or compareDatums(v, high) > 0 {
+                        high = v
+                    }
+                }
+            }
+            mins.add(low)
+            maxs.add(high)
+            kv.kvPut(columnKey(chunk, c), encodeColumn(columns[c].type, values))?
+        }
+        var lowId = ids[0]
+        var highId = ids[0]
+        for id in ids {
+            if id < lowId {
+                lowId = id
+            }
+            if id > highId {
+                highId = id
+            }
+        }
+        kv.kvPut(prefix("m/").add(beKey(chunk)), ChunkMeta(rows.count, lowId, highId, mins, maxs).encode())?
+        return Ok(Unit)
+    }
+
+    // The same rows, as a table of the other kind named `name`, written in
+    // the transaction `kv`, which then removes this table's keys: online
+    // conversion at one snapshot.
+    pub fun convert(kv: any Kv, name: String, to: Storage): Result<Table, DbError> {
+        let target = Table(name, columns, to)
+        let (rows, _) = scan(kv)?
+        var ids = List<Int>()
+        var values = List<List<Datum>>()
+        for r in rows {
+            target.seen(r.id)
+            if to == Storage.Rows {
+                kv.kvPut(target.prefix("").add(beKey(r.id)), encodeRow(r.values))?
+            } else {
+                ids.add(r.id)
+                values.add(r.values)
+                if ids.count == CHUNK_ROWS {
+                    target.writeChunk(kv, target.nextChunk(kv)?, ids, values)?
+                    ids = []
+                    values = []
+                }
+            }
+        }
+        if ids.count > 0 {
+            target.writeChunk(kv, target.nextChunk(kv)?, ids, values)?
+        }
+        for (k, _) in kv.kvScan(prefix(""), after(prefix("")))? {
+            kv.kvDelete(k)?
+        }
+        return Ok(target)
+    }
+
+    internal fun nextChunk(kv: any Kv): Result<Int, DbError> {
+        var chunk = 1
+        for (k, _) in kv.kvScan(prefix("m/"), after(prefix("m/")))? {
+            let n = fixedAt(k, k.count - 8, 8)
+            if n >= chunk {
+                chunk = n + 1
+            }
+        }
+        return Ok(chunk)
+    }
+}
+
+// The next row id of a table, handed to every transaction that inserts.
+shared class RowIds() {
+    var next = 1
+
+    internal fun take(): Int {
+        next += 1
+        return next - 1
+    }
+
+    internal fun seen(id: Int) {
+        if id >= next {
+            next = id + 1
+        }
+    }
+}
+
+// The first key after every key that starts with `p`.
+pub fun after(p: Bytes): Bytes {
+    var bytes = p.toList()
+    bytes[bytes.count - 1] = u8(Int(bytes[bytes.count - 1]) + 1)
+    return Bytes(bytes)
+}
+
+// The statistics of a chunk.
+internal value ChunkMeta(internal rows: Int, internal minRow: Int, internal maxRow: Int, internal mins: List<Datum>, internal maxs: List<Datum>) {
+    internal fun encode(): Bytes {
+        let out = ByteBuffer()
+        putVarint(out, rows)
+        out.addI64(minRow)
+        out.addI64(maxRow)
+        putVarint(out, mins.count)
+        for i in 0..<mins.count {
+            putDatum(out, mins[i])
+            putDatum(out, maxs[i])
+        }
+        return out.toBytes()
+    }
+
+    internal static fun decode(b: Bytes): ChunkMeta {
+        let r = Reader(b)
+        let rows = r.varint()
+        let minRow = r.take(8).readI64(0)
+        let maxRow = r.take(8).readI64(0)
+        var mins = List<Datum>()
+        var maxs = List<Datum>()
+        for _ in 0..<r.varint() {
+            mins.add(readDatum(r))
+            maxs.add(readDatum(r))
+        }
+        return ChunkMeta(rows, minRow, maxRow, mins, maxs)
+    }
+
+    // Whether some row of the chunk may be within `r`.
+    internal fun mayHold(r: Range): Bool {
+        let low = mins[r.column]
+        let high = maxs[r.column]
+        if low.isNull {
+            return false
+        }
+        if not r.low.isNull and compareDatums(high, r.low) < 0 {
+            return false
+        }
+        if not r.high.isNull and compareDatums(low, r.high) > 0 {
+            return false
+        }
+        return true
+    }
+}

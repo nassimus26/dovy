@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-DB's geospatial model: points indexed by cell ids on a space-filling
+# curve, searched by distance, box and polygon, in the core's transactions.
+[package]
+name = "dovydb_geo"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }

@@ -1,0 +1,521 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// cluster.consensus (29.9): Raft groups run in one process over a
+// simulated network that loses, duplicates and reorders messages,
+// partitions nodes and crashes them, replayable from a seed. After every
+// step the simulation checks Raft's guarantees: at most one leader per
+// term, at most one lease holder at a time, and every replica applying
+// the same command at each index; and at the end, once healed, that
+// every replica holds every command any replica applied.
+
+import cluster.consensus.*
+
+class Sim(seed: Int) {
+    internal var rng = seed * 7 + 1
+    internal var nodes = Map<Int, Raft>()
+    internal var logs = Map<Int, MemoryLog>()
+    internal var state = Map<Int, List<String>>()
+    internal var queue = List<Envelope>()
+    internal var crashed = Map<Int, Bool>()
+    internal var side = Map<Int, Int>()
+    internal var leaders = Map<Int, Int>()
+    internal var truth = Map<Int, String>()
+    internal var loss = 0
+    internal var duplicate = 0
+    internal var snapshots = 0
+    internal var config = RaftConfig()
+    internal var compactEvery = 0
+    internal var proposed = 0
+    internal var reads = 0
+    internal var now = 0
+
+    internal fun random(bound: Int): Int {
+        rng = (rng * 48271) % 2147483647
+        return rng % bound
+    }
+
+    internal fun add(id: Int, log: MemoryLog) {
+        logs[id] = log
+        nodes[id] = Raft.open(id, 1, log, config)
+        state[id] = List()
+    }
+
+    internal fun raft(id: Int): Raft = nodes.get(id) ?? fail("no node $id")
+
+    internal fun up(id: Int): Bool = not crashed.getOrDefault(id, false)
+
+    internal fun connected(a: Int, b: Int): Bool = side.getOrDefault(a, 0) == side.getOrDefault(b, 0)
+
+    internal fun crash(id: Int) {
+        crashed[id] = true
+    }
+
+    // A restart keeps only what the log store holds: the state machine is
+    // rebuilt from the snapshot and the committed entries.
+    internal fun restart(id: Int) {
+        crashed[id] = false
+        let log = logs.get(id) ?? fail("no log $id")
+        nodes[id] = Raft.open(id, 1, log, config)
+        let snap = log.snapshot()
+        var s = List<String>()
+        if snap != null and snap.data.count > 0 {
+            s = (snap.data.decodeUtf8() ?? "").split(",")
+        }
+        state[id] = s
+    }
+
+    internal fun leader(): Int {
+        for id in nodes.keys {
+            if up(id) and raft(id).isLeader {
+                return id
+            }
+        }
+        return 0
+    }
+
+    internal fun step() {
+        now += 1
+        for id in nodes.keys {
+            if up(id) {
+                raft(id).tick()
+            }
+        }
+        deliver()
+        check()
+    }
+
+    internal fun deliver() {
+        var rounds = 0
+        var moving = true
+        while moving and rounds < 50 {
+            moving = false
+            rounds += 1
+            collect()
+            if queue.count > 0 {
+                moving = true
+            }
+            // Delivered in a shuffled order: messages are reordered.
+            let batch = queue
+            queue = List()
+            var order = batch
+            var i = order.count - 1
+            while i > 0 {
+                let j = random(i + 1)
+                let t = order[i]
+                order[i] = order[j]
+                order[j] = t
+                i -= 1
+            }
+            for e in order {
+                if not up(e.to) or not up(e.from) or not connected(e.from, e.to) {
+                    continue
+                }
+                if loss > 0 and random(100) < loss {
+                    continue
+                }
+                raft(e.to).step(e)
+                if duplicate > 0 and random(100) < duplicate {
+                    raft(e.to).step(e)
+                }
+            }
+        }
+    }
+
+    internal fun collect() {
+        for id in nodes.keys {
+            if not up(id) {
+                continue
+            }
+            let r = raft(id).ready()
+            if r.mustSync {
+                (logs.get(id) ?? fail("no log")).sync()
+            }
+            var s = state.get(id) ?? List()
+            let snap = r.snapshot
+            if snap != null {
+                snapshots += 1
+                s = if snap.data.count > 0 { (snap.data.decodeUtf8() ?? "").split(",") } else { List() }
+            }
+            for e in r.committed {
+                if e.kind == EntryKind.Command {
+                    let text = e.data.decodeUtf8() ?? ""
+                    s.add(text)
+                    let key = s.count
+                    let seen = truth.get(key)
+                    if seen == null {
+                        truth[key] = text
+                    } else if seen != text {
+                        fail("node $id applied $text as command $key, another applied $seen")
+                    }
+                }
+            }
+            state[id] = s
+            if compactEvery > 0 {
+                let st = raft(id).status()
+                let log = logs.get(id) ?? fail("no log")
+                if st.applied - log.firstIndex() >= compactEvery {
+                    _ = raft(id).compact(st.applied, s.join(",").bytes())
+                }
+            }
+            for e in r.messages {
+                queue.add(e)
+            }
+            reads += r.reads.count
+        }
+    }
+
+    internal fun check() {
+        var holders = 0
+        for id in nodes.keys {
+            if not up(id) {
+                continue
+            }
+            let st = raft(id).status()
+            if st.role == Role.Leader {
+                let other = leaders.get(st.term)
+                if other == null {
+                    leaders[st.term] = id
+                } else if other != id {
+                    fail("two leaders in term ${st.term}: $other and $id")
+                }
+            }
+            if raft(id).hasLease() {
+                holders += 1
+            }
+        }
+        if holders > 1 {
+            fail("$holders nodes hold the lease at tick $now")
+        }
+    }
+
+    internal fun propose() {
+        let l = leader()
+        if l == 0 {
+            return
+        }
+        proposed += 1
+        _ = raft(l).propose("c$proposed".bytes())
+    }
+
+    internal fun heal() {
+        side = Map()
+        for id in nodes.keys {
+            if not up(id) {
+                restart(id)
+            }
+        }
+        loss = 0
+        duplicate = 0
+    }
+
+    // Every replica holds the same commands, in the same order.
+    internal fun converged(): Bool {
+        var first: List<String>? = null
+        for id in nodes.keys {
+            let s = state.get(id) ?? List()
+            let f = first
+            if f == null {
+                first = s
+            } else if f.join(",") != s.join(",") {
+                return false
+            }
+        }
+        return true
+    }
+
+    internal fun applied(): Int = (state.get(nodes.keys[0]) ?? List()).count
+}
+
+fun bootstrap(sim: Sim, voters: List<Int>) {
+    for id in voters {
+        sim.add(id, MemoryLog.bootstrap(voters))
+    }
+}
+
+fun settle(sim: Sim, ticks: Int) {
+    var t = 0
+    while t < ticks {
+        sim.step()
+        t += 1
+    }
+}
+
+fun basics() {
+    let sim = Sim(1)
+    bootstrap(sim, [1, 2, 3])
+    settle(sim, 30)
+    let l = sim.leader()
+    print("basics: a leader is elected: ${l != 0}")
+    var i = 0
+    while i < 20 {
+        sim.propose()
+        sim.step()
+        i += 1
+    }
+    settle(sim, 5)
+    print("basics: 20 commands applied on every replica: ${sim.converged() and sim.applied() == 20}")
+    let follower = if l == 1 { 2 } else { 1 }
+    let refused = match sim.raft(follower).propose("x".bytes()) {
+        Err(RaftError.NotLeader(at)) -> at == l
+        else -> false
+    }
+    print("basics: a follower refuses a proposal and names the leader: $refused")
+}
+
+fun chaos(seed: Int) {
+    let sim = Sim(seed)
+    sim.compactEvery = 25
+    bootstrap(sim, [1, 2, 3, 4, 5])
+    settle(sim, 30)
+    sim.loss = 10
+    sim.duplicate = 5
+    var t = 0
+    while t < 600 {
+        if sim.random(3) == 0 {
+            sim.propose()
+        }
+        let event = sim.random(100)
+        if event < 2 {
+            // Partition: one side of two nodes, one of three.
+            sim.side = Map()
+            let a = 1 + sim.random(5)
+            let b = 1 + sim.random(5)
+            sim.side[a] = 1
+            sim.side[b] = 1
+        } else if event < 4 {
+            sim.side = Map()
+        } else if event < 6 {
+            let id = 1 + sim.random(5)
+            var downCount = 0
+            for n in [1, 2, 3, 4, 5] {
+                if not sim.up(n) { downCount += 1 }
+            }
+            if sim.up(id) and downCount < 2 {
+                sim.crash(id)
+            }
+        } else if event < 9 {
+            for n in [1, 2, 3, 4, 5] {
+                if not sim.up(n) { sim.restart(n) }
+            }
+        }
+        sim.step()
+        t += 1
+    }
+    sim.heal()
+    var i = 0
+    while i < 5 {
+        sim.propose()
+        settle(sim, 10)
+        i += 1
+    }
+    settle(sim, 60)
+    let all = sim.converged()
+    // Every command any replica applied is still there, at its place.
+    var kept = true
+    let final = sim.state.get(1) ?? List()
+    for (k, v) in sim.truth {
+        if k > final.count or final[k - 1] != v {
+            kept = false
+        }
+    }
+    print("chaos $seed: converged $all, nothing lost $kept, applied ${final.count > 50}, snapshots sent ${sim.snapshots > 0}")
+}
+
+fun membership() {
+    let sim = Sim(3)
+    bootstrap(sim, [1, 2, 3])
+    settle(sim, 30)
+    sim.add(4, MemoryLog())
+    sim.add(5, MemoryLog())
+    let l = sim.leader()
+    _ = sim.raft(l).changeMembership([1, 2, 3, 4, 5])
+    let busy = match sim.raft(l).changeMembership([1, 2]) {
+        Err(RaftError.Busy(_)) -> true
+        else -> false
+    }
+    print("membership: a second change waits for the first: $busy")
+    settle(sim, 20)
+    let m = sim.raft(5).status().membership
+    print("membership: node 5 votes after the change: ${m.voters.count == 5 and not m.joint}")
+    // Remove the leader itself, and two others.
+    let keep = [1, 2, 3, 4, 5].filter { it != l }.take(3)
+    _ = sim.raft(l).changeMembership(keep)
+    settle(sim, 60)
+    let nl = sim.leader()
+    print("membership: the removed leader stepped down and one of the rest leads: ${nl != l and nl != 0 and keep.any({ it == nl })}")
+    var i = 0
+    while i < 10 {
+        sim.propose()
+        sim.step()
+        i += 1
+    }
+    settle(sim, 10)
+    var same = true
+    let ref = (sim.state.get(keep[0]) ?? List()).join(",")
+    for id in keep {
+        if (sim.state.get(id) ?? List()).join(",") != ref {
+            same = false
+        }
+    }
+    print("membership: the new group commits: $same")
+}
+
+fun snapshotCatchUp() {
+    let sim = Sim(4)
+    sim.compactEvery = 10
+    bootstrap(sim, [1, 2, 3])
+    settle(sim, 30)
+    let l = sim.leader()
+    let lagging = if l == 3 { 2 } else { 3 }
+    sim.crash(lagging)
+    var i = 0
+    while i < 60 {
+        sim.propose()
+        sim.step()
+        i += 1
+    }
+    sim.restart(lagging)
+    settle(sim, 20)
+    print("snapshots: a replica back after the log was compacted catches up: ${sim.converged() and sim.snapshots > 0}")
+    print("snapshots: the leader's log was compacted: ${(sim.logs.get(l) ?? MemoryLog()).firstIndex() > 1}")
+}
+
+fun transfer() {
+    let sim = Sim(5)
+    bootstrap(sim, [1, 2, 3])
+    settle(sim, 30)
+    let l = sim.leader()
+    let to = if l == 3 { 1 } else { 3 }
+    _ = sim.raft(l).transferLeadership(to)
+    settle(sim, 5)
+    print("transfer: leadership moved: ${sim.leader() == to}")
+}
+
+fun readsAndLeases() {
+    let sim = Sim(6)
+    bootstrap(sim, [1, 2, 3])
+    settle(sim, 30)
+    let l = sim.leader()
+    print("reads: the leader holds a lease: ${sim.raft(l).hasLease()}")
+    _ = sim.raft(l).readIndex(1)
+    let r = sim.raft(l).ready()
+    print("reads: with a lease a read is served at once: ${r.reads.count == 1}")
+    for e in r.messages {
+        sim.queue.add(e)
+    }
+    // Isolate the leader: its lease must end before another node leads.
+    for n in [1, 2, 3] {
+        if n != l {
+            sim.side[n] = 1
+        }
+    }
+    var t = 0
+    var lost = 0
+    var elected = 0
+    while t < 60 {
+        sim.step()
+        t += 1
+        if lost == 0 and not sim.raft(l).hasLease() {
+            lost = t
+        }
+        if elected == 0 {
+            for n in [1, 2, 3] {
+                if n != l and sim.raft(n).isLeader {
+                    elected = t
+                }
+            }
+        }
+    }
+    print("reads: the old lease ended before a new leader was elected: ${lost > 0 and elected > lost}")
+    _ = sim.raft(l).readIndex(2)
+    let stale = sim.raft(l).ready()
+    print("reads: the isolated leader cannot serve a read: ${stale.reads.count == 0}")
+    sim.heal()
+    settle(sim, 10)
+    let nl = sim.leader()
+    sim.reads = 0
+    _ = sim.raft(nl).readIndex(3)
+    settle(sim, 3)
+    print("reads: the new leader serves reads: ${sim.reads == 1}")
+}
+
+fun hosts() {
+    let config = RaftConfig(quiesceAfter = 3)
+    var hostList = List<RaftHost>()
+    for n in [1, 2, 3] {
+        let h = RaftHost(n, config)
+        var g = 1
+        while g <= 200 {
+            _ = h.open(g, MemoryLog.bootstrap([1, 2, 3]))
+            g += 1
+        }
+        hostList.add(h)
+    }
+    var downHost = 0
+    var traffic = 0
+    var t = 0
+    while t < 160 {
+        for h in hostList {
+            if h.node != downHost {
+                h.tick()
+            }
+        }
+        var moving = true
+        var envelopes = 0
+        var batches = 0
+        while moving {
+            moving = false
+            for h in hostList {
+                if h.node == downHost {
+                    continue
+                }
+                let r = h.ready()
+                for b in r.batches {
+                    moving = true
+                    batches += 1
+                    envelopes += b.envelopes.count
+                    if b.to != downHost {
+                        hostList[b.to - 1].step(b)
+                    }
+                }
+            }
+        }
+        if t == 79 {
+            var quiet = 0
+            for h in hostList {
+                quiet += 200 - h.awake()
+            }
+            print("hosts: 600 replicas, all quiet after settling: ${quiet == 600}")
+            traffic = envelopes
+        }
+        if t == 80 {
+            downHost = 1
+        }
+        t += 1
+    }
+    print("hosts: a quiet cluster sends one liveness message per pair of nodes: ${traffic == 6}")
+    var led = 0
+    var g = 1
+    while g <= 200 {
+        let a = (hostList[1].group(g) ?? fail("group")).status()
+        let b = (hostList[2].group(g) ?? fail("group")).status()
+        if a.leader != 0 and a.leader != 1 and a.leader == b.leader {
+            led += 1
+        }
+        g += 1
+    }
+    print("hosts: every group led by the lost node elected another leader: ${led == 200}")
+}
+
+fun main() {
+    basics()
+    for seed in [1, 2, 3, 4, 5] {
+        chaos(seed)
+    }
+    membership()
+    snapshotCatchUp()
+    transfer()
+    readsAndLeases()
+    hosts()
+}

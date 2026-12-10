@@ -70,6 +70,7 @@ pub fn lower(
         task_entries: HashMap::new(),
         class_ids: HashMap::new(),
         pending_classes: Vec::new(),
+        bits_layout: None,
         vtables: HashMap::new(),
         type_ids: HashMap::new(),
         next_func: 0,
@@ -313,6 +314,8 @@ struct Lower<'a> {
     /// a class can describe a field of its own type.
     class_ids: HashMap<Ty, LayoutId>,
     pending_classes: Vec<Ty>,
+    /// The layout of `bits_intrinsic`, once made.
+    bits_layout: Option<LayoutId>,
     /// The method table of each type for each trait type.
     vtables: HashMap<(Ty, Ty), VTableId>,
     /// A number for each type stored in a trait type.
@@ -567,6 +570,25 @@ impl<'a> Lower<'a> {
         l
     }
 
+    /// Eight bytes, read and written as any scalar (`bits_intrinsic`).
+    fn bits_layout(&mut self) -> LayoutId {
+        if let Some(l) = self.bits_layout {
+            return l;
+        }
+        let l = LayoutId(self.program.layouts.len() as u32);
+        self.program.layouts.push(Layout {
+            size: 8,
+            align: 8,
+            name: "bits".into(),
+            class: false,
+            variants: Vec::new(),
+            refs: Vec::new(),
+            fields: vec![LayoutField { name: "bits".into(), offset: 0, ty: DbgTy::Int { bits: 64, signed: false } }],
+        });
+        self.bits_layout = Some(l);
+        l
+    }
+
     /// Two pointer-sized words.
     fn pair_layout(&mut self, name: &str, a: &str, b: &str) -> LayoutId {
         let p = self.program.ptr_bytes;
@@ -771,8 +793,17 @@ impl<'a> Lower<'a> {
     }
 
     /// Whether field `index` of the class `ty` is `weak`.
-    fn is_weak(&self, ty: Ty, index: usize) -> bool {
-        self.tys.adt_of(ty).is_some_and(|(id, _)| self.hir.adt(id).fields.get(index).is_some_and(|f| f.weak))
+    /// A `weak` field of a type parameter's type holds weakly only where
+    /// the parameter is a class: elsewhere it holds its value as any field.
+    fn is_weak(&mut self, ty: Ty, index: usize) -> bool {
+        let declared =
+            self.tys.adt_of(ty).is_some_and(|(id, _)| self.hir.adt(id).fields.get(index).is_some_and(|f| f.weak));
+        if !declared {
+            return false;
+        }
+        let field = self.field_ty(ty, index);
+        let inner = self.tys.inner(field).unwrap_or(field);
+        self.is_class(inner)
     }
 
     /// The element type of a `List`.
@@ -1202,6 +1233,10 @@ struct FnLower<'l, 'a> {
     uses: HashMap<LocalId, ExprId>,
     /// While lowering a `close()` of `use`: where its failure goes.
     forced_unwind: Option<BlockId>,
+    /// While lowering the stage-by-stage form of a chain whose fused loop
+    /// failed: no chain is fused, and these expressions, computed before
+    /// the loop, are not computed again (see `fuse`).
+    stage_by_stage: Vec<(ExprId, Val)>,
     /// The count of each list parameter the function never reassigns,
     /// read once at entry: its block is shared with the caller, so nothing
     /// changes it in place while the function runs (copy on write), and
@@ -1314,6 +1349,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_handler: false,
             uses: HashMap::new(),
             forced_unwind: None,
+            stage_by_stage: Vec::new(),
             list_counts: HashMap::new(),
             in_place: Vec::new(),
         };
@@ -1384,6 +1420,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     f.text_intrinsic(&def.name)
                 }
                 FuncKind::Extension { .. } if def.name.rsplit('.').next() == Some("sqrt") => f.sqrt_intrinsic(),
+                FuncKind::Free
+                    if matches!(def.name.as_str(), "__f64Bits" | "__f64FromBits" | "__f32Bits" | "__f32FromBits") =>
+                {
+                    f.bits_intrinsic(&def.name)
+                }
                 _ => f.intrinsic(&def.name),
             }
         } else if let Some(root) = body.root {
@@ -1530,7 +1571,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn set_term(&mut self, t: Terminator) {
-        let unwind = if matches!(t, Terminator::Fail { .. } | Terminator::Trap { .. }) { self.handler() } else { None };
+        let unwind = if matches!(t, Terminator::Fail { .. } | Terminator::Trap { .. }) {
+            self.forced_unwind.or_else(|| self.handler())
+        } else {
+            None
+        };
         let block = &mut self.func.blocks[self.cur.0 as usize];
         block.term = t;
         block.term_loc = self.loc;
@@ -1709,6 +1754,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             && self.body.local(list).boxed
         {
             return self.expr(written);
+        }
+        if let Some(&(_, v)) = self.stage_by_stage.iter().find(|(x, _)| *x == e) {
+            return v;
         }
         let outer = self.loc;
         self.loc = self.l.loc(self.body.expr(e).span);
@@ -2982,7 +3030,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             hir::Builtin::FromC => self.c_string(false, args[0]),
             hir::Builtin::Address => {
                 let ty = self.ty(args[0]);
-                if !self.l.is_class(ty) {
+                // A list's address is its block's, for the runtime's use
+                // (huge pages under `Bytes.allocate`): 0 when empty.
+                if !self.l.is_class(ty) && self.l.list_elem(ty).is_none() {
                     // Only a class instance has an identity: an identity
                     // collection of values fails when it is first used.
                     let shown = self.l.hir.show_with(&self.l.tys, ty);
@@ -3130,6 +3180,30 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let v = self.take(rc::at(Place::local(l, m)), ty);
             let rm = self.func.locals[r.0 as usize];
             self.store(Place::local(r, rm), v);
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// The bits of a float as an `Int` and back (`__f64Bits`,
+    /// `__f64FromBits` and the `f32` forms): stored through eight bytes of
+    /// the stack in one type and read in the other, zeroed first so an
+    /// `f32`'s bits read as a non-negative `Int` (every target is
+    /// little-endian).
+    fn bits_intrinsic(&mut self, name: &str) {
+        let l = self.locals[self.body.params[0].0 as usize].expect("a number");
+        let (from, to) = match name {
+            "__f64Bits" => (MTy::F64, MTy::I64),
+            "__f64FromBits" => (MTy::I64, MTy::F64),
+            "__f32Bits" => (MTy::F32, MTy::I64),
+            _ => (MTy::I64, MTy::F32),
+        };
+        let layout = self.l.bits_layout();
+        let t = self.temp(MTy::Agg(layout));
+        self.assign(t.field(0, MTy::I64), Rvalue::Use(self.int(0, MTy::I64)));
+        self.assign(t.field(0, from), Rvalue::Use(Operand::Copy(Place::local(l, from))));
+        let r = self.compute(to, Rvalue::Use(Operand::Copy(t.field(0, to))));
+        if let Some(ret) = self.func.ret_local {
+            self.assign(Place::local(ret, to), Rvalue::Use(r));
         }
         self.term(Terminator::Return);
     }
