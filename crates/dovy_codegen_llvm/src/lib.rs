@@ -31,6 +31,7 @@
 //! or C calls use the C convention.
 
 mod asm;
+mod dot;
 mod dwarf;
 mod explain;
 mod profile;
@@ -218,6 +219,11 @@ struct Module<'p> {
     /// x86-64 Linux, where generated code reads the thread's pool of small
     /// blocks from its thread-local slot (`dovy_rt_pool_slot`).
     pool_slot: bool,
+    /// The target and `--cpu`, and what they have for dot products of
+    /// bytes, asked of clang when a program first needs it.
+    triple: Triple,
+    cpu: Option<String>,
+    dot: Option<asm::DotFeatures>,
     /// Declarations of external functions and data, by symbol.
     decls: BTreeMap<String, String>,
     /// Definitions of data.
@@ -318,6 +324,9 @@ impl<'p> Module<'p> {
             darwin: triple.operating_system.is_like_darwin(),
             pool_slot: triple.operating_system == target_lexicon::OperatingSystem::Linux
                 && triple.architecture == target_lexicon::Architecture::X86_64,
+            triple: triple.clone(),
+            cpu: options.cpu.clone(),
+            dot: None,
             decls: BTreeMap::new(),
             data: String::new(),
             code: String::new(),
@@ -1120,6 +1129,58 @@ impl<'m, 'p> FnGen<'m, 'p> {
         format!("%l{}", l.0)
     }
 
+    /// `dotAccumulate` (27.5) computed with the target's vectors: the
+    /// function under its own name, written here, and the name its body
+    /// gets, which it calls when a lane of the accumulator is near enough
+    /// to the ends of `i32` that the sums could leave it (the body then
+    /// fails exactly as written). `None` when the function is not it or
+    /// has not the shape expected.
+    fn dot_accumulate(&mut self, linkage: &str, ret_text: &str) -> Option<String> {
+        let func = self.func;
+        if func.idiom != Some(dovy_mir::Idiom::DotAccumulate) || func.abi != Abi::Dovy || self.c_plan.is_some() {
+            return None;
+        }
+        // In memory, the lanes side by side: three parameters and a result
+        // of the same size, four bytes a lane.
+        let size = |t: MTy| t.is_agg().then(|| self.m.program.size_of(t));
+        let [acc, a, b] = func.params.as_slice() else { return None };
+        let bytes = size(func.locals[acc.0 as usize])?;
+        if size(func.locals[a.0 as usize]) != Some(bytes)
+            || size(func.locals[b.0 as usize]) != Some(bytes)
+            || func.ret.and_then(size) != Some(bytes)
+            || ret_text != "ptr"
+            || !bytes.is_power_of_two()
+            || !(4..=256).contains(&bytes)
+        {
+            return None;
+        }
+        let n = bytes / 4;
+        let features = match self.m.dot {
+            Some(f) => f,
+            None => {
+                let f = asm::dot_features(self.m.cpu.as_deref(), &self.m.triple);
+                self.m.dot = Some(f);
+                f
+            }
+        };
+        let x86 = self.m.triple.architecture == target_lexicon::Architecture::X86_64;
+        let arm = matches!(self.m.triple.architecture, target_lexicon::Architecture::Aarch64(_));
+        let way = if x86 && ((n == 16 && features.vnni512) || (matches!(n, 4 | 8) && features.vnni256)) {
+            dot::Way::Vnni
+        } else if arm && features.sdot && n >= 4 {
+            dot::Way::Sdot
+        } else {
+            dot::Way::Any
+        };
+        let body = format!("{}.lanes", func.symbol);
+        let (text, declares) = dot::wrapper(&sym(&func.symbol), &sym(&body), linkage, n, way, self.m.likely);
+        for (name, line) in declares {
+            self.m.declare(&name, line);
+        }
+        self.out += &text;
+        Some(body)
+    }
+
     fn body(&mut self) -> Result<(), Error> {
         let func = self.func;
         let program = self.m.program;
@@ -1186,16 +1247,24 @@ impl<'m, 'p> FnGen<'m, 'p> {
             let _ = writeln!(self.out, "declare {ret_text} {}({}) #0\n", sym(&func.symbol), params.join(", "));
             return Ok(());
         }
+        // A function the backend computes its own way keeps its body under
+        // another name, for the cases its own way leaves to it.
+        let own_way = self.dot_accumulate(linkage, &ret_text);
+        let (linkage, symbol) = match &own_way {
+            Some(body) => ("internal ", body.clone()),
+            None => (linkage, func.symbol.clone()),
+        };
         let _ = writeln!(
             self.out,
             "define {linkage}{ret_text} {}({}) #{} !dbg !{} {{",
-            sym(&func.symbol),
+            sym(&symbol),
             params.join(", "),
-            match func.inline {
-                dovy_mir::Inline::Default => 0,
-                dovy_mir::Inline::Always => 4,
-                dovy_mir::Inline::Never => 5,
-                dovy_mir::Inline::Cold => 6,
+            match (func.inline, own_way.is_some()) {
+                (_, true) => 6,
+                (dovy_mir::Inline::Default, _) => 0,
+                (dovy_mir::Inline::Always, _) => 4,
+                (dovy_mir::Inline::Never, _) => 5,
+                (dovy_mir::Inline::Cold, _) => 6,
             },
             self.sp
         );

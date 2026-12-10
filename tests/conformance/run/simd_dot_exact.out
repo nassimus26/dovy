@@ -1,0 +1,6 @@
+1 lanes: 389 equal, 11 failed as they should, 0 wrong, -883937060
+2 lanes: 376 equal, 24 failed as they should, 0 wrong, 75217949
+4 lanes: 357 equal, 43 failed as they should, 0 wrong, 52428116
+8 lanes: 331 equal, 69 failed as they should, 0 wrong, 581012255
+16 lanes: 297 equal, 103 failed as they should, 0 wrong, -590298377
+failed: integer overflow

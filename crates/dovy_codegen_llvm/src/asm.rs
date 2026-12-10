@@ -65,6 +65,37 @@ fn cpu_flag(cpu: Option<&str>, triple: &Triple) -> Vec<String> {
     }
 }
 
+/// The instructions for dot products of bytes that the target has with
+/// `--cpu` (chapter 27.5), as clang reports them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct DotFeatures {
+    /// x86 `vpdpbusd` on 512-bit vectors (AVX-512 VNNI).
+    pub vnni512: bool,
+    /// x86 `vpdpbusd` on 128-bit and 256-bit vectors (AVX-512 VNNI with
+    /// VL, or AVX-VNNI).
+    pub vnni256: bool,
+    /// Arm `sdot`.
+    pub sdot: bool,
+}
+
+/// What clang defines for the target and `--cpu`; nothing if clang cannot
+/// be asked, which only costs the faster instructions.
+pub(crate) fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
+    let Ok(clang) = find_clang() else { return DotFeatures::default() };
+    let mut command = Command::new(clang);
+    command.args(["-target", &super::llvm_triple(triple), "-E", "-dM", "-x", "c"]).args(cpu_flag(cpu, triple));
+    command.arg(if cfg!(windows) { "NUL" } else { "/dev/null" });
+    let Ok(out) = command.stdin(std::process::Stdio::null()).output() else { return DotFeatures::default() };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let has = |name: &str| text.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
+    let vnni = has("__AVX512VNNI__");
+    DotFeatures {
+        vnni512: vnni,
+        vnni256: (vnni && has("__AVX512VL__")) || has("__AVXVNNI__"),
+        sdot: has("__ARM_FEATURE_DOTPROD"),
+    }
+}
+
 /// Optimize `ir`, add the trace table, and assemble: the object's bytes.
 pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) -> Result<Vec<u8>, Error> {
     let release = options.opt == dovy_codegen::OptLevel::Release;

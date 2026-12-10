@@ -595,6 +595,9 @@ pub struct Function {
     /// memory that addresses can reach. The release backend states the
     /// range, which removes overflow checks on sums of indices.
     pub list_blocks: std::collections::BTreeSet<LocalId>,
+    /// A function of the prelude that a backend may compute in a way of
+    /// its own, with the same results; its body is the meaning.
+    pub idiom: Option<Idiom>,
     /// Pointers to elements of lists of `Int` whose every element is
     /// known to lie in a range, with the range, both ends included: a read
     /// through one gives a value in it (`lower::range`).
@@ -604,6 +607,15 @@ pub struct Function {
     /// reaches a function of a table with that key. The release backend
     /// calls the few such functions directly when the address matches.
     pub vcalls: std::collections::BTreeMap<LocalId, u32>,
+}
+
+/// What a backend may recognize a prelude function as (`Function::idiom`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Idiom {
+    /// `Simd<i32, N>.dotAccumulate(a, b)` (chapter 27.5): each lane plus
+    /// the products of its four bytes of `a` and `b`. Its parameters are
+    /// the three vectors, in memory, and it returns the new lanes.
+    DotAccumulate,
 }
 
 /// An inlining hint for the release backend.
