@@ -42,6 +42,7 @@ An early compiler implements a first subset of the language; most examples in th
 | 13 | [Annotations and compile-time code](spec/13-annotations-and-comptime.md) | Annotations, `const`, compile-time reflection, `@Derive` |
 | 14 | [Numerics, mathematics and AI](spec/14-numerics-and-ai.md) | Operator overloading, slicing, numeric types, SIMD, NumPy and PyTorch, tensors, GPU kernels, automatic differentiation |
 | 29 | [Distributed execution](spec/29-distributed-execution.md) | One program over many machines: nodes and clusters, remote tasks, objects and channels, what may cross machines, failure as `Result`, supervision, rolling upgrades, consensus, distributed pipelines and training, simulated clusters in tests |
+| 30 | [User interfaces: Dovy-UI](spec/30-user-interfaces.md) | The `ui` package: one declarative toolkit drawing the same interface on macOS, Windows, Linux, iOS, Android and the web; reactive state, responsive layouts by size class and container, its own GPU renderer, accessibility everywhere, WebAssembly with a semantic DOM layer on the web, live reload, previews and UI tests |
 
 ### The ecosystem
 
