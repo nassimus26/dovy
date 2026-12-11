@@ -11,12 +11,14 @@ abc [1, 2, 3], abc null, abc null, - [1, 2, 3], abc [1, 2]
 Uncompressed true [300, 300, 300, 100] 400 300 900
 Snappy true [300, 300, 300, 100] 400 300 900
 Gzip true [300, 300, 300, 100] 400 300 900
+Zstd true [300, 300, 300, 100] 400 300 900
 [amount: Int64, country: Text] 1000
 [FR, DE, DE, FR]
 13458 true true
 lists Uncompressed true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
 lists Snappy true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
 lists Gzip true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
+lists Zstd true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
 [] null, [red] [-7], [red, tag2] [-7, -5], [red, tag3, red] null, [] [null, -3, 1, 5], [red] []
 parquet: not a Parquet file
 parquet: no column `nope`

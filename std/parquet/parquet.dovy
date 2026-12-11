@@ -107,6 +107,7 @@ pub enum Compression {
     Uncompressed
     Snappy
     Gzip
+    Zstd
 }
 
 // The columns of a file and its row groups' sizes.

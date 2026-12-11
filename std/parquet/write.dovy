@@ -21,6 +21,7 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
         Compression.Uncompressed -> 0
         Compression.Snappy -> 1
         Compression.Gzip -> 2
+        Compression.Zstd -> 6
     }
     let out = ByteBuffer()
     out.addText("PAR1")
@@ -342,7 +343,7 @@ fun chunkOf(c: Column, start: Int, until: Int, codec: Int, out: ByteBuffer): Wri
     return Written(first, dataOffset, dictionaryOffset, size, rawSize, encodings, levels.count)
 }
 
-fun compressed(raw: Bytes, codec: Int): Bytes = if codec == 1 { snappyEncode(raw) } else if codec == 2 { compress.gzip(raw) } else { raw }
+fun compressed(raw: Bytes, codec: Int): Bytes = if codec == 1 { snappyEncode(raw) } else if codec == 2 { compress.gzip(raw) } else if codec == 6 { compress.zstd(raw) } else { raw }
 
 // Runs of equal values of the hybrid encoding.
 fun rleRuns(values: List<Int>, width: Int, out: ByteBuffer) {
