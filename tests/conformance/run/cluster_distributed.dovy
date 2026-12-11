@@ -73,7 +73,8 @@ fun exchanges(a: Cluster, d: Distributed<Sale>) {
     let byCountry = d.sortBy { it.country }.map { "${it.country}${it.amount}" }.collect()
     print(byCountry.ok() ?? [])
 
-    // Joined by key: every pair with equal keys, in the left side's order.
+    // Joined by key: every pair with equal keys, each key's pairs in one
+    // partition, in the left side's order.
     let products = a.distributed([Product("tea", 2), Product("cake", 4), Product("bread", 1)], partitions = 2)
     let priced = d.keyBy { it.product }.join(products.keyBy { it.id })
         .map { j -> "${j.key}:${j.left.amount * j.right.price}" }
@@ -88,6 +89,10 @@ fun placed(d: Distributed<Sale>) {
     print(Set.of(places).count)
     let grouped = d.groupBy { it.amount % 3 }.map { g -> hereId() }.collect().ok() ?? []
     print(Set.of(grouped).count)
+    let sorted = d.sortBy { it.amount }.map { s -> hereId() }.collect().ok() ?? []
+    print(Set.of(sorted).count)
+    let joined = d.keyBy { it.amount % 3 }.join(d.keyBy { it.amount % 3 }).map { j -> hereId() }.collect().ok() ?? []
+    print("${joined.count} ${Set.of(joined).count}")
 
     // A stage that fails fails the job.
     let failing = d.map { s -> if s.amount > 10 { fail("too big: ${s.amount}") } else { s.amount } }
