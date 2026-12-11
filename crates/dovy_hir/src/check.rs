@@ -4956,9 +4956,13 @@ impl<'a> BodyCk<'a> {
                 }
             };
         }
+        // The receiver's own calls, `xs[1].f<T>()` reading `get`, must not
+        // take this call's trailing lambda or type arguments.
         let extra = self.extra_arg.take();
+        let targs = self.explicit_targs.take();
         let recv = self.expr(&base, Expect::Infer);
         self.extra_arg = extra;
+        self.explicit_targs = targs;
         if safe {
             return self
                 .safe_access(recv, range, |ck, r| ck.method_of(r, &name, name_range, args, range, Expect::Infer));
@@ -5007,7 +5011,7 @@ impl<'a> BodyCk<'a> {
         {
             return self.distributed_stage(recv, f, &name, name_range, args, range, expect);
         }
-        if name == "join"
+        if matches!(name.as_str(), "join" | "leftJoin" | "fullJoin")
             && self.is_cluster_adt(rt, "KeyedDistributed")
             && let Some((adt, _)) = self.cx.hir.adt_of(rt)
             && let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get(&name).copied()

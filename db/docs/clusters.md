@@ -23,7 +23,7 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?
 - **The first layout matters only once.** After the first start, each node reads its ranges from its own logs, and the layout others learn comes from the ranges' agreed entries (splits, moves, replica changes), newest generation first.
 - **A node with no ranges is a gateway.** It takes transactions and SQL sessions and sends each read and each commit to the ranges' leaders.
 
-`start` also takes the knobs for log compaction (`keepEntries`, `compactEvery`), for automatic splits (`splitAbove` rows, `splitLoad` requests a second, looked at every `splitEvery`), for intent resolution (`resolveAfter`) and for the time a commit waits for a majority (`commitTimeout`).
+`start` also takes the knobs for log compaction (`keepEntries`, `compactEvery`), for automatic splits (`splitAbove` rows, `splitLoad` requests a second, looked at every `splitEvery`); a busy range is split at the middle of the keys its leader was asked for, or, when more than half of them name one key, just before and just after that key, so the hot key has a range of its own that `rebalance(by: Balance.Load)` can move, for intent resolution (`resolveAfter`) and for the time a commit waits for a majority (`commitTimeout`).
 
 ## Transactions and SQL
 
@@ -33,7 +33,7 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?
 - A commit in one range is one Raft entry. Across ranges it is a two-phase commit: prepares to every range, then decisions, with the first written range as the anchor that holds the outcome.
 - A transaction that cannot commit because another got in the way fails with `40001`. Cluster transactions never wait on locks: `for update` and table locks are accepted and change nothing, because commit-time validation already gives the same guarantee.
 
-SQL runs on a cluster unchanged: `Session(db)` takes any `Store`, and `PgServer.start(db, ...)` serves the PostgreSQL wire protocol from any node. Aggregates are folded on the range leaders where the rows are, and joins push the key sets of one side down to the other's ranges, then join by hash on the node that asked.
+SQL runs on a cluster unchanged: `Session(db)` takes any `Store`, and `PgServer.start(db, ...)` serves the PostgreSQL wire protocol from any node. Aggregates are folded on the range leaders where the rows are, and joins run where the rows are. A statement with one join of two tables on equal columns of one type is repartitioned: every node that holds ranges takes a share of the join values (a CRC-32C of the value's encoding, modulo the number of nodes), asks each range's leader of both tables for the rows of its share only, and joins them by hash; the node that asked gets back only the joined rows, and every span the shares read counts for the transaction's serializable check. Joins of other shapes push the key set of one side down to the other's ranges, then join by hash on the node that asked.
 
 ## Growing, shrinking and balancing
 

@@ -59,7 +59,15 @@ db.restore(readClusterBackup("/backups/orders-1")?)?
 
 The point is consistent although no clock is shared. The backup first places a fence on every range, a span intent over all its keys, so any transaction that tries to write a range after its fence is refused with 40001 and runs again later. Once every range holds its fence, the set of committed transactions the backup can see stops growing. The backup then reads each range from its leader. It settles the transactions that prepared before the fences from their anchors' outcomes, waiting for any still deciding, and then lets the fences go. A transaction is in the backup whole, or not at all. Writers wait only while the ranges are read.
 
-For now a cluster backup is held in memory and written as one file, and a restore runs in transactions of `batch` keys while no one else writes. Incremental cluster backups and archiving of each range's log come later.
+Incremental cluster backups store only what changed since a base: `db.backupSince(base)` takes a backup as above and keeps the keys written since `base` (in key order, with their values) and the keys deleted since, as a `ClusterIncrement`. `writeClusterIncrement` and `readClusterIncrement` keep it in a checksummed file like a full backup, and `base.plus(inc)` gives the later backup again, refusing an increment taken over another base with SQLSTATE 22023. A chain of increments over one full backup restores any of their points:
+
+```dovy
+let base = readClusterBackup("/backups/orders-full")?
+writeClusterIncrement(db.backupSince(base)?, "/backups/orders-inc-1")?
+db.restore(base.plus(readClusterIncrement("/backups/orders-inc-1")?)?)?
+```
+
+An increment still reads every range at its point, since the ranges keep no record of the keys deleted since a time; only what it stores and sends is smaller. For now a cluster backup is held in memory and written as one file, and a restore runs in transactions of `batch` keys while no one else writes. Archiving of each range's log, for point-in-time recovery of a cluster, comes later.
 
 ---
 

@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Type arguments and a trailing lambda given to a method called on an
+// element read by index belong to that method, not to the `get` that
+// reads the element.
+
+class Box(let n: Int) {
+    pub fun make<T>(f: (Int) -> T): T = f(n)
+}
+
+fun main() {
+    let boxes = [Box(1), Box(2)]
+    let s = boxes[1].make<String> { n -> "got $n" }
+    print(s)
+    let byName = ["a": Box(3)]
+    let twice = byName["a"]?.make<Int> { n -> n * 2 }
+    print(twice ?? 0)
+    let grid = [[Box(4)]]
+    print(grid[0][0].make<Bool> { n -> n == 4 })
+}

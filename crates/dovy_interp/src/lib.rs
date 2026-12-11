@@ -1368,6 +1368,20 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::Crc32c => {
+                let (block, seed) = (arg(0)?, arg(1)?);
+                let mut c = !(seed as u32);
+                if block != 0 {
+                    let n = self.load(block + 16, MTy::I64)?;
+                    for k in 0..n {
+                        c ^= (self.load(block + 32 + k, MTy::I8)? & 0xFF) as u32;
+                        for _ in 0..8 {
+                            c = if c & 1 != 0 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 };
+                        }
+                    }
+                }
+                Some((!c) as u64)
+            }
             R::ReadBytes => {
                 let (block, at, size) = (arg(0)?, arg(1)?, arg(2)? as i64);
                 let n = size.unsigned_abs();

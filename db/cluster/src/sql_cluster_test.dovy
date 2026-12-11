@@ -256,3 +256,40 @@ test "a join over tables split across ranges asks each range only for the rows t
     assert q(b, "select p.name from people p left join visits v on v.who = p.id where p.id = 1 and v.place is null") == ["p1"]
     stop(r)
 }
+
+test "a join of two tables runs on the nodes, each joining the rows whose join value hashes to its share" {
+    let r = ring("repartition")
+    let a = Session(r.dbs[0])
+    ok(a, "create table orders (id int, customer int, total int)")
+    ok(a, "create table customers (id int, name text) with (storage = columns)")
+    ok(a, "begin")
+    var i = 0
+    while i < 120 {
+        ok(a, "insert into orders values ($i, ${(i * 7) % 50}, ${i * 10})")
+        if i < 40 {
+            ok(a, "insert into customers values ($i, 'c$i')")
+        }
+        i += 1
+    }
+    ok(a, "commit")
+    let keys = r.dbs[0].begin().scan("R/orders/".bytes(), "R/orders0".bytes()).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(keys[60].key).id, keys[60].key).must()
+    let b = Session(r.dbs[1])
+    // The same joins on the general path, which a second condition forces.
+    let there = q(b, "select o.id, c.name from orders o join customers c on c.id = o.customer order by o.id")
+    let here = q(b, "select o.id, c.name from orders o join customers c on c.id = o.customer and 1 = 1 order by o.id")
+    assert there.count > 50 and there == here
+    let outerThere = q(b, "select o.id, c.name from orders o left join customers c on o.customer = c.id order by o.id")
+    let outerHere = q(b, "select o.id, c.name from orders o left join customers c on o.customer = c.id and 1 = 1 order by o.id")
+    assert outerThere.count == 120 and outerThere == outerHere
+    assert q(b, "select count(*) from orders o join customers c on c.id = o.customer where c.name = 'c7'") == q(b, "select count(*) from orders where customer = 7")
+    // Each share's reads count for the serializable check: a write into
+    // the joined rows after the join was read refuses the commit.
+    let c = Session(r.dbs[2])
+    ok(b, "begin")
+    _ = q(b, "select o.id, c.name from orders o join customers c on c.id = o.customer")
+    ok(b, "insert into orders values (999, 1, 1)")
+    ok(c, "update customers set name = 'changed' where id = 3")
+    assert code(b, "commit") == "40001"
+    stop(r)
+}
