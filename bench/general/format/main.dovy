@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// format: SIZE times, builds a line of text from two integers, splits it
+// at its separator and reads the second field back as a number. Number
+// formatting, building a string, splitting and parsing: what a program
+// that reads and writes text records does all day.
+
+const SIZE: Int = 1000
+
+fun main() {
+    var total = 0
+    var bytes = 0
+    for i in 0..<SIZE {
+        let line = "item-${i}:${i * 7 % 1000}"
+        bytes += line.byteCount
+        let fields = line.split(":")
+        total += fields[1].toInt() ?? 0
+    }
+    print("$total $bytes")
+}

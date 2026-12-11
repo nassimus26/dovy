@@ -1791,8 +1791,12 @@ impl<'a> Prover<'a> {
             R::WeakRetain => self.retain(st, vals[0], true, pos)?,
             R::WeakRelease => self.release(st, vals[0], true, pos)?,
             R::Concat
+            | R::Concat3
+            | R::Concat4
             | R::FmtI64
             | R::FmtU64
+            | R::FmtI64In
+            | R::FmtU64In
             | R::FmtHex
             | R::FmtF64
             | R::FmtF32

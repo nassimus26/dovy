@@ -895,10 +895,22 @@ pub enum RuntimeFn {
     Print,
     /// `(out: *String, a: *String, b: *String)`
     Concat,
+    /// `(out: *String, a, b, c: *String)`: three texts joined in one new
+    /// string, for interpolations.
+    Concat3,
+    /// `(out: *String, a, b, c, d: *String)`: four texts joined.
+    Concat4,
     /// `(out: *String, v: i64)`
     FmtI64,
     /// `(out: *String, v: u64)`
     FmtU64,
+    /// `(out: *String, v: i64, room: pointer)`: the number's text written
+    /// into `room`, 40 bytes of the caller's own, after a header that is
+    /// never counted: a string for an interpolation to join, made without
+    /// an allocation. It must not outlive `room`.
+    FmtI64In,
+    /// The same for a `u64`.
+    FmtU64In,
     /// `(out: *String, v: u64)`: hexadecimal, for an object's identity.
     FmtHex,
     /// `(thunk: fn(*u8), data: *u8)`: run the thunk of a C call on the
@@ -1181,8 +1193,12 @@ impl RuntimeFn {
         match self {
             RuntimeFn::Print => "dovy_rt_print",
             RuntimeFn::Concat => "dovy_rt_concat",
+            RuntimeFn::Concat3 => "dovy_rt_concat3",
+            RuntimeFn::Concat4 => "dovy_rt_concat4",
             RuntimeFn::FmtI64 => "dovy_rt_fmt_i64",
             RuntimeFn::FmtU64 => "dovy_rt_fmt_u64",
+            RuntimeFn::FmtI64In => "dovy_rt_fmt_i64_in",
+            RuntimeFn::FmtU64In => "dovy_rt_fmt_u64_in",
             RuntimeFn::FmtHex => "dovy_rt_fmt_hex",
             RuntimeFn::FfiCall => "dovy_rt_ffi_call",
             RuntimeFn::ToC => "dovy_rt_to_c",
@@ -1306,7 +1322,10 @@ impl RuntimeFn {
         match self {
             RuntimeFn::Print => (&[Ptr], None),
             RuntimeFn::Concat => (&[Ptr, Ptr, Ptr], None),
+            RuntimeFn::Concat3 => (&[Ptr, Ptr, Ptr, Ptr], None),
+            RuntimeFn::Concat4 => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
             RuntimeFn::FmtI64 | RuntimeFn::FmtU64 | RuntimeFn::FmtHex => (&[Ptr, I64], None),
+            RuntimeFn::FmtI64In | RuntimeFn::FmtU64In => (&[Ptr, I64, Ptr], None),
             RuntimeFn::FfiCall | RuntimeFn::FromC => (&[Ptr, Ptr], None),
             RuntimeFn::ToC => (&[Ptr], Some(Ptr)),
             RuntimeFn::CMark => (&[], Some(I64)),

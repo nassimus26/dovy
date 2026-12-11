@@ -73,6 +73,7 @@ pub fn lower(
         class_ids: HashMap::new(),
         pending_classes: Vec::new(),
         bits_layout: None,
+        digits_layout: None,
         vtables: HashMap::new(),
         type_ids: HashMap::new(),
         next_func: 0,
@@ -328,6 +329,7 @@ struct Lower<'a> {
     pending_classes: Vec<Ty>,
     /// The layout of `bits_intrinsic`, once made.
     bits_layout: Option<LayoutId>,
+    digits_layout: Option<LayoutId>,
     /// The method table of each type for each trait type.
     vtables: HashMap<(Ty, Ty), VTableId>,
     /// A number for each type stored in a trait type.
@@ -605,6 +607,28 @@ impl<'a> Lower<'a> {
             fields: vec![LayoutField { name: "bits".into(), offset: 0, ty: DbgTy::Int { bits: 64, signed: false } }],
         });
         self.bits_layout = Some(l);
+        l
+    }
+
+    /// Room for a number's text behind a block header: 40 bytes
+    /// (`RuntimeFn::FmtI64In`).
+    fn digits_layout(&mut self) -> LayoutId {
+        if let Some(l) = self.digits_layout {
+            return l;
+        }
+        let l = LayoutId(self.program.layouts.len() as u32);
+        let word =
+            |i: u32| LayoutField { name: format!("w{i}"), offset: i * 8, ty: DbgTy::Int { bits: 64, signed: false } };
+        self.program.layouts.push(Layout {
+            size: 40,
+            align: 8,
+            name: "digits".into(),
+            class: false,
+            variants: Vec::new(),
+            refs: Vec::new(),
+            fields: (0..5).map(word).collect(),
+        });
+        self.digits_layout = Some(l);
         l
     }
 
@@ -2120,21 +2144,30 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 Val::None
             }
             ExprKind::Interp(parts) => {
-                let mut acc: Option<Place> = None;
+                // Every part's text first, then the parts joined up to
+                // four at a time: one new string for most interpolations,
+                // not one per part.
+                let mut texts: Vec<Place> = Vec::new();
                 for part in parts {
-                    let s = match part {
+                    texts.push(match part {
                         hir::InterpPart::Text(t) => self.str_lit(t),
                         hir::InterpPart::Expr(x) => {
                             let v = self.expr(*x);
-                            self.show(v, self.ty(*x))
+                            match self.ty(*x) {
+                                // Joined below and not kept: its text
+                                // needs no block of its own.
+                                Ty::Int(_) if parts.len() > 1 => self.show_in_frame(v, self.ty(*x)),
+                                ty => self.show(v, ty),
+                            }
                         }
-                    };
-                    acc = Some(match acc {
-                        None => s,
-                        Some(a) => self.concat(a, s),
                     });
                 }
-                Val::Mem(acc.unwrap_or_else(|| self.str_lit("")))
+                while texts.len() > 1 {
+                    let group: Vec<Place> = texts.drain(..texts.len().min(4)).collect();
+                    let joined = self.concat_all(&group);
+                    texts.insert(0, joined);
+                }
+                Val::Mem(texts.pop().unwrap_or_else(|| self.str_lit("")))
             }
             ExprKind::Error => unreachable!("lowering a program with errors"),
         }
@@ -2196,11 +2229,47 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn concat(&mut self, a: Place, b: Place) -> Place {
+        self.concat_all(&[a, b])
+    }
+
+    /// Two, three or four texts joined in one new string.
+    fn concat_all(&mut self, parts: &[Place]) -> Place {
         let out = self.temp(MTy::Agg(STRING));
+        let callee = match parts.len() {
+            2 => RuntimeFn::Concat,
+            3 => RuntimeFn::Concat3,
+            _ => RuntimeFn::Concat4,
+        };
+        let mut args = vec![Operand::Addr(out)];
+        args.extend(parts.iter().map(|p| Operand::Addr(*p)));
+        self.push(Stmt::Call { dest: None, callee: Callee::Runtime(callee), args });
+        self.own(Val::Mem(out), Ty::Str);
+        out
+    }
+
+    /// The text of an integer in memory of this function's own, for an
+    /// interpolation that joins it at once: no allocation. The string
+    /// must not leave the statement.
+    fn show_in_frame(&mut self, v: Val, ty: Ty) -> Place {
+        let Ty::Int(t) = ty else { unreachable!("an integer") };
+        let from = self.l.num(ty);
+        let to = Num::Int { bits: 64, signed: t.signed() };
+        let o = self.op(v, from.mty());
+        let o = if t.bits() == 64 {
+            o
+        } else {
+            // Widening always fits; the site is never used.
+            let site = self.l.program.add_data(Vec::new());
+            self.compute(MTy::I64, Rvalue::Cast { from, to, value: o, site })
+        };
+        let layout = self.l.digits_layout();
+        let room = self.temp(MTy::Agg(layout));
+        let out = self.temp(MTy::Agg(STRING));
+        let rt = if t.signed() { RuntimeFn::FmtI64In } else { RuntimeFn::FmtU64In };
         self.push(Stmt::Call {
             dest: None,
-            callee: Callee::Runtime(RuntimeFn::Concat),
-            args: vec![Operand::Addr(out), Operand::Addr(a), Operand::Addr(b)],
+            callee: Callee::Runtime(rt),
+            args: vec![Operand::Addr(out), o, Operand::Addr(room)],
         });
         self.own(Val::Mem(out), Ty::Str);
         out
