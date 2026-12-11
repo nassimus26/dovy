@@ -149,6 +149,17 @@ pub value List<T>() : MutableIndexed<T> {
     /// For a list of strings: sorts it by the strings' bytes, where it
     /// is (`sorted`, 10.4).
     pub mut fun __sortStrings(): Unit = intrinsic()
+    /// On a `List<u8>`: -1, 0 or 1 as it comes before, with or after
+    /// `other`, byte by byte (`Bytes.compare`).
+    pub fun __compareBytes(other: List<T>): Int = intrinsic()
+
+    /// On a `List<u8>` with room reserved: the bytes `from..<until` of
+    /// `src` added at the end.
+    pub mut fun __appendBytes(src: List<T>, from: Int, until: Int): Unit = intrinsic()
+
+    /// On a `List<u8>` holding them: the `size` bytes from `at` as an
+    /// unsigned little-endian number, big-endian for a negative `size`.
+    pub fun __readBytes(at: Int, size: Int): Int = intrinsic()
 
     /// For a list of `Int` as long as `keys`: the places of the keys in
     /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
@@ -4913,7 +4924,7 @@ pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
 /// The bytes of a file `embedBytes` read, written by the compiler as hex.
 fun __embeddedBytes(hex: String): Bytes = Bytes.fromHex(hex) ?? fail("embedded bytes are not hex")
 
-pub value Bytes(internal data: List<u8>) : Add {
+pub value Bytes(internal data: List<u8>) : Add, Ord {
     /// The bytes of a list.
     pub static fun of(bytes: List<u8>): Bytes = Bytes(bytes)
 
@@ -4979,13 +4990,12 @@ pub value Bytes(internal data: List<u8>) : Add {
         if from == 0 and until == data.count {
             return self
         }
+        if from == until {
+            return Bytes(List<u8>())
+        }
         var out = List<u8>()
         out.reserve(until - from)
-        var i = from
-        while i < until {
-            out.add(data[i])
-            i += 1
-        }
+        out.__appendBytes(data, from, until)
         return Bytes(out)
     }
 
@@ -5018,6 +5028,10 @@ pub value Bytes(internal data: List<u8>) : Add {
     }
 
     /// Whether the bytes begin with `prefix`.
+    /// -1, 0 or 1 as these bytes come before, with or after `other`, byte
+    /// by byte, a shorter run before a longer one it starts.
+    override fun compare(other: Bytes): Int = data.__compareBytes(other.data)
+
     pub fun startsWith(prefix: Bytes): Bool {
         if prefix.count > data.count {
             return false
@@ -5066,14 +5080,7 @@ pub value Bytes(internal data: List<u8>) : Add {
         if at < 0 or at + size > data.count {
             fail("$size bytes at $at of $count bytes")
         }
-        var v = 0
-        var k = 0
-        while k < size {
-            let b = Int(data[if bigEndian { at + k } else { at + size - 1 - k }])
-            v = v << 8 | b
-            k += 1
-        }
-        return v
+        return data.__readBytes(at, if bigEndian { -size } else { size })
     }
 
     pub fun readU8(at: Int): Int = unsigned(at, 1, false)

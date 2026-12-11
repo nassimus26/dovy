@@ -395,6 +395,56 @@ impl<'h> Interp<'h> {
                     }
                     V::Unit
                 }
+                "__readBytes" => {
+                    let at_ = arg1.as_ref().map_or(0, index);
+                    let size = arg2.as_ref().map_or(0, index);
+                    let n = size.unsigned_abs() as i128;
+                    let mut v: i128 = 0;
+                    for k in 0..n {
+                        let i = if size > 0 { n - 1 - k } else { k };
+                        let b = usize::try_from(at_ + i).ok().and_then(|i| list.get(i)).map_or(0, |b| match b {
+                            V::Int(x, _) => *x & 0xFF,
+                            _ => 0,
+                        });
+                        v = (v << 8) | b;
+                    }
+                    V::Int(v as u64 as i64 as i128, IntTy::I64)
+                }
+                "__appendBytes" => {
+                    let from = args.get(2).map_or(0, index);
+                    let until = args.get(3).map_or(0, index);
+                    let src = match &arg1 {
+                        Some(V::List(o)) => o.clone(),
+                        _ => Rc::new(Vec::new()),
+                    };
+                    let V::List(list) = &mut args[0] else { return self.fail(at, "a list method on something else") };
+                    let l = Rc::make_mut(list);
+                    for k in from..until {
+                        if let Some(v) = usize::try_from(k).ok().and_then(|k| src.get(k)) {
+                            l.push(v.clone());
+                        }
+                    }
+                    V::Unit
+                }
+                "__compareBytes" => {
+                    let byte = |v: &V| match v {
+                        V::Int(n, _) => *n,
+                        _ => 0,
+                    };
+                    let other: Vec<i128> = match &arg1 {
+                        Some(V::List(o)) => o.iter().map(byte).collect(),
+                        _ => Vec::new(),
+                    };
+                    let mine: Vec<i128> = list.iter().map(byte).collect();
+                    V::Int(
+                        match mine.cmp(&other) {
+                            std::cmp::Ordering::Less => -1,
+                            std::cmp::Ordering::Equal => 0,
+                            std::cmp::Ordering::Greater => 1,
+                        },
+                        IntTy::I64,
+                    )
+                }
                 "__sortStrings" => {
                     Rc::make_mut(list).sort_by(|a, b| match (a, b) {
                         (V::Str(x), V::Str(y)) => x.as_bytes().cmp(y.as_bytes()),

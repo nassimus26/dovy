@@ -1347,6 +1347,49 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::ReadBytes => {
+                let (block, at, size) = (arg(0)?, arg(1)?, arg(2)? as i64);
+                let n = size.unsigned_abs();
+                let mut v: u64 = 0;
+                if block != 0 {
+                    for k in 0..n {
+                        let i = if size > 0 { n - 1 - k } else { k };
+                        v = (v << 8) | self.load(block + 32 + at + i, MTy::I8)? & 0xFF;
+                    }
+                }
+                Some(v)
+            }
+            R::AppendBytes => {
+                let (out, src, from, until) = (arg(0)?, arg(1)?, arg(2)?, arg(3)?);
+                if out != 0 && src != 0 && until > from {
+                    let len = self.load(out + 16, MTy::I64)?;
+                    for k in 0..(until - from) {
+                        let b = self.load(src + 32 + from + k, MTy::I8)?;
+                        self.store(out + 32 + len + k, MTy::I8, b)?;
+                    }
+                    self.store(out + 16, MTy::I64, len + (until - from))?;
+                }
+                None
+            }
+            R::CompareBytes => {
+                let mut sides = Vec::new();
+                for i in 0..2 {
+                    let block = arg(i)?;
+                    let mut bytes = Vec::new();
+                    if block != 0 {
+                        let n = self.load(block + 16, MTy::I64)?;
+                        for j in 0..n {
+                            bytes.push(self.load(block + 32 + j, MTy::I8)? as u8);
+                        }
+                    }
+                    sides.push(bytes);
+                }
+                Some(match sides[0].cmp(&sides[1]) {
+                    std::cmp::Ordering::Less => u64::MAX,
+                    std::cmp::Ordering::Equal => 0,
+                    std::cmp::Ordering::Greater => 1,
+                })
+            }
             R::SortStrs => {
                 let block = arg(0)?;
                 if block != 0 {
