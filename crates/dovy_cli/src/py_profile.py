@@ -9,6 +9,7 @@
 # Containers are described by a sample of their elements. The result is
 # JSON that `dovy` turns into Dovy signatures.
 
+import dataclasses
 import json
 import os
 import runpy
@@ -107,11 +108,40 @@ class NoLiteral(Exception):
     pass
 
 
-def literal(v, depth=0):
+# Whether a class is the program's own, set by main.
+OURS = lambda cls: False
+
+
+def record_fields(v):
+    """The constructor fields of one of the program's dataclasses or
+    named tuples, in order, or None for other values."""
+    cls = type(v)
+    if isinstance(v, type) or "." in cls.__qualname__ or not OURS(cls):
+        return None
+    if dataclasses.is_dataclass(v):
+        fs = dataclasses.fields(v)
+        if any(not f.init for f in fs):
+            raise NoLiteral()
+        return [(f.name, getattr(v, f.name)) for f in fs]
+    if isinstance(v, tuple) and hasattr(cls, "_fields"):
+        return list(zip(cls._fields, v))
+    return None
+
+
+def literal(v, depth=0, result=False):
     """A value as Dovy source text, for the recorded examples; values
-    with no literal form (objects, sets, NaN) raise NoLiteral."""
+    with no literal form (objects, sets, NaN) raise NoLiteral. The
+    program's dataclasses and named tuples are written as constructor
+    calls; in a result only frozen ones, which become values and so
+    compare by contents."""
     if depth > DEPTH:
         raise NoLiteral()
+    fields = record_fields(v)
+    if fields is not None:
+        params = getattr(type(v), "__dataclass_params__", None)
+        if result and params is not None and not params.frozen:
+            raise NoLiteral()
+        return type(v).__qualname__ + "(" + ", ".join(literal(x, depth + 1, result) for _, x in fields) + ")"
     if v is None:
         return "null"
     if isinstance(v, bool):
@@ -144,17 +174,17 @@ def literal(v, depth=0):
     if isinstance(v, list):
         if len(v) > 32:
             raise NoLiteral()
-        return "[" + ", ".join(literal(x, depth + 1) for x in v) + "]"
+        return "[" + ", ".join(literal(x, depth + 1, result) for x in v) + "]"
     if isinstance(v, tuple):
         if len(v) < 2 or len(v) > 8:
             raise NoLiteral()
-        return "(" + ", ".join(literal(x, depth + 1) for x in v) + ")"
+        return "(" + ", ".join(literal(x, depth + 1, result) for x in v) + ")"
     if isinstance(v, dict):
         if len(v) > 32:
             raise NoLiteral()
         if not v:
             return "[:]"
-        return "[" + ", ".join(literal(k, depth + 1) + ": " + literal(x, depth + 1) for k, x in v.items()) + "]"
+        return "[" + ", ".join(literal(k, depth + 1) + ": " + literal(x, depth + 1, result) for k, x in v.items()) + "]"
     raise NoLiteral()
 
 
@@ -226,6 +256,8 @@ def main():
         f = getattr(m, "__file__", None)
         return f is not None and os.path.realpath(f).startswith(root + os.sep)
 
+    global OURS
+    OURS = lambda cls: cls.__module__ == "__main__" or ours_module(cls)
     mon = sys.monitoring
     tool = mon.PROFILER_ID
     # The arguments of the calls in progress, as literals, so a return can
@@ -233,7 +265,16 @@ def main():
     pending = []
 
     def wants_examples(code, e):
-        return len(e["examples"]) < EXAMPLES and "." not in code.co_qualname and not e["generator"]
+        # Module-level functions, and methods of module-level classes
+        # called on an instance (`self` first), but not `__dunder__` ones.
+        parts = code.co_qualname.split(".")
+        method = (
+            len(parts) == 2
+            and not parts[1].startswith("__")
+            and code.co_argcount > 0
+            and code.co_varnames[0] == "self"
+        )
+        return len(e["examples"]) < EXAMPLES and (len(parts) == 1 or method) and not e["generator"]
 
     def on_start(code, offset):
         if not ours(code):
@@ -250,9 +291,12 @@ def main():
         if wants_examples(code, e):
             try:
                 args = [literal(local[name]) for name, _ in e["params"]]
+                # A method's receiver also by field, to see what it changes.
+                before = record_fields(local["self"]) if "." in code.co_qualname else None
+                before = None if before is None else [(n, literal(x)) for n, x in before]
             except (NoLiteral, KeyError, RecursionError):
-                args = None
-            pending.append((code, args))
+                args, before = None, None
+            pending.append((code, args, before))
         return None
 
     def on_return(code, offset, value):
@@ -264,13 +308,17 @@ def main():
         if not e["generator"]:
             merge_into(e["returns"], describe(value))
         if pending and pending[-1][0] is code:
-            args = pending.pop()[1]
+            _, args, before = pending.pop()
             if args is not None and wants_examples(code, e):
                 try:
                     # `==` compares maps, but not yet maps inside lists,
                     # tuples or other maps: such a result is compared by
                     # its text.
-                    example = {"args": args, "result": literal(value), "text": nested_dict(value)}
+                    example = {"args": args, "result": literal(value, result=True), "text": nested_dict(value)}
+                    if before is not None:
+                        obj = sys._getframe(1).f_locals.get("self")
+                        after = [(n, literal(x)) for n, x in record_fields(obj) or []]
+                        example["changed"] = [[n, x] for (n, x), (_, old) in zip(after, before) if x != old]
                     if example not in e["examples"]:
                         e["examples"].append(example)
                 except (NoLiteral, RecursionError):
