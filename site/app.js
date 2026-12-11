@@ -5,11 +5,16 @@
 
 // ------------------------------------------------------------ benchmarks
 
-const LANGS = ["C", "Rust", "Go", "Java", "JavaScript", "PHP", "Python"];
-const CLOSE = new Set(["C", "Rust", "Go", "Java"]);
+const LANGS = ["C", "Rust", "Go", "Java", "C#", "JavaScript", "PHP", "Python"];
+// The languages shown per program until the reader picks others.
+const CLOSE = new Set(["C", "Rust", "Go", "Java", "C#", "Python"]);
 const SVG = "http://www.w3.org/2000/svg";
 
-const state = { metric: "seconds", view: "overall", shown: new Set(CLOSE), data: null };
+const state = { metric: "seconds", view: "overall", group: "all", shown: new Set(CLOSE), data: null };
+// The programs of the chosen group: whole small programs (the suite
+// `apps`), the kernels, or all.
+const programs = () => state.data.benchmarks.filter((b) =>
+  state.group === "all" || (state.group === "apps") === (b.suite === "apps"));
 const chart = document.getElementById("chart");
 const tip = document.getElementById("tip");
 
@@ -21,7 +26,7 @@ function el(name, attrs, parent, text) {
   return e;
 }
 
-const color = (lang) => `var(--s-${lang})`;
+const color = (lang) => `var(--s-${lang.replace("#", "Sharp")})`;
 const geomean = (xs) => Math.exp(xs.reduce((a, x) => a + Math.log(x), 0) / xs.length);
 const fmtRatio = (r) => (r < 10 ? r.toFixed(2) : r < 100 ? r.toFixed(1) : r.toFixed(0)) + "×";
 const fmtValue = (v, metric) => metric === "seconds"
@@ -105,6 +110,9 @@ const HINTS = {
   "stencil": "Averages each cell of a grid with its four neighbours, twenty times over: the grid is a list of rows, read and written through two indices, as code that keeps a table as a list of lists does.",
   "matmul": "Multiplies two matrices kept row by row in flat lists: loops whose indices are computed from two variables, as numeric code writes them.",
   "append": "Grows one text piece by piece, two million times, with += where the language makes that fast and with its string builder elsewhere: what building a report or a page costs.",
+  "interpreter": "A whole small program: writes a script of 130 statements, cuts it into tokens, parses it into a tree and runs the tree. Text, maps, objects and calls resolved as the program runs.",
+  "raytracer": "A whole small program: draws ten spheres with a light, shadows and mirrors, four rays a point. Small vectors by value, floats and calls through objects.",
+  "logs": "A whole small program: writes a web server's log, then reads it as a report does. Splits lines, sums per route in a map, sorts latencies for the median and the 99th percentile.",
   "format": "Builds a line of text from two numbers, splits it and reads a number back, a million times: formatting, splitting and parsing text records.",
   "sort": "Sorts a million records by a key, then a million integers.",
   "dispatch": "Sums the areas of a million shapes of three kinds through an interface: calls decided at run time.",
@@ -154,7 +162,7 @@ function drawOverall() {
   const { data, metric } = state;
   const rows = [];
   for (const lang of LANGS) {
-    const rs = data.benchmarks.map((b) => ratio(b, lang, metric)).filter((r) => r);
+    const rs = programs().map((b) => ratio(b, lang, metric)).filter((r) => r);
     if (rs.length) rows.push({ lang, r: geomean(rs), n: rs.length });
   }
   rows.sort((a, b) => a.r - b.r);
@@ -194,7 +202,7 @@ function drawPerBench() {
   const narrow = width < 560;
   const left = narrow ? 96 : 170, right = 60, top = 30, barH = 11, gap = 3, groupGap = 18;
   const groupH = Math.max(langs.length, 1) * (barH + gap) - gap;
-  const benches = data.benchmarks;
+  const benches = programs();
   const bottom = top + benches.length * (groupH + groupGap) - groupGap;
   const svg = frame(width, bottom + 46);
   const all = [];
@@ -234,7 +242,7 @@ function drawTable() {
   const head = ["Program", "Dovy"].concat(LANGS);
   let html = `<div class="table-wrap"><table class="data"><thead><tr>${head.map((h) =>
     `<th scope="col">${h}${h !== "Program" ? `<br><span style="font-weight:400">${version(h)}</span>` : ""}</th>`).join("")}</tr></thead><tbody>`;
-  for (const b of data.benchmarks) {
+  for (const b of programs()) {
     const by = results(b);
     html += `<tr><th scope="row" style="text-align:left"><span class="hinted" tabindex="0" data-hint="${b.name}">${b.name}</span> <span style="color:var(--ink-2);font-weight:400">(${b.size})</span></th>`;
     for (const l of ["Dovy"].concat(LANGS)) {
@@ -255,7 +263,8 @@ function draw() {
   hideTip();
   const time = state.metric === "seconds";
   const titles = {
-    overall: time ? "Time relative to Dovy, geometric mean of all programs" : "Peak memory relative to Dovy, geometric mean of all programs",
+    overall: (time ? "Time relative to Dovy, geometric mean of " : "Peak memory relative to Dovy, geometric mean of ")
+      + { all: "all programs", apps: "the app-shaped programs", kernels: "the kernels" }[state.group],
     bench: time ? "Time relative to Dovy, per program" : "Peak memory relative to Dovy, per program",
     table: time ? "Wall time, best run" : "Peak resident memory of one run",
   };
@@ -279,6 +288,8 @@ function setup(data) {
   const q = new URLSearchParams(location.search);
   if (["overall", "bench", "table"].includes(q.get("view"))) state.view = q.get("view");
   if (["seconds", "mib"].includes(q.get("metric"))) state.metric = q.get("metric");
+  if (["all", "apps", "kernels"].includes(q.get("group"))) state.group = q.get("group");
+  document.querySelectorAll("[data-group]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.group === state.group)));
   document.querySelectorAll("[data-view]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.view === state.view)));
   document.querySelectorAll("[data-metric]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.metric === state.metric)));
   const chips = document.getElementById("chips");
@@ -298,6 +309,11 @@ function setup(data) {
   document.querySelectorAll("[data-metric]").forEach((b) => b.addEventListener("click", () => {
     state.metric = b.dataset.metric;
     document.querySelectorAll("[data-metric]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+    draw();
+  }));
+  document.querySelectorAll("[data-group]").forEach((b) => b.addEventListener("click", () => {
+    state.group = b.dataset.group;
+    document.querySelectorAll("[data-group]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
     draw();
   }));
   document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => {
