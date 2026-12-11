@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `scope.spawn(on = placement) { ... }` (chapter 29.4): a remote task on
+// the node the placement picks, sent from the node the caller runs on and
+// owned by `scope`, which cancels it places it runs when it closes; with
+// no node that fits, the task fails as a task of the scope.
+import cluster
+import cluster.{ClusterConfig, RemoteTaskState, Simulation}
+
+lazy let seen: Seen = Seen()
+
+shared class Seen() {
+    var places: List<String> = []
+
+    pub fun add(name: String) {
+        places.add(name)
+    }
+
+    pub fun all(): List<String> = places
+}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun nameOf(id: String): String = id.split("-")[0]
+
+fun placed(sim: Simulation) {
+    let b = sim.at(1) ?? fail("b")
+    let scope = TaskScope()
+    // Sent from node 0, which `sim.run` makes the caller's node.
+    let one = sim.run(0) { scope.spawn(on = cluster.on(b.node)) { seen.add("on:${nameOf((cluster.here() ?? fail("here")).node.id)}") } }
+    let two = sim.run(0) { scope.spawn(on = cluster.least(label = "gpu")) { seen.add("gpu") } }
+    scope.join()
+    print(one.state == RemoteTaskState.Done)
+    print(two.state == RemoteTaskState.Failed)
+    print(scope.failed)
+    print(seen.all())
+    scope.close()
+
+    // A long task stops places it runs when its scope closes.
+    let work = TaskScope()
+    let long = sim.run(0) { work.spawn(on = cluster.any()) { sleep(Duration(60000000000)) } }
+    sleep(Duration(100000000))
+    print(long.state == RemoteTaskState.Running)
+    work.close()
+    print(long.state == RemoteTaskState.Acknowledged)
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3, config = ClusterConfig(name = "n")).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    placed(sim)
+    sim.close()
+
+    // A program that joined a cluster sends from the node it joined as.
+    let j = cluster.join(ClusterConfig(name = "j")).ok() ?? fail("join")
+    let scope = TaskScope()
+    let mine = scope.spawn(on = cluster.on(j.node)) { seen.add("joined:${nameOf((cluster.here() ?? fail("here")).node.id)}") }
+    scope.join()
+    print(mine.state == RemoteTaskState.Done)
+    print(seen.all().count)
+    scope.close()
+    j.close()
+}
