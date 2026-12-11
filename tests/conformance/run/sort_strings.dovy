@@ -23,7 +23,35 @@ fun ordered(xs: List<String>): Bool {
     return true
 }
 
+value Entry(pub name: String, pub at: Int)
+
+// By a string key: equal keys stay in the order they had.
+fun byKey() {
+    var entries: List<Entry> = []
+    var x = 11
+    for i in 0..<3000 {
+        x = x * 48271 % 2147483647
+        entries.add(Entry("n${x % 40}", i))
+    }
+    let sorted = entries.sortedBy { it.name }
+    var stable = true
+    for i in 1..<sorted.count {
+        let (a, b) = (sorted[i - 1], sorted[i])
+        if a.name > b.name or (a.name == b.name and a.at > b.at) {
+            stable = false
+        }
+    }
+    print("$stable ${sorted.count} ${sorted[0].name} ${sorted[2999].name} ${entries[0].at}")
+    let few = ["bb", "a", "", "bb", "c"].sortedBy { it }
+    print(few.join(","))
+    let none: List<Entry> = []
+    print(none.sortedBy { it.name }.count)
+    let lengths = ["ccc", "a", "bb"].sortedBy { "${it.byteCount}" }
+    print(lengths.join(","))
+}
+
 fun main() {
+    byKey()
     let words = ["pear", "apple", "", "fig", "apple", "Fig", "figs", "été", "zoo", "a"]
     let sorted = words.sorted()
     print(sorted.join(","))
