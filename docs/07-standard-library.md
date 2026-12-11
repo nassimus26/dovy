@@ -63,7 +63,7 @@ import collections.{Deque, SortedMap}
 | `python` | Calling Python libraries, with a pinned interpreter |
 | `compat.py` | Python's semantics where a migrated program needs them |
 
-The [tutorials](../tutorials/README.md) use many of these packages, and [chapter 17 of the specification](../spec/17-standard-library.md) describes them in full.
+The guides show these packages at work: [concurrency](09-concurrency.md), [web services](10-web-services.md), [application services](11-application-services.md), [data](12-data-and-repositories.md), [AI and numbers](13-ai-and-numbers.md) and [security](17-security.md). The [tutorials](../tutorials/README.md) use many of them too, and [chapter 17 of the specification](../spec/17-standard-library.md) describes them in full.
 
 ---
 

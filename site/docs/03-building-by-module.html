@@ -6,6 +6,7 @@
 <title>Building by module · Dovy documentation</title>
 <meta name="description" content="Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a module that you build only w…">
 <link rel="canonical" href="https://dovy.cc/docs/03-building-by-module.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Building by module · Dovy documentation">
@@ -107,7 +108,10 @@ postgres = { git = "github.com/nassimus26/dovy", dir = "db-drivers/postgres", ve
 <li><strong>Linking.</strong> Only the code a program can reach is linked. <code>dovy build --size-report</code> shows what each package added to the executable.</li>
 </ul>
 <p>Where one package has optional parts that do not deserve packages of their own, it declares them as <code>[features]</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md#127-features-and-conditional-compilation">chapter 12.7</a>) and the program enables the ones it wants, such as the Dovy-DB server's data models (<code>--features sql,documents</code>) or Dovy-UI's targets.</p>
-<nav class="pager"><a href="02-memory-model.html">← Memory without a garbage collector</a><a href="index.html">All</a><a href="04-collections.html">Collections →</a></nav>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a href="05-dovy-for-python-developers.html">← Dovy for Python developers</a><a href="index.html">All</a></nav>
 </main>
 <footer class="foot">
   <div class="wrap foot-grid">

@@ -6,6 +6,7 @@
 <title>Collections · Dovy documentation</title>
 <meta name="description" content="This guide is for choosing and using Dovy's collections. Chapter 28 of the specification is the normative text: it states each cost as a guarantee. This page explains how the pieces fit, which collection to pick, and what changes when several fibers share one.">
 <link rel="canonical" href="https://dovy.cc/docs/04-collections.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Collections · Dovy documentation">
@@ -206,7 +207,10 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td><code>Collections.unmodifiableList(xs)</code></td><td><code>let</code>, or a function taking <code>Indexed&lt;T&gt;</code></td></tr>
 <tr><td><code>UnsupportedOperationException</code></td><td>A compile error: the type lacks the trait</td></tr>
 </table></div>
-<nav class="pager"><a href="03-building-by-module.html">← Building by module</a><a href="index.html">All</a><a href="05-dovy-for-python-developers.html">Dovy for Python developers →</a></nav>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a href="19-user-interfaces.html">← User interfaces: Dovy-UI</a><a href="index.html">All</a><a href="02-memory-model.html">Memory without a garbage collector →</a></nav>
 </main>
 <footer class="foot">
   <div class="wrap foot-grid">

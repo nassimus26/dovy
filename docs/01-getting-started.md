@@ -205,6 +205,7 @@ See the [dependencies tutorial](../tutorials/10-dependencies.md) and the [dovy c
 
 ## Next
 
+- [Language guide](08-language-guide.md): the whole language on one page.
 - [Tutorials](../tutorials/README.md): fourteen short lessons, from the first program to concurrency and AI.
 - [The dovy command](06-the-dovy-command.md): every command and the `dovy.toml` manifest.
 - [A tour of Dovy](../spec/00-tour.md): the whole language in fifteen minutes.
