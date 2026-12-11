@@ -156,6 +156,11 @@ pub shared class ClusterDatabase(
         // looks up its transaction's outcome on the anchor and settles it:
         // a coordinator lost between prepare and decision leaves intents.
         resolveAfter: Duration = Duration(5000000000),
+        // A range this node leads that holds more than `splitAbove` rows is
+        // split at its middle row, looked at every `splitEvery`; 0 never
+        // splits by size.
+        splitAbove: Int = 0,
+        splitEvery: Duration = Duration(10000000000),
     ): Result<ClusterDatabase, DbError> {
         let db = Database.open(dir, options)?
         let state = RangeState()
@@ -197,6 +202,9 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter) }
+        if splitAbove > 0 {
+            node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
+        }
         return Ok(node)
     }
 
@@ -464,6 +472,27 @@ pub shared class ClusterDatabase(
     }
 
     // --- splits ---
+
+    // Split each range this node leads that holds more than `limit` rows,
+    // at its middle row.
+    internal fun splitLarge(limit: Int) {
+        for r in layout().rangesOf(id) {
+            if not leads(r.id) {
+                continue
+            }
+            let t = local.begin(Isolation.ReadCommitted)
+            let high = match r.end {
+                null -> upTo("U/".bytes())
+                e -> dataKey(e)
+            }
+            let rows = t.scan(dataKey(r.start), high).ok() ?? []
+            t.rollback()
+            if rows.count > limit {
+                let at = rows[rows.count / 2].0
+                _ = split(r.id, at.slice(2, at.count))
+            }
+        }
+    }
 
     // Record `r`'s bounds for its log, where none are yet.
     internal fun keepBounds(r: RangeDef): Result<Unit, DbError> {
