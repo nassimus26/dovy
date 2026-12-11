@@ -5011,7 +5011,7 @@ impl<'a> BodyCk<'a> {
         {
             return self.distributed_stage(recv, f, &name, name_range, args, range, expect);
         }
-        if name == "join"
+        if matches!(name.as_str(), "join" | "leftJoin" | "fullJoin")
             && self.is_cluster_adt(rt, "KeyedDistributed")
             && let Some((adt, _)) = self.cx.hir.adt_of(rt)
             && let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get(&name).copied()

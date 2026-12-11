@@ -213,14 +213,25 @@ pub fun sortRemote<T>(d: Distributed<T>, task: String, args: List<Bytes>, pure: 
 // `left.join(right)`: an exchange that buckets both sides by key into as
 // many buckets as `left` has partitions, with the entry point `task`
 // (`joinStep`); each partition pairs the buckets of one key range.
-pub fun joinRemote<K: Hash, A, B>(left: KeyedDistributed<K, A>, right: KeyedDistributed<K, B>, task: String): Distributed<Joined<K, A, B>> {
-    let l = left.data
-    let r = right.data
+pub fun joinRemote<K: Hash, A, B>(left: KeyedDistributed<K, A>, right: KeyedDistributed<K, B>, task: String): Distributed<Joined<K, A, B>> =
+    joinPlan<Joined<K, A, B>, Keyed<K, A>, Keyed<K, B>>(left.data, right.data, task)
+
+// `left.leftJoin(right)`: a join that keeps the left elements without a
+// pair, with `null` on the right.
+pub fun leftJoinRemote<K: Hash, A, B>(left: KeyedDistributed<K, A>, right: KeyedDistributed<K, B>, task: String): Distributed<Joined<K, A, B?>> =
+    joinPlan<Joined<K, A, B?>, Keyed<K, A>, Keyed<K, B>>(left.data, right.data, task)
+
+// `left.fullJoin(right)`: a join that keeps the elements of both sides
+// without a pair, with `null` on the other side.
+pub fun fullJoinRemote<K: Hash, A, B>(left: KeyedDistributed<K, A>, right: KeyedDistributed<K, B>, task: String): Distributed<Joined<K, A?, B?>> =
+    joinPlan<Joined<K, A?, B?>, Keyed<K, A>, Keyed<K, B>>(left.data, right.data, task)
+
+fun joinPlan<R, X, Y>(l: Distributed<X>, r: Distributed<Y>, task: String): Distributed<R> {
     var steps = l.steps
     let side = SidePlan(r.parts, r.steps, StageRef(task, [encodeArg(1)]))
     steps.add(JobStep(JOIN, StageRef(task, [encodeArg(0)]), [StageRef(task, [encodeArg(2)])], [side]))
     let failed = l.failed ?? r.failed
-    return Distributed<Joined<K, A, B>>(l.on, l.parts, steps, l.placement, l.pure and r.pure, failed)
+    return Distributed<R>(l.on, l.parts, steps, l.placement, l.pure and r.pure, failed)
 }
 
 fun withMode(args: List<Bytes>, mode: Int): List<Bytes> {
@@ -237,6 +248,14 @@ pub value KeyedDistributed<K, T>(internal data: Distributed<Keyed<K, T>>) {
     /// elements by key on the nodes, and each partition fetches its bucket
     /// of both sides from every node.
     pub fun join<B>(right: KeyedDistributed<K, B>): Distributed<Joined<K, T, B>> = fail("`join` of a distributed collection is replaced by the compiler")
+
+    /// The pairs of `join`, and each element of this side without a pair,
+    /// with `null` on the right, in its place in this side's order.
+    pub fun leftJoin<B>(right: KeyedDistributed<K, B>): Distributed<Joined<K, T, B?>> = fail("`leftJoin` of a distributed collection is replaced by the compiler")
+
+    /// The pairs of `leftJoin`, then each element of `right` without a
+    /// pair, with `null` on the left, in the order of `right`.
+    pub fun fullJoin<B>(right: KeyedDistributed<K, B>): Distributed<Joined<K, T?, B?>> = fail("`fullJoin` of a distributed collection is replaced by the compiler")
 
     /// The elements with their keys, as a distributed collection.
     pub fun pairs(): Distributed<Keyed<K, T>> = data
@@ -424,17 +443,80 @@ pub fun sortStep<T, K: Ord>(args: List<Bytes>, key: (T) -> K): Result<Bytes, Str
 // key range, the left ones first.
 pub fun joinStep<K: Hash, A, B>(args: List<Bytes>): Result<Bytes, String> {
     let mode = decodeArg<Int>(args[0])?
-    if mode == 0 {
-        return Ok(encodeArg(bucketKeyed(decodeArg<List<Keyed<K, A>>>(args[1])?, decodeArg<Int>(args[2])?)))
+    if mode != 2 {
+        return joinBuckets<K, A, B>(mode, args)
     }
-    if mode == 1 {
-        return Ok(encodeArg(bucketKeyed(decodeArg<List<Keyed<K, B>>>(args[1])?, decodeArg<Int>(args[2])?)))
+    let sides = joinSides<K, A, B>(args)?
+    var pairs: List<Joined<K, A, B>> = []
+    for x in sides.lefts {
+        for v in sides.rights[x.key] ?? [] {
+            pairs.add(Joined<K, A, B>(x.key, x.value, v))
+        }
     }
+    return Ok(encodeArg(pairs))
+}
+
+// `joinStep` for `leftJoin`.
+pub fun leftJoinStep<K: Hash, A, B>(args: List<Bytes>): Result<Bytes, String> {
+    let mode = decodeArg<Int>(args[0])?
+    if mode != 2 {
+        return joinBuckets<K, A, B>(mode, args)
+    }
+    let sides = joinSides<K, A, B>(args)?
+    var pairs: List<Joined<K, A, B?>> = []
+    for x in sides.lefts {
+        let found = sides.rights[x.key]
+        if found == null {
+            pairs.add(Joined<K, A, B?>(x.key, x.value, null))
+        } else {
+            for v in found {
+                pairs.add(Joined<K, A, B?>(x.key, x.value, v))
+            }
+        }
+    }
+    return Ok(encodeArg(pairs))
+}
+
+// `joinStep` for `fullJoin`.
+pub fun fullJoinStep<K: Hash, A, B>(args: List<Bytes>): Result<Bytes, String> {
+    let mode = decodeArg<Int>(args[0])?
+    if mode != 2 {
+        return joinBuckets<K, A, B>(mode, args)
+    }
+    let sides = joinSides<K, A, B>(args)?
+    var pairs: List<Joined<K, A?, B?>> = []
+    var matched: Set<K> = Set()
+    for x in sides.lefts {
+        let found = sides.rights[x.key]
+        if found == null {
+            pairs.add(Joined<K, A?, B?>(x.key, x.value, null))
+        } else {
+            matched.add(x.key)
+            for v in found {
+                pairs.add(Joined<K, A?, B?>(x.key, x.value, v))
+            }
+        }
+    }
+    for r in sides.order {
+        if not matched.contains(r.key) {
+            pairs.add(Joined<K, A?, B?>(r.key, null, r.value))
+        }
+    }
+    return Ok(encodeArg(pairs))
+}
+
+// The two sides of a join's buckets for one key range: the left pairs in
+// order, the right values by key, and the right pairs in order.
+internal value JoinSides<K: Hash, A, B>(lefts: List<Keyed<K, A>>, rights: Map<K, List<B>>, order: List<Keyed<K, B>>)
+
+fun joinSides<K: Hash, A, B>(args: List<Bytes>): Result<JoinSides<K, A, B>, String> {
     let lefts = decodeArg<Int>(args[1])?
     let parts = decodeArg<List<Bytes>>(args[2])?
     var byKey: Map<K, List<B>> = [:]
+    var order: List<Keyed<K, B>> = []
     for i in lefts..<parts.count {
         for r in decodeArg<List<Keyed<K, B>>>(parts[i])? {
+            order.add(r)
             let had = byKey[r.key]
             if had == null {
                 byKey[r.key] = [r.value]
@@ -445,15 +527,19 @@ pub fun joinStep<K: Hash, A, B>(args: List<Bytes>): Result<Bytes, String> {
             }
         }
     }
-    var pairs: List<Joined<K, A, B>> = []
+    var left: List<Keyed<K, A>> = []
     for i in 0..<lefts {
-        for x in decodeArg<List<Keyed<K, A>>>(parts[i])? {
-            for v in byKey[x.key] ?? [] {
-                pairs.add(Joined<K, A, B>(x.key, x.value, v))
-            }
-        }
+        left.addAll(decodeArg<List<Keyed<K, A>>>(parts[i])?)
     }
-    return Ok(encodeArg(pairs))
+    return Ok(JoinSides<K, A, B>(left, byKey, order))
+}
+
+// Modes 0 and 1 of a join: the left or the right side bucketed by key.
+fun joinBuckets<K: Hash, A, B>(mode: Int, args: List<Bytes>): Result<Bytes, String> {
+    if mode == 0 {
+        return Ok(encodeArg(bucketKeyed(decodeArg<List<Keyed<K, A>>>(args[1])?, decodeArg<Int>(args[2])?)))
+    }
+    return Ok(encodeArg(bucketKeyed(decodeArg<List<Keyed<K, B>>>(args[1])?, decodeArg<Int>(args[2])?)))
 }
 
 // Keyed elements dealt into `count` encoded buckets by key.

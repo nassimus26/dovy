@@ -80,6 +80,17 @@ fun exchanges(a: Cluster, d: Distributed<Sale>) {
         .map { j -> "${j.key}:${j.left.amount * j.right.price}" }
         .collect()
     print(priced.ok() ?? [])
+
+    // Outer joins keep the elements without a pair, with null on the other
+    // side: a left join in the left side's order, a full join then the
+    // right side's leftovers in their order.
+    let stock = a.distributed([Product("tea", 9), Product("salt", 3)], partitions = 2)
+    let left = d.keyBy { it.product }.leftJoin(stock.keyBy { it.id })
+        .map { j -> "${j.key}:${j.left.amount}/${j.right?.price ?? -1}" }.collect()
+    print((left.ok() ?? []).sorted())
+    let full = d.keyBy { it.product }.fullJoin(stock.keyBy { it.id })
+        .map { j -> "${j.key}:${j.left?.amount ?? -1}/${j.right?.price ?? -1}" }.collect()
+    print((full.ok() ?? []).sorted())
 }
 
 fun placed(d: Distributed<Sale>) {
