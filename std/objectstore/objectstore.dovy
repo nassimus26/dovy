@@ -25,6 +25,14 @@ pub value StoreError(pub status: Int, pub code: String, pub detail: String) : Er
     pub get message: String = if status == 0 { "object store: $detail" } else { "object store: $status $code: $detail" }
 }
 
+// A bucket's address and credentials: a value, so it can be sent to
+// the nodes of a cluster, each opening its own client.
+pub value StoreAt(pub endpoint: String, pub bucket: String, pub region: String = "us-east-1", @Hidden pub credentials: Credentials) {
+    pub fun open(): S3 = S3(endpoint, bucket, region, credentials)
+
+    pub fun show(): String = "$endpoint/$bucket"
+}
+
 pub class S3(
     pub endpoint: String,
     pub bucket: String,

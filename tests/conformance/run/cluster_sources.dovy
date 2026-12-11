@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Distributed collections read from Parquet files and object stores
+// (chapter 29.10): `on.parquetFiles<T>(files)` reads each file's rows as
+// `T`s on the node that has it; `on.dataset<T>(store, pattern)` lists the
+// Parquet objects of a bucket whose keys match and reads each on a node,
+// and `on.textObjects` reads objects of lines.
+import cluster
+import cluster.{FileAt, JobErrorKind, Simulation}
+import fs
+import parquet
+import objectstore.{StoreAt, Credentials}
+import http.{Server, Router, Request, Response, percentDecode}
+
+enum Channel {
+    Shop
+    Web
+}
+
+value Cents(value: Int)
+
+value Sale(country: String, amount: Cents, channel: Channel, note: String?, rate: f64)
+
+// The columns a reader of fewer fields takes, and one the files lack.
+value Slim(country: String, rate: f64, coupon: String?)
+
+shared class Objects() {
+    var objects = Map<String, Bytes>()
+
+    internal fun put(key: String, data: Bytes) {
+        objects[key] = data
+    }
+
+    internal fun get(key: String): Bytes? = objects.get(key)
+
+    internal fun keys(prefix: String): List<String> = objects.keys.filter { it.startsWith(prefix) }.sorted()
+}
+
+fun serve(objects: Objects, req: Request): Response {
+    if req.path == "/lake" {
+        let keys = objects.keys(req.queryParam("prefix") ?? "").map { "<Contents><Key>$it</Key></Contents>" }.join("")
+        return Response.text("<ListBucketResult>$keys<IsTruncated>false</IsTruncated></ListBucketResult>")
+    }
+    let key = percentDecode(req.path.drop("/lake/".charCount()))
+    let data = objects.get(key) ?? return Response.text("<Error><Code>NoSuchKey</Code><Message>none</Message></Error>", 404)
+    return Response.bytes(data)
+}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun hereId(): String = cluster.here()?.node?.id ?? "?"
+
+fun salesOf(i: Int): List<Sale> {
+    var out: List<Sale> = []
+    for k in 0..<10 {
+        let country = if (i + k) % 3 == 0 { "FR" } else { "DE" }
+        out.add(Sale(country, Cents(100 * i + k), if k % 2 == 0 { Channel.Shop } else { Channel.Web }, if k % 4 == 0 { null } else { "n$k" }, 0.5))
+    }
+    return out
+}
+
+fun totals(sales: cluster.Distributed<Sale>): List<String> =
+    (sales.groupBy { it.country }
+        .map { g -> "${g.key}=${g.items.fold(0) { a, s -> a + s.amount.value }}/${g.items.count}" }
+        .collect().ok() ?? []).sorted()
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    var files: List<FileAt> = []
+    var ids: List<String> = []
+    var all: List<Sale> = []
+    for i in 0..<3 {
+        let data = parquet.encode(salesOf(i))
+        sim.run(i) { fs.writeBytes("sales.parquet", data).ok() ?? fail("write") }
+        let node = (sim.at(i) ?? fail("node")).node
+        files.add(FileAt(node, "sales.parquet"))
+        ids.add(node.id)
+        all.addAll(salesOf(i))
+    }
+    let d = a.parquetFiles<Sale>(files)
+    let rows = d.collect().ok() ?? []
+    print("${d.partitions} ${rows.count} ${rows == all}")
+    print(rows[1])
+
+    // The rows are read and mapped on the nodes that have the files.
+    let seen = d.map { s -> "${s.amount.value / 100}@${hereId()}" }.collect().ok() ?? []
+    var local = true
+    for s in seen {
+        let i = s.take(1).toInt() ?? -1
+        if s.drop(2) != ids[i] {
+            local = false
+        }
+    }
+    print("${seen.count} $local")
+    print(totals(d))
+    print(totals(a.parquetFiles<Sale>(files, chunk = 3)))
+    let slim = a.parquetFiles<Slim>(files).filter { it.coupon == null }.map { s -> "${s.country}:${s.rate}" }.collect().ok() ?? []
+    print("${slim.count} ${slim[0]}")
+
+    // A bucket of an object store, read by the nodes.
+    let objects = Objects()
+    for i in 0..<3 {
+        objects.put("sales/2026/m$i.parquet", parquet.encode(salesOf(i)))
+    }
+    objects.put("sales/2025/m0.parquet", parquet.encode(salesOf(5)))
+    objects.put("notes/a.txt", "tea\ncake\r\njam\n".bytes())
+    let router = Router()
+        .get("/lake") { req -> serve(objects, req) }
+        .get("/lake/{key...}") { req -> serve(objects, req) }
+    let listening = Server(host = "127.0.0.1", port = 0, workers = 2).bind().ok() ?? fail("bind")
+    let serving = async { listening.serve(router) }
+    let store = StoreAt("http://127.0.0.1:${listening.port}", "lake", "us-east-1", Credentials("KEY", "secret"))
+    let lake = a.dataset<Sale>(store, "sales/2026/*.parquet").ok() ?? fail("dataset")
+    print("${lake.partitions} ${totals(lake)}")
+    print(a.textObjects(store, ["notes/a.txt"]).collect().ok() ?? [])
+    match a.parquetObjects<Sale>(store, ["sales/2027/none.parquet"]).collect() {
+        Ok(v) -> print("read? $v")
+        Err(e) -> print("${e.kind == JobErrorKind.Failed} ${e.message.contains("no object")}")
+    }
+    match a.parquetObjects<Sale>(store, ["notes/a.txt"]).collect() {
+        Ok(v) -> print("read? $v")
+        Err(e) -> print("${e.kind == JobErrorKind.Failed} ${e.message.contains("not a Parquet file")}")
+    }
+    listening.close()
+    _ = serving
+    sim.close()
+}

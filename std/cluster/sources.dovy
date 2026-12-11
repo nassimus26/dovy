@@ -1,0 +1,324 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Where the first partitions of a distributed collection are read (29.10):
+// files of lines or Parquet files on the nodes, and objects of an object
+// store. A partition read from Parquet becomes the encoding of its rows
+// as `T`s on the node that reads it, through a shape of `T` made by the
+// caller: each field's column and how its value is written, so the node
+// needs no code of `T`.
+
+import fs
+import parquet
+import parquet.{Table, Column, Values}
+import objectstore.{StoreAt}
+import encoding.binary.{wireId, Id}
+
+// A partition to read: a path on the node, or a key of `store`; its rows
+// as `T`s when `shapes` describe them (Parquet), or its lines.
+internal value Source(path: String, store: StoreAt?, parquet: Bool, shapes: List<FieldShape>)
+
+// How a field of `T` is made from a column: `steps` from the outside in
+// (NULLABLE, WRAP into a value of one field whose id is the next of
+// `wraps`, then the kind of the column's value), the names of an enum's
+// variants, and the field's default, encoded, when it has one.
+internal value FieldShape(column: String, id: Int, steps: List<Int>, wraps: List<Int>, variants: List<String>)
+
+const NULLABLE: Int = 1
+const WRAP: Int = 2
+const WHOLE: Int = 10
+const F64: Int = 11
+const F32: Int = 12
+const BOOL: Int = 13
+const TEXT: Int = 14
+const BINARY: Int = 15
+const VARIANT: Int = 16
+
+class ShapeBuilder {
+    internal var steps = List<Int>()
+    internal var wraps = List<Int>()
+    internal var variants = List<String>()
+}
+
+// The shape of `T`, a value whose fields are read from the columns of
+// their names.
+internal fun shapeOf<T>(): List<FieldShape> {
+    var out: List<FieldShape> = []
+    comptime if T.kind != Value {
+        compileError("rows read from Parquet are values, and `${T.name}` is not one")
+    } else {
+        comptime for f in T.fields {
+            let b = ShapeBuilder()
+            stepsOf<f.type>(b)
+            comptime if f.annotation<Id>() != null {
+                out.add(FieldShape(f.name, f.annotation<Id>()?.value ?? 0, b.steps, b.wraps, b.variants))
+            } else {
+                out.add(FieldShape(f.name, wireId(f.name), b.steps, b.wraps, b.variants))
+            }
+        }
+    }
+    return out
+}
+
+fun stepsOf<T>(b: ShapeBuilder) {
+    comptime if T.kind == Nullable {
+        b.steps.add(NULLABLE)
+        stepsOf<T.inner>(b)
+    } else if T.kind == Enum {
+        b.steps.add(VARIANT)
+        comptime for v in T.variants {
+            comptime if v.hasFields {
+                compileError("a Parquet column holds the names of `${T.name}`'s variants, and `${v.name}` has fields")
+            }
+            b.variants.add(v.name)
+        }
+    } else if T.kind == Value and T.fields.count == 1 {
+        b.steps.add(WRAP)
+        comptime for f in T.fields {
+            comptime if f.annotation<Id>() != null {
+                b.wraps.add(f.annotation<Id>()?.value ?? 0)
+            } else {
+                b.wraps.add(wireId(f.name))
+            }
+            stepsOf<f.type>(b)
+        }
+    } else if T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "i16" or T.name == "i8" {
+        b.steps.add(WHOLE)
+    } else if T.name == "f64" {
+        b.steps.add(F64)
+    } else if T.name == "f32" {
+        b.steps.add(F32)
+    } else if T.name == "Bool" {
+        b.steps.add(BOOL)
+    } else if T.name == "String" {
+        b.steps.add(TEXT)
+    } else if T.name == "Bytes" {
+        b.steps.add(BINARY)
+    } else {
+        compileError("a Parquet column does not hold a `${T.name}`")
+    }
+}
+
+// The chunks of a partition read from its source, each the encoding of a
+// list of at most `chunk` elements (all of them when `chunk` is 0).
+internal fun readSource(s: Source, chunk: Int): Result<List<Bytes>, String> {
+    let data = match s.store {
+        null -> match fs.readBytes(s.path) {
+            Ok(b) -> b
+            Err(e) -> return Err("cannot read ${s.path}: ${e.message}")
+        }
+        else -> {
+            let store = s.store ?? return Err("no store")
+            match store.open().get(s.path) {
+                Ok(b) -> b ?? return Err("no object ${s.path} in $store")
+                Err(e) -> return Err("cannot read ${s.path} of $store: ${e.message}")
+            }
+        }
+    }
+    if not s.parquet {
+        let text = data.decodeUtf8() ?? return Err("${s.path} is not UTF-8 text")
+        var lines: List<String> = []
+        for line in text.split("\n") {
+            lines.add(if line.endsWith("\r") { line.__slice(0, line.byteCount - 1) } else { line })
+        }
+        if lines.count > 0 and lines[lines.count - 1] == "" {
+            _ = lines.removeLast()
+        }
+        var out: List<Bytes> = []
+        if chunk <= 0 or lines.count <= chunk {
+            out.add(encodeArg(lines))
+            return Ok(out)
+        }
+        var at = 0
+        while at < lines.count {
+            out.add(encodeArg(lines.drop(at).take(chunk)))
+            at += chunk
+        }
+        return Ok(out)
+    }
+    let info = match parquet.info(data) {
+        Ok(i) -> i
+        Err(e) -> return Err("${s.path}: ${e.message}")
+    }
+    var names: List<String> = []
+    for shape in s.shapes {
+        for f in info.fields {
+            if f.name == shape.column and not names.contains(f.name) {
+                names.add(f.name)
+            }
+        }
+    }
+    let table = match parquet.read(data, names) {
+        Ok(t) -> t
+        Err(e) -> return Err("${s.path}: ${e.message}")
+    }
+    var columns: List<Column?> = []
+    for shape in s.shapes {
+        let c = table.column(shape.column)
+        if c == null and shape.steps[0] != NULLABLE {
+            return Err("${s.path} has no column `${shape.column}`")
+        }
+        columns.add(c)
+    }
+    let rows = table.rowCount
+    let per = if chunk <= 0 or rows == 0 { if rows == 0 { 1 } else { rows } } else { chunk }
+    var out: List<Bytes> = []
+    var from = 0
+    while from < rows or out.isEmpty {
+        let until = if from + per < rows { from + per } else { rows }
+        out.add(wireRows(s, columns, from, until)?)
+        from = until
+    }
+    return Ok(out)
+}
+
+// Rows `from` until `until` as the encoding of a list of `T`s.
+fun wireRows(s: Source, columns: List<Column?>, from: Int, until: Int): Result<Bytes, String> {
+    let out = ByteBuffer()
+    putCount(until - from, out)
+    var r = from
+    while r < until {
+        putCount(s.shapes.count, out)
+        var k = 0
+        for shape in s.shapes {
+            putCount(shape.id, out)
+            let field = ByteBuffer()
+            let c = columns[k]
+            if c == null {
+                field.add(u8(0))
+            } else {
+                putCell(c, r, shape, 0, 0, field)?
+            }
+            putText(field.toBytes(), out)
+            k += 1
+        }
+        r += 1
+    }
+    return Ok(out.toBytes())
+}
+
+fun putCell(c: Column, r: Int, shape: FieldShape, step: Int, wrap: Int, out: ByteBuffer): Result<Unit, String> {
+    let kind = shape.steps[step]
+    if kind == NULLABLE {
+        if c.isNull(r) {
+            out.add(u8(0))
+            return Ok(Unit)
+        }
+        out.add(u8(1))
+        return putCell(c, r, shape, step + 1, wrap, out)
+    }
+    if c.isNull(r) {
+        return Err("row $r of `${shape.column}` is null, and the field is not nullable")
+    }
+    if kind == WRAP {
+        putCount(1, out)
+        putCount(shape.wraps[wrap], out)
+        let inner = ByteBuffer()
+        putCell(c, r, shape, step + 1, wrap + 1, inner)?
+        putText(inner.toBytes(), out)
+        return Ok(Unit)
+    }
+    let wrong = "column `${shape.column}` is ${c.field.kind.name}"
+    match c.values {
+        Values.Ints(xs) -> {
+            if kind == WHOLE {
+                putCount((xs[r] << 1) ^ (xs[r] >> 63), out)
+            } else if kind == F64 {
+                out.addI64(__f64Bits(f64(xs[r])))
+            } else {
+                return Err(wrong)
+            }
+        }
+        Values.Floats(xs) -> {
+            if kind == F64 {
+                out.addI64(__f64Bits(xs[r]))
+            } else if kind == F32 {
+                out.addU32(__f32Bits(f32(xs[r])))
+            } else {
+                return Err(wrong)
+            }
+        }
+        Values.Booleans(xs) -> {
+            if kind != BOOL {
+                return Err(wrong)
+            }
+            out.add(if xs[r] { u8(1) } else { u8(0) })
+        }
+        Values.Texts(xs) -> {
+            if kind == TEXT or kind == BINARY {
+                putText(xs[r].bytes(), out)
+            } else if kind == VARIANT {
+                if not shape.variants.contains(xs[r]) {
+                    return Err("row $r of `${shape.column}`: `${xs[r]}` is not one of ${shape.variants}")
+                }
+                putCount(wireId(xs[r]), out)
+                putCount(0, out)
+            } else {
+                return Err(wrong)
+            }
+        }
+        Values.Binaries(xs) -> {
+            if kind == BINARY {
+                putText(xs[r], out)
+            } else if kind == TEXT {
+                if xs[r].decodeUtf8() == null {
+                    return Err("row $r of `${shape.column}` is not UTF-8")
+                }
+                putText(xs[r], out)
+            } else {
+                return Err(wrong)
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
+fun putCount(n: Int, out: ByteBuffer) {
+    var v = n
+    while v < 0 or v >= 128 {
+        out.add(u8((v & 127) | 128))
+        v = (v >> 7) & 0x01FFFFFFFFFFFFFF
+    }
+    out.add(u8(v))
+}
+
+fun putText(b: Bytes, out: ByteBuffer) {
+    putCount(b.count, out)
+    out.addBytes(b)
+}
+
+// The keys of `store` that `pattern` matches: `*` stands for any text,
+// within a level of `/` or across them.
+internal fun keysMatching(store: StoreAt, pattern: String): Result<List<String>, String> {
+    let prefix = pattern.split("*")[0]
+    let keys = match store.open().list(prefix) {
+        Ok(k) -> k
+        Err(e) -> return Err("cannot list $store: ${e.message}")
+    }
+    return Ok(keys.filter { k -> globMatches(pattern, k) })
+}
+
+fun globMatches(pattern: String, text: String): Bool {
+    let parts = pattern.split("*")
+    if parts.count == 1 {
+        return pattern == text
+    }
+    if not text.startsWith(parts[0]) or not text.endsWith(parts[parts.count - 1]) {
+        return false
+    }
+    if text.byteCount < parts[0].byteCount + parts[parts.count - 1].byteCount {
+        return false
+    }
+    var at = parts[0].byteCount
+    var k = 1
+    let end = text.byteCount - parts[parts.count - 1].byteCount
+    while k < parts.count - 1 {
+        let found = text.indexOf(parts[k], StrIndex(at)) ?? return false
+        if found.byte + parts[k].byteCount > end {
+            return false
+        }
+        at = found.byte + parts[k].byteCount
+        k += 1
+    }
+    return true
+}

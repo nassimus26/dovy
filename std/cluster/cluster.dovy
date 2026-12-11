@@ -16,6 +16,7 @@ import net.{TcpListener, TcpStream}
 import sync.{ConcurrentMap}
 import encoding.binary
 import fs.{SimDisk}
+import objectstore.{StoreAt}
 
 // Where a node's own work runs: in a simulation, on the node's disk.
 internal shared class NodeHome {
@@ -504,6 +505,37 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     /// the job. Its lines go through the exchanges in chunks of `chunk`.
     pub fun textFiles(files: List<FileAt>, placement: any Placement = any(), chunk: Int = 4096): Distributed<String> =
         linesOf(self, files, placement, chunk)
+
+    /// The rows of each of `files`, Parquet files, as `T`s, a partition
+    /// each, read on the node that has the file like `textFiles`: each
+    /// field of `T` from the column of its name, as `parquet.decode` reads
+    /// it, a missing column giving null to a nullable field (29.10). Rows
+    /// go through the exchanges in chunks of `chunk`.
+    pub fun parquetFiles<T>(files: List<FileAt>, placement: any Placement = any(), chunk: Int = 4096): Distributed<T> =
+        parquetRowsOf<T>(self, files, placement, chunk)
+
+    /// The lines of each object of `store` under `keys`, a partition each,
+    /// read on the nodes `placement` picks; a partition whose node is lost
+    /// is read again on another (29.10).
+    pub fun textObjects(store: StoreAt, keys: List<String>, placement: any Placement = any(), chunk: Int = 4096): Distributed<String> =
+        objectsOf<String>(self, store, keys, null, placement, chunk)
+
+    /// The rows of each Parquet object of `store` under `keys` as `T`s, a
+    /// partition each, read on the nodes `placement` picks (29.10).
+    pub fun parquetObjects<T>(store: StoreAt, keys: List<String>, placement: any Placement = any(), chunk: Int = 4096): Distributed<T> =
+        objectsOf<T>(self, store, keys, shapeOf<T>(), placement, chunk)
+
+    /// The rows of the Parquet objects of `store` whose keys `pattern`
+    /// matches (`*` for any text, `"sales/2026/*.parquet"`), as `T`s, a
+    /// partition each; the keys are listed here, the objects read on the
+    /// nodes (29.10).
+    pub fun dataset<T>(store: StoreAt, pattern: String, placement: any Placement = any(), chunk: Int = 4096): Result<Distributed<T>, JobError> {
+        let keys = match keysMatching(store, pattern) {
+            Ok(k) -> k
+            Err(e) -> return Err(JobError(JobErrorKind.Failed, e))
+        }
+        return Ok(objectsOf<T>(self, store, keys, shapeOf<T>(), placement, chunk))
+    }
 
     /// What `target` reports of its load, or null when it does not answer.
     pub fun loadOf(target: Node): LoadReport? {

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import fs
+import objectstore.{StoreAt}
 
 // Data-parallel work on a cluster (29.10). `on.distributed(items)` splits
 // a list into partitions; `map`, `filter`, `flatMap`, `groupBy` and
@@ -99,13 +99,13 @@ internal value Phase(inputs: List<PartInput>, homes: List<Node>, stages: List<St
 
 // Where the first partitions of a job come from: sent with their tasks
 // (`INLINE`, each partition its chunks, encoded lists), or read on their
-// node from a file of lines whose path is the partition (`LINES`, cut
-// into chunks of `chunk` lines); `homes` are the nodes that hold them, if
-// any.
+// node from the `Source` each partition is (`SOURCE`: a file or an object
+// of lines or Parquet, cut into chunks of `chunk` lines or rows); `homes`
+// are the nodes that hold them, if any.
 internal value Origin(read: Int, homes: List<Node>, chunk: Int)
 
 const INLINE: Int = 0
-const LINES: Int = 1
+const SOURCE: Int = 1
 
 /// A file on a node, a partition of `on.textFiles`.
 pub value FileAt(pub node: Node, pub path: String) {
@@ -196,10 +196,33 @@ internal fun linesOf(on: Cluster, files: List<FileAt>, placement: any Placement,
     var parts: List<Bytes> = []
     var homes: List<Node> = []
     for f in files {
-        parts.add(encodeArg(f.path))
+        parts.add(encodeArg(Source(f.path, null, false, [])))
         homes.add(f.node)
     }
-    return Distributed<String>(on, parts, [], placement, true, null, Origin(LINES, homes, chunk))
+    return Distributed<String>(on, parts, [], placement, true, null, Origin(SOURCE, homes, chunk))
+}
+
+// `on.parquetFiles<T>(files)`: the rows of each Parquet file as `T`s, a
+// partition each, read on the node that has the file.
+internal fun parquetRowsOf<T>(on: Cluster, files: List<FileAt>, placement: any Placement, chunk: Int): Distributed<T> {
+    let shapes = shapeOf<T>()
+    var parts: List<Bytes> = []
+    var homes: List<Node> = []
+    for f in files {
+        parts.add(encodeArg(Source(f.path, null, true, shapes)))
+        homes.add(f.node)
+    }
+    return Distributed<T>(on, parts, [], placement, true, null, Origin(SOURCE, homes, chunk))
+}
+
+// Objects of `store`, a partition each, read on the nodes `placement`
+// picks: lines, or with `shapes` the rows of Parquet objects.
+internal fun objectsOf<T>(on: Cluster, store: StoreAt, keys: List<String>, shapes: List<FieldShape>?, placement: any Placement, chunk: Int): Distributed<T> {
+    var parts: List<Bytes> = []
+    for k in keys {
+        parts.add(encodeArg(Source(k, store, shapes != null, shapes ?? [])))
+    }
+    return Distributed<T>(on, parts, [], placement, true, null, Origin(SOURCE, [], chunk))
 }
 
 // A stage of `map`, `filter` or `flatMap`, added to the job.
@@ -1170,12 +1193,8 @@ fun taskNode(): Result<Cluster, String> = match here() {
 // The partition a task starts from: sent with it, or its buckets fetched
 // from the nodes that keep them and merged.
 fun partitionOf(input: PartInput): Result<Bytes, String> {
-    if input.read == LINES {
-        let path = decodeArg<String>(input.inline[0])?
-        return match fs.readLines(path) {
-            Ok(lines) -> Ok(encodeArg<List<String>>(lines))
-            Err(e) -> Err("cannot read $path: ${e.message}")
-        }
+    if input.read == SOURCE {
+        return Ok(joinLists(readSource(decodeArg<Source>(input.inline[0])?, 0)?))
     }
     if not input.inline.isEmpty {
         return Ok(joinLists(input.inline))
@@ -1268,22 +1287,8 @@ fun takeChunk(me: Cluster, node: Node, slot: String, key: String, c: Int): Resul
 // The chunks of a partition: as sent, or its file's lines cut into
 // chunks, or, fetched, the whole of it.
 fun chunksOf(input: PartInput): Result<List<Bytes>, String> {
-    if input.read == LINES {
-        let path = decodeArg<String>(input.inline[0])?
-        let lines = match fs.readLines(path) {
-            Ok(x) -> x
-            Err(e) -> return Err("cannot read $path: ${e.message}")
-        }
-        if input.chunk <= 0 or lines.count <= input.chunk {
-            return Ok([encodeArg(lines)])
-        }
-        var out: List<Bytes> = []
-        var at = 0
-        while at < lines.count {
-            out.add(encodeArg(lines.drop(at).take(input.chunk)))
-            at += input.chunk
-        }
-        return Ok(out)
+    if input.read == SOURCE {
+        return readSource(decodeArg<Source>(input.inline[0])?, input.chunk)
     }
     if not input.inline.isEmpty {
         return Ok(input.inline)

@@ -1,0 +1,159 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Snappy blocks (the raw format, without framing), as Parquet compresses
+// its pages: a varint of the length, then literals and copies.
+
+// The bytes of a Snappy block.
+pub fun snappyDecode(block: Bytes): Result<Bytes, ParquetError> {
+    var at = 0
+    var size = 0
+    var shift = 0
+    while true {
+        if at >= block.count or shift > 35 {
+            return Err(ParquetError("a Snappy block has no length"))
+        }
+        let b = block.readU8(at)
+        at += 1
+        size = size | ((b & 127) << shift)
+        if b < 128 {
+            break
+        }
+        shift += 7
+    }
+    let src = block.toList()
+    var out = List<u8>()
+    out.reserve(size)
+    while at < block.count {
+        let tag = block.readU8(at)
+        at += 1
+        let kind = tag & 3
+        if kind == 0 {
+            var n = tag >> 2
+            if n >= 60 {
+                let extra = n - 59
+                if at + extra > block.count {
+                    return Err(ParquetError("a Snappy literal is cut short"))
+                }
+                n = 0
+                var b = 0
+                while b < extra {
+                    n = n | (block.readU8(at + b) << (8 * b))
+                    b += 1
+                }
+                at += extra
+            }
+            n += 1
+            if at + n > block.count {
+                return Err(ParquetError("a Snappy literal is cut short"))
+            }
+            out.__appendBytes(src, at, at + n)
+            at += n
+        } else {
+            var n = 0
+            var offset = 0
+            if kind == 1 {
+                if at >= block.count {
+                    return Err(ParquetError("a Snappy copy is cut short"))
+                }
+                n = 4 + ((tag >> 2) & 7)
+                offset = ((tag >> 5) << 8) | block.readU8(at)
+                at += 1
+            } else {
+                let bytes = if kind == 2 { 2 } else { 4 }
+                if at + bytes > block.count {
+                    return Err(ParquetError("a Snappy copy is cut short"))
+                }
+                n = (tag >> 2) + 1
+                offset = if kind == 2 { block.readU16(at) } else { block.readU32(at) }
+                at += bytes
+            }
+            if offset <= 0 or offset > out.count {
+                return Err(ParquetError("a Snappy copy reaches $offset bytes back, before the start"))
+            }
+            let from = out.count - offset
+            var k = 0
+            while k < n {
+                out.add(out[from + k])
+                k += 1
+            }
+        }
+    }
+    if out.count != size {
+        return Err(ParquetError("a Snappy block gives ${out.count} bytes, not $size"))
+    }
+    return Ok(Bytes.of(out))
+}
+
+// The Snappy block of `data`: a greedy match of four bytes or more, found
+// through a table of the last place each four bytes were seen.
+pub fun snappyEncode(data: Bytes): Bytes {
+    let out = ByteBuffer()
+    var n = data.count
+    while n >= 128 {
+        out.add(u8((n & 127) | 128))
+        n = n >> 7
+    }
+    out.add(u8(n))
+    let size = data.count
+    var table = List<Int>()
+    table.reserve(16384)
+    while table.count < 16384 {
+        table.add(-1)
+    }
+    var literal = 0
+    var at = 0
+    while at + 4 <= size {
+        let word = data.readU32(at)
+        let slot = ((word * 0x1E35A7BD) >> 18) & 16383
+        let candidate = table[slot]
+        table[slot] = at
+        if candidate >= 0 and at - candidate < 65536 and data.readU32(candidate) == word {
+            var length = 4
+            while at + length < size and data.readU8(candidate + length) == data.readU8(at + length) {
+                length += 1
+            }
+            literalOut(data, literal, at, out)
+            let offset = at - candidate
+            var left = length
+            while left > 0 {
+                let m = if left > 64 { if left - 64 < 4 { left - 4 } else { 64 } } else { left }
+                out.add(u8(((m - 1) << 2) | 2))
+                out.add(u8(offset & 255))
+                out.add(u8(offset >> 8))
+                left -= m
+            }
+            at += length
+            literal = at
+        } else {
+            at += 1
+        }
+    }
+    literalOut(data, literal, size, out)
+    return out.toBytes()
+}
+
+fun literalOut(data: Bytes, from: Int, until: Int, out: ByteBuffer) {
+    let n = until - from
+    if n <= 0 {
+        return
+    }
+    let m = n - 1
+    if m < 60 {
+        out.add(u8(m << 2))
+    } else if m < 256 {
+        out.add(u8(60 << 2))
+        out.add(u8(m))
+    } else if m < 65536 {
+        out.add(u8(61 << 2))
+        out.addU16(m)
+    } else if m < 16777216 {
+        out.add(u8(62 << 2))
+        out.add(u8(m & 255))
+        out.addU16(m >> 8)
+    } else {
+        out.add(u8(63 << 2))
+        out.addU32(m)
+    }
+    out.addBytes(data.slice(from, until))
+}
