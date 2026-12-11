@@ -12,3 +12,15 @@ false
 [0, 2, 4]
 [10, 7, 4, 1]
 [1e-05, 1e+16, 1.5e+20, 0.0001, 0.00012345, 1.2345678901234568e+17, 4.0, 0.1, 2.5e-07, 1e+300, -2.0, 0.0, -1.5e-10]
+42
+5
+1000
+ValueError: invalid literal for int() with base 10: 'x'
+ValueError: invalid literal for int() with base 10: ''
+ValueError: invalid literal for int() with base 10: '0x10'
+ValueError: invalid literal for int() with base 10: '1__0'
+ValueError: invalid literal for int() with base 10: '_1'
+ValueError: invalid literal for int() with base 10: '1_'
+OverflowError: int too large for Int: 99999999999999999999
+[a, b, c]
+[]
