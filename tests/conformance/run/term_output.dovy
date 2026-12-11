@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `term` (17.2): styles as escape sequences, written only when asked or
+// wanted (this program's output is not a terminal); widths that skip
+// escapes and count wide characters twice; tables in three borders and
+// alignments; a progress bar that writes a line at each tenth off a
+// terminal; prompts and confirmations read from the input.
+
+import term
+import term.{Style, Color, Align, Border, Progress, Stream}
+
+fun main() {
+    print("${term.isTerminal()} ${term.isTerminal(Stream.Err) == term.isTerminal(Stream.Err)} ${term.colorsWanted()}")
+    let red = term.paint("alert", Style(fg = Color.Red, bold = true), enabled = true)
+    print(red.replace("\u{1b}", "ESC"))
+    print(term.paint("x", Style(fg = Color.Rgb(255, 128, 0), bg = Color.BrightBlue, underline = true), enabled = true).replace("\u{1b}", "ESC"))
+    print("${term.paint("plain", Style(bold = true))} ${term.strip(red)} ${term.width(red)} ${term.width("日本語")} ${term.width("e\u{301}")}")
+    let rows = [["tea", "3", "hot"], ["cake", "12", "sweet"], ["日本茶", "1", ""]]
+    print(term.table(rows, header = ["item", "count", "note"], align = [Align.Left, Align.Right, Align.Center]))
+    print(term.table(rows, border = Border.Ascii))
+    print(term.table(rows, header = ["item", "count", "note"], border = Border.None))
+    let bar = Progress(total = 40, label = "copying", barWidth = 10)
+    for i in 0..<41 {
+        bar.update(i)
+    }
+    print(bar.render(15))
+    print(term.prompt("Name?") ?? "-")
+    print(term.prompt("City?", default = "Paris") ?? "-")
+    print(term.confirm("Sure?"))
+    print(term.confirm("Again?", default = true))
+    print(term.prompt("More?") ?? "ended")
+}
