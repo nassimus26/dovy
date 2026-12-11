@@ -170,7 +170,7 @@ import sql "migrations/"                     // the schema used to check queries
 - `Api`, an `@HttpClient` trait with a method per operation, named by its `operationId`, so `ApiClient(base)` calls the service. A 404 response makes the result nullable;
 - `ApiService`, the same operations as a server answers them (`web.Created<T>` for a 201, `Unit` for a 204, a `Result` with `web.HttpStatus` when the document lists error responses), and `ApiController<S: ApiService>(service)`, a controller serving the document's routes by calling it.
 
-Status: `import openapi` is implemented (`run/openapi_import.dovy`). Not read yet: `allOf` of several schemas, `oneOf` of several, constraints (`minLength`, `pattern`, ...) as 24.1 annotations, cookie parameters, bodies other than JSON, and YAML anchors. `import proto` and `import sql` are not implemented.
+Status: `import openapi` is implemented (`run/openapi_import.dovy`). Not read yet: `allOf` of several schemas, `oneOf` of several, constraints (`minLength`, `pattern`, ...) as 24.1 annotations, cookie parameters, bodies other than JSON, and YAML anchors. `import proto` is described in [24.5](24-conveniences.md#grpc); `import sql` is not implemented.
 
 ## 18.9 Profiling
 
