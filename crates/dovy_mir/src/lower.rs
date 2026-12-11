@@ -1860,9 +1860,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // needs no reference of its own.
                 // So is the variable of a loop over a list, kept alive by
                 // the block the loop holds.
-                let lent = self.unchanging_local(e)
+                let lent = (self.unchanging_local(e)
                     && matches!(self.body.expr(e).kind, ExprKind::Local(root)
-                        if self.params.contains(&root) || self.lent.contains(&root));
+                        if self.params.contains(&root) || self.lent.contains(&root)))
+                    || self.fixed_element(e).is_some();
                 let pin = match call {
                     Some(all) => !lent && (all || (in_heap && !closed)),
                     None => false,
@@ -1986,6 +1987,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     None => Val::None,
                 }
             }
+            ExprKind::Call { .. } if self.fixed_element(e).is_some() => self.get_in_place(e).unwrap_or(Val::None),
             ExprKind::Call { func, receiver, args, defaults, targs } => {
                 if let Some(v) = self.fused(e) {
                     return v;
