@@ -192,6 +192,58 @@ fn packages_see_only_what_others_export() {
 }
 
 #[test]
+fn a_dependency_imports_the_standard_library_beside_a_root_package_of_its_name() {
+    // The root's own `json` package hides `std.json` from the root only.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("lib/dovy.toml", "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n"),
+            ("lib/src/lib.dovy", "import json\n\npub fun encoded(n: Int): String = json.encode(n)\n"),
+            ("app/dovy.toml", "[package]\nname = \"app\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n"),
+            ("app/src/json/mine.dovy", "pub fun mine(): Int = 7\n"),
+            (
+                "app/src/main.dovy",
+                "import lib\nimport json\n\nfun main() {\n    print(lib.encoded(3))\n    print(json.mine())\n}\n",
+            ),
+        ],
+    );
+    let run = dovy(&root.join("app"), &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "3\n7\n");
+}
+
+#[test]
+fn embed_places_a_project_file_in_the_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    write_tree(
+        &root,
+        &[
+            ("dovy.toml", "[package]\nname = \"app\"\n"),
+            ("src/data/schema.sql", "create table t (id int);\n"),
+            (
+                "src/main.dovy",
+                "const SCHEMA = embed(\"data/schema.sql\")\n\nfun main() {\n    print(SCHEMA.trim())\n    print(embedBytes(\"data/schema.sql\").count)\n}\n",
+            ),
+        ],
+    );
+    std::fs::write(tmp.path().join("secret.txt"), "outside").unwrap();
+    let run = dovy(&root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "create table t (id int);\n25\n");
+    write_tree(&root, &[("src/main.dovy", "fun main() {\n    print(embed(\"../../secret.txt\"))\n}\n")]);
+    let check = dovy(&root, &["check"]);
+    assert!(!check.status.success());
+    assert!(
+        stderr(&check).contains("cannot embed `../../secret.txt`: it is outside the project"),
+        "{}",
+        stderr(&check)
+    );
+}
+
+#[test]
 fn package_cycles_work_and_unused_imports_warn() {
     // `orders` and `storage.postgres` import each other: allowed in a project.
     let tmp = tempfile::tempdir().unwrap();

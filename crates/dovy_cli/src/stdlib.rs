@@ -87,6 +87,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("cache", "cache/cache.dovy", include_str!("../../../std/cache/cache.dovy")),
     ("events", "events/events.dovy", include_str!("../../../std/events/events.dovy")),
     ("log", "log/log.dovy", include_str!("../../../std/log/log.dovy")),
+    ("os", "os/os.dovy", include_str!("../../../std/os/os.dovy")),
     ("metrics", "metrics/metrics.dovy", include_str!("../../../std/metrics/metrics.dovy")),
     ("otel", "otel/otel.dovy", include_str!("../../../std/otel/otel.dovy")),
     ("trace", "trace/trace.dovy", include_str!("../../../std/trace/trace.dovy")),
@@ -185,41 +186,76 @@ fn package_of(path: &str) -> Option<&'static str> {
 /// the packages imported are compiled, and those they import: importing
 /// `net` does not compile `net.tls`.
 pub fn add(unit: &mut Unit) {
-    // A package of the program's own, or a dependency, of a module's
-    // name hides that module.
-    let mine = |m: &str| {
-        unit.files.iter().any(|f| f.package == m || f.package.starts_with(&format!("{m}.")))
-            || unit.scopes.iter().any(|s| s.deps.iter().any(|(d, _)| d == m))
-    };
-    let all: BTreeSet<&str> = modules().into_iter().filter(|m| !mine(m)).collect();
-    let visible = |path: &&str| all.contains(path.split('.').next().unwrap_or(path));
+    // A single file has no projects yet: it becomes the first, when it
+    // imports from the standard library.
+    let single = unit.scopes.is_empty();
+    if single {
+        unit.scopes.push(dovy_hir::ProjectScope { prefix: String::new(), deps: Vec::new(), ..Default::default() });
+        unit.file_scope = vec![0; unit.files.len()];
+    }
+    // A package of a project's own, or a dependency of a module's name,
+    // hides that module from that project only: a dependency's imports
+    // never see the root's packages (12.4).
+    let hidden: Vec<BTreeSet<String>> = unit
+        .scopes
+        .iter()
+        .enumerate()
+        .map(|(s, scope)| {
+            let mut out: BTreeSet<String> = scope.deps.iter().map(|(d, _)| d.clone()).collect();
+            for (f, file) in unit.files.iter().enumerate() {
+                if unit.file_scope.get(f) != Some(&s) {
+                    continue;
+                }
+                let own = if scope.prefix.is_empty() {
+                    Some(file.package.as_str())
+                } else {
+                    file.package.strip_prefix(&format!("{}.", scope.prefix))
+                };
+                if let Some(own) = own.filter(|o| !o.is_empty()) {
+                    out.insert(own.split('.').next().unwrap_or(own).to_string());
+                }
+            }
+            out
+        })
+        .collect();
+    let all: BTreeSet<&str> = modules().into_iter().collect();
+    let first = |path: &str| path.split('.').next().unwrap_or(path).to_string();
     let mut wanted: BTreeSet<&str> = BTreeSet::new();
-    let mut queue: Vec<&str> =
-        unit.files.iter().flat_map(|f| imported(&f.text)).filter(visible).filter_map(package_of).collect();
+    let mut queue: Vec<&str> = Vec::new();
+    for (f, file) in unit.files.iter().enumerate() {
+        let hides = unit.file_scope.get(f).and_then(|s| hidden.get(*s));
+        queue.extend(
+            imported(&file.text)
+                .into_iter()
+                .filter(|p| all.contains(first(p).as_str()) && !hides.is_some_and(|h| h.contains(&first(p))))
+                .filter_map(package_of),
+        );
+    }
     while let Some(p) = queue.pop() {
         if !wanted.insert(p) {
             continue;
         }
         for (pkg, _, text) in FILES {
             if *pkg == p {
-                queue.extend(imported(text).into_iter().filter(visible).filter_map(package_of));
+                queue.extend(
+                    imported(text).into_iter().filter(|p| all.contains(first(p).as_str())).filter_map(package_of),
+                );
             }
         }
     }
     let wanted_packages = wanted.clone();
     let wanted: BTreeSet<&str> = wanted.iter().map(|p| p.split('.').next().unwrap_or(p)).collect();
     if wanted.is_empty() {
+        if single {
+            unit.scopes.clear();
+            unit.file_scope.clear();
+        }
         return;
     }
     let deps: Vec<(String, String)> = wanted.iter().map(|m| (m.to_string(), format!("std.{m}"))).collect();
-    // A single file has no projects yet: it becomes the first.
-    if unit.scopes.is_empty() {
-        unit.scopes.push(dovy_hir::ProjectScope { prefix: String::new(), deps: Vec::new(), ..Default::default() });
-        unit.file_scope = vec![0; unit.files.len()];
-    }
-    for scope in &mut unit.scopes {
+    for (s, scope) in unit.scopes.iter_mut().enumerate() {
         for (k, v) in &deps {
-            if !scope.deps.iter().any(|(d, _)| d == k) {
+            if !hidden[s].contains(k) {
                 scope.deps.push((k.clone(), v.clone()));
             }
         }

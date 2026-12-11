@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `os.env` reads an environment variable, null when unset, and
+// `os.executablePath` names the running program's file.
+import os
+
+fun main() {
+    print(os.env("PATH") != null)
+    print(os.env("DOVY_SURELY_UNSET_VARIABLE_42"))
+    let exe = os.executablePath() ?? ""
+    print(exe.startsWith("/") or exe.contains(":"))
+}

@@ -464,6 +464,28 @@ pub value List<T>() : MutableIndexed<T> {
         }
     }
 
+    /// Sorts in place, in the order of the elements' `Ord`, stable; an
+    /// element type with no order fails at its first comparison.
+    pub mut fun sort() {
+        if __sameType<T, String>() {
+            var strings = __as<List<T>, List<String>>(self)
+            strings.__sortStrings()
+            let sorted = __as<List<String>, List<T>>(strings)
+            var i = 0
+            while i < sorted.count {
+                set(i, sorted[i])
+                i += 1
+            }
+            return
+        }
+        sortWith { a, b -> __compare(a, b) }
+    }
+
+    /// Sorts in place from the largest to the smallest, stable.
+    pub mut fun sortDescending() {
+        sortWith { a, b -> __compare(b, a) }
+    }
+
     /// Sorts in place by a key, stable.
     pub mut fun sortBy<K: Ord>(key: (T) -> K) {
         let sorted = sortedBy(key)
@@ -4858,6 +4880,9 @@ pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
 /// An immutable sequence of bytes (chapters 17.10 and 28.3): what files,
 /// sockets and binary formats read and write. `==` compares the bytes;
 /// `ByteBuffer` builds one, and `s.bytes()` gives a string's UTF-8 bytes.
+/// The bytes of a file `embedBytes` read, written by the compiler as hex.
+fun __embeddedBytes(hex: String): Bytes = Bytes.fromHex(hex) ?? fail("embedded bytes are not hex")
+
 pub value Bytes(internal data: List<u8>) : Add {
     /// The bytes of a list.
     pub static fun of(bytes: List<u8>): Bytes = Bytes(bytes)
