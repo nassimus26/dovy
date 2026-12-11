@@ -143,3 +143,13 @@ What changed (28.3, 10.4): a `Map`'s slot holds where its key's probing starts, 
 Looked at and left: `nbody` against Rust (rustc's LLVM 22 pairs the square roots and divisions of two planets in one instruction; clang 18 does not, for C either, so Dovy and C are level and both behind), `binary-trees` against Java (the same processor time, about 1.15 s; Java's collector runs on the other cores and takes 496 MiB where Dovy takes 34), `dot` (the same instructions as Rust, and times within the host's noise). `spectral-norm` against C (0.92x to 0.99x by the run): C computes its divisions two at a time, Dovy one at a time, because the overflow checks of `(i + j) * (i + j + 1)` stay in the loop.
 
 Geometric means over sixteen programs: C 1.24x, Rust 1.35x, Go 1.76x.
+
+## 2026-12-11, words, format and spectral-norm again after split in the runtime
+
+`words`, `format` and `spectral-norm` alone run again in every language and merged into `2026-12-11-languages-linux-x64.json`. `words`: Dovy 0.062 s, C 0.050 s (0.81x, was 0.78x), Rust 1.11x, Go 1.21x. `format`: Dovy 0.080 s, C 0.072 s (0.90x, as before), Rust 1.23x, Go 1.73x. `spectral-norm`: C 1.08x, Rust 1.02x, with spreads of 7% to 31% in this run, so level as before.
+
+What changed (17.4, 10.4, 27.4): `split` counts its pieces, makes its list once and fills it in the runtime; `StringBuilder.append` is written in place at its calls; a number formatted in the function's own memory for an interpolation is not released; a returned variable is moved even when a call took its address; a counting loop whose integers are shown small before it runs has no overflow checks. In instructions `words` went from 291 M to 254 M at 300 000 words (C 185 M) and `format` from 405 M to 375 M at 300 000 lines (C 352 M); the times moved less than that, within the spread of the runs.
+
+Looked at and left: `spectral-norm` is not behind C. Both inner loops are scalar and wait on the divider (one division per element), so removing the overflow checks from Dovy's loop took a third of its instructions and none of its time. What `words` still pays against the C program, which copies two bytes with a fixed `memcpy` and keeps its words in one array: about 45 instructions for each `append`, two passes and an allocation for each `upper()`, and a hash and a comparison through the runtime for each map update.
+
+Geometric means over sixteen programs: C 1.25x, Rust 1.36x, Go 1.80x.
