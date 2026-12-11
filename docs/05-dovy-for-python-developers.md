@@ -134,6 +134,7 @@ These forms compile in both languages but give different results. A translation 
 | `round(x)` | Python rounds ties to even (`round(2.5)` is `2`) | `py.round(x)` |
 | `xs[-1]`, `xs[a:b:c]`, `range(a, b, c)` | indices must be in range | `py.at`, `py.slice`, `py.range` |
 | `str(0.1)`, `repr(xs)`, `print(4.0)` | Dovy's text for floats and lists differs | `py.str(x)`, `py.repr(x)` |
+| `f"{x:.2f}"`, `format(x, ",d")` | no format specifications in templates | `py.format(x, ".2f")` |
 | `int(text)`, `text.split()` | `toInt()` also reads `0x10`; `split(" ")` keeps empty parts | `py.int(text)` (a `Result`), `py.split(text)` |
 | `raise ValueError(...)` caught by `except` | errors are values | `Result<T, py.PyError>`, tested with `e.type == "ValueError"` |
 | `int` past 64 bits | `Int` fails on overflow | `BigInt` |

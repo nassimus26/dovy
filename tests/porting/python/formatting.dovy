@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// formatting.py translated: each `{value:spec}` of an f-string becomes
+// `py.format(value, "spec")`, which rounds and pads as Python does.
+
+import compat.py
+
+fun main() {
+    let rows = [("apples", 3, 0.5), ("pears", 12, 0.375), ("figs", 140, 2.675)]
+    print("${py.format("item", "<8")}${py.format("qty", ">5")}${py.format("price", ">8")}${py.format("total", ">10")}")
+    var grand = 0.0
+    for (name, qty, price) in rows {
+        let total = f64(qty) * price
+        grand += total
+        print("${py.format(name, "<8")}${py.format(qty, ">5d")}${py.format(price, ">8.2f")}${py.format(total, ">10,.2f")}")
+    }
+    print(py.format("", "-<31"))
+    print("${py.format("sum", "<21")}${py.format(grand, ">10,.2f")}")
+    let share = f64(rows[2].1) * rows[2].2 / grand
+    print("share of figs: ${py.format(share, ".1%")}, id ${py.format(255, "#06x")}, ${py.format(1e-7, ".3g")}")
+}
