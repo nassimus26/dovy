@@ -236,6 +236,8 @@ pub shared class ClusterDatabase(
     // serializable, whatever level is asked.
     fun beginTxn(isolation: Isolation): any StoreTxn = begin()
 
+    override fun placeKeys(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> = replicate(start, end, factor)
+
     // Start a transaction, run from this node over every range.
     pub fun begin(): ClusterTransaction = ClusterTransaction(self, "${id}-${ids.take()}")
 
@@ -650,30 +652,103 @@ pub shared class ClusterDatabase(
         if not def.replicas.contains(from) or def.replicas.contains(to) {
             return Ok(false)
         }
+        addReplica(range, to)?
+        return removeReplica(range, from)
+    }
+
+    // Give range `range` one more replica, on node `to`: it copies the
+    // range from its leader, joins its group, and the range's log records
+    // the new replicas.
+    pub fun addReplica(range: Int, to: Int): Result<Bool, DbError> {
+        let def = layout().range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
+        if def.replicas.contains(to) {
+            return Ok(false)
+        }
         let target = nodeOf(to) ?? return Err(DbError(DbErrorKind.Schema, "no node $to"))
         let got = on.call(target, "dovydb.receive", binary.encode(SnapshotRequest(range)), limit)
         if (got.ok()?.decodeUtf8() ?? "") != "ok" {
             return Err(DbError(DbErrorKind.Io, "node $to could not copy range $range", "08006"))
         }
-        var joint = List<Int>()
-        joint.addAll(def.replicas)
-        joint.add(to)
-        changeVoters(range, joint)?
-        let after = def.replicas.filter({ it != from })
         var next = List<Int>()
-        next.addAll(after)
+        next.addAll(def.replicas)
         next.add(to)
+        changeVoters(range, next)?
+        recordReplicas(range, next)?
+        _ = refreshLayout(leaders.get(range))
+        return Ok(true)
+    }
+
+    // Take node `from` out of range `range`'s replicas; it drops its copy.
+    pub fun removeReplica(range: Int, from: Int): Result<Bool, DbError> {
+        let def = layout().range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
+        if not def.replicas.contains(from) or def.replicas.count < 2 {
+            return Ok(false)
+        }
+        let next = def.replicas.filter({ it != from })
+        recordReplicas(range, next)?
+        changeVoters(range, next)?
+        let old = nodeOf(from) ?? return Ok(true)
+        _ = on.call(old, "dovydb.drop", binary.encode(SnapshotRequest(range)), limit)
+        _ = refreshLayout(leaders.get(range))
+        return Ok(true)
+    }
+
+    internal fun recordReplicas(range: Int, next: List<Int>): Result<Unit, DbError> {
         let entry = RangeEntry(5, replicas = next)
         let bytes = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
         let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
         if not reply.vote {
             return Err(DbError(DbErrorKind.Io, "range $range did not record its new replicas: ${reply.error}"))
         }
-        changeVoters(range, next)?
-        let old = nodeOf(from) ?? return Ok(true)
-        _ = on.call(old, "dovydb.drop", binary.encode(SnapshotRequest(range)), limit)
-        _ = refreshLayout(leaders.get(range))
-        return Ok(true)
+        return Ok(Unit)
+    }
+
+    // Keep `factor` replicas of the keys from `start` to `end` (null: the
+    // end of the key space): the ranges are split at both ends, then each
+    // range inside gains replicas on the nodes holding the fewest ranges,
+    // or loses them from the nodes holding the most. The factor of a table
+    // is this over the table's keys.
+    pub fun replicate(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> {
+        let nodes = known.all().filter({ not it.learner }).map({ it.id })
+        if factor < 1 or factor > nodes.count {
+            return Err(DbError(DbErrorKind.Schema, "a replication factor from 1 to ${nodes.count}, not $factor", "22023"))
+        }
+        var points = [start]
+        let last = end
+        if last != null {
+            points.add(last)
+        }
+        for point in points {
+            let r = layout().rangeOf(point)
+            if compareKeys(r.start, point) != 0 {
+                _ = split(r.id, point)?
+            }
+        }
+        for r in layout().ranges {
+            if compareKeys(r.start, start) < 0 {
+                continue
+            }
+            let e = end
+            if e != null and compareKeys(r.start, e) >= 0 {
+                continue
+            }
+            var tries = 0
+            while tries < 16 {
+                tries += 1
+                let l = layout()
+                let def = l.range(r.id) ?? break
+                if def.replicas.count < factor {
+                    let to = leastLoaded(l, nodes.filter({ not def.replicas.contains(it) })) ?? break
+                    _ = addReplica(def.id, to)?
+                } else if def.replicas.count > factor {
+                    let from = mostLoaded(l, def.replicas) ?? break
+                    _ = removeReplica(def.id, from)?
+                } else {
+                    break
+                }
+            }
+        }
+        return Ok(Unit)
     }
 
     internal fun changeVoters(range: Int, voters: List<Int>): Result<Unit, DbError> {
@@ -904,6 +979,28 @@ internal fun dataKey(key: Bytes): Bytes = "U/".bytes().add(key)
 internal fun intentKey(key: Bytes): Bytes = "Q/i/${key.hex()}".bytes()
 
 internal fun readIntentPrefix(key: Bytes): Bytes = "Q/r/${key.hex()}/".bytes()
+
+internal fun leastLoaded(l: Layout, candidates: List<Int>): Int? {
+    var best: Int? = null
+    for n in candidates {
+        let b = best
+        if b == null or l.rangesOf(n).count < l.rangesOf(b).count {
+            best = n
+        }
+    }
+    return best
+}
+
+internal fun mostLoaded(l: Layout, candidates: List<Int>): Int? {
+    var best: Int? = null
+    for n in candidates {
+        let b = best
+        if b == null or l.rangesOf(n).count > l.rangesOf(b).count {
+            best = n
+        }
+    }
+    return best
+}
 
 internal fun appliedKey(range: Int): Bytes = "Q/a/$range".bytes()
 

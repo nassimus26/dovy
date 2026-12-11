@@ -458,6 +458,13 @@ pub value Mark(internal writes: Int, internal locks: Int) {
 // cluster of them.
 pub trait Store {
     fun beginTxn(isolation: Isolation): any StoreTxn
+
+    // Keep `factor` copies of the keys from `start` to `end` (null: no
+    // end): a cluster's per-table replication factor. One database keeps
+    // one copy and refuses.
+    fun placeKeys(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> {
+        return Err(DbError(DbErrorKind.Schema, "a replication factor needs a cluster", "0A000"))
+    }
 }
 
 // A transaction of a `Store`: its keys, PostgreSQL's row and table locks,
