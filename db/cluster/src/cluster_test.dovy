@@ -9,6 +9,8 @@ import cluster.{Cluster, ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import fs
 import dovydb.*
+import dovydb_documents
+import json
 
 internal fun ck(s: String): Bytes = s.bytes()
 
@@ -129,6 +131,7 @@ test "concurrent transfers across ranges keep the total" {
             }
         }
     }
+    scope.join()
     scope.close()
     var total = 0
     for a in accounts {
@@ -421,5 +424,46 @@ test "a node that joins takes its share of the ranges, and a node drained holds 
     }
     db3.close()
     d.close()
+    stop(r)
+}
+
+test "tables and documents of the core models run on the cluster, written from every node" {
+    let r = ring("models")
+    let catalog = Catalog([Tables(), Buckets(), dovydb_documents.Documents()])
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        _ = catalog.createTable(t, "people", [Column("name", ColumnType.Text), Column("age", ColumnType.Integer)])?
+        _ = dovydb_documents.createCollection(catalog, t, "notes")?
+        Ok(Unit)
+    }.must()
+    // Every node inserts at once: the ids they take never meet.
+    let scope = TaskScope()
+    for db in r.dbs {
+        scope.spawn {
+            let cat = Catalog([Tables(), Buckets(), dovydb_documents.Documents()])
+            for i in 0..<5 {
+                _ = db.transact<Unit> { t ->
+                    let people = cat.table(t, "people")?
+                    _ = people.insert(t, [Datum.S("p${db.id}-$i"), Datum.I(20 + i)])?
+                    let notes = dovydb_documents.collection(cat, t, "notes")?
+                    _ = notes.insert(t, json.parse("{\"by\": ${db.id}, \"n\": $i}").ok() ?? fail("json"))?
+                    Ok(Unit)
+                }.must()
+            }
+        }
+    }
+    scope.join()
+    scope.close()
+    let t = r.dbs[2].begin()
+    let people = catalog.table(t, "people").must()
+    let (rows, _) = people.scan(t).must()
+    assert rows.count == 15
+    var ids = Set<Int>()
+    for row in rows {
+        ids.add(row.id)
+    }
+    assert ids.count == 15
+    let notes = dovydb_documents.collection(catalog, t, "notes").must()
+    assert notes.find(t, json.parse("{\"by\": 2}").ok() ?? fail("json")).must().count == 5
     stop(r)
 }

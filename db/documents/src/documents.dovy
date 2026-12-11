@@ -90,9 +90,10 @@ pub fun collection(catalog: Catalog, kv: any Kv, name: String): Result<Collectio
 internal shared class IdSource() {
     var next = 0
 
-    internal fun take(): String {
+    // On a cluster, `node` keeps ids taken on two nodes at once apart.
+    internal fun take(node: Int = 0): String {
         next += 1
-        return "${__wallNanos()}-$next"
+        return if node == 0 { "${__wallNanos()}-$next" } else { "${__wallNanos()}-$node-$next" }
     }
 }
 
@@ -168,7 +169,7 @@ pub value Collection(pub name: String, pub physical: String, internal ids: IdSou
             else -> return Err(docError("a document is a JSON object", "22023"))
         }
         if id == null {
-            let fresh = ids.take()
+            let fresh = ids.take(kv.kvNode())
             id = fresh
             full = withMember(doc, "_id", JsonValue.Str(fresh))
         }

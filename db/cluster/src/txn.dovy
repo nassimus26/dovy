@@ -20,7 +20,7 @@
 import binary
 import dovydb.*
 
-pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
+pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : Kv {
     internal var reads = Map<String, ReadMark>()
     internal var writes = Map<String, Change>()
     // Keys in the order first used, by their hex form.
@@ -107,6 +107,27 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
             order.add(k)
         }
     }
+
+    // As a `Kv`, a cluster transaction runs the data models of the core
+    // (tables of rows or columns, buckets, documents) across the ranges.
+    fun kvGet(key: Bytes): Result<Bytes?, DbError> = get(key)
+
+    fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> {
+        put(key, value)
+        return Ok(Unit)
+    }
+
+    fun kvDelete(key: Bytes): Result<Unit, DbError> {
+        delete(key)
+        return Ok(Unit)
+    }
+
+    fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
+        let rows = scan(low, high)?
+        return Ok(rows.map({ (it.key, it.value) }))
+    }
+
+    override fun kvNode(): Int = node.id
 
     pub fun rollback() {
         done = true

@@ -99,7 +99,16 @@ pub trait Kv {
     fun kvEncryption(): Encryption? {
         return null
     }
+
+    // The node this transaction runs on, from 1, when several nodes take
+    // row and document ids at once (a cluster); 0 on one node. Ids taken
+    // on node n are n modulo `ID_STRIDE`, so nodes never take the same.
+    fun kvNode(): Int {
+        return 0
+    }
 }
+
+pub const ID_STRIDE: Int = 4096
 
 pub const CHUNK_ROWS: Int = 65536
 
@@ -546,10 +555,14 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
 
     internal fun prefix(part: String): Bytes = "${if storage == Storage.Rows { "R" } else { "C" }}/$name/$part".bytes()
 
-    internal fun takeId(): Int = ids.take()
+    internal fun takeId(kv: any Kv): Int {
+        let node = kv.kvNode()
+        return if node == 0 { ids.take() } else { ids.take() * ID_STRIDE + node }
+    }
 
-    internal fun seen(id: Int) {
-        ids.seen(id)
+    internal fun seen(kv: any Kv, id: Int) {
+        let node = kv.kvNode()
+        ids.seen(if node == 0 { id } else { id / ID_STRIDE })
     }
 
     // Find the highest row id in use, so that ids are never reused after
@@ -557,22 +570,22 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     pub fun recover(kv: any Kv): Result<Unit, DbError> {
         if storage == Storage.Rows {
             for (k, _) in kv.kvScan(prefix(""), after(prefix("")))? {
-                seen(fixedAt(k, k.count - 8, 8))
+                seen(kv, fixedAt(k, k.count - 8, 8))
             }
             return Ok(Unit)
         }
         for (k, _) in kv.kvScan(prefix("d/"), after(prefix("d/")))? {
-            seen(fixedAt(k, k.count - 8, 8))
+            seen(kv, fixedAt(k, k.count - 8, 8))
         }
         for (_, m) in kv.kvScan(prefix("m/"), after(prefix("m/")))? {
-            seen(ChunkMeta.decode(m).maxRow)
+            seen(kv, ChunkMeta.decode(m).maxRow)
         }
         return Ok(Unit)
     }
 
     // Insert `values`, one per column in order; the new row's id.
     pub fun insert(kv: any Kv, values: List<Datum>): Result<Int, DbError> {
-        let id = takeId()
+        let id = takeId(kv)
         let part = if storage == Storage.Rows { "" } else { "d/" }
         kv.kvPut(prefix(part).add(beKey(id)), encodeRow(sealRow(kv, values)?))?
         return Ok(id)
@@ -932,7 +945,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         var ids = List<Int>()
         var values = List<List<Datum>>()
         for r in rows {
-            target.seen(r.id)
+            target.seen(kv, r.id)
             let stored = target.sealRow(kv, r.values)?
             if to == Storage.Rows {
                 kv.kvPut(target.prefix("").add(beKey(r.id)), encodeRow(stored))?

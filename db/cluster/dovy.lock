@@ -3,3 +3,7 @@
 [[package]]
 name     = "dovydb"
 source   = "path+/home/user/dovy/db/cluster/../core"
+
+[[package]]
+name     = "dovydb_documents"
+source   = "path+/home/user/dovy/db/cluster/../documents"
