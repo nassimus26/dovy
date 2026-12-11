@@ -74,6 +74,8 @@
 <p class="side-group">Guides</p>
 <ul>
 <li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="21-producer-consumer.html">Producers and consumers</a></li>
+<li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
@@ -111,6 +113,8 @@
 <h2 id="guides">Guides</h2>
 <div class="cards">
 <a class="card" href="09-concurrency.html"><strong>Concurrency: fibers, threads and shared state</strong><span>Dovy programs do many things at once with fibers: light tasks that cost a few kilobytes, so a program can run hundreds of thousands of them.</span></a>
+<a class="card" href="21-producer-consumer.html"><strong>Producers and consumers</strong><span>A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed.</span></a>
+<a class="card" href="22-thread-safe-collections.html"><strong>Thread-safe collections</strong><span>The plain collections (List, Map, Set and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot.</span></a>
 <a class="card" href="10-web-services.html"><strong>Web services and HTTP</strong><span>The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, Ope</span></a>
 <a class="card" href="11-application-services.html"><strong>Application services</strong><span>Services need the same things again and again: configuration, wiring, validation, serialization, logs and metrics, retries, scheduled jobs, events and caches.</span></a>
 <a class="card" href="12-data-and-repositories.html"><strong>Data: repositories, SQL and Dovy-DB</strong><span>Dovy talks to databases through the sql package and repositories that the compiler writes from your types.</span></a>
