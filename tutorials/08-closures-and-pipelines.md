@@ -93,10 +93,6 @@ A chain such as `filter`, `sortedBy`, `map`, `take` reads top to bottom, in the 
 | `split(" ")` | the parts of a string |
 | `forEach { ... }` | runs the function for each element |
 
-## Try it
-
-From the orders, print each customer with the total they spent, the biggest spender first.
-
 Previous: [Errors and resources](07-errors-and-resources.md) · Next: [Projects, packages and tests](09-projects-packages-and-tests.md).
 
 ---
