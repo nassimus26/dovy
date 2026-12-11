@@ -127,7 +127,8 @@ pub shared class ReplicatedDatabase(
         }
         replica.applier.every(compactEvery) {
             let done = progress.index()
-            if done > keepEntries {
+            // Sync the lazy applies before the entries they came from go.
+            if done > keepEntries and db.applyWrites([Change("Q/raft-synced".bytes(), Bytes.empty())]).ok() != null {
                 service.compact(WHOLE, done - keepEntries)
             }
         }
@@ -366,7 +367,10 @@ internal fun applyEntry(db: Database, index: Int, data: Bytes, members: List<Raf
     let mark = ByteBuffer()
     putFixed(mark, index)
     writes.add(Change(APPLIED_KEY.bytes(), mark.toBytes()))
-    match db.applyWrites(writes) {
+    // The Raft log is durable, so the apply need not be: a crash loses at
+    // most the last applies, replayed from the log after the applied index
+    // that survived.
+    match db.applyWrites(writes, sync = false) {
         Ok(_) -> {}
         // A replica that cannot apply an agreed entry would diverge: it
         // stops, and is replaced or restored.

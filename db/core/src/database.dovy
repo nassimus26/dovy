@@ -27,6 +27,8 @@ internal value Call(
     internal master: MasterKey? = null,
     internal changes: List<Change> = [],
     internal feed: Channel<ChangeEvent>? = null,
+    // A commit or apply made durable by a later sync rather than its own.
+    internal lazy: Bool = false,
     internal reply: Channel<Answer>
 )
 
@@ -160,8 +162,12 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     // Commit `writes` as they are, with no validation and no row locks:
     // the writes of a transaction prepared on the replica that ran it, in
     // the order the replicas agreed on. Commits are grouped as usual.
-    pub fun applyWrites(writes: List<Change>): Result<Int, DbError> {
-        let a = ask(Call(Op.Apply, 0, changes = writes, reply = Channel<Answer>(capacity = 1)))
+    //
+    // With `sync = false` the writes are visible at once and durable at the
+    // next commit that syncs: for state the caller can rebuild after a
+    // crash, as a replica applying a durable log does.
+    pub fun applyWrites(writes: List<Change>, sync: Bool = true): Result<Int, DbError> {
+        let a = ask(Call(Op.Apply, 0, changes = writes, lazy = not sync, reply = Channel<Answer>(capacity = 1)))
         let e = a.error
         if e != null {
             return Err(e)
@@ -280,6 +286,7 @@ internal fun serve(db: Db, calls: Channel<Call>) {
             // are written, then made durable by one sync.
             db.deferSync = true
             var group = List<(Call, Answer)>()
+            var needSync = false
             var next: Call? = call
             while true {
                 let c = next ?? break
@@ -288,6 +295,9 @@ internal fun serve(db: Db, calls: Channel<Call>) {
                     break
                 }
                 let t = txns[c.txn]
+                if not c.lazy {
+                    needSync = true
+                }
                 if c.op == Op.Apply {
                     group.add((c, answer(db.applyChanges(c.changes))))
                 } else if t == null {
@@ -301,7 +311,7 @@ internal fun serve(db: Db, calls: Channel<Call>) {
                 next = calls.tryReceive()
             }
             db.deferSync = false
-            let synced = db.syncLog()
+            let synced: Result<Unit, DbError> = if needSync { db.syncLog() } else { Ok(Unit) }
             for (c, a) in group {
                 match synced {
                     Ok(_) -> c.reply.send(a)
@@ -592,12 +602,20 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     }
 
     // Make the writes durable and visible, then release the locks.
-    pub fun commit(): Result<Int, DbError> {
+    pub fun commit(): Result<Int, DbError> = commitAs(false)
+
+    // Make the writes visible and release the locks now; they are durable
+    // at the next commit that syncs. For state the caller can rebuild after
+    // a crash, as a replica applying a durable log does: a crash may lose
+    // the last of these commits, never part of one.
+    pub fun commitWithoutSync(): Result<Int, DbError> = commitAs(true)
+
+    internal fun commitAs(lazy: Bool): Result<Int, DbError> {
         let hooked = commitThroughHook()
         if hooked != null {
             return hooked
         }
-        let a = call(Op.Commit)
+        let a = db.ask(Call(Op.Commit, id, isolation, lazy = lazy, reply = Channel<Answer>(capacity = 1)))
         finish()
         let e = a.error
         if e != null {

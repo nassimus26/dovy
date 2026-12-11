@@ -114,68 +114,87 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // Nodes cut off by `partition`, for fault-injection tests.
         var cut = List<Int>()
         var waiting = List<(Int, Int, Channel<Proposed>)>()
+        var stopping = false
         while true {
-            let command = inbox.receive() ?? break
-            match command {
-                ServiceCommand.Stop -> break
-                ServiceCommand.Tick -> host.tick()
-                ServiceCommand.Step(b) -> {
-                    if not cut.contains(b.from) {
-                        host.step(b)
+            // Every command already waiting is taken before the groups are
+            // made ready, so concurrent proposals share one append, one
+            // sync and one round of messages.
+            var next: ServiceCommand? = inbox.receive()
+            if next == null {
+                break
+            }
+            var taken = 0
+            while true {
+                let command = next ?? break
+                match command {
+                    ServiceCommand.Stop -> { stopping = true }
+                    ServiceCommand.Tick -> host.tick()
+                    ServiceCommand.Step(b) -> {
+                        if not cut.contains(b.from) {
+                            host.step(b)
+                        }
                     }
-                }
-                ServiceCommand.Cut(ids) -> { cut = ids }
-                ServiceCommand.Drop(group) -> host.close(group)
-                ServiceCommand.Compact(group, index, data) -> {
-                    let raft = host.group(group)
-                    if raft != null {
-                        _ = raft.compact(index, data)
+                    ServiceCommand.Cut(ids) -> { cut = ids }
+                    ServiceCommand.Drop(group) -> host.close(group)
+                    ServiceCommand.Compact(group, index, data) -> {
+                        let raft = host.group(group)
+                        if raft != null {
+                            _ = raft.compact(index, data)
+                        }
                     }
-                }
-                ServiceCommand.Open(group, voters) -> {
-                    if host.group(group) == null {
-                        let dir = logs
-                        if dir != null {
-                            _ = host.open(group, FileLog.open("$dir/group-$group", voters, []).ok() ?? fail("the log of group $group cannot be opened"))
+                    ServiceCommand.Open(group, voters) -> {
+                        if host.group(group) == null {
+                            let dir = logs
+                            if dir != null {
+                                _ = host.open(group, FileLog.open("$dir/group-$group", voters, []).ok() ?? fail("the log of group $group cannot be opened"))
+                            } else {
+                                _ = host.open(group, MemoryLog.bootstrap(voters, []))
+                            }
+                        }
+                    }
+                    ServiceCommand.Propose(group, data, term, reply) -> {
+                        let raft = host.group(group)
+                        if raft == null {
+                            reply.send(Proposed(0, "no group $group on node $id"))
+                        } else if term != 0 and raft.status().term != term {
+                            reply.send(Proposed(0, "the term is no longer $term"))
                         } else {
-                            _ = host.open(group, MemoryLog.bootstrap(voters, []))
+                            match raft.propose(data) {
+                                Ok(index) -> waiting.add((group, index, reply))
+                                Err(e) -> reply.send(Proposed(0, match e {
+                                    RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
+                                    RaftError.Busy(d) -> d
+                                    RaftError.Invalid(d) -> d
+                                }))
+                            }
+                        }
+                    }
+                    ServiceCommand.Status(group, reply) -> reply.send(host.group(group)?.status())
+                    ServiceCommand.Peers(list) -> { peers = list }
+                    ServiceCommand.Members(group, voters, learners, reply) -> {
+                        let raft = host.group(group)
+                        if raft == null {
+                            reply.send(Proposed(0, "no group $group on node $id"))
+                        } else {
+                            match raft.changeMembership(voters, learners) {
+                                Ok(index) -> waiting.add((group, index, reply))
+                                Err(e) -> reply.send(Proposed(0, match e {
+                                    RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
+                                    RaftError.Busy(d) -> d
+                                    RaftError.Invalid(d) -> d
+                                }))
+                            }
                         }
                     }
                 }
-                ServiceCommand.Propose(group, data, term, reply) -> {
-                    let raft = host.group(group)
-                    if raft == null {
-                        reply.send(Proposed(0, "no group $group on node $id"))
-                    } else if term != 0 and raft.status().term != term {
-                        reply.send(Proposed(0, "the term is no longer $term"))
-                    } else {
-                        match raft.propose(data) {
-                            Ok(index) -> waiting.add((group, index, reply))
-                            Err(e) -> reply.send(Proposed(0, match e {
-                                RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
-                                RaftError.Busy(d) -> d
-                                RaftError.Invalid(d) -> d
-                            }))
-                        }
-                    }
+                taken += 1
+                if stopping or taken >= 256 {
+                    break
                 }
-                ServiceCommand.Status(group, reply) -> reply.send(host.group(group)?.status())
-                ServiceCommand.Peers(list) -> { peers = list }
-                ServiceCommand.Members(group, voters, learners, reply) -> {
-                    let raft = host.group(group)
-                    if raft == null {
-                        reply.send(Proposed(0, "no group $group on node $id"))
-                    } else {
-                        match raft.changeMembership(voters, learners) {
-                            Ok(index) -> waiting.add((group, index, reply))
-                            Err(e) -> reply.send(Proposed(0, match e {
-                                RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
-                                RaftError.Busy(d) -> d
-                                RaftError.Invalid(d) -> d
-                            }))
-                        }
-                    }
-                }
+                next = inbox.tryReceive()
+            }
+            if stopping {
+                break
             }
             let ready = host.ready()
             // What a group must keep before it answers anyone.
