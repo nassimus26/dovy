@@ -239,7 +239,8 @@ fn single(n: &serde_json::Value) -> String {
 
 /// Dovy tests from the calls a profile recorded (16.1): each calls the
 /// translated function, by its `camelCase` name, with arguments the
-/// original saw, and expects the result it gave. Returns the text and the
+/// original saw, and expects the result it gave; a method is called on the
+/// receiver it saw, and the fields the call changed are checked after. Returns the text and the
 /// number of tests.
 pub(crate) fn recorded_tests(profile: &serde_json::Value) -> (String, usize) {
     let mut out = String::from(
@@ -248,20 +249,44 @@ pub(crate) fn recorded_tests(profile: &serde_json::Value) -> (String, usize) {
     );
     let mut n = 0;
     for f in profile["functions"].as_array().into_iter().flatten() {
-        let name = camel(f["name"].as_str().unwrap_or("_"));
+        let qualified = f["name"].as_str().unwrap_or("_");
+        // A method, `Class.method`, is called on the receiver it saw.
+        let method = qualified.split_once('.').map(|(class, m)| (class.to_string(), camel(m)));
+        let name = match &method {
+            Some((class, m)) => format!("{class}.{m}"),
+            None => camel(qualified),
+        };
+        // Only `None` ever returned: the translation returns `Unit`.
+        let unit = f["returns"].as_array().is_some_and(|r| !r.is_empty() && r.iter().all(|t| t["t"] == "none"));
         for (i, e) in f["examples"].as_array().into_iter().flatten().enumerate() {
-            let args: Vec<&str> = e["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
+            let mut args: Vec<&str> = e["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
             let result = e["result"].as_str().unwrap_or("null");
-            let call = format!("{name}({})", args.join(", "));
-            let check = if result == "null" {
-                format!("{call} == null")
-            } else if e["text"].as_bool() == Some(true) {
-                format!("\"${{{call}}}\" == \"${{{result}}}\"")
-            } else {
-                format!("{call} == {result}")
+            let mut body = String::new();
+            let call = match &method {
+                Some((_, m)) => {
+                    if args.is_empty() {
+                        continue;
+                    }
+                    body.push_str(&format!("    let receiver = {}\n", args.remove(0)));
+                    format!("receiver.{m}({})", args.join(", "))
+                }
+                None => format!("{name}({})", args.join(", ")),
             };
+            if unit {
+                body.push_str(&format!("    {call}\n"));
+            } else if result == "null" {
+                body.push_str(&format!("    assert {call} == null\n"));
+            } else if e["text"].as_bool() == Some(true) {
+                body.push_str(&format!("    assert \"${{{call}}}\" == \"${{{result}}}\"\n"));
+            } else {
+                body.push_str(&format!("    assert {call} == {result}\n"));
+            }
+            for c in e["changed"].as_array().into_iter().flatten() {
+                let field = camel(c[0].as_str().unwrap_or("_"));
+                body.push_str(&format!("    assert receiver.{field} == {}\n", c[1].as_str().unwrap_or("null")));
+            }
             out.push_str(&format!(
-                "\ntest \"{name}, {}:{}, call {}\" {{\n    assert {check}\n}}\n",
+                "\ntest \"{name}, {}:{}, call {}\" {{\n{body}}}\n",
                 f["file"].as_str().unwrap_or("?"),
                 f["line"],
                 i + 1

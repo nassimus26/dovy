@@ -65,3 +65,38 @@ def grow(n):
 
 
 grow(3)
+
+
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Cart:
+    owner: str
+    prices: list = field(default_factory=list)
+
+    def add(self, price):
+        self.prices.append(price)
+        return len(self.prices)
+
+    def clear(self):
+        self.prices = []
+
+    def total(self):
+        return sum(self.prices)
+
+
+@dataclass(frozen=True)
+class Money:
+    cents: int
+
+    def plus(self, other):
+        return Money(self.cents + other.cents)
+
+
+cart = Cart("ann")
+cart.add(1.5)
+cart.add(2.0)
+cart.total()
+cart.clear()
+Money(250).plus(Money(150))
