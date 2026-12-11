@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compat.py` objects (16.4): Python's C3 method resolution order,
+// cooperative `super()` through a diamond, `__init__`, instance and class
+// attributes, and `isinstance`, with the results CPython gives for the
+// same classes.
+
+import compat.py.{PyClass}
+
+fun main() {
+    // class A: greet -> "A"; B(A), C(A) extend it with super(); D(B, C).
+    let base = PyClass("object")
+    let a = PyClass("A", [base])
+    a.def("greet", { s, args -> "A" })
+    a.setAttribute("kind", "letter")
+    let b = PyClass("B", [a])
+    b.def("greet", { s, args -> "B>${s.callSuper(b, "greet")}" })
+    let c = PyClass("C", [a])
+    c.def("greet", { s, args -> "C>${s.callSuper(c, "greet")}" })
+    let d = PyClass("D", [b, c])
+    d.def("greet", { s, args -> "D>${s.callSuper(d, "greet")}" })
+    print(d.mroNames())
+    let x = d.new()
+    print(x.call("greet"))
+    print([x.isInstance(c), x.isInstance(a), b.new().isInstance(c)])
+
+    // Stateful bases: each __init__ sets its own field and calls super().
+    let named = PyClass("Named", [base])
+    named.def("__init__", { s, args ->
+        s.set("name", args[0])
+        s.callSuper(named, "__init__", args.drop(1))
+    })
+    let sized = PyClass("Sized", [base])
+    sized.def("__init__", { s, args ->
+        s.set("size", args[0])
+        0
+    })
+    let box = PyClass("Box", [named, sized])
+    box.def("describe", { s, args -> "${s.get("name")} of ${s.get("size")}" })
+    let item = box.new(["crate", 3])
+    print(item.call("describe"))
+    print(box.mroNames())
+
+    // Class attributes are shared, instance attributes shadow them.
+    let other = d.new()
+    print([x.get("kind"), other.get("kind")])
+    x.set("kind", "own")
+    print([x.get("kind"), other.get("kind"), x.has("kind"), x.has("missing")])
+
+    // A longer hierarchy: CPython gives Z, K1, K2, K3, D, A, B, C, E, O
+    // for the classic C3 example.
+    let o = PyClass("O")
+    let ca = PyClass("A", [o])
+    let cb = PyClass("B", [o])
+    let cc = PyClass("C", [o])
+    let cd = PyClass("D", [o])
+    let ce = PyClass("E", [o])
+    let k1 = PyClass("K1", [ca, cb, cc])
+    let k2 = PyClass("K2", [cd, cb, ce])
+    let k3 = PyClass("K3", [cd, ca])
+    let z = PyClass("Z", [k1, k2, k3])
+    print(z.mroNames())
+}

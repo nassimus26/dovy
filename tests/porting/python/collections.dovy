@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// collections.py translated: comprehensions become `map` and `filter`,
+// `enumerate` `indexed`, a dict a `Map` (insertion-ordered, as Python's),
+// and printing goes through `py.repr` so the text is Python's.
+
+import compat.py
+
+fun main() {
+    let words = ["pear", "fig", "apple", "kiwi", "banana"]
+    var lengths: Map<String, Int> = [:]
+    for w in words {
+        lengths[w] = w.charCount()
+    }
+    // `key=(len, w)`: by name, then stably by length.
+    let byLength = words.sortedBy { it }.sortedBy { it.charCount() }
+    print(py.repr(byLength))
+    let long: List<String> = words.filter { it.charCount() > 3 }.map { it.upper() }
+    print(py.repr(long))
+    for (i, w) in py.slice(words, 1, 4).indexed() {
+        print("${i} ${w}")
+    }
+    let pairs = py.slice(words, step = 2).indexed().map { (it.1, it.0) }
+    print(py.repr(pairs))
+    var longest = words[0]
+    for w in words {
+        if w.charCount() > longest.charCount() {
+            longest = w
+        }
+    }
+    print("${lengths.values.sum()} ${longest} ${py.at(words, -1)}")
+    var counts: Map<String, Int> = [:]
+    for w in words {
+        let first = w.take(1)
+        counts[first] = (counts[first] ?? 0) + 1
+    }
+    let items = counts.keys.sorted().map { (it, counts[it] ?? 0) }
+    print(py.repr(items))
+}

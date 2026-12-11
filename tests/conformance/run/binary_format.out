@@ -10,6 +10,11 @@ true
 0201
 true
 true
+true 00
+true 010607000000000000f83f
+true 020268690201610162
+true 030200030000010202
+cannot decode the value: the data ends inside a value
 cannot decode the value: the data ends inside a value
 cannot decode the value: the data ends inside a value
 cannot decode the value: the data ends inside a value

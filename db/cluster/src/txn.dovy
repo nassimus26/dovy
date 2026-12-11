@@ -20,7 +20,7 @@
 import binary
 import dovydb.*
 
-pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
+pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : StoreTxn {
     internal var reads = Map<String, ReadMark>()
     internal var writes = Map<String, Change>()
     // Keys in the order first used, by their hex form.
@@ -31,6 +31,8 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
     // Tests only: stop like a coordinator that is lost after the prepares
     // (1) or after the anchor's decision (2).
     internal var crashAfter = 0
+    // Savepoints: the writes and keys as they were.
+    internal var marks = List<(Map<String, Change>, List<String>)>()
 
     // The value of `key`, null when it has none.
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
@@ -39,7 +41,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
         if own != null {
             return Ok(own.value)
         }
-        let range = node.layout.rangeOf(key)
+        let range = node.layout().rangeOf(key)
         let bytes = node.callLeader(range.id, "dovydb.get", binary.encode(GetRequest(range.id, key)))?
         let reply = binary.decode<GetReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
         if reply.error != "" {
@@ -58,7 +60,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
     // wrote, inserted or deleted a key in it since.
     pub fun scan(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> {
         var out = List<KeyValue>()
-        for r in node.layout.ranges {
+        for r in node.layout().ranges {
             if not overlaps(r, start, end) {
                 continue
             }
@@ -108,6 +110,60 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
         }
     }
 
+    // As a `Kv`, a cluster transaction runs the data models of the core
+    // (tables of rows or columns, buckets, documents) across the ranges.
+    fun kvGet(key: Bytes): Result<Bytes?, DbError> = get(key)
+
+    fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> {
+        put(key, value)
+        return Ok(Unit)
+    }
+
+    fun kvDelete(key: Bytes): Result<Unit, DbError> {
+        delete(key)
+        return Ok(Unit)
+    }
+
+    fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
+        let rows = scan(low, high)?
+        return Ok(rows.map({ (it.key, it.value) }))
+    }
+
+    override fun kvNode(): Int = node.id
+
+    // As a `StoreTxn`, it runs SQL sessions. Every transaction across
+    // ranges is serializable and takes no locks: the rows a statement
+    // locks are rows it read, so a concurrent write to them makes one of
+    // the two commits fail with 40001 instead of waiting.
+    fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> {
+        return Ok(true)
+    }
+
+    fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> = Ok(true)
+
+    fun txnSavepoint(): Mark {
+        marks.add((writes, order))
+        return Mark.at(marks.count - 1)
+    }
+
+    fun txnRollbackTo(mark: Mark) {
+        let (w, o) = marks[mark.point]
+        writes = w
+        order = o
+        while marks.count > mark.point + 1 {
+            _ = marks.removeLast()
+        }
+    }
+
+    fun txnCommit(): Result<Int, DbError> {
+        commit()?
+        return Ok(0)
+    }
+
+    fun txnRollback() {
+        rollback()
+    }
+
     pub fun rollback() {
         done = true
     }
@@ -126,7 +182,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
             let w = writes[k]
             let r = reads[k]
             let key = if w != null { w.key } else { (r ?? fail("a key neither read nor written")).key }
-            let id = node.layout.rangeOf(key).id
+            let id = node.layout().rangeOf(key).id
             if not ranges.contains(id) {
                 ranges.add(id)
             }

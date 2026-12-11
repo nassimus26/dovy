@@ -1510,6 +1510,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
                 _ => f.intrinsic(&def.name),
             }
+        } else if let FuncKind::Trait { trait_, index } = def.kind
+            && let Some((slot, key)) = f.forward_slot(trait_, index)
+        {
+            // A member made for a trait object `Self`: what a trait object
+            // of a trait extending it is called through when it is passed
+            // as this trait (chapter 5.2). A default too, which the object's
+            // own type may replace.
+            f.forward_to_table(slot, key);
         } else if let Some(root) = body.root {
             f.poll();
             f.start_ownership();
@@ -1526,6 +1534,53 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
         }
         f.func
+    }
+
+    /// The slot of member `index` of `trait_` in the table of the trait
+    /// object type this instance has as `Self`, and that type's key.
+    fn forward_slot(&mut self, trait_: hir::TraitId, index: usize) -> Option<(usize, u32)> {
+        let g = self.l.hir.trait_def(trait_).generics.len();
+        let this = *self.targs.get(g)?;
+        let Ty::Dyn(key) = this else { return None };
+        let tr = self.l.tys.dyn_of(this)?.clone();
+        let mut at = 0;
+        let tys = &mut self.l.tys;
+        for t in hir::Hir::supers_in(&self.l.hir.traits, &tr, None, &mut |t, sb| tys.subst(t, sb)) {
+            if t.trait_ == trait_ {
+                return Some((at + index, key.0));
+            }
+            at += self.l.hir.trait_def(t.trait_).members.len();
+        }
+        None
+    }
+
+    /// The body that calls slot `slot` of the receiver's table with the
+    /// same arguments, and returns what it returns.
+    fn forward_to_table(&mut self, slot: usize, key: u32) {
+        let p = self.l.program.ptr_bytes;
+        let params = self.func.params.clone();
+        let Some(&recv) = params.first() else {
+            self.term(Terminator::Unreachable);
+            return;
+        };
+        let layout = self.l.dyn_layout();
+        let fat = match self.func.locals[recv.0 as usize] {
+            MTy::Ptr => Place { base: Base::Deref(recv), offset: 0, ty: MTy::Agg(layout) },
+            m => Place::local(recv, m),
+        };
+        let table = self.temp(MTy::Ptr);
+        self.assign(table, Rvalue::Use(Operand::Copy(fat.field(p, MTy::Ptr))));
+        let Base::Local(t) = table.base else { unreachable!() };
+        self.func.vcalls.insert(t, key);
+        let callee = Place { base: Base::Deref(t), offset: p * (VTABLE_HEADER_WORDS + slot as u32), ty: MTy::Ptr };
+        let mut args = vec![Operand::Copy(fat.field(0, MTy::Ptr))];
+        for &q in &params[1..] {
+            let m = self.func.locals[q.0 as usize];
+            args.push(if m.is_agg() { Operand::Addr(Place::local(q, m)) } else { Operand::Copy(Place::local(q, m)) });
+        }
+        let dest = self.func.ret_local.map(|r| Place::local(r, self.func.locals[r.0 as usize]));
+        self.push(Stmt::Call { dest, callee: Callee::Indirect(callee), args });
+        self.term(Terminator::Return);
     }
 
     /// Give a local to each variable of the body `keep` selects. A `var`

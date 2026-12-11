@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// classes.py translated: the bases have state and call `super()`, so the
+// classes become `compat.py` objects, keyword arguments a map.
+
+import compat.py.{PyClass, PyObject}
+
+fun parts(o: PyObject, within: PyClass): List<String> = (o.callSuper(within, "parts") as? List<String>) ?? []
+
+fun main() {
+    let root = PyClass("Base")
+    root.def("__init__", { s, args -> 0 })
+    root.def("parts", { s, args -> List<String>() })
+    let named = PyClass("Named", [root])
+    named.def("__init__", { s, args ->
+        let kw = (args[0] as? Map<String, dyn>) ?? [:]
+        s.set("name", kw["name"] ?? "")
+        s.callSuper(named, "__init__", args)
+    })
+    named.def("parts", { s, args ->
+        var out = ["name=${s.get("name")}"]
+        out.addAll(parts(s, named))
+        out
+    })
+    let sized = PyClass("Sized", [root])
+    sized.def("__init__", { s, args ->
+        let kw = (args[0] as? Map<String, dyn>) ?? [:]
+        s.set("size", kw["size"] ?? 0)
+        s.callSuper(sized, "__init__", args)
+    })
+    sized.def("parts", { s, args ->
+        var out = ["size=${s.get("size")}"]
+        out.addAll(parts(s, sized))
+        out
+    })
+    let box = PyClass("Box", [named, sized])
+    box.def("parts", { s, args ->
+        var out = ["box"]
+        out.addAll(parts(s, box))
+        out
+    })
+    let kw: Map<String, dyn> = ["name": "crate", "size": 3]
+    let b = box.new([kw])
+    print("[${box.mroNames().map { "'${it}'" }.join(", ")}]")
+    print(((b.call("parts") as? List<String>) ?? []).join(", "))
+    let flags = [b.isInstance(sized), b.has("size"), b.has("weight")]
+    print(flags.map { if it { "True" } else { "False" } }.join(" "))
+}

@@ -4211,8 +4211,11 @@ impl<'a> BodyCk<'a> {
             self.coerce(default, vt);
             vt
         } else {
+            // A conversion `coerce` accepts, such as a `String` default
+            // for a `dyn?` value, gives the inner type; one it refuses is
+            // reported there.
             self.coerce(default, inner);
-            Ty::Error
+            if self.ty(default) == inner { inner } else { Ty::Error }
         };
         if ty == Ty::Error {
             return self.error_expr(range);

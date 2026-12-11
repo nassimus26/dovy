@@ -1,25 +1,37 @@
 error: `encode` does not compile for `Customer`
-  --> binary_transfer.dovy:14:11
+  --> binary_transfer.dovy:16:11
    |
-14 |     print(binary.encode(c).count)
+16 |     print(binary.encode(c).count)
    |           ^^^^^^^^^^^^^^^^
    |
 help: its body, expanded for these types, has the errors reported with it
 error: `encode` does not compile for `Order`
-  --> binary_transfer.dovy:15:11
+  --> binary_transfer.dovy:17:11
    |
-15 |     print(binary.encode(Order("pen", c)).count)
+17 |     print(binary.encode(Order("pen", c)).count)
    |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
 help: its body, expanded for these types, has the errors reported with it
-error: `Order` cannot cross machines: field `customer` is a `Customer`, a class
-   --> <std>/binary/binary.dovy:120:17
+error: `encode` does not compile for `Event`
+  --> binary_transfer.dovy:18:11
+   |
+18 |     print(binary.encode(Event.Cancelled).count)
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `Event` cannot cross machines: field `by` of `Placed` is a `Customer`, a class
+   --> <std>/binary/binary.dovy:112:25
     |
-120 |                 compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
+112 |                         compileError("`${T.name}` cannot cross machines: field `${f.name}` of `${v.name}` is a `${f.type.name}`, a class")
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: `Order` cannot cross machines: field `customer` is a `Customer`, a class
+   --> <std>/binary/binary.dovy:123:17
+    |
+123 |                 compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 error: `Customer` cannot cross machines: it is a class; send a value instead
-   --> <std>/binary/binary.dovy:126:9
+   --> <std>/binary/binary.dovy:129:9
     |
-126 |         compileError("`${T.name}` cannot cross machines: it is a class; send a value instead")
+129 |         compileError("`${T.name}` cannot cross machines: it is a class; send a value instead")
     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-error: could not compile `binary_transfer`: 4 errors
+error: could not compile `binary_transfer`: 6 errors

@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A trait object passed where a trait it extends is expected (chapter
+// 5.2): its calls go through the table of the trait it was made as, for
+// class and value implementations, with strings, lists and tuples.
+
+trait Named {
+    fun name(): String
+    fun greet(who: String, times: Int): String
+}
+trait Kv : Named {
+    fun get(k: Int): Int
+    fun pairs(): List<(Int, String)>
+    // A default the class replaces and the value keeps.
+    fun kind(): String {
+        return "plain"
+    }
+}
+trait Txn : Kv {
+    fun commit(): Int
+}
+class T(var n: Int, let label: String) : Txn {
+    fun name(): String = label
+    fun greet(who: String, times: Int): String = "$label greets $who x$times"
+    fun get(k: Int): Int = k + n
+    fun pairs(): List<(Int, String)> = [(1, label), (n, "n")]
+    fun commit(): Int = n
+    override fun kind(): String = "class"
+}
+value V(let x: Int) : Txn {
+    fun name(): String = "v$x"
+    fun greet(who: String, times: Int): String = "v greets $who"
+    fun get(k: Int): Int = k * x
+    fun pairs(): List<(Int, String)> = []
+    fun commit(): Int = x
+}
+fun useKv(kv: any Kv): String = "${kv.get(1)} ${kv.pairs().count} ${kv.name()} ${kv.kind()}"
+fun useNamed(n: any Named): String = n.greet("bob", 2)
+fun main() {
+    let ts: List<any Txn> = [T(5, "five"), V(3)]
+    for t in ts {
+        print(useKv(t))
+        print(useNamed(t))
+        let k: any Kv = t
+        print(useNamed(k))
+    }
+}

@@ -3820,7 +3820,12 @@ fn check_value_cycles(cx: &mut Cx, adts: &[AdtSyntax]) {
     fn visit(cx: &Cx, id: AdtId, target: AdtId, seen: &mut Vec<AdtId>) -> bool {
         let def = &cx.hir.adts[id.0 as usize];
         for f in def.fields.iter().chain(def.variants.iter().flat_map(|v| &v.fields)) {
-            if let Ty::Adt(inner) = f.ty {
+            // A nullable value is stored inline too.
+            let mut ty = f.ty;
+            while let Some(i) = cx.hir.inner(ty) {
+                ty = i;
+            }
+            if let Ty::Adt(inner) = ty {
                 if !cx.hir.adts[inner.0 as usize].kind.is_value() {
                     continue;
                 }
@@ -3858,7 +3863,7 @@ fn check_value_cycles(cx: &mut Cx, adts: &[AdtSyntax]) {
             // Break the cycle so later passes terminate.
             let def = &mut cx.hir.adts[adt.id.0 as usize];
             for f in def.fields.iter_mut().chain(def.variants.iter_mut().flat_map(|v| v.fields.iter_mut())) {
-                if matches!(f.ty, Ty::Adt(_)) {
+                if matches!(f.ty, Ty::Adt(_) | Ty::Nullable(_)) {
                     f.ty = Ty::Error;
                 }
             }

@@ -66,7 +66,7 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 | Python unbounded integers | `BigInt` | `Int` where the range is proven |
 | Python truthiness (`a or b`, `if x:`) | `compat.py.truthy` | `??` or an explicit test, only where the meanings coincide |
 | Python and PHP dynamic objects | `dyn` | Static types from profiling |
-| Python multiple inheritance | `compat.py` objects | Traits where the bases have no state |
+| Python multiple inheritance | `compat.py` objects (`PyClass`, `PyObject`: C3 method resolution order, cooperative `super()`, instance and class attributes, `isinstance`) | Traits where the bases have no state |
 | Python `//` and `%` (floor division, the divisor's sign) | `compat.py.floorDiv`, `mod`, `floorDivFloat`, `modFloat` | `/` and `%` where the operands are known not to be negative |
 | Python `round` (ties to even), negative indices, slices, `range` | `compat.py.round`, `at`, `slice`, `range` | `Int(x.round())`, `list[i]`, `slice` and `..<` where the bounds are known |
 | Python `str` of a float (`4.0`, `1e-05`) | `compat.py.str` | Dovy's own formatting where the text is not compared |
@@ -230,7 +230,7 @@ The porting kit is what a model needs to write good Dovy from a given language, 
 - **The language, in a form a model reads well:** the specification, the grammar of [chapter 22](22-grammar.md), and a short "Dovy for Java (Python, PHP, Rust) developers" for each source language.
 - **The idiom tables** of 16.5 and 13.8, and for each mapped framework (16.6) its concepts in Dovy with examples.
 - **The compatibility libraries** of 16.4, with when to use each form and when to refine it.
-- **Pairs of original and translated code**, covering every row of the tables. They are part of the conformance suite: each translated side must compile and behave like its original on every release, so a kit that falls behind the language fails the build instead of misleading a model.
+- **Pairs of original and translated code**, covering every row of the tables. They are part of the conformance suite: each translated side must compile and behave like its original on every release, so a kit that falls behind the language fails the build instead of misleading a model. They live in `tests/porting/<language>/`, as `name.py` beside `name.dovy`, and a test runs both sides and compares what they print.
 
 `dovy migrate kit --from java` writes the kit for a language to a directory, so that any tool that drives a model can use it, and `dovy lsp` serves it to editors and agents. `dovy migrate` uses the same kit. The model is configured once (`dovy migrate --model`, or `[migrate] model` in the user's configuration): a hosted model, or a local one for code that may not leave the machine.
 

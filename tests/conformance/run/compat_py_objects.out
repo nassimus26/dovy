@@ -1,0 +1,8 @@
+[D, B, C, A, object]
+D>B>C>A
+[true, true, false]
+crate of 3
+[Box, Named, Sized, object]
+[letter, letter]
+[own, letter, true, false]
+[Z, K1, K2, K3, D, A, B, C, E, O]

@@ -140,6 +140,7 @@ test "concurrent transfers on the leader keep the total on every replica" {
             }
         }
     }
+    scope.join()
     scope.close()
     let last = leader.applied()
     assert eventually { t.dbs.all({ it.applied() >= last }) }
