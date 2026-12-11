@@ -102,3 +102,49 @@ test "a cluster backup written to a file restores the rows it held" {
     }
     stop(r)
 }
+
+test "an incremental cluster backup keeps only what changed and restores its point over its base" {
+    let r = ring("increment")
+    let first = r.dbs[0]
+    _ = first.transact<Unit> { t ->
+        for n in 0..<20 {
+            t.put(ck("k${n + 10}"), ck("v$n"))
+        }
+        Ok(Unit)
+    }.must()
+    let base = r.dbs[1].backup().must()
+    assert base.count == 20
+    _ = r.dbs[2].transact<Unit> { t ->
+        t.delete(ck("k12"))
+        t.put(ck("k15"), ck("changed"))
+        t.put(ck("k05"), ck("new first"))
+        t.put(ck("k99"), ck("new last"))
+        Ok(Unit)
+    }.must()
+    let inc = r.dbs[0].backupSince(base).must()
+    assert inc.keys.map({ it.decodeUtf8() ?? "" }) == ["k05", "k15", "k99"]
+    assert inc.deleted.map({ it.decodeUtf8() ?? "" }) == ["k12"]
+    let dir = ".dovy-build/cluster-increment-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    writeClusterBackup(base, "$dir/base").must()
+    writeClusterIncrement(inc, "$dir/inc").must()
+    // A second increment over the first point is refused.
+    let later = r.dbs[1].backup().must()
+    match base.plus(later.since(later)) {
+        Ok(_) -> fail("an increment over another backup was applied")
+        Err(e) -> {
+            assert e.sqlState == "22023"
+        }
+    }
+    let point = readClusterBackup("$dir/base").must().plus(readClusterIncrement("$dir/inc").must()).must()
+    assert point.keys == later.keys and point.values == later.values
+    _ = first.transact<Unit> { t ->
+        t.put(ck("k10"), ck("after the increment"))
+        Ok(Unit)
+    }.must()
+    assert r.dbs[2].restore(point).must() == 21
+    for d in r.dbs {
+        assert cv(d, "k10") == "v0" and cv(d, "k12") == "-" and cv(d, "k15") == "changed" and cv(d, "k99") == "new last"
+    }
+    stop(r)
+}

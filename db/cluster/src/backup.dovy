@@ -26,6 +26,92 @@ pub value ClusterBackup(pub wall: Int, pub keys: List<Bytes>, pub values: List<B
 
 internal lazy let BACKUP_MAGIC = "DOVYDB-CLUSTER-BACKUP-1\n".bytes()
 
+internal lazy let INCREMENT_MAGIC = "DOVYDB-CLUSTER-INCREMENT-1\n".bytes()
+
+// What changed between a base backup, taken at `baseWall`, and a later
+// one, taken at `wall`: the keys written since, in key order with their
+// values, and the keys deleted since. Its base plus the increment is the
+// later backup, so a chain of increments over one full backup restores
+// any of their points while each stores only the keys that changed.
+pub value ClusterIncrement(pub wall: Int, pub baseWall: Int, pub keys: List<Bytes>, pub values: List<Bytes>, pub deleted: List<Bytes>) {
+    pub get count: Int = keys.count + deleted.count
+}
+
+// The increment from `base` to `later`: both are in key order, so one
+// pass over the two finds what was added, changed or removed.
+pub fun ClusterBackup.since(base: ClusterBackup): ClusterIncrement {
+    var keys = List<Bytes>()
+    var values = List<Bytes>()
+    var deleted = List<Bytes>()
+    var i = 0
+    var j = 0
+    while i < self.keys.count or j < base.keys.count {
+        let c = if i >= self.keys.count { 1 } else if j >= base.keys.count { -1 } else { self.keys[i].compare(base.keys[j]) }
+        if c < 0 {
+            keys.add(self.keys[i])
+            values.add(self.values[i])
+            i += 1
+        } else if c > 0 {
+            deleted.add(base.keys[j])
+            j += 1
+        } else {
+            if self.values[i] != base.values[j] {
+                keys.add(self.keys[i])
+                values.add(self.values[i])
+            }
+            i += 1
+            j += 1
+        }
+    }
+    return ClusterIncrement(self.wall, base.wall, keys, values, deleted)
+}
+
+// The backup `inc` leads to from this one; 22023 when `inc` was not taken
+// over this backup.
+pub fun ClusterBackup.plus(inc: ClusterIncrement): Result<ClusterBackup, DbError> {
+    if inc.baseWall != self.wall {
+        return Err(DbError(DbErrorKind.Schema, "the increment was taken over the backup of ${inc.baseWall}, not this one of ${self.wall}", "22023"))
+    }
+    var keys = List<Bytes>()
+    var values = List<Bytes>()
+    var i = 0
+    var j = 0
+    var d = 0
+    while i < self.keys.count or j < inc.keys.count {
+        let c = if i >= self.keys.count { 1 } else if j >= inc.keys.count { -1 } else { self.keys[i].compare(inc.keys[j]) }
+        if c > 0 {
+            keys.add(inc.keys[j])
+            values.add(inc.values[j])
+            j += 1
+            continue
+        }
+        if c == 0 {
+            keys.add(inc.keys[j])
+            values.add(inc.values[j])
+            i += 1
+            j += 1
+            continue
+        }
+        let k = self.keys[i]
+        while d < inc.deleted.count and inc.deleted[d].compare(k) < 0 {
+            d += 1
+        }
+        if d >= inc.deleted.count or inc.deleted[d] != k {
+            keys.add(k)
+            values.add(self.values[i])
+        }
+        i += 1
+    }
+    return Ok(ClusterBackup(inc.wall, keys, values))
+}
+
+// Back up the cluster as `backup` does and keep only what changed since
+// `base`.
+pub fun ClusterDatabase.backupSince(base: ClusterBackup, attempts: Int = 20): Result<ClusterIncrement, DbError> {
+    let now = backup(attempts)?
+    return Ok(now.since(base))
+}
+
 // Read every key of the cluster as of one point (see above), again after
 // a serialization failure, up to `attempts` times.
 pub fun ClusterDatabase.backup(attempts: Int = 20, readFor: Duration = Duration(10000000000)): Result<ClusterBackup, DbError> {
@@ -113,9 +199,13 @@ pub fun ClusterDatabase.restore(b: ClusterBackup, batch: Int = 256): Result<Int,
 
 // Write `b` to `path`, checksummed, through a staging file renamed into
 // place, so a crash leaves the old file or the new one.
-pub fun writeClusterBackup(b: ClusterBackup, path: String): Result<Unit, DbError> {
-    let body = binary.encode(b)
-    let data = BACKUP_MAGIC.add(crypto.sha256(body)).add(body)
+pub fun writeClusterBackup(b: ClusterBackup, path: String): Result<Unit, DbError> = writeChecked(BACKUP_MAGIC, binary.encode(b), path)
+
+// Write an increment as `writeClusterBackup` writes a backup.
+pub fun writeClusterIncrement(inc: ClusterIncrement, path: String): Result<Unit, DbError> = writeChecked(INCREMENT_MAGIC, binary.encode(inc), path)
+
+internal fun writeChecked(magic: Bytes, body: Bytes, path: String): Result<Unit, DbError> {
+    let data = magic.add(crypto.sha256(body)).add(body)
     let staging = "$path.dovy-new"
     match fs.writeBytes(staging, data) {
         Ok(_) -> {}
@@ -130,18 +220,31 @@ pub fun writeClusterBackup(b: ClusterBackup, path: String): Result<Unit, DbError
 
 // Read a backup written by `writeClusterBackup`; XX001 when it is damaged.
 pub fun readClusterBackup(path: String): Result<ClusterBackup, DbError> {
+    let body = readChecked(BACKUP_MAGIC, path, "cluster backup")?
+    let b = binary.decode<ClusterBackup>(body).ok() ?? return Err(DbError(DbErrorKind.Corruption, "a cluster backup that does not decode: $path", "XX001"))
+    return Ok(b)
+}
+
+// Read an increment written by `writeClusterIncrement`; XX001 when it is
+// damaged.
+pub fun readClusterIncrement(path: String): Result<ClusterIncrement, DbError> {
+    let body = readChecked(INCREMENT_MAGIC, path, "cluster backup increment")?
+    let inc = binary.decode<ClusterIncrement>(body).ok() ?? return Err(DbError(DbErrorKind.Corruption, "a cluster backup increment that does not decode: $path", "XX001"))
+    return Ok(inc)
+}
+
+internal fun readChecked(magic: Bytes, path: String, what: String): Result<Bytes, DbError> {
     let data = match fs.readBytes(path) {
         Ok(v) -> v
         Err(e) -> return Err(DbError(DbErrorKind.Io, "the backup cannot be read: ${e.message}"))
     }
-    let head = BACKUP_MAGIC.count
-    if data.count < head + 32 or not data.startsWith(BACKUP_MAGIC) {
-        return Err(DbError(DbErrorKind.Corruption, "not a cluster backup: $path", "XX001"))
+    let head = magic.count
+    if data.count < head + 32 or not data.startsWith(magic) {
+        return Err(DbError(DbErrorKind.Corruption, "not a $what: $path", "XX001"))
     }
     let body = data.drop(head + 32)
     if crypto.sha256(body) != data.slice(head, head + 32) {
-        return Err(DbError(DbErrorKind.Corruption, "a damaged cluster backup: $path", "XX001"))
+        return Err(DbError(DbErrorKind.Corruption, "a damaged $what: $path", "XX001"))
     }
-    let b = binary.decode<ClusterBackup>(body).ok() ?? return Err(DbError(DbErrorKind.Corruption, "a cluster backup that does not decode: $path", "XX001"))
-    return Ok(b)
+    return Ok(body)
 }
