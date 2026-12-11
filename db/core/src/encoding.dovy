@@ -39,8 +39,15 @@ internal fun fixedAt(data: Bytes, at: Int, n: Int): Int {
 }
 
 // A cursor over encoded bytes; a read past the end sets `bad`.
-internal class Reader(internal data: Bytes, internal var at: Int = 0) {
+internal class Reader(internal var data: Bytes, internal var at: Int = 0) {
     internal var bad = false
+
+    // Read `next` from its start, as a new reader would.
+    internal fun reset(next: Bytes) {
+        data = next
+        at = 0
+        bad = false
+    }
 
     internal get left: Int = data.count - at
 
@@ -60,6 +67,17 @@ internal class Reader(internal data: Bytes, internal var at: Int = 0) {
             }
             shift += 7
         }
+        return v
+    }
+
+    // One byte, as `fixed(1)` reads it, without the loop.
+    internal fun byte(): Int {
+        if at >= data.count {
+            bad = true
+            return 0
+        }
+        let v = Int(data[at])
+        at += 1
         return v
     }
 
