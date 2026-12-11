@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A checkpoint under PyTorch's names (16.6): `nn.MultiheadAttention`'s
+// packed `in_proj_weight` and `in_proj_bias` split into query, key and
+// value, and `out_proj` renamed `output`, read by `loadTorch`.
+
+import tensor.{Tensor, randn}
+import ml.{MultiHeadAttention, saveTensors, loadTorch, fromTorch}
+import fs
+
+fun main() {
+    let packed = randn<f32>([12, 4], seed = 1)
+    let bias = randn<f32>([12], seed = 2)
+    let out = randn<f32>([4, 4], seed = 3)
+    let outBias = randn<f32>([4], seed = 4)
+    let tensors: List<(String, Tensor<f32>)> = [
+        ("in_proj_weight", packed),
+        ("in_proj_bias", bias),
+        ("out_proj.weight", out),
+        ("out_proj.bias", outBias),
+    ]
+    let path = "torch_names_test.safetensors"
+    saveTensors(tensors, path).ok() ?? fail("save")
+    let attention = MultiHeadAttention(4, 2, seed = 9)
+    match loadTorch(attention, path) {
+        Ok(_) -> print("loaded")
+        Err(e) -> print(e.message)
+    }
+    print(attention.key.weight.value.toList() == packed.slice(0, 4, 8).contiguous().toList())
+    print(attention.value.bias.value.toList() == bias.slice(0, 8, 12).contiguous().toList())
+    print(attention.output.weight.value.toList() == out.toList())
+    let names = fromTorch(["layers.0.self_attn.in_proj_bias": bias]).keys.sorted()
+    print(names)
+    _ = fs.remove(path)
+}
