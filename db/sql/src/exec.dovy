@@ -771,19 +771,30 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             Statement.AlterReplicas(name, factor) -> return replicas(name, factor, params)
             else -> {}
         }
-        // Autocommit.
-        let t = db.beginTxn(isolation)
-        let r = inTxn(t, statement, params)
-        match r {
-            Ok(rs) -> match t.txnCommit() {
-                Ok(_) -> return Ok(rs)
-                Err(e) -> return Err(sqlErr(e))
+        // Autocommit: a statement that is its own transaction runs again
+        // after a serialization failure, as no client saw its effects (a
+        // cluster gives one when a range moved under it).
+        var tries = 0
+        while true {
+            tries += 1
+            let t = db.beginTxn(isolation)
+            let r = inTxn(t, statement, params)
+            let failure = match r {
+                Ok(rs) -> match t.txnCommit() {
+                    Ok(_) -> return Ok(rs)
+                    Err(e) -> sqlErr(e)
+                }
+                Err(e) -> {
+                    t.txnRollback()
+                    e
+                }
             }
-            Err(e) -> {
-                t.txnRollback()
-                return Err(e)
+            if failure.code != "40001" or tries >= 10 {
+                return Err(failure)
             }
+            sleep(Duration(1000000 * tries))
         }
+        return Err(SqlError("gave up", "40001"))
     }
 
     // `alter table t set replicas = n`: the table's rows and its indexes

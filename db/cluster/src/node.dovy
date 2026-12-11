@@ -58,9 +58,44 @@ internal value SpanIntent(anchor: Int, wall: Int, spans: List<SpanMark>)
 
 internal value ScanRequest(range: Int, start: Bytes, end: Bytes?)
 
+// A table scan run on a range's leader: the table, and what to keep.
+internal value TableScanRequest(range: Int, start: Bytes, end: Bytes?, name: String, columns: List<Column>, storage: Storage, select: List<Int>?, ranges: List<Range>)
+
+internal value TableScanReply(leader: Int, served: Bool, rows: List<Row>, stats: ScanStats, at: Int, error: String = "")
+
 internal value ScanReply(leader: Int, served: Bool, keys: List<Bytes>, values: List<Bytes>, at: Int, error: String = "")
 
 internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>)
+
+// A range's rows as a `Kv`, read-only: the values its log applied, the
+// keys from `start` to `end` only.
+internal class RangeView(internal t: Transaction, internal start: Bytes, internal end: Bytes?) : Kv {
+    fun kvGet(key: Bytes): Result<Bytes?, DbError> {
+        let s = decodeStored(t.get(dataKey(key))?)
+        return Ok(if s.present { s.value } else { null })
+    }
+
+    fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = Err(DbError(DbErrorKind.Schema, "a range view is read-only"))
+
+    fun kvDelete(key: Bytes): Result<Unit, DbError> = Err(DbError(DbErrorKind.Schema, "a range view is read-only"))
+
+    fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
+        let from = if compareKeys(low, start) > 0 { low } else { start }
+        let to = upper(high, end)
+        let top = match to {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        var out = List<(Bytes, Bytes)>()
+        for (k, v) in t.scan(dataKey(from), top)? {
+            let s = decodeStored(v)
+            if s.present {
+                out.add((k.slice(2, k.count), s.value))
+            }
+        }
+        return Ok(out)
+    }
+}
 
 // The keys from `at` up move to the new range `newId`, on the same
 // replicas.
@@ -225,6 +260,7 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.propose") { r -> node.serveProposal(r) }
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
+        on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter) }
         if splitAbove > 0 {
             node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
@@ -348,6 +384,31 @@ pub shared class ClusterDatabase(
         return Ok(binary.encode(match reply {
             Ok(v) -> v
             Err(e) -> ScanReply(id, false, [], [], 0, e.message)
+        }))
+    }
+
+    // A table scan over the rows of a span of a range this node leads.
+    internal fun serveTableScan(r: Request): Result<Bytes, String> {
+        let req = binary.decode<TableScanRequest>(r.payload).ok() ?? return Err("not a table scan request")
+        let leader = service.status(req.range)?.leader ?? 0
+        let none = ScanStats(0, 0, 0)
+        if leader != id {
+            return Ok(binary.encode(TableScanReply(leader, false, [], none, 0)))
+        }
+        if not (layout().range(req.range)?.covers(req.start, req.end) ?? false) {
+            return Ok(binary.encode(TableScanReply(id, true, [], none, 0, MOVED)))
+        }
+        let t = local.begin(Isolation.RepeatableRead)
+        let raw = t.get(appliedKey(req.range)).ok() ?? null
+        let applied = raw ?? Bytes.empty()
+        let base = baseOf(t, req.range).ok() ?? 0
+        let at = base + (if applied.count == 8 { fixed8At(applied, 0) } else { 0 })
+        let view = RangeView(t, req.start, req.end)
+        let got = Table(req.name, req.columns, req.storage).scan(view, req.select, req.ranges)
+        t.rollback()
+        return Ok(binary.encode(match got {
+            Ok(v) -> TableScanReply(id, true, v.0, v.1, at)
+            Err(e) -> TableScanReply(id, true, [], none, 0, e.message)
         }))
     }
 
@@ -948,6 +1009,10 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
     if name == "dovydb.scan" {
         let r = binary.decode<ScanReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served or r.error != "", r.error == MOVED)
+    }
+    if name == "dovydb.tablescan" {
+        let r = binary.decode<TableScanReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served, r.error == MOVED)
     }
     if name == "dovydb.snapshot" {
         let r = binary.decode<SnapshotReply>(bytes).ok() ?? return Hint(0, false)
