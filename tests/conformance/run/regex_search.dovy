@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A search goes straight to where a match may be, and finds what a search
+// character by character finds (17.4): patterns with assertions, lazy and
+// counted repeats, alternatives, groups and characters past ASCII, over
+// texts short and long.
+
+fun texts(): List<String> {
+    let long = StringBuilder(4000)
+    var seed = 7
+    for i in 0..<10 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let k = seed % 9
+        if k == 0 {
+            long.append("user${seed % 100}@mail${seed % 7}.example.com ")
+        } else if k == 1 {
+            long.append("2026-12-${10 + seed % 20}\n")
+        } else if k == 2 {
+            long.append("déjà vu ${seed % 1000} Straße 👍 ")
+        } else if k == 3 {
+            long.append("aaa abab abc abcd xxxxxxx ")
+        } else {
+            long.append("lorem ipsum dolor ${seed % 100000} sit amet, ")
+        }
+    }
+    return ["", "a", "abc", "aaa", "cat concat cat. Cat", "on 2026-12-09 and 2027-01-02", "a, b,c,   d", "héllo wörld é👍é", "line one\nline two\n\nlast", "x@y.z and me@here.org.", "xxxxxxx", "abcd abcbcd ac", "12 345 6789 0", "xx ababac ac abac bac abab", "aab ab", long.build()]
+}
+
+fun patterns(): List<String> = [
+    r"[a-z0-9]+@[a-z0-9]+\.[a-z.]+", r"(\d{4})-(\d{2})-(?<day>\d{2})", r"\b[a-z]{5}\b", r"\bcat\b", r"\Bat", r"a*", r"a*?", r"a+?b", r"(a|ab)(c|bcd)(d*)",
+    r"x{2,3}", r"x{2,3}?", r"[^a-z]+", r"(?i)straSSe|CAT", r"(?m)^\w+$", r"(?m)^", r"$", r"^", r"\A\w+", r"\w+\z", r".", r"(?s).+", r"é+", r"[à-ÿ]+", r"[^\x00-\x7F]+",
+    r",\s*", r"\s+", r"(\w+)@(\w+)\.(\w+)", r"(a)|(b)|(c)", r"(?:ab)+c?", r"\d+|[a-z]+", r"[[:alpha:]]+\d", r"(x*)(x*)", r"\b", r"l(?:o|i)\w*?m", r"e\b.", r"👍 ?", r"(\d)(\d)?(\d)?", r"(?:ab)*ac", r"[ab]?\bab", r"(?:a|ba)*c", r"(?:x|xx)+\b", r"(?:ab|b)+?c", r"(?:\w\w)*d",
+]
+
+fun show(pattern: String, text: String): String {
+    let r = Regex(pattern)
+    let out = StringBuilder(200)
+    var total = 0
+    var shown = 0
+    for m in r.findAll(text) {
+        total += m.value.byteCount * 31 + m.start.byte
+        if shown < 6 {
+            out.append("[${m.value}")
+            var g = 1
+            while g <= m.groupCount {
+                out.append("|${m.group(g) ?? "-"}")
+                g += 1
+            }
+            out.append("]")
+            shown += 1
+        }
+    }
+    let replaced = r.replace(text, "<\$0>")
+    let pieces = r.split(text)
+    let first = r.find(text)
+    let later = if text.byteCount >= 3 { r.find(text, StrIndex(1)) } else { null }
+    out.append(" $total ${replaced.byteCount} ${pieces.count} ${r.matches(text)} ${r.containsMatchIn(text)}")
+    out.append(" ${first?.value ?? "none"} ${later?.value ?? "none"}")
+    return out.build()
+}
+
+// A pattern whose automaton would have thousands of states: the search
+// gives the automaton up and goes on character by character.
+fun wide() {
+    let text = StringBuilder(700)
+    var seed = 99
+    for i in 0..<700 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        text.append(if seed / 65536 % 3 == 0 { "a" } else { "b" })
+    }
+    let r = Regex(r"(?:a|b)*?a(?:a|b){11}c|a(?:a|b){11}a")
+    var total = 0
+    let found = r.findAll(text.build())
+    for m in found {
+        total += m.start.byte
+    }
+    print("wide ${found.count} $total ${found[0].value} ${found[found.count - 1].value}")
+}
+
+fun main() {
+    wide()
+    let all = texts()
+    for pattern in patterns() {
+        var t = 0
+        for text in all {
+            let line = show(pattern, text)
+            print("$pattern #$t: ${if line.byteCount > 150 { line.__slice(line.byteCount - 150, line.byteCount) } else { line }}")
+            t += 1
+        }
+    }
+}
