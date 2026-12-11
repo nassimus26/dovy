@@ -602,6 +602,11 @@ fn header(n: &SyntaxNode, in_type: bool, shape: &mut impl Hasher, head: &mut imp
             NodeOrToken::Node(c) if is_body(&c) => {
                 body_shape(&c).hash(shape);
                 body_shape(&c).hash(head);
+                // A `@Differentiable` function's body is read to write its
+                // derivatives (`f__grad`, ...), which are items.
+                if crate::diff::differentiable(n) {
+                    c.text().to_string().hash(shape);
+                }
             }
             NodeOrToken::Node(c) => {
                 let typed = in_type || (is_type(c.kind()) && matches!(n.kind(), PARAM | RET_TYPE | FIELD | BODY_FIELD));
@@ -667,6 +672,12 @@ fn items_fingerprint(files: &[Parse]) -> u64 {
         while let Some(event) = walk.next() {
             let WalkEvent::Enter(el) = event else { continue };
             match el {
+                // A `@Differentiable` function's body is read to write its
+                // derivatives (`f__grad`, ...), which are items.
+                NodeOrToken::Node(n) if is_body(&n) && n.parent().is_some_and(|f| crate::diff::differentiable(&f)) => {
+                    n.text().to_string().hash(&mut h);
+                    walk.skip_subtree();
+                }
                 NodeOrToken::Node(n) if is_body(&n) => {
                     // What the first pass reads of a body: whether there is
                     // one, and whether its result type is inferred.
