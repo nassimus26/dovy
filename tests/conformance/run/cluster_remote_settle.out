@@ -1,0 +1,7 @@
+running on b: 1
+stopped once the scope closed: true
+settled in under a second: true
+no tick since: true
+still running after 10 s: true
+waited out the lease: true
+stopped on b: true
