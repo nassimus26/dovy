@@ -2,13 +2,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The binary format of chapter 29.3: values, enums, collections and
-// nullables go through bytes and come back equal; the encoding is
+// nullables, and enums with fields, go through bytes and come back equal; the encoding is
 // canonical, and damaged bytes are an error, never a crash.
 import binary
 
 enum Color { Red, Green, Blue }
 
 value Point(x: Int, y: Int)
+
+enum Message {
+    Ping,
+    Move(to: Point, speed: f64),
+    Say(text: String, to: List<String>),
+    Batch(items: List<Message>, last: Point?),
+}
 
 value Shape(name: String, color: Color, points: List<Point>, tags: Set<String>, scale: Int, note: String?, sizes: Map<String, Int>, data: Bytes, live: Bool)
 
@@ -49,6 +56,22 @@ fun shapes() {
     print(roundTrip(maybe))
 }
 
+fun messages() {
+    let all: List<Message> = [
+        Message.Ping,
+        Message.Move(Point(3, -4), 1.5),
+        Message.Say("hi", ["a", "b"]),
+        Message.Batch([Message.Ping, Message.Batch([], null)], Point(1, 1)),
+    ]
+    for m in all {
+        print("${roundTrip(m)} ${binary.encode(m).hex()}")
+    }
+    match binary.decode<Message>(Bytes.of([u8(1), u8(6)])) {
+        Ok(_) -> print("decoded?")
+        Err(e) -> print(e.message)
+    }
+}
+
 fun damaged() {
     let good = binary.encode(Point(1000, 2000))
     for cut in [0, 1, good.count - 1] {
@@ -78,5 +101,6 @@ fun damaged() {
 fun main() {
     numbers()
     shapes()
+    messages()
     damaged()
 }

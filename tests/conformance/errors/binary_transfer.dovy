@@ -9,8 +9,11 @@ class Customer(name: String)
 
 value Order(item: String, customer: Customer)
 
+enum Event { Placed(by: Customer), Cancelled }
+
 fun main() {
     let c = Customer("ada")
     print(binary.encode(c).count)
     print(binary.encode(Order("pen", c)).count)
+    print(binary.encode(Event.Cancelled).count)
 }
