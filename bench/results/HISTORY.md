@@ -127,3 +127,9 @@ A third round of probes (a grid as a list of lists, sorting strings, a list of v
 What changed (4.3, 10.4, 27.4): a `mut fun` on a list that is an element of a list changes it where it is; a row read only to read one of its elements is lent; an innermost loop finds each row once and drops the index checks its first and last turn decide. `sorted()` on strings moves them within the list's block without counting any: the probe went from 0.47 s to about 0.12 s (C 0.18 s).
 
 Geometric means over sixteen programs: C 1.22x, Rust 1.30x, Go 1.72x.
+
+## 2026-12-11, format and words again after the short-string work
+
+`format` and `words` alone run again in every language and merged into `2026-12-11-languages-linux-x64.json`. `format`: Dovy 0.088 s (was 0.105 s), C 0.071 s (0.81x, was 0.73x), Rust 0.105 s (1.20x, was 0.88x), Go 1.72x. `words`: Dovy 0.064 s, C 0.051 s (0.80x), Rust 0.079 s (1.23x), Go 0.072 s (1.11x). The runtime copies texts of up to sixteen bytes as two words, searches for one byte by words to the end of the text, frees a string at its last release without changing its count, and releases a list of strings without the destruction work list (10.4). `format` at 300 000 lines: 479 M instructions before, 425 M after, C 352 M. Gates: format 1.31x (was 1.46x), words 1.27x (single limit 1.50x).
+
+Geometric means over sixteen programs: C 1.23x, Rust 1.34x, Go 1.75x.
