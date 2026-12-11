@@ -107,3 +107,13 @@ Not a run of the comparison. `words.map { it.upper() }.filter { it.startsWith("K
 ## 2026-12-11, words after the map and release changes
 
 `words` alone run again in every language and merged into `2026-12-11-languages-linux-x64.json`: Dovy 0.063 s (was 0.070 s), C 0.049 s (0.78x), Rust 0.067 s (1.06x), Go 0.063 s (1.00x), peak memory 31.9 MiB. The machine was noisier than for the run before (C was 0.046 s then); three runs gave C 0.75x, 0.78x and 0.84x of Dovy's time, and the middle one is published. Since the run before: a map replaces the value of a key it holds without counting the key, a string is freed at its last release without the destruction work list, ASCII case mapping reads eight bytes at a time, and `xs[i]` on a list parameter is lent (10.4, 10.12, 17.4, 28.3). Instructions at 300 000 words: 383 M to 324 M. Geometric means: C 1.30x, Rust 1.30x, Go 1.73x. Gate at two million words: 1.30x, 1.18x and 1.39x of the C reference over three runs, under the limit of 1.50x for the first time.
+
+## 2026-12-11, two programs added: matmul and format
+
+Probes outside the published set (sieve, mandelbrot, recursion, a matrix product on flat lists, text records) showed two gaps, which were closed and then added as benchmarks in all eight languages, merged into `2026-12-11-languages-linux-x64.json` (the other thirteen programs as before).
+
+`matmul` (500 by 500, three flat lists): Dovy 0.047 s, C 0.052 s (1.10x), Rust 0.049 s (1.04x), Go 1.58x, Java 2.57x. Before the change it was 3 times C's time: the inner loop kept an index check per element and did not vectorize. An innermost loop whose indices are its variable plus a value that stays the same is now tested once and written twice (27.4).
+
+`format` (a million lines `item-<i>:<n>` built, split, a field parsed): Dovy 0.105 s, C 0.077 s (0.73x), Rust 0.092 s (0.88x), Go 1.45x, PHP 1.50x, JavaScript 1.91x, Java 2.68x. Before: 2.2 times C. Integers are formatted by the runtime's own loop into the frame, and an interpolation joins its parts in one new string (17.4). What is left against C: a list and a string per field in `split`, where C reads the field in place.
+
+Geometric means over fifteen programs: C 1.24x, Rust 1.25x, Go 1.70x. Gates: matmul 1.01x, format 1.46x (single limit 1.50x). The machine was noisy for this run (spreads of 20% to 50% between the five runs).
