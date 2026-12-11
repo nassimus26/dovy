@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// closures.py translated: a `nonlocal` counter is a captured `var`; a
+// decorator is a function from function to function, applied where the
+// decorated function is named; a memoized recursive function keeps its
+// cache in a class that the recursion calls back into; `partial` and
+// default-argument lambdas capture their values; a generator driven by
+// `send` keeps its state in a class with one method per `send`.
+
+import compat.py
+
+fun counter(start: Int): (Int) -> Int {
+    var n = start
+    return { by ->
+        n += by
+        n
+    }
+}
+
+fun logged(name: String, calls: Log, f: (Int) -> Int): (Int) -> Int = { x ->
+    calls.names.add(name)
+    f(x)
+}
+
+class Log {
+    pub var names: List<String> = []
+}
+
+class Memo(let compute: (Memo, Int) -> Int) {
+    var cache: Map<Int, Int> = [:]
+
+    pub fun of(n: Int): Int {
+        if cache.containsKey(n) {
+            return cache[n] ?? 0
+        }
+        let v = compute(self, n)
+        cache[n] = v
+        return v
+    }
+}
+
+fun power(base: Int, exponent: Int): Int {
+    var r = 1
+    for _ in 0..<exponent {
+        r *= base
+    }
+    return r
+}
+
+class RunningMean {
+    var total = 0.0
+    var count = 0
+
+    pub fun send(x: f64): f64 {
+        total += x
+        count += 1
+        return total / f64(count)
+    }
+}
+
+fun compose(fs: List<(Int) -> Int>): (Int) -> Int = { x ->
+    var v = x
+    for f in fs.reversed() {
+        v = f(v)
+    }
+    v
+}
+
+fun main() {
+    let tick = counter(10)
+    let a = tick(1)
+    let b = tick(1)
+    let c = tick(5)
+    print("${a} ${b} ${c}")
+    let calls = Log()
+    let double = logged("double", calls, { x -> x * 2 })
+    let square = logged("square", calls, { x -> x * x })
+    let d = double(4)
+    let s = square(double(3))
+    print("${d} ${s} ${py.repr(calls.names)}")
+    let fib = Memo({ m, n -> if n < 2 { n } else { m.of(n - 1) + m.of(n - 2) } })
+    print(fib.of(60))
+    let cube = { x: Int -> power(x, exponent = 3) }
+    var cubes: List<Int> = []
+    for x in 0..<5 {
+        cubes.add(cube(x))
+    }
+    print(py.repr(cubes))
+    var adders: List<(Int) -> Int> = []
+    for k in 0..<3 {
+        adders.add({ x -> x + k })
+    }
+    print(py.repr(adders.map { it(10) }))
+    let mean = RunningMean()
+    print(py.repr([4.0, 8.0, 6.0, 2.0].map { mean.send(it) }))
+    let last = compose([double, { x -> x + 1 }])
+    print(last(4))
+}
