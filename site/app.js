@@ -184,6 +184,8 @@ const HINTS = {
   "quantized-dot": "The dot product of two lists of small integers (bytes), as used to compare compressed AI embeddings.",
   "simd-clamp": "Clamps every number of a long list to a range, with explicit vector instructions (SIMD).",
   "hashmap": "Counts pseudo-random integer keys in a hash map, then looks each one up: inserts, updates and lookups.",
+  "words": "Builds a long text, splits it into words, counts each word in a map and upper-cases them: everyday string work.",
+  "fannkuch": "Goes through every ordering of ten numbers and flips prefixes of each: tight loops over small arrays (a classic from the Benchmarks Game).",
   "sort": "Sorts a million records by a key, then a million integers.",
   "dispatch": "Sums the areas of a million shapes of three kinds through an interface: calls decided at run time.",
   "pipeline": "Runs a list through map, filter, map and fold with lambdas: the cost of a stream pipeline.",
