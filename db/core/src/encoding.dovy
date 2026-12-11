@@ -4,30 +4,10 @@
 // Byte encodings the engine shares: CRC-32C for checksums, variable-length
 // and fixed-width integers, and the order of internal keys.
 
-// CRC-32C (Castagnoli), the checksum of log records and table blocks.
-lazy let CRC_TABLE: List<Int> = crcTable()
-
-fun crcTable(): List<Int> {
-    var table = List<Int>()
-    for n in 0..<256 {
-        var c = n
-        for k in 0..<8 {
-            c = if (c & 1) != 0 { 0x82F63B78 ^ (c >> 1) } else { c >> 1 }
-        }
-        table.add(c)
-    }
-    return table
-}
-
+// CRC-32C (Castagnoli), the checksum of log records and table blocks,
+// computed by the runtime (`Bytes.crc32c`).
 // The CRC-32C of `data`, continuing from `seed`.
-pub fun crc32c(data: Bytes, seed: Int = 0): Int {
-    let table = CRC_TABLE
-    var c = seed ^ 0xFFFFFFFF
-    for i in 0..<data.count {
-        c = table[(c ^ Int(data[i])) & 0xFF] ^ (c >> 8)
-    }
-    return c ^ 0xFFFFFFFF
-}
+pub fun crc32c(data: Bytes, seed: Int = 0): Int = data.crc32c(seed)
 
 internal fun putVarint(out: ByteBuffer, v: Int) {
     var rest = v
