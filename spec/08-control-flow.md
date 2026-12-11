@@ -181,6 +181,8 @@ fun allCustomers(api: CrmApi) = seq {
 }
 ```
 
+**Status:** `seq { ... }` blocks are in: the block's elements have the type of the expected `Seq<T>`, written where it is used (`fun f(): Seq<Int> = seq { ... }`, `let s: Seq<Int> = seq { ... }`); `yield(x)` sends `x` to the consumer and parks until the next element is asked for; under an expected `Seq<T, E>` the block's value is a `Result<Unit, E>` (it ends with `Ok(())`), and an `Err`, by `?` or returned, ends the sequence. The block runs as a producer task that parks between elements, not yet as a state machine, so it captures what an `async` block may capture: no `var` of the enclosing function, and only values safe to share (`run/seq.dovy`, `errors/seq_blocks.dovy`). Not yet: the element type inferred from the `yield`s, and a `?` that needs no final `Ok(())`.
+
 Collection pipelines are eager by default, and release builds fuse them into one loop. `list.lazy()` gives a `Seq` whose `map` and `filter` run element by element. Concurrent stages, push-based streams, parallel pipelines and I/O streams are in [chapter 28](28-collections-and-streams.md).
 
 ---

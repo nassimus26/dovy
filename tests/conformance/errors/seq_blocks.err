@@ -1,0 +1,15 @@
+error: the type of the elements of this `seq` block is not known here
+ --> seq_blocks.dovy:8:19
+  |
+8 |     let unknown = seq {
+  |                   ^^^^^
+  |
+help: write the type of the sequence: `let s: Seq<Int> = seq { ... }`, or `fun f(): Seq<Int> = seq { ... }`
+error: a `seq` block cannot capture the `var` `count`: its producer runs beside the consumer
+  --> seq_blocks.dovy:12:29
+   |
+12 |     let counted: Seq<Int> = seq {
+   |                             ^^^^^
+   |
+help: copy it into a `let` first: `let countNow = count`
+error: could not compile `seq_blocks`: 2 errors

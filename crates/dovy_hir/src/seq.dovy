@@ -433,6 +433,24 @@ pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Ite
     }
 }
 
+/// `seq { ... }`: a sequence of the values the block gives with `yield(x)`
+/// (chapter 8.6),
+/// made as the consumer pulls them: the block runs until its next `yield`
+/// and parks there until the next element is asked for.
+///
+///     fun fibonacci(): Seq<Int> = seq {
+///         var (a, b) = (0, 1)
+///         while true {
+///             yield(a)
+///             (a, b) = (b, a + b)
+///         }
+///     }
+pub fun __seqBlock<T>(body: shared (Emitter<T>) -> Unit): Seq<T> = Seq<T>.produce(body)
+
+/// `seq { ... }` under an expected `Seq<T, E>`: the block's value is a
+/// `Result<Unit, E>`, and an `Err`, by `?` or returned, ends the sequence.
+pub fun __trySeqBlock<T, E>(body: shared (Emitter<T, E>) -> Result<Unit, E>): Seq<T, E> = Seq<T, E>.tryProduce(body)
+
 // One element of a produced sequence on its way to the consumer: a value,
 // a failure of the producer, or its error.
 value SeqItem<T, E>(item: T?, failure: String? = null, outcome: Result<Unit, E> = Ok(()))
