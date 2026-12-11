@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// dates.py translated: `date`, `time` and `datetime` are the `Date`,
+// `Time` and `DateTime` values of `time`; `timedelta(days=n)` on a date
+// is `plusDays(n)` and on a date-time a `Duration`; `weekday()` counts
+// from Monday as `dayOfWeek`'s position does; `strftime` and `strptime`
+// patterns become the patterns of chapter 17.6 (`%d %b %Y` is
+// `dd MMM yyyy`, `%A` is `EEEE`); a date difference's `.days` is
+// `daysUntil`; dates are `Ord`, so `sorted` and `min` work on them.
+
+import compat.py
+import time.{Date, DateTime, DayOfWeek, Time}
+
+fun main() {
+    let d = Date(2026, 12, 11)
+    print("${d.iso()} ${DayOfWeek.all.indexOf(d.dayOfWeek)} ${d.format("dd MMM yyyy")} ${d.format("EEEE")}")
+    print("${d.plusDays(30).iso()} ${d.plusDays(-345).iso()}")
+    print("${d.daysUntil(Date(2027, 1, 1))} ${Date(2028, 2, 29).dayOfYear}")
+    let t = DateTime(d, Time(14, 5, 9))
+    print("${t.iso()} ${(t + 10h + 1min).format("yyyy-MM-dd HH:mm")}")
+    let parsed = DateTime.parse("2026-03-15 08:30", "yyyy-MM-dd HH:mm") ?? t
+    print("${parsed.date.iso()} ${parsed.time.hour} ${parsed.time.minute}")
+    let deadlines = [Date(2027, 1, 5), Date(2026, 12, 24), Date(2027, 2, 1)]
+    let earliest = deadlines.min() ?? d
+    print("${py.repr(deadlines.sorted().map { it.iso() })} ${py.repr(earliest < d)}")
+}
