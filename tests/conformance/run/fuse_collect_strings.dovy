@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A chain of `map` and `filter` over strings builds its list in one loop
+// (chapter 28.5): what the last `map` gave moves into the list, and an
+// element that only passed filters is shared with the source.
+
+fun main() {
+    let words = "ka to Kato mi kare su KAli  née Ünder".split(" ")
+    print(words.map { it.upper() }.filter { it.startsWith("KA") })
+    print(words.filter { not it.isEmpty }.map { it.lower() })
+    print(words.filter { it.startsWith("k") }.filter { it.endsWith("e") })
+    print(words.map { it.trim() }.map { it.upper() }.filter { it.contains("N") }.map { it.lower() })
+    let kept = words.filter { it.lower() == it }.filter { not it.isEmpty }
+    print(kept.count)
+    print(kept)
+    print(words.count)
+    var total = 0
+    for _ in 0..<300 {
+        let ups = words.map { it.upper() }.filter { it.startsWith("K") }
+        total += ups.count + ups[0].byteCount
+    }
+    print(total)
+    let none: List<String> = []
+    print(none.map { it.upper() }.filter { it.isEmpty })
+}
