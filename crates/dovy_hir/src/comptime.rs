@@ -423,6 +423,29 @@ impl<'h> Interp<'h> {
                     }
                     V::Int(v as u64 as i64 as i128, IntTy::I64)
                 }
+                "__appendWords" => {
+                    let at_ = args.get(2).map_or(0, index);
+                    let count = args.get(3).map_or(0, index);
+                    let src = match &arg1 {
+                        Some(V::List(o)) => o.clone(),
+                        _ => Rc::new(Vec::new()),
+                    };
+                    let V::List(list) = &mut args[0] else { return self.fail(at, "a list method on something else") };
+                    let l = Rc::make_mut(list);
+                    for k in 0..count {
+                        let mut v: i128 = 0;
+                        for i in (0..8).rev() {
+                            let b =
+                                usize::try_from(at_ + 8 * k + i).ok().and_then(|i| src.get(i)).map_or(0, |b| match b {
+                                    V::Int(x, _) => *x & 0xFF,
+                                    _ => 0,
+                                });
+                            v = (v << 8) | b;
+                        }
+                        l.push(V::Int(v as u64 as i64 as i128, IntTy::I64));
+                    }
+                    V::Unit
+                }
                 "__appendBytes" => {
                     let from = args.get(2).map_or(0, index);
                     let until = args.get(3).map_or(0, index);

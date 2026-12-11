@@ -1283,6 +1283,38 @@ pub unsafe extern "C" fn dovy_rt_append_bytes(out: *mut u8, src: *const u8, from
     }
 }
 
+/// Add `count` little-endian 8-byte integers, read from the list of bytes
+/// `src` at byte `at`, at the end of the list block of `Int` `out`, which
+/// has room for them.
+///
+/// # Safety
+/// `out` is a list block of `i64` that nothing else uses, with room for
+/// `count` more; `src` is null or a list block of `u8` holding
+/// `at + 8 * count` bytes at least, and `0 <= at`, `0 <= count`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_append_words(out: *mut u8, src: *const u8, at: i64, count: i64) {
+    let n = count as usize;
+    if n == 0 || out.is_null() || src.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller: a count at 16, then the elements.
+    unsafe {
+        let len = out.add(16) as *mut i64;
+        let dst = out.add(32 + 8 * *len as usize);
+        let from = src.add(32 + at as usize);
+        if cfg!(target_endian = "little") {
+            core::ptr::copy_nonoverlapping(from, dst, 8 * n);
+        } else {
+            for k in 0..n {
+                let mut word = [0u8; 8];
+                word.copy_from_slice(core::slice::from_raw_parts(from.add(8 * k), 8));
+                (dst.add(8 * k) as *mut i64).write_unaligned(i64::from_le_bytes(word));
+            }
+        }
+        *len += count;
+    }
+}
+
 /// Compare two lists of bytes: -1, 0 or 1.
 ///
 /// # Safety

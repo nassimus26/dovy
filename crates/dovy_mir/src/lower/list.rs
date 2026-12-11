@@ -525,6 +525,22 @@ impl FnLower<'_, '_> {
                 });
                 Val::None
             }
+            // `out.__appendWords(src, at, count)` on a `List<Int>` with room:
+            // `count` little-endian 8-byte integers of the bytes `src` from
+            // `at` added at the end (`Bytes.readI64s`).
+            "__appendWords" => {
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let src = Operand::Copy(param(self, 0));
+                let at_ = Operand::Copy(param(self, 1));
+                let count = Operand::Copy(param(self, 2));
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::AppendWords),
+                    args: vec![p, src, at_, count],
+                });
+                Val::None
+            }
             // `bytes.__compareBytes(other)` on two `List<u8>`: -1, 0 or 1 as
             // the first comes before, with or after the second, byte by byte.
             "__compareBytes" => {
