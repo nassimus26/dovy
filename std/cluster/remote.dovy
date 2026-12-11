@@ -278,6 +278,55 @@ pub fun runRemote<R>(on: Cluster, node: Node, task: String, args: List<Bytes>): 
     }
 }
 
+// `on.parMap(items, placement) { item -> ... }` comes here: the nodes
+// are picked one item after the other, then every task is sent at once.
+pub fun parMapRemote<T, R>(on: Cluster, items: List<T>, placement: any Placement, task: String, args: List<Bytes>): Result<List<R>, RemoteError> {
+    var nodes: List<Node> = []
+    var sends: List<List<Bytes>> = []
+    for item in items {
+        nodes.add(placement.pick(on) ?? return Err(RemoteError(RemoteErrorKind.Unreachable, null, "no node fits the placement")))
+        var a = args
+        a.add(encodeArg(item))
+        sends.add(a)
+    }
+    var order: List<Int> = []
+    for i in 0..<items.count {
+        order.add(i)
+    }
+    let picked = nodes
+    let sent = sends
+    let results = order.parMap { i -> runRemote<R>(on, picked[i], task, sent[i]) }
+    var out: List<R> = []
+    for r in results {
+        out.add(r?)
+    }
+    return Ok(out)
+}
+
+// `on.race(nodes) { ... }` comes here.
+pub fun raceRemote<R>(on: Cluster, nodes: List<Node>, task: String, args: List<Bytes>): Result<R, RemoteError> {
+    let done = Channel<Result<R, RemoteError>>(nodes.count)
+    let scope = TaskScope()
+    for n in nodes {
+        scope.spawn { done.send(runRemote<R>(on, n, task, args)) }
+    }
+    var last: Result<R, RemoteError> = Err(RemoteError(RemoteErrorKind.Unreachable, null, "no nodes to race on"))
+    for _ in 0..<nodes.count {
+        let r = done.receive() ?? break
+        match r {
+            Ok(v) -> {
+                scope.close()
+                return Ok(v)
+            }
+            Err(e) -> {
+                last = Err(e)
+            }
+        }
+    }
+    scope.close()
+    return last
+}
+
 // `runRemote` for a task whose value is nothing.
 pub fun runRemoteUnit(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<Unit, RemoteError> {
     _ = sendTask(on, node, task, args)?

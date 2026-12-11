@@ -154,9 +154,13 @@ impl BodyCk<'_> {
             return self.error_expr(range);
         }
         let ExprKind::Call { args: cargs, .. } = self.kind(call).clone() else { return call };
-        let (Some(node), Some(mut block)) =
-            (cargs.iter().find(|(i, _)| *i == 0).map(|x| x.1), cargs.iter().find(|(i, _)| *i == 1).map(|x| x.1))
-        else {
+        // `run` and `spawn` take the node, `race` the nodes, `parMap` the
+        // items and the placement; the block comes last.
+        let method = self.cx.hir.funcs[f.0 as usize].name.rsplit('.').next().unwrap_or("").to_string();
+        let mapped = method == "parMap";
+        let last = if mapped { 2 } else { 1 };
+        let given: Vec<ExprId> = (0..last).filter_map(|k| cargs.iter().find(|(i, _)| *i == k).map(|x| x.1)).collect();
+        let (true, Some(mut block)) = (given.len() == last, cargs.iter().find(|(i, _)| *i == last).map(|x| x.1)) else {
             return call;
         };
         while let ExprKind::Lift(e) | ExprKind::Upcast(e) = self.kind(block) {
@@ -170,27 +174,43 @@ impl BodyCk<'_> {
             );
             return self.error_expr(range);
         };
-        if !params.is_empty() {
-            self.error(text.text_range(), "a remote task's block takes no parameters");
+        if params.len() != usize::from(mapped) {
+            let want = if mapped {
+                "a `parMap` block takes one parameter, the item"
+            } else {
+                "a remote task's block takes no parameters"
+            };
+            self.error(text.text_range(), want);
             return self.error_expr(range);
         }
         // `spawn` starts the task and lets its value go.
-        let detached = self.cx.hir.funcs[f.0 as usize].name.ends_with(".spawn");
-        let Some((_, block_ret)) = self.cx.hir.fn_of(self.ty(block)).map(|(p, r)| (p.len(), r)) else {
+        let detached = method == "spawn";
+        let Some((block_params, block_ret)) = self.cx.hir.fn_of(self.ty(block)).map(|(p, r)| (p.to_vec(), r)) else {
             return self.error_expr(range);
         };
+        let item = block_params.first().copied();
         let ret = if detached { Ty::Unit } else { block_ret };
         if ret == Ty::Error || block_ret == Ty::Error {
             return self.error_expr(range);
         }
         let pkg = self.cx.pkgs.names.iter().position(|n| n == "std.cluster");
         let items = pkg.map(|p| &self.cx.pkgs.items[p]);
-        let (Some(Item::Func(run)), Some(Item::Func(run_unit)), Some(Item::Func(spawn)), Some(Item::Func(encode))) = (
+        let (
+            Some(Item::Func(run)),
+            Some(Item::Func(run_unit)),
+            Some(Item::Func(spawn)),
+            Some(Item::Func(encode)),
+            Some(Item::Func(par_map)),
+            Some(Item::Func(race)),
+        ) = (
             items.and_then(|i| i.get("runRemote").copied()),
             items.and_then(|i| i.get("runRemoteUnit").copied()),
             items.and_then(|i| i.get("spawnRemote").copied()),
             items.and_then(|i| i.get("encodeArg").copied()),
-        ) else {
+            items.and_then(|i| i.get("parMapRemote").copied()),
+            items.and_then(|i| i.get("raceRemote").copied()),
+        )
+        else {
             return self.error_expr(range);
         };
         let Some(bind) = crate::web::alias(self.cx, self.file, "std.cluster") else {
@@ -232,6 +252,17 @@ impl BodyCk<'_> {
             decls.push_str(&format!("    let {}: {t} = {bind}.decodeArg<{t}>(__args[{i}])?\n", local.name));
             sent.push((*c, local.ty));
         }
+        if let Some(t) = item
+            && !crate::derive::transferable(&self.cx.hir, t)
+        {
+            let shown = self.show(t);
+            self.error_help(
+                text.text_range(),
+                format!("a `parMap` across machines cannot send `{shown}` items: they cannot cross machines"),
+                "map over values of the types of 29.3",
+            );
+            ok = false;
+        }
         if !crate::derive::transferable(&self.cx.hir, ret) {
             let shown = self.show(ret);
             self.error_help(
@@ -248,13 +279,21 @@ impl BodyCk<'_> {
         let r = self.show(ret);
         let n = sent.len();
         let r = if detached { self.show(block_ret) } else { r };
+        // A `parMap` task gets its item after the captured values.
+        let (sig, call_body, takes) = match item {
+            Some(t) => {
+                let t = self.show(t);
+                (format!("({t}) -> {r}"), format!("__body({bind}.decodeArg<{t}>(__args[{n}])?)"), n + 1)
+            }
+            None => (format!("() -> {r}"), "__body()".to_string(), n),
+        };
         let finish = if ret == Ty::Unit {
-            "    _ = __body()\n    return Ok(Bytes.empty())\n".to_string()
+            format!("    _ = {call_body}\n    return Ok(Bytes.empty())\n")
         } else {
-            format!("    return Ok({bind}.encodeArg(__body()))\n")
+            format!("    return Ok({bind}.encodeArg({call_body}))\n")
         };
         let source = format!(
-            "fun __remoteTask_{key}(__args: List<Bytes>): Result<Bytes, String> {{\n    if __args.count != {n} {{\n        return Err(\"incompatible: the task takes {n} values\")\n    }}\n{decls}    let __body: () -> {r} = {}\n{finish}}}\n",
+            "fun __remoteTask_{key}(__args: List<Bytes>): Result<Bytes, String> {{\n    if __args.count != {takes} {{\n        return Err(\"incompatible: the task takes {takes} values\")\n    }}\n{decls}    let __body: {sig} = {}\n{finish}}}\n",
             text.text()
         );
         let parse = dovy_syntax::parse(&source);
@@ -314,8 +353,17 @@ impl BodyCk<'_> {
         let list = self.alloc(ExprKind::ListLit(encoded), list_ty, range);
         let key = self.alloc(ExprKind::Lit(Lit::Str(key)), Ty::Str, range);
         let ty = self.ty(call);
-        let args = vec![(0, recv), (1, node), (2, key), (3, list)];
-        let (func, targs) = if detached {
+        let mut args = vec![(0, recv)];
+        for (k, e) in given.iter().enumerate() {
+            args.push((k + 1, *e));
+        }
+        args.push((args.len(), key));
+        args.push((args.len(), list));
+        let (func, targs) = if let Some(t) = item {
+            (par_map, vec![t, ret])
+        } else if method == "race" {
+            (race, vec![ret])
+        } else if detached {
             (spawn, Vec::new())
         } else if ret == Ty::Unit {
             (run_unit, Vec::new())

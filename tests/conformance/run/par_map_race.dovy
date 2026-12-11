@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `parMap` and `race` (chapter 11.2): `parMap` runs its block for each
+// element on fibers at once, at most `limit` at a time, and keeps the
+// order; `race` gives the first body to finish, cancels the other, and
+// fails only when both fail.
+fun slow(n: Int): Int {
+    sleep(Duration(10000000 * (5 - n % 5)))
+    return n * n
+}
+
+fun after(ms: Int, value: String): String {
+    sleep(Duration(ms * 1000000))
+    return value
+}
+
+fun broken(ms: Int, why: String): String {
+    sleep(Duration(ms * 1000000))
+    fail(why)
+}
+
+fun main() {
+    let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    print(xs.parMap { slow(it) })
+    print(xs.parMap(limit = 3) { slow(it) })
+    print(List<Int>().parMap { it + 1 })
+    print(race({ after(200, "slow") }, { after(10, "fast") }))
+    print(race({ broken(0, "broken") }, { after(20, "kept") }))
+    let f = catchFailure { race({ broken(0, "one") }, { broken(5, "two") }) }
+    match f {
+        Ok(v) -> print(v)
+        Err(e) -> print("failed: ${e.message}")
+    }
+}
