@@ -54,6 +54,12 @@ const FILES: &[(&str, &str, &str)] = &[
         include_str!("../../../std/cluster/consensus/service.dovy"),
     ),
     ("cluster.consensus", "cluster/consensus/wire.dovy", include_str!("../../../std/cluster/consensus/wire.dovy")),
+    (
+        "cluster.consensus",
+        "cluster/consensus/replicated.dovy",
+        include_str!("../../../std/cluster/consensus/replicated.dovy"),
+    ),
+    ("cluster.consensus", "cluster/consensus/lease.dovy", include_str!("../../../std/cluster/consensus/lease.dovy")),
     ("encoding.der", "encoding/der.dovy", include_str!("../../../std/encoding/der.dovy")),
     ("config", "config/config.dovy", include_str!("../../../std/config/config.dovy")),
     ("csv", "csv/csv.dovy", include_str!("../../../std/csv/csv.dovy")),
