@@ -164,6 +164,76 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
 
     override fun kvNode(): Int = node.id
 
+    // A table scan runs on the leader of each range the table's keys are
+    // in, at once, and only the rows that pass `ranges` come back. With
+    // writes of its own to the table, it runs here instead.
+    override fun kvTableScan(table: Table, select: List<Int>?, ranges: List<Range>): Result<(List<Row>, ScanStats), DbError>? {
+        let prefix = "${if table.storage == Storage.Rows { "R" } else { "C" }}/${table.name}/".bytes()
+        let end = after(prefix)
+        for (_, w) in writes {
+            if compareKeys(w.key, prefix) >= 0 and compareKeys(w.key, end) < 0 {
+                return null
+            }
+        }
+        var asks = List<TableScanRequest>()
+        for r in node.layout().ranges {
+            if overlaps(r, prefix, end) {
+                asks.add(TableScanRequest(r.id, if compareKeys(prefix, r.start) > 0 { prefix } else { r.start }, upper(end, r.end), table.name, table.columns, table.storage, select, ranges))
+            }
+        }
+        let answers = Channel<ScanPart>(capacity = asks.count + 1)
+        let scope = TaskScope()
+        let cluster = node
+        for i in 0..<asks.count {
+            let ask = asks[i]
+            scope.spawn {
+                answers.send(match cluster.callLeader(ask.range, "dovydb.tablescan", binary.encode(ask)) {
+                    Ok(bytes) -> ScanPart(i, bytes, null)
+                    Err(e) -> ScanPart(i, Bytes.empty(), e)
+                })
+            }
+        }
+        var parts = List<Bytes?>()
+        for _ in 0..<asks.count {
+            parts.add(null)
+        }
+        var failure: DbError? = null
+        for _ in 0..<asks.count {
+            let part = answers.receive() ?? break
+            if part.error != null {
+                failure = part.error
+            }
+            parts[part.index] = part.bytes
+        }
+        scope.join()
+        scope.close()
+        let f = failure
+        if f != null {
+            return Err(f)
+        }
+        var rows = List<Row>()
+        var read = 0
+        var skipped = 0
+        var delta = 0
+        for i in 0..<asks.count {
+            let ask = asks[i]
+            let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
+            let reply = binary.decode<TableScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            if reply.error != "" {
+                return Err(DbError(DbErrorKind.Io, reply.error))
+            }
+            // The whole span was read, whatever rows passed.
+            var marks = spans.remove(ask.range) ?? []
+            marks.add(SpanMark(ask.start, ask.end, reply.at))
+            spans[ask.range] = marks
+            rows.addAll(reply.rows)
+            read += reply.stats.chunksRead
+            skipped += reply.stats.chunksSkipped
+            delta += reply.stats.deltaRows
+        }
+        return Ok((rows, ScanStats(read, skipped, delta)))
+    }
+
     // As a `StoreTxn`, it runs SQL sessions. Every transaction across
     // ranges is serializable and takes no locks: the rows a statement
     // locks are rows it read, so a concurrent write to them makes one of

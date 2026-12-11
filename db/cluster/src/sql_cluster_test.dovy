@@ -155,3 +155,43 @@ test "a gateway node that holds no range serves SQL over the others" {
     g.close()
     stop(r)
 }
+
+test "a filtered query over a table split across ranges runs on the ranges' leaders" {
+    let r = ring("pushdown")
+    let a = Session(r.dbs[0])
+    ok(a, "create table nums (n int, sq int)")
+    ok(a, "create table nums_col (n int) with (storage = columns)")
+    var i = 0
+    while i < 120 {
+        ok(a, "insert into nums values ($i, ${i * i})")
+        ok(a, "insert into nums_col values ($i)")
+        i += 1
+    }
+    // The table's rows in three ranges.
+    let mid = r.dbs[0].begin().scan("R/nums/".bytes(), "R/nums0".bytes()).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(mid[40].key).id, mid[40].key).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(mid[80].key).id, mid[80].key).must()
+    let b = Session(r.dbs[2])
+    var want = 0
+    for x in 30..89 {
+        want += x * x
+    }
+    assert q(b, "select count(*), sum(sq) from nums where n >= 30 and n < 90") == ["60|$want"]
+    assert q(b, "select n from nums where n > 117 order by n") == ["118", "119"]
+    assert q(b, "select count(*) from nums_col where n < 10") == ["10"]
+    // With writes of its own to the table, a block sees them.
+    ok(b, "begin")
+    ok(b, "insert into nums values (500, 0)")
+    assert q(b, "select count(*) from nums where n > 100") == ["20"]
+    ok(b, "rollback")
+    // Two blocks that each read a filtered span and write: one fails.
+    ok(a, "begin")
+    ok(b, "begin")
+    assert q(a, "select count(*) from nums where n < 5") == ["5"]
+    assert q(b, "select count(*) from nums where n < 5") == ["5"]
+    ok(a, "insert into nums values (-1, 1)")
+    ok(b, "insert into nums values (-2, 4)")
+    let codes = [code(a, "commit"), code(b, "commit")]
+    assert codes.countWhere({ it == "ok" }) == 1
+    stop(r)
+}

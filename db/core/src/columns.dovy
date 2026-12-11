@@ -106,6 +106,13 @@ pub trait Kv {
     fun kvNode(): Int {
         return 0
     }
+
+    // A scan of `table` run where its rows are, when the store can (a
+    // cluster runs it on each range's leader and gets only the rows that
+    // pass `ranges`); null runs it here over `kvScan`.
+    fun kvTableScan(table: Table, select: List<Int>?, ranges: List<Range>): Result<(List<Row>, ScanStats), DbError>? {
+        return null
+    }
 }
 
 pub const ID_STRIDE: Int = 4096
@@ -654,6 +661,10 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // `ranges`, with only the columns `select` names (all when null), in
     // the order of row ids within the delta and the chunks.
     pub fun scan(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = []): Result<(List<Row>, ScanStats), DbError> {
+        let pushed = kv.kvTableScan(self, select, ranges)
+        if pushed != null {
+            return pushed
+        }
         if columns.all({ it.sealing == Sealing.Plain }) {
             return scanStored(kv, select, ranges)
         }
