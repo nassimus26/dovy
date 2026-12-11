@@ -56,9 +56,48 @@
     </div>
   </nav>
 </header>
-<main class="doc wrap">
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html" aria-current="page">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Security and cryptography</h1>
-<p>Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked <code>@Hidden</code> never appear in logs, <code>print</code> or error messages. For the rest, the standard library has modern cryptography and TLS, and the toolchain signs and describes what it builds.</p>
+<p class="hero-lead">Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked <code>@Hidden</code> never appear in logs, <code>print</code> or error messages. For the rest, the standard library has modern cryptography and TLS, and the toolchain signs and describes what it builds.</p>
+</header>
 <h2 id="cryptography">Cryptography</h2>
 <p>The <code>crypto</code> package is a binding to AWS-LC, a widely reviewed library: Dovy never implements its own primitives.</p>
 <div class="table"><table>
@@ -96,8 +135,19 @@ let mac = crypto.hmac("key".bytes(), "message".bytes())</code></pre></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a href="16-distributed-systems.html">← Distributed systems</a><a href="index.html">All</a><a href="18-performance.html">Performance →</a></nav>
+<nav class="pager"><a class="prev" href="16-distributed-systems.html"><small>Previous</small>Distributed systems</a><a class="next" href="18-performance.html"><small>Next</small>Performance</a></nav>
 </main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#cryptography">Cryptography</a></li>
+<li><a href="#tls">TLS</a></li>
+<li><a href="#signed-builds-and-bills-of-materials">Signed builds and bills of materials</a></li>
+<li><a href="#dependencies">Dependencies</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
 <footer class="foot">
   <div class="wrap foot-grid">
     <div>
