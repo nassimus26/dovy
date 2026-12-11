@@ -52,6 +52,13 @@ geomean = 1.05
 single = 1.05
 phase = 2
 
+# Whole small programs, each mixing what the kernels above take one at a
+# time: text, maps, objects, calls nobody can resolve early, floats.
+[suites.apps]
+geomean = 1.1
+single = 1.5
+phase = 2
+
 [[bench]]
 name = "nbody"
 suite = "general"
@@ -287,6 +294,42 @@ dir = "autovec/int_sum"
 size = 1000000
 quick_size = 1000
 compare_size = 2000000
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "interpreter"
+suite = "apps"
+dir = "apps/interpreter"
+size = 100000
+quick_size = 100
+compare_size = 30000
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "raytracer"
+suite = "apps"
+dir = "apps/raytracer"
+size = 1500
+quick_size = 40
+compare_size = 500
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "f64", relative = 1e-9 }
+
+[[bench]]
+name = "logs"
+suite = "apps"
+dir = "apps/logs"
+size = 2000000
+quick_size = 1000
+compare_size = 500000
 metric = "wall-time"
 unit = "s"
 start = "cold"
