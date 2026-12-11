@@ -20,6 +20,7 @@ mod lsp;
 mod migrate;
 mod openapi;
 mod project;
+mod proto;
 mod pystubs;
 mod python;
 mod sbom;

@@ -1,0 +1,343 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Protocol Buffers wire format (chapter 24.5), which the code that
+// `import proto` generates writes and reads: a message is a list of fields,
+// each a tag (field number and wire type) and a value. Integers are
+// variable-length (negative `int32` and `int64` as ten bytes), `sint`
+// fields zigzag-encoded, and strings, bytes, messages and packed lists
+// length-delimited.
+
+pub const VARINT: Int = 0
+pub const FIXED64: Int = 1
+pub const DELIMITED: Int = 2
+pub const FIXED32: Int = 5
+
+pub value ProtoError(pub reason: String) : Error {
+    pub get message: String = "cannot decode the message: $reason"
+}
+
+// Writes the fields of one message. A proto3 field equal to its default is
+// left out, unless `always` (fields with presence: `optional`, `oneof`).
+pub class ProtoWriter() {
+    internal let out = ByteBuffer()
+
+    pub fun toBytes(): Bytes = out.toBytes()
+
+    internal fun varint(v: Int) {
+        var n = v
+        while true {
+            if n >= 0 and n < 128 {
+                out.add(u8(n))
+                return
+            }
+            out.add(u8((n & 127) | 128))
+            // A logical shift: negative numbers take ten bytes.
+            n = (n >> 7) & 0x01FFFFFFFFFFFFFF
+        }
+    }
+
+    internal fun tag(field: Int, wire: Int) {
+        varint((field << 3) | wire)
+    }
+
+    pub fun int(field: Int, v: Int, always: Bool = false) {
+        if v != 0 or always {
+            tag(field, VARINT)
+            varint(v)
+        }
+    }
+
+    pub fun sint(field: Int, v: Int, always: Bool = false) {
+        if v != 0 or always {
+            tag(field, VARINT)
+            varint((v << 1) ^ (v >> 63))
+        }
+    }
+
+    pub fun bool(field: Int, v: Bool, always: Bool = false) {
+        if v or always {
+            tag(field, VARINT)
+            varint(if v { 1 } else { 0 })
+        }
+    }
+
+    pub fun fixed32(field: Int, v: Int, always: Bool = false) {
+        if v != 0 or always {
+            tag(field, FIXED32)
+            out.addU32(v & 0xFFFFFFFF)
+        }
+    }
+
+    pub fun fixed64(field: Int, v: Int, always: Bool = false) {
+        if v != 0 or always {
+            tag(field, FIXED64)
+            out.addI64(v)
+        }
+    }
+
+    pub fun float(field: Int, v: f64, always: Bool = false) {
+        if v != 0.0 or always {
+            tag(field, FIXED32)
+            out.addU32(__f32Bits(f32(v)) & 0xFFFFFFFF)
+        }
+    }
+
+    pub fun double(field: Int, v: f64, always: Bool = false) {
+        if v != 0.0 or always {
+            tag(field, FIXED64)
+            out.addI64(__f64Bits(v))
+        }
+    }
+
+    pub fun string(field: Int, v: String, always: Bool = false) {
+        if v.byteCount > 0 or always {
+            bytes(field, v.bytes(), true)
+        }
+    }
+
+    pub fun bytes(field: Int, v: Bytes, always: Bool = false) {
+        if v.count > 0 or always {
+            tag(field, DELIMITED)
+            varint(v.count)
+            out.addBytes(v)
+        }
+    }
+
+    // A message field, written whenever it is present, even empty.
+    pub fun message(field: Int, v: Bytes) {
+        bytes(field, v, true)
+    }
+
+    // Packed repeated scalars: one length-delimited run.
+    pub fun ints(field: Int, vs: List<Int>) {
+        if vs.isEmpty {
+            return
+        }
+        let w = ProtoWriter()
+        for v in vs {
+            w.varint(v)
+        }
+        bytes(field, w.toBytes(), true)
+    }
+
+    pub fun sints(field: Int, vs: List<Int>) {
+        ints(field, vs.map { v -> (v << 1) ^ (v >> 63) })
+    }
+
+    pub fun bools(field: Int, vs: List<Bool>) {
+        ints(field, vs.map { v -> if v { 1 } else { 0 } })
+    }
+
+    pub fun fixed32s(field: Int, vs: List<Int>) {
+        if vs.isEmpty {
+            return
+        }
+        let w = ProtoWriter()
+        for v in vs {
+            w.out.addU32(v & 0xFFFFFFFF)
+        }
+        bytes(field, w.toBytes(), true)
+    }
+
+    pub fun fixed64s(field: Int, vs: List<Int>) {
+        if vs.isEmpty {
+            return
+        }
+        let w = ProtoWriter()
+        for v in vs {
+            w.out.addI64(v)
+        }
+        bytes(field, w.toBytes(), true)
+    }
+
+    pub fun floats(field: Int, vs: List<f64>) {
+        fixed32s(field, vs.map { v -> __f32Bits(f32(v)) })
+    }
+
+    pub fun doubles(field: Int, vs: List<f64>) {
+        fixed64s(field, vs.map { v -> __f64Bits(v) })
+    }
+}
+
+// Reads the fields of one message: `next()` gives each field's tag, and
+// the method for the field's type reads its value.
+pub class ProtoReader(data: Bytes) {
+    internal var at: Int = 0
+
+    pub fun more(): Bool = at < data.count
+
+    internal fun byte(): Result<Int, ProtoError> {
+        if at >= data.count {
+            return Err(ProtoError("the data ends inside a field"))
+        }
+        at += 1
+        return Ok(Int(data[at - 1]))
+    }
+
+    internal fun varint(): Result<Int, ProtoError> {
+        var v = 0
+        var shift = 0
+        while true {
+            let b = byte()?
+            if shift > 63 {
+                return Err(ProtoError("a number of more than ten bytes"))
+            }
+            v = v | ((b & 127) << shift)
+            if b < 128 {
+                return Ok(v)
+            }
+            shift += 7
+        }
+        return Ok(v)
+    }
+
+    internal fun take(n: Int): Result<Bytes, ProtoError> {
+        if n < 0 or n > data.count - at {
+            return Err(ProtoError("a length of $n is more than the data left"))
+        }
+        let b = data.slice(at, at + n)
+        at += n
+        return Ok(b)
+    }
+
+    // The next field's tag: its number is `tag >> 3`.
+    pub fun next(): Result<Int, ProtoError> {
+        let t = varint()?
+        if t >> 3 == 0 {
+            return Err(ProtoError("a field numbered 0"))
+        }
+        return Ok(t)
+    }
+
+    internal fun expect(tag: Int, wire: Int): Result<Unit, ProtoError> {
+        if tag & 7 != wire {
+            return Err(ProtoError("field ${tag >> 3} has wire type ${tag & 7}, not $wire"))
+        }
+        return Ok(Unit)
+    }
+
+    pub fun int(tag: Int): Result<Int, ProtoError> {
+        expect(tag, VARINT)?
+        return varint()
+    }
+
+    // An `int32`: the low 32 bits, signed.
+    pub fun int32(tag: Int): Result<Int, ProtoError> {
+        let v = int(tag)? & 0xFFFFFFFF
+        return Ok(if v >= 0x80000000 { v - 0x100000000 } else { v })
+    }
+
+    pub fun uint32(tag: Int): Result<Int, ProtoError> = Ok(int(tag)? & 0xFFFFFFFF)
+
+    pub fun sint(tag: Int): Result<Int, ProtoError> = Ok(unzigzag(int(tag)?))
+
+    pub fun bool(tag: Int): Result<Bool, ProtoError> = Ok(int(tag)? != 0)
+
+    pub fun fixed32(tag: Int): Result<Int, ProtoError> {
+        expect(tag, FIXED32)?
+        return Ok((take(4)?).readU32(0))
+    }
+
+    pub fun sfixed32(tag: Int): Result<Int, ProtoError> {
+        expect(tag, FIXED32)?
+        return Ok((take(4)?).readI32(0))
+    }
+
+    pub fun fixed64(tag: Int): Result<Int, ProtoError> {
+        expect(tag, FIXED64)?
+        return Ok((take(8)?).readI64(0))
+    }
+
+    pub fun float(tag: Int): Result<f64, ProtoError> = Ok(f64(__f32FromBits(fixed32(tag)?)))
+
+    pub fun double(tag: Int): Result<f64, ProtoError> = Ok(__f64FromBits(fixed64(tag)?))
+
+    pub fun bytes(tag: Int): Result<Bytes, ProtoError> {
+        expect(tag, DELIMITED)?
+        let n = varint()?
+        return take(n)
+    }
+
+    pub fun string(tag: Int): Result<String, ProtoError> {
+        let b = bytes(tag)?
+        return match b.decodeUtf8() {
+            null -> Err(ProtoError("field ${tag >> 3} is not UTF-8"))
+            s -> Ok(s)
+        }
+    }
+
+    // A message field's bytes, for the message's own `decode`.
+    pub fun message(tag: Int): Result<Bytes, ProtoError> = bytes(tag)
+
+    // Repeated varints, packed or one at a time.
+    pub fun ints(tag: Int): Result<List<Int>, ProtoError> {
+        if tag & 7 == VARINT {
+            return Ok([varint()?])
+        }
+        let r = ProtoReader(bytes(tag)?)
+        var out = List<Int>()
+        while r.more() {
+            out.add(r.varint()?)
+        }
+        return Ok(out)
+    }
+
+    pub fun int32s(tag: Int): Result<List<Int>, ProtoError> =
+        Ok((ints(tag)?).map { v -> if v & 0xFFFFFFFF >= 0x80000000 { (v & 0xFFFFFFFF) - 0x100000000 } else { v & 0xFFFFFFFF } })
+
+    pub fun uint32s(tag: Int): Result<List<Int>, ProtoError> = Ok((ints(tag)?).map { v -> v & 0xFFFFFFFF })
+
+    pub fun sints(tag: Int): Result<List<Int>, ProtoError> = Ok((ints(tag)?).map { v -> unzigzag(v) })
+
+    pub fun bools(tag: Int): Result<List<Bool>, ProtoError> = Ok((ints(tag)?).map { v -> v != 0 })
+
+    internal fun fixedRun(tag: Int, wire: Int, size: Int): Result<List<Bytes>, ProtoError> {
+        if tag & 7 == wire {
+            return Ok([take(size)?])
+        }
+        let b = bytes(tag)?
+        if b.count % size != 0 {
+            return Err(ProtoError("a packed field ${tag >> 3} of ${b.count} bytes"))
+        }
+        var out = List<Bytes>()
+        var i = 0
+        while i < b.count {
+            out.add(b.slice(i, i + size))
+            i += size
+        }
+        return Ok(out)
+    }
+
+    pub fun fixed32s(tag: Int): Result<List<Int>, ProtoError> = Ok((fixedRun(tag, FIXED32, 4)?).map { b -> b.readU32(0) })
+
+    pub fun sfixed32s(tag: Int): Result<List<Int>, ProtoError> = Ok((fixedRun(tag, FIXED32, 4)?).map { b -> b.readI32(0) })
+
+    pub fun fixed64s(tag: Int): Result<List<Int>, ProtoError> = Ok((fixedRun(tag, FIXED64, 8)?).map { b -> b.readI64(0) })
+
+    pub fun floats(tag: Int): Result<List<f64>, ProtoError> =
+        Ok((fixedRun(tag, FIXED32, 4)?).map { b -> f64(__f32FromBits(b.readU32(0))) })
+
+    pub fun doubles(tag: Int): Result<List<f64>, ProtoError> =
+        Ok((fixedRun(tag, FIXED64, 8)?).map { b -> __f64FromBits(b.readI64(0)) })
+
+    // Passes over a field this message does not know.
+    pub fun skip(tag: Int): Result<Unit, ProtoError> {
+        let wire = tag & 7
+        if wire == VARINT {
+            _ = varint()?
+        } else if wire == FIXED64 {
+            _ = take(8)?
+        } else if wire == DELIMITED {
+            let n = varint()?
+            _ = take(n)?
+        } else if wire == FIXED32 {
+            _ = take(4)?
+        } else {
+            return Err(ProtoError("wire type $wire of field ${tag >> 3} is not read"))
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun unzigzag(z: Int): Int = ((z >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (0 - (z & 1))

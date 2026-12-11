@@ -246,7 +246,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.2 Serialization | run/csv.dovy, run/json.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy |
 | 24.3 Configuration | run/config.dovy |
 | 24.4 Dependency injection | run/inject.dovy, run/inject_profiles.dovy, errors/inject.dovy, errors/inject_profiles.dovy |
-| 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, run/openapi.dovy, run/openapi_import.dovy, errors/controllers.dovy |
+| 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, run/openapi.dovy, run/openapi_import.dovy, run/proto_messages.dovy, errors/controllers.dovy |
 | 24.6 Databases | run/object_mapping.dovy, run/paging.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
 | 24.8 Observability | run/observability.dovy, run/otel_export.dovy, run/wrapping.dovy |
