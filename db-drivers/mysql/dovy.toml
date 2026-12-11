@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The MySQL and MariaDB driver (chapter 24.6): the client/server protocol
+# over TCP and TLS, caching_sha2 and native passwords, a pool shared by
+# fibers. A `sql.Driver`.
+[package]
+name = "mysql"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+

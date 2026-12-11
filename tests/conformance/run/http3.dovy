@@ -7,7 +7,7 @@
 
 import http.{Router, Response, Header, Http3Connection}
 import http
-import tls.{TlsConfig, TlsServerConfig, TrustStore, Certificate}
+import net.tls.{TlsConfig, TlsServerConfig, TrustStore, Certificate}
 import crypto.{SigningKey, SignatureAlgorithm}
 
 fun hex(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()

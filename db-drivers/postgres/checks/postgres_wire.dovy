@@ -17,7 +17,7 @@ import postgres
 import postgres.{Config, TlsMode}
 import sql
 import sql.{Crud, Migration, SqlValue, MemoryDriver, DbError, DbErrorKind}
-import tls.{TlsStream, TlsConfig, TlsServerConfig, TrustStore, Certificate}
+import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TrustStore, Certificate}
 
 @Table("todos")
 value Todo(@Id(generated = true) id: Int, title: String, done: Bool, score: f64? = null)

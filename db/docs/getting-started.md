@@ -50,7 +50,7 @@ t.commit()?
 ```kotlin
 import dovydb.*
 import dovydb_server.*
-import tls.{TlsServerConfig}
+import net.tls.{TlsServerConfig}
 
 let db = Database.open("data")?
 let server = PgServer.start(db, host = "0.0.0.0", port = 5432,

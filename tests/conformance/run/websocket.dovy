@@ -6,7 +6,7 @@
 // same over TLS with `wss`.
 
 import http.{Server, Router, WebSocket, WsMessage, HttpError, base64Encode}
-import tls.{TlsServerConfig, TlsConfig, TrustStore}
+import net.tls.{TlsServerConfig, TlsConfig, TrustStore}
 import crypto.{SigningKey, SignatureAlgorithm}
 
 fun hex(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()

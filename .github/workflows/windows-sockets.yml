@@ -16,9 +16,7 @@ on:
       - crates/dovy_cli/build.rs
       - crates/dovy_cli/src/link.rs
       - std/net/**
-      - std/tls/**
       - std/http/**
-      - std/quic/**
       - tests/conformance/run/net_*
       - tests/conformance/run/tls*
       - tests/conformance/run/http*

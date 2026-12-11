@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The MySQL and MariaDB driver (chapters 17 and 24.6), written in Dovy
+// The MySQL and MariaDB driver (chapter 24.6), a package of the `db-drivers` group, written in Dovy
 // over their client/server protocol: TLS when the server offers it or the
 // configuration requires it; `caching_sha2_password` (MySQL 8's default,
 // with the full exchange over TLS) and `mysql_native_password` (MariaDB's),
@@ -20,7 +20,7 @@ import crypto
 import crypto.legacy
 import crypto.x509
 import net.{TcpStream}
-import tls.{TlsConfig}
+import net.tls.{TlsConfig}
 import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}
 
 // When to use TLS.

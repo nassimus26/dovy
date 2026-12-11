@@ -6,8 +6,8 @@
 // the document's fields, MongoDB's operators and the parameters' types.
 // The first two methods are right; each of the others has one mistake.
 
-import docs
-import docs.{DocumentRepository}
+import mongo.docs
+import mongo.docs.{DocumentRepository}
 import mongo
 
 value Author(name: String, country: String)

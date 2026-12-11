@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The PostgreSQL driver (chapters 17 and 24.6), written in Dovy over the
+// The PostgreSQL driver (chapter 24.6), a package of the `db-drivers` group, written in Dovy over the
 // frontend/backend protocol 3.0: TLS when the server offers it or the
 // configuration requires it, SCRAM-SHA-256 or a cleartext password,
 // statements prepared once per connection and run with the extended
@@ -18,7 +18,7 @@
 // learns the columns' types, and every other type use the text format.
 
 import net.{TcpStream}
-import tls.{TlsConfig}
+import net.tls.{TlsConfig}
 import sql
 import crypto.legacy
 import sql.{Database, Driver, DbError, DbErrorKind, Exec, Rows, SqlValue}

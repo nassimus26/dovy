@@ -5,7 +5,7 @@
 // a server that runs each connection on a fiber of its own, and a client.
 
 import net.{TcpStream, TcpListener, NetError}
-import tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError}
+import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError}
 
 internal fun tlsFailure(e: TlsError): HttpError = HttpError(HttpErrorKind.Network, e.message)
 

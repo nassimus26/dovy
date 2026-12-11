@@ -6,8 +6,8 @@
 // session names what was negotiated as registry values and describes the
 // chain, which `x509.verify` then trusts or not, saying why.
 
-import tls.{TlsStream, TlsServerConfig, TlsError}
-import tls
+import net.tls.{TlsStream, TlsServerConfig, TlsError}
+import net.tls
 import crypto.{SigningKey, SignatureAlgorithm}
 import crypto.x509
 import net.{TcpListener, TcpStream}

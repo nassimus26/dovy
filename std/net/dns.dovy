@@ -11,7 +11,7 @@
 // a plain transport is reported apart, as `upstreamAuthenticated`.
 
 import net.{UdpSocket, TcpStream, NetError}
-import tls.{TlsStream, TlsConfig}
+import net.tls.{TlsStream, TlsConfig}
 import http.{Client, Headers}
 import crypto
 import crypto.legacy

@@ -6,7 +6,7 @@
 // HTTP/1.1 or on an HTTP/2 stream, and a client that reads them.
 
 import net.{TcpStream}
-import tls.{TlsStream, TlsConfig}
+import net.tls.{TlsStream, TlsConfig}
 
 // One event: its type (`message` unless the server named one), its data,
 // and the id the server gave it, if any.
