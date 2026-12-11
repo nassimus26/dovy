@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Channels across machines (chapter 29.7): a channel owned by one node,
+// with ends on the others. A producer on another node parks while the
+// owner's buffer is full, so the consumer sets the pace; items from one
+// producer arrive in order; a normal close ends the loops, and a lost
+// owner is told apart from it by `closedBy` and `receiveResult`.
+import cluster
+import cluster.{ChannelClose, RemoteErrorKind, Simulation}
+
+value Order(pub id: Int, pub item: String)
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+
+    // Owned by `a`, with room for 4 orders; `b` produces, `a` consumes.
+    let orders = cluster.channel<Order>(a, "orders", capacity = 4)
+    let producer = async {
+        let out = cluster.openChannel<Order>(b, "orders").ok() ?? fail("open on b")
+        for i in 1..20 {
+            out.send(Order(i, "item$i"))
+        }
+        out.close()
+        print(out.owner.id == a.node.id)
+    }
+    sleep(Duration(200000000))
+    // The buffer is full and the producer waits: nothing was lost.
+    var ids: List<Int> = []
+    while ids.count < 20 {
+        let o = orders.receive() ?? break
+        ids.add(o.id)
+    }
+    await producer
+    var expected: List<Int> = []
+    for i in 1..20 {
+        expected.add(i)
+    }
+    print(ids == expected)
+
+    // A consumer on another node; the owner closes after sending.
+    let done = cluster.channel<String>(c, "done", capacity = 2)
+    let reader = async {
+        let input = cluster.openChannel<String>(a, "done").ok() ?? fail("open on a")
+        var got: List<String> = []
+        for s in input {
+            got.add(s)
+        }
+        "${got} ${input.closedBy() == ChannelClose.Normal}"
+    }
+    for s in ["x", "y", "z"] {
+        done.send(s)
+    }
+    done.close()
+    print(await reader)
+    print(done.trySend("late"))
+
+    // A lost owner is not the end of the data.
+    let feed = cluster.channel<Int>(c, "feed", capacity = 8)
+    feed.send(1)
+    let end = cluster.openChannel<Int>(b, "feed").ok() ?? fail("open feed")
+    print(end.receive())
+    sim.crash(2)
+    match end.receiveResult() {
+        Ok(x) -> print("received $x?")
+        Err(e) -> print("${e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable} ${end.closedBy() == ChannelClose.NodeLost}")
+    }
+    match end.sendResult(2) {
+        Ok(_) -> print("sent?")
+        Err(e) -> print(e.isTransient)
+    }
+    match cluster.openChannel<Int>(a, "missing") {
+        Ok(_) -> print("found?")
+        Err(e) -> print(e.kind == RemoteErrorKind.Gone)
+    }
+    sim.close()
+}
