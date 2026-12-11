@@ -68,6 +68,8 @@ fun main(): Result<Unit, HttpError> {
     show(g.execute("{ broken }"))
     show(g.execute("{ todos { nope } }"))
     show(g.execute("{ todos { id }"))
+    show(g.execute("{ todos { author { name } } }", maxDepth = 2))
+    show(g.execute("{ a: todos { id } b: todos { id } }", maxCost = 3))
     print(TodoGraph.graphqlSchema())
     let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
     let serving = async { server.serve(g.graphqlRouter(), connections = 2) }

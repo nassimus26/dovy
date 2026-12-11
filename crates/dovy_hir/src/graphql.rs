@@ -114,7 +114,7 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
     );
     crate::derive::add_member(cx, id, file, at, "__gql_field", &text, false);
     let execute = format!(
-        "/// Runs a GraphQL request against this class's fields (24.5).\npub fun execute(query: String, variables: {json}.JsonValue = {json}.JsonValue.Null, operationName: String? = null): {json}.JsonValue {{\n    let op = match {gql}.prepare(query, variables, operationName) {{\n        Ok(o) -> o\n        Err(e) -> return {gql}.result(null, [e])\n    }}\n    var data = List<{json}.JsonMember>()\n    var errors = List<{gql}.GraphQLFailure>()\n    for s in op.fields {{\n        match __gql_field(op.kind, s, s.alias) {{\n            Ok(v) -> data.add({json}.JsonMember(s.alias, v))\n            Err(e) -> {{\n                data.add({json}.JsonMember(s.alias, {json}.JsonValue.Null))\n                errors.add(e)\n            }}\n        }}\n    }}\n    return {gql}.result(data, errors)\n}}\n"
+        "/// Runs a GraphQL request against this class's fields (24.5).\npub fun execute(query: String, variables: {json}.JsonValue = {json}.JsonValue.Null, operationName: String? = null, maxDepth: Int = 15, maxCost: Int = 1000): {json}.JsonValue {{\n    let op = match {gql}.prepare(query, variables, operationName, maxDepth, maxCost) {{\n        Ok(o) -> o\n        Err(e) -> return {gql}.result(null, [e])\n    }}\n    var data = List<{json}.JsonMember>()\n    var errors = List<{gql}.GraphQLFailure>()\n    for s in op.fields {{\n        match __gql_field(op.kind, s, s.alias) {{\n            Ok(v) -> data.add({json}.JsonMember(s.alias, v))\n            Err(e) -> {{\n                data.add({json}.JsonMember(s.alias, {json}.JsonValue.Null))\n                errors.add(e)\n            }}\n        }}\n    }}\n    return {gql}.result(data, errors)\n}}\n"
     );
     crate::derive::add_member(cx, id, file, at, "execute", &execute, false);
     let sdl = format!(
@@ -124,11 +124,11 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
     );
     crate::derive::add_member(cx, id, file, at, "graphqlSchema", &sdl, true);
     let router = format!(
-        "/// Serves GraphQL requests at `path`, by POST and GET (24.5).\npub fun graphqlRouter(path: String = \"/graphql\"): {http}.Router {{\n    return {http}.Router()\n        .route(\"POST\", path) {{ request -> __gql_serve(request) }}\n        .route(\"GET\", path) {{ request -> __gql_serve(request) }}\n}}\n"
+        "/// Serves GraphQL requests at `path`, by POST and GET (24.5).\npub fun graphqlRouter(path: String = \"/graphql\", maxDepth: Int = 15, maxCost: Int = 1000): {http}.Router {{\n    return {http}.Router()\n        .route(\"POST\", path) {{ request -> __gql_serve(request, maxDepth, maxCost) }}\n        .route(\"GET\", path) {{ request -> __gql_serve(request, maxDepth, maxCost) }}\n}}\n"
     );
     crate::derive::add_member(cx, id, file, at, "graphqlRouter", &router, false);
     let serve = format!(
-        "pub fun __gql_serve(request: {http}.Request): {http}.Response {{\n    return match {gql}.requestOf(request) {{\n        Ok(q) -> {gql}.respond(execute(q.query, q.variables, q.operationName))\n        Err(r) -> r\n    }}\n}}\n"
+        "pub fun __gql_serve(request: {http}.Request, maxDepth: Int, maxCost: Int): {http}.Response {{\n    return match {gql}.requestOf(request) {{\n        Ok(q) -> {gql}.respond(execute(q.query, q.variables, q.operationName, maxDepth, maxCost))\n        Err(r) -> r\n    }}\n}}\n"
     );
     crate::derive::add_member(cx, id, file, at, "__gql_serve", &serve, false);
     Ok(())

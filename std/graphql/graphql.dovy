@@ -449,8 +449,30 @@ internal fun flatten(sels: List<Sel>, on: String, doc: Document, vars: List<Json
     return Ok(out)
 }
 
-// The operation a request runs, with its fields ready to run.
-pub fun prepare(query: String, variables: JsonValue = JsonValue.Null, operationName: String? = null): Result<GOperation, GraphQLFailure> {
+// How deep `fields` nest, and how many fields they select in all.
+internal fun depthOf(fields: List<GField>): Int {
+    var most = 0
+    for f in fields {
+        let d = 1 + depthOf(f.fields)
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+internal fun costOf(fields: List<GField>): Int {
+    var n = 0
+    for f in fields {
+        n += 1 + costOf(f.fields)
+    }
+    return n
+}
+
+// The operation a request runs, with its fields ready to run. A query
+// nested deeper than `maxDepth`, or selecting more than `maxCost` fields,
+// is refused before anything runs.
+pub fun prepare(query: String, variables: JsonValue = JsonValue.Null, operationName: String? = null, maxDepth: Int = 15, maxCost: Int = 1000): Result<GOperation, GraphQLFailure> {
     let doc = parseDocument(query)?
     var op: OpDef? = null
     for o in doc.ops {
@@ -483,7 +505,16 @@ pub fun prepare(query: String, variables: JsonValue = JsonValue.Null, operationN
         }
         vars.add(JsonMember(v.name, value ?? JsonValue.Null))
     }
-    return Ok(GOperation(chosen.kind, flatten(chosen.selections, "", doc, vars, 0)?))
+    let fields = flatten(chosen.selections, "", doc, vars, 0)?
+    let depth = depthOf(fields)
+    if depth > maxDepth {
+        return Err(GraphQLFailure("the query is $depth fields deep, more than the $maxDepth allowed"))
+    }
+    let cost = costOf(fields)
+    if cost > maxCost {
+        return Err(GraphQLFailure("the query selects $cost fields, more than the $maxCost allowed"))
+    }
+    return Ok(GOperation(chosen.kind, fields))
 }
 
 // ---------------------------------------------------------------- results
