@@ -1,0 +1,39 @@
+error: expected `Point`, found `String`
+  --> remote_objects.dovy:38:23
+   |
+38 |     let b = board.add("one")
+   |                       ^^^^^
+error: `handle` of `Board` cannot be called remotely: its result cannot cross machines
+  --> remote_objects.dovy:39:19
+   |
+39 |     let c = board.handle()
+   |                   ^^^^^^
+   |
+help: a remote call reaches public methods whose parameters and result can cross machines (29.3)
+error: `each` of `Board` cannot be called remotely: its parameter `f` cannot cross machines
+  --> remote_objects.dovy:40:19
+   |
+40 |     let d = board.each(show)
+   |                   ^^^^
+   |
+help: a remote call reaches public methods whose parameters and result can cross machines (29.3)
+error: `hidden` of `Board` cannot be called remotely: it is not public
+  --> remote_objects.dovy:41:19
+   |
+41 |     let e = board.hidden()
+   |                   ^^^^^^
+   |
+help: a remote call reaches public methods whose parameters and result can cross machines (29.3)
+error: `Board` has no method `missing`
+  --> remote_objects.dovy:42:19
+   |
+42 |     let f = board.missing()
+   |                   ^^^^^^^
+error: `Plain` is not published, so `n` cannot be called on it remotely
+  --> remote_objects.dovy:43:19
+   |
+43 |     let g = plain.n()
+   |                   ^
+   |
+help: declare it as a `shared class` without type parameters, in a file that imports `cluster`
+error: could not compile `remote_objects`: 6 errors

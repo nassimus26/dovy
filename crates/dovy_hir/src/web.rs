@@ -51,7 +51,7 @@ pub(crate) fn controllers(cx: &mut Cx) {
     }
 }
 
-fn alias(cx: &Cx, file: usize, package: &str) -> Option<String> {
+pub(crate) fn alias(cx: &Cx, file: usize, package: &str) -> Option<String> {
     let pkg = cx.pkgs.names.iter().position(|n| n == package || n.strip_prefix("std.") == Some(package))?;
     let bind = cx.pkgs.imports[file]
         .iter()

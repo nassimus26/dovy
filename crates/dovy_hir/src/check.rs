@@ -10,6 +10,7 @@ mod lanes;
 mod loaded;
 mod pattern;
 mod reflect;
+mod remote;
 mod select;
 mod sqlq;
 mod supers;
@@ -4815,6 +4816,13 @@ impl<'a> BodyCk<'a> {
             && self.extensions_for(rt, &name).is_empty()
         {
             return self.dyn_call(recv, &name, args, range);
+        }
+        if let Some(target) = self.remote_target(rt)
+            && let Some((adt, _)) = self.cx.hir.adt_of(rt)
+            && !self.cx.members[adt.0 as usize].contains_key(&name)
+            && self.extensions_for(rt, &name).is_empty()
+        {
+            return self.remote_call(recv, target, &name, name_range, args, range);
         }
         if let Err(()) = self.no_extension_applies(recv, &name, name_range) {
             return self.error_expr(range);
