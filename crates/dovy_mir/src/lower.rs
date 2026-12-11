@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use dovy_hir as hir;
 use dovy_hir::{AdtKind, ExprId, ExprKind, FuncKind, Hir, Ty};
 
+mod affine;
 mod array;
 mod close;
 mod closure;
@@ -1293,6 +1294,9 @@ struct FnLower<'l, 'a> {
     list_counts: HashMap<hir::LocalId, Operand>,
     /// Lists the loops being lowered write in place ([`inplace`]).
     in_place: Vec<(hir::LocalId, Operand)>,
+    /// Element accesses of the loop being written whose indices a test
+    /// before the loop proved in range (see `affine`).
+    proven: Vec<affine::Proven>,
 }
 
 impl<'a> Lower<'a> {
@@ -1432,6 +1436,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             elem_ranges: None,
             list_counts: HashMap::new(),
             in_place: Vec::new(),
+            proven: Vec::new(),
         };
         f.loc = f.func.loc;
         if def.span.file == f.l.hir.prelude_file && def.name.rsplit('.').next() == Some("dotAccumulate") {
@@ -1961,6 +1966,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.foreign_call(*func, args, ty)
             }
             ExprKind::Call { .. } if self.known_count(e).is_some() => Val::Op(self.known_count(e).unwrap()),
+            ExprKind::Call { .. } if let Some(v) = self.proven_access(e) => v,
             ExprKind::Call { .. } if let Some(v) = self.set_in_place(e) => v,
             ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
                 // `xs[i]` on a list parameter whose count was read at entry:
@@ -3638,6 +3644,29 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let last = self.temp(mty);
         self.assign(last, Rvalue::Use(e));
         let site = self.site(start);
+        let plan = if inclusive { Vec::new() } else { self.affine_plan(var, start, end, body) };
+        if plan.is_empty() {
+            self.range_loop(i, last, num, site, inclusive, body);
+        } else {
+            // The loop twice: without the index checks a test before it
+            // proves, and as written for when the test does not hold.
+            let (ok, proven) = self.affine_begin(&plan, i, last);
+            let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
+            self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
+            let outer = std::mem::replace(&mut self.proven, proven);
+            self.range_loop(i, last, num, site, inclusive, body);
+            self.proven = outer;
+            self.term_to(Terminator::Goto(done), slow);
+            self.range_loop(i, last, num, site, inclusive, body);
+            self.term_to(Terminator::Goto(done), done);
+        }
+        self.end_in_place(restore);
+    }
+
+    /// The loop of `for i in ..`, with `i` at its first value and `last`
+    /// its bound; ends in the block after the loop.
+    fn range_loop(&mut self, i: Place, last: Place, num: Num, site: Site, inclusive: bool, body: ExprId) {
+        let mty = num.mty();
         let (cond, body_b, latch, step, exit) =
             (self.new_block(), self.new_block(), self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Goto(cond), cond);
@@ -3657,7 +3686,6 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let one = self.int(1, mty);
         self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
         self.term_to(Terminator::Goto(cond), exit);
-        self.end_in_place(restore);
     }
 
     // ---------------------------------------------------------- statements
