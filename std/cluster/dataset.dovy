@@ -13,8 +13,13 @@
 // When a node is lost, its partitions run again on another node from
 // their inputs, if no stage of the job may park (I/O, waiting, which the
 // compiler infers from the call graph as for object locks); otherwise
-// the job fails with `JobErrorKind.Lost`, unless every stage that may
-// park is marked `@Idempotent` (not yet).
+// the job fails with `JobErrorKind.Lost`. A function marked `@Idempotent`
+// does not count: running it twice does what running it once does.
+
+// Marks a function whose effects are the same run twice as once, such as
+// a write of a value under its key: a distributed stage that may park only
+// in such functions still runs again when its node is lost (29.10).
+pub annotation Idempotent on Function
 
 // Why a distributed job failed.
 pub enum JobErrorKind {
