@@ -119,6 +119,39 @@ internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = mat
     else -> Err("gone:$id")
 }
 
+// Runs a remote task under the lease of the node that sent it (29.4): on
+// a fiber of its own, cancelled once that node is declared lost, so no
+// work outlives the node that owns it. A failure in the task is its
+// result, not the node's.
+internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
+    let done = Channel<Result<Bytes, String>>(1)
+    let work = TaskScope()
+    let payload = r.payload
+    work.spawn {
+        let caught = catchFailure { runTaskMessage(payload) }
+        let outcome = match caught {
+            Ok(x) -> x
+            Err(f) -> Err(f.message)
+        }
+        done.send(outcome)
+    }
+    while true {
+        let got: Result<Bytes, String>? = select {
+            x from done -> x
+            after on.leaseCheck() -> null
+        }
+        if got != null {
+            work.close()
+            return got
+        }
+        if on.leaseOver(r.from) {
+            work.close()
+            return Err("cancelled: the lease of ${r.from} is over")
+        }
+    }
+    return Err("cancelled")
+}
+
 // A remote task as it arrives: its key and captured values.
 internal fun runTaskMessage(payload: Bytes): Result<Bytes, String> = match binary.decode<RemoteCallMsg>(payload) {
     Ok(m) -> runTask(m.method, m.args)
