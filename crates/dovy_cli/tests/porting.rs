@@ -275,13 +275,15 @@ fn migrating_python_translates_checks_and_compares() {
     assert!(run.status.success(), "{report}");
     assert!(report.contains("the recorded tests pass; it prints what the original prints"), "{report}");
     let written = std::fs::read_to_string(work.join("out/migration-report.txt")).unwrap();
-    assert!(written.contains("Recorded tests            6 of 6 passing"), "{written}");
+    assert!(written.contains("Recorded tests            8 of 8 passing"), "{written}");
     assert!(written.contains("Same output               yes"), "{written}");
     let main = std::fs::read_to_string(work.join("out/src/main.dovy")).unwrap();
     assert!(main.starts_with("// Translated by `dovy migrate` from shop.py"), "{main}");
     assert!(main.find("priceWithTax").unwrap() < main.find("fun total").unwrap(), "{main}");
-    // A first answer that does not compile and one that computes something
-    // else are both translated again with their failure.
+    // A first answer that does not compile, one that computes something
+    // else and ones that depart from the analyses of 16.3 (a value written
+    // as a class, a nullable parameter without `?`) are translated again
+    // with their failure.
     let retry = |retries: &str, out: &str| {
         Command::new(env!("CARGO_BIN_EXE_dovy"))
             .args(["migrate", "--from", "python", "shop.py", "--model-command", &model, "--retries", retries])
@@ -291,6 +293,7 @@ fn migrating_python_translates_checks_and_compares() {
             .env("NO_COLOR", "1")
             .env("FAKE_BREAK", "total")
             .env("FAKE_WRONG", "price_with_tax")
+            .env("FAKE_DEPART", "Item,label")
             .output()
             .unwrap()
     };
@@ -301,6 +304,22 @@ fn migrating_python_translates_checks_and_compares() {
         report.contains("(function total) again") && report.contains("(function price_with_tax) again"),
         "{report}"
     );
+    let given_up = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["migrate", "--from", "python", "shop.py", "--model-command", &model, "--retries", "0"])
+        .args(["--out", &path("departed")])
+        .current_dir(&dir)
+        .env("DOVY_PYTHON", &python)
+        .env("NO_COLOR", "1")
+        .env("FAKE_DEPART", "Item")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&given_up.stderr).into_owned();
+    assert!(!given_up.status.success(), "{report}");
+    assert!(
+        report.contains("Item: the translation departs from the analyses: `Item` is a frozen dataclass"),
+        "{report}"
+    );
+    assert!(report.contains("departs from the analyses (above)"), "{report}");
     let given_up = retry("0", "given-up");
     assert!(!given_up.status.success());
     assert!(String::from_utf8_lossy(&given_up.stderr).contains("does not compile"));
@@ -317,8 +336,20 @@ fn migrating_python_translates_checks_and_compares() {
     ]);
     assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
     let prompts = listed(&work.join("dry/prompts"), |_| true);
-    assert_eq!(prompts, ["001-price_with_tax.txt", "002-total.txt", "003-describe.txt", "004-module.txt"]);
-    let describe = std::fs::read_to_string(work.join("dry/prompts/003-describe.txt")).unwrap();
+    assert_eq!(
+        prompts,
+        [
+            "001-Item.txt",
+            "002-price_with_tax.txt",
+            "003-total.txt",
+            "004-describe.txt",
+            "005-label.txt",
+            "006-module.txt"
+        ]
+    );
+    let describe = std::fs::read_to_string(work.join("dry/prompts/004-describe.txt")).unwrap();
     assert!(describe.contains("fun describe(name: String, prices: List<f64>): String"), "{describe}");
+    let label = std::fs::read_to_string(work.join("dry/prompts/005-label.txt")).unwrap();
+    assert!(label.contains("- `code` defaults to None: its type is nullable (`T?`)."), "{label}");
     let _ = std::fs::remove_dir_all(&work);
 }
