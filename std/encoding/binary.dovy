@@ -291,6 +291,20 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
 /// changing its id. Ids are never reused.
 pub annotation Id(value: Int) on Field
 
+/// The fields of a value that this build does not know, as they came on
+/// the wire (29.3). A value that declares a field of this type keeps them
+/// there when it is decoded, and the wire format sends them again when the
+/// value is encoded, so a node of an older build passes on what a newer
+/// one sent without losing it:
+///
+///     value Order(item: String, quantity: Int, unknownFields: UnknownFields = UnknownFields())
+pub value UnknownFields(pub fields: Map<Int, Bytes> = Map()) {
+    /// How many fields this build did not know.
+    pub get count: Int = fields.count
+
+    pub get isEmpty: Bool = fields.isEmpty
+}
+
 // The bytes of `x` in the wire format.
 pub fun encodeWire<T>(x: T): Bytes {
     let out = ByteBuffer()
@@ -371,15 +385,31 @@ fun putWire<T>(x: T, out: ByteBuffer) {
             putWire(x.get(f), out)
         }
     } else if T.kind == Value {
-        putCount(T.fields.count, out)
+        // The fields this build knows, then those it kept without knowing.
+        var kept = UnknownFields()
+        var known = 0
         comptime for f in T.fields {
-            comptime if f.type.kind == Class {
+            comptime if f.type.name == "UnknownFields" {
+                kept = x.get(f)
+            } else {
+                known += 1
+            }
+        }
+        putCount(known + kept.count, out)
+        comptime for f in T.fields {
+            comptime if f.type.name == "UnknownFields" {
+                // Sent after the known fields, below.
+            } else if f.type.kind == Class {
                 compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
             } else if f.annotation<Id>() != null {
                 putField(f.annotation<Id>()?.value ?? 0, x.get(f), out)
             } else {
                 putField(wireId(f.name), x.get(f), out)
             }
+        }
+        for (id, raw) in kept.fields {
+            putCount(id, out)
+            putText(raw, out)
         }
     } else {
         put(x, out)
@@ -459,15 +489,25 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
         return Ok(T.construct { f -> takeWire(r)? })
     } else if T.kind == Value {
         let fields = takeFields(r)?
+        var knownIds = Set<Int>()
         comptime for f in T.fields {
-            comptime if not f.hasDefault {
+            comptime if f.type.name != "UnknownFields" {
+                knownIds.add(fieldId(f.name, f.annotation<Id>()?.value))
+            }
+        }
+        comptime for f in T.fields {
+            comptime if f.type.name == "UnknownFields" {
+                // Filled with what is left below.
+            } else if not f.hasDefault {
                 if not fields.containsKey(fieldId(f.name, f.annotation<Id>()?.value)) {
                     return Err(BinaryError("a `${T.name}` comes without its field `${f.name}`"))
                 }
             }
         }
         return Ok(T.construct { f ->
-            comptime if f.hasDefault {
+            comptime if f.type.name == "UnknownFields" {
+                unknownIn(fields, knownIds)
+            } else if f.hasDefault {
                 match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
                     null -> f.default
                     raw -> decodeWire(raw)?
@@ -479,6 +519,17 @@ fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
     } else {
         return take(r)
     }
+}
+
+// The fields of `fields` whose ids are not in `known`.
+fun unknownIn(fields: Map<Int, Bytes>, known: Set<Int>): UnknownFields {
+    var left = Map<Int, Bytes>()
+    for (id, raw) in fields {
+        if not known.contains(id) {
+            left[id] = raw
+        }
+    }
+    return UnknownFields(left)
 }
 
 // A field's id: its `@Id`, else the one its name gives.

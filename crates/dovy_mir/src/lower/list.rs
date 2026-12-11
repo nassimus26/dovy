@@ -34,7 +34,17 @@ impl FnLower<'_, '_> {
             if let Some(emty) = self.l.mty(elem) {
                 let size = self.l.program.size_of(emty);
                 for (i, v) in vals.into_iter().enumerate() {
-                    let v = self.take(v, elem);
+                    let mut v = self.take(v, elem);
+                    // A value of several words read from a block (`[b.node]`)
+                    // goes through a temporary holding the references just
+                    // taken, so the store gives exactly those, as in `replace`.
+                    if let Val::Mem(src) = v
+                        && !matches!(src.base, Base::Local(_))
+                    {
+                        let t = self.temp(src.ty);
+                        self.store(t, v);
+                        v = at(t);
+                    }
                     let place = Place { base: Base::Deref(block), offset: LIST_ELEMS + i as u32 * size, ty: emty };
                     self.store(place, v);
                 }

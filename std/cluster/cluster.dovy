@@ -449,6 +449,21 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         fail("a remote task is compiled where it is started")
     }
 
+    /// Runs `body` on each item, each as a remote task on the node
+    /// `placement` picks for it, all at once, and gives the values in the
+    /// items' order (29.4, the distributed form of `parMap`). The block is
+    /// compiled as for `run`, and its item crosses machines too. The first
+    /// error, in the items' order, is the call's, once every task ended.
+    pub fun parMap<T, R>(items: List<T>, placement: any Placement, body: (T) -> R): Result<List<R>, RemoteError> =
+        Err(RemoteError(RemoteErrorKind.Rejected, null, "a remote task is compiled where it is called"))
+
+    /// Runs `body` on every node of `nodes` at once and gives the first
+    /// value to come back; the other tasks are cancelled where they run
+    /// and settled before the call returns (29.4, the distributed form of
+    /// `race`). An error wins only when every node gives one: the last.
+    pub fun race<T>(nodes: List<Node>, body: () -> T): Result<T, RemoteError> =
+        Err(RemoteError(RemoteErrorKind.Rejected, null, "a remote task is compiled where it is called"))
+
     // The live node, with `label` if one is given, running the fewest
     // remote tasks; ties go to the first by id. This node counts too.
     pub fun leastLoaded(label: String? = null): Node? = least(Load.Tasks, label).pick(self)
