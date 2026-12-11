@@ -75,7 +75,9 @@ internal class Wire(stream: Connection, internal limit: Int) {
             ended = true
             return Ok(false)
         }
-        pending.addAll(chunk.toList())
+        let bytes = chunk.toList()
+        pending.reserve(bytes.count)
+        pending.__appendBytes(bytes, 0, bytes.count)
         return Ok(true)
     }
 
@@ -88,11 +90,8 @@ internal class Wire(stream: Connection, internal limit: Int) {
                 if pending[i] == u8(0x0A) {
                     let end = if i > at and pending[i - 1] == u8(0x0D) { i - 1 } else { i }
                     var raw = List<u8>()
-                    var j = at
-                    while j < end {
-                        raw.add(pending[j])
-                        j += 1
-                    }
+                    raw.reserve(end - at)
+                    raw.__appendBytes(pending, at, end)
                     at = i + 1
                     let text = raw.decodeUtf8()
                     if text == null {
@@ -105,13 +104,16 @@ internal class Wire(stream: Connection, internal limit: Int) {
             if pending.count - at > MAX_LINE {
                 return Err(HttpError(HttpErrorKind.TooLarge, "a line of more than $MAX_LINE bytes"))
             }
-            from = pending.count
+            // `fill` may move what is pending to the front: the search
+            // goes on from where it stopped, counted from `at`.
+            let searched = pending.count - at
             if not fill()? {
                 if at == pending.count {
                     return Ok(null)
                 }
                 return Err(HttpError(HttpErrorKind.Malformed, "the stream ended inside a line"))
             }
+            from = at + searched
         }
         return Ok(null)
     }
