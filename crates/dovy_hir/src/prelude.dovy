@@ -6976,7 +6976,7 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     // set of threads, built as the text asks for it. It reads an
     // assertion as holding and any character past ASCII as fitting what
     // can take one, so it only says where a match may be: `row` holds 256
-    // next states per state (-1 not built yet), `sets` the threads of a
+    // next states per state (as `coded` names them, -1 not built yet), `sets` the threads of a
     // state, `ends` whether a match may end in it, `known` the state of a
     // set. A state also tells whether a thread came through the last
     // character: state 0 is a search with none under way, and a state
@@ -7055,13 +7055,14 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         var b = 0
         while b < 256 {
             // A byte inside a character changes nothing.
-            row.add(if b >= 0x80 and b < 0xC0 { id } else { -1 })
+            row.add(if b >= 0x80 and b < 0xC0 { coded(id) } else { -1 })
             b += 1
         }
         return id
     }
 
-    // The state after `from` reads byte `b`, built now.
+    // The state after `from` reads byte `b`, built now, as `row` names it
+    // (-1 when the scout is given up).
     internal fun step(from: Int, b: Int): Int {
         stamp += 1
         work.clear()
@@ -7085,11 +7086,19 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         let carried = not work.isEmpty
         reach(0)
         let next = state(carried)
-        if next >= 0 {
-            row[from * 256 + b] = next
+        if next < 0 {
+            return -1
         }
-        return next
+        let name = coded(next)
+        row[from * 256 + b] = name
+        return name
     }
+
+    // How `row` names state `id`: -2 for state 0, a number below -2 for a
+    // state a match may end in, and otherwise the place of its own 256
+    // entries in `row`, so that the usual byte costs one read and one
+    // test of the sign.
+    internal fun coded(id: Int): Int = if id == 0 { -2 } else if ends[id] == 1 { -(id * 256) - 3 } else { id * 256 }
 
     // Where a search of `text` from `start` must begin to find the first
     // match: no match begins before that place. -1 when there is none.
@@ -7099,28 +7108,46 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     // further than a short search by steps may go.
     internal fun scout(text: String, start: Int): Int {
         let n = text.byteCount
-        var from = start
         var pos = start
+        // With nothing under way, a byte no match begins with changes
+        // nothing.
+        while pos < n and firsts[text.__byte(pos)] == 0 {
+            pos += 1
+        }
+        var from = pos
         var at = 0
+        var ending = false
         until = -1
         while pos < n {
             let b = text.__byte(pos)
-            var next = row[at * 256 + b]
+            var next = row[at + b]
             if next < 0 {
-                next = step(at, b)
+                if next == -1 {
+                    next = step(at / 256, b)
+                    if next == -1 {
+                        return from
+                    }
+                }
+                if next == -2 {
+                    pos += 1
+                    while pos < n and firsts[text.__byte(pos)] == 0 {
+                        pos += 1
+                    }
+                    from = pos
+                    at = 0
+                    continue
+                }
                 if next < 0 {
-                    return from
+                    pos += 1
+                    at = -(next + 3)
+                    ending = true
+                    break
                 }
             }
             pos += 1
             at = next
-            if at == 0 {
-                from = pos
-            } else if ends[at] == 1 {
-                break
-            }
         }
-        if at == 0 or ends[at] == 0 {
+        if not ending {
             return -1
         }
         // Not far past the first place a match may end: a search for
@@ -7136,19 +7163,24 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
                 return from
             }
             let b = text.__byte(pos)
-            var next = row[at * 256 + b]
+            var next = row[at + b]
             if next < 0 {
-                next = step(at, b)
-                if next < 0 {
+                if next == -1 {
+                    next = step(at / 256, b)
+                    if next == -1 {
+                        return from
+                    }
+                }
+                if next == -2 {
+                    until = pos + 1
                     return from
+                }
+                if next < 0 {
+                    next = -(next + 3)
                 }
             }
             pos += 1
             at = next
-            if at == 0 {
-                until = pos
-                return from
-            }
         }
         return from
     }
@@ -7416,7 +7448,33 @@ class __RegexVM(code: __RegexCode, text: String) {
                 tried[cell] = trial
                 let op = code.ops[pc]
                 let a = code.first[pc]
-                if op == 4 {
+                if op <= 2 {
+                    if pos >= n {
+                        going = false
+                        continue
+                    }
+                    var c = text.__byte(pos)
+                    var w = 1
+                    if c >= 0x80 {
+                        c = __decodeAt(text, pos)
+                        w = __utf8Width(text.__byte(pos))
+                    }
+                    let fits = if op == 0 {
+                        c == a
+                    } else if op == 1 {
+                        a == 1 or c != 0x0A
+                    } else if c < 128 {
+                        code.ascii[a * 128 + c] == 1
+                    } else {
+                        code.inClass(a, c)
+                    }
+                    if fits {
+                        pc += 1
+                        pos += w
+                    } else {
+                        going = false
+                    }
+                } else if op == 4 {
                     pc = a
                 } else if op == 3 {
                     if top + 2 > jobs.count {
@@ -7443,32 +7501,8 @@ class __RegexVM(code: __RegexCode, text: String) {
                     } else {
                         going = false
                     }
-                } else if op == 6 {
-                    return true
-                } else if pos >= n {
-                    going = false
                 } else {
-                    var c = text.__byte(pos)
-                    var w = 1
-                    if c >= 0x80 {
-                        c = __decodeAt(text, pos)
-                        w = __utf8Width(text.__byte(pos))
-                    }
-                    let fits = if op == 0 {
-                        c == a
-                    } else if op == 1 {
-                        a == 1 or c != 0x0A
-                    } else if c < 128 {
-                        code.ascii[a * 128 + c] == 1
-                    } else {
-                        code.inClass(a, c)
-                    }
-                    if fits {
-                        pc += 1
-                        pos += w
-                    } else {
-                        going = false
-                    }
+                    return true
                 }
             }
             begin += 1
