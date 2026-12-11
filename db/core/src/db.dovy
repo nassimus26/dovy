@@ -956,6 +956,11 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
             scans.add((low, high))
         }
         let base = db.scan(low, high, snapshot())?
+        // Nothing of its own to merge and nothing sealed to open: the
+        // engine's rows are the answer as they are.
+        if writes.count == 0 and db.objectKeys.entries.isEmpty {
+            return Ok(base)
+        }
         var own = List<(Bytes, Slot)>()
         if writes.count > 0 {
             for (k, s) in writes.tailMap(low).entries {
