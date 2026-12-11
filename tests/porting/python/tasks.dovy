@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// tasks.py translated: a coroutine is a plain function, since every Dovy
+// function may park its fiber; `await f()` is the call itself,
+// `asyncio.gather` is one `async` task per call awaited in order (the
+// results keep the order of the calls, not of completion), an
+// `asyncio.Queue` with `maxsize` is a `Channel` with that capacity whose
+// end is `close()` rather than a `None` sentinel, and `asyncio.wait_for`
+// is `timeout`, which gives null instead of raising `TimeoutError`.
+
+import compat.py
+
+fun fetch(name: String, delay: Duration): String {
+    sleep(delay)
+    return "${name}:${name.charCount()}"
+}
+
+fun producer(queue: Channel<Int>, n: Int) {
+    for i in 0..<n {
+        queue.send(i * i)
+    }
+    queue.close()
+}
+
+fun consumer(queue: Channel<Int>): Int {
+    var total = 0
+    for item in queue {
+        total += item
+    }
+    return total
+}
+
+fun main() {
+    let first = fetch("alpha", 10ms)
+    print(first)
+    let b = async { fetch("b", 30ms) }
+    let g = async { fetch("gamma", 10ms) }
+    let d = async { fetch("de", 20ms) }
+    print(py.repr([await b, await g, await d]))
+    let queue = Channel<Int>(2)
+    let made = async { producer(queue, 5) }
+    let total = async { consumer(queue) }
+    await made
+    print(await total)
+    let slow = timeout(50ms) { fetch("slow", 1s) }
+    print(slow ?? "timed out")
+}
