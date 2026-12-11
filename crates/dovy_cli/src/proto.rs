@@ -1040,7 +1040,7 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
                 let path = format!("/{}/{}", s.full, r.name);
                 let fname = field_name(&r.name);
                 client.push_str(&format!(
-                    "    pub fun {fname}(request: {input}): Result<{output}> {{\n        let out = grpc.call(target, \"{path}\", request.encode(), metadata, timeout)?\n        return Ok({output}.decode(out)?)\n    }}\n"
+                    "    pub fun {fname}(request: {input}): Result<{output}> {{\n        let out = grpc.callOn(connection, target, \"{path}\", request.encode(), metadata, timeout)?\n        return Ok({output}.decode(out)?)\n    }}\n"
                 ));
                 routes.push_str(&format!(
                     "\n        .route(\"POST\", \"{path}\") {{ request -> grpc.answer(request) {{ body -> Ok((service.{fname}({input}.decode(body)?)?).encode()) }} }}"
@@ -1055,7 +1055,7 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
             }
             g.out.push_str(&format!("// The service `{}`.\npub trait {tname} {{\n{methods}}}\n\n", s.full));
             g.out.push_str(&format!(
-                "// Calls `{}` on the server at `target`: `http://host:port` for HTTP/2 in the clear, `https://` over TLS.\npub class {tname}Client(pub target: String, pub metadata: http.Headers = http.Headers(), pub timeout: Duration? = null) : {tname} {{\n{client}}}\n\n",
+                "// Calls `{}` on the server at `target`, on one kept connection: `http://host:port` for HTTP/2 in the clear, `https://` over TLS.\npub class {tname}Client(pub target: String, pub metadata: http.Headers = http.Headers(), pub timeout: Duration? = null) : {tname}, Closeable {{\n    // One HTTP/2 connection, kept for every call.\n    internal let connection = http.Client(priorKnowledge = true)\n\n    // How many connections it opened.\n    pub fun opened(): Int = connection.opened\n\n    // Close its connection.\n    pub fun close() {{\n        connection.close()\n    }}\n\n{client}}}\n\n",
                 s.full
             ));
             let lower = field_name(&tname);
