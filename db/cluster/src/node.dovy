@@ -260,25 +260,59 @@ pub shared class ClusterDatabase(
             must(node.keepBounds(r))
         }
         node.applier.spawn {
-            for c in feed {
-                if c.snapshot {
-                    // The leader compacted the entries this node lacks:
-                    // copy the range from it instead.
-                    var tries = 0
-                    while c.index > state.appliedOf(c.group) and tries < 100 {
-                        if node.copyFromLeader(c.group) != "" {
-                            sleep(Duration(50000000))
+            // Entries that arrived together are applied in one local
+            // transaction: one engine commit for many entries.
+            var held: Committed? = null
+            while true {
+                let first = held ?? (feed.receive() ?? break)
+                held = null
+                var batch = [first]
+                if not first.snapshot {
+                    while batch.count < 128 {
+                        let more = feed.tryReceive() ?? break
+                        if more.snapshot {
+                            held = more
+                            break
                         }
-                        tries += 1
+                        batch.add(more)
                     }
-                    continue
                 }
-                if c.index > state.appliedOf(c.group) {
-                    let vote = applyRangeEntry(db, c.group, c.index, c.data)
-                    if vote {
-                        node.afterSplit(c.group, c.data)
+                if batch.count > 1 {
+                    let fresh = batch.filter { it.index > state.appliedOf(it.group) }
+                    let votes = applyBatch(db, fresh)
+                    if votes != null {
+                        var i = 0
+                        while i < fresh.count {
+                            let e = fresh[i]
+                            if votes[i] {
+                                node.afterSplit(e.group, e.data)
+                            }
+                            state.reached(e.group, e.index, votes[i])
+                            i += 1
+                        }
+                        continue
                     }
-                    state.reached(c.group, c.index, vote)
+                }
+                for c in batch {
+                    if c.snapshot {
+                        // The leader compacted the entries this node lacks:
+                        // copy the range from it instead.
+                        var tries = 0
+                        while c.index > state.appliedOf(c.group) and tries < 100 {
+                            if node.copyFromLeader(c.group) != "" {
+                                sleep(Duration(50000000))
+                            }
+                            tries += 1
+                        }
+                        continue
+                    }
+                    if c.index > state.appliedOf(c.group) {
+                        let vote = applyRangeEntry(db, c.group, c.index, c.data)
+                        if vote {
+                            node.afterSplit(c.group, c.data)
+                        }
+                        state.reached(c.group, c.index, vote)
+                    }
                 }
             }
         }
@@ -1391,6 +1425,34 @@ internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes):
         sleep(Duration(1000000 * (attempt % 10 + 1)))
     }
     return false
+}
+
+// Applies `entries` in order in one transaction and gives their votes;
+// null when a lock got in the way, so the caller applies them one by one.
+internal fun applyBatch(db: Database, entries: List<Committed>): List<Bool>? {
+    let t = db.begin(Isolation.ReadCommitted)
+    var votes = List<Bool>()
+    for c in entries {
+        match applyEntryIn(t, c.group, c.index, c.data) {
+            Ok(v) -> votes.add(v)
+            Err(e) -> {
+                t.rollback()
+                if e.sqlState == "40P01" or e.sqlState == "40001" or e.sqlState == "55P03" {
+                    return null
+                }
+                fail("a range cannot apply an agreed entry: ${e.message}")
+            }
+        }
+    }
+    match t.commitWithoutSync() {
+        Ok(_) -> return votes
+        Err(e) -> {
+            if e.sqlState == "40P01" or e.sqlState == "40001" or e.sqlState == "55P03" {
+                return null
+            }
+            fail("a range cannot apply an agreed entry: ${e.message}")
+        }
+    }
 }
 
 internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Result<Bool, DbError> {

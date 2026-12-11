@@ -138,6 +138,20 @@ internal fun loadFacts(s: Session, rows: Int) {
     }
 }
 
+// Only the commits in one range, for profiling the protocol's path.
+internal fun clusterCommitsOnly(scale: Int) {
+    let (nodes, dbs) = three()
+    let home = leaderOf(dbs, 2)
+    print("one range: ${clusterCommits(home, 500 * scale, false)} commits/s")
+    print("16 fibers: ${clusterCommitsFromFibers(home, 16, 500 * scale / 16)} commits/s")
+    for d in dbs {
+        d.close()
+    }
+    for n in nodes {
+        n.close()
+    }
+}
+
 internal fun clusterBench(scale: Int) {
     let commits = 500 * scale
     let reads = 2000 * scale

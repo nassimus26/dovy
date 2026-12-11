@@ -156,6 +156,10 @@ fun main(args: List<String>) {
         clusterBench(if args.count > 1 { args[1].toInt() ?? 1 } else { 1 })
         return
     }
+    if args.count > 0 and args[0] == "cluster-commits" {
+        clusterCommitsOnly(if args.count > 1 { args[1].toInt() ?? 1 } else { 1 })
+        return
+    }
     let scale = if args.count > 0 { args[0].toInt() ?? 1 } else { 1 }
     let commits = 2000 * scale
     let rows = 100000 * scale
