@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sequences (chapters 8.6 and 28.6): `Seq<T, E>` is lazy, pulled one
+// element at a time, consumed once, and lets go of its source when it
+// ends, fails or is closed early; a `Seq<T, E>` ends with an `Err` of `E`,
+// which its terminal operations return, while those of a `Seq<T>` give
+// the value itself.
+
+fun lazyOrder() {
+    var seen = List<String>()
+    let s = [1, 2, 3].lazy().onEach { seen.add("pull $it") }.map { it * 10 }
+    seen.add("built")
+    let firstTwo = s.take(2).toList()
+    print(firstTwo)
+    print(seen)
+}
+
+fun building() {
+    print(Seq.iterate(1) { it * 2 }.take(6).toList())
+    var n = 0
+    print(Seq.generate {
+        n += 1
+        if n <= 3 { n } else { null }
+    }.toList())
+    print(Seq.of(["a", "b"]).concat(Seq.of(["c"])).toList())
+    print(Seq<Int>.empty().countAll())
+    print((Seq.of([3, 4]).first() ?? 0) + 1)
+}
+
+fun operators() {
+    let nums = [1, 2, 3, 4, 5, 6, 7]
+    print(nums.lazy().filter { it % 2 == 1 }.fold(0) { a, x -> a + x })
+    print(nums.lazy().takeWhile { it < 4 }.toList())
+    print(nums.lazy().drop(5).toList())
+    print(nums.lazy().dropWhile { it < 6 }.toList())
+    print(nums.lazy().chunked(3).toList())
+    print(nums.lazy().scan(0) { a, x -> a + x }.toList())
+    print([1, 2].lazy().flatMap { x -> [x, x * 100].lazy() }.toList())
+    print(["a", "b", "c"].lazy().zip(nums.lazy()).toList())
+    print(nums.lazy().pipe { s -> s.map { it + 1 } }.countAll())
+    var total = 0
+    let squares = nums.lazy().map { it * it }
+    for x in squares {
+        total += x
+    }
+    print(total)
+    var each = 0
+    nums.lazy().forEach { each += it }
+    print(each)
+}
+
+fun cleanup() {
+    var ends = 0
+    let s = Seq.iterate(0) { it + 1 }.onEnd { ends += 1 }
+    print(s.map { it * 3 }.take(4).toList())
+    print(ends)
+    let t = [1, 2].lazy().onEnd { ends += 1 }
+    print(t.toList())
+    t.close()
+    print(ends)
+}
+
+fun parse(s: String): Result<Int, String> = match s.toInt() {
+    null -> Err("not a number: $s")
+    v -> Ok(v)
+}
+
+fun errors() {
+    let good = ["1", "2", "3"].lazy().tryMap { parse(it) }
+    print(good.toList())
+    var reached = List<Int>()
+    let bad = ["1", "x", "3"].lazy().tryMap { parse(it) }.onEach { reached.add(it) }
+    print(bad.toList())
+    print(reached)
+    var calls = 0
+    let pulled = Seq<Int, String>.pulling({ ->
+        calls += 1
+        if calls < 3 { Ok(calls) } else { Err("source broke") }
+    })
+    print(pulled.fold(0) { a, x -> a + x })
+    print(pulled.next())
+    let renamed = Seq<Int, String>.pulling({ -> Err("bad") }).mapError { e -> e.byteCount }
+    print(renamed.first())
+}
+
+fun producers() {
+    // The producer runs only as far as the consumer pulls.
+    let made = Seq<Int>.produce {
+        for i in 1..1000000 {
+            it.emit(i)
+        }
+    }
+    print(made.take(3).toList())
+    let words = Channel<String>(4)
+    words.send("x")
+    words.send("y")
+    words.close()
+    print(words.seq().map { "<$it>" }.toList())
+    let failing = Seq<Int, String>.tryProduce { out ->
+        out.emit(1)
+        out.emit(2)
+        Err("producer gave up")
+    }
+    print(failing.toList())
+}
+
+fun fibonacci(): Seq<Int> = seq {
+    var (a, b) = (0, 1)
+    while true {
+        yield(a)
+        (a, b) = (b, a + b)
+    }
+}
+
+fun numbers(words: List<String>): Seq<Int, String> = seq {
+    for w in words {
+        yield(parse(w)?)
+    }
+    Ok(())
+}
+
+fun blocks() {
+    // A `seq` block runs as far as its consumer pulls.
+    print(fibonacci().take(10).toList())
+    print(numbers(["1", "2"]).toList())
+    print(numbers(["1", "z", "3"]).toList())
+    let nested: Seq<String> = seq {
+        for i in 1..3 {
+            [i, i * 10].forEach { yield("$i:$it") }
+        }
+    }
+    print(nested.toList())
+}
+
+fun main() {
+    lazyOrder()
+    building()
+    operators()
+    cleanup()
+    errors()
+    producers()
+    blocks()
+}

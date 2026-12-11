@@ -52,7 +52,7 @@ internal class Typer(internal scope: Scope, internal types: List<ColumnType>) {
                 return ColumnType.Boolean
             }
             Expr.Call(name, args, star) -> {
-                if name == "count" or name == "length" {
+                if name == "count" or name == "length" or name == "nextval" or name == "currval" or name == "setval" {
                     return ColumnType.Integer
                 }
                 if name == "avg" {

@@ -7,7 +7,7 @@
 
 # Dovy
 
-**Write it like Python or Kotlin. Run it like C. Ship it as one file.**
+**Write it like Python or Kotlin. Run it faster than C. Ship it as one file.**
 
 *Readable or fast? Stop choosing: Dovy gives you both.*
 
@@ -385,10 +385,10 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 |---|---|---|---|
 | 0. Foundation | Done | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
-| 2. Services | 3 to 5 days | 🔄 95% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
+| 2. Services | 3 to 5 days | 🔄 96% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
 | 3. Tools and plugins | 1 to 2 days | 🔄 97% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
 | 4. Database proof of concept: Dovy-DB | 2 to 3 weeks | 🔄 96% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
-| 5. AI proof of concept: Dovy-AI | 2 to 4 weeks | 🔄 16% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
+| 5. AI proof of concept: Dovy-AI | 2 to 4 weeks | 🔄 18% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
 | 7. Usable 0.x | 2 to 4 weeks | ⬜ 0% | WebAssembly, embedded targets, package registry, Rust and JavaScript interop, stable APIs, outside users |
 | 8. User interfaces: Dovy-UI | 3 to 5 weeks | ⬜ 0% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |

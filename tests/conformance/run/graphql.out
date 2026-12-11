@@ -5,11 +5,16 @@
 {"data":{"addTodo":{"id":3,"title":"bread","tags":["shop"]}}}
 {"errors":[{"message":"ids are positive","path":["todo"]}],"data":{"todo":null,"todos":[{"id":1}]}}
 {"errors":[{"message":"internal error","path":["broken"]}],"data":{"broken":null}}
-{"errors":[{"message":"`Todo` has no field `nope`","path":["todos",0,"nope"]},{"message":"`Todo` has no field `nope`","path":["todos",1,"nope"]},{"message":"`Todo` has no field `nope`","path":["todos",2,"nope"]}],"data":{"todos":[{"nope":null},{"nope":null},{"nope":null}]}}
+{"errors":[{"message":"`Todo` has no field `nope`","path":["todos","nope"]}]}
 {"data":{"todos":[{"id":1,"owner":{"name":"ana (owner)"},"shout":"TEATEA"},{"id":2,"owner":{"name":"bo (owner)"},"shout":"MILKMILK"},{"id":3,"owner":{"name":"ana (owner)"},"shout":"BREADBREAD"}]}}
 {"errors":[{"message":"times is never negative","path":["todo","shout"]}],"data":{"batchCount":1,"todo":{"shout":null}}}
 {"data":{"search":[{"__typename":"Todo","title":"tea"},{"__typename":"User","name":"ana"}]}}
 {"errors":[{"message":"a selection that does not end"}]}
+{"errors":[{"message":"`Query.todos` has no argument `color`","path":["todos"]}]}
+{"errors":[{"message":"`Query.todo` needs the argument `id`","path":["todo"]}]}
+{"errors":[{"message":"`Hit` has no field `title`; select its members with `... on`","path":["search","title"]}]}
+{"errors":[{"message":"`State` can never be a `Hit`","path":["search"]}]}
+{"errors":[{"message":"`Todo.author` needs a selection of its fields","path":["todos","author"]}]}
 {"errors":[{"message":"the query is 3 fields deep, more than the 2 allowed"}]}
 {"errors":[{"message":"the query selects 4 fields, more than the 3 allowed"}]}
 type Query {

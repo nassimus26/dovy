@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Reverse-mode automatic differentiation as a source transformation
-//! (chapter 27.8), for `@Differentiable` functions of `f64` parameters
-//! returning `f64` whose bodies are `let`s and a `return` of arithmetic
-//! (`+ - * /`, unary `-`), the elementary functions of `math.diff` and
-//! calls to other `@Differentiable` functions.
+//! (chapter 27.8), for `@Differentiable` functions of `f64` or `f32`
+//! parameters, or tensors of them, whose bodies are `let`s and a `return`
+//! of arithmetic (`+ - * /`, unary `-`, `@`), `if` expressions on
+//! scalars, the elementary functions of `math.diff`, the tensor methods
+//! `sum` and `mean` (along an axis too), `softmax`, `item`, `relu`, `exp`, `log`, `tanh`, `sqrt`, `neg`,
+//! `matmul` and `.t`, and calls to other `@Differentiable` functions.
+//! A tensor's adjoint is a tensor of its shape; where an operation
+//! broadcast an operand, its adjoint is summed back (`sumTo`).
 //!
 //! For such a function `f`, the file gets `f__vjp` (the value and a
 //! pullback closure), `f__grad` and `f__valueAndGrad`, written as Dovy
@@ -22,9 +26,34 @@ use std::fmt::Write as _;
 
 use dovy_syntax::{SyntaxKind, SyntaxNode, TextRange};
 
+/// The type of a parameter or a result: `f64` or `f32`, or a `Tensor`
+/// of them.
+#[derive(Clone, PartialEq)]
+struct Ty {
+    elem: String,
+    tensor: bool,
+}
+
+impl Ty {
+    fn parse(text: &str) -> Option<Ty> {
+        let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let t = t.trim_start_matches(':');
+        if matches!(t, "f64" | "f32") {
+            return Some(Ty { elem: t.to_string(), tensor: false });
+        }
+        let inner = t.strip_prefix("Tensor<")?.strip_suffix('>')?;
+        matches!(inner, "f64" | "f32").then(|| Ty { elem: inner.to_string(), tensor: true })
+    }
+
+    fn text(&self) -> String {
+        if self.tensor { format!("Tensor<{}>", self.elem) } else { self.elem.clone() }
+    }
+}
+
 /// What a differentiable function looks like from outside.
 struct Signature {
-    params: Vec<String>,
+    params: Vec<Ty>,
+    ret: Ty,
 }
 
 /// The `@Differentiable` functions of all files, by name.
@@ -36,8 +65,9 @@ fn signatures(files: &[dovy_syntax::Parse]) -> HashMap<String, Signature> {
                 continue;
             }
             let Some(name) = name_of(&f) else { continue };
-            let params = params_of(&f).into_iter().map(|(n, _)| n).collect();
-            out.insert(name, Signature { params });
+            let params: Option<Vec<Ty>> = params_of(&f).iter().map(|(_, t)| Ty::parse(t)).collect();
+            let (Some(params), Some(ret)) = (params, Ty::parse(&ret_of(&f))) else { continue };
+            out.insert(name, Signature { params, ret });
         }
     }
     out
@@ -57,6 +87,10 @@ fn name_of(f: &SyntaxNode) -> Option<String> {
     f.children().find(|c| c.kind() == SyntaxKind::NAME).map(|n| n.text().to_string())
 }
 
+fn ret_of(f: &SyntaxNode) -> String {
+    f.children().find(|c| c.kind() == SyntaxKind::RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default()
+}
+
 fn params_of(f: &SyntaxNode) -> Vec<(String, String)> {
     let Some(list) = f.children().find(|c| c.kind() == SyntaxKind::PARAM_LIST) else { return Vec::new() };
     list.children()
@@ -70,28 +104,34 @@ fn params_of(f: &SyntaxNode) -> Vec<(String, String)> {
 }
 
 /// A value in the forward pass: a variable with an adjoint, or a
-/// constant without one.
+/// constant without one; a scalar or a tensor.
 #[derive(Clone)]
-enum Operand {
-    Var(String),
-    Const(String),
+struct Operand {
+    text: String,
+    var: bool,
+    tensor: bool,
 }
 
 impl Operand {
+    fn var(text: String, tensor: bool) -> Operand {
+        Operand { text, var: true, tensor }
+    }
+
     fn text(&self) -> &str {
-        match self {
-            Operand::Var(v) | Operand::Const(v) => v,
-        }
+        &self.text
     }
 }
 
 struct Writer<'a> {
     sigs: &'a HashMap<String, Signature>,
+    /// The element type: `f64` or `f32`.
+    elem: String,
     forward: Vec<String>,
     /// Statements of the pullback, in forward order: written reversed.
     backward: Vec<String>,
-    /// Every variable that has an adjoint, in order of creation.
-    vars: Vec<String>,
+    /// Every variable that has an adjoint, in order of creation, and
+    /// whether it is a tensor.
+    vars: Vec<(String, bool)>,
     locals: HashMap<String, Operand>,
     next: usize,
     /// Inside a branch of an `if`: temporaries are declared before the
@@ -99,26 +139,272 @@ struct Writer<'a> {
     /// so the pullback can read them.
     depth: usize,
     hoisted: Vec<String>,
+    /// The function's `var`s.
+    mutable: std::collections::HashSet<String>,
+    /// Inside a loop: each temporary is also added to a list, read back
+    /// by the pullback's loop.
+    frame: Option<Frame>,
+}
+
+/// What the body of a loop computed, iteration by iteration.
+#[derive(Default)]
+struct Frame {
+    /// The lists' names and their elements' types.
+    lists: Vec<(String, String)>,
+    /// Values the pullback reads back from their list, and whether each
+    /// has an adjoint that is a tensor (None: no adjoint).
+    values: Vec<(String, Option<bool>)>,
 }
 
 type Fail = (TextRange, String);
 
+const SCALAR_BRANCHES: &str = "an `if` in a @Differentiable function works on scalars only yet";
+
 impl Writer<'_> {
-    fn temp(&mut self, value: String) -> String {
+    fn temp(&mut self, value: String, tensor: bool, at: TextRange) -> Result<Operand, Fail> {
+        if tensor && self.depth > 0 {
+            return Err((at, SCALAR_BRANCHES.into()));
+        }
         self.next += 1;
         let t = format!("__t{}", self.next);
-        self.bind(&t, "0.0", value);
-        self.vars.push(t.clone());
-        t
+        if self.frame.is_some() {
+            let ty = self.ty(tensor);
+            self.forward.push(format!("let {t} = {value}"));
+            self.record(&t, ty, Some(tensor));
+            return Ok(Operand::var(t, tensor));
+        }
+        let elem = self.elem.clone();
+        self.bind(&t, &elem, "0.0", value);
+        self.vars.push((t.clone(), tensor));
+        Ok(Operand::var(t, tensor))
+    }
+
+    fn ty(&self, tensor: bool) -> String {
+        if tensor { format!("Tensor<{}>", self.elem) } else { self.elem.clone() }
+    }
+
+    /// Inside a loop: `name`'s value of each iteration is kept in a list.
+    fn record(&mut self, name: &str, ty: String, adjoint: Option<bool>) {
+        let list = format!("__l{}", name.trim_start_matches("__"));
+        self.forward.push(format!("{list}.add({name})"));
+        if let Some(f) = &mut self.frame {
+            f.lists.push((list, ty));
+            f.values.push((name.to_string(), adjoint));
+        }
+    }
+
+    fn zero(&self, v: &str, tensor: bool) -> String {
+        if tensor {
+            format!("var {} = {v}.zerosLike()", Self::adj(v))
+        } else {
+            format!("var {}: {} = 0.0", Self::adj(v), self.elem)
+        }
+    }
+
+    /// A statement of the body: `let`, `var`, an assignment, a `for`
+    /// loop, or `return`, whose value it gives.
+    fn statement(&mut self, st: &SyntaxNode) -> Result<Option<Operand>, Fail> {
+        use SyntaxKind::*;
+        let only =
+            "a @Differentiable function can only hold `let`s, `var`s, assignments, `for` loops and a `return` yet";
+        match st.kind() {
+            LOCAL_DECL => {
+                let bind = st.children().find(|c| c.kind() == BIND_PAT);
+                let value = st.children().filter(|c| c.kind() != BIND_PAT && c.kind() != PATH_TYPE).last();
+                let (Some(bind), Some(value)) = (bind, value) else {
+                    return Err((st.text_range(), "a @Differentiable function can only `let name = value`".into()));
+                };
+                let name = bind.text().to_string().trim().to_string();
+                let op = self.expr(&value)?;
+                if st.text().to_string().trim_start().starts_with("var") {
+                    if self.frame.is_some() {
+                        return Err((st.text_range(), "a `var` inside a loop of a @Differentiable function".into()));
+                    }
+                    self.mutable.insert(name.clone());
+                }
+                self.locals.insert(name, op);
+                Ok(None)
+            }
+            ASSIGN_STMT => {
+                let mut kids = st.children();
+                let (Some(target), Some(value)) = (kids.next(), kids.next()) else {
+                    return Err((st.text_range(), only.into()));
+                };
+                let name = target.text().to_string().trim().to_string();
+                if target.kind() != PATH_EXPR || !self.mutable.contains(&name) {
+                    return Err((target.text_range(), format!("`{name}` is not a `var` of this function")));
+                }
+                let op = st
+                    .children_with_tokens()
+                    .filter_map(|t| t.into_token())
+                    .find(|t| !t.kind().is_trivia())
+                    .map(|t| t.kind());
+                let v = self.expr(&value)?;
+                let sym = match op {
+                    Some(EQ) => {
+                        self.locals.insert(name, v);
+                        return Ok(None);
+                    }
+                    Some(PLUS_EQ) => "+",
+                    Some(MINUS_EQ) => "-",
+                    Some(STAR_EQ) => "*",
+                    Some(SLASH_EQ) => "/",
+                    _ => return Err((st.text_range(), "this assignment is not differentiated".into())),
+                };
+                let old = self.locals[&name].clone();
+                let r = self.binary(&old, &v, sym, st.text_range())?;
+                self.locals.insert(name, r);
+                Ok(None)
+            }
+            FOR_STMT => {
+                self.repeat(st)?;
+                Ok(None)
+            }
+            EXPR_STMT => match st.children().next() {
+                Some(r) if r.kind() == RETURN_EXPR => {
+                    if self.frame.is_some() {
+                        return Err((r.text_range(), "a `return` inside a loop of a @Differentiable function".into()));
+                    }
+                    let Some(v) = r.children().next() else {
+                        return Err((r.text_range(), "`return` needs a value".into()));
+                    };
+                    Ok(Some(self.expr(&v)?))
+                }
+                _ => Err((st.text_range(), only.into())),
+            },
+            _ => Err((st.text_range(), only.into())),
+        }
+    }
+
+    /// `for i in range { ... }` changing `var`s declared before it. The
+    /// forward loop keeps each iteration's values in lists; the pullback
+    /// walks the iterations backwards, the adjoint of each `var` handed
+    /// from one iteration to the one before.
+    fn repeat(&mut self, st: &SyntaxNode) -> Result<(), Fail> {
+        use SyntaxKind::*;
+        let at = st.text_range();
+        if self.frame.is_some() || self.depth > 0 {
+            return Err((
+                at,
+                "a loop inside a loop or a branch of a @Differentiable function is not differentiated yet".into(),
+            ));
+        }
+        let kids: Vec<SyntaxNode> = st.children().collect();
+        let (Some(pat), Some(body)) = (kids.first(), kids.last().filter(|b| b.kind() == BLOCK)) else {
+            return Err((at, "a `for` without a pattern and a body".into()));
+        };
+        let Some(iter) = kids.get(1).filter(|_| kids.len() == 3) else {
+            return Err((at, "a `for` without a sequence".into()));
+        };
+        let index = match pat.kind() {
+            BIND_PAT => Some(pat.text().to_string().trim().to_string()),
+            WILDCARD_PAT => None,
+            _ => return Err((pat.text_range(), "a loop of a @Differentiable function goes over numbers".into())),
+        };
+        let iter = self.condition(iter)?;
+        // The `var`s the body changes, in order.
+        let mut carried: Vec<String> = Vec::new();
+        for a in body.descendants().filter(|n| n.kind() == ASSIGN_STMT) {
+            let name = a.children().next().map(|t| t.text().to_string().trim().to_string()).unwrap_or_default();
+            if self.mutable.contains(&name) && !carried.contains(&name) {
+                carried.push(name);
+            }
+        }
+        self.next += 1;
+        let k = self.next;
+        let saved_locals = self.locals.clone();
+        let outer_forward = std::mem::take(&mut self.forward);
+        let outer_backward = std::mem::take(&mut self.backward);
+        self.frame = Some(Frame::default());
+        let mut slots = Vec::new();
+        let mut inits = Vec::new();
+        if let Some(i) = &index {
+            self.forward.push(format!("__li{k}.add({i})"));
+            if let Some(f) = &mut self.frame {
+                f.lists.push((format!("__li{k}"), "Int".into()));
+            }
+            self.locals.insert(i.clone(), Operand { text: i.clone(), var: false, tensor: false });
+        }
+        for (n, name) in carried.iter().enumerate() {
+            let init = self.locals[name].clone();
+            let (v, snap) = (format!("__v{k}_{n}"), format!("__s{k}_{n}"));
+            self.forward.push(format!("let {snap} = {v}"));
+            let ty = self.ty(init.tensor);
+            self.record(&snap, ty, Some(init.tensor));
+            self.locals.insert(name.clone(), Operand::var(snap.clone(), init.tensor));
+            slots.push((v, snap));
+            inits.push(init);
+        }
+        for s in body.children() {
+            self.statement(&s)?;
+        }
+        let mut finals = Vec::new();
+        for (n, name) in carried.iter().enumerate() {
+            let o = self.locals[name].clone();
+            if o.tensor != inits[n].tensor {
+                return Err((at, format!("`{name}` changes between a scalar and a tensor in the loop")));
+            }
+            self.forward.push(format!("{} = {}", slots[n].0, o.text()));
+            finals.push(o);
+        }
+        let frame = self.frame.take().unwrap_or_default();
+        let body_forward = std::mem::replace(&mut self.forward, outer_forward);
+        let body_backward = std::mem::replace(&mut self.backward, outer_backward);
+        self.locals = saved_locals;
+        // The forward loop.
+        for (n, (v, _)) in slots.iter().enumerate() {
+            self.forward.push(format!("var {v} = {}", inits[n].text()));
+        }
+        for (list, ty) in &frame.lists {
+            self.forward.push(format!("var {list}: List<{ty}> = []"));
+        }
+        let index_pat = index.clone().unwrap_or_else(|| "_".into());
+        self.forward.push(format!("for {index_pat} in {iter} {{\n{}\n}}", body_forward.join("\n")));
+        // The pullback's loop.
+        let j = format!("__j{k}");
+        let count = frame.lists.first().map(|(l, _)| l.clone());
+        let mut back = Vec::new();
+        if let Some(count) = count {
+            back.push(format!("var {j} = {count}.count - 1"));
+            back.push(format!("while {j} >= 0 {{"));
+            if let Some(i) = &index {
+                back.push(format!("let {i} = __li{k}[{j}]"));
+            }
+            for (name, adjoint) in &frame.values {
+                back.push(format!("let {name} = __l{}[{j}]", name.trim_start_matches("__")));
+                if let Some(t) = adjoint {
+                    back.push(self.zero(name, *t));
+                }
+            }
+            for (n, (v, _)) in slots.iter().enumerate() {
+                if finals[n].var {
+                    back.push(format!("{} += {}", Self::adj(finals[n].text()), Self::adj(v)));
+                }
+            }
+            back.extend(body_backward.into_iter().rev());
+            for (v, snap) in &slots {
+                back.push(format!("{} = {}", Self::adj(v), Self::adj(snap)));
+            }
+            back.push(format!("{j} -= 1"));
+            back.push("}".into());
+        }
+        // Written reversed: the loop's pullback, then the initial values'.
+        for (n, (v, _)) in slots.iter().enumerate() {
+            self.add(&inits[n].clone(), Self::adj(v));
+            self.vars.push((v.clone(), inits[n].tensor));
+            self.locals.insert(carried[n].clone(), Operand::var(v.clone(), inits[n].tensor));
+        }
+        self.backward.push(back.join("\n"));
+        Ok(())
     }
 
     /// `let name = value`, or, inside a branch, an assignment to a
-    /// variable declared before the forward pass with `initial`.
-    fn bind(&mut self, name: &str, initial: &str, value: String) {
+    /// variable declared before the forward pass.
+    fn bind(&mut self, name: &str, ty: &str, initial: &str, value: String) {
         if self.depth == 0 {
             self.forward.push(format!("let {name} = {value}"));
         } else {
-            self.hoisted.push(format!("var {name} = {initial}"));
+            self.hoisted.push(format!("var {name}: {ty} = {initial}"));
             self.forward.push(format!("{name} = {value}"));
         }
     }
@@ -155,13 +441,19 @@ impl Writer<'_> {
         let Some(other) = e.children().find(|c| c.kind() == ELSE_BRANCH).and_then(|b| b.children().next()) else {
             return Err((e.text_range(), "an `if` used as a value needs an `else`".into()));
         };
+        if self.frame.is_some() {
+            return Err((
+                e.text_range(),
+                "an `if` inside a loop of a @Differentiable function is not differentiated yet".into(),
+            ));
+        }
         let cond = self.condition(&cond)?;
         self.next += 1;
         let c = format!("__c{}", self.next);
-        self.bind(&c, "false", cond);
+        self.bind(&c, "Bool", "false", cond);
         let r = format!("__t{}", self.next);
-        self.hoisted.push(format!("var {r} = 0.0"));
-        self.vars.push(r.clone());
+        self.hoisted.push(format!("var {r}: {} = 0.0", self.elem));
+        self.vars.push((r.clone(), false));
         let saved = std::mem::take(&mut self.backward);
         self.depth += 1;
         self.forward.push(format!("if {c} {{"));
@@ -176,10 +468,13 @@ impl Writer<'_> {
         let else_back = std::mem::take(&mut self.backward);
         self.forward.push("}".into());
         self.depth -= 1;
+        if a.tensor || b.tensor {
+            return Err((e.text_range(), SCALAR_BRANCHES.into()));
+        }
         self.backward = saved;
         let rev = |v: Vec<String>| v.into_iter().rev().collect::<Vec<_>>().join("\n");
         self.backward.push(format!("if {c} {{\n{}\n}} else {{\n{}\n}}", rev(then_back), rev(else_back)));
-        Ok(Operand::Var(r))
+        Ok(Operand::var(r, false))
     }
 
     /// The value of a block that is one expression.
@@ -203,31 +498,33 @@ impl Writer<'_> {
 
     /// `adjoint(of) += amount` when `of` is a variable.
     fn add(&mut self, of: &Operand, amount: String) {
-        if let Operand::Var(v) = of {
-            self.backward.push(format!("{} += {amount}", Self::adj(v)));
+        if of.var {
+            self.backward.push(format!("{} += {amount}", Self::adj(&of.text)));
         }
     }
 
     fn sub(&mut self, of: &Operand, amount: String) {
-        if let Operand::Var(v) = of {
-            self.backward.push(format!("{} -= {amount}", Self::adj(v)));
+        if of.var {
+            self.backward.push(format!("{} -= {amount}", Self::adj(&of.text)));
         }
     }
 
     fn expr(&mut self, e: &SyntaxNode) -> Result<Operand, Fail> {
         use SyntaxKind::*;
-        let fail = |what: &str| Err((e.text_range(), format!("a @Differentiable function cannot {what} yet")));
+        let at = e.text_range();
+        let fail = |what: &str| Err((at, format!("a @Differentiable function cannot {what} yet")));
         match e.kind() {
             LITERAL => {
                 let t = e.text().to_string();
                 let t = t.trim();
-                if t.parse::<i64>().is_ok() {
-                    Ok(Operand::Const(format!("{t}.0")))
-                } else if t.parse::<f64>().is_ok() || t.ends_with("f64") {
-                    Ok(Operand::Const(t.to_string()))
+                let text = if t.parse::<i64>().is_ok() {
+                    format!("{t}.0")
+                } else if t.parse::<f64>().is_ok() || t.ends_with("f64") || t.ends_with("f32") {
+                    t.to_string()
                 } else {
-                    fail("use a literal that is not a number")
-                }
+                    return fail("use a literal that is not a number");
+                };
+                Ok(Operand { text, var: false, tensor: false })
             }
             PAREN_EXPR => match e.children().next() {
                 Some(inner) => self.expr(&inner),
@@ -237,7 +534,7 @@ impl Writer<'_> {
                 let name = e.text().to_string().trim().to_string();
                 match self.locals.get(&name) {
                     Some(op) => Ok(op.clone()),
-                    None => Err((e.text_range(), format!("`{name}` is not a parameter or a `let` of this function"))),
+                    None => Err((at, format!("`{name}` is not a parameter or a `let` of this function"))),
                 }
             }
             PREFIX_EXPR => {
@@ -247,10 +544,9 @@ impl Writer<'_> {
                 }
                 let Some(inner) = e.children().next() else { return fail("use an empty operand") };
                 let a = self.expr(&inner)?;
-                let r = self.temp(format!("-{}", a.text()));
-                let dr = Self::adj(&r);
-                self.sub(&a, dr);
-                Ok(Operand::Var(r))
+                let r = self.temp(format!("-{}", a.text()), a.tensor, at)?;
+                self.sub(&a, Self::adj(&r.text));
+                Ok(r)
             }
             BIN_EXPR => {
                 let kids: Vec<SyntaxNode> = e.children().collect();
@@ -264,37 +560,29 @@ impl Writer<'_> {
                 }
                 let a = self.expr(&kids[0])?;
                 let b = self.expr(&kids[1])?;
-                let (sym, ok) = match op {
-                    Some(PLUS) => ("+", true),
-                    Some(MINUS) => ("-", true),
-                    Some(STAR) => ("*", true),
-                    Some(SLASH) => ("/", true),
-                    _ => ("", false),
+                let sym = match op {
+                    Some(PLUS) => "+",
+                    Some(MINUS) => "-",
+                    Some(STAR) => "*",
+                    Some(SLASH) => "/",
+                    Some(AT) => "@",
+                    _ => return fail("use this operator; only + - * / and @ are differentiated"),
                 };
-                if !ok {
-                    return fail("use this operator; only + - * / are differentiated");
+                self.binary(&a, &b, sym, at)
+            }
+            FIELD_EXPR => {
+                let name = e.children().find(|c| c.kind() == NAME_REF).map(|n| n.text().to_string());
+                let Some(recv) = e.children().next() else { return fail("use this expression") };
+                if name.as_deref() != Some("t") {
+                    return fail("read this member; `.t` of a tensor is differentiated");
                 }
-                let r = self.temp(format!("{} {sym} {}", a.text(), b.text()));
-                let dr = Self::adj(&r);
-                match sym {
-                    "+" => {
-                        self.add(&a, dr.clone());
-                        self.add(&b, dr);
-                    }
-                    "-" => {
-                        self.add(&a, dr.clone());
-                        self.sub(&b, dr);
-                    }
-                    "*" => {
-                        self.add(&a, format!("{dr} * {}", b.text()));
-                        self.add(&b, format!("{dr} * {}", a.text()));
-                    }
-                    _ => {
-                        self.add(&a, format!("{dr} / {}", b.text()));
-                        self.sub(&b, format!("{dr} * {r} / {}", b.text()));
-                    }
+                let a = self.expr(&recv)?;
+                if !a.tensor {
+                    return Err((at, "`.t` of a scalar".into()));
                 }
-                Ok(Operand::Var(r))
+                let r = self.temp(format!("{}.t", a.text()), true, at)?;
+                self.add(&a, format!("{}.t", Self::adj(&r.text)));
+                Ok(r)
             }
             CALL_EXPR => self.call(e),
             IF_EXPR => self.branch(e),
@@ -302,15 +590,209 @@ impl Writer<'_> {
         }
     }
 
+    fn binary(&mut self, a: &Operand, b: &Operand, sym: &str, at: TextRange) -> Result<Operand, Fail> {
+        match (a.tensor, b.tensor) {
+            (_, _) if sym == "@" => self.matmul(a, b, at),
+            (false, false) => self.scalar_op(a, b, sym, at),
+            (true, true) => self.tensor_op(a, b, sym, at),
+            (true, false) => self.with_scalar(a, b, sym, at),
+            (false, true) => Err((at, "write the tensor on the left of a scalar".into())),
+        }
+    }
+
+    fn scalar_op(&mut self, a: &Operand, b: &Operand, sym: &str, at: TextRange) -> Result<Operand, Fail> {
+        let r = self.temp(format!("{} {sym} {}", a.text(), b.text()), false, at)?;
+        let dr = Self::adj(&r.text);
+        let (ta, tb) = (a.text(), b.text());
+        match sym {
+            "+" => {
+                self.add(a, dr.clone());
+                self.add(b, dr);
+            }
+            "-" => {
+                self.add(a, dr.clone());
+                self.sub(b, dr);
+            }
+            "*" => {
+                self.add(a, format!("{dr} * {tb}"));
+                self.add(b, format!("{dr} * {ta}"));
+            }
+            _ => {
+                self.add(a, format!("{dr} / {tb}"));
+                self.sub(b, format!("{dr} * {} / {tb}", r.text));
+            }
+        }
+        Ok(r)
+    }
+
+    /// Two tensors, broadcast against each other: each adjoint is summed
+    /// back to its operand's shape.
+    fn tensor_op(&mut self, a: &Operand, b: &Operand, sym: &str, at: TextRange) -> Result<Operand, Fail> {
+        let r = self.temp(format!("{} {sym} {}", a.text(), b.text()), true, at)?;
+        let dr = Self::adj(&r.text);
+        let (ta, tb) = (a.text(), b.text());
+        match sym {
+            "+" => {
+                self.add(a, format!("{dr}.sumTo({ta}.shape)"));
+                self.add(b, format!("{dr}.sumTo({tb}.shape)"));
+            }
+            "-" => {
+                self.add(a, format!("{dr}.sumTo({ta}.shape)"));
+                self.sub(b, format!("{dr}.sumTo({tb}.shape)"));
+            }
+            "*" => {
+                self.add(a, format!("({dr} * {tb}).sumTo({ta}.shape)"));
+                self.add(b, format!("({dr} * {ta}).sumTo({tb}.shape)"));
+            }
+            _ => {
+                self.add(a, format!("({dr} / {tb}).sumTo({ta}.shape)"));
+                self.sub(b, format!("({dr} * {} / {tb}).sumTo({tb}.shape)", r.text));
+            }
+        }
+        Ok(r)
+    }
+
+    /// A tensor and a scalar: the scalar's adjoint sums over every element.
+    fn with_scalar(&mut self, a: &Operand, b: &Operand, sym: &str, at: TextRange) -> Result<Operand, Fail> {
+        let r = self.temp(format!("{} {sym} {}", a.text(), b.text()), true, at)?;
+        let dr = Self::adj(&r.text);
+        let (ta, tb) = (a.text(), b.text());
+        match sym {
+            "+" => {
+                self.add(a, dr.clone());
+                self.add(b, format!("{dr}.sum().item()"));
+            }
+            "-" => {
+                self.add(a, dr.clone());
+                self.sub(b, format!("{dr}.sum().item()"));
+            }
+            "*" => {
+                self.add(a, format!("{dr} * {tb}"));
+                self.add(b, format!("({dr} * {ta}).sum().item()"));
+            }
+            _ => {
+                self.add(a, format!("{dr} / {tb}"));
+                self.sub(b, format!("({dr} * {}).sum().item() / {tb}", r.text));
+            }
+        }
+        Ok(r)
+    }
+
+    /// `a @ b` of two matrices: `dA = dR @ Bᵀ`, `dB = Aᵀ @ dR`.
+    fn matmul(&mut self, a: &Operand, b: &Operand, at: TextRange) -> Result<Operand, Fail> {
+        if !a.tensor || !b.tensor {
+            return Err((at, "`@` multiplies two tensors".into()));
+        }
+        let r = self.temp(format!("{} @ {}", a.text(), b.text()), true, at)?;
+        let dr = Self::adj(&r.text);
+        self.add(a, format!("{dr} @ {}.t", b.text()));
+        self.add(b, format!("{}.t @ {dr}", a.text()));
+        Ok(r)
+    }
+
+    /// `x.sum()`, `x.relu()`, `a.matmul(b)` and the other tensor methods
+    /// that are differentiated.
+    fn method(&mut self, e: &SyntaxNode, recv: &SyntaxNode, name: &str, args: &[SyntaxNode]) -> Result<Operand, Fail> {
+        let at = e.text_range();
+        let a = self.expr(recv)?;
+        if !a.tensor {
+            return Err((at, format!("`.{name}()` of a scalar is not differentiated")));
+        }
+        if name == "matmul" && args.len() == 1 {
+            let Some(arg) = args[0].children().last() else { return Err((at, "an empty argument".into())) };
+            let b = self.expr(&arg)?;
+            return self.matmul(&a, &b, at);
+        }
+        if matches!(name, "sum" | "mean") && !args.is_empty() || name == "softmax" {
+            return self.along(&a, name, args, at);
+        }
+        if !args.is_empty() {
+            return Err((at, format!("`.{name}()` with arguments is not differentiated yet")));
+        }
+        let ta = a.text().to_string();
+        let scalar = name == "item";
+        if !matches!(name, "sum" | "mean" | "item" | "relu" | "exp" | "log" | "tanh" | "sqrt" | "neg") {
+            return Err((
+                at,
+                format!(
+                    "`.{name}()` is not differentiated (sum, mean, softmax, item, relu, exp, log, tanh, sqrt, \
+                     neg and matmul are)"
+                ),
+            ));
+        }
+        let r = self.temp(format!("{ta}.{name}()"), !scalar, at)?;
+        let (dr, tr) = (Self::adj(&r.text), r.text.clone());
+        match name {
+            "sum" => self.add(&a, format!("{dr}.spread({ta}.shape)")),
+            "mean" => self.add(&a, format!("{dr}.spread({ta}.shape, true)")),
+            "item" => self.add(&a, format!("{ta}.zerosLike() + {dr}")),
+            "relu" => self.add(&a, format!("{dr} * {ta}.step()")),
+            "exp" => self.add(&a, format!("{dr} * {tr}")),
+            "log" => self.add(&a, format!("{dr} / {ta}")),
+            "tanh" => self.add(&a, format!("{dr} - {dr} * {tr} * {tr}")),
+            "sqrt" => self.add(&a, format!("{dr} / ({tr} + {tr})")),
+            _ => self.sub(&a, dr),
+        }
+        Ok(r)
+    }
+
+    /// `sum` and `mean` along an axis, and `softmax`: their arguments
+    /// are constants, or values the forward pass computed.
+    fn along(&mut self, a: &Operand, name: &str, args: &[SyntaxNode], at: TextRange) -> Result<Operand, Fail> {
+        let params: &[(&str, &str)] =
+            if name == "softmax" { &[("along", "-1")] } else { &[("axis", ""), ("keep", "false")] };
+        let mut values: Vec<String> = params.iter().map(|(_, d)| d.to_string()).collect();
+        for (i, arg) in args.iter().enumerate() {
+            let label = arg.children().find(|c| c.kind() == SyntaxKind::NAME).map(|n| n.text().to_string());
+            let Some(value) = arg.children().last() else { return Err((at, "an empty argument".into())) };
+            let slot = match &label {
+                Some(l) => params.iter().position(|(p, _)| *p == l.trim()),
+                None => (i < params.len()).then_some(i),
+            };
+            let Some(slot) = slot else {
+                return Err((arg.text_range(), format!("`.{name}()` has no such argument")));
+            };
+            values[slot] = self.condition(&value)?;
+        }
+        let ta = a.text().to_string();
+        if name == "softmax" {
+            let along = &values[0];
+            let r = self.temp(format!("{ta}.softmax({along})"), true, at)?;
+            let (dr, tr) = (Self::adj(&r.text), r.text.clone());
+            self.add(a, format!("{tr} * ({dr} - ({dr} * {tr}).sum({along}, true))"));
+            return Ok(r);
+        }
+        let (axis, keep) = (&values[0], &values[1]);
+        if axis.is_empty() {
+            return Err((at, format!("`.{name}(keep = ...)` needs an axis")));
+        }
+        let r = self.temp(format!("{ta}.{name}({axis}, {keep})"), true, at)?;
+        let dr = Self::adj(&r.text);
+        let mean = if name == "mean" { ", true" } else { "" };
+        self.add(a, format!("{dr}.spreadAlong({ta}.shape, {axis}{mean})"));
+        Ok(r)
+    }
+
     fn call(&mut self, e: &SyntaxNode) -> Result<Operand, Fail> {
         use SyntaxKind::*;
         let Some(callee) = e.children().next() else { return Err((e.text_range(), "an empty call".into())) };
-        let path = callee.text().to_string().trim().to_string();
-        let args: Vec<SyntaxNode> = e
+        let arg_nodes: Vec<SyntaxNode> = e
             .children()
             .find(|c| c.kind() == ARG_LIST)
-            .map(|l| l.children().filter(|a| a.kind() == ARG).filter_map(|a| a.children().next()).collect())
+            .map(|l| l.children().filter(|a| a.kind() == ARG).collect())
             .unwrap_or_default();
+        let args: Vec<SyntaxNode> = arg_nodes.iter().filter_map(|a| a.children().last()).collect();
+        if callee.kind() == FIELD_EXPR {
+            let recv = callee.children().next();
+            let name = callee.children().find(|c| c.kind() == NAME_REF).map(|n| n.text().to_string());
+            if let (Some(recv), Some(name)) = (recv, name) {
+                let package = recv.kind() == PATH_EXPR && !self.locals.contains_key(recv.text().to_string().trim());
+                if !package {
+                    return self.method(e, &recv, name.trim(), &arg_nodes);
+                }
+            }
+        }
+        let path = callee.text().to_string().trim().to_string();
         let mut ops = Vec::new();
         for a in &args {
             ops.push(self.expr(a)?);
@@ -321,26 +803,51 @@ impl Writer<'_> {
             if sig.params.len() != ops.len() {
                 return Err((e.text_range(), format!("`{path}` takes {} arguments", sig.params.len())));
             }
+            for (o, ty) in ops.iter().zip(&sig.params) {
+                if o.tensor != ty.tensor {
+                    return Err((e.text_range(), format!("`{path}` takes a `{}` here", ty.text())));
+                }
+            }
+            let tensors = sig.ret.tensor || sig.params.iter().any(|t| t.tensor);
+            if tensors && self.depth > 0 {
+                return Err((e.text_range(), SCALAR_BRANCHES.into()));
+            }
             self.next += 1;
             let (t, pb) = (format!("__t{}", self.next), format!("__pb{}", self.next));
             let list = ops.iter().map(|o| o.text().to_string()).collect::<Vec<_>>().join(", ");
-            if self.depth == 0 {
+            if self.frame.is_some() {
+                let grads = if sig.params.len() == 1 {
+                    sig.params[0].text()
+                } else {
+                    format!("({})", sig.params.iter().map(Ty::text).collect::<Vec<_>>().join(", "))
+                };
+                let ret = sig.ret.text();
+                self.forward.push(format!("let ({t}, {pb}) = {path}__vjp({list})"));
+                self.record(&t, ret.clone(), Some(sig.ret.tensor));
+                self.record(&pb, format!("({ret}) -> {grads}"), None);
+            } else if self.depth == 0 {
                 self.forward.push(format!("let ({t}, {pb}) = {path}__vjp({list})"));
             } else {
                 let n = sig.params.len();
+                let ret = sig.ret.text();
                 let (ty, zero) = if n == 1 {
-                    ("f64".to_string(), "0.0".to_string())
+                    (sig.params[0].text(), "0.0".to_string())
                 } else {
-                    (format!("({})", vec!["f64"; n].join(", ")), format!("({})", vec!["0.0"; n].join(", ")))
+                    (
+                        format!("({})", sig.params.iter().map(Ty::text).collect::<Vec<_>>().join(", ")),
+                        format!("({})", vec!["0.0"; n].join(", ")),
+                    )
                 };
                 let whole = format!("__r{}", self.next);
-                self.hoisted.push(format!("var {t} = 0.0"));
-                self.hoisted.push(format!("var {pb}: (f64) -> {ty} = {{ __s: f64 -> {zero} }}"));
+                self.hoisted.push(format!("var {t}: {ret} = 0.0"));
+                self.hoisted.push(format!("var {pb}: ({ret}) -> {ty} = {{ __s: {ret} -> {zero} }}"));
                 self.forward.push(format!("let {whole} = {path}__vjp({list})"));
                 self.forward.push(format!("{t} = {whole}.0"));
                 self.forward.push(format!("{pb} = {whole}.1"));
             }
-            self.vars.push(t.clone());
+            if self.frame.is_none() {
+                self.vars.push((t.clone(), sig.ret.tensor));
+            }
             // Written reversed: the adjoints added, after the pullback's call.
             let g = format!("__g{}", self.next);
             for (i, o) in ops.iter().enumerate() {
@@ -348,26 +855,32 @@ impl Writer<'_> {
                 self.add(o, part);
             }
             self.backward.push(format!("let {g} = {pb}({})", Self::adj(&t)));
-            return Ok(Operand::Var(t));
+            return Ok(Operand::var(t, sig.ret.tensor));
         }
         if ops.len() != 1 {
             return Err((e.text_range(), format!("`{path}` is not @Differentiable")));
         }
         let a = ops.remove(0);
-        let r = self.temp(format!("{path}({})", a.text()));
-        let dr = Self::adj(&r);
+        if matches!(path.as_str(), "f64" | "f32") && !a.var {
+            return Ok(Operand { text: format!("{path}({})", a.text()), var: false, tensor: false });
+        }
+        if a.tensor {
+            return Err((e.text_range(), format!("`{path}` of a tensor: write `.{last}()`")));
+        }
+        let r = self.temp(format!("{path}({})", a.text()), false, e.text_range())?;
+        let (dr, tr) = (Self::adj(&r.text), r.text.clone());
         match last.as_str() {
-            "exp" => self.add(&a, format!("{dr} * {r}")),
+            "exp" => self.add(&a, format!("{dr} * {tr}")),
             "log" => self.add(&a, format!("{dr} / {}", a.text())),
-            "sqrt" => self.add(&a, format!("{dr} * 0.5 / {r}")),
-            "tanh" => self.add(&a, format!("{dr} * (1.0 - {r} * {r})")),
+            "sqrt" => self.add(&a, format!("{dr} * 0.5 / {tr}")),
+            "tanh" => self.add(&a, format!("{dr} * (1.0 - {tr} * {tr})")),
             "sin" if !prefix.is_empty() => {
-                let c = self.temp(format!("{prefix}cos({})", a.text()));
-                self.add(&a, format!("{dr} * {c}"));
+                let c = self.temp(format!("{prefix}cos({})", a.text()), false, e.text_range())?;
+                self.add(&a, format!("{dr} * {}", c.text));
             }
             "cos" if !prefix.is_empty() => {
-                let s = self.temp(format!("{prefix}sin({})", a.text()));
-                self.sub(&a, format!("{dr} * {s}"));
+                let s = self.temp(format!("{prefix}sin({})", a.text()), false, e.text_range())?;
+                self.sub(&a, format!("{dr} * {}", s.text));
             }
             _ => {
                 return Err((
@@ -379,7 +892,7 @@ impl Writer<'_> {
                 ));
             }
         }
-        Ok(Operand::Var(r))
+        Ok(r)
     }
 }
 
@@ -387,29 +900,44 @@ impl Writer<'_> {
 fn derivatives(f: &SyntaxNode, sigs: &HashMap<String, Signature>) -> Result<String, Fail> {
     use SyntaxKind::*;
     let name = name_of(f).unwrap_or_default();
-    let params = params_of(f);
     let range = f.text_range();
-    for (p, ty) in &params {
-        if ty.trim() != "f64" {
-            return Err((range, format!("@Differentiable `{name}`: parameter `{p}` must be `f64` for now")));
-        }
+    let mut params = Vec::new();
+    for (p, ty) in params_of(f) {
+        let Some(t) = Ty::parse(&ty) else {
+            return Err((
+                range,
+                format!("@Differentiable `{name}`: parameter `{p}` must be `f64`, `f32` or a `Tensor` of them for now"),
+            ));
+        };
+        params.push((p, t));
     }
-    let ret = f.children().find(|c| c.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
-    if ret.trim_start_matches(':').trim() != "f64" {
-        return Err((range, format!("@Differentiable `{name}` must return `f64` for now")));
-    }
+    let Some(ret) = Ty::parse(&ret_of(f)) else {
+        return Err((
+            range,
+            format!("@Differentiable `{name}` must return `f64`, `f32` or a `Tensor` of them for now"),
+        ));
+    };
     if params.is_empty() {
         return Err((range, format!("@Differentiable `{name}` has no parameter to differentiate")));
     }
+    if params.iter().any(|(_, t)| t.elem != ret.elem) {
+        return Err((
+            range,
+            format!("@Differentiable `{name}`: the parameters and the result must all be `{}`", ret.elem),
+        ));
+    }
     let mut w = Writer {
         sigs,
+        elem: ret.elem.clone(),
         forward: Vec::new(),
         backward: Vec::new(),
         vars: Vec::new(),
-        locals: params.iter().map(|(p, _)| (p.clone(), Operand::Var(p.clone()))).collect(),
+        locals: params.iter().map(|(p, t)| (p.clone(), Operand::var(p.clone(), t.tensor))).collect(),
         next: 0,
         depth: 0,
         hoisted: Vec::new(),
+        mutable: Default::default(),
+        frame: None,
     };
     let body = f.children().find(|c| c.kind() == FUN_BODY).ok_or((range, format!("`{name}` has no body")))?;
     let result = match body.children().next() {
@@ -419,69 +947,40 @@ fn derivatives(f: &SyntaxNode, sigs: &HashMap<String, Signature>) -> Result<Stri
                 if result.is_some() {
                     return Err((st.text_range(), "a statement after `return` is never run".into()));
                 }
-                match st.kind() {
-                    LOCAL_DECL => {
-                        let bind = st.children().find(|c| c.kind() == BIND_PAT);
-                        let value = st.children().filter(|c| c.kind() != BIND_PAT && c.kind() != PATH_TYPE).last();
-                        let (Some(bind), Some(value)) = (bind, value) else {
-                            return Err((
-                                st.text_range(),
-                                "a @Differentiable function can only `let name = value`".into(),
-                            ));
-                        };
-                        if st.text().to_string().trim_start().starts_with("var") {
-                            return Err((st.text_range(), "a @Differentiable function cannot use `var` yet".into()));
-                        }
-                        let op = w.expr(&value)?;
-                        w.locals.insert(bind.text().to_string().trim().to_string(), op);
-                    }
-                    EXPR_STMT => match st.children().next() {
-                        Some(r) if r.kind() == RETURN_EXPR => {
-                            let Some(v) = r.children().next() else {
-                                return Err((r.text_range(), "`return` needs a value".into()));
-                            };
-                            result = Some(w.expr(&v)?);
-                        }
-                        _ => {
-                            return Err((
-                                st.text_range(),
-                                "a @Differentiable function can only hold `let`s and a `return` yet".into(),
-                            ));
-                        }
-                    },
-                    _ => {
-                        return Err((
-                            st.text_range(),
-                            "a @Differentiable function can only hold `let`s and a `return` yet".into(),
-                        ));
-                    }
-                }
+                result = w.statement(&st)?;
             }
             result.ok_or((range, format!("`{name}` must end with `return`")))?
         }
         Some(e) => w.expr(&e)?,
         None => return Err((range, format!("`{name}` has no body"))),
     };
+    if result.tensor != ret.tensor {
+        return Err((range, format!("@Differentiable `{name}` must return a `{}`", ret.text())));
+    }
 
+    let ret_ty = ret.text();
     let vis = if public(f) { "pub" } else { "internal" };
-    let sig = params.iter().map(|(p, _)| format!("{p}: f64")).collect::<Vec<_>>().join(", ");
+    let sig = params.iter().map(|(p, t)| format!("{p}: {}", t.text())).collect::<Vec<_>>().join(", ");
     let args = params.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>().join(", ");
-    let grads_ty =
-        if params.len() == 1 { "f64".to_string() } else { format!("({})", vec!["f64"; params.len()].join(", ")) };
+    let grads_ty = if params.len() == 1 {
+        params[0].1.text()
+    } else {
+        format!("({})", params.iter().map(|(_, t)| t.text()).collect::<Vec<_>>().join(", "))
+    };
     let mut out = String::new();
-    writeln!(out, "\n{vis} fun {name}__vjp({sig}): (f64, (f64) -> {grads_ty}) {{").unwrap();
+    writeln!(out, "\n{vis} fun {name}__vjp({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}) {{").unwrap();
     for l in w.hoisted.iter().chain(&w.forward) {
         writeln!(out, "    {l}").unwrap();
     }
-    writeln!(out, "    return ({}, {{ __seed: f64 ->", result.text()).unwrap();
-    for (p, _) in &params {
-        writeln!(out, "        var {} = 0.0", Writer::adj(p)).unwrap();
+    writeln!(out, "    return ({}, {{ __seed: {ret_ty} ->", result.text()).unwrap();
+    for (p, t) in &params {
+        writeln!(out, "        {}", w.zero(p, t.tensor)).unwrap();
     }
-    for v in &w.vars {
-        writeln!(out, "        var {} = 0.0", Writer::adj(v)).unwrap();
+    for (v, tensor) in &w.vars {
+        writeln!(out, "        {}", w.zero(v, *tensor)).unwrap();
     }
-    if let Operand::Var(v) = &result {
-        writeln!(out, "        {} += __seed", Writer::adj(v)).unwrap();
+    if result.var {
+        writeln!(out, "        {} += __seed", Writer::adj(result.text())).unwrap();
     }
     for l in w.backward.iter().rev() {
         writeln!(out, "        {l}").unwrap();
@@ -493,17 +992,24 @@ fn derivatives(f: &SyntaxNode, sigs: &HashMap<String, Signature>) -> Result<Stri
         writeln!(out, "        ({grads})").unwrap();
     }
     writeln!(out, "    }})\n}}").unwrap();
-    writeln!(out, "\n{vis} fun {name}__grad({sig}): {grads_ty} {{").unwrap();
-    writeln!(out, "    let (_, pullback) = {name}__vjp({args})\n    return pullback(1.0)\n}}").unwrap();
-    writeln!(out, "\n{vis} fun {name}__valueAndGrad({sig}): (f64, {grads_ty}) {{").unwrap();
-    writeln!(out, "    let (value, pullback) = {name}__vjp({args})\n    return (value, pullback(1.0))\n}}").unwrap();
+    if !ret.tensor {
+        writeln!(out, "\n{vis} fun {name}__grad({sig}): {grads_ty} {{").unwrap();
+        writeln!(out, "    let (_, pullback) = {name}__vjp({args})\n    return pullback(1.0)\n}}").unwrap();
+        writeln!(out, "\n{vis} fun {name}__valueAndGrad({sig}): ({ret_ty}, {grads_ty}) {{").unwrap();
+        writeln!(out, "    let (value, pullback) = {name}__vjp({args})\n    return (value, pullback(1.0))\n}}")
+            .unwrap();
+    }
     Ok(out)
 }
 
 /// `grad(f)`, `valueAndGrad(f)` and `vjp(f)` (also through a package
 /// name) where `f` names a differentiable function: their range and the
 /// generated name, padded to the same length.
-fn call_sites(p: &dovy_syntax::Parse, sigs: &HashMap<String, Signature>) -> Vec<(TextRange, String)> {
+fn call_sites(
+    p: &dovy_syntax::Parse,
+    sigs: &HashMap<String, Signature>,
+    errors: &mut Vec<Fail>,
+) -> Vec<(TextRange, String)> {
     use SyntaxKind::*;
     let mut out = Vec::new();
     for call in p.syntax().descendants().filter(|n| n.kind() == CALL_EXPR) {
@@ -520,7 +1026,12 @@ fn call_sites(p: &dovy_syntax::Parse, sigs: &HashMap<String, Signature>) -> Vec<
             .unwrap_or_default();
         let [arg] = args.as_slice() else { continue };
         let name = arg.text().to_string().trim().to_string();
-        if !sigs.contains_key(&name) {
+        let Some(sig) = sigs.get(&name) else { continue };
+        if sig.ret.tensor && which != "vjp" {
+            errors.push((
+                call.text_range(),
+                format!("`{which}` needs a scalar result; `{name}` returns a tensor: use `vjp({name})` with a seed"),
+            ));
             continue;
         }
         let range = call.text_range();
@@ -550,7 +1061,9 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let sites = call_sites(p, &sigs);
+            let mut wrong = Vec::new();
+            let sites = call_sites(p, &sigs, &mut wrong);
+            errors.extend(wrong.into_iter().map(|e| (i, e)));
             let mut extra = String::new();
             for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL && differentiable(n)) {
                 match derivatives(&f, &sigs) {

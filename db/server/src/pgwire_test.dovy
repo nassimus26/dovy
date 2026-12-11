@@ -301,3 +301,18 @@ test "a PostgreSQL driver queries a collection of documents with JSON operators"
     server.close()
     db.close()
 }
+
+test "constraints, sequences, views and returning over the wire" {
+    let (db, server) = serverFor("objects")
+    let c = client(server)
+    _ = run(c, "create table tags (id serial primary key, name text not null unique)")
+    assert rowsOf(c, "insert into tags (name) values (?) returning id, name", [sql.SqlValue.Text("red")]) == ["i1|sred"]
+    assert rowsOf(c, "insert into tags (name) values (?) on conflict (name) do nothing returning id", [sql.SqlValue.Text("red")]) == []
+    assert refused(c, "insert into tags (name) values ('red')").contains("tags_name_key")
+    _ = run(c, "create view names as select name from tags")
+    assert rowsOf(c, "select name from names") == ["sred"]
+    // The skipped insert took a value, as in PostgreSQL.
+    assert rowsOf(c, "select nextval('tags_id_seq')") == ["i3"]
+    server.close()
+    db.close()
+}

@@ -155,4 +155,30 @@ lazy let cpuSampler: CpuSampler = CpuSampler()
 /// object's method or an entry point; null elsewhere.
 pub fun here(): Cluster? = currentNode.get()
 
+// The node `scope.spawn(on = placement)` sends its task from: the one the
+// caller runs on, else the one this process joined as.
+pub fun placingNode(): Cluster = here() ?? joinedNode.get() ?? fail("`spawn(on = ...)` needs a node to start from: join a cluster, or call it inside `node.within { }`")
+
+// The first node this process joined as, while it runs.
+shared class JoinedNode() {
+    var node: Cluster? = null
+
+    internal fun offer(c: Cluster) {
+        if node == null {
+            node = c
+        }
+    }
+
+    internal fun get(): Cluster? = node
+
+    internal fun forget(id: String) {
+        let n = node ?? return
+        if n.node.id == id {
+            node = null
+        }
+    }
+}
+
+lazy let joinedNode: JoinedNode = JoinedNode()
+
 lazy let currentNode: ContextKey<Cluster> = ContextKey<Cluster>()

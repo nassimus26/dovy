@@ -79,17 +79,84 @@ internal fun timeoutHeader(d: Duration): String {
 // HTTP/2 in the clear, `https://` over TLS) with one request message and
 // gives the one response message.
 pub fun call(target: String, path: String, request: Bytes, metadata: Headers = Headers(), timeout: Duration? = null): Result<Bytes, GrpcStatus> {
-    var headers = metadata.with("content-type", "application/grpc").with("te", "trailers")
-    if timeout != null {
-        headers = headers.with("grpc-timeout", timeoutHeader(timeout))
-    }
     let base = if target.endsWith("/") { target.__slice(0, target.byteCount - 1) } else { target }
-    let response = match http.sendHttp2("POST", "$base$path", frame(request), headers, timeout = timeout) {
+    let response = match http.sendHttp2("POST", "$base$path", frame(request), callHeaders(metadata, timeout), timeout = timeout) {
         Ok(r) -> r
         Err(e) -> {
             return Err(statusOfHttp(e))
         }
     }
+    return replyOf(response)
+}
+
+// The same call on a kept connection of `client` (made with
+// `priorKnowledge = true` for `http` targets), so a client's calls share
+// one HTTP/2 connection, each on a stream of its own.
+pub fun callOn(client: http.Client, target: String, path: String, request: Bytes, metadata: Headers = Headers(), deadline: Duration? = null): Result<Bytes, GrpcStatus> {
+    let base = if target.endsWith("/") { target.__slice(0, target.byteCount - 1) } else { target }
+    let url = "$base$path"
+    let headers = callHeaders(metadata, deadline)
+    let limit = deadline ?? return sentOn(client, url, frame(request), headers)
+    let done = timeout(limit) { sentOn(client, url, frame(request), headers) }
+    return done ?? Err(GrpcStatus(DEADLINE_EXCEEDED, "no answer to $path within $limit"))
+}
+
+internal fun sentOn(client: http.Client, url: String, body: Bytes, headers: Headers): Result<Bytes, GrpcStatus> {
+    return match client.send("POST", url, body, headers) {
+        Ok(r) -> replyOf(r)
+        Err(e) -> Err(statusOfHttp(e))
+    }
+}
+
+// A streaming call on a kept connection of `client`: sends every message
+// of `requests`, then reads every response message. Until the language has
+// `Seq`, streams are whole lists: the call sends after the last request
+// and returns after the last response.
+pub fun callAllOn(client: http.Client, target: String, path: String, requests: List<Bytes>, metadata: Headers = Headers(), deadline: Duration? = null): Result<List<Bytes>, GrpcStatus> {
+    let base = if target.endsWith("/") { target.__slice(0, target.byteCount - 1) } else { target }
+    let url = "$base$path"
+    let headers = callHeaders(metadata, deadline)
+    let body = frameAll(requests)
+    let limit = deadline ?? return allOn(client, url, body, headers)
+    let done = timeout(limit) { allOn(client, url, body, headers) }
+    return done ?? Err(GrpcStatus(DEADLINE_EXCEEDED, "no answer to $path within $limit"))
+}
+
+internal fun allOn(client: http.Client, url: String, body: Bytes, headers: Headers): Result<List<Bytes>, GrpcStatus> {
+    return match client.send("POST", url, body, headers) {
+        Ok(r) -> repliesOf(r)
+        Err(e) -> Err(statusOfHttp(e))
+    }
+}
+
+// Messages one after another, each framed.
+pub fun frameAll(messages: List<Bytes>): Bytes {
+    let out = ByteBuffer()
+    for m in messages {
+        out.addBytes(frame(m))
+    }
+    return out.toBytes()
+}
+
+internal fun callHeaders(metadata: Headers, timeout: Duration?): Headers {
+    var headers = metadata.with("content-type", "application/grpc").with("te", "trailers")
+    if timeout != null {
+        headers = headers.with("grpc-timeout", timeoutHeader(timeout))
+    }
+    return headers
+}
+
+// The one message of a unary call's response, or its status.
+internal fun replyOf(response: Response): Result<Bytes, GrpcStatus> {
+    let messages = repliesOf(response)?
+    if messages.count != 1 {
+        return Err(GrpcStatus(INTERNAL, "${messages.count} response messages to a unary call"))
+    }
+    return Ok(messages[0])
+}
+
+// Every message of a response, or its status.
+internal fun repliesOf(response: Response): Result<List<Bytes>, GrpcStatus> {
     // A response without messages may carry its status in its headers.
     let status = response.trailers.get("grpc-status") ?? response.headers.get("grpc-status")
     if status == null {
@@ -112,11 +179,7 @@ pub fun call(target: String, path: String, request: Bytes, metadata: Headers = H
         let details = response.trailers.get("grpc-message") ?? response.headers.get("grpc-message") ?? ""
         return Err(GrpcStatus(code, percentDecoded(details)))
     }
-    let messages = unframe(response.body)?
-    if messages.count != 1 {
-        return Err(GrpcStatus(INTERNAL, "${messages.count} response messages to a unary call"))
-    }
-    return Ok(messages[0])
+    return unframe(response.body)
 }
 
 internal fun statusOfHttp(e: HttpError): GrpcStatus {
@@ -128,7 +191,13 @@ internal fun statusOfHttp(e: HttpError): GrpcStatus {
 
 // Answers a unary call: reads its one request message, runs `handler` on
 // it, and writes its response message and status.
-pub fun answer(request: Request, handler: (Bytes) -> Result<Bytes>): Response {
+pub fun answer(request: Request, handler: (Bytes) -> Result<Bytes>): Response =
+    answerAll(request, true) { messages -> Ok([handler(messages[0])?]) }
+
+// Answers a streaming call: runs `handler` on every request message and
+// writes every message it returns, then the status. With `unary`, exactly
+// one request message is taken.
+pub fun answerAll(request: Request, unary: Bool = false, handler: (List<Bytes>) -> Result<List<Bytes>>): Response {
     let kind = request.header("content-type") ?? ""
     if not kind.startsWith("application/grpc") {
         return Response(415, Headers().with("content-type", "text/plain"), "not a gRPC request".bytes())
@@ -142,15 +211,15 @@ pub fun answer(request: Request, handler: (Bytes) -> Result<Bytes>): Response {
             return failed(s, web)
         }
     }
-    if messages.count != 1 {
+    if unary and messages.count != 1 {
         return failed(GrpcStatus(INTERNAL, "${messages.count} request messages to a unary call"), web)
     }
-    return match handler(messages[0]) {
+    return match handler(messages) {
         Ok(out) -> {
             if web {
-                webResponse(frame(out), OK, "")
+                webResponse(frameAll(out), OK, "")
             } else {
-                Response(200, Headers().with("content-type", "application/grpc"), frame(out), Headers().with("grpc-status", "0"))
+                Response(200, Headers().with("content-type", "application/grpc"), frameAll(out), Headers().with("grpc-status", "0"))
             }
         }
         Err(e) -> failed(statusOf(e), web)
