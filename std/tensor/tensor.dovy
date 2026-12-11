@@ -392,6 +392,45 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return map({ x -> k.fromFloat(k.toFloat(x).sqrt()) })
     }
 
+    // 1 where an element is positive, 0 elsewhere: the slope of `relu`.
+    pub fun step(): Tensor<T> {
+        let (zero, one) = (kind.zero, kind.one)
+        return map({ x -> if x > zero { one } else { zero } })
+    }
+
+    // --- Gradients ---
+    // What the derivatives the compiler writes (chapter 27.8) need.
+
+    // Zeros of the same shape and element type.
+    pub fun zerosLike(): Tensor<T> = Tensor(repeated(kind.zero, count), dims, rowMajor(dims), 0, kind)
+
+    // A gradient for a tensor of `shape` that was broadcast to this
+    // one's: summed over the axes broadcasting added or stretched.
+    pub fun sumTo(shape: List<Int>): Tensor<T> {
+        if shape == dims {
+            return self
+        }
+        var out = self
+        while out.rank > shape.count {
+            out = out.sum(0)
+        }
+        for (i, d) in shape.indexed() {
+            if d == 1 and out.dims[i] != 1 {
+                out = out.sum(i, true)
+            }
+        }
+        return out
+    }
+
+    // A rank-0 gradient spread over every element of `shape`, divided by
+    // their count when `mean`: the gradient of `sum()` or `mean()`.
+    pub fun spread(shape: List<Int>, mean: Bool = false): Tensor<T> {
+        let g = item()
+        let n = product(shape)
+        let v = if mean { g / kind.fromFloat(f64(n)) } else { g }
+        return Tensor(repeated(v, n), shape, rowMajor(shape), 0, kind)
+    }
+
     // --- Reductions ---
 
     // The sum of all elements, or the sums along `axis`, which goes away
