@@ -3142,7 +3142,12 @@ pub fun List<T>.tryParMap<T, R, E>(limit: Int = 0, transform: shared (T) -> Resu
 /// at a time when it is above zero; returns once every element is done.
 /// A failure cancels the elements still running and goes on.
 pub fun List<T>.parEach<T>(limit: Int = 0, body: shared (T) -> Unit) {
-    let _ = __tryParMap(self, limit) { x -> Result<Unit, Never>.Ok(body(x)) }
+    let _ = __tryParMap<T, Unit, Never>(self, limit) { x -> __unitOk(body, x) }
+}
+
+fun __unitOk<T>(body: shared (T) -> Unit, x: T): Result<Unit, Never> {
+    body(x)
+    return Ok(())
 }
 
 /// `parEach` for a body that can give an error: the first `Err` cancels the
@@ -3299,10 +3304,10 @@ pub value Errors<E: Error>(pub errors: List<E>, pub indexes: List<Int>, pub tota
         return "$n of $total failed; the first, at ${indexes[0]}: $first"
     }
 
-    pub get cause: any Error? = if errors.count > 0 { errors[0] } else { null }
+    override get cause: any Error? = if errors.count > 0 { errors[0] } else { null }
 
     /// Whether retrying could help every one of them.
-    pub get isTransient: Bool = errors.count > 0 and errors.all { it.isTransient }
+    override get isTransient: Bool = errors.count > 0 and errors.all { it.isTransient }
 }
 
 /// Every value when all are `Ok`; otherwise every error, each with its

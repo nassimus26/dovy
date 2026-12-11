@@ -65,6 +65,9 @@ Helpers for common shapes:
 let pages = urls.parMap { fetch(it) }                       // one task per element, results in order
 let pages = urls.parMap(limit = 8) { fetch(it) }            // at most 8 at a time
 let first = race({ fetchFrom(primary) }, { fetchFrom(mirror) })   // first to finish; the other is cancelled
+let pages = urls.tryParMap(limit = 8) { fetch(it) }         // Result: the first Err cancels the rest
+urls.parEach(limit = 8) { warm(it) }                        // for the effect only
+let page  = raceOk([{ fetchFrom(primary) }, { fetchFrom(mirror) }])   // first Ok; all Err = Errors
 ```
 
 **Status (2026-12-11).** `list.parMap(limit) { ... }`, `race(first, second)` and `raceAll(bodies)` are in the prelude (`run/par_map_race.dovy`): `parMap` runs its block on `limit` fibers at once (one per element when `limit` is 0), each taking the next element, and gives the values in the elements' order; a body of a race that fails does not win, and the race fails only when every body does, with the last failure.
@@ -87,6 +90,30 @@ shared class Mailer(scope: TaskScope) {
 A `TaskScope` is closed like any `Closeable`; closing it cancels and awaits its tasks. The program's root scope lives as long as `main`.
 
 **Status:** `TaskScope` is in the prelude (`run/scopes.dovy`): `spawn`, `after` and `every` start tasks the scope owns, `join` waits for them, `close` cancels and awaits them, `active`, `failed` and `lastFailure` say how they are doing, and a failing task's message goes to the standard error without stopping the others. `TaskScope.root` lives as long as `main`, and `TaskScope.current` is the scope of the innermost `within`, else the root. A field holding a `Task`, or a function returning one, is a compile error that points to `TaskScope.spawn` (`errors/tasks.dovy`).
+
+### Errors from work run at once
+
+A loop whose iterations run at once must say what one error does to the others. Dovy names the two policies in the helper's name, rather than in a flag, and both give back a `Result`, never throw:
+
+| Write | Iterations | An `Err` in one | A failure (bug) in one | Gives |
+|---|---|---|---|---|
+| `for x in xs { f(x)? }` | One after the other | Leaves the loop; later ones never start | Unwinds the loop | The function's own result |
+| `xs.parMap(limit) { f(it) }` | At once | Is that element's result; the others go on | Cancels the others, then goes on | `List<Result<R, E>>`, every element's result in order (collect all) |
+| `xs.tryParMap(limit) { f(it) }` | At once | Cancels the ones running, never starts the rest | Same | `Result<List<R>, E>`: all values in order, or the first error to arrive (fail fast) |
+| `xs.parEach(limit) { }` / `xs.tryParEach(limit) { }` | At once | `tryParEach`: as `tryParMap` | Same | `Unit` / `Result<Unit, E>` |
+| `raceOk(bodies)` | At once | Does not win | Same | `Result<T, Errors<E>>`: the first `Ok`, the others cancelled; every error when none succeeds |
+| `xs.lazy().tryMapConcurrent(n) { }` | At once, as a stream ([28.7](28-collections-and-streams.md#287-concurrent-stages)) | Ends the sequence; stages cancelled | Same | `Seq<R, E>` |
+
+- **Collect all, then decide.** `parMap` with a block that returns a `Result` keeps each element's outcome, so the partial results are there: `results.oks()` are the values that came back, `results.errs()` the errors, and `results.allOk()` turns the list into `Ok` of every value or `Err(Errors<E>)` with every error and its index ([9.5](09-errors.md#several-errors-at-once)).
+- **Fail fast.** `tryParMap` is `TaskScope` with a policy: the first `Err` closes the scope, which cancels the siblings in flight and leaves the elements not yet taken untouched; it returns once they have all unwound, so nothing runs behind it (11.4).
+- **Limiting.** `limit` caps the iterations in flight (0: one per element). Finer control uses a `Semaphore` or `RateLimiter` inside the block ([11.8](#limiting-and-scheduling-work)).
+- **Retries per element** go inside the block, so one element's retries hold its slot and never restart the others: `xs.tryParMap(limit = 8) { retry(times = 3) { fetch(it) } }`.
+- **A time limit for the whole loop** wraps it: `timeout(5s) { xs.tryParMap { fetch(it) } }` is null when the time ran out, and the iterations are cancelled.
+- **Bugs are not errors.** A failure in one iteration is never turned into a value: the others are cancelled and the failure goes on, as everywhere in 11.3.
+
+This takes the policies Java's `StructuredTaskScope` joiners (`allSuccessfulOrThrow`, `anySuccessfulOrThrow`, `awaitAll`), Python's `TaskGroup`/`gather(return_exceptions=True)` and Dart's `Future.wait(eagerError:)`/`ParallelWaitError` offer, keeps them as values in the result type instead of exceptions, and leaves no unstructured form: there is no `gather` that lets the other tasks run on after the first error.
+
+**Status (2026-12-11):** `tryParMap`, `parEach`, `tryParEach`, `raceOk`, `Errors<E>`, `allOk`, `oks` and `errs` are in the prelude (`run/par_errors.dovy`). `parMap` itself still lets the other elements finish after a failure before it goes on.
 
 ## 11.4 Cancellation and timeouts
 

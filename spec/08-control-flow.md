@@ -123,6 +123,15 @@ while true {
 - `for` works on anything that implements `Iterable<T>`.
 - `while true` is the infinite loop. There is no `do ... while` and no C-style `for (;;)`.
 - Loops are statements. To build a value from a loop, use the collection methods: `map`, `filter`, `fold`, `sumOf` and the rest.
+- A loop body that waits (a request, a query) runs its iterations one after the other, and `?` in it leaves at the first error, as in any other code: functions are not marked `async` ([11.2](11-concurrency.md#112-async-and-await)), so there is no "await in a loop" to get wrong. To run iterations at once, use `parMap`, `tryParMap` or `parEach` instead of `for`; how their errors end the loop is in [11.3](11-concurrency.md#errors-from-work-run-at-once).
+
+```kotlin dovy
+for id in ids {
+    let page = fetch(id)?                     // one at a time; the first error leaves
+    save(page)
+}
+let pages = ids.tryParMap(limit = 8) { fetch(it) }?   // 8 at a time; the first error cancels the rest
+```
 
 ### `break`, `continue` and labels
 
