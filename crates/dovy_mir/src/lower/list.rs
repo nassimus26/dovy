@@ -266,6 +266,24 @@ impl FnLower<'_, '_> {
                 }
                 Val::None
             }
+            // `pairs.__setSecond(i, v)`: the second component of a pair
+            // replaced where it is; the first is neither read nor counted.
+            "__setSecond" => {
+                let index = Operand::Copy(param(self, 0));
+                let p = current(self);
+                self.check_index(p, index);
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let second = self.l.field_ty(elem, 1);
+                if let Some(place) = self.elem_place(p, index, elem)
+                    && let Some((offset, mty)) = self.l.field(elem, 1)
+                {
+                    let place = Place { base: place.base, offset: place.offset + offset, ty: mty };
+                    let value = at(param(self, 1));
+                    self.replace(place, value, second);
+                }
+                Val::None
+            }
             "appendCopies" => {
                 // `n` copies of an element that holds no reference: one
                 // reservation, then plain stores.
