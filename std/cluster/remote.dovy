@@ -444,6 +444,8 @@ internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = mat
     "__sortSplit" -> runSortSplit(args)
     "__bucketWhere" -> runBucketWhere(args)
     "__mesh" -> runMesh(args)
+    "__chunkFetch" -> runChunkFetch(args)
+    "__chunkFail" -> runChunkFail(args)
     else -> Err("gone:$id")
 }
 
