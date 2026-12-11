@@ -805,6 +805,8 @@ struct Prover<'a> {
     /// Per block, the locals read on some path from its start before
     /// being overwritten: what the state must remember there.
     live_in: Vec<HashSet<u32>>,
+    /// Blocks from which every path ends in `unreachable`.
+    doomed: Vec<bool>,
     /// Per block and statement, the locals the block never mentions again
     /// and does not pass on: the state forgets them after the statement,
     /// so a long block keeps a small state.
@@ -840,7 +842,8 @@ impl<'a> Prover<'a> {
             })
             .sum();
         let owned_limit = OWNED_LIMIT + slots;
-        Prover { program, func, pass, explored: 0, weight: 0, params, live_in, dead_after, owned_limit }
+        let doomed = doomed(func);
+        Prover { program, func, pass, explored: 0, weight: 0, params, live_in, doomed, dead_after, owned_limit }
     }
 
     fn fail<T>(&self, pos: &Pos, message: String) -> Res<T> {
@@ -863,6 +866,11 @@ impl<'a> Prover<'a> {
             // arm after an exhaustive `match`) ends there.
             let blk = &self.func.blocks[b as usize];
             if blk.stmts.is_empty() && blk.term == Terminator::Unreachable {
+                continue;
+            }
+            // So does a path into a block from which every path ends in
+            // `unreachable`, such as an arm that binds a `Never` value.
+            if self.doomed[b as usize] {
                 continue;
             }
             // What dead locals hold can never be released: a reference
@@ -2271,6 +2279,37 @@ fn dead_after(func: &Function, live_in: &[HashSet<u32>]) -> Vec<Vec<Vec<u32>>> {
 /// Per block, the locals live at its start. A local is used by any read
 /// of it or through it, and killed only by a write of all of it. Handlers
 /// count as successors of every block whose statements unwind to them.
+/// The blocks from which every path ends in an `unreachable` that no call
+/// leads to: code lowering knows never runs, such as what follows the
+/// binding of a `Never` value.
+fn doomed(func: &Function) -> Vec<bool> {
+    let n = func.blocks.len();
+    let mut out = vec![false; n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in 0..n {
+            if out[b] {
+                continue;
+            }
+            let blk = &func.blocks[b];
+            let now = match &blk.term {
+                // After a call it may stand for "this call never returns",
+                // as after a rethrow: only a block of plain moves counts.
+                Terminator::Unreachable => !blk.stmts.iter().any(|s| matches!(s.kind, Stmt::Call { .. })),
+                Terminator::Goto(t) => out[t.0 as usize],
+                Terminator::Branch { then, els, .. } => out[then.0 as usize] && out[els.0 as usize],
+                _ => false,
+            };
+            if now {
+                out[b] = true;
+                changed = true;
+            }
+        }
+    }
+    out
+}
+
 fn liveness(program: &Program, func: &Function) -> Vec<HashSet<u32>> {
     let n = func.blocks.len();
     // Per block: (upward-exposed uses, kills), in order.
