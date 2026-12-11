@@ -121,3 +121,110 @@ test "a simulated cluster keeps the total through transfers, a backup and a move
     assert simulatedBank(21) == one
 }
 
+
+// Partitions and a crash inside a deterministic run: every range on all
+// three nodes, transfers from two of them while the third is cut off,
+// joins again, and then crashes for good.
+internal fun simulatedChaos(seed: Int): String {
+    return deterministic<String>(seed = seed, explore = true) {
+        let start = __monotonicNanos()
+        var log = List<String>()
+        let faults = Faults(drop = 0.02, delay = Duration(500000), jitter = Duration(2000000), seed = seed)
+        let sim = cluster.simulate(3, faults, disks = DiskFaults(tornWrites = true, seed = seed)).ok() ?? fail("simulate")
+        var nodes = List<Cluster>()
+        for i in 0..2 {
+            nodes.add(sim.at(i) ?? fail("node $i"))
+        }
+        assert soon { nodes.all({ it.nodes().count == 3 }) }
+        let peers = [RaftPeer(1, nodes[0].node), RaftPeer(2, nodes[1].node), RaftPeer(3, nodes[2].node)]
+        let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], 3)
+        var dbs = List<ClusterDatabase>()
+        for i in 0..2 {
+            let on = nodes[i]
+            dbs.add(sim.run(i) { ClusterDatabase.start("/cluster", on, i + 1, peers, layout, config = RaftConfig(seed = i + 1), resolveAfter = Duration(1000000000)).must() })
+        }
+        for r in layout.ranges {
+            assert soon { dbs.any({ it.leads(r.id) }) }
+        }
+        let accounts = ["ant", "bee", "hen", "jay", "owl", "pig", "yak", "zoo"]
+        let db0 = dbs[0]
+        _ = db0.transact<Unit> { t ->
+            for a in accounts {
+                t.put(ck(a), ck("100"))
+            }
+            Ok(Unit)
+        }.must()
+        let done = Channel<String>(capacity = 1000)
+        let scope = TaskScope()
+        for f in 0..1 {
+            let db = dbs[f]
+            scope.spawn {
+                var n = 0
+                while n < 15 {
+                    let from = accounts[(f + n) % 8]
+                    let to = accounts[(f * 3 + n + 1) % 8]
+                    if from != to {
+                        let r = db.transact<Unit>(attempts = 20) { t ->
+                            let a = cnum(t.get(ck(from))?)
+                            let b = cnum(t.get(ck(to))?)
+                            t.put(ck(from), ck("${a - 1}"))
+                            t.put(ck(to), ck("${b + 1}"))
+                            Ok(Unit)
+                        }
+                        match r {
+                            Ok(_) -> done.send("$from>$to")
+                            Err(e) -> if e.sqlState == "08007" { done.send("?$from>$to") }
+                        }
+                    }
+                    n += 1
+                    sleep(Duration(20000000))
+                }
+            }
+        }
+        sleep(Duration(100000000))
+        sim.isolate(2)
+        sleep(Duration(400000000))
+        sim.heal()
+        sleep(Duration(200000000))
+        sim.crash(2)
+        dbs[2].close()
+        scope.join()
+        scope.close()
+        assert soon { totalOf(dbs[1], accounts) == 800 }
+        done.close()
+        var expected = Map<String, Int>()
+        for a in accounts {
+            expected[a] = 100
+        }
+        var unknown = 0
+        var acked = 0
+        while true {
+            let d = done.receive() ?? break
+            if d.startsWith("?") {
+                unknown += 1
+                continue
+            }
+            acked += 1
+            let ends = d.split(">")
+            expected[ends[0]] = (expected[ends[0]] ?? 0) - 1
+            expected[ends[1]] = (expected[ends[1]] ?? 0) + 1
+        }
+        if unknown == 0 {
+            for a in accounts {
+                assert cv(dbs[1], a) == "${expected[a] ?? 0}"
+            }
+        }
+        log.add("$acked acknowledged, $unknown unknown, done at ${(__monotonicNanos() - start) / 1000}us")
+        dbs[0].close()
+        dbs[1].close()
+        sim.close()
+        log.join(", ")
+    }
+}
+
+@Serial
+test "a simulated cluster keeps every acknowledged transfer through a partition and a crash" {
+    let one = simulatedChaos(3)
+    assert one.contains("acknowledged")
+    assert simulatedChaos(3) == one
+}
