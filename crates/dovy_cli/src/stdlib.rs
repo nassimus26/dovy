@@ -69,6 +69,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("compress", "compress/zstd.dovy", include_str!("../../../std/compress/zstd.dovy")),
     ("compress", "compress/xxhash.dovy", include_str!("../../../std/compress/xxhash.dovy")),
     ("compress.brotli", "compress/brotli/brotli.dovy", include_str!("../../../std/compress/brotli/brotli.dovy")),
+    ("compress.brotli", "compress/brotli/encode.dovy", include_str!("../../../std/compress/brotli/encode.dovy")),
     ("compress.brotli", "compress/brotli/tables.dovy", include_str!("../../../std/compress/brotli/tables.dovy")),
     ("fs", "fs/fs.dovy", include_str!("../../../std/fs/fs.dovy")),
     ("fs", "fs/disk.dovy", include_str!("../../../std/fs/disk.dovy")),

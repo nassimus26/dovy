@@ -4,10 +4,12 @@
 // `compress.brotli` (chapter 17): Brotli streams (RFC 7932) read in
 // memory, with every kind of meta-block, prefix code, context map and
 // block switch, and words of the static dictionary with their
-// transforms. The dictionary is unpacked on the first use.
+// transforms. The dictionary is unpacked on the first use. Streams are
+// written by `encode` (encode.dovy).
 //
 //     import compress.brotli
 //     let page = brotli.decode(body)?      // a response with Content-Encoding: br
+//     let body = brotli.encode(page)
 
 import compress.{CompressError, unzstd}
 
@@ -185,7 +187,7 @@ fun prefixOf(lengths: List<Int>): Prefix {
     return p
 }
 
-fun alphabetBits(size: Int): Int {
+internal fun alphabetBits(size: Int): Int {
     var b = 0
     while (1 << b) < size {
         b += 1
