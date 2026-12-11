@@ -1309,6 +1309,24 @@ impl<'p> Machine<'p> {
                     2
                 })
             }
+            R::SortStrs => {
+                let block = arg(0)?;
+                if block != 0 {
+                    let n = self.load(block + 16, MTy::I64)?;
+                    let mut items = Vec::new();
+                    for i in 0..n {
+                        let at = block + 32 + 16 * i;
+                        items.push((self.str_bytes(at)?, self.load(at, MTy::Ptr)?, self.load(at + 8, MTy::I64)?));
+                    }
+                    items.sort_by(|a, b| a.0.cmp(&b.0));
+                    for (i, (_, ptr, len)) in items.into_iter().enumerate() {
+                        let at = block + 32 + 16 * i as u64;
+                        self.store(at, MTy::Ptr, ptr)?;
+                        self.store(at + 8, MTy::I64, len)?;
+                    }
+                }
+                None
+            }
             R::StrAsciiCase => {
                 let mut t = self.str_bytes(arg(1)?)?;
                 if arg(2)? == 0 {

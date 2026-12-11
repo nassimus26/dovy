@@ -186,6 +186,7 @@ const HINTS = {
   "hashmap": "Counts pseudo-random integer keys in a hash map, then looks each one up: inserts, updates and lookups.",
   "words": "Builds a long text, splits it into words, counts each word in a map and upper-cases them: everyday string work.",
   "fannkuch": "Goes through every ordering of ten numbers and flips prefixes of each: tight loops over small arrays (a classic from the Benchmarks Game).",
+  "stencil": "Averages each cell of a grid with its four neighbours, twenty times over: the grid is a list of rows, read and written through two indices, as code that keeps a table as a list of lists does.",
   "matmul": "Multiplies two matrices kept row by row in flat lists: loops whose indices are computed from two variables, as numeric code writes them.",
   "format": "Builds a line of text from two numbers, splits it and reads a number back, a million times: formatting, splitting and parsing text records.",
   "sort": "Sorts a million records by a key, then a million integers.",

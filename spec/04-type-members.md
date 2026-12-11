@@ -116,6 +116,7 @@ value Vec(x: f64, y: f64) {
 
 - `self` is implicit. Members are used by name; write `self.x` only to disambiguate from a local.
 - A method of a value that changes it is declared `mut fun`, and can be called only on a `var`. The call site needs no marker: `v.normalize()`.
+- A list that is an element of a list is changed where it is: `grid[i][j] = v` and `next[u].add(v)` call the `mut fun` on the element itself, at any depth (`cube[i][j][k] = v`), when the outermost list is a `var` or a field that can be assigned. The arguments are evaluated first, then each list on the way is checked for its index and, if another list shares its block, copied, exactly as `grid[i] = row` would: lists that shared the rows keep what they had. A `mut fun` that takes a function (`removeWhere`, `sort` with a comparison) cannot be called this way, because the function could change the list around the element while it runs; take the element out into a `var`, change it and store it back. An element of a list that a call returned cannot be changed, since the change would be lost (`run/element_lists.dovy`, `errors/element_lists.dovy`).
 - Methods of a class may change `var` fields freely.
 
 ## 4.4 Properties

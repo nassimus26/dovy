@@ -359,6 +359,13 @@ impl<'h> Interp<'h> {
                     }
                     V::Unit
                 }
+                "__sortStrings" => {
+                    Rc::make_mut(list).sort_by(|a, b| match (a, b) {
+                        (V::Str(x), V::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
+                        _ => std::cmp::Ordering::Equal,
+                    });
+                    V::Unit
+                }
                 "__setSecond" => {
                     let i = arg1.as_ref().map_or(-1, index);
                     let l = Rc::make_mut(list);
@@ -885,6 +892,23 @@ impl<'h> Interp<'h> {
                 }
                 _ => self.fail(expr.span, "a field of something without fields"),
             },
+            // A list that is an element of a list (4.3): the changed
+            // element is stored where it came from.
+            ExprKind::Call { func, receiver: Some(list), ref args, .. }
+                if args.len() == 1
+                    && matches!(v, V::List(_))
+                    && self.hir.funcs[func.0 as usize].name.rsplit('.').next() == Some("get")
+                    && matches!(self.hir.funcs[func.0 as usize].kind, FuncKind::Method { adt, .. } if Some(adt) == self.hir.list) =>
+            {
+                let at = args[0].1;
+                let V::List(mut items) = self.eval(frame, list)? else { return Ok(()) };
+                let V::Int(i, _) = self.eval(frame, at)? else { return Ok(()) };
+                match usize::try_from(i).ok().and_then(|i| Rc::make_mut(&mut items).get_mut(i)) {
+                    Some(slot) => *slot = v,
+                    None => return self.fail(expr.span, "index out of range"),
+                }
+                self.assign(frame, list, V::List(items))
+            }
             // A temporary: nothing outlives the change.
             _ => Ok(()),
         }
