@@ -332,6 +332,9 @@ test "collections of documents read and written through SQL, with JSON operators
     assert code(s, "select doc from people for update") == "0A000"
     assert code(s, "select 'x'::int") == "22P02"
     assert code(s, "select 1::money") == "42704"
+    // A replication factor is a cluster's.
+    ok(s, "create table solo (n int)")
+    assert code(s, "alter table solo set replicas = 3") == "0A000"
 }
 
 test "a table restored from a backup comes back with its indexes" {

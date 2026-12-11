@@ -467,3 +467,28 @@ test "tables and documents of the core models run on the cluster, written from e
     assert notes.find(t, json.parse("{\"by\": 2}").ok() ?? fail("json")).must().count == 5
     stop(r)
 }
+
+test "a span of keys keeps its own replication factor" {
+    let r = ring("factor")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        for k in ["R/audit/1", "R/audit/2", "R/users/1", "hat"] {
+            t.put(ck(k), ck("v"))
+        }
+        Ok(Unit)
+    }.must()
+    // The audit table on every node; the rest keeps two copies.
+    db0.replicate(ck("R/audit/"), ck("R/audit0"), 3).must()
+    assert soon { r.dbs.all({ db -> db.layout().ranges.filter({ compareKeys(it.start, ck("R/audit/")) >= 0 and compareKeys(it.start, ck("R/audit0")) < 0 }).all({ it.replicas.count == 3 }) }) }
+    let audit = db0.layout().rangeOf(ck("R/audit/1"))
+    assert audit.replicas.count == 3 and (audit.start.decodeUtf8() ?? "") == "R/audit/"
+    assert db0.layout().rangeOf(ck("R/users/1")).replicas.count == 2
+    for db in r.dbs {
+        assert cv(db, "R/audit/2") == "v" and cv(db, "R/users/1") == "v"
+    }
+    // And back down to one copy.
+    db0.replicate(ck("R/audit/"), ck("R/audit0"), 1).must()
+    assert soon { db0.layout().rangeOf(ck("R/audit/1")).replicas.count == 1 }
+    assert cv(r.dbs[2], "R/audit/1") == "v"
+    stop(r)
+}

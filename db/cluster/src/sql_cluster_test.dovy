@@ -109,3 +109,22 @@ test "documents through SQL on the cluster" {
     assert q(c, "select id, doc->>'name' from people where (doc->>'age')::int > 40") == ["alan|Alan"]
     stop(r)
 }
+
+test "a table's replication factor set through SQL" {
+    let r = ring("sql4")
+    let a = Session(r.dbs[0])
+    ok(a, "create table audit (id int, what text)")
+    ok(a, "create index audit_what on audit (what)")
+    ok(a, "insert into audit values (1, 'login'), (2, 'logout')")
+    ok(a, "alter table audit set replicas = 3")
+    let rows = r.dbs[0].layout().rangeOf("R/audit/".bytes())
+    assert rows.replicas.count == 3
+    assert r.dbs[0].layout().rangeOf("I/audit_what/".bytes()).replicas.count == 3
+    assert r.dbs[0].layout().rangeOf("S/catalog/audit".bytes()).replicas.count == 2
+    assert q(Session(r.dbs[2]), "select what from audit where what = 'login'") == ["login"]
+    ok(a, "begin")
+    assert code(a, "alter table audit set replicas = 2") == "25001"
+    ok(a, "rollback")
+    assert code(a, "alter table audit set replicas = 9") == "22023"
+    stop(r)
+}

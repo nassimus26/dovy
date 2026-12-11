@@ -767,6 +767,10 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             }
             return r
         }
+        match statement {
+            Statement.AlterReplicas(name, factor) -> return replicas(name, factor, params)
+            else -> {}
+        }
         // Autocommit.
         let t = db.beginTxn(isolation)
         let r = inTxn(t, statement, params)
@@ -780,6 +784,29 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 return Err(e)
             }
         }
+    }
+
+    // `alter table t set replicas = n`: the table's rows and its indexes
+    // kept on `n` nodes of a cluster, outside any transaction block.
+    internal fun replicas(name: String, factor: Expr, params: List<Datum>): Result<ResultSet, SqlError> {
+        let n = match eval(factor, [], Scope([]), params)? {
+            Datum.I(v) -> v
+            else -> return Err(SqlError("a replication factor is an integer", "22023"))
+        }
+        let t = db.beginTxn(isolation)
+        let tbl = tableNamed(t, name)
+        let indexes = indexesOf(t, name)
+        t.txnRollback()
+        let kind = if (tbl?).storage == Storage.Rows { "R" } else { "C" }
+        var spans = ["$kind/${(tbl?).name}/"]
+        for ix in indexes? {
+            spans.add("I/${ix.name}/")
+        }
+        for s in spans {
+            // From the prefix to the first key after every key it starts.
+            lift(db.placeKeys(s.bytes(), after(s.bytes()), n))?
+        }
+        return Ok(ResultSet([], [], [], "ALTER TABLE"))
     }
 
     internal fun function(name: String): Result<any TableFunction, SqlError> {
@@ -916,6 +943,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 lift(catalog.drop(t, name))?
                 return Ok(ResultSet([], [], [], "DROP TABLE"))
             }
+            Statement.AlterReplicas(_, _) -> return Err(SqlError("alter table ... set replicas cannot run inside a transaction block", "25001"))
             Statement.AlterStorage(name, storage) -> {
                 if storage == Storage.Columns and not (indexesOf(t, name)?).isEmpty {
                     return Err(SqlError("indexes are kept on row tables only: drop the indexes of \"$name\" first", "0A000"))
