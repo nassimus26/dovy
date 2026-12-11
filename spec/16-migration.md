@@ -65,7 +65,7 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 | Java exceptions | `compat.java.throw` and `tryCatch` | `Result` and `?` |
 | Java `synchronized`, `volatile` | Explicit locks | `shared class`, `Atomic<T>` |
 | Java reflection | A generated table of the members actually used | Compile-time reflection |
-| Python unbounded integers | `BigInt` | `Int` where the range is proven |
+| Python unbounded integers, and `//` and `%` on them | `BigInt`, `compat.py.floorDivBig` and `modBig` | `Int` where the range is proven |
 | Python lists an object keeps and changes while its caller still reads them | `compat.py.PyList<T>` (one list for every holder: `append`, `get` and `set` with negative indices, `pop`, `addAll`, `clear`) | `List<T>` where no second holder reads it |
 | Python truthiness (`a or b`, `if x:`) | `compat.py.truthy` | `??` or an explicit test, only where the meanings coincide |
 | Python and PHP dynamic objects | `dyn` | Static types from profiling |
