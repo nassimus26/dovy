@@ -437,24 +437,18 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
 
     // The live node, with `label` if one is given, running the fewest
     // remote tasks; ties go to the first by id. This node counts too.
-    pub fun leastLoaded(label: String? = null): Node? {
-        var best: Node? = null
-        var lowest = 0
-        for n in nodes(label) {
-            let load = if n.id == node.id {
-                state.running()
-            } else {
-                match call(n, "cluster.load", Bytes.empty(), config.probeTimeout) {
-                    Ok(b) -> binary.decode<Int>(b).ok() ?? -1
-                    Err(_) -> -1
-                }
-            }
-            if load >= 0 and (best == null or load < lowest) {
-                best = n
-                lowest = load
-            }
+    pub fun leastLoaded(label: String? = null): Node? = least(Load.Tasks, label).pick(self)
+
+    /// The node `placement` chooses now, or null when none fits.
+    pub fun pick(placement: any Placement): Node? = placement.pick(self)
+
+    /// What `target` reports of its load, or null when it does not answer.
+    pub fun loadOf(target: Node): LoadReport? {
+        if target.id == node.id {
+            return localLoad(self)
         }
-        return best
+        let b = call(target, "cluster.load", Bytes.empty(), config.probeTimeout).ok() ?? return null
+        return binary.decode<LoadReport>(b).ok()
     }
 
     // Counts a remote task running here, for `leastLoaded`.
@@ -682,10 +676,12 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     fun local(from: Node, name: String, payload: Bytes): Result<Bytes, RemoteError> {
         let h = handlers[name] ?? return Err(RemoteError(RemoteErrorKind.Gone, node, name))
         let disk = home.get()
-        let outcome = if disk != null {
-            disk.run { catchFailure { h.run(Request(from, payload)) } }
-        } else {
-            catchFailure { h.run(Request(from, payload)) }
+        let outcome = currentNode.with(self) {
+            if disk != null {
+                disk.run { catchFailure { h.run(Request(from, payload)) } }
+            } else {
+                catchFailure { h.run(Request(from, payload)) }
+            }
         }
         return match outcome {
             Ok(Ok(b)) -> Ok(b)
@@ -872,7 +868,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         }
         handle("cluster.task") { r -> runLeased(self, r) }
         handle("cluster.manifest") { r -> Ok(buildManifest().bytes()) }
-        handle("cluster.load") { r -> Ok(binary.encode(state.running())) }
+        handle("cluster.load") { r -> Ok(binary.encode(localLoad(self))) }
         handle("cluster.cancelTask") { r ->
             cancelledTasks[r.payload.decodeUtf8() ?? ""] = true
             Ok(Bytes.empty())

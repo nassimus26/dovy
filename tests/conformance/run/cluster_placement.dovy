@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Placements (chapter 29.4): `cluster.any` goes round the live members,
+// `cluster.least(load)` picks the least loaded by what each node reports,
+// `cluster.owner(key)` the node that owns a key, the same from every node,
+// and `cluster.on(node)` one node while it is live. Inside a remote task,
+// `cluster.here()` is the node it runs on.
+import cluster
+import cluster.{Load, Simulation}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    deterministic<Unit> {
+        let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+        var tries = 0
+        while not converged(sim, 3) and tries < 400 {
+            sleep(Duration(50000000))
+            tries += 1
+        }
+        let a = sim.at(0) ?? fail("a")
+        let b = sim.at(1) ?? fail("b")
+
+        // Round the members.
+        let round = cluster.any()
+        var picked = Set<String>()
+        for _ in 0..<3 {
+            picked.add(a.pick(round)?.id ?? "")
+        }
+        print("any went round: ${picked.count == 3}")
+
+        // The same owner for a key, whoever asks.
+        let owners = Set.of(sim.running().map { it.pick(cluster.owner("order-42"))?.id ?? "" })
+        print("one owner: ${owners.count == 1}")
+
+        // Least loaded: a node running a task is not picked.
+        let work = TaskScope()
+        work.within {
+            a.spawn(b.node) {
+                while true {
+                    sleep(Duration(100000000))
+                }
+            }
+        }
+        sleep(1s)
+        print("b reports one task: ${(a.loadOf(b.node)?.tasks ?? 0) == 1}")
+        print("least avoids b: ${(a.pick(cluster.least(Load.Tasks))?.id ?? "") != b.node.id}")
+        print("memory reported: ${(a.loadOf(b.node)?.memoryBytes ?? -1) >= 0}")
+        work.close()
+
+        // The node a task runs on.
+        let ran = a.run<String>(b.node) { cluster.here()?.node?.id ?? "none" }
+        print("here is b: ${(ran.ok() ?? "") == b.node.id}")
+        print("here outside: ${cluster.here() == null}")
+
+        // One node, while it is live.
+        print("on b: ${(a.pick(cluster.on(b.node))?.id ?? "") == b.node.id}")
+        sim.isolate(1)
+        tries = 0
+        while a.nodes().count > 2 and tries < 400 {
+            sleep(Duration(50000000))
+            tries += 1
+        }
+        print("on a lost node: ${a.pick(cluster.on(b.node)) == null}")
+        sim.close()
+    }
+}
