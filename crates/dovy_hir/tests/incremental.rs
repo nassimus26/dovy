@@ -310,11 +310,15 @@ fn a_changed_field_type_checks_only_the_bodies_that_name_it_or_its_type() {
     // prelude only the reflective functions of `dyn` and of views
     // (`__toDyn`, `__dynConvert`, `__viewAlign`, the `dyn` indexer and the
     // bodies that call them), which read every type.
+    // prelude only the reflective functions of `dyn` (`__toDyn`,
+    // `__dynConvert` and the bodies that call them) and of views
+    // (`__viewAlign`, `__f64Bits`, `__f32Bits`), which read every type,
+    // and `__setEquals`.
     let changed = before.replace("pub x: Int,", "pub x: String,");
     let (_, diags) = s.check(&[&changed]);
     let st = s.stats();
     assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
-    assert!(st.checked <= 21 && st.reused > 100, "{st:?}");
+    assert!(st.checked <= 22 && st.reused > 100, "{st:?}");
     let (_, scratch) = s.check_from_scratch(&[&changed]);
     assert_eq!(diags.len(), scratch.len());
     assert!(!diags.is_empty(), "`p.x` gives a String for an Int");
