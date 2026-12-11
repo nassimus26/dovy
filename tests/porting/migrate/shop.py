@@ -31,7 +31,15 @@ def label(name, code=None):
     return f"{name} ({code})"
 
 
+def restock(stock, name):
+    stock[name] = stock.get(name, 0) + 1
+
+
 print(describe("basket", [1.0, 2.5]))
 print(describe("empty", []))
 print(label(Item("pen", 1.5).name))
 print(label("gift", "G1"))
+stock = {}
+restock(stock, "pen")
+restock(stock, "pen")
+print(stock["pen"])

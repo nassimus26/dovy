@@ -275,7 +275,7 @@ fn migrating_python_translates_checks_and_compares() {
     assert!(run.status.success(), "{report}");
     assert!(report.contains("the recorded tests pass; it prints what the original prints"), "{report}");
     let written = std::fs::read_to_string(work.join("out/migration-report.txt")).unwrap();
-    assert!(written.contains("Recorded tests            8 of 8 passing"), "{written}");
+    assert!(written.contains("Recorded tests            10 of 10 passing"), "{written}");
     assert!(written.contains("Same output               yes"), "{written}");
     let main = std::fs::read_to_string(work.join("out/src/main.dovy")).unwrap();
     assert!(main.starts_with("// Translated by `dovy migrate` from shop.py"), "{main}");
@@ -344,12 +344,15 @@ fn migrating_python_translates_checks_and_compares() {
             "003-total.txt",
             "004-describe.txt",
             "005-label.txt",
-            "006-module.txt"
+            "006-restock.txt",
+            "007-module.txt"
         ]
     );
     let describe = std::fs::read_to_string(work.join("dry/prompts/004-describe.txt")).unwrap();
     assert!(describe.contains("fun describe(name: String, prices: List<f64>): String"), "{describe}");
     let label = std::fs::read_to_string(work.join("dry/prompts/005-label.txt")).unwrap();
     assert!(label.contains("- `code` defaults to None: its type is nullable (`T?`)."), "{label}");
+    let restock = std::fs::read_to_string(work.join("dry/prompts/006-restock.txt")).unwrap();
+    assert!(restock.contains("- `stock` is changed in place (line 35)"), "{restock}");
     let _ = std::fs::remove_dir_all(&work);
 }

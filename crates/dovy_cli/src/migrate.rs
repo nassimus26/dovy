@@ -259,9 +259,22 @@ pub(crate) fn recorded_tests(profile: &serde_json::Value) -> (String, usize) {
         // Only `None` ever returned: the translation returns `Unit`.
         let unit = f["returns"].as_array().is_some_and(|r| !r.is_empty() && r.iter().all(|t| t["t"] == "none"));
         for (i, e) in f["examples"].as_array().into_iter().flatten().enumerate() {
-            let mut args: Vec<&str> = e["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
+            let mut args: Vec<String> =
+                e["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
             let result = e["result"].as_str().unwrap_or("null");
             let mut body = String::new();
+            // An argument the call changed is the caller's variable, passed
+            // `&` to an `inout` parameter and checked after the call.
+            let mut after = Vec::new();
+            for c in e["inout"].as_array().into_iter().flatten() {
+                let Some(k) = c[0].as_u64().map(|k| k as usize).filter(|&k| k < args.len()) else { continue };
+                let param = &f["params"][k];
+                let var = camel(param["name"].as_str().unwrap_or("arg"));
+                let ty = dovy_type(param["seen"].as_array().map(Vec::as_slice).unwrap_or(&[]));
+                body.push_str(&format!("    var {var}: {ty} = {}\n", args[k]));
+                args[k] = format!("&{var}");
+                after.push(format!("    assert {var} == {}\n", c[1].as_str().unwrap_or("null")));
+            }
             let call = match &method {
                 Some((_, m)) => {
                     if args.is_empty() {
@@ -285,6 +298,7 @@ pub(crate) fn recorded_tests(profile: &serde_json::Value) -> (String, usize) {
                 let field = camel(c[0].as_str().unwrap_or("_"));
                 body.push_str(&format!("    assert receiver.{field} == {}\n", c[1].as_str().unwrap_or("null")));
             }
+            body.extend(after);
             out.push_str(&format!(
                 "\ntest \"{name}, {}:{}, call {}\" {{\n{body}}}\n",
                 f["file"].as_str().unwrap_or("?"),
@@ -336,7 +350,14 @@ pub(crate) fn signatures(profile: &serde_json::Value) -> String {
             }
             let t = dovy_type(p["seen"].as_array().map(Vec::as_slice).unwrap_or(&[]));
             count(&t);
-            params.push(format!("{}: {t}", camel(pname)));
+            // A recorded call changed the argument in place.
+            let changed = f["examples"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|e| e["inout"].as_array().into_iter().flatten())
+                .any(|c| c[0].as_u64() == Some(i as u64));
+            params.push(format!("{}: {}{t}", camel(pname), if changed { "inout " } else { "" }));
         }
         let result = if f["generator"].as_bool() == Some(true) {
             let t = dovy_type(f["yields"].as_array().map(Vec::as_slice).unwrap_or(&[]));
@@ -781,7 +802,8 @@ fn located(block: &str, spans: &[(usize, String, usize, usize)]) -> Option<usize
 }
 
 /// The facts of 16.3 a unit's Dovy departs from, each with the reason:
-/// a nullable parameter or result written without `?`, a value written as
+/// a nullable parameter or result written without `?`, a parameter changed
+/// in place written without `inout`, a value written as
 /// a class or the reverse, a class that locks written without `shared`.
 /// A `// departs:` comment that names the fact's subject lets it be.
 fn departures(unit: &Unit, code: &str) -> Vec<String> {
@@ -830,6 +852,10 @@ fn departures(unit: &Unit, code: &str) -> Vec<String> {
                     })
                 });
                 (name, kept)
+            }
+            "inout" => {
+                let name = camel(fact["name"].as_str().unwrap_or(""));
+                (name.clone(), code.contains(&format!("{name}: inout ")))
             }
             "value" => (unit.name.clone(), declares("value", &unit.name)),
             "class" => (unit.name.clone(), declares("class", &unit.name) && !declares("value", &unit.name)),
@@ -1070,6 +1096,9 @@ mod tests {
         );
         let kept = "internal fun findItem(key: String, defaultValue: Int? = null): Int? { null }";
         assert!(departures(&find, kept).is_empty());
+        let restock = unit("restock", serde_json::json!([{"check": "inout", "name": "stock", "text": "g"}]));
+        assert_eq!(departures(&restock, "internal fun restock(stock: Map<String, Int>) {}").len(), 1);
+        assert!(departures(&restock, "internal fun restock(stock: inout Map<String, Int>) {}").is_empty());
         let both = "internal fun findItem(key: String, defaultValue: Int = 0): Int { 0 }";
         assert_eq!(departures(&find, both).len(), 2);
         let justified = "// departs: `defaultValue` is never None at a call\n\
