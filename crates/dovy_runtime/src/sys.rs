@@ -201,6 +201,13 @@ mod imp {
         fn munmap(addr: *mut c_void, len: usize) -> c_int;
         fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
         fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
+        fn sched_yield() -> c_int;
+    }
+
+    /// Gives the rest of this thread's time slice to another thread.
+    pub fn yield_thread() {
+        // SAFETY: no arguments; it cannot fail in a way that matters here.
+        unsafe { sched_yield() };
     }
 
     #[repr(C)]
@@ -596,6 +603,7 @@ mod imp {
         fn VirtualProtect(addr: *mut c_void, size: usize, protect: u32, old: *mut u32) -> i32;
         fn QueryPerformanceCounter(count: *mut i64) -> i32;
         fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
+        fn SwitchToThread() -> i32;
         fn GetSystemTimePreciseAsFileTime(time: *mut u64);
         fn GetCurrentProcess() -> *mut c_void;
         fn GetProcessTimes(process: *mut c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
@@ -624,6 +632,12 @@ mod imp {
     pub unsafe fn stack_free(p: *mut u8, _size: usize) {
         // SAFETY: guaranteed by the caller.
         unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+    }
+
+    /// Gives the rest of this thread's time slice to another thread.
+    pub fn yield_thread() {
+        // SAFETY: no arguments; it only says whether another thread ran.
+        unsafe { SwitchToThread() };
     }
 
     /// Nanoseconds on a clock that never goes back.

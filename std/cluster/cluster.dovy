@@ -366,6 +366,9 @@ fun refusal(target: Node, name: String, text: String): RemoteError {
     if text.startsWith("incompatible: ") {
         return RemoteError(RemoteErrorKind.Incompatible, target, text.drop(14))
     }
+    if text.startsWith("timed out: ") {
+        return RemoteError(RemoteErrorKind.TimedOut, target, text.drop(11))
+    }
     return RemoteError(RemoteErrorKind.Failed, target, text)
 }
 

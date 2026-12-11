@@ -1,0 +1,252 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// gRPC over HTTP/2 (chapter 24.5): a call is a POST to `/package.Service/
+// Method` whose body is length-prefixed messages, answered by messages and
+// a `grpc-status` trailer. The code `import proto` generates calls `call`
+// from each service's client class and `answer` from its router.
+
+import http
+import http.{Headers, Request, Response, HttpError}
+
+// The status codes of gRPC.
+pub const OK: Int = 0
+pub const CANCELLED: Int = 1
+pub const UNKNOWN: Int = 2
+pub const INVALID_ARGUMENT: Int = 3
+pub const DEADLINE_EXCEEDED: Int = 4
+pub const NOT_FOUND: Int = 5
+pub const ALREADY_EXISTS: Int = 6
+pub const PERMISSION_DENIED: Int = 7
+pub const RESOURCE_EXHAUSTED: Int = 8
+pub const FAILED_PRECONDITION: Int = 9
+pub const ABORTED: Int = 10
+pub const OUT_OF_RANGE: Int = 11
+pub const UNIMPLEMENTED: Int = 12
+pub const INTERNAL: Int = 13
+pub const UNAVAILABLE: Int = 14
+pub const DATA_LOSS: Int = 15
+pub const UNAUTHENTICATED: Int = 16
+
+// A call that did not succeed: its status code and message. A service
+// method that returns `Err(GrpcStatus(...))` answers with that status;
+// any other error is `UNKNOWN` with the error's message.
+pub value GrpcStatus(pub code: Int, pub details: String = "") : Error {
+    pub get message: String = "gRPC status ${code}${if details.isEmpty { "" } else { ": $details" }}"
+}
+
+// `message` with its prefix: a byte saying it is not compressed, and its
+// length in four bytes, big-endian.
+pub fun frame(message: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(0))
+    out.addU32(message.count, true)
+    out.addBytes(message)
+    return out.toBytes()
+}
+
+// The messages of a body.
+pub fun unframe(body: Bytes): Result<List<Bytes>, GrpcStatus> {
+    var out = List<Bytes>()
+    var at = 0
+    while at < body.count {
+        if body.count - at < 5 {
+            return Err(GrpcStatus(INTERNAL, "a message prefix cut short"))
+        }
+        if Int(body[at]) != 0 {
+            return Err(GrpcStatus(UNIMPLEMENTED, "compressed messages are not read"))
+        }
+        let n = body.readU32(at + 1, true)
+        if n > body.count - at - 5 {
+            return Err(GrpcStatus(INTERNAL, "a message of $n bytes cut short"))
+        }
+        out.add(body.slice(at + 5, at + 5 + n))
+        at += 5 + n
+    }
+    return Ok(out)
+}
+
+// `grpc-timeout`: at most eight digits and a unit.
+internal fun timeoutHeader(d: Duration): String {
+    let ms = d.nanos / 1000000
+    if ms < 100000000 {
+        return "${if ms < 1 { 1 } else { ms }}m"
+    }
+    return "${ms / 1000}S"
+}
+
+// Calls `path` on the server at `target` (`http://host:port` speaks
+// HTTP/2 in the clear, `https://` over TLS) with one request message and
+// gives the one response message.
+pub fun call(target: String, path: String, request: Bytes, metadata: Headers = Headers(), timeout: Duration? = null): Result<Bytes, GrpcStatus> {
+    var headers = metadata.with("content-type", "application/grpc").with("te", "trailers")
+    if timeout != null {
+        headers = headers.with("grpc-timeout", timeoutHeader(timeout))
+    }
+    let base = if target.endsWith("/") { target.__slice(0, target.byteCount - 1) } else { target }
+    let response = match http.sendHttp2("POST", "$base$path", frame(request), headers, timeout = timeout) {
+        Ok(r) -> r
+        Err(e) -> {
+            return Err(statusOfHttp(e))
+        }
+    }
+    // A response without messages may carry its status in its headers.
+    let status = response.trailers.get("grpc-status") ?? response.headers.get("grpc-status")
+    if status == null {
+        if response.status != 200 {
+            // The mapping of gRPC's HTTP/2 document.
+            let code = match response.status {
+                400 -> INTERNAL
+                401 -> UNAUTHENTICATED
+                403 -> PERMISSION_DENIED
+                404 -> UNIMPLEMENTED
+                429 | 502 | 503 | 504 -> UNAVAILABLE
+                else -> UNKNOWN
+            }
+            return Err(GrpcStatus(code, "HTTP status ${response.status}"))
+        }
+        return Err(GrpcStatus(INTERNAL, "a response without grpc-status"))
+    }
+    let code = status.toInt() ?? UNKNOWN
+    if code != OK {
+        let details = response.trailers.get("grpc-message") ?? response.headers.get("grpc-message") ?? ""
+        return Err(GrpcStatus(code, percentDecoded(details)))
+    }
+    let messages = unframe(response.body)?
+    if messages.count != 1 {
+        return Err(GrpcStatus(INTERNAL, "${messages.count} response messages to a unary call"))
+    }
+    return Ok(messages[0])
+}
+
+internal fun statusOfHttp(e: HttpError): GrpcStatus {
+    if e.kind == http.HttpErrorKind.TimedOut {
+        return GrpcStatus(DEADLINE_EXCEEDED, e.message)
+    }
+    return GrpcStatus(UNAVAILABLE, e.message)
+}
+
+// Answers a unary call: reads its one request message, runs `handler` on
+// it, and writes its response message and status.
+pub fun answer(request: Request, handler: (Bytes) -> Result<Bytes>): Response {
+    let kind = request.header("content-type") ?? ""
+    if not kind.startsWith("application/grpc") {
+        return Response(415, Headers().with("content-type", "text/plain"), "not a gRPC request".bytes())
+    }
+    // gRPC-Web, for browsers: the same messages over any HTTP version, the
+    // status in a last frame of the body.
+    let web = kind.startsWith("application/grpc-web")
+    let messages = match unframe(request.body) {
+        Ok(m) -> m
+        Err(s) -> {
+            return failed(s, web)
+        }
+    }
+    if messages.count != 1 {
+        return failed(GrpcStatus(INTERNAL, "${messages.count} request messages to a unary call"), web)
+    }
+    return match handler(messages[0]) {
+        Ok(out) -> {
+            if web {
+                webResponse(frame(out), OK, "")
+            } else {
+                Response(200, Headers().with("content-type", "application/grpc"), frame(out), Headers().with("grpc-status", "0"))
+            }
+        }
+        Err(e) -> failed(statusOf(e), web)
+    }
+}
+
+internal fun webResponse(messages: Bytes, code: Int, details: String): Response {
+    var trailer = "grpc-status:$code\r\n"
+    if not details.isEmpty {
+        trailer = trailer + "grpc-message:${percentEncoded(details)}\r\n"
+    }
+    let out = ByteBuffer()
+    out.addBytes(messages)
+    out.add(u8(128))
+    out.addU32(trailer.byteCount, true)
+    out.addText(trailer)
+    return Response(200, Headers().with("content-type", "application/grpc-web+proto"), out.toBytes())
+}
+
+internal fun statusOf(e: any Error): GrpcStatus {
+    let s = e as? GrpcStatus
+    if s != null {
+        return s
+    }
+    let p = e as? ProtoError
+    if p != null {
+        return GrpcStatus(INVALID_ARGUMENT, p.message)
+    }
+    return GrpcStatus(UNKNOWN, e.message)
+}
+
+// A response of only a status.
+internal fun failed(s: GrpcStatus, web: Bool = false): Response =
+    if web { webResponse(Bytes.empty(), s.code, s.details) } else { Response(200, Headers().with("content-type", "application/grpc"), Bytes.empty(), Headers().with("grpc-status", "${s.code}").with("grpc-message", percentEncoded(s.details))) }
+
+// `grpc-message` is percent-encoded UTF-8.
+internal fun percentEncoded(s: String): String {
+    var out = ""
+    for b in s.bytes() {
+        let c = Int(b)
+        if c >= 0x20 and c <= 0x7E and c != 0x25 {
+            out = out + "${Char(c)}"
+        } else {
+            let hex = "0123456789ABCDEF"
+            out = out + "%" + hex.__slice(c >> 4, (c >> 4) + 1) + hex.__slice(c & 15, (c & 15) + 1)
+        }
+    }
+    return out
+}
+
+internal fun percentDecoded(s: String): String {
+    if not s.contains("%") {
+        return s
+    }
+    let b = s.bytes()
+    let out = ByteBuffer()
+    var i = 0
+    while i < b.count {
+        let c = Int(b[i])
+        if c == 0x25 and i + 2 < b.count {
+            let h = hexDigit(Int(b[i + 1]))
+            let l = hexDigit(Int(b[i + 2]))
+            if h >= 0 and l >= 0 {
+                out.add(u8(h * 16 + l))
+                i += 3
+                continue
+            }
+        }
+        out.add(u8(c))
+        i += 1
+    }
+    return out.toBytes().decodeUtf8() ?? s
+}
+
+internal fun hexDigit(c: Int): Int {
+    if c >= 48 and c <= 57 {
+        return c - 48
+    }
+    if c >= 65 and c <= 70 {
+        return c - 55
+    }
+    if c >= 97 and c <= 102 {
+        return c - 87
+    }
+    return -1
+}
+
+// The standard health service (`grpc.health.v1.Health/Check`), which every
+// generated router serves: `SERVING` for any service name while the
+// server runs.
+pub fun health(request: Request): Response = answer(request) { body ->
+    let r = ProtoReader(body)
+    while r.more() {
+        r.skip(r.next()?)?
+    }
+    let w = ProtoWriter()
+    w.int(1, 1)
+    Ok(w.toBytes())
+}

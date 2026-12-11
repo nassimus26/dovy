@@ -226,7 +226,19 @@ pub fun lookupOn<T>(on: Cluster, node: Node, name: String): Result<Remote<T>, Re
 
 // A remote task as it is sent: its key, its captured values and the
 // token its caller can cancel it by.
-internal value TaskMsg(task: String, args: List<Bytes>, token: String)
+internal value TaskMsg(task: String, args: List<Bytes>, token: String, context: Map<String, Bytes>, deadline: Int)
+
+/// A context key whose value goes with remote tasks to the node they run
+/// on (29.4), under `name`, the same on every node of a build: request
+/// identifiers and the like follow work from node to node without code.
+/// `lazy let requestId = cluster.travelling<String>("requestId")`.
+pub fun travelling<T>(name: String): ContextKey<T> = __travellingKey<T>(name, { v -> binary.encodeWire(v) }, { a -> binary.decodeWire<T>(a.data).ok() })
+
+// The time left before the caller's deadline, -1 if it has none.
+fun deadlineLeft(): Int {
+    let d = Deadline.current() ?? return -1
+    return d.left.nanos
+}
 
 // Cancels a remote task on its node when the caller leaves before the
 // reply, cancelled or failed, and waits until it is settled (29.4): its
@@ -303,7 +315,7 @@ fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>, seen: Rem
     let token = on.newTaskToken()
     on.leaseOut(node, token)
     use guard = TaskGuard(on, node, token, seen)
-    let payload = binary.encode(TaskMsg(task, args, token))
+    let payload = binary.encode(TaskMsg(task, args, token, __contextOut(), deadlineLeft()))
     // On this node too the task runs on a fiber of the node's own.
     let reply = if node.id == on.node.id { on.runHere("cluster.task", payload) } else { on.call(node, "cluster.task", payload, on.taskLimit()) }
     // A task the caller stopped waiting for is cancelled where it runs.
@@ -412,6 +424,14 @@ internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = mat
     else -> Err("gone:$id")
 }
 
+// Runs a remote task before the deadline it came with, if any.
+fun runBefore(msg: TaskMsg): Result<Bytes, String> {
+    if msg.deadline < 0 {
+        return runTask(msg.task, msg.args)
+    }
+    return timeout(Duration(msg.deadline)) { runTask(msg.task, msg.args) } ?? Err("timed out: the caller's deadline passed")
+}
+
 // Runs a remote task under the lease of the node that sent it (29.4): on
 // a fiber of its own, cancelled once that node is declared lost, so no
 // work outlives the node that owns it, or when its caller cancels it. A
@@ -427,7 +447,7 @@ internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
     let done = Channel<Result<Bytes, String>>(1)
     let work = TaskScope()
     work.spawn {
-        let caught = catchFailure { runTask(msg.task, msg.args) }
+        let caught = catchFailure { __withArrivedContext(msg.context) { runBefore(msg) } }
         let outcome = match caught {
             Ok(x) -> x
             Err(f) -> Err(failureText(f.message, f.trace))

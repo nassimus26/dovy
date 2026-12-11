@@ -1,0 +1,1030 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// GraphQL (chapter 24.5). A `@GraphQL` class gets generated members that
+// call this package: `prepare` reads a request's query into the root
+// fields to run, with fragments and variables resolved and `@skip` and
+// `@include` applied; each root method's result is turned into the
+// response by `select`, which writes only the selected fields, by
+// compile-time reflection over the result's type; `SchemaBuilder` writes
+// the schema in SDL from the same types.
+
+import json
+import json.{JsonValue, JsonMember}
+import http
+import http.{Request, Response, Headers}
+
+// An error of a request, with where it happened: `todos.0.author`.
+pub value GraphQLFailure(pub text: String, pub path: String = "") : Error {
+    pub get message: String = text
+}
+
+// One selected field: the key it is answered under, the field, its
+// arguments with variables replaced, its own selection, and the type a
+// fragment selected it on (empty for any).
+pub class GField(pub let alias: String, pub let name: String, pub let args: List<JsonMember>, pub let fields: List<GField>, pub let on: String = "")
+
+// The operation to run: `query` or `mutation`, and its root fields.
+pub value GOperation(pub kind: String, pub fields: List<GField>)
+
+// A request's parts: the document, its variables, and which operation.
+pub value GRequest(pub query: String, pub variables: JsonValue = JsonValue.Null, pub operationName: String? = null)
+
+// ---------------------------------------------------------------- lexing
+
+internal value Tok(kind: Int, text: String, at: Int)
+
+// Token kinds.
+const NAME: Int = 0
+const INT: Int = 1
+const FLOAT: Int = 2
+const STRING: Int = 3
+const PUNCT: Int = 4
+const END: Int = 5
+
+internal fun isNameStart(c: Int): Bool = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+internal fun isDigit(c: Int): Bool = c >= 48 and c <= 57
+
+internal fun lex(text: String): Result<List<Tok>, GraphQLFailure> {
+    let b = text.bytes()
+    var out = List<Tok>()
+    var i = 0
+    while i < b.count {
+        let c = Int(b[i])
+        if c == 32 or c == 9 or c == 10 or c == 13 or c == 44 or c == 0xEF or c == 0xBB or c == 0xBF {
+            i += 1
+        } else if c == 35 {
+            while i < b.count and Int(b[i]) != 10 {
+                i += 1
+            }
+        } else if isNameStart(c) {
+            let s = i
+            while i < b.count and (isNameStart(Int(b[i])) or isDigit(Int(b[i]))) {
+                i += 1
+            }
+            out.add(Tok(NAME, text.__slice(s, i), s))
+        } else if isDigit(c) or c == 45 {
+            let s = i
+            i += 1
+            var float = false
+            while i < b.count {
+                let d = Int(b[i])
+                if isDigit(d) {
+                    i += 1
+                } else if d == 46 or d == 101 or d == 69 or ((d == 43 or d == 45) and float) {
+                    float = true
+                    i += 1
+                } else {
+                    break
+                }
+            }
+            out.add(Tok(if float { FLOAT } else { INT }, text.__slice(s, i), s))
+        } else if c == 34 {
+            let s = i
+            if i + 2 < b.count and Int(b[i + 1]) == 34 and Int(b[i + 2]) == 34 {
+                // A block string: as written, between the triple quotes.
+                let end = text.__find("\"\"\"", i + 3)
+                if end < 0 {
+                    return Err(GraphQLFailure("a block string that does not end"))
+                }
+                out.add(Tok(STRING, text.__slice(i + 3, end), s))
+                i = end + 3
+            } else {
+                i += 1
+                let buf = ByteBuffer()
+                while i < b.count and Int(b[i]) != 34 {
+                    let d = Int(b[i])
+                    if d == 92 and i + 1 < b.count {
+                        let e = Int(b[i + 1])
+                        i += 2
+                        if e == 110 {
+                            buf.add(u8(10))
+                        } else if e == 116 {
+                            buf.add(u8(9))
+                        } else if e == 114 {
+                            buf.add(u8(13))
+                        } else if e == 117 and i + 4 <= b.count {
+                            let code = text.__slice(i, i + 4)
+                            var v = 0
+                            for h in code.bytes() {
+                                let x = Int(h)
+                                v = v * 16 + (if isDigit(x) { x - 48 } else if x >= 97 { x - 87 } else { x - 55 })
+                            }
+                            buf.addText("${Char(v)}")
+                            i += 4
+                        } else {
+                            buf.add(u8(e))
+                        }
+                    } else {
+                        buf.add(u8(d))
+                        i += 1
+                    }
+                }
+                if i >= b.count {
+                    return Err(GraphQLFailure("a string that does not end"))
+                }
+                i += 1
+                out.add(Tok(STRING, buf.toBytes().decodeUtf8() ?? "", s))
+            }
+        } else if c == 46 {
+            if i + 2 < b.count and Int(b[i + 1]) == 46 and Int(b[i + 2]) == 46 {
+                out.add(Tok(PUNCT, "...", i))
+                i += 3
+            } else {
+                return Err(GraphQLFailure("a `.` that is not `...`"))
+            }
+        } else if c == 33 or c == 36 or c == 38 or c == 40 or c == 41 or c == 58 or c == 61 or c == 64 or c == 91 or c == 93 or c == 123 or c == 124 or c == 125 {
+            out.add(Tok(PUNCT, "${Char(c)}", i))
+            i += 1
+        } else {
+            return Err(GraphQLFailure("the character `${Char(c)}` at offset $i"))
+        }
+    }
+    out.add(Tok(END, "", b.count))
+    return Ok(out)
+}
+
+// ---------------------------------------------------------------- parsing
+
+// A value as written: variables stay names until the request's are known.
+internal enum GValue {
+    Var(name: String)
+    Lit(value: JsonValue)
+    Items(items: List<GValue>)
+    Fields(names: List<String>, values: List<GValue>)
+}
+
+internal class Sel(internal let fragment: String, internal let on: String, internal let alias: String, internal let name: String, internal let argNames: List<String>, internal let argValues: List<GValue>, internal let directives: List<Directive>, internal let selections: List<Sel>)
+
+internal value Directive(name: String, argNames: List<String>, argValues: List<GValue>)
+
+internal value Args(names: List<String>, values: List<GValue>)
+
+internal value VarDef(name: String, default: GValue?)
+
+internal class OpDef(internal let kind: String, internal let name: String, internal let vars: List<VarDef>, internal let selections: List<Sel>)
+
+internal class Fragment(internal let name: String, internal let on: String, internal let selections: List<Sel>)
+
+internal class Parser(toks: List<Tok>) {
+    internal var at: Int = 0
+
+    internal fun peek(): Tok = toks[at]
+
+    internal fun looks(text: String): Bool = toks[at].kind != STRING and toks[at].text == text
+
+    internal fun eat(text: String): Bool {
+        if looks(text) {
+            at += 1
+            return true
+        }
+        return false
+    }
+
+    internal fun expect(text: String): Result<Unit, GraphQLFailure> {
+        if not eat(text) {
+            return Err(GraphQLFailure("expected `$text` at offset ${toks[at].at}, found `${toks[at].text}`"))
+        }
+        return Ok(Unit)
+    }
+
+    internal fun name(): Result<String, GraphQLFailure> {
+        let t = toks[at]
+        if t.kind != NAME {
+            return Err(GraphQLFailure("expected a name at offset ${t.at}, found `${t.text}`"))
+        }
+        at += 1
+        return Ok(t.text)
+    }
+
+    internal fun value(constant: Bool): Result<GValue, GraphQLFailure> {
+        let t = toks[at]
+        if t.kind == PUNCT and t.text == "\$" {
+            if constant {
+                return Err(GraphQLFailure("a variable in a default value, at offset ${t.at}"))
+            }
+            at += 1
+            return Ok(GValue.Var(name()?))
+        }
+        at += 1
+        if t.kind == INT {
+            return Ok(GValue.Lit(JsonValue.Integer(t.text.toInt() ?? 0)))
+        }
+        if t.kind == FLOAT {
+            return Ok(GValue.Lit(JsonValue.Number(t.text.toFloat() ?? 0.0)))
+        }
+        if t.kind == STRING {
+            return Ok(GValue.Lit(JsonValue.Str(t.text)))
+        }
+        if t.kind == NAME {
+            if t.text == "true" {
+                return Ok(GValue.Lit(JsonValue.Bool(true)))
+            }
+            if t.text == "false" {
+                return Ok(GValue.Lit(JsonValue.Bool(false)))
+            }
+            if t.text == "null" {
+                return Ok(GValue.Lit(JsonValue.Null))
+            }
+            // An enum value, written as its name.
+            return Ok(GValue.Lit(JsonValue.Str(t.text)))
+        }
+        if t.text == "[" {
+            var items = List<GValue>()
+            while not eat("]") {
+                if peek().kind == END {
+                    return Err(GraphQLFailure("a list that does not end"))
+                }
+                items.add(value(constant)?)
+            }
+            return Ok(GValue.Items(items))
+        }
+        if t.text == "{" {
+            var names = List<String>()
+            var values = List<GValue>()
+            while not eat("}") {
+                names.add(name()?)
+                expect(":")?
+                values.add(value(constant)?)
+            }
+            return Ok(GValue.Fields(names, values))
+        }
+        return Err(GraphQLFailure("expected a value at offset ${t.at}, found `${t.text}`"))
+    }
+
+    internal fun arguments(): Result<Args, GraphQLFailure> {
+        var names = List<String>()
+        var values = List<GValue>()
+        if eat("(") {
+            while not eat(")") {
+                names.add(name()?)
+                expect(":")?
+                values.add(value(false)?)
+            }
+        }
+        return Ok(Args(names, values))
+    }
+
+    internal fun directives(): Result<List<Directive>, GraphQLFailure> {
+        var out = List<Directive>()
+        while eat("@") {
+            let n = name()?
+            let a = arguments()?
+            out.add(Directive(n, a.names, a.values))
+        }
+        return Ok(out)
+    }
+
+    internal fun selectionSet(): Result<List<Sel>, GraphQLFailure> {
+        expect("{")?
+        var out = List<Sel>()
+        while not eat("}") {
+            if peek().kind == END {
+                return Err(GraphQLFailure("a selection that does not end"))
+            }
+            if eat("...") {
+                if looks("on") or looks("{") or looks("@") {
+                    var on = ""
+                    if eat("on") {
+                        on = name()?
+                    }
+                    let ds = directives()?
+                    out.add(Sel("", on, "", "", [], [], ds, selectionSet()?))
+                } else {
+                    let n = name()?
+                    out.add(Sel(n, "", "", "", [], [], directives()?, []))
+                }
+                continue
+            }
+            var alias = name()?
+            var field = alias
+            if eat(":") {
+                field = name()?
+            }
+            let a = arguments()?
+            let ds = directives()?
+            let inner = if looks("{") { selectionSet()? } else { List<Sel>() }
+            out.add(Sel("", "", alias, field, a.names, a.values, ds, inner))
+        }
+        return Ok(out)
+    }
+}
+
+internal class Document() {
+    internal var ops = List<OpDef>()
+    internal var fragments = List<Fragment>()
+}
+
+internal fun parseDocument(text: String): Result<Document, GraphQLFailure> {
+    let p = Parser(lex(text)?)
+    let doc = Document()
+    while p.peek().kind != END {
+        if p.looks("{") {
+            doc.ops.add(OpDef("query", "", [], p.selectionSet()?))
+        } else if p.looks("query") or p.looks("mutation") or p.looks("subscription") {
+            let kind = p.name()?
+            var name = ""
+            if p.peek().kind == NAME {
+                name = p.name()?
+            }
+            var vars = List<VarDef>()
+            if p.eat("(") {
+                while not p.eat(")") {
+                    p.expect("\$")?
+                    let v = p.name()?
+                    p.expect(":")?
+                    skipType(p)?
+                    var d: GValue? = null
+                    if p.eat("=") {
+                        d = p.value(true)?
+                    }
+                    _ = p.directives()?
+                    vars.add(VarDef(v, d))
+                }
+            }
+            _ = p.directives()?
+            doc.ops.add(OpDef(kind, name, vars, p.selectionSet()?))
+        } else if p.eat("fragment") {
+            let n = p.name()?
+            p.expect("on")?
+            let on = p.name()?
+            _ = p.directives()?
+            doc.fragments.add(Fragment(n, on, p.selectionSet()?))
+        } else {
+            return Err(GraphQLFailure("expected an operation or a fragment at offset ${p.peek().at}"))
+        }
+    }
+    return Ok(doc)
+}
+
+internal fun skipType(p: Parser): Result<Unit, GraphQLFailure> {
+    if p.eat("[") {
+        skipType(p)?
+        p.expect("]")?
+    } else {
+        _ = p.name()?
+    }
+    _ = p.eat("!")
+    return Ok(Unit)
+}
+
+// ---------------------------------------------------------------- preparing
+
+internal fun valueOf(v: GValue, vars: List<JsonMember>): JsonValue = match v {
+    Var(name) -> {
+        var out = JsonValue.Null
+        for m in vars {
+            if m.key == name {
+                out = m.value
+            }
+        }
+        out
+    }
+    Lit(value) -> value
+    Items(items) -> JsonValue.Array(items.map { i -> valueOf(i, vars) })
+    Fields(names, values) -> {
+        var ms = List<JsonMember>()
+        for i in 0..<names.count {
+            ms.add(JsonMember(names[i], valueOf(values[i], vars)))
+        }
+        JsonValue.Object(ms)
+    }
+}
+
+internal fun included(ds: List<Directive>, vars: List<JsonMember>): Bool {
+    for d in ds {
+        if d.name == "skip" or d.name == "include" {
+            var flag = false
+            for i in 0..<d.argNames.count {
+                if d.argNames[i] == "if" {
+                    flag = match valueOf(d.argValues[i], vars) {
+                        JsonValue.Bool(b) -> b
+                        else -> false
+                    }
+                }
+            }
+            if (d.name == "skip") == flag {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+internal fun flatten(sels: List<Sel>, on: String, doc: Document, vars: List<JsonMember>, depth: Int): Result<List<GField>, GraphQLFailure> {
+    if depth > 64 {
+        return Err(GraphQLFailure("fragments that spread themselves"))
+    }
+    var out = List<GField>()
+    for s in sels {
+        if not included(s.directives, vars) {
+            continue
+        }
+        if s.name.isEmpty {
+            var inner = s.selections
+            var cond = s.on
+            if not s.fragment.isEmpty {
+                var found = false
+                for f in doc.fragments {
+                    if f.name == s.fragment {
+                        inner = f.selections
+                        cond = f.on
+                        found = true
+                    }
+                }
+                if not found {
+                    return Err(GraphQLFailure("no fragment is named `${s.fragment}`"))
+                }
+            }
+            out.addAll(flatten(inner, cond, doc, vars, depth + 1)?)
+            continue
+        }
+        var args = List<JsonMember>()
+        for i in 0..<s.argNames.count {
+            args.add(JsonMember(s.argNames[i], valueOf(s.argValues[i], vars)))
+        }
+        out.add(GField(s.alias, s.name, args, flatten(s.selections, "", doc, vars, depth + 1)?, on))
+    }
+    return Ok(out)
+}
+
+// How deep `fields` nest, and how many fields they select in all.
+internal fun depthOf(fields: List<GField>): Int {
+    var most = 0
+    for f in fields {
+        let d = 1 + depthOf(f.fields)
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+internal fun costOf(fields: List<GField>): Int {
+    var n = 0
+    for f in fields {
+        n += 1 + costOf(f.fields)
+    }
+    return n
+}
+
+// The operation a request runs, with its fields ready to run. A query
+// nested deeper than `maxDepth`, or selecting more than `maxCost` fields,
+// is refused before anything runs.
+pub fun prepare(query: String, variables: JsonValue = JsonValue.Null, operationName: String? = null, maxDepth: Int = 15, maxCost: Int = 1000): Result<GOperation, GraphQLFailure> {
+    let doc = parseDocument(query)?
+    var op: OpDef? = null
+    for o in doc.ops {
+        if operationName == null or o.name == operationName {
+            if op != null and operationName == null {
+                return Err(GraphQLFailure("the document has several operations; name one with `operationName`"))
+            }
+            op = o
+        }
+    }
+    let chosen = op ?? return Err(GraphQLFailure(if operationName == null { "the document has no operation" } else { "no operation is named `$operationName`" }))
+    if chosen.kind == "subscription" {
+        return Err(GraphQLFailure("subscriptions are not served yet"))
+    }
+    let given = match variables {
+        JsonValue.Object(ms) -> ms
+        else -> List<JsonMember>()
+    }
+    var vars = List<JsonMember>()
+    for v in chosen.vars {
+        var value: JsonValue? = null
+        for m in given {
+            if m.key == v.name {
+                value = m.value
+            }
+        }
+        let d = v.default
+        if value == null and d != null {
+            value = valueOf(d, [])
+        }
+        vars.add(JsonMember(v.name, value ?? JsonValue.Null))
+    }
+    let fields = flatten(chosen.selections, "", doc, vars, 0)?
+    let depth = depthOf(fields)
+    if depth > maxDepth {
+        return Err(GraphQLFailure("the query is $depth fields deep, more than the $maxDepth allowed"))
+    }
+    let cost = costOf(fields)
+    if cost > maxCost {
+        return Err(GraphQLFailure("the query selects $cost fields, more than the $maxCost allowed"))
+    }
+    return Ok(GOperation(chosen.kind, fields))
+}
+
+// ---------------------------------------------------------------- results
+
+// Whether the arguments name `name`.
+pub fun has(args: List<JsonMember>, name: String): Bool = args.any { m -> m.key == name }
+
+// The argument `name`, read as a `T`.
+pub fun argument<T>(args: List<JsonMember>, name: String, path: String): Result<T, GraphQLFailure> {
+    var v = JsonValue.Null
+    for m in args {
+        if m.key == name {
+            v = m.value
+        }
+    }
+    return match json.fromJson<T>(v) {
+        Ok(x) -> Ok(x)
+        Err(e) -> Err(GraphQLFailure("the argument `$name`: ${e.message}", path))
+    }
+}
+
+// What an `Err` of a root method becomes: its message for a
+// `GraphQLFailure`, an internal error for any other, whose text stays on
+// the server.
+pub fun failureOf(e: any Error, path: String): GraphQLFailure {
+    let g = e as? GraphQLFailure
+    if g != null {
+        return GraphQLFailure(g.text, if g.path.isEmpty { path } else { g.path })
+    }
+    return GraphQLFailure("internal error", path)
+}
+
+// Computed fields (`@Field` methods) met while writing a response, run
+// after it level by level so the fields of one level are batched.
+pub class Pending() {
+    pub var items = List<PendingField>()
+    pub var errors = List<GraphQLFailure>()
+}
+
+// One computed field to fill: where in the response, the type it is on,
+// the field as selected, and its parent as JSON.
+pub class PendingField(pub let path: String, pub let on: String, pub let field: GField, pub let parent: JsonValue)
+
+// `x` as the response writes it, with only the fields of `sel`. A field
+// the type does not have is left `null` and added to `pending`, when
+// given, for a computed field to fill.
+pub fun select<T>(x: T, sel: List<GField>, path: String, pending: Pending? = null): Result<JsonValue, GraphQLFailure> {
+    comptime if T.kind == Nullable {
+        if x == null {
+            return Ok(JsonValue.Null)
+        }
+        let inner: T.inner = x
+        return select(inner, sel, path, pending)
+    } else if T.kind == Enum {
+        // A sum type is a union: each variant holds one object, written as
+        // that object.
+        comptime for v in T.variants {
+            comptime if v.hasFields {
+                if x.isVariant(v) {
+                    comptime for f in v.fields {
+                        return select(x.get(f), sel, path, pending)
+                    }
+                }
+            } else {
+                if x.isVariant(v) {
+                    if not sel.isEmpty {
+                        return Err(GraphQLFailure("a `${T.name}` has no fields to select", path))
+                    }
+                    return Ok(JsonValue.Str(v.name))
+                }
+            }
+        }
+        return Err(GraphQLFailure("a `${T.name}` of no variant", path))
+    } else if T.kind == Primitive or T.name == "Map" or T.name == "JsonValue" {
+        if not sel.isEmpty {
+            return Err(GraphQLFailure("a `${T.name}` has no fields to select", path))
+        }
+        return Ok(json.toJson(x))
+    } else if T.name == "List" or T.name == "Set" {
+        var items = List<JsonValue>()
+        var i = 0
+        for item in x {
+            items.add(select(item, sel, "$path.$i", pending)?)
+            i += 1
+        }
+        return Ok(JsonValue.Array(items))
+    } else if T.kind == Value or T.kind == Class {
+        if sel.isEmpty {
+            return Err(GraphQLFailure("a `${T.name}` needs a selection of its fields", path))
+        }
+        var out = List<JsonMember>()
+        for s in sel {
+            if not s.on.isEmpty and s.on != T.name {
+                continue
+            }
+            if s.name == "__typename" {
+                out.add(JsonMember(s.alias, JsonValue.Str(T.name)))
+                continue
+            }
+            var found = false
+            comptime for f in T.fields {
+                comptime if f.annotation<Skip>() == null {
+                    if s.name == f.name {
+                        out.add(JsonMember(s.alias, select(x.get(f), s.fields, "$path.${s.alias}", pending)?))
+                        found = true
+                    }
+                }
+            }
+            if not found {
+                let p = pending ?? return Err(GraphQLFailure("`${T.name}` has no field `${s.name}`", path))
+                p.items.add(PendingField("$path.${s.alias}", T.name, s, json.toJson(x)))
+                out.add(JsonMember(s.alias, JsonValue.Null))
+            }
+        }
+        return Ok(JsonValue.Object(out))
+    } else {
+        compileError("a `${T.name}` cannot be a GraphQL result")
+    }
+}
+
+// `data` with the value at `path` (keys and list indexes joined by `.`)
+// replaced by `value`.
+pub fun place(data: List<JsonMember>, path: String, value: JsonValue): List<JsonMember> {
+    return placeIn(data, path.split("."), 0, value)
+}
+
+internal fun placeIn(members: List<JsonMember>, parts: List<String>, at: Int, value: JsonValue): List<JsonMember> {
+    var out = List<JsonMember>()
+    for m in members {
+        if m.key == parts[at] {
+            out.add(JsonMember(m.key, if at + 1 == parts.count { value } else { placeValue(m.value, parts, at + 1, value) }))
+        } else {
+            out.add(m)
+        }
+    }
+    return out
+}
+
+internal fun placeValue(v: JsonValue, parts: List<String>, at: Int, value: JsonValue): JsonValue = match v {
+    JsonValue.Object(ms) -> JsonValue.Object(placeIn(ms, parts, at, value))
+    JsonValue.Array(items) -> {
+        let i = parts[at].toInt() ?? -1
+        var out = List<JsonValue>()
+        for k in 0..<items.count {
+            out.add(if k != i { items[k] } else if at + 1 == parts.count { value } else { placeValue(items[k], parts, at + 1, value) })
+        }
+        JsonValue.Array(out)
+    }
+    else -> v
+}
+
+internal fun pathOf(path: String): JsonValue {
+    var out = List<JsonValue>()
+    for part in path.split(".") {
+        let n = part.toInt()
+        out.add(if n != null { JsonValue.Integer(n) } else { JsonValue.Str(part) })
+    }
+    return JsonValue.Array(out)
+}
+
+// The response: `data`, and `errors` when there are any.
+pub fun result(data: List<JsonMember>?, errors: List<GraphQLFailure>): JsonValue {
+    var out = List<JsonMember>()
+    if not errors.isEmpty {
+        out.add(JsonMember("errors", JsonValue.Array(errors.map { e ->
+            if e.path.isEmpty {
+                JsonValue.Object([JsonMember("message", JsonValue.Str(e.text))])
+            } else {
+                JsonValue.Object([JsonMember("message", JsonValue.Str(e.text)), JsonMember("path", pathOf(e.path))])
+            }
+        })))
+    }
+    if data != null {
+        out.add(JsonMember("data", JsonValue.Object(data)))
+    }
+    return JsonValue.Object(out)
+}
+
+// ---------------------------------------------------------------- serving
+
+// A request's query, from a POST's JSON body or a GET's parameters.
+pub fun requestOf(request: Request): Result<GRequest, Response> {
+    if request.method == "GET" {
+        let q = request.queryParam("query") ?? return Err(Response.badRequest("a GraphQL GET needs `query`"))
+        var variables = JsonValue.Null
+        let v = request.queryParam("variables")
+        if v != null {
+            variables = json.parse(v).ok() ?? JsonValue.Null
+        }
+        return Ok(GRequest(q, variables, request.queryParam("operationName")))
+    }
+    let text = request.body.decodeUtf8() ?? return Err(Response.badRequest("the body is not UTF-8"))
+    let body = match json.parse(text) {
+        Ok(b) -> b
+        Err(e) -> {
+            return Err(Response.badRequest("the body is not JSON: ${e.message}"))
+        }
+    }
+    let q = match body.get("query") {
+        JsonValue.Str(s) -> s
+        else -> {
+            return Err(Response.badRequest("the body has no `query`"))
+        }
+    }
+    let name = match body.get("operationName") {
+        JsonValue.Str(s) -> s
+        else -> null
+    }
+    return Ok(GRequest(q, body.get("variables") ?? JsonValue.Null, name))
+}
+
+// The response to send.
+pub fun respond(result: JsonValue): Response =
+    Response(200, Headers().with("Content-Type", "application/graphql-response+json"), json.encode(result).bytes())
+
+// ---------------------------------------------------------------- schema
+
+// The schema in SDL, built from the types the root methods take and give.
+pub class SchemaBuilder() {
+    internal var types = List<String>()
+    internal var described = Set<String>()
+    internal var roots = List<String>()
+    internal var extraOn = List<String>()
+    internal var extraFields = List<String>()
+
+    // A computed field of the type `on`, as written.
+    pub fun computed(on: String, field: String) {
+        extraOn.add(on)
+        extraFields.add(field)
+    }
+
+    internal fun extrasOf(on: String): List<String> {
+        var out = List<String>()
+        for i in 0..<extraOn.count {
+            if extraOn[i] == on {
+                out.add("  ${extraFields[i]}")
+            }
+        }
+        return out
+    }
+
+    internal fun claim(name: String): Bool {
+        if described.contains(name) {
+            return false
+        }
+        described.add(name)
+        return true
+    }
+
+    // A root type: `Query` or `Mutation`, with its fields as written.
+    pub fun root(name: String, fields: List<String>) {
+        if not fields.isEmpty {
+            roots.add("type $name {\n${fields.map { f -> "  $f" }.join("\n")}\n}\n")
+        }
+    }
+
+    pub fun text(): String {
+        var all = roots
+        all.addAll(types)
+        return all.join("\n")
+    }
+}
+
+// The GraphQL type of `T` as a result: `[Todo!]!`; object and enum types
+// are added to the schema once.
+pub fun typeRef<T>(b: SchemaBuilder): String = refOf<T>(b, false)
+
+// The GraphQL type of `T` as an argument: objects are input types.
+pub fun inputRef<T>(b: SchemaBuilder): String = refOf<T>(b, true)
+
+internal fun refOf<T>(b: SchemaBuilder, input: Bool): String {
+    comptime if T.kind == Nullable {
+        let inner = refOf<T.inner>(b, input)
+        return inner.__slice(0, inner.byteCount - 1)
+    } else if T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "i16" or T.name == "i8" or T.name == "u32" or T.name == "u16" or T.name == "u8" {
+        return "Int!"
+    } else if T.name == "f64" or T.name == "f32" {
+        return "Float!"
+    } else if T.name == "String" or T.name == "Char" {
+        return "String!"
+    } else if T.name == "Bool" {
+        return "Boolean!"
+    } else if T.name == "List" or T.name == "Set" {
+        return "[${refOf<T.inner>(b, input)}]!"
+    } else if T.name == "Map" or T.name == "JsonValue" {
+        if b.claim("JSON") {
+            b.types.add("scalar JSON\n")
+        }
+        return "JSON!"
+    } else if T.kind == Enum {
+        if b.claim(T.name) {
+            var names = List<String>()
+            var members = List<String>()
+            comptime for v in T.variants {
+                names.add("  ${v.name}")
+                comptime if v.hasFields {
+                    comptime for f in v.fields {
+                        let r = refOf<f.type>(b, input)
+                        members.add(r.__slice(0, r.byteCount - 1))
+                    }
+                }
+            }
+            if members.isEmpty {
+                b.types.add("enum ${T.name} {\n${names.join("\n")}\n}\n")
+            } else {
+                b.types.add("union ${T.name} = ${members.join(" | ")}\n")
+            }
+        }
+        return "${T.name}!"
+    } else if T.kind == Value or T.kind == Class {
+        let name = if input { "${T.name}Input" } else { T.name }
+        if b.claim(name) {
+            var fields = List<String>()
+            comptime for f in T.fields {
+                comptime if f.annotation<Skip>() == null {
+                    fields.add("  ${f.name}: ${refOf<f.type>(b, input)}")
+                }
+            }
+            if not input {
+                fields.addAll(b.extrasOf(T.name))
+            }
+            b.types.add("${if input { "input" } else { "type" }} $name {\n${fields.join("\n")}\n}\n")
+        }
+        return "$name!"
+    } else {
+        compileError("a `${T.name}` has no GraphQL type")
+    }
+}
+
+// ---------------------------------------------------------------- introspection
+
+// The introspection types (`__Schema`, `__Type`, ...), read from the
+// schema's SDL and written by selection like any result.
+pub class IType(
+    pub let kind: String,
+    pub let name: String? = null,
+    pub let description: String? = null,
+    pub let fields: List<IField>? = null,
+    pub let inputFields: List<IInputValue>? = null,
+    pub let interfaces: List<IType>? = null,
+    pub let enumValues: List<IEnumValue>? = null,
+    pub let possibleTypes: List<IType>? = null,
+    pub let ofType: IType? = null,
+    pub let specifiedByURL: String? = null
+)
+
+pub class IField(
+    pub let name: String,
+    pub let description: String? = null,
+    pub let args: List<IInputValue> = [],
+    pub let type: IType,
+    pub let isDeprecated: Bool = false,
+    pub let deprecationReason: String? = null
+)
+
+pub class IInputValue(
+    pub let name: String,
+    pub let description: String? = null,
+    pub let type: IType,
+    pub let defaultValue: String? = null,
+    pub let isDeprecated: Bool = false,
+    pub let deprecationReason: String? = null
+)
+
+pub value IEnumValue(pub name: String, pub description: String? = null, pub isDeprecated: Bool = false, pub deprecationReason: String? = null)
+
+pub value IDirective(pub name: String, pub description: String? = null, pub locations: List<String>, pub args: List<IInputValue>, pub isRepeatable: Bool = false)
+
+pub class ISchema(
+    pub let description: String? = null,
+    pub let types: List<IType>,
+    pub let queryType: IType,
+    pub let mutationType: IType? = null,
+    pub let subscriptionType: IType? = null,
+    pub let directives: List<IDirective> = []
+)
+
+// A type reference such as `[Todo!]!`.
+internal fun refType(text: String, kinds: Map<String, String>): IType {
+    if text.endsWith("!") {
+        return IType("NON_NULL", ofType = refType(text.__slice(0, text.byteCount - 1), kinds))
+    }
+    if text.startsWith("[") {
+        return IType("LIST", ofType = refType(text.__slice(1, text.byteCount - 1), kinds))
+    }
+    return IType(kinds.get(text) ?? "SCALAR", name = text)
+}
+
+
+// `name: Ref = default`.
+internal fun inputValue(text: String, kinds: Map<String, String>): IInputValue {
+    let colon = text.__find(":", 0)
+    let name = text.__slice(0, colon).trim()
+    var rest = text.__slice(colon + 1, text.byteCount).trim()
+    var d: String? = null
+    let eq = rest.__find(" = ", 0)
+    if eq >= 0 {
+        d = rest.__slice(eq + 3, rest.byteCount)
+        rest = rest.__slice(0, eq)
+    }
+    return IInputValue(name, type = refType(rest.trim(), kinds), defaultValue = d)
+}
+
+// The arguments between the parentheses of a field line.
+internal fun argumentsOf(text: String, kinds: Map<String, String>): List<IInputValue> {
+    var out = List<IInputValue>()
+    var depth = 0
+    var start = 0
+    let b = text.bytes()
+    for i in 0..<b.count {
+        let c = Int(b[i])
+        if c == 91 {
+            depth += 1
+        } else if c == 93 {
+            depth -= 1
+        } else if c == 44 and depth == 0 {
+            out.add(inputValue(text.__slice(start, i), kinds))
+            start = i + 1
+        }
+    }
+    if text.trim().byteCount > 0 {
+        out.add(inputValue(text.__slice(start, text.byteCount), kinds))
+    }
+    return out
+}
+
+// The schema `sdl` (as `SchemaBuilder` writes it) for introspection.
+pub fun schemaOf(sdl: String): ISchema {
+    // Kinds first, so references know what they name.
+    var namedKinds = Map<String, String>()
+    for line in sdl.split("\n") {
+        let words = line.split(" ")
+        if words.count >= 2 {
+            if words[0] == "type" {
+                namedKinds.set(words[1], "OBJECT")
+            } else if words[0] == "input" {
+                namedKinds.set(words[1], "INPUT_OBJECT")
+            } else if words[0] == "enum" {
+                namedKinds.set(words[1], "ENUM")
+            } else if words[0] == "union" {
+                namedKinds.set(words[1], "UNION")
+            }
+        }
+    }
+    var types = List<IType>()
+    for s in ["Int", "Float", "String", "Boolean", "ID"] {
+        types.add(IType("SCALAR", name = s))
+    }
+    var query: IType? = null
+    var mutation: IType? = null
+    var head = List<String>()
+    var body = List<String>()
+    for line in sdl.split("\n") {
+        if line.startsWith("scalar ") {
+            types.add(IType("SCALAR", name = line.__slice(7, line.byteCount).trim()))
+        } else if line.startsWith("union ") {
+            let eq = line.__find(" = ", 0)
+            let members = line.__slice(eq + 3, line.byteCount).split(" | ").map { m -> IType("OBJECT", name = m.trim()) }
+            types.add(IType("UNION", name = line.__slice(6, eq).trim(), possibleTypes = members))
+        } else if line.endsWith("{") {
+            head = line.split(" ")
+            body = List<String>()
+        } else if line == "}" and head.count >= 2 {
+            let name = head[1]
+            var t: IType? = null
+            if head[0] == "enum" {
+                t = IType("ENUM", name = name, enumValues = body.map { v -> IEnumValue(v.trim()) })
+            } else if head[0] == "input" {
+                t = IType("INPUT_OBJECT", name = name, inputFields = body.map { f -> inputValue(f.trim(), namedKinds) })
+            } else {
+                var fields = List<IField>()
+                for f in body {
+                    let text = f.trim()
+                    let paren = text.__find("(", 0)
+                    let colon = text.__find(": ", 0)
+                    if paren >= 0 and paren < colon {
+                        let close = text.__find("): ", paren)
+                        fields.add(IField(text.__slice(0, paren), args = argumentsOf(text.__slice(paren + 1, close), namedKinds), type = refType(text.__slice(close + 3, text.byteCount), namedKinds)))
+                    } else {
+                        fields.add(IField(text.__slice(0, colon), type = refType(text.__slice(colon + 2, text.byteCount), namedKinds)))
+                    }
+                }
+                t = IType("OBJECT", name = name, fields = fields, interfaces = [])
+            }
+            let made = t ?? IType("SCALAR")
+            types.add(made)
+            if name == "Query" {
+                query = made
+            } else if name == "Mutation" {
+                mutation = made
+            }
+            head = List<String>()
+        } else if not line.trim().isEmpty and head.count >= 2 {
+            body.add(line)
+        }
+    }
+    let ifArg = [IInputValue("if", type = IType("NON_NULL", ofType = IType("SCALAR", name = "Boolean")))]
+    let directives = [
+        IDirective("skip", locations = ["FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT"], args = ifArg),
+        IDirective("include", locations = ["FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT"], args = ifArg)
+    ]
+    return ISchema(types = types, queryType = query ?? IType("OBJECT", name = "Query", fields = []), mutationType = mutation, directives = directives)
+}
+
+// `__schema` and `__type(name:)` of the schema `sdl`.
+pub fun introspect(sdl: String, s: GField, path: String): Result<JsonValue, GraphQLFailure> {
+    let schema = schemaOf(sdl)
+    if s.name == "__schema" {
+        return select(schema, s.fields, path)
+    }
+    let wanted = argument<String>(s.args, "name", path)?
+    return select(schema.types.find { t -> (t.name ?? "") == wanted }, s.fields, path)
+}

@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// gRPC (chapter 24.5): a service from `import proto` served over HTTP/2 in
+// the clear, and called through its generated client, with an error
+// status and a deadline.
+
+import grpc
+import http
+import http.{Server, HttpError}
+import proto "proto_messages.proto" as shop
+
+shared class Shop() : shop.Shop {
+    fun place(request: shop.Order): Result<shop.Order> {
+        if request.lines.isEmpty {
+            return Err(grpc.GrpcStatus(grpc.INVALID_ARGUMENT, "an order needs lines — at least one"))
+        }
+        return Ok(shop.Order(id = "placed-${request.lines.count}", status = shop.OrderStatus.Placed, lines = request.lines))
+    }
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(shop.shopRouter(Shop()), connections = 5) }
+    let client: any shop.Shop = shop.ShopClient("http://127.0.0.1:${server.port}", timeout = 5s)
+    match client.place(shop.Order(lines = [shop.OrderLine("tea", 2)])) {
+        Ok(o) -> print("${o.id} ${o.status} ${o.lines}")
+        Err(e) -> print("failed: ${e.message}")
+    }
+    match client.place(shop.Order()) {
+        Ok(o) -> print("unexpected $o")
+        Err(e) -> print(e.message)
+    }
+    let missing = grpc.call("http://127.0.0.1:${server.port}", "/shop.v1.Shop/Nope", Bytes.empty())
+    print(missing)
+    // The health service answers SERVING (1).
+    // gRPC-Web over HTTP/1.1: the message, then the status as a last frame.
+    let web = http.send("POST", "http://127.0.0.1:${server.port}/shop.v1.Shop/Place", grpc.frame(shop.Order(lines = [shop.OrderLine("tea", 1)]).encode()), http.Headers().with("content-type", "application/grpc-web+proto"))?
+    print("${web.status} ${web.header("content-type") ?? ""} ${web.body.count}")
+    print((web.body.drop(web.body.count - 15).decodeUtf8() ?? "").trim())
+    print((grpc.call("http://127.0.0.1:${server.port}", "/grpc.health.v1.Health/Check", Bytes.empty()).ok() ?? Bytes.empty()).hex())
+    let _ = await serving
+    return Ok(())
+}

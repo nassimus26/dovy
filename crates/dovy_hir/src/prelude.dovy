@@ -2282,15 +2282,19 @@ pub fun catchFailure<T>(body: () -> T): Result<T, Failure> {
 // it runs. A frame names its key and holds the number under which the key
 // keeps the value; when the last fiber holding the frame lets it go, the
 // key forgets the value.
-shared class ContextFrame(key: Int, id: Int, parent: ContextFrame?, forget: shared () -> Unit) : Closeable {
+shared class ContextFrame(key: Int, id: Int, parent: ContextFrame?, forget: shared (FrameForgotten) -> Unit) : Closeable {
     internal fun keyId(): Int = key
     internal fun frameId(): Int = id
     internal fun outer(): ContextFrame? = parent
 
     pub fun close() {
-        forget()
+        forget(FrameForgotten(id))
     }
 }
+
+// What a frame's `forget` is told: a type of its own, so that calling it
+// is known to only let go of a key's value.
+value FrameForgotten(frame: Int)
 
 fun __contextGet(): ContextFrame? = intrinsic()
 
@@ -2334,19 +2338,29 @@ class ContextRestore(saved: ContextFrame?) : Closeable {
 /// below it, in the fiber and in every task started there, which replaces
 /// thread-local variables. A key has identity, so it is a `lazy let`:
 /// `lazy let requestId = ContextKey<String>()`.
-pub shared class ContextKey<T>() {
+pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
     let id: Int = __contextIds.next()
     let store: ContextValues<T> = ContextValues<T>()
+
+    internal fun keyNumber(): Int = id
+
+    // The value set by the `with` that made frame `frame`.
+    internal fun frameValue(frame: Int): T? = store.find(frame)
 
     /// Runs `body` with this key set to `value`; an inner `with` of the same
     /// key hides it until it ends.
     pub fun with<R>(value: T, body: () -> R): R {
+        use _restore = enter(value)
+        return body()
+    }
+
+    // Sets this key to `value` until the result closes.
+    internal fun enter(value: T): ContextRestore {
         let frame = __contextIds.next()
         store.put(frame, value)
         let values = store
-        let top = ContextFrame(id, frame, __contextGet(), { values.forget(frame) })
-        use _restore = ContextRestore(__contextSwap(top))
-        return body()
+        let top = ContextFrame(id, frame, __contextGet(), { f -> values.forget(f.frame) })
+        return ContextRestore(__contextSwap(top))
     }
 
     /// The value of the innermost `with` around the caller, or null.
@@ -2357,10 +2371,106 @@ pub shared class ContextKey<T>() {
             if f.keyId() == id {
                 return store.find(f.frameId())
             }
+            let t = travel
+            if t != null {
+                let came = __arrivedFrom(f, t.name)
+                if came != null {
+                    return t.decode(ArrivedValue(came))
+                }
+            }
             cur = f.outer()
         }
     }
 }
+
+// How the value of a context key goes with a remote task to another node
+// (29.4): its name there, and its binary form.
+value ContextTravel<T>(name: String, encode: shared (T) -> Bytes, decode: shared (ArrivedValue) -> T?)
+
+/// The binary form of a context value that came with a remote task: a
+/// type of its own, so that reading a context key is known to call only
+/// the decoders of travelling keys.
+pub value ArrivedValue(pub data: Bytes)
+
+// What a travelling key's `current` is asked with, for the same reason.
+value TravelAsk()
+
+// A context key whose value goes with remote tasks to the node they run
+// on, under `name`, the same on every node of a build.
+pub fun __travellingKey<T>(name: String, encode: shared (T) -> Bytes, decode: shared (ArrivedValue) -> T?): ContextKey<T> {
+    let key = ContextKey<T>(ContextTravel<T>(name, encode, decode))
+    __travelKeys.add(key.keyNumber(), TravelOut(name, { ask -> __travelEncode(key, encode) }))
+    return key
+}
+
+fun __travelEncode<T>(key: ContextKey<T>, encode: shared (T) -> Bytes): Bytes? {
+    let v = key.get() ?? return null
+    return encode(v)
+}
+
+// The binary form of a travelling key's current value, by its name.
+value TravelOut(name: String, current: shared (TravelAsk) -> Bytes?)
+
+shared class TravelKeys() {
+    var keys: Map<Int, TravelOut> = [:]
+
+    internal fun add(key: Int, out: TravelOut) {
+        keys[key] = out
+    }
+
+    internal fun find(key: Int): TravelOut? = keys[key]
+}
+
+lazy let __travelKeys: TravelKeys = TravelKeys()
+
+// The context values that came with the remote task running here, by
+// name, for the keys of this node to read.
+lazy let __arrivedContext: ContextKey<Map<String, Bytes>> = ContextKey<Map<String, Bytes>>()
+
+// The value named `name` that came with a remote task, if frame `f` is
+// the one that holds them.
+fun __arrivedFrom(f: ContextFrame, name: String): Bytes? {
+    let arrived = __arrivedContext
+    if f.keyId() != arrived.keyNumber() {
+        return null
+    }
+    let values = arrived.frameValue(f.frameId()) ?? return null
+    return values[name]
+}
+
+/// The context values a remote task takes to its node: each travelling
+/// key's innermost value, and what came with the task running here.
+pub fun __contextOut(): Map<String, Bytes> {
+    var out: Map<String, Bytes> = [:]
+    let arrived = __arrivedContext.keyNumber()
+    var cur = __contextGet()
+    while true {
+        let f = cur ?? return out
+        if f.keyId() == arrived {
+            let values = __arrivedContext.frameValue(f.frameId())
+            if values != null {
+                for (name, b) in values {
+                    if not out.containsKey(name) {
+                        out[name] = b
+                    }
+                }
+            }
+        } else {
+            let t = __travelKeys.find(f.keyId())
+            if t != null and not out.containsKey(t.name) {
+                let b = t.current(TravelAsk())
+                if b != null {
+                    out[t.name] = b
+                }
+            }
+        }
+        cur = f.outer()
+    }
+    return out
+}
+
+/// Runs `body` with the context values that came with a remote task.
+pub fun __withArrivedContext<R>(values: Map<String, Bytes>, body: () -> R): R = __arrivedContext.with(values, body)
 
 fun __cancelTask<T>(task: Task<T>): Unit = intrinsic()
 
@@ -2550,8 +2660,11 @@ pub fun timeout<T>(limit: Duration, body: () -> T): T? {
         return __timeoutOnClock(clock, limit, body)
     }
     var out = List<T>()
+    let d = __deadlineIn(limit)
     let timer = armTimeout(limit.nanos)
+    let restore = __deadline.enter(d)
     let failure = runCaught { out.add(body()) }
+    restore.close()
     disarmTimeout(timer)
     let f = failure ?? return out[0]
     if not isTimeout(f, timer) {
@@ -2564,9 +2677,12 @@ pub fun timeout<T>(limit: Duration, body: () -> T): T? {
 // fires it when it is moved to the limit.
 fun __timeoutOnClock<T>(clock: ClockState, limit: Duration, body: () -> T): T? {
     var out = List<T>()
+    let d = __deadlineIn(limit)
     let timer = armTimeout(1 << 62)
     clock.addTimer(timer, clock.now + limit.nanos)
+    let restore = __deadline.enter(d)
     let failure = runCaught { out.add(body()) }
+    restore.close()
     clock.removeTimer(timer)
     disarmTimeout(timer)
     let f = failure ?? return out[0]
@@ -2574,6 +2690,28 @@ fun __timeoutOnClock<T>(clock: ClockState, limit: Duration, body: () -> T): T? {
         raise(f)
     }
     return null
+}
+
+/// When the innermost `timeout` around the caller runs out (11.4): it
+/// reaches every task started inside, and goes with remote tasks to the
+/// node they run on (29.4).
+pub value Deadline(internal at: Int) {
+    /// The time left before it, zero once it passed.
+    pub get left: Duration = Duration(if at > __monotonicNanos() { at - __monotonicNanos() } else { 0 })
+
+    /// The deadline of the innermost `timeout` around the caller, or null.
+    pub static fun current(): Deadline? = __deadline.get()
+}
+
+lazy let __deadline: ContextKey<Deadline> = ContextKey<Deadline>()
+
+// The deadline of a `timeout` of `limit` started now: the outer one when
+// that comes first.
+fun __deadlineIn(limit: Duration): Deadline {
+    let far = 1 << 61
+    let at = __monotonicNanos() + (if limit.nanos > far { far } else { limit.nanos })
+    let outer = __deadline.get() ?? return Deadline(at)
+    return if outer.at < at { outer } else { Deadline(at) }
 }
 
 fun armTimeout(nanos: Int): Int = intrinsic()
@@ -3521,6 +3659,20 @@ pub annotation Body on Parameter
 /// A trait whose routes a generated class `<Trait>Client` calls over HTTP
 /// (24.5).
 pub annotation HttpClient on Type
+
+/// GraphQL (24.5): a `shared class` whose `@Query` and `@Mutation` methods
+/// are the root fields of a schema the `graphql` package serves.
+pub annotation GraphQL on Type
+
+/// A mutation field of a `@GraphQL` class.
+pub annotation Mutation on Function
+
+/// A computed field of a `@GraphQL` class: a field of the type of its first
+/// parameter (24.5). With `@Batch`, the first parameter is the list of
+/// every parent of one level and the result a map by the parents' key.
+pub annotation Field on Function
+
+pub annotation Batch on Function
 
 /// Databases (24.6): a trait whose class `<Trait>Impl(db)` is generated
 /// over the `sql` package.

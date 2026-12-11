@@ -1061,7 +1061,19 @@ impl Shapes {
                     None => false,
                 }
             }
-            (Ty::Error | Ty::Never | Ty::Dyn(_), _) | (_, Ty::Param(_) | Ty::Error | Ty::Never | Ty::Dyn(_)) => true,
+            // A lambda written in a generic body has each type the
+            // program gives the parameter.
+            (_, Ty::Param(p)) => {
+                if depth > 6 {
+                    return true;
+                }
+                match self.values.get(&p) {
+                    Some(Some(vs)) => vs.iter().any(|v| *v != lambda && self.may_be(hir, called, *v, depth + 1)),
+                    Some(None) => true,
+                    None => false,
+                }
+            }
+            (Ty::Error | Ty::Never | Ty::Dyn(_), _) | (_, Ty::Error | Ty::Never | Ty::Dyn(_)) => true,
             (Ty::Nullable(_), Ty::Nullable(_)) => match (hir.inner(called), hir.inner(lambda)) {
                 (Some(a), Some(b)) => self.may_be(hir, a, b, depth),
                 _ => true,

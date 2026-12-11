@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Context values and deadlines travel (chapter 29.4): the value of a key
+// made with `cluster.travelling` goes with a remote task to its node, and
+// so does the deadline of the innermost `timeout` around the call, which
+// stops the task there once it passes.
+import cluster
+import cluster.{Cluster, Node, Simulation}
+
+lazy let requestId: ContextKey<String> = cluster.travelling<String>("requestId")
+
+lazy let localOnly: ContextKey<String> = ContextKey<String>()
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun values(a: Cluster, b: Node) {
+    // Outside any `with`, the key has no value there either.
+    print(a.run(b) { requestId.get() ?? "none" }.ok() ?? "lost")
+    let seen = requestId.with("req-42") { a.run(b) { requestId.get() ?? "none" } }
+    print(seen.ok() ?? "lost")
+    // A key not made to travel stays on its node.
+    let kept = localOnly.with("here") { a.run(b) { localOnly.get() ?? "none" } }
+    print(kept.ok() ?? "lost")
+    // On the remote node, an inner `with` hides the value that came.
+    let inner = requestId.with("req-1") { a.run(b) { requestId.with("req-2") { requestId.get() ?? "none" } } }
+    print(inner.ok() ?? "lost")
+    // The innermost `with` on the calling node is the one that goes.
+    let nested = requestId.with("outer") { requestId.with("inner") { a.run(b) { requestId.get() ?? "none" } } }
+    print(nested.ok() ?? "lost")
+}
+
+fun hops(a: Cluster, b: Node, c: Node) {
+    // A value that came with a task goes on with the tasks it sends.
+    let far = requestId.with("req-7") {
+        a.run(b) {
+            let here = cluster.here() ?? fail("no node")
+            here.run(c) { requestId.get() ?? "none" }.ok() ?? "lost"
+        }
+    }
+    print(far.ok() ?? "lost")
+}
+
+fun deadlines(a: Cluster, b: Node) {
+    print(Deadline.current() == null)
+    print(a.run(b) { Deadline.current() == null }.ok() ?? false)
+    let left = timeout(Duration(5000000000)) { a.run(b) { (Deadline.current() ?? fail("none")).left.nanos } }
+    let n = (left ?? fail("timed out")).ok() ?? -1
+    print(n > 0 and n <= 5000000000)
+    // An inner `timeout` with a later end keeps the outer deadline.
+    let kept = timeout(Duration(2000000000)) { timeout(Duration(9000000000)) { (Deadline.current() ?? fail("none")).left.nanos } }
+    let k = (kept ?? null) ?? -1
+    print(k > 0 and k <= 2000000000)
+    // A task still running at the deadline is stopped on its node.
+    let slow = timeout(Duration(300000000)) { a.run(b) {
+            sleep(Duration(30000000000))
+            1
+        } }
+    print(slow == null)
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+    values(a, b.node)
+    hops(a, b.node, c.node)
+    deadlines(a, b.node)
+    sim.close()
+}

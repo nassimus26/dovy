@@ -16,6 +16,8 @@
 // picks up.
 
 // A finished span.
+import encoding.binary
+
 pub value SpanRecord(
     pub name: String,
     pub traceId: String,
@@ -163,7 +165,8 @@ pub class Span(pub name: String, pub traceId: String, pub parentId: String) : Cl
 // children.
 value SpanContext(traceId: String, spanId: String)
 
-lazy let currentSpan: ContextKey<SpanContext> = ContextKey<SpanContext>()
+// It goes with remote tasks to the node they run on (29.4).
+lazy let currentSpan: ContextKey<SpanContext> = __travellingKey<SpanContext>("trace.span", { v -> binary.encodeWire(v) }, { a -> binary.decodeWire<SpanContext>(a.data).ok() })
 
 // Runs `body` in `s`, ending it however the body ends.
 fun run<T>(s: Span, body: (Span) -> T): T {
