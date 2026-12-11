@@ -3142,10 +3142,10 @@ pub fun List<T>.tryParMap<T, R, E>(limit: Int = 0, transform: shared (T) -> Resu
 /// at a time when it is above zero; returns once every element is done.
 /// A failure cancels the elements still running and goes on.
 pub fun List<T>.parEach<T>(limit: Int = 0, body: shared (T) -> Unit) {
-    let _ = __tryParMap<T, Unit, Never>(self, limit) { x -> __unitOk(body, x) }
+    let _ = __tryParMap<T, Unit, Bool>(self, limit) { x -> __unitOk(body, x) }
 }
 
-fun __unitOk<T>(body: shared (T) -> Unit, x: T): Result<Unit, Never> {
+fun __unitOk<T>(body: shared (T) -> Unit, x: T): Result<Unit, Bool> {
     body(x)
     return Ok(())
 }
