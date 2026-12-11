@@ -277,6 +277,7 @@ fn migrating_python_translates_checks_and_compares() {
     let written = std::fs::read_to_string(work.join("out/migration-report.txt")).unwrap();
     assert!(written.contains("Recorded tests            10 of 10 passing"), "{written}");
     assert!(written.contains("Same output               yes"), "{written}");
+    assert!(written.contains("Translation covered       ") && written.contains("% of lines ("), "{written}");
     assert!(written.contains("Lines executed            100.0 %"), "{written}");
     assert!(written.contains("Types   value 1   class 0   shared class 0"), "{written}");
     assert!(written.contains("Run time") && written.contains("Peak memory"), "{written}");

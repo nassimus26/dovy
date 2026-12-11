@@ -1150,6 +1150,9 @@ pub enum RuntimeFn {
     /// its body, where only the release of its variables is left (chapter
     /// 10.12).
     MainEnd,
+    /// `(key)`: the line `key & 0xffffffff` of file `key >> 32` ran, for
+    /// `dovy test --coverage`: [`opt::cover`] adds these calls.
+    Cover,
     /// `()`: link the cycle collector, at the start of a program that has
     /// a type that can be part of a cycle (chapter 23.7). Without this
     /// call, which [`opt::components`] adds, the collector is left out.
@@ -1313,6 +1316,7 @@ impl RuntimeFn {
             RuntimeFn::EpochEnter => "dovy_rt_epoch_enter",
             RuntimeFn::EpochLeave => "dovy_rt_epoch_leave",
             RuntimeFn::Stripe => "dovy_rt_stripe",
+            RuntimeFn::Cover => "dovy_rt_cover",
         }
     }
 
@@ -1393,7 +1397,7 @@ impl RuntimeFn {
             RuntimeFn::AtomicCas => (&[I64, I64, I64, I64], Some(I64)),
             RuntimeFn::WordOf => (&[Ptr], Some(I64)),
             RuntimeFn::WordRef => (&[I64], Some(Ptr)),
-            RuntimeFn::WordRelease | RuntimeFn::WordRetire => (&[I64], None),
+            RuntimeFn::WordRelease | RuntimeFn::WordRetire | RuntimeFn::Cover => (&[I64], None),
             RuntimeFn::EpochEnter | RuntimeFn::EpochLeave => (&[], None),
             RuntimeFn::Stripe => (&[], Some(I64)),
             RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
