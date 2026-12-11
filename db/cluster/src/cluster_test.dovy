@@ -413,7 +413,7 @@ test "a node that joins takes its share of the ranges, and a node drained holds 
         db.addNode(fourth)
     }
     // Four ranges with two replicas each: two per node once balanced.
-    assert db0.rebalance().must() >= 1
+    assert db0.rebalance(Balance.Ranges).must() >= 1
     assert soon { r.dbs.all({ db -> [1, 2, 3, 4].all({ db.layout().rangesOf(it).count == 2 }) }) }
     assert soon { cv(db3, "apple") == "v-apple" and cv(db3, "zebra") == "v-zebra" }
     // Node 1 drained: its ranges go to the others, and nothing is lost.
@@ -553,4 +553,87 @@ test "a replica cut off while the log is compacted catches up from a snapshot of
         dbs[i].close()
         nodes[i].close()
     }
+}
+
+test "a range busier than splitLoad is split by its leader at the keys it serves" {
+    let a = cluster.join(ClusterConfig(name = "busy-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "busy-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "busy-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread([], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        let dir = ".dovy-build/cluster-test-busy-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1), splitEvery = Duration(300000000), splitLoad = 40).must())
+    }
+    assert soon { dbs.any({ it.leads(1) }) }
+    let first = dbs[0]
+    _ = first.transact<Unit> { t ->
+        for n in 0..<20 {
+            t.put(ck("k${n + 10}"), ck("v$n"))
+        }
+        Ok(Unit)
+    }.must()
+    // Reads spread over the keys, well over 40 a second.
+    var n = 0
+    let started = __wallNanos()
+    while dbs[1].layout().ranges.count == 1 and __wallNanos() - started < 10000000000 {
+        let t = dbs[1].begin()
+        let got = t.get(ck("k${n % 20 + 10}"))
+        t.rollback()
+        match got {
+            Ok(v) -> {
+                assert (v?.decodeUtf8() ?? "") == "v${n % 20}"
+            }
+            // The range split under the read: the layout is refreshed.
+            Err(e) -> {
+                assert e.sqlState == "40001"
+            }
+        }
+        n += 1
+    }
+    assert dbs[1].layout().ranges.count >= 2
+    let split = dbs[1].layout().ranges[1].start.decodeUtf8() ?? ""
+    assert split > "k10" and split <= "k29"
+    // Every key still reads, whichever range holds it now.
+    for k in 0..<20 {
+        assert soon { cv(dbs[2], "k${k + 10}") == "v$k" }
+    }
+    for i in 0..2 {
+        dbs[i].close()
+        nodes[i].close()
+    }
+}
+
+test "rebalance by size spreads the ranges that hold the most bytes" {
+    let r = ring("bysize", factor = 1)
+    let db0 = r.dbs[0]
+    // Ranges 1 and 4 are both on node 1; fill only those.
+    assert (db0.layout().range(1)?.replicas ?? []) == [1] and (db0.layout().range(4)?.replicas ?? []) == [1]
+    var big = ""
+    for _ in 0..<64 {
+        big = big + "0123456789abcdef"
+    }
+    for prefix in ["b", "u"] {
+        _ = db0.transact<Unit> { t ->
+            for n in 0..<40 {
+                t.put(ck("$prefix$n"), ck(big))
+            }
+            Ok(Unit)
+        }.must()
+    }
+    assert (db0.stats(1).must()).bytes > 40000
+    // By count, two ranges on one node and one on each other is even.
+    assert db0.rebalance(Balance.Ranges).must() == 0
+    assert db0.rebalance().must() >= 1
+    let l = db0.layout()
+    assert (l.range(1)?.replicas ?? []) != (l.range(4)?.replicas ?? [])
+    for prefix in ["b", "u"] {
+        assert soon { cv(r.dbs[2], "${prefix}7") == big }
+    }
+    stop(r)
 }

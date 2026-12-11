@@ -195,6 +195,7 @@ pub shared class ClusterDatabase(
 ) : Closeable, Store {
     let applier = TaskScope()
     let ids = TxnIds()
+    let load = RangeLoad()
 
     // Start node `id` of the cluster `peers` (every node of it, by Raft
     // id) with `layout`, keeping its copy in `dir`.
@@ -216,6 +217,10 @@ pub shared class ClusterDatabase(
         // splits by size.
         splitAbove: Int = 0,
         splitEvery: Duration = Duration(10000000000),
+        // A range this node leads that serves more than `splitLoad`
+        // requests a second over a `splitEvery` window is split at the
+        // middle of the keys they named; 0 never splits by load.
+        splitLoad: Int = 0,
         // Each range's log keeps `keepEntries` applied entries, trimmed
         // every `compactEvery`; a replica that falls further behind copies
         // the range from its leader.
@@ -278,11 +283,13 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
         on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
+        on.handle("dovydb.stats") { r -> node.serveStats(r) }
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter) }
         node.applier.every(compactEvery) { node.compactLogs(keepEntries) }
         if splitAbove > 0 {
             node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
         }
+        node.applier.every(splitEvery) { node.splitBusy(splitLoad) }
         return Ok(node)
     }
 
@@ -378,6 +385,7 @@ pub shared class ClusterDatabase(
 
     internal fun serveGet(r: Request): Result<Bytes, String> {
         let req = binary.decode<GetRequest>(r.payload).ok() ?? return Err("not a get request")
+        load.record(req.range, req.key)
         let leader = service.status(req.range)?.leader ?? 0
         if leader != id {
             return Ok(binary.encode(GetReply(leader, false, false, Bytes.empty(), 0)))
@@ -400,6 +408,7 @@ pub shared class ClusterDatabase(
     // range's applied index they were read at.
     internal fun serveScan(r: Request): Result<Bytes, String> {
         let req = binary.decode<ScanRequest>(r.payload).ok() ?? return Err("not a scan request")
+        load.record(req.range, req.start)
         let leader = service.status(req.range)?.leader ?? 0
         if leader != id {
             return Ok(binary.encode(ScanReply(leader, false, [], [], 0)))
@@ -419,6 +428,7 @@ pub shared class ClusterDatabase(
     // A table scan over the rows of a span of a range this node leads.
     internal fun serveTableScan(r: Request): Result<Bytes, String> {
         let req = binary.decode<TableScanRequest>(r.payload).ok() ?? return Err("not a table scan request")
+        load.record(req.range, null)
         let leader = service.status(req.range)?.leader ?? 0
         let none = ScanStats(0, 0, 0)
         if leader != id {
@@ -478,6 +488,7 @@ pub shared class ClusterDatabase(
             return Ok(binary.encode(VoteReply(status.leader, false, false)))
         }
         let prep = req.entry.prepare
+        load.record(req.range, if prep != null and not prep.writes.isEmpty { prep.writes[0].key } else { null })
         if prep != null and not fits(layout().range(req.range), prep) {
             return Ok(binary.encode(VoteReply(id, true, false, MOVED)))
         }
@@ -688,34 +699,122 @@ pub shared class ClusterDatabase(
         service.setPeers(known.add(peer))
     }
 
-    // Move ranges until no node holds more than one range more than any
-    // other; the number of moves.
-    pub fun rebalance(): Result<Int, DbError> {
+    // Move ranges between nodes until no move evens them out further, by
+    // `by`: the number of ranges each node holds, the bytes of their rows,
+    // or their leaders' recent requests. A move goes from the heaviest node
+    // to the lightest, of the range that brings the two closest; the
+    // number of moves.
+    pub fun rebalance(by: Balance = Balance.Size): Result<Int, DbError> {
         var moves = 0
         while moves < 64 {
             let l = layout()
             let ids = known.all().filter({ not it.learner }).map({ it.id })
-            var most = 0
-            var least = 0
-            for n in ids {
-                let c = l.rangesOf(n).count
-                if most == 0 or c > l.rangesOf(most).count {
-                    most = n
-                }
-                if least == 0 or c < l.rangesOf(least).count {
-                    least = n
+            var weights = Map<Int, Int>()
+            for r in l.ranges {
+                weights[r.id] = match by {
+                    Balance.Ranges -> 1
+                    Balance.Size -> (stats(r.id)?).bytes + 1
+                    Balance.Load -> (stats(r.id)?).load + 1
                 }
             }
-            if most == 0 or l.rangesOf(most).count - l.rangesOf(least).count <= 1 {
+            var held = Map<Int, Int>()
+            for n in ids {
+                var w = 0
+                for r in l.rangesOf(n) {
+                    w += weights[r.id] ?? 0
+                }
+                held[n] = w
+            }
+            var heavy = 0
+            var light = 0
+            for n in ids {
+                if heavy == 0 or (held[n] ?? 0) > (held[heavy] ?? 0) {
+                    heavy = n
+                }
+                if light == 0 or (held[n] ?? 0) < (held[light] ?? 0) {
+                    light = n
+                }
+            }
+            if heavy == 0 or heavy == light {
                 return Ok(moves)
             }
-            let r = l.rangesOf(most).find({ not it.replicas.contains(least) }) ?? return Ok(moves)
-            if not (move(r.id, most, least)?) {
+            let gap = (held[heavy] ?? 0) - (held[light] ?? 0)
+            // A range lighter than the gap brings the two closer; the best
+            // is the one nearest half of it.
+            var best: RangeDef? = null
+            var bestOff = 0
+            for r in l.rangesOf(heavy) {
+                let w = weights[r.id] ?? 0
+                if r.replicas.contains(light) or w >= gap {
+                    continue
+                }
+                let off = if 2 * w > gap { 2 * w - gap } else { gap - 2 * w }
+                if best == null or off < bestOff {
+                    best = r
+                    bestOff = off
+                }
+            }
+            let r = best ?? return Ok(moves)
+            if not (move(r.id, heavy, light)?) {
                 return Ok(moves)
             }
             moves += 1
         }
         return Ok(moves)
+    }
+
+    // Range `range` as its leader sees it.
+    pub fun stats(range: Int): Result<RangeStats, DbError> {
+        let bytes = callLeader(range, "dovydb.stats", binary.encode(StatsRequest(range)))?
+        let reply = binary.decode<StatsReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+        if reply.error != "" {
+            return Err(DbError(DbErrorKind.Io, reply.error))
+        }
+        return Ok(RangeStats(range, reply.rows, reply.bytes, reply.load))
+    }
+
+    internal fun serveStats(r: Request): Result<Bytes, String> {
+        let req = binary.decode<StatsRequest>(r.payload).ok() ?? return Err("not a stats request")
+        let leader = service.status(req.range)?.leader ?? 0
+        if leader != id {
+            return Ok(binary.encode(StatsReply(leader, false, 0, 0, 0)))
+        }
+        let def = layout().range(req.range) ?? return Ok(binary.encode(StatsReply(id, true, 0, 0, 0, "no range ${req.range}")))
+        let t = local.begin(Isolation.ReadCommitted)
+        let high = match def.end {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        let rows = t.scan(dataKey(def.start), high)
+        t.rollback()
+        return Ok(binary.encode(match rows {
+            Ok(kvs) -> {
+                var bytes = 0
+                for (k, v) in kvs {
+                    bytes += k.count - 2 + v.count
+                }
+                StatsReply(id, true, kvs.count, bytes, load.rate(req.range))
+            }
+            Err(e) -> StatsReply(id, true, 0, 0, 0, e.message)
+        }))
+    }
+
+    // End the load window; split each range this node leads that served
+    // more than `limit` requests a second in it, at its busy keys.
+    internal fun splitBusy(limit: Int) {
+        let rolled = load.roll()
+        if limit <= 0 {
+            return
+        }
+        for (range, seen) in rolled {
+            let (rate, keys) = seen
+            if rate <= limit or not leads(range) {
+                continue
+            }
+            let def = layout().range(range) ?? continue
+            let at = busySplitKey(def, keys) ?? continue
+            _ = split(range, at)
+        }
     }
 
     // Move every range off node `node`, each to the node that holds the
@@ -1083,6 +1182,10 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
     if name == "dovydb.tablescan" {
         let r = binary.decode<TableScanReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served, r.error == MOVED)
+    }
+    if name == "dovydb.stats" {
+        let r = binary.decode<StatsReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served)
     }
     if name == "dovydb.snapshot" {
         let r = binary.decode<SnapshotReply>(bytes).ok() ?? return Hint(0, false)
