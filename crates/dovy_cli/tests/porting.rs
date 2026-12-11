@@ -356,3 +356,56 @@ fn migrating_python_translates_checks_and_compares() {
     assert!(restock.contains("- `stock` is changed in place (line 35)"), "{restock}");
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// The analyses of 16.3 read `tests/porting/migrate/analyses.py` with
+/// Python's `ast` and find, per unit, what the translation must keep.
+#[test]
+fn the_python_analyses_find_the_facts_of_16_3() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python 3");
+        return;
+    };
+    let out = Command::new(&python)
+        .arg("-I")
+        .arg(repo().join("crates/dovy_cli/src/py_units.py"))
+        .arg(repo().join("tests/porting/migrate/analyses.py"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let facts: Vec<String> = json["files"][0]["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| {
+            let found: Vec<String> = u["facts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| match f["name"].as_str() {
+                    Some(n) => format!("{} {n}", f["check"].as_str().unwrap()),
+                    None => f["check"].as_str().unwrap().to_string(),
+                })
+                .collect();
+            format!("{}: {}", u["name"].as_str().unwrap(), found.join(", "))
+        })
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            "Point: value",
+            "Counter: shared",
+            "Account: class, raises ValueError",
+            "find: nullable default",
+            "parse: raises KeyError",
+            "factorial: grows r",
+            "square: ",
+            "tag: inout tags",
+            "tagged: ",
+            "<module>: ",
+        ]
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("It raises `ValueError` (line 33), which the program catches"), "{text}");
+    assert!(text.contains("It raises `KeyError` (line 46), which nothing catches"), "{text}");
+}

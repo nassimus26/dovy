@@ -105,6 +105,14 @@ def function_facts(node, caught):
                 "name": a.arg,
                 "text": f"`{a.arg}` is changed in place (line {line}) and the caller sees the change: make it an `inout` parameter, passed with `&`.",
             })
+    growing = grows(node)
+    if growing:
+        name, line = growing
+        facts.append({
+            "check": "grows",
+            "name": name,
+            "text": f"If `{name}` holds integers, it can grow without bound (line {line}), and Python's integers never overflow: use `BigInt` for it unless its range is known to fit 64 bits (`Int` fails on overflow).",
+        })
     returns = [n for n in ast.walk(node) if isinstance(n, ast.Return)]
     gives_none = any(r.value is None or (isinstance(r.value, ast.Constant) and r.value.value is None) for r in returns)
     gives_value = any(r.value is not None and not (isinstance(r.value, ast.Constant) and r.value.value is None) for r in returns)
@@ -152,6 +160,32 @@ def changed_in_place(node, name):
             elif isinstance(n, ast.AugAssign) and is_name(t) and isinstance(n.value, (ast.List, ast.ListComp, ast.Dict, ast.Set)):
                 lines.append(n.lineno)
     return min(lines) if lines else None
+
+
+def grows(node):
+    """An integer that can pass 64 bits (16.3, range analysis): a power
+    whose exponent is not a small constant, or a name multiplied or
+    shifted left by itself or another variable inside a loop. Returns
+    the name (or the expression's text) and the line, or None."""
+    for n in ast.walk(node):
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow):
+            e = n.right
+            small = isinstance(e, ast.Constant) and isinstance(e.value, int) and e.value < 32
+            base_float = isinstance(n.left, ast.Constant) and isinstance(n.left.value, float)
+            if not small and not base_float:
+                return ast.unparse(n), n.lineno
+    for loop in ast.walk(node):
+        if not isinstance(loop, (ast.For, ast.While)):
+            continue
+        for n in ast.walk(loop):
+            if (
+                isinstance(n, ast.AugAssign)
+                and isinstance(n.op, (ast.Mult, ast.LShift, ast.Pow))
+                and isinstance(n.target, ast.Name)
+                and not (isinstance(n.value, ast.Constant) and isinstance(n.value.value, float))
+            ):
+                return n.target.id, n.lineno
+    return None
 
 
 def units_of(path):
