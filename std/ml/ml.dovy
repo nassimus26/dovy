@@ -46,6 +46,28 @@ pub trait Layer {
     // differently.
     fun train(on: Bool) {}
     fun parameters(): List<Parameter> = named().map { it.1 }
+    // Mixed precision (autocast): the layer's matrix products run on
+    // operands rounded to `precision` and give results in it, while the
+    // parameters, their gradients and the other operations stay `f32`.
+    // Layers made of layers pass it on.
+    fun autocast(precision: Precision) {}
+}
+
+// The precision of a layer's matrix products: `F32`, or a 16-bit type
+// for mixed precision. `F16` and `Bf16` round both operands, accumulate
+// in `f32` and round the result once, as PyTorch's autocast and tensor
+// cores do, so a migrated model computes the same numbers.
+pub enum Precision {
+    F32
+    F16
+    Bf16
+}
+
+// `a @ b` in `precision`.
+pub fun product(a: Tensor<f32>, b: Tensor<f32>, precision: Precision): Tensor<f32> = match precision {
+    F32 -> a @ b
+    F16 -> (a.toF16() @ b.toF16()).toF32()
+    Bf16 -> (a.toBf16() @ b.toBf16()).toF32()
 }
 
 // `x @ w.t + b`, with `w` of shape `[outputs, inputs]` as in PyTorch, so
@@ -55,6 +77,7 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
     pub let weight: Parameter = Parameter(scaledNormal([outputs, inputs], (2.0 / f64(inputs)).sqrt(), seed))
     pub let bias: Parameter = Parameter(zeros([outputs]))
     var input: Tensor<f32> = zeros([0])
+    var precision: Precision = Precision.F32
 
     var shape: List<Int> = []
 
@@ -62,7 +85,7 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         shape = x.shape
         input = if x.rank == 2 { x } else { x.reshaped([-1, inputs]) }
-        let y = input @ weight.value.t + bias.value
+        let y = product(input, weight.value.t, precision) + bias.value
         if x.rank == 2 {
             return y
         }
@@ -73,13 +96,17 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
         let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
-        weight.accumulate(g.t @ input)
+        weight.accumulate(product(g.t, input, precision))
         bias.accumulate(g.sum(0))
-        let dx = g @ weight.value
+        let dx = product(g, weight.value, precision)
         return if shape.count == 2 { dx } else { dx.reshaped(shape) }
     }
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+
+    pub override fun autocast(precision: Precision) {
+        self.precision = precision
+    }
 }
 
 // `max(x, 0)`.
@@ -189,6 +216,12 @@ pub class Sequential(layers: List<any Layer>) : Layer {
             layer.train(on)
         }
     }
+
+    pub override fun autocast(precision: Precision) {
+        for layer in layers {
+            layer.autocast(precision)
+        }
+    }
 }
 
 // `x + inner(x)`: a residual connection around `inner`, whose output has
@@ -204,6 +237,10 @@ pub class Residual(inner: any Layer) : Layer {
 
     pub override fun train(on: Bool) {
         inner.train(on)
+    }
+
+    pub override fun autocast(precision: Precision) {
+        inner.autocast(precision)
     }
 }
 
