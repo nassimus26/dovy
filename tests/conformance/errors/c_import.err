@@ -11,7 +11,7 @@ error: Dovy does not import from `cobol`
 8 | import cobol "ledger"
   | ^^^^^^^^^^^^^^^^^^^^^
   |
-help: the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15)
+help: the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15), and schemas are imported with `openapi` and `proto` (chapter 18.8)
 error: `abs` is a C function, which can be called only inside `unsafe { ... }`
   --> c_import.dovy:12:5
    |
