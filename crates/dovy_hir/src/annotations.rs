@@ -29,7 +29,6 @@ const LATER: &[&str] = &[
     "Plugin",
     "FastMath",
     "MultiVersion",
-    "Derivative",
     "Checkpoint",
     "Kernel",
 ];
@@ -225,9 +224,9 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
             return None;
         }
         // Read by `diff::with_derivatives`, which writes the derivatives.
-        None if names.len() == 1 && name == "Differentiable" => {
+        None if names.len() == 1 && matches!(name.as_str(), "Differentiable" | "Derivative") => {
             if !matches!(target, Target::Function) {
-                cx.error(file, range, "`@Differentiable` is written on a function".to_string(), None);
+                cx.error(file, range, format!("`@{name}` is written on a function"), None);
             }
             return None;
         }
