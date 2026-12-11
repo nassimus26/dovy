@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// PATCH with partial updates (24.2, 24.5, 24.6): a `@Patch` route taking a
+// `Partial<T>` body, as a merge patch or a JSON Patch, applied with the
+// value's constraints checked and described by OpenAPI; and the same
+// patches applied to a row of a repository.
+
+import http.{Request, Response, Headers}
+import json
+import json.{Partial}
+import sql
+import sql.{Crud, Migration}
+import web
+import web.{HttpStatus}
+
+@Table("todos")
+value Todo(@Id pub id: Int, @Length(1..40) pub title: String, pub done: Bool = false, pub note: String? = null)
+
+@Repository
+trait TodoRepo : Crud<Todo, Int> {
+}
+
+shared class Todos {
+    var current = Todo(1, "write the docs", note = "draft")
+
+    pub fun todo(): Todo = current
+
+    // Apply `changes` to the todo `id` under the lock: the new todo, null
+    // when there is none, or why the patch was refused.
+    pub fun patch(id: Int, changes: Partial<Todo>): Result<Todo?, HttpStatus> {
+        if id != current.id {
+            return Ok(null)
+        }
+        current = match json.applyPatch(current, changes) {
+            Ok(t) -> t
+            Err(e) -> return Err(HttpStatus(422, e.message))
+        }
+        return Ok(current)
+    }
+}
+
+@Controller("/todos")
+shared class TodoApi(todos: Todos) {
+    @Patch("/{id}")
+    fun edit(id: Int, @Body changes: Partial<Todo>): Result<Todo?, HttpStatus> = todos.patch(id, changes)
+}
+
+fun show(r: Response) {
+    print("${r.status} ${r.bodyText().ok() ?? ""}")
+}
+
+fun main(): Result<Unit> {
+    let todos = Todos()
+    let api = TodoApi(todos)
+    let router = api.router()
+    let merge = Headers().with("content-type", "application/merge-patch+json")
+    let ops = Headers().with("content-type", "application/json-patch+json")
+    show(router.handle(Request("PATCH", "/todos/1", headers = merge, body = "{\"done\":true,\"note\":null}".bytes())))
+    show(router.handle(Request("PATCH", "/todos/1", headers = ops, body = "[{\"op\":\"test\",\"path\":\"/done\",\"value\":true},{\"op\":\"replace\",\"path\":\"/title\",\"value\":\"ship it\"}]".bytes())))
+    // Refused: a constraint, a failed test, a missing row; nothing changes.
+    show(router.handle(Request("PATCH", "/todos/1", headers = merge, body = "{\"title\":\"\"}".bytes())))
+    show(router.handle(Request("PATCH", "/todos/1", headers = ops, body = "[{\"op\":\"test\",\"path\":\"/done\",\"value\":false}]".bytes())))
+    show(router.handle(Request("PATCH", "/todos/9", headers = merge, body = "{\"done\":true}".bytes())))
+    print(todos.todo().title)
+    // OpenAPI: both patch media types.
+    let doc = json.parse(api.openApi().text()).ok()
+    let content = doc?.get("paths")?.get("/todos/{id}")?.get("patch")?.get("requestBody")?.get("content")
+    match content ?? json.JsonValue.Null {
+        json.JsonValue.Object(members) -> print(members.map { it.key })
+        else -> print("no body")
+    }
+    print(doc?.get("components")?.get("schemas")?.get("JsonPatchOperation") != null)
+
+    // A repository row: read, patched, checked, updated; the key stays.
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table todos (id integer primary key, title text, done integer, note text)")])?
+    let repo: any TodoRepo = TodoRepoImpl(db)
+    repo.insert(Todo(1, "write the docs", note = "draft"))?
+    let p = json.decode<Partial<Todo>>("{\"done\":true,\"note\":null}").ok() ?? fail("decode")
+    let patched = sql.patch(repo, 1, p)?
+    print("${patched.done} ${patched.note ?? "none"} ${(repo.get(1)?).done}")
+    let rekey = json.decode<Partial<Todo>>("{\"id\":2}").ok() ?? fail("decode")
+    match sql.patch(repo, 1, rekey) {
+        Ok(_) -> print("accepted")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    match sql.patch(repo, 9, p) {
+        Ok(_) -> print("accepted")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    return Ok(())
+}

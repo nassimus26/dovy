@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Partial updates (24.2): JSON Merge Patch (RFC 7396), JSON Patch
+// (RFC 6902) and `Partial<T>`, which applies either to a value and checks
+// its constraints.
+
+import json
+import json.{JsonValue, Partial}
+
+value Todo(pub id: Int, @Length(1..80) pub title: String, pub done: Bool = false, pub tags: List<String> = [], pub note: String? = null)
+
+fun doc(text: String): JsonValue = json.parse(text).ok() ?? JsonValue.Null
+
+fun merged(target: String, patch: String): String = json.mergePatch(doc(target), doc(patch)).show()
+
+fun patched(target: String, ops: String): String = match json.jsonPatch(doc(target), doc(ops)) {
+    Ok(v) -> v.show()
+    Err(e) -> "error: ${e.message}"
+}
+
+fun main() {
+    // RFC 7396, appendix A.
+    print(merged("{\"a\":\"b\"}", "{\"a\":\"c\"}"))
+    print(merged("{\"a\":\"b\"}", "{\"b\":\"c\"}"))
+    print(merged("{\"a\":\"b\"}", "{\"a\":null}"))
+    print(merged("{\"a\":\"b\",\"b\":\"c\"}", "{\"a\":null}"))
+    print(merged("{\"a\":[\"b\"]}", "{\"a\":\"c\"}"))
+    print(merged("{\"a\":{\"b\":\"c\"}}", "{\"a\":{\"b\":\"d\",\"c\":null}}"))
+    print(merged("{\"a\":[{\"b\":\"c\"}]}", "{\"a\":[1]}"))
+    print(merged("[\"a\",\"b\"]", "[\"c\",\"d\"]"))
+    print(merged("{\"e\":null}", "{\"a\":1}"))
+    print(merged("{}", "{\"a\":{\"bb\":{\"ccc\":null}}}"))
+
+    // RFC 6902, appendix A.
+    print(patched("{\"foo\":\"bar\"}", "[{\"op\":\"add\",\"path\":\"/baz\",\"value\":\"qux\"}]"))
+    print(patched("{\"foo\":[\"bar\",\"baz\"]}", "[{\"op\":\"add\",\"path\":\"/foo/1\",\"value\":\"qux\"}]"))
+    print(patched("{\"baz\":\"qux\",\"foo\":\"bar\"}", "[{\"op\":\"remove\",\"path\":\"/baz\"}]"))
+    print(patched("{\"foo\":[\"bar\",\"qux\",\"baz\"]}", "[{\"op\":\"remove\",\"path\":\"/foo/1\"}]"))
+    print(patched("{\"baz\":\"qux\",\"foo\":\"bar\"}", "[{\"op\":\"replace\",\"path\":\"/baz\",\"value\":\"boo\"}]"))
+    print(patched("{\"foo\":{\"bar\":\"baz\",\"waldo\":\"fred\"},\"qux\":{\"corge\":\"grault\"}}", "[{\"op\":\"move\",\"from\":\"/foo/waldo\",\"path\":\"/qux/thud\"}]"))
+    print(patched("{\"foo\":[\"all\",\"grass\",\"cows\",\"eat\"]}", "[{\"op\":\"move\",\"from\":\"/foo/1\",\"path\":\"/foo/3\"}]"))
+    print(patched("{\"baz\":\"qux\",\"foo\":[\"a\",2,\"c\"]}", "[{\"op\":\"test\",\"path\":\"/baz\",\"value\":\"qux\"},{\"op\":\"test\",\"path\":\"/foo/1\",\"value\":2}]"))
+    print(patched("{\"baz\":\"qux\"}", "[{\"op\":\"test\",\"path\":\"/baz\",\"value\":\"bar\"}]"))
+    print(patched("{\"foo\":\"bar\"}", "[{\"op\":\"add\",\"path\":\"/child\",\"value\":{\"grandchild\":{}}}]"))
+    print(patched("{\"foo\":\"bar\"}", "[{\"op\":\"add\",\"path\":\"/baz/bat\",\"value\":\"qux\"}]"))
+    print(patched("{\"foo\":[\"bar\"]}", "[{\"op\":\"add\",\"path\":\"/foo/-\",\"value\":[\"abc\",\"def\"]}]"))
+    print(patched("{\"/\":9,\"~1\":10}", "[{\"op\":\"test\",\"path\":\"/~01\",\"value\":10},{\"op\":\"copy\",\"from\":\"/~1\",\"path\":\"/c\"}]"))
+    print(patched("{\"foo\":1}", "[{\"op\":\"replace\",\"path\":\"/foo\",\"value\":2},{\"op\":\"remove\",\"path\":\"/nope\"}]"))
+    print(patched("{\"foo\":[1]}", "[{\"op\":\"add\",\"path\":\"/foo/01\",\"value\":2}]"))
+
+    // Partial<T>: only the fields sent change; the result is checked.
+    let todo = Todo(7, "write the docs", tags = ["docs"])
+    let p = json.decode<Partial<Todo>>("{\"done\":true,\"note\":\"by Friday\"}").ok() ?? fail("decode")
+    print(p.fields())
+    print(json.encode(json.applyPatch(todo, p).ok() ?? fail("apply")))
+    let ops = json.decode<Partial<Todo>>("[{\"op\":\"add\",\"path\":\"/tags/-\",\"value\":\"urgent\"},{\"op\":\"remove\",\"path\":\"/note\"}]").ok() ?? fail("decode")
+    print("${ops.isJsonPatch} ${ops.fields()}")
+    print(json.encode(json.applyPatch(Todo(7, "write the docs", tags = ["docs"], note = "x"), ops).ok() ?? fail("apply")))
+    let empty = json.decode<Partial<Todo>>("{\"title\":\"\"}").ok() ?? fail("decode")
+    match json.applyPatch(todo, empty) {
+        Ok(_) -> print("accepted")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    let wrong = json.decode<Partial<Todo>>("{\"done\":\"yes\"}").ok() ?? fail("decode")
+    match json.applyPatch(todo, wrong) {
+        Ok(_) -> print("accepted")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    let cleared = Partial<Todo>.merge([json.JsonMember("note", JsonValue.Null)])
+    print(json.encode(json.applyPatch(Todo(7, "write the docs", note = "gone"), cleared).ok() ?? fail("apply")))
+}

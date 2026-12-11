@@ -8,6 +8,9 @@
 // operations; the names of derived queries are read by one parser in the
 // compiler, and each kind writes its own query language from them.
 
+import json
+import json.{Partial}
+
 // A repository of `T` keyed by `K`: its methods are `@Query` methods and
 // queries derived from their names.
 pub trait Repository<T, K> {
@@ -45,6 +48,26 @@ pub trait Crud<T, K> {
     fun insertAll(xs: List<T>): Result<List<T>>
 
     fun deleteAll(ids: List<K>): Result<Int>
+}
+
+// Apply a partial update (24.2) to the row with this key and store it:
+// the row is read, the patch applied and the result checked against its
+// constraints (24.1), then updated; the updated row. A patch may not
+// change the `@Id` field: that is a `DecodeError` naming it.
+pub fun patch<T, K>(repo: any Crud<T, K>, id: K, p: Partial<T>): Result<T> {
+    let touched = p.fields()
+    comptime for f in T.fields {
+        comptime if f.annotation<Id>() != null {
+            let key = json.fieldName<T>(f.annotation<Name>()?.name ?? f.name)
+            if touched.contains(key) {
+                return Err(json.DecodeError("\$.$key", "the key of a row cannot be patched"))
+            }
+        }
+    }
+    let current = repo.get(id)?
+    let next = json.applyPatch(current, p)?
+    repo.update(next)?
+    return Ok(next)
 }
 
 // A `Crud` repository that also reads its rows a page at a time, and

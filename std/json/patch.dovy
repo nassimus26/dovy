@@ -1,0 +1,360 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Partial updates (24.2): JSON Merge Patch (RFC 7396), JSON Patch
+// (RFC 6902) with JSON Pointers (RFC 6901), and `Partial<T>`, a request body
+// that changes only the fields it names of a `T`.
+//
+// A `Partial<T>` reads any JSON: an object is a merge patch (members set,
+// `null` removes, objects merged member by member), an array is a JSON
+// Patch (`add`, `remove`, `replace`, `move`, `copy`, `test`). `applyPatch(x, p)`
+// writes `x` as JSON, applies the patch and reads a `T` back, checking the
+// constraints of 24.1, so a patch can never leave a value that a whole
+// body would have been refused for. A JSON Patch applies all of its
+// operations or none.
+
+// Why a patch could not be applied: the operation (its index in a JSON
+// Patch, -1 for a merge patch) and what was wrong.
+pub value PatchError(pub op: Int, pub reason: String) : Error {
+    pub get message: String = if op < 0 { reason } else { "operation $op: $reason" }
+
+    pub fun show(): String = message
+}
+
+// `patch` merged into `target` (RFC 7396): a member whose value is `null`
+// is removed, an object is merged into the member it names, and anything
+// else replaces it. A patch that is not an object replaces the target.
+pub fun mergePatch(target: JsonValue, patch: JsonValue): JsonValue {
+    let changes = match patch {
+        JsonValue.Object(members) -> members
+        else -> return patch
+    }
+    var members = match target {
+        JsonValue.Object(ms) -> ms
+        else -> List<JsonMember>()
+    }
+    for c in changes {
+        let at = memberAt(members, c.key)
+        if c.value.isNull {
+            if at != null {
+                _ = members.removeAt(at)
+            }
+            continue
+        }
+        let before = if at != null { members[at].value } else { JsonValue.Null }
+        let merged = mergePatch(before, c.value)
+        if at != null {
+            members[at] = JsonMember(c.key, merged)
+        } else {
+            members.add(JsonMember(c.key, merged))
+        }
+    }
+    return JsonValue.Object(members)
+}
+
+// The reference tokens of a JSON Pointer (RFC 6901): "" is the whole
+// document, "/a/0" the element 0 of member `a`; `~1` stands for `/` and
+// `~0` for `~`.
+pub fun pointer(text: String): Result<List<String>, PatchError> {
+    if text == "" {
+        return Ok([])
+    }
+    if not text.startsWith("/") {
+        return Err(PatchError(-1, "the pointer `$text` does not start with /"))
+    }
+    var out = List<String>()
+    for part in text.split("/").drop(1) {
+        out.add(part.replace("~1", "/").replace("~0", "~"))
+    }
+    return Ok(out)
+}
+
+// `ops`, a JSON Patch document (RFC 6902), applied to `target`: every
+// operation in order, or none when one fails.
+pub fun jsonPatch(target: JsonValue, ops: JsonValue): Result<JsonValue, PatchError> {
+    let list = match ops {
+        JsonValue.Array(items) -> items
+        else -> return Err(PatchError(-1, "a JSON Patch is an array of operations"))
+    }
+    var doc = target
+    for (i, op) in list.indexed() {
+        doc = applyOne(doc, op, i)?
+    }
+    return Ok(doc)
+}
+
+fun memberAt(members: List<JsonMember>, key: String): Int? {
+    for (k, m) in members.indexed() {
+        if m.key == key {
+            return k
+        }
+    }
+    return null
+}
+
+fun memberText(op: JsonValue, key: String, i: Int): Result<String, PatchError> {
+    let v = op.get(key) ?? return Err(PatchError(i, "`$key` is missing"))
+    return match v {
+        JsonValue.Str(s) -> Ok(s)
+        else -> Err(PatchError(i, "`$key` is not a string"))
+    }
+}
+
+fun applyOne(doc: JsonValue, op: JsonValue, i: Int): Result<JsonValue, PatchError> {
+    let name = memberText(op, "op", i)?
+    let path = located(pointer(memberText(op, "path", i)?), i)?
+    if name == "add" {
+        let v = op.get("value") ?? return Err(PatchError(i, "`value` is missing"))
+        return put(doc, path, 0, v, true, i)
+    }
+    if name == "replace" {
+        let v = op.get("value") ?? return Err(PatchError(i, "`value` is missing"))
+        return put(doc, path, 0, v, false, i)
+    }
+    if name == "remove" {
+        return take(doc, path, 0, i)
+    }
+    if name == "test" {
+        let v = op.get("value") ?? return Err(PatchError(i, "`value` is missing"))
+        let found = find(doc, path, i)?
+        if not jsonEquals(found, v) {
+            return Err(PatchError(i, "the test of `${pointerText(path)}` failed"))
+        }
+        return Ok(doc)
+    }
+    if name == "move" or name == "copy" {
+        let from = located(pointer(memberText(op, "from", i)?), i)?
+        let v = find(doc, from, i)?
+        if name == "copy" {
+            return put(doc, path, 0, v, true, i)
+        }
+        if from.count < path.count and path.take(from.count) == from {
+            return Err(PatchError(i, "a value cannot be moved into itself"))
+        }
+        let removed = take(doc, from, 0, i)?
+        return put(removed, path, 0, v, true, i)
+    }
+    return Err(PatchError(i, "unknown operation `$name`"))
+}
+
+fun located<T>(r: Result<T, PatchError>, i: Int): Result<T, PatchError> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(PatchError(i, e.reason))
+}
+
+fun pointerText(path: List<String>): String = path.map { "/" + it.replace("~", "~0").replace("/", "~1") }.join("")
+
+// The value at `path`.
+fun find(doc: JsonValue, path: List<String>, i: Int): Result<JsonValue, PatchError> {
+    var at = doc
+    for token in path {
+        at = match at {
+            JsonValue.Object(_) -> at.get(token) ?? return Err(PatchError(i, "`${pointerText(path)}` does not exist"))
+            JsonValue.Array(items) -> {
+                let n = index(token, items.count, false) ?? return Err(PatchError(i, "`${pointerText(path)}` does not exist"))
+                items[n]
+            }
+            else -> return Err(PatchError(i, "`${pointerText(path)}` does not exist"))
+        }
+    }
+    return Ok(at)
+}
+
+// An array index: digits without a leading zero, below `count`, or equal
+// to it (or `-`) when adding.
+fun index(token: String, count: Int, adding: Bool): Int? {
+    if adding and token == "-" {
+        return count
+    }
+    if token == "" or (token.byteCount > 1 and token.startsWith("0")) {
+        return null
+    }
+    let n = token.toInt() ?? return null
+    if n < 0 or n > count or (n == count and not adding) {
+        return null
+    }
+    return n
+}
+
+// `doc` with `v` at `path`: added (inserted into an array, or a member
+// set) or replacing what is there, which must exist.
+fun put(doc: JsonValue, path: List<String>, depth: Int, v: JsonValue, adding: Bool, i: Int): Result<JsonValue, PatchError> {
+    if depth == path.count {
+        return Ok(v)
+    }
+    let token = path[depth]
+    let last = depth == path.count - 1
+    match doc {
+        JsonValue.Object(ms) -> {
+            var members = ms
+            let at = memberAt(members, token)
+            if at == null {
+                if not (last and adding) {
+                    return Err(PatchError(i, "`${pointerText(path.take(depth + 1))}` does not exist"))
+                }
+                members.add(JsonMember(token, v))
+                return Ok(JsonValue.Object(members))
+            }
+            let changed = put(members[at].value, path, depth + 1, v, adding, i)?
+            members[at] = JsonMember(token, changed)
+            return Ok(JsonValue.Object(members))
+        }
+        JsonValue.Array(xs) -> {
+            var items = xs
+            let n = index(token, items.count, last and adding) ?? return Err(PatchError(i, "`${pointerText(path.take(depth + 1))}` is not an index of the array"))
+            if last and adding {
+                items.insert(n, v)
+                return Ok(JsonValue.Array(items))
+            }
+            items[n] = put(items[n], path, depth + 1, v, adding, i)?
+            return Ok(JsonValue.Array(items))
+        }
+        else -> return Err(PatchError(i, "`${pointerText(path.take(depth))}` holds no members"))
+    }
+}
+
+// `doc` without the value at `path`, which must exist.
+fun take(doc: JsonValue, path: List<String>, depth: Int, i: Int): Result<JsonValue, PatchError> {
+    if path.isEmpty {
+        return Err(PatchError(i, "the whole document cannot be removed"))
+    }
+    let token = path[depth]
+    let last = depth == path.count - 1
+    match doc {
+        JsonValue.Object(ms) -> {
+            var members = ms
+            let at = memberAt(members, token) ?? return Err(PatchError(i, "`${pointerText(path.take(depth + 1))}` does not exist"))
+            if last {
+                _ = members.removeAt(at)
+            } else {
+                members[at] = JsonMember(token, take(members[at].value, path, depth + 1, i)?)
+            }
+            return Ok(JsonValue.Object(members))
+        }
+        JsonValue.Array(xs) -> {
+            var items = xs
+            let n = index(token, items.count, false) ?? return Err(PatchError(i, "`${pointerText(path.take(depth + 1))}` is not an index of the array"))
+            if last {
+                _ = items.removeAt(n)
+            } else {
+                items[n] = take(items[n], path, depth + 1, i)?
+            }
+            return Ok(JsonValue.Array(items))
+        }
+        else -> return Err(PatchError(i, "`${pointerText(path.take(depth))}` holds no members"))
+    }
+}
+
+// Equal as JSON: numbers by value, objects whatever the order of their
+// members.
+pub fun jsonEquals(a: JsonValue, b: JsonValue): Bool {
+    match a {
+        JsonValue.Null -> return b.isNull
+        JsonValue.Bool(x) -> return match b {
+            JsonValue.Bool(y) -> x == y
+            else -> false
+        }
+        JsonValue.Integer(x) -> return match b {
+            JsonValue.Integer(y) -> x == y
+            JsonValue.Number(y) -> f64(x) == y
+            else -> false
+        }
+        JsonValue.Number(x) -> return match b {
+            JsonValue.Integer(y) -> x == f64(y)
+            JsonValue.Number(y) -> x == y
+            else -> false
+        }
+        JsonValue.Str(x) -> return match b {
+            JsonValue.Str(y) -> x == y
+            else -> false
+        }
+        JsonValue.Array(xs) -> {
+            let ys = match b {
+                JsonValue.Array(items) -> items
+                else -> return false
+            }
+            if xs.count != ys.count {
+                return false
+            }
+            for k in 0..<xs.count {
+                if not jsonEquals(xs[k], ys[k]) {
+                    return false
+                }
+            }
+            return true
+        }
+        JsonValue.Object(xs) -> {
+            let ys = match b {
+                JsonValue.Object(members) -> members
+                else -> return false
+            }
+            if xs.count != ys.count {
+                return false
+            }
+            for m in xs {
+                let other = b.get(m.key) ?? return false
+                if not jsonEquals(m.value, other) {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+}
+
+// A partial update of a `T`, as a request body: a merge patch (an object)
+// or a JSON Patch (an array).
+pub value Partial<T>(pub body: JsonValue) {
+    // Whether it is a JSON Patch rather than a merge patch.
+    pub get isJsonPatch: Bool = match body {
+        JsonValue.Array(_) -> true
+        else -> false
+    }
+
+    // The top-level fields it may change, as JSON names them.
+    pub fun fields(): List<String> {
+        var out = List<String>()
+        match body {
+            JsonValue.Object(members) -> {
+                for m in members {
+                    out.add(m.key)
+                }
+            }
+            JsonValue.Array(ops) -> {
+                for op in ops {
+                    for key in ["path", "from"] {
+                        let p = op.get(key) ?? continue
+                        let text = match p {
+                            JsonValue.Str(s) -> s
+                            else -> continue
+                        }
+                        let tokens = pointer(text).ok() ?? continue
+                        if not tokens.isEmpty and not out.contains(tokens[0]) {
+                            out.add(tokens[0])
+                        }
+                    }
+                }
+            }
+            else -> {}
+        }
+        return out
+    }
+
+    // The JSON of `x` with this patch applied.
+    pub fun applyToJson(x: JsonValue): Result<JsonValue, PatchError> =
+        if isJsonPatch { jsonPatch(x, body) } else { Ok(mergePatch(x, body)) }
+
+    // A merge patch from its members.
+    pub static fun merge(members: List<JsonMember>): Partial<T> = Partial<T>(JsonValue.Object(members))
+}
+
+// `x` with `p` applied, read back as a `T` and checked against its
+// constraints (24.1).
+pub fun applyPatch<T>(x: T, p: Partial<T>): Result<T, DecodeError> {
+    let changed = match p.applyToJson(toJson(x)) {
+        Ok(v) -> v
+        Err(e) -> return Err(DecodeError("", e.message))
+    }
+    let out: T = fromJson<T>(changed)?
+    return Ok(out)
+}

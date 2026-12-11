@@ -15,7 +15,7 @@
 
 import fs
 import data
-pub import data.{Repository, Crud, Paging, Page, Slice, PageOf, SortOrder, Sort}
+pub import data.{Repository, Crud, Paging, Page, Slice, PageOf, SortOrder, Sort, patch}
 
 // A value in a row or a parameter. `Many` is a parameter only, for `in`.
 pub enum SqlValue {

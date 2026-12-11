@@ -76,6 +76,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("http", "http/server.dovy", include_str!("../../../std/http/server.dovy")),
     ("http", "http/websocket.dovy", include_str!("../../../std/http/websocket.dovy")),
     ("json", "json/json.dovy", include_str!("../../../std/json/json.dovy")),
+    ("json", "json/patch.dovy", include_str!("../../../std/json/patch.dovy")),
     ("i18n", "i18n/locale.dovy", include_str!("../../../std/i18n/locale.dovy")),
     ("memory", "memory/budget.dovy", include_str!("../../../std/memory/budget.dovy")),
     ("net.dns", "net/dns.dovy", include_str!("../../../std/net/dns.dovy")),
