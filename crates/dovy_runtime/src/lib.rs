@@ -509,7 +509,13 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
     // SAFETY: the block is live; with `last`, it is kept by the weak
     // reference just added.
     unsafe {
-        if last && !list.is_null() {
+        if last && (*h).info.is_null() {
+            // A block with nothing to close or release inside, such as a
+            // string: it needs no place in a destruction's work list.
+            if !left_to_exit() {
+                weak_release(block, None);
+            }
+        } else if last && !list.is_null() {
             (*list).push(block);
         } else if last {
             destroy(block);
@@ -1064,21 +1070,65 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
 pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i64 {
     // SAFETY: guaranteed by the caller.
     let bytes = unsafe { (*s).bytes() };
-    // One pass: every byte's top bit, and whether a letter of the case
-    // to change is among them.
+    // One pass, eight bytes at a time: every byte's top bit, and whether
+    // a letter of the case to change is among them.
     let first = if which == 0 { b'a' } else { b'A' };
-    let mut all = 0u8;
-    let mut changes = false;
-    for b in bytes {
-        all |= *b;
-        changes |= b.wrapping_sub(first) < 26;
-    }
-    if all >= 0x80 {
+    let (mut all, mut changes) = (0u64, 0u64);
+    each_word(bytes, |_, w| {
+        all |= w;
+        changes |= letters(w, first);
+    });
+    if all & TOPS != 0 {
         0
-    } else if changes {
+    } else if changes != 0 {
         1
     } else {
         2
+    }
+}
+
+/// The top bit of each byte of a word.
+const TOPS: u64 = 0x8080_8080_8080_8080;
+
+/// The top bit of each byte of `w` that is one of the 26 letters from
+/// `first`, when every byte of `w` is ASCII.
+#[inline(always)]
+fn letters(w: u64, first: u8) -> u64 {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    // Adding to an ASCII byte never carries into the next one: the top
+    // bit says whether the byte reached the bound.
+    let from = w.wrapping_add(ONES * u64::from(0x80 - first));
+    let past = w.wrapping_add(ONES * u64::from(0x80 - first - 26));
+    from & !past & TOPS
+}
+
+/// `bytes` as words of eight bytes, each given with where it starts. The
+/// last words may overlap the ones before, and words of a text shorter
+/// than eight bytes repeat some of its bytes or end in zeros.
+#[inline(always)]
+fn each_word(bytes: &[u8], mut f: impl FnMut(usize, u64)) {
+    let n = bytes.len();
+    let p = bytes.as_ptr();
+    // SAFETY: every read is within the `n` bytes.
+    unsafe {
+        if n >= 8 {
+            let mut i = 0;
+            while i + 8 <= n {
+                f(i, p.add(i).cast::<u64>().read_unaligned());
+                i += 8;
+            }
+            if i < n {
+                f(n - 8, p.add(n - 8).cast::<u64>().read_unaligned());
+            }
+        } else if n >= 4 {
+            f(0, u64::from(p.cast::<u32>().read_unaligned()));
+            f(n - 4, u64::from(p.add(n - 4).cast::<u32>().read_unaligned()));
+        } else if n >= 2 {
+            f(0, u64::from(p.cast::<u16>().read_unaligned()));
+            f(n - 2, u64::from(p.add(n - 2).cast::<u16>().read_unaligned()));
+        } else if n == 1 {
+            f(0, u64::from(*p));
+        }
     }
 }
 
@@ -1093,10 +1143,26 @@ pub unsafe extern "C" fn dovy_rt_str_ascii_case(out: *mut Str, s: *const Str, wh
     let bytes = unsafe { (*s).bytes() };
     let s = new_str(bytes.len(), |buf| {
         let first = if which == 0 { b'a' } else { b'A' };
-        for (to, b) in buf.iter_mut().zip(bytes) {
-            // The two cases of an ASCII letter differ in one bit.
-            *to = if b.wrapping_sub(first) < 26 { *b ^ 0x20 } else { *b };
-        }
+        let n = buf.len();
+        let to = buf.as_mut_ptr();
+        each_word(bytes, |at, w| {
+            // The two cases of an ASCII letter differ in one bit. A word
+            // is as wide as the bytes it was read from: 8, 4, 2 or 1.
+            let w = w ^ (letters(w, first) >> 2);
+            // SAFETY: the write covers the bytes the word was read from,
+            // within the `n` bytes of the new string.
+            unsafe {
+                if n >= 8 {
+                    to.add(at).cast::<u64>().write_unaligned(w);
+                } else if n >= 4 {
+                    to.add(at).cast::<u32>().write_unaligned(w as u32);
+                } else if n >= 2 {
+                    to.add(at).cast::<u16>().write_unaligned(w as u16);
+                } else {
+                    *to = w as u8;
+                }
+            }
+        });
     });
     // SAFETY: guaranteed by the caller.
     unsafe { out.write(s) };

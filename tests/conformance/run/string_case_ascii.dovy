@@ -18,4 +18,12 @@ fun main() {
     print('Z'.lower())
     print('é'.upper())
     print('1'.upper())
+    // Every length up to a few words of eight bytes, with the characters
+    // beside the letters.
+    let edge = ["@", "A", "Z", "[", "`", "a", "z", "{", " ", "m", "N", "~", "0"]
+    var text = ""
+    for i in 0..<27 {
+        text = text + edge[i % 13]
+        print("${text.upper()} ${text.lower()}")
+    }
 }
