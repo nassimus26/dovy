@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// counting.py translated: a `Counter` is a `Map<String, Int>` (maps keep
+// insertion order, as Counter does), a missing count is `?? 0`,
+// `most_common` is a stable sort by count, descending, and `+` of two
+// counters a merge; a `defaultdict(list)` is a map read with `?? []`; a
+// `deque(maxlen=3)` is a list that drops from the front past its bound;
+// `OrderedDict.move_to_end` is a remove and a re-insert, and
+// `popitem(last=False)` removes the first key.
+
+import compat.py
+
+fun counted(words: List<String>): Map<String, Int> {
+    var counts: Map<String, Int> = [:]
+    for w in words {
+        counts[w] = (counts[w] ?? 0) + 1
+    }
+    return counts
+}
+
+fun initial(w: String): String {
+    for c in w.chars() {
+        return "${c}"
+    }
+    return ""
+}
+
+fun main() {
+    let words = "the cat and the hat and the bat".split(" ")
+    let counts = counted(words)
+    let common = counts.entries.sortedWith { a, b -> b.1 - a.1 }.take(2)
+    print("${py.repr(common)} ${counts["dog"] ?? 0} ${counts.values.sum()}")
+    var both = counts
+    for (k, v) in counted(["cat", "dog", "dog"]).entries {
+        both[k] = (both[k] ?? 0) + v
+    }
+    print(py.repr(both.entries.sortedBy { it.0 }))
+    var byInitial: Map<String, List<String>> = [:]
+    for w in words {
+        var group = byInitial[initial(w)] ?? []
+        group.add(w)
+        byInitial[initial(w)] = group
+    }
+    print(py.repr(byInitial))
+    var recent: List<Int> = []
+    for n in 1..6 {
+        recent.add(n)
+        if recent.count > 3 {
+            recent.removeAt(0)
+        }
+    }
+    recent.insert(0, 0)
+    if recent.count > 3 {
+        recent.removeAt(recent.count - 1)
+    }
+    let snapshot = recent
+    let first = recent.removeAt(0)
+    print("${py.repr(snapshot)} ${first} ${py.repr(recent)}")
+    var lru: Map<String, Int> = ["a": 1, "b": 2, "c": 3]
+    let a = lru.remove("a") ?? 0
+    lru["a"] = a
+    lru.remove(lru.keys[0])
+    print(py.repr(lru.entries))
+}
