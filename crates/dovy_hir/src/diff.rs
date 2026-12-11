@@ -73,7 +73,7 @@ fn signatures(files: &[dovy_syntax::Parse]) -> HashMap<String, Signature> {
     out
 }
 
-fn differentiable(f: &SyntaxNode) -> bool {
+pub(crate) fn differentiable(f: &SyntaxNode) -> bool {
     f.children()
         .filter(|a| a.kind() == SyntaxKind::ANNOTATION)
         .any(|a| a.text().to_string().trim() == "@Differentiable")

@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Bytes.readI64s` reads many little-endian 64-bit integers at once, as
+// `readI64` reads one, and fails past the end.
+
+fun main() {
+    let out = ByteBuffer()
+    out.add(u8(7))
+    for v in [0, 1, -1, 9223372036854775807, -9223372036854775807 - 1, 4096, -300] {
+        out.addI64(v)
+    }
+    let b = out.toBytes()
+    let all = b.readI64s(1, 7)
+    print(all)
+    var one = List<Int>()
+    for i in 0..<7 {
+        one.add(b.readI64(1 + i * 8))
+    }
+    print(all == one)
+    print(b.readI64s(9, 2))
+    print(b.readI64s(57, 0).count)
+    match catchFailure({ b.readI64s(50, 1) }) {
+        Ok(_) -> print("read past the end")
+        Err(_) -> print("refused past the end")
+    }
+}

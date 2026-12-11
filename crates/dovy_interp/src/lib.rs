@@ -1394,6 +1394,21 @@ impl<'p> Machine<'p> {
                 }
                 Some(v)
             }
+            R::AppendWords => {
+                let (out, src, at, count) = (arg(0)?, arg(1)?, arg(2)?, arg(3)?);
+                if out != 0 && src != 0 && count > 0 {
+                    let len = self.load(out + 16, MTy::I64)?;
+                    for k in 0..count {
+                        let mut v: u64 = 0;
+                        for i in (0..8).rev() {
+                            v = (v << 8) | (self.load(src + 32 + at + 8 * k + i, MTy::I8)? & 0xFF);
+                        }
+                        self.store(out + 32 + 8 * (len + k), MTy::I64, v)?;
+                    }
+                    self.store(out + 16, MTy::I64, len + count)?;
+                }
+                None
+            }
             R::AppendBytes => {
                 let (out, src, from, until) = (arg(0)?, arg(1)?, arg(2)?, arg(3)?);
                 if out != 0 && src != 0 && until > from {
