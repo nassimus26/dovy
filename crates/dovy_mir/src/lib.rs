@@ -1001,6 +1001,10 @@ pub enum RuntimeFn {
     SortStrs,
     CompareBytes,
     AppendBytes,
+    /// `(out, src, at, count)`: `count` little-endian 8-byte integers of
+    /// the bytes `src` from `at` added at the end of the list of `Int`
+    /// `out`, which has room for them.
+    AppendWords,
     ReadBytes,
     Crc32c,
     /// Fill a list of `Int` with the places of a list's strings in sorted
@@ -1264,6 +1268,7 @@ impl RuntimeFn {
             RuntimeFn::SortStrs => "dovy_rt_sort_strs",
             RuntimeFn::CompareBytes => "dovy_rt_compare_bytes",
             RuntimeFn::AppendBytes => "dovy_rt_append_bytes",
+            RuntimeFn::AppendWords => "dovy_rt_append_words",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
             RuntimeFn::Crc32c => "dovy_rt_crc32c",
             RuntimeFn::OrderStrs => "dovy_rt_order_strs",
@@ -1396,6 +1401,7 @@ impl RuntimeFn {
             RuntimeFn::SortStrs => (&[Ptr], None),
             RuntimeFn::CompareBytes => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::AppendBytes => (&[Ptr, Ptr, I64, I64], None),
+            RuntimeFn::AppendWords => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
             RuntimeFn::Crc32c => (&[Ptr, I64], Some(I64)),
             RuntimeFn::OrderStrs => (&[Ptr, Ptr], None),

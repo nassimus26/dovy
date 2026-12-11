@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
 # Publish site/ to dovy.cc (OVH) from GitHub. Run it from the Actions tab.
 # Secrets: OVH_FTP_USER, OVH_FTP_PASSWORD (optional OVH_FTP_HOST).
 name: deploy-site

@@ -80,6 +80,18 @@ test "integer columns choose the smallest encoding and decode exactly" {
     for xs in [constant, runs, few, sorted, wide, [], [-1], [9223372036854775807, -9223372036854775807]] {
         assert decodeInts(encodeInts(xs), xs.count) == xs
     }
+    // Packed widths from 1 to 62 bits, at counts that end the values
+    // anywhere in a byte, read by whole words and then bit by bit.
+    for width in 1..62 {
+        for n in [1, 2, 7, 9, 63, 130] {
+            var xs = List<Int>()
+            for i in 0..<n {
+                xs.add(-1000 + (i * 2654435761) % (1 << width))
+            }
+            xs.add(-1000 + (1 << width) - 1)
+            assert decodeInts(encodeInts(xs), xs.count) == xs or fail("width $width, $n values")
+        }
+    }
 }
 
 test "text, float, boolean and null columns decode exactly" {

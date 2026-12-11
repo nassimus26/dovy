@@ -533,11 +533,10 @@ internal fun encodeInts(values: List<Int>): Bytes {
 
 internal fun decodeInts(b: Bytes, count: Int): List<Int> {
     var out = List<Int>()
+    out.reserve(count)
     let kind = Int(b[0])
     if kind == PLAIN {
-        for i in 0..<count {
-            out.add(b.readI64(1 + i * 8))
-        }
+        return b.readI64s(1, count)
     } else if kind == RUNS {
         let r = Reader(b, 1)
         while out.count < count and not r.bad {
@@ -555,15 +554,32 @@ internal fun decodeInts(b: Bytes, count: Int): List<Int> {
             dict.add(r.take(8).readI64(0))
         }
         for i in 0..<count {
-            out.add(dict[r.fixed(1)])
+            out.add(dict[r.byte()])
         }
     } else {
         let low = b.readI64(1)
         let width = Int(b[9])
+        // Up to 48 bits a value: a bit buffer filled a byte at a time,
+        // from the lowest bits of each byte, never reaching the sign bit.
+        var i = 0
         var at = 10
         var acc = 0
         var have = 0
-        for _ in 0..<count {
+        if width <= 48 {
+            let mask = (1 << width) - 1
+            while i < count {
+                while have < width {
+                    acc = acc | (Int(b[at]) << have)
+                    at += 1
+                    have += 8
+                }
+                out.add(low + (acc & mask))
+                acc = acc >> width
+                have -= width
+                i += 1
+            }
+        }
+        for _ in i..<count {
             var x = 0
             var got = 0
             while got < width {

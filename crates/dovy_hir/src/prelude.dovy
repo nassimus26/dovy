@@ -157,6 +157,11 @@ pub value List<T>() : MutableIndexed<T> {
     /// `src` added at the end.
     pub mut fun __appendBytes(src: List<T>, from: Int, until: Int): Unit = intrinsic()
 
+    /// On a `List<Int>` with room reserved for `count` more: the `count`
+    /// 8-byte little-endian integers of the bytes `src` from `at` added
+    /// at the end (`Bytes.readI64s`).
+    pub mut fun __appendWords(src: List<u8>, at: Int, count: Int): Unit = intrinsic()
+
     /// On a `List<u8>` holding them: the `size` bytes from `at` as an
     /// unsigned little-endian number, big-endian for a negative `size`.
     pub fun __readBytes(at: Int, size: Int): Int = intrinsic()
@@ -5177,7 +5182,9 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
     }
 
     // The unsigned integer of `size` bytes at `at`, little-endian unless
-    // `bigEndian`; fails past the end.
+    // `bigEndian`; fails past the end. Inlined: a check and one runtime
+    // read, called once per value by decoders.
+    @Inline
     fun unsigned(at: Int, size: Int, bigEndian: Bool): Int {
         if at < 0 or at + size > data.count {
             fail("$size bytes at $at of $count bytes")
@@ -5199,6 +5206,18 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
 
     /// The 64-bit two's-complement integer at `at`.
     pub fun readI64(at: Int, bigEndian: Bool = false): Int = unsigned(at, 8, bigEndian)
+
+    /// The `count` little-endian 64-bit integers from `at`, one after
+    /// another, read at once; fails past the end.
+    pub fun readI64s(at: Int, count: Int): List<Int> {
+        if at < 0 or count < 0 or at + count * 8 > data.count {
+            fail("$count integers of 8 bytes at $at of ${data.count} bytes")
+        }
+        var out = List<Int>()
+        out.reserve(count)
+        out.__appendWords(data, at, count)
+        return out
+    }
 
     /// The `T` stored at `at` in its canonical layout (chapter 17.10): `T`
     /// is a value whose fields are fixed-size numbers, `Bool` or such
