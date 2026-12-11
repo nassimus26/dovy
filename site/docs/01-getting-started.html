@@ -7,6 +7,7 @@
 <meta name="description" content="This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.">
 <link rel="canonical" href="https://dovy.cc/docs/01-getting-started.html">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Getting started">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Getting started · Dovy documentation">
@@ -65,6 +66,7 @@
 <p class="side-group">Start here</p>
 <ul>
 <li><a href="01-getting-started.html" aria-current="page">Getting started</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
@@ -155,7 +157,7 @@ dovy check shapes.dovy</code></pre></div>
   at main  shapes.dovy:31</code></pre></div>
 <h2 id="4-targets">4. Targets</h2>
 <p><code>dovy build --target &lt;name&gt;</code> selects a target. The names are <code>macos-arm64</code>, <code>macos-x64</code>, <code>linux-x64</code>, <code>linux-arm64</code>, <code>windows-x64</code>, <code>windows-arm64</code>, <code>linux-x64-musl</code>, <code>linux-arm64-musl</code>, <code>wasm32-wasi</code> and <code>wasm32-web</code>.</p>
-<p><code>dovy targets</code> lists the targets and whether this <code>dovy</code> can build for each. A <code>dovy</code> built from source carries the runtime of the machine it was built on; to cross-compile, build it with the other targets' runtimes, for example <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu cargo build</code>. All six native targets are built and tested in continuous integration.</p>
+<p>Dovy is native cross-platform: write it once, run everywhere. The same project builds a native executable for each target (<a href="20-cross-platform.html">cross-platform guide</a>). <code>dovy targets</code> lists the targets and whether this <code>dovy</code> can build for each. A <code>dovy</code> built from source carries the runtime of the machine it was built on; to cross-compile, build it with the other targets' runtimes, for example <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu cargo build</code>. All six native targets are built and tested in continuous integration.</p>
 <div class="table"><table>
 <tr><th>Build</th><th>Command</th><th>What you get</th></tr>
 <tr><td>---|---|---</td></tr>
@@ -238,7 +240,7 @@ dovy tree</code></pre></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><span></span><a class="next" href="08-language-guide.html"><small>Next</small>Language guide</a></nav>
+<nav class="pager"><span></span><a class="next" href="20-cross-platform.html"><small>Next</small>Native cross-platform: write it once, run everywhere</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
