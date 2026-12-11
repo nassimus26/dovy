@@ -920,6 +920,11 @@ pub enum RuntimeFn {
     DedicatedEnter,
     /// `()`: move it back to its carrier.
     DedicatedLeave,
+    /// `(seed: i64, shuffle: i64) -> I8`: move the fiber onto a carrier
+    /// that runs a deterministic simulation (19.9); 1 if it moved.
+    SimEnter,
+    /// `()`: move it back from the simulation's carrier.
+    SimLeave,
     /// `(mark: i64)`: free the C strings made since the mark.
     CRelease,
     /// `() -> I8`: C calls a Dovy function. 1 on a thread of Dovy's: it
@@ -1187,6 +1192,8 @@ impl RuntimeFn {
             RuntimeFn::BufferRelease => "dovy_rt_buffer_release",
             RuntimeFn::DedicatedEnter => "dovy_rt_dedicated_enter",
             RuntimeFn::DedicatedLeave => "dovy_rt_dedicated_leave",
+            RuntimeFn::SimEnter => "dovy_rt_sim_enter",
+            RuntimeFn::SimLeave => "dovy_rt_sim_leave",
             RuntimeFn::CRelease => "dovy_rt_c_release",
             RuntimeFn::CallbackEnter => "dovy_rt_callback_enter",
             RuntimeFn::RunForeign => "dovy_rt_run_foreign",
@@ -1307,6 +1314,8 @@ impl RuntimeFn {
             RuntimeFn::BufferRelease => (&[Ptr], None),
             RuntimeFn::DedicatedEnter => (&[], Some(I8)),
             RuntimeFn::DedicatedLeave => (&[], None),
+            RuntimeFn::SimEnter => (&[I64, I64], Some(I8)),
+            RuntimeFn::SimLeave => (&[], None),
             RuntimeFn::CRelease => (&[I64], None),
             RuntimeFn::CallbackEnter => (&[], Some(I8)),
             RuntimeFn::CallbackLeave => (&[], None),

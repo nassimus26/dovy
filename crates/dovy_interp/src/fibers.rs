@@ -104,6 +104,8 @@ pub(crate) struct Sched {
     onces: HashMap<u64, (usize, Vec<usize>)>,
     rng: Option<u64>,
     polls: u64,
+    /// The schedules of the simulations entered, to go back to (19.9).
+    outer: Vec<(Option<u64>, u64)>,
     pub end: Option<End>,
     pub stopping: bool,
     baton: Arc<Baton>,
@@ -122,9 +124,26 @@ impl Sched {
             onces: HashMap::new(),
             rng: seed.map(|s| s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
             polls: if seed.is_some() { 0 } else { SLICE - 1 },
+            outer: Vec::new(),
             end: None,
             stopping: false,
             baton: Arc::new(Baton::default()),
+        }
+    }
+
+    /// Enter a deterministic simulation (19.9): its seed picks the
+    /// schedule with `shuffle`, else fibers run in order.
+    pub fn sim_enter(&mut self, seed: u64, shuffle: bool) {
+        self.outer.push((self.rng, self.polls));
+        self.rng = shuffle.then(|| seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        self.polls = if shuffle { 0 } else { SLICE - 1 };
+    }
+
+    /// Leave the simulation, back to the schedule from before it.
+    pub fn sim_leave(&mut self) {
+        if let Some((rng, polls)) = self.outer.pop() {
+            self.rng = rng;
+            self.polls = polls;
         }
     }
 

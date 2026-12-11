@@ -1082,10 +1082,13 @@ impl<'a> BodyCk<'a> {
         let f = self.lambda(&block, lambda_expect);
         if let ExprKind::Lambda { captures, .. } = self.kind(f) {
             let captures = captures.clone();
+            // The prelude's `deterministic` hands a thread's own fiber's
+            // block to a task it awaits at once: the block stays confined.
+            let trusted = self.cx.pkgs.pkg_of(self.file) == self.cx.pkgs.prelude;
             let unsafe_: Vec<(String, Ty)> = captures
                 .iter()
                 .map(|c| &self.body.locals[c.0 as usize])
-                .filter(|l| !l.boxed && !self.cx.hir.shareable(l.ty))
+                .filter(|l| !trusted && !l.boxed && !self.cx.hir.shareable(l.ty))
                 .map(|l| (l.name.clone(), l.ty))
                 .collect();
             for (v, ty) in unsafe_ {

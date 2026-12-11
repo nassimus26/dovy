@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Deterministic simulation (chapter 19.9): `deterministic { }` runs its
+// block and every task it starts on a carrier of their own, on a virtual
+// clock that jumps to the next deadline whenever nothing can run. With
+// `explore`, a seed picks which ready fiber runs next: the same seed
+// replays the same interleaving, and other seeds try others.
+
+import sync.{CopyOnWriteList}
+
+// Five tasks that take turns, each yielding between its steps; the order
+// their steps ran in.
+fun interleaving(seed: Int): String {
+    return deterministic<String>(seed = seed, explore = true) {
+        let steps = CopyOnWriteList<String>()
+        var tasks = List<Task<Unit>>()
+        for t in 0..4 {
+            tasks.add(async {
+                for s in 0..2 {
+                    steps.add("$t")
+                    sleep(Duration(0))
+                }
+            })
+        }
+        for task in tasks {
+            await task
+        }
+        steps.snapshot().join("")
+    }
+}
+
+fun main() {
+    let report = deterministic<String> {
+        let start = __monotonicNanos()
+        // Sleepers wake in the order of their deadlines, at their own time.
+        let woke = CopyOnWriteList<String>()
+        let a = async {
+            sleep(3h)
+            woke.add("a at ${(__monotonicNanos() - start) / 1_000_000_000}s")
+        }
+        let b = async {
+            sleep(1h)
+            woke.add("b at ${(__monotonicNanos() - start) / 1_000_000_000}s")
+            sleep(1h)
+            woke.add("b again at ${(__monotonicNanos() - start) / 1_000_000_000}s")
+        }
+        await a
+        await b
+        // A timeout on the virtual clock.
+        let late = timeout(5s) {
+            sleep(60s)
+            "finished"
+        }
+        woke.add("timeout gave ${late ?? "nothing"} at ${(__monotonicNanos() - start) / 1_000_000_000}s")
+        woke.snapshot().join("\n")
+    }
+    print(report)
+
+    // The same seed replays the same interleaving.
+    let first = interleaving(7)
+    print("replayed: ${interleaving(7) == first}")
+    // Other seeds try other interleavings.
+    var seen = Set<String>()
+    for seed in 1..12 {
+        seen.add(interleaving(seed))
+    }
+    print("several orders: ${seen.count > 3}")
+
+    // A failure inside leaves the simulation and comes out as usual.
+    let caught = catchFailure<Unit> {
+        deterministic<Unit> {
+            sleep(1s)
+            fail("broke at one second")
+        }
+    }
+    match caught {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+    print("after: ${deterministic { 40 + 2 }}")
+}
