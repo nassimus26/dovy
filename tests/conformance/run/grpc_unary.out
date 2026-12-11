@@ -1,3 +1,6 @@
 placed-1 Placed [OrderLine(sku=tea, quantity=2)]
 gRPC status 3: an order needs lines — at least one
 Err(GrpcStatus(code=12, details=HTTP status 404))
+200 application/grpc-web+proto 46
+grpc-status:0
+0801

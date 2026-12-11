@@ -133,19 +133,41 @@ pub fun answer(request: Request, handler: (Bytes) -> Result<Bytes>): Response {
     if not kind.startsWith("application/grpc") {
         return Response(415, Headers().with("content-type", "text/plain"), "not a gRPC request".bytes())
     }
+    // gRPC-Web, for browsers: the same messages over any HTTP version, the
+    // status in a last frame of the body.
+    let web = kind.startsWith("application/grpc-web")
     let messages = match unframe(request.body) {
         Ok(m) -> m
         Err(s) -> {
-            return failed(s)
+            return failed(s, web)
         }
     }
     if messages.count != 1 {
-        return failed(GrpcStatus(INTERNAL, "${messages.count} request messages to a unary call"))
+        return failed(GrpcStatus(INTERNAL, "${messages.count} request messages to a unary call"), web)
     }
     return match handler(messages[0]) {
-        Ok(out) -> Response(200, Headers().with("content-type", "application/grpc"), frame(out), Headers().with("grpc-status", "0"))
-        Err(e) -> failed(statusOf(e))
+        Ok(out) -> {
+            if web {
+                webResponse(frame(out), OK, "")
+            } else {
+                Response(200, Headers().with("content-type", "application/grpc"), frame(out), Headers().with("grpc-status", "0"))
+            }
+        }
+        Err(e) -> failed(statusOf(e), web)
     }
+}
+
+internal fun webResponse(messages: Bytes, code: Int, details: String): Response {
+    var trailer = "grpc-status:$code\r\n"
+    if not details.isEmpty {
+        trailer = trailer + "grpc-message:${percentEncoded(details)}\r\n"
+    }
+    let out = ByteBuffer()
+    out.addBytes(messages)
+    out.add(u8(128))
+    out.addU32(trailer.byteCount, true)
+    out.addText(trailer)
+    return Response(200, Headers().with("content-type", "application/grpc-web+proto"), out.toBytes())
 }
 
 internal fun statusOf(e: any Error): GrpcStatus {
@@ -161,8 +183,8 @@ internal fun statusOf(e: any Error): GrpcStatus {
 }
 
 // A response of only a status.
-internal fun failed(s: GrpcStatus): Response =
-    Response(200, Headers().with("content-type", "application/grpc"), Bytes.empty(), Headers().with("grpc-status", "${s.code}").with("grpc-message", percentEncoded(s.details)))
+internal fun failed(s: GrpcStatus, web: Bool = false): Response =
+    if web { webResponse(Bytes.empty(), s.code, s.details) } else { Response(200, Headers().with("content-type", "application/grpc"), Bytes.empty(), Headers().with("grpc-status", "${s.code}").with("grpc-message", percentEncoded(s.details))) }
 
 // `grpc-message` is percent-encoded UTF-8.
 internal fun percentEncoded(s: String): String {
@@ -214,4 +236,17 @@ internal fun hexDigit(c: Int): Int {
         return c - 87
     }
     return -1
+}
+
+// The standard health service (`grpc.health.v1.Health/Check`), which every
+// generated router serves: `SERVING` for any service name while the
+// server runs.
+pub fun health(request: Request): Response = answer(request) { body ->
+    let r = ProtoReader(body)
+    while r.more() {
+        r.skip(r.next()?)?
+    }
+    let w = ProtoWriter()
+    w.int(1, 1)
+    Ok(w.toBytes())
 }

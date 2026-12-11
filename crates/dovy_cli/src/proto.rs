@@ -1060,7 +1060,7 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
             ));
             let lower = field_name(&tname);
             g.out.push_str(&format!(
-                "// The routes that serve `{}` from `service`, for `http.Server.serve`.\npub fun {lower}Router<S: {tname}>(service: S): http.Router {{\n    return http.Router(){routes}\n}}\n\n",
+                "// The routes that serve `{}` from `service`, for `http.Server.serve`.\npub fun {lower}Router<S: {tname}>(service: S): http.Router {{\n    return http.Router(){routes}\n        .route(\"POST\", \"/grpc.health.v1.Health/Check\") {{ request -> grpc.health(request) }}\n}}\n\n",
                 s.full
             ));
         }
