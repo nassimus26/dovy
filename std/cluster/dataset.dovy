@@ -43,6 +43,16 @@ pub value Group<K, T>(pub key: K, pub items: List<T>) {
     pub fun show(): String = "$key: $items"
 }
 
+// A value with its key, from `keyBy`, ready for `join`.
+pub value Keyed<K, T>(pub key: K, pub value: T) {
+    pub fun show(): String = "$key: $value"
+}
+
+// A pair of values with the same key on both sides of a `join`.
+pub value Joined<K, A, B>(pub key: K, pub left: A, pub right: B) {
+    pub fun show(): String = "$key: ($left, $right)"
+}
+
 // A stage as it is sent: its entry point and the values its block
 // captured.
 internal value StageRef(task: String, args: List<Bytes>)
@@ -75,6 +85,14 @@ pub class Distributed<T>(
     /// partial groups are exchanged, and the groups make new partitions.
     pub fun groupBy<K: Hash>(key: (T) -> K): Distributed<Group<K, T>> = written("groupBy")
 
+    /// The elements in the order of `key`, equal keys in partition order:
+    /// each partition is sorted on its node, the partitions are merged and
+    /// dealt out in order to as many partitions as before.
+    pub fun sortBy<K: Ord>(key: (T) -> K): Distributed<T> = written("sortBy")
+
+    /// Each element with its key, on the nodes, for `join`.
+    pub fun keyBy<K: Hash>(key: (T) -> K): KeyedDistributed<K, T> = written("keyBy")
+
     /// The elements combined by `combine`, which must be associative: each
     /// partition is reduced on its node, then the partitions in order.
     pub fun reduce(combine: (T, T) -> T): Result<T?, JobError> = written("reduce")
@@ -95,15 +113,7 @@ pub class Distributed<T>(
 internal fun distribute<T>(on: Cluster, items: List<T>, partitions: Int, placement: any Placement): Distributed<T> {
     let live = on.nodes().count
     let n = if partitions > 0 { partitions } else if live > 0 { live } else { 1 }
-    var parts: List<Bytes> = []
-    let size = items.count / n
-    let extra = items.count % n
-    var from = 0
-    for i in 0..<n {
-        let take = size + if i < extra { 1 } else { 0 }
-        parts.add(encodeArg<List<T>>(items.drop(from).take(take)))
-        from += take
-    }
+    let parts = cut(items, n)
     return Distributed<T>(on, parts, [], placement, true, null)
 }
 
@@ -182,6 +192,116 @@ pub fun reduceRemote<T>(d: Distributed<T>, task: String, args: List<Bytes>, pure
     let reduced = stageRemote<T, T>(d, task, args, pure)
     let partial = collectRemote(reduced)?
     return Ok(partial.reduce(combine))
+}
+
+// `sortBy`: each partition sorted on its node, then merged here by `key`,
+// the lower partition first on equal keys, and cut into as many
+// partitions as before, in order.
+pub fun sortRemote<T, K: Ord>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool, key: (T) -> K): Distributed<T> {
+    let sorted = stageRemote<T, T>(d, task, args, pure)
+    let outs = match runJob(sorted) {
+        Ok(o) -> o
+        Err(e) -> return Distributed<T>(d.on, [], [], d.placement, sorted.pure, e)
+    }
+    var runs: List<List<T>> = []
+    var total = 0
+    for o in outs {
+        let part = match decodeJob<List<T>>(o) {
+            Ok(p) -> p
+            Err(e) -> return Distributed<T>(d.on, [], [], d.placement, sorted.pure, e)
+        }
+        total += part.count
+        runs.add(part)
+    }
+    var heads: List<Int> = []
+    for _ in runs {
+        heads.add(0)
+    }
+    var merged: List<T> = []
+    merged.reserve(total)
+    while merged.count < total {
+        var best = -1
+        for r in 0..<runs.count {
+            if heads[r] < runs[r].count {
+                if best < 0 or key(runs[r][heads[r]]).compare(key(runs[best][heads[best]])) < 0 {
+                    best = r
+                }
+            }
+        }
+        merged.add(runs[best][heads[best]])
+        heads[best] = heads[best] + 1
+    }
+    return Distributed<T>(d.on, cut(merged, d.parts.count), [], d.placement, sorted.pure, null)
+}
+
+// `left.join(right)`: both sides collected here, the pairs made by key.
+pub fun joinRemote<K: Hash, A, B>(left: KeyedDistributed<K, A>, right: KeyedDistributed<K, B>): Distributed<Joined<K, A, B>> {
+    let l = left.data
+    let lefts = match collectRemote(l) {
+        Ok(x) -> x
+        Err(e) -> return Distributed<Joined<K, A, B>>(l.on, [], [], l.placement, l.pure, e)
+    }
+    let rights = match collectRemote(right.data) {
+        Ok(x) -> x
+        Err(e) -> return Distributed<Joined<K, A, B>>(l.on, [], [], l.placement, l.pure, e)
+    }
+    var byKey: Map<K, List<B>> = [:]
+    for r in rights {
+        let had = byKey[r.key]
+        if had == null {
+            byKey[r.key] = [r.value]
+        } else {
+            var all = had
+            all.add(r.value)
+            byKey[r.key] = all
+        }
+    }
+    var pairs: List<Joined<K, A, B>> = []
+    for x in lefts {
+        for v in byKey[x.key] ?? [] {
+            pairs.add(Joined<K, A, B>(x.key, x.value, v))
+        }
+    }
+    return Distributed<Joined<K, A, B>>(l.on, cut(pairs, l.parts.count), [], l.placement, l.pure and right.data.pure, null)
+}
+
+// A distributed collection of elements with their keys, from `keyBy`.
+pub value KeyedDistributed<K, T>(internal data: Distributed<Keyed<K, T>>) {
+    /// The pairs of elements of both sides with equal keys, an inner join,
+    /// in the order of this side and then of `right`. Both sides run their
+    /// stages on the nodes; the pairs make as many partitions as this side.
+    pub fun join<B>(right: KeyedDistributed<K, B>): Distributed<Joined<K, T, B>> = fail("`join` of a distributed collection is replaced by the compiler")
+
+    /// The elements with their keys, as a distributed collection.
+    pub fun pairs(): Distributed<Keyed<K, T>> = data
+}
+
+// `keyBy`: the key stage added to the job.
+pub fun keyRemote<T, K: Hash>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool): KeyedDistributed<K, T> =
+    KeyedDistributed<K, T>(stageRemote<T, Keyed<K, T>>(d, task, args, pure))
+
+// `items` cut in order into `n` encoded partitions of nearly equal size.
+fun cut<T>(items: List<T>, n: Int): List<Bytes> {
+    let parts = if n > 0 { n } else { 1 }
+    var out: List<Bytes> = []
+    let size = items.count / parts
+    let extra = items.count % parts
+    var from = 0
+    for i in 0..<parts {
+        let take = size + if i < extra { 1 } else { 0 }
+        out.add(encodeArg<List<T>>(items.drop(from).take(take)))
+        from += take
+    }
+    return out
+}
+
+// Each element of a partition with its key: the `keyBy` stage on a node.
+pub fun keyPart<T, K>(part: List<T>, key: (T) -> K): List<Keyed<K, T>> {
+    var out: List<Keyed<K, T>> = []
+    for x in part {
+        out.add(Keyed<K, T>(key(x), x))
+    }
+    return out
 }
 
 // The group of each key of a partition, in the order keys first appear:
