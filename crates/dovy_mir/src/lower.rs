@@ -26,6 +26,7 @@ mod range;
 mod rc;
 mod reduce;
 mod simd;
+mod small;
 mod string;
 mod task;
 mod typetest;
@@ -1321,6 +1322,9 @@ struct FnLower<'l, 'a> {
     /// Element accesses of the loop being written whose indices a test
     /// before the loop proved in range (see `affine`).
     proven: Vec<affine::Proven>,
+    /// Set while the copy of a loop whose integers were shown to stay
+    /// small is written: its `Int` operations are not checked.
+    wrap: bool,
 }
 
 impl<'a> Lower<'a> {
@@ -1461,6 +1465,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             list_counts: HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
+            wrap: false,
         };
         f.loc = f.func.loc;
         if def.span.file == f.l.hir.prelude_file && def.name.rsplit('.').next() == Some("dotAccumulate") {
@@ -2014,6 +2019,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::Call { .. } if self.known_count(e).is_some() => Val::Op(self.known_count(e).unwrap()),
             ExprKind::Call { .. } if let Some(v) = self.proven_access(e) => v,
+            ExprKind::Call { .. }
+                if self.wrap
+                    && let Some(v) = self.small_call(e) =>
+            {
+                v
+            }
             ExprKind::Call { .. } if let Some(v) = self.set_in_place(e) => v,
             ExprKind::Call { receiver: Some(r), args, .. } if self.known_get(e).is_some() => {
                 // `xs[i]` on a list parameter whose count was read at entry:
@@ -2126,17 +2137,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             ExprKind::If { cond, then, els } => self.if_expr(ty, *cond, *then, *els),
             ExprKind::While { cond, body } => {
-                let restore = self.begin_in_place(&[*cond, *body], &[]);
-                let (head, body_b, exit) = (self.new_block(), self.new_block(), self.new_block());
-                self.term_to(Terminator::Goto(head), head);
-                self.open_temps();
-                let c = self.expr(*cond);
-                let c = self.op(c, MTy::I8);
-                self.close_temps();
-                self.term_to(Terminator::Branch { cond: c, then: body_b, els: exit }, body_b);
-                self.loop_body(head, exit, *body);
-                self.term_to(Terminator::Goto(head), exit);
-                self.end_in_place(restore);
+                if let Some(plan) = self.small_loop(*cond, *body) {
+                    self.small_while(&plan, *cond, *body);
+                } else {
+                    self.plain_while(*cond, *body);
+                }
                 Val::None
             }
             ExprKind::ListLit(elems) if self.l.array_of(ty).is_some() => {
@@ -3575,6 +3580,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
         Val::Op(self.compute(num.mty(), rv))
     }
 
+    /// `while cond { body }` as written.
+    fn plain_while(&mut self, cond: ExprId, body: ExprId) {
+        let restore = self.begin_in_place(&[cond, body], &[]);
+        let (head, body_b, exit) = (self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Goto(head), head);
+        self.open_temps();
+        let c = self.expr(cond);
+        let c = self.op(c, MTy::I8);
+        self.close_temps();
+        self.term_to(Terminator::Branch { cond: c, then: body_b, els: exit }, body_b);
+        self.loop_body(head, exit, body);
+        self.term_to(Terminator::Goto(head), exit);
+        self.end_in_place(restore);
+    }
+
     fn binary(&mut self, site: Site, op: hir::BinOp, ty: Ty, a: Val, b: Val) -> Val {
         let structural = matches!(ty, Ty::Nullable(_))
             || self.l.list_elem(ty).is_some()
@@ -3646,6 +3666,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.push(Stmt::Call { dest: Some(out), callee: Callee::Runtime(rt), args: vec![oa, ob] });
                 return Val::Op(Operand::Copy(out));
             }
+            hir::BinOp::Add if self.unchecked(num) => BinOp::AddWrap,
+            hir::BinOp::Sub if self.unchecked(num) => BinOp::SubWrap,
+            hir::BinOp::Mul if self.unchecked(num) => BinOp::MulWrap,
             hir::BinOp::Add => BinOp::Add,
             hir::BinOp::Sub => BinOp::Sub,
             hir::BinOp::Mul => BinOp::Mul,
