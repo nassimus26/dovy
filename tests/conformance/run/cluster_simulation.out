@@ -1,5 +1,6 @@
 true
 true
+true on b false
 true
 true
 true true
@@ -7,5 +8,6 @@ true 4
 true
 true
 true
+durable false
 true
 true
