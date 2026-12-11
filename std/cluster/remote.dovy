@@ -410,6 +410,22 @@ pub fun spawnRemote(on: Cluster, node: Node, task: String, args: List<Bytes>): R
     return handle
 }
 
+// `scope.spawn(on = placement) { ... }` comes here: the remote task goes
+// to the node the placement picks, owned by `scope`; with no node that
+// fits, it fails as a task of the scope.
+pub fun spawnPlaced(on: Cluster, placement: any Placement, task: String, args: List<Bytes>, scope: TaskScope): RemoteTask {
+    let target = on.pick(placement)
+    if target == null {
+        let handle = RemoteTask(on.node)
+        handle.mark(RemoteTaskState.Failed)
+        scope.spawn {
+            fail("no live node fits the placement of a remote task")
+        }
+        return handle
+    }
+    return scope.within { spawnRemote(on, target, task, args) }
+}
+
 // Counts down a remote task running on this node when it ends.
 internal class TaskCount(on: Cluster, token: String) : Closeable {
     pub fun close() {

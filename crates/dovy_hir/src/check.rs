@@ -530,6 +530,8 @@ struct BodyCk<'a> {
     /// An argument after the written ones, for calls the checker makes:
     /// the value of `a[i] = v`.
     extra_arg: Option<SyntaxNode>,
+    /// The scope of the `scope.spawn(on = placement) { ... }` being checked.
+    placed_scope: Option<ExprId>,
     /// `m[k] = ... m[k] ...` checked as `m.update(k) { ... }`: the value
     /// expression, to be checked as the lambda, with the text of `m[k]`.
     update_rhs: Option<(SyntaxNode, String)>,
@@ -637,6 +639,7 @@ impl<'a> BodyCk<'a> {
             operator_rhs: None,
             type_targs: None,
             extra_arg: None,
+            placed_scope: None,
             update_rhs: None,
             update_subst: None,
             pending: Vec::new(),
@@ -4863,6 +4866,15 @@ impl<'a> BodyCk<'a> {
             && self.extensions_for(rt, &name).is_empty()
         {
             return self.dyn_call(recv, &name, args, range);
+        }
+        // `scope.spawn(on = placement) { ... }`: a remote task owned by
+        // `scope`, on the node the placement picks (29.4).
+        if name == "spawn"
+            && args.iter().any(|a| a.name().is_some_and(|n| n.text() == "on"))
+            && let Some(Item::Adt(scope)) = self.cx.prelude_item("TaskScope")
+            && self.cx.hir.adt_of(rt).is_some_and(|(a, _)| a == scope)
+        {
+            return self.spawn_placed(recv, name_range, args, range, expect);
         }
         if matches!(name.as_str(), "run" | "spawn" | "parMap" | "race")
             && self.is_cluster(rt)
