@@ -351,7 +351,7 @@ class Orders(repo: any OrderRepo) : orders.OrderService {
 - `Server(...).serve(orders)` serves the service over HTTP/2 with deadlines, cancellation, metadata, compression and status codes; gRPC-Web is served on the same port for browsers, and reflection and health checking are on by default.
 - `grpc.client<orders.OrderService>(target)` gives a typed client with deadlines, retries (24.7), load balancing over the addresses DNS returns, and trace context.
 
-Status: not yet. The `grpc` package is Phase 2, step 10 of the [roadmap](roadmap.md), with OpenAPI generation and `import openapi`.
+Status: `import proto` reads proto3 files (and proto2's `optional` and `required`), with the files they import: each message is a value (a class when it contains itself, nested ones named `OuterInner`) with `encode(): Bytes` and `static decode(data)`, written by the `grpc` package's `ProtoWriter` and read by its `ProtoReader` (varints, zigzag, fixed widths, packed and unpacked lists, maps, unknown fields passed over); each enum is an `enum X: Int` with prefixes like `STATUS_` dropped from its variants (`run/proto_messages.dovy`); each oneof is an enum held as `T?`; each service is a trait with its unary calls. Not yet: serving and calling over HTTP/2, streaming calls, the JSON mapping's enum names, the well-known types, gRPC-Web, reflection and health.
 
 ## 24.6 Databases
 

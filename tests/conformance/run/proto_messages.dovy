@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import proto` (chapter 24.5): messages become values that write and read
+// the Protocol Buffers wire format, enums carry their numbers, a oneof is
+// an enum held as `T?`, and a message that contains itself is a class.
+
+import grpc
+import proto "proto_messages.proto" as shop
+
+fun main(): Result<Unit, grpc.ProtoError> {
+    // The example of the encoding guide: field 1 = 150 is 08 96 01.
+    print(shop.Test1(150).encode().hex())
+    print(shop.Test1.decode(shop.Test1(-7).encode())?)
+    var tags = Map<String, Int>()
+    tags.set("gift", 1)
+    let order = shop.Order(
+        id = "o-1",
+        lines = [shop.OrderLine("tea", 2), shop.OrderLine("milk", 1)],
+        status = shop.OrderStatus.Placed,
+        tags = tags,
+        payment = shop.OrderPayment.Cash(250),
+        priority = 0,
+        customer = shop.Customer("ana", [shop.Customer("bo")]),
+        deltas = [-1, 2, -300],
+        total = 12.5,
+        note = "hi".bytes()
+    )
+    let bytes = order.encode()
+    print(bytes.count)
+    let back = shop.Order.decode(bytes)?
+    print(back.id)
+    print(back.lines)
+    print(back.status)
+    print(back.tags)
+    print(back.payment)
+    print(back.priority)
+    print(back.customer?.referrals?.count)
+    print(back.deltas)
+    print(back.total)
+    print(back.note.decodeUtf8())
+    // Defaults are left out: an empty order is no bytes, and unknown fields
+    // are passed over.
+    print(shop.Order().encode().count)
+    print(shop.Test1.decode(shop.Order(lines = [shop.OrderLine("x", 1)], status = shop.OrderStatus.Shipped).encode())?)
+    print(shop.Order.decode(Bytes([u8(10), u8(5)])))
+    return Ok(())
+}
