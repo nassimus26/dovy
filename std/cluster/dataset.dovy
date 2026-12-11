@@ -8,11 +8,12 @@
 // does for remote tasks, so a partition runs through every stage up to
 // the next exchange on one node, and only the values the blocks capture
 // cross machines with the partition. A job runs in phases split at each
-// `groupBy`: every node buckets the groups of its partitions by key and
-// keeps the buckets, and each partition of the next phase is made on a
-// node that fetches its bucket from every node of the phase before, so
-// the data goes from node to node and only the results come back. A job's
-// buckets are dropped when it ends.
+// exchange (`groupBy`, `sortBy`, `join`): every node buckets its
+// partitions (by key, or by key range for a sort) and keeps the buckets,
+// and each partition of the next phase is made on a node that fetches its
+// bucket from every node of the phase before, so the data goes from node
+// to node and only the results come back. A job's buckets are dropped
+// when it ends.
 //
 // When a node is lost, its partitions run again on another node from
 // their inputs, if no stage of the job may park (I/O, waiting, which the
@@ -66,9 +67,30 @@ pub value Joined<K, A, B>(pub key: K, pub left: A, pub right: B) {
 // captured.
 internal value StageRef(task: String, args: List<Bytes>)
 
-// A step of a job: a stage, or, with `merge`, an exchange whose `stage`
-// buckets a partition and whose `merge` makes a partition of the buckets.
-internal value JobStep(stage: StageRef, merge: List<StageRef>)
+// The kinds of job steps.
+const STAGE: Int = 0
+const GROUP: Int = 1
+const SORT: Int = 2
+const JOIN: Int = 3
+
+// A step of a job: a stage, or an exchange. A `GROUP` exchange's `stage`
+// buckets a partition and its `merge` makes a partition of the buckets; a
+// `SORT` exchange's `stage` sorts a partition and samples its keys, and
+// its `merge` holds the merge of sorted runs, the choice of the key ranges
+// and the split of a sorted partition by them; a `JOIN` exchange buckets
+// this side by `stage` and the other side, in `side`, by its own, and its
+// `merge` pairs the buckets of one key range.
+internal value JobStep(kind: Int, stage: StageRef, merge: List<StageRef>, side: List<SidePlan>)
+
+// The other side of a join: its partitions and steps, and its bucketing.
+internal class SidePlan(internal parts: List<Bytes>, internal steps: List<JobStep>, internal bucket: StageRef)
+
+// A partition of a phase bucketed on a node, with what the bucketing gave
+// back besides the buckets it kept (the samples of a sort).
+internal value MapDone(node: Node, reply: Bytes)
+
+// Where a phase ended: its partitions and the stages left to run on them.
+internal value Phase(inputs: List<PartInput>, stages: List<StageRef>)
 
 // Where a partition of a phase comes from: the encoded partition, or the
 // buckets to fetch and the merge that makes them one partition.
@@ -79,8 +101,7 @@ internal value BucketAt(node: Node, key: String)
 
 // A distributed collection: partitions of encoded elements, and the steps
 // they go through when a job runs. Each operator gives a new one; nothing
-// runs before `collect`, `count` or `reduce` (`sortBy` and `join` run the
-// steps before them).
+// runs before `collect`, `count` or `reduce`.
 pub class Distributed<T>(
     internal on: Cluster,
     internal parts: List<Bytes>,
@@ -106,9 +127,11 @@ pub class Distributed<T>(
     /// key, and each new partition fetches its bucket from every node.
     pub fun groupBy<K: Hash>(key: (T) -> K): Distributed<Group<K, T>> = written("groupBy")
 
-    /// The elements in the order of `key`, equal keys in partition order:
-    /// each partition is sorted on its node, the partitions are merged and
-    /// dealt out in order to as many partitions as before.
+    /// The elements in the order of `key`, equal keys in partition order,
+    /// in as many partitions as before, each a range of keys: each node
+    /// sorts its partitions and samples their keys, the ranges are chosen
+    /// from the samples, and each new partition fetches its range from
+    /// every node and merges the sorted runs.
     pub fun sortBy<K: Ord>(key: (T) -> K): Distributed<T> = written("sortBy")
 
     /// Each element with its key, on the nodes, for `join`.
@@ -141,7 +164,7 @@ internal fun distribute<T>(on: Cluster, items: List<T>, partitions: Int, placeme
 // A stage of `map`, `filter` or `flatMap`, added to the job.
 pub fun stageRemote<T, U>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool): Distributed<U> {
     var steps = d.steps
-    steps.add(JobStep(StageRef(task, args), []))
+    steps.add(JobStep(STAGE, StageRef(task, args), [], []))
     return Distributed<U>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed)
 }
 
@@ -149,7 +172,7 @@ pub fun stageRemote<T, U>(d: Distributed<T>, task: String, args: List<Bytes>, pu
 // by `merge`.
 pub fun groupRemote<T, K: Hash>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool, merge: String): Distributed<Group<K, T>> {
     var steps = d.steps
-    steps.add(JobStep(StageRef(task, args), [StageRef(merge, [])]))
+    steps.add(JobStep(GROUP, StageRef(task, args), [StageRef(merge, [])], []))
     return Distributed<Group<K, T>>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed)
 }
 
@@ -178,82 +201,41 @@ pub fun reduceRemote<T>(d: Distributed<T>, task: String, args: List<Bytes>, pure
     return Ok(partial.reduce(combine))
 }
 
-// `sortBy`: each partition sorted on its node, then merged here by `key`,
-// the lower partition first on equal keys, and cut into as many
-// partitions as before, in order.
-pub fun sortRemote<T, K: Ord>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool, key: (T) -> K): Distributed<T> {
-    let sorted = stageRemote<T, T>(d, task, args, pure)
-    let outs = match runJob(sorted) {
-        Ok(o) -> o
-        Err(e) -> return Distributed<T>(d.on, [], [], d.placement, sorted.pure, e)
-    }
-    var runs: List<List<T>> = []
-    var total = 0
-    for o in outs {
-        let part = match decodeJob<List<T>>(o) {
-            Ok(p) -> p
-            Err(e) -> return Distributed<T>(d.on, [], [], d.placement, sorted.pure, e)
-        }
-        total += part.count
-        runs.add(part)
-    }
-    var heads: List<Int> = []
-    for _ in runs {
-        heads.add(0)
-    }
-    var merged: List<T> = []
-    merged.reserve(total)
-    while merged.count < total {
-        var best = -1
-        for r in 0..<runs.count {
-            if heads[r] < runs[r].count {
-                if best < 0 or key(runs[r][heads[r]]).compare(key(runs[best][heads[best]])) < 0 {
-                    best = r
-                }
-            }
-        }
-        merged.add(runs[best][heads[best]])
-        heads[best] = heads[best] + 1
-    }
-    return Distributed<T>(d.on, cut(merged, d.parts.count), [], d.placement, sorted.pure, null)
+// `sortBy`: an exchange added to the job, by the entry point `task` that
+// sorts, samples, chooses the ranges, splits and merges (`sortStep`).
+pub fun sortRemote<T>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool): Distributed<T> {
+    var steps = d.steps
+    let merge = [StageRef(task, withMode(args, 3)), StageRef(task, withMode(args, 1)), StageRef(task, withMode(args, 2))]
+    steps.add(JobStep(SORT, StageRef(task, withMode(args, 0)), merge, []))
+    return Distributed<T>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed)
 }
 
-// `left.join(right)`: both sides collected here, the pairs made by key.
-pub fun joinRemote<K: Hash, A, B>(left: KeyedDistributed<K, A>, right: KeyedDistributed<K, B>): Distributed<Joined<K, A, B>> {
+// `left.join(right)`: an exchange that buckets both sides by key into as
+// many buckets as `left` has partitions, with the entry point `task`
+// (`joinStep`); each partition pairs the buckets of one key range.
+pub fun joinRemote<K: Hash, A, B>(left: KeyedDistributed<K, A>, right: KeyedDistributed<K, B>, task: String): Distributed<Joined<K, A, B>> {
     let l = left.data
-    let lefts = match collectRemote(l) {
-        Ok(x) -> x
-        Err(e) -> return Distributed<Joined<K, A, B>>(l.on, [], [], l.placement, l.pure, e)
-    }
-    let rights = match collectRemote(right.data) {
-        Ok(x) -> x
-        Err(e) -> return Distributed<Joined<K, A, B>>(l.on, [], [], l.placement, l.pure, e)
-    }
-    var byKey: Map<K, List<B>> = [:]
-    for r in rights {
-        let had = byKey[r.key]
-        if had == null {
-            byKey[r.key] = [r.value]
-        } else {
-            var all = had
-            all.add(r.value)
-            byKey[r.key] = all
-        }
-    }
-    var pairs: List<Joined<K, A, B>> = []
-    for x in lefts {
-        for v in byKey[x.key] ?? [] {
-            pairs.add(Joined<K, A, B>(x.key, x.value, v))
-        }
-    }
-    return Distributed<Joined<K, A, B>>(l.on, cut(pairs, l.parts.count), [], l.placement, l.pure and right.data.pure, null)
+    let r = right.data
+    var steps = l.steps
+    let side = SidePlan(r.parts, r.steps, StageRef(task, [encodeArg(1)]))
+    steps.add(JobStep(JOIN, StageRef(task, [encodeArg(0)]), [StageRef(task, [encodeArg(2)])], [side]))
+    let failed = l.failed ?? r.failed
+    return Distributed<Joined<K, A, B>>(l.on, l.parts, steps, l.placement, l.pure and r.pure, failed)
+}
+
+fun withMode(args: List<Bytes>, mode: Int): List<Bytes> {
+    var a = args
+    a.add(encodeArg(mode))
+    return a
 }
 
 // A distributed collection of elements with their keys, from `keyBy`.
 pub value KeyedDistributed<K, T>(internal data: Distributed<Keyed<K, T>>) {
     /// The pairs of elements of both sides with equal keys, an inner join,
-    /// in the order of this side and then of `right`. Both sides run their
-    /// stages on the nodes; the pairs make as many partitions as this side.
+    /// as many partitions as this side, each key's pairs in one, in the
+    /// order of this side and then of `right`: both sides bucket their
+    /// elements by key on the nodes, and each partition fetches its bucket
+    /// of both sides from every node.
     pub fun join<B>(right: KeyedDistributed<K, B>): Distributed<Joined<K, T, B>> = fail("`join` of a distributed collection is replaced by the compiler")
 
     /// The elements with their keys, as a distributed collection.
@@ -355,6 +337,141 @@ pub fun mergeGroups<K: Hash, T>(parts: List<Bytes>): Result<List<Group<K, T>>, S
     return Ok(out)
 }
 
+// The work of a `sortBy` on a node or here, by the mode first in `args`:
+// 0 sorts a partition and samples its keys, giving the sorted partition
+// and the samples; 1 chooses the key ranges from every partition's
+// samples; 2 splits a sorted partition by the ranges; 3 merges sorted
+// runs, the lower run first on equal keys.
+pub fun sortStep<T, K: Ord>(args: List<Bytes>, key: (T) -> K): Result<Bytes, String> {
+    let mode = decodeArg<Int>(args[0])?
+    if mode == 0 {
+        let part = decodeArg<List<T>>(args[1])?
+        let sorted = part.sortedBy(key)
+        var samples: List<K> = []
+        let want = if sorted.count < 32 { sorted.count } else { 32 }
+        for s in 0..<want {
+            samples.add(key(sorted[s * sorted.count / want]))
+        }
+        return Ok(encodeArg<List<Bytes>>([encodeArg<List<T>>(sorted), encodeArg<List<K>>(samples)]))
+    }
+    if mode == 1 {
+        var all: List<K> = []
+        for b in decodeArg<List<Bytes>>(args[1])? {
+            all.addAll(decodeArg<List<K>>(b)?)
+        }
+        let count = decodeArg<Int>(args[2])?
+        let sorted = all.sortedBy { it }
+        var ranges: List<K> = []
+        if not sorted.isEmpty {
+            for j in 1..<count {
+                ranges.add(sorted[j * sorted.count / count])
+            }
+        }
+        return Ok(encodeArg(ranges))
+    }
+    if mode == 2 {
+        let sorted = decodeArg<List<T>>(args[1])?
+        let ranges = decodeArg<List<K>>(args[2])?
+        let count = decodeArg<Int>(args[3])?
+        var out: List<List<T>> = []
+        for _ in 0..<count {
+            out.add([])
+        }
+        var j = 0
+        for x in sorted {
+            let k = key(x)
+            while j < ranges.count and j < count - 1 and ranges[j].compare(k) <= 0 {
+                j += 1
+            }
+            out[j].add(x)
+        }
+        var encoded: List<Bytes> = []
+        for b in out {
+            encoded.add(encodeArg(b))
+        }
+        return Ok(encodeArg(encoded))
+    }
+    var runs: List<List<T>> = []
+    var total = 0
+    for b in decodeArg<List<Bytes>>(args[1])? {
+        let run = decodeArg<List<T>>(b)?
+        total += run.count
+        runs.add(run)
+    }
+    var heads: List<Int> = []
+    for _ in runs {
+        heads.add(0)
+    }
+    var merged: List<T> = []
+    merged.reserve(total)
+    while merged.count < total {
+        var best = -1
+        for r in 0..<runs.count {
+            if heads[r] < runs[r].count {
+                if best < 0 or key(runs[r][heads[r]]).compare(key(runs[best][heads[best]])) < 0 {
+                    best = r
+                }
+            }
+        }
+        merged.add(runs[best][heads[best]])
+        heads[best] = heads[best] + 1
+    }
+    return Ok(encodeArg(merged))
+}
+
+// The work of a `join` on a node, by the mode first in `args`: 0 and 1
+// bucket the left and the right side by key; 2 pairs the buckets of one
+// key range, the left ones first.
+pub fun joinStep<K: Hash, A, B>(args: List<Bytes>): Result<Bytes, String> {
+    let mode = decodeArg<Int>(args[0])?
+    if mode == 0 {
+        return Ok(encodeArg(bucketKeyed(decodeArg<List<Keyed<K, A>>>(args[1])?, decodeArg<Int>(args[2])?)))
+    }
+    if mode == 1 {
+        return Ok(encodeArg(bucketKeyed(decodeArg<List<Keyed<K, B>>>(args[1])?, decodeArg<Int>(args[2])?)))
+    }
+    let lefts = decodeArg<Int>(args[1])?
+    let parts = decodeArg<List<Bytes>>(args[2])?
+    var byKey: Map<K, List<B>> = [:]
+    for i in lefts..<parts.count {
+        for r in decodeArg<List<Keyed<K, B>>>(parts[i])? {
+            let had = byKey[r.key]
+            if had == null {
+                byKey[r.key] = [r.value]
+            } else {
+                var all = had
+                all.add(r.value)
+                byKey[r.key] = all
+            }
+        }
+    }
+    var pairs: List<Joined<K, A, B>> = []
+    for i in 0..<lefts {
+        for x in decodeArg<List<Keyed<K, A>>>(parts[i])? {
+            for v in byKey[x.key] ?? [] {
+                pairs.add(Joined<K, A, B>(x.key, x.value, v))
+            }
+        }
+    }
+    return Ok(encodeArg(pairs))
+}
+
+// Keyed elements dealt into `count` encoded buckets by key.
+fun bucketKeyed<K: Hash, V>(part: List<Keyed<K, V>>, count: Int): List<Bytes> {
+    var out: List<List<Keyed<K, V>>> = []
+    for _ in 0..<count {
+        out.add([])
+    }
+    for x in part {
+        out[bucketOf(encodeArg(x.key), count)].add(x)
+    }
+    var encoded: List<Bytes> = []
+    for b in out {
+        encoded.add(encodeArg(b))
+    }
+    return encoded
+}
+
 // The bucket of an encoded key among `count`.
 fun bucketOf(key: Bytes, count: Int): Int {
     var h = 7
@@ -389,7 +506,7 @@ fun runJob<T>(d: Distributed<T>): Result<List<Bytes>, JobError> {
         let job = "${d.on.node.id}/${jobIds.next()}"
         let used = JobNodes()
         let r = runPhases(d, job, used)
-        let exchanged = d.steps.any { not it.merge.isEmpty }
+        let exchanged = d.steps.any { it.kind != STAGE }
         if exchanged {
             dropBuckets(d.on, job, used.all())
         }
@@ -418,39 +535,125 @@ fun dropBuckets(on: Cluster, job: String, nodes: List<Node>) {
 }
 
 fun runPhases<T>(d: Distributed<T>, job: String, used: JobNodes): Result<List<Bytes>, JobError> {
+    let last = runSteps(d, d.parts, d.steps, job, "", used)?
+    let args = phaseArgs(last.inputs, last.stages, "", [])
+    return runTasks(d, "__pipeline", args, used)
+}
+
+// The phases of `steps` from `parts` up to the last exchange, each
+// exchange's buckets kept under `job/tag<phase>`; gives the partitions of
+// the last phase with the stages left to run.
+fun runSteps<T>(d: Distributed<T>, parts: List<Bytes>, steps: List<JobStep>, job: String, tag: String, used: JobNodes): Result<Phase, JobError> {
     var inputs: List<PartInput> = []
-    for p in d.parts {
+    for p in parts {
         inputs.add(PartInput([p], [], []))
     }
     var stages: List<StageRef> = []
     var phase = 0
-    for step in d.steps {
-        if step.merge.isEmpty {
+    for step in steps {
+        if step.kind == STAGE {
             stages.add(step.stage)
             continue
         }
-        // The partitions of this phase, bucketed and kept where they ran.
         let count = inputs.count
-        let prefix = "$job/$phase"
-        let args = phaseArgs(inputs, stages, prefix, [encodeArg(step.stage), encodeArg(count)])
-        var nodes: List<Node> = []
-        for r in runTasks(d, "__shuffleMap", args, used)? {
-            nodes.add(decodeJob<Node>(r)?)
-        }
+        let prefix = "$job/$tag$phase"
         var next: List<PartInput> = []
-        for j in 0..<count {
-            var fetch: List<BucketAt> = []
-            for i in 0..<nodes.count {
-                fetch.add(BucketAt(nodes[i], "$prefix/$i/$j"))
+        if step.kind == GROUP {
+            let done = mapPhase(d, inputs, stages, prefix, step.stage, count, used)?
+            for j in 0..<count {
+                next.add(PartInput([], fetchAll(done, prefix, "$j"), step.merge))
             }
-            next.add(PartInput([], fetch, step.merge))
+        } else if step.kind == SORT {
+            next = sortPhase(d, inputs, stages, prefix, step, used)?
+        } else {
+            let side = step.side[0]
+            let other = runSteps(d, side.parts, side.steps, job, "$tag${phase}s", used)?
+            let lefts = mapPhase(d, inputs, stages, prefix, step.stage, count, used)?
+            let rights = mapPhase(d, other.inputs, other.stages, "${prefix}s", side.bucket, count, used)?
+            let m = step.merge[0]
+            for j in 0..<count {
+                var fetch = fetchAll(lefts, prefix, "$j")
+                fetch.addAll(fetchAll(rights, "${prefix}s", "$j"))
+                next.add(PartInput([], fetch, [joinMerge(m, lefts.count)]))
+            }
         }
         inputs = next
         stages = []
         phase += 1
     }
-    let args = phaseArgs(inputs, stages, "", [])
-    return runTasks(d, "__pipeline", args, used)
+    return Ok(Phase(inputs, stages))
+}
+
+// The pairing of a join's buckets, told how many come from the left side.
+fun joinMerge(m: StageRef, lefts: Int): StageRef = StageRef(m.task, withMode(m.args, lefts))
+
+// The bucket `j` of every partition of a phase, in partition order.
+fun fetchAll(done: List<MapDone>, prefix: String, j: String): List<BucketAt> {
+    var out: List<BucketAt> = []
+    for i in 0..<done.count {
+        out.add(BucketAt(done[i].node, "$prefix/$i/$j"))
+    }
+    return out
+}
+
+// The partitions of a phase through their stages and bucketed by
+// `bucket` into `count` buckets kept on their nodes.
+fun mapPhase<T>(d: Distributed<T>, inputs: List<PartInput>, stages: List<StageRef>, prefix: String, bucket: StageRef, count: Int, used: JobNodes): Result<List<MapDone>, JobError> {
+    let args = phaseArgs(inputs, stages, prefix, [encodeArg(bucket), encodeArg(count)])
+    var out: List<MapDone> = []
+    for r in runTasks(d, "__shuffleMap", args, used)? {
+        out.add(decodeJob<MapDone>(r)?)
+    }
+    return Ok(out)
+}
+
+// A sort exchange: each partition sorted and kept on its node, which
+// sends back samples of its keys; the key ranges chosen here from the
+// samples; each kept partition split by the ranges on its node; and the
+// partitions of the next phase made of one range of every node, merged.
+fun sortPhase<T>(d: Distributed<T>, inputs: List<PartInput>, stages: List<StageRef>, prefix: String, step: JobStep, used: JobNodes): Result<List<PartInput>, JobError> {
+    let count = inputs.count
+    let done = mapPhase(d, inputs, stages, prefix, step.stage, 1, used)?
+    var samples: List<Bytes> = []
+    for m in done {
+        let extra = decodeJob<List<Bytes>>(m.reply)?
+        if extra.count != 1 {
+            return Err(JobError(JobErrorKind.Incompatible, "a sorted partition gives its samples"))
+        }
+        samples.add(extra[0])
+    }
+    let choose = step.merge[1]
+    var a = choose.args
+    a.add(encodeArg(samples))
+    a.add(encodeArg(count))
+    let ranges = match runTask(choose.task, a) {
+        Ok(x) -> x
+        Err(e) -> return Err(JobError(JobErrorKind.Failed, e))
+    }
+    let split = encodeArg(step.merge[2])
+    let on = d.on
+    let n = encodeArg(count)
+    var order: List<Int> = []
+    for i in 0..<done.count {
+        order.add(i)
+    }
+    let kept = done
+    let results = order.parMap { i -> sendTask(on, kept[i].node, "__sortSplit", [encodeArg("$prefix/$i"), split, ranges, n]) }
+    for i in 0..<results.count {
+        match results[i] {
+            Ok(_) -> {}
+            Err(e) -> {
+                let lost = e.detail.startsWith("lost: ") or e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut
+                let why = if lost { JobErrorKind.Lost } else { JobErrorKind.Failed }
+                return Err(JobError(why, "sorted partition $i on ${kept[i].node}: ${e.message}"))
+            }
+        }
+    }
+    var next: List<PartInput> = []
+    for j in 0..<count {
+        next.add(PartInput([], fetchAll(done, prefix, "r$j"), [step.merge[0]]))
+    }
+    return Ok(next)
 }
 
 // The arguments of each task of a phase.
@@ -477,13 +680,7 @@ fun runTasks<T>(d: Distributed<T>, task: String, args: List<List<Bytes>>, used: 
     for i in 0..<args.count {
         order.add(i)
     }
-    var tasks: List<String> = []
-    for step in d.steps {
-        tasks.add(step.stage.task)
-        for m in step.merge {
-            tasks.add(m.task)
-        }
-    }
+    let tasks = stepTasks(d.steps)
     let on = d.on
     let picked = nodes
     let sent = args
@@ -495,6 +692,22 @@ fun runTasks<T>(d: Distributed<T>, task: String, args: List<List<Bytes>>, used: 
         outs.add(r?)
     }
     return Ok(outs)
+}
+
+// The entry points of `steps` and of the other sides of their joins.
+fun stepTasks(steps: List<JobStep>): List<String> {
+    var tasks: List<String> = []
+    for step in steps {
+        tasks.add(step.stage.task)
+        for m in step.merge {
+            tasks.add(m.task)
+        }
+        for side in step.side {
+            tasks.add(side.bucket.task)
+            tasks.addAll(stepTasks(side.steps))
+        }
+    }
+    return tasks
 }
 
 // The nodes a job ran on, whose buckets it drops at the end.
@@ -522,7 +735,7 @@ fun runPartition(on: Cluster, first: Node, tasks: List<String>, task: String, ar
     while true {
         used.add(node)
         match sendPartition(on, node, tasks, task, args) {
-            Ok(reply) -> return Ok(if task == "__shuffleMap" { encodeArg(node) } else { reply })
+            Ok(reply) -> return Ok(if task == "__shuffleMap" { encodeArg(MapDone(node, reply)) } else { reply })
             Err(e) -> {
                 if e.detail.startsWith("lost: ") {
                     return Err(JobError(JobErrorKind.Lost, e.detail.drop(6)))
@@ -671,9 +884,31 @@ internal fun runShuffleMap(args: List<Bytes>): Result<Bytes, String> {
     a.add(data)
     a.add(args[4])
     let split = decodeArg<List<Bytes>>(runTask(bucket.task, a)?)?
+    let count = decodeArg<Int>(args[4])?
     let me = taskNode()?
-    for j in 0..<split.count {
+    for j in 0..<count {
         buckets.put("${me.node.id}|$key/$j", split[j])
+    }
+    return Ok(encodeArg(split.drop(count)))
+}
+
+// The `__sortSplit` task: a sorted partition this node keeps split by the
+// key ranges into buckets kept for the next phase.
+internal fun runSortSplit(args: List<Bytes>): Result<Bytes, String> {
+    if args.count != 4 {
+        return Err("incompatible: a split takes a key, its stage, the ranges and a count")
+    }
+    let key = decodeArg<String>(args[0])?
+    let split = decodeArg<StageRef>(args[1])?
+    let me = taskNode()?
+    let sorted = buckets.get("${me.node.id}|$key/0") ?? return Err("lost: sorted partition $key")
+    var a = split.args
+    a.add(sorted)
+    a.add(args[2])
+    a.add(args[3])
+    let out = decodeArg<List<Bytes>>(runTask(split.task, a)?)?
+    for j in 0..<out.count {
+        buckets.put("${me.node.id}|$key/r$j", out[j])
     }
     return Ok(Bytes.empty())
 }

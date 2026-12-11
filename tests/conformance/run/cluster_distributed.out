@@ -7,9 +7,11 @@ null
 [1:[IT, DE], 4:[FR]]
 [5, 11, 7, 17, 3, 13]
 [DE5, FR3, FR7, FR11, FR17, IT13]
-[tea:6, tea:10, cake:28, tea:22, cake:52]
+[tea:6, tea:10, tea:22, cake:28, cake:52]
 3
 3
+3
+14 3
 true true
 true
 [6, 10, 14, 22, 26, 34]
