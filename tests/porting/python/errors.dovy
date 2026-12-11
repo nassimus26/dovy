@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// errors.py translated: an exception the caller catches becomes a
+// `Result` whose error is a `py.PyError` named after the exception's
+// class; `int()` is `py.int`, which accepts what Python's accepts.
+
+import compat.py.{PyError}
+import compat.py
+
+fun parseAll(texts: List<String>): (Int, List<String>) {
+    var total = 0
+    var bad = List<String>()
+    for t in texts {
+        match py.int(t) {
+            Ok(n) -> { total += n }
+            Err(e) -> bad.add(e.detail)
+        }
+    }
+    (total, bad)
+}
+
+fun ratio(a: Int, b: Int): Result<f64, PyError> {
+    if b == 0 {
+        return Err(PyError("ZeroDivisionError", "no items"))
+    }
+    Ok(f64(a) / f64(b))
+}
+
+fun main() {
+    let (total, bad) = parseAll(["1", " 2 ", "3_000", "four", "0x10", "-5"])
+    print(total)
+    for b in bad {
+        print(b)
+    }
+    for b in [4, 0, 3] {
+        match ratio(1, b) {
+            Ok(r) -> print(py.str(r))
+            Err(e) -> print("error: ${e.detail}")
+        }
+    }
+}

@@ -70,6 +70,8 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 | Python `//` and `%` (floor division, the divisor's sign) | `compat.py.floorDiv`, `mod`, `floorDivFloat`, `modFloat` | `/` and `%` where the operands are known not to be negative |
 | Python `round` (ties to even), negative indices, slices, `range` | `compat.py.round`, `at`, `slice`, `range` | `Int(x.round())`, `list[i]`, `slice` and `..<` where the bounds are known |
 | Python `str` of a float (`4.0`, `1e-05`), `repr` of strings, tuples and lists | `compat.py.str`, `repr` | Dovy's own formatting where the text is not compared |
+| Python `int(text)` (whitespace, underscores, no `0x`), `text.split()` (runs of whitespace) | `compat.py.int`, `split` | `toInt()`, `split(" ")` where the text is known to be plain |
+| Python exceptions a caller catches | `Result<T, compat.py.PyError>`, the error named after the exception's class | A specific error type per failure |
 | PHP arrays (ordered map and list at once) | `compat.php.Array` | `List<T>` or `Map<K, V>` |
 | PHP loose comparison (`==`) | `compat.php.looseEq` | `==` where the types are known |
 | Rust types with `Drop`, whose drop point is observable | A `use` binding that closes at the same point as in Rust | A plain binding where the drop has no observable effect |

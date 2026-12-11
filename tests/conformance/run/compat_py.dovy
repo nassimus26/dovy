@@ -24,4 +24,12 @@ fun main() {
     print(py.slice(xs, step = 2))
     print(py.range(10, 0, -3))
     print([1e-5, 1e16, 1.5e20, 0.0001, 0.00012345, 123456789012345680.0, 4.0, 0.1, 2.5e-7, 1e300, -2.0, 0.0, -1.5e-10].map { py.str(it) })
+    for t in [" 42 ", "+5", "1_000", "x", "", "0x10", "1__0", "_1", "1_", "99999999999999999999"] {
+        match py.int(t) {
+            Ok(v) -> print(v)
+            Err(e) -> print(e.message)
+        }
+    }
+    print(py.split("  a  b\tc\n"))
+    print(py.split(""))
 }
