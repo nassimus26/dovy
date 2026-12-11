@@ -236,7 +236,7 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 | words (strings) | general | 1.30x | met: 1.18x to 1.39x over three runs (single 1.50x) |
 | fannkuch | general | 0.82x | met |
 | matrix product (flat lists) | general | 1.01x | met |
-| format (text records) | general | 1.46x | met (single 1.50x) |
+| format (text records) | general | 1.31x | met (single 1.50x) |
 | stencil (grid as a list of rows) | general | 0.96x | met |
 | dot product | numeric | 1.02x | met |
 | `Simd` dot product | SIMD | 1.05x | at the limit: 0.99x to 1.07x over four runs |
