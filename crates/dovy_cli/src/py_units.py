@@ -64,6 +64,7 @@ def class_facts(node, tree):
                 for t in targets:
                     if isinstance(t, ast.Attribute) and getattr(t.value, "id", "") == "self":
                         mutated = mutated or n.lineno
+    facts += kept_and_changed(node)
     if locks:
         facts.append({"check": "shared", "text": f"`{node.name}` takes a lock (line {locks[0]}): it is a `shared class`, whose methods lock."})
     elif frozen or named_tuple:
@@ -74,6 +75,43 @@ def class_facts(node, tree):
     else:
         why = f"its attributes change after construction (line {mutated})" if mutated else "Python compares its instances by identity"
         facts.append({"check": "class", "text": f"`{node.name}` keeps its identity, since {why}: it is a `class`."})
+    return facts
+
+
+def kept_and_changed(node):
+    """Lists and dicts a class keeps as it was given them and changes in
+    place (16.3, aliasing): Python's caller sees the change, which a Dovy
+    value collection does not give."""
+    init = next((m for m in node.body if isinstance(m, ast.FunctionDef) and m.name == "__init__"), None)
+    if init is None:
+        return []
+    params = {a.arg for a in init.args.args[1:] + init.args.kwonlyargs}
+    kept = {}
+    for n in ast.walk(init):
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Name) and n.value.id in params:
+            for t in n.targets:
+                if isinstance(t, ast.Attribute) and getattr(t.value, "id", "") == "self":
+                    kept.setdefault(t.attr, (n.value.id, n.lineno))
+    facts = []
+    for attr, (param, line) in kept.items():
+        changed = None
+        for m in node.body:
+            if not isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) or m.name == "__init__":
+                continue
+            for n in ast.walk(m):
+                def is_attr(x):
+                    return isinstance(x, ast.Attribute) and x.attr == attr and getattr(x.value, "id", "") == "self"
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and is_attr(n.func.value) and n.func.attr in MUTATORS:
+                    changed = changed or n.lineno
+                targets = n.targets if isinstance(n, (ast.Assign, ast.Delete)) else []
+                if any(isinstance(t, ast.Subscript) and is_attr(t.value) for t in targets):
+                    changed = changed or n.lineno
+        if changed:
+            facts.append({
+                "check": "aliased",
+                "name": attr,
+                "text": f"`{node.name}` keeps the `{param}` it is given (line {line}) and changes it in place (line {changed}), so in Python the caller's object changes too: if the caller reads it afterwards, use `py.PyList<T>` for a list, shared by both, rather than a `List`.",
+            })
     return facts
 
 
@@ -188,6 +226,34 @@ def grows(node):
     return None
 
 
+def default_text(d):
+    """A parameter's default as Dovy source, for the bridge's stubs: a
+    constant, or None when there is no default; anything else is `?`."""
+    if d is None:
+        return None
+    if isinstance(d, ast.Constant):
+        v = d.value
+        if v is None:
+            return "null"
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, (int, float)):
+            return repr(v)
+        if isinstance(v, str):
+            return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("\n", "\\n") + '"'
+    if isinstance(d, ast.UnaryOp) and isinstance(d.op, ast.USub) and isinstance(d.operand, ast.Constant):
+        return "-" + repr(d.operand.value)
+    return "?"
+
+
+def imports_of(path):
+    """The module's top-level imports, as source."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    tree = ast.parse(text, filename=path)
+    return "".join(ast.get_source_segment(text, n) + "\n" for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)))
+
+
 def units_of(path):
     with open(path, encoding="utf-8") as f:
         text = f.read()
@@ -209,9 +275,16 @@ def units_of(path):
                 for m in node.body:
                     if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         facts += [dict(f, text=f"In `{m.name}`: " + f["text"]) for f in function_facts(m, caught) if f["check"] != "nullable_result"]
+            params = []
+            if kind == "function":
+                a = node.args
+                defaults = [None] * (len(a.args) - len(a.defaults)) + a.defaults
+                for arg, d in zip(a.args, defaults):
+                    params.append({"name": arg.arg, "default": default_text(d)})
             units.append({
                 "name": node.name,
                 "kind": kind,
+                "params": params,
                 "start": start,
                 "end": end,
                 "source": source,
@@ -257,7 +330,10 @@ def statements(path):
 
 
 def main():
-    out = [{"file": path, "units": units_of(path), "statements": statements(path)} for path in sys.argv[1:]]
+    out = [
+        {"file": path, "units": units_of(path), "statements": statements(path), "imports": imports_of(path)}
+        for path in sys.argv[1:]
+    ]
     # Uses are kept only for names some unit of these files defines.
     defined = {u["name"] for f in out for u in f["units"]}
     for f in out:

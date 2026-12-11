@@ -59,7 +59,8 @@ fn add_property(cx: &mut Cx, id: AdtId, file: usize, at: TextRange, member: &str
 /// `__dynCall` for each type a program declares (chapter 2.15): its public
 /// methods, reached by name from a `dyn` with arguments converted from
 /// `dyn`. A method that takes a function, a nullable, `inout`, `lazy` or
-/// variadic parameter, is generic, changes a value, or implements an
+/// variadic parameter, is generic or mentions its type's parameters,
+/// changes a value, or implements an
 /// operator for more than one right operand, is left out.
 pub(crate) fn dyn_calls(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
     let Some(crate::collect::Item::Trait(tr)) = cx.prelude_item("DynCalls") else { return };
@@ -99,6 +100,11 @@ pub(crate) fn dyn_calls(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
                 || matches!(def.kind, FuncKind::Method { mutates: true, .. })
                 || !matches!(def.kind, FuncKind::Method { .. })
                 || def.params.iter().any(|p| p.inout || p.lazy || p.variadic || !plain(p.ty))
+                // A generic type's own parameters in the signature: the
+                // conversions from and to `dyn` are expanded per type,
+                // which is not known in the generic body.
+                || def.params.iter().any(|p| cx.hir.has_params(p.ty))
+                || cx.hir.has_params(def.ret)
             {
                 continue;
             }

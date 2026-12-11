@@ -85,6 +85,7 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("docs/05-dovy-for-python-developers.md", include_str!("../../../docs/05-dovy-for-python-developers.md")),
     ("compat/py.dovy", include_str!("../../../std/compat/py.dovy")),
     ("compat/pyformat.dovy", include_str!("../../../std/compat/pyformat.dovy")),
+    ("compat/pylist.dovy", include_str!("../../../std/compat/pylist.dovy")),
     ("compat/pyobject.dovy", include_str!("../../../std/compat/pyobject.dovy")),
     ("pairs/classes.dovy", include_str!("../../../tests/porting/python/classes.dovy")),
     ("pairs/classes.py", include_str!("../../../tests/porting/python/classes.py")),
@@ -100,6 +101,8 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("pairs/numbers.py", include_str!("../../../tests/porting/python/numbers.py")),
     ("pairs/records.dovy", include_str!("../../../tests/porting/python/records.dovy")),
     ("pairs/records.py", include_str!("../../../tests/porting/python/records.py")),
+    ("pairs/sharing.dovy", include_str!("../../../tests/porting/python/sharing.dovy")),
+    ("pairs/sharing.py", include_str!("../../../tests/porting/python/sharing.py")),
     ("pairs/strings.dovy", include_str!("../../../tests/porting/python/strings.dovy")),
     ("pairs/strings.py", include_str!("../../../tests/porting/python/strings.py")),
 ];
@@ -454,6 +457,10 @@ pub struct MigrateArgs {
     /// `dovy run`, with no input, and require the same output (16.1).
     #[arg(long)]
     compare: bool,
+    /// Fail when a unit still fails after its retries, instead of keeping
+    /// that function in Python, called over the bridge (16.2, step 6).
+    #[arg(long)]
+    strict: bool,
 }
 
 /// The units splitter, run by the user's Python.
@@ -471,6 +478,9 @@ struct Unit {
     uses: Vec<String>,
     /// What the analyses of 16.3 found: `check`, `text`, and for some a `name`.
     facts: Vec<serde_json::Value>,
+    /// A function's parameters, with their defaults as Dovy source (`?`
+    /// when not a constant).
+    params: Vec<(String, Option<String>)>,
 }
 
 pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
@@ -492,7 +502,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
                 .to_string()
         })?),
     };
-    let (names, units, statements) = split_units(&files)?;
+    let (names, units, statements, imports) = split_units(&files)?;
     let order = dependency_order(&units);
     let out = args.out.clone().unwrap_or_else(|| PathBuf::from("dovy-migrated"));
     let profile = match &args.types {
@@ -554,6 +564,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
     let mut retried = 0;
     let mut second: Vec<usize> = Vec::new();
     let mut passed: Option<usize> = None;
+    let mut bridged: Vec<usize> = Vec::new();
     // Steps 5 and 6: a unit that does not compile, or whose recorded tests
     // fail, is translated again with the failure in hand, up to
     // `--retries` times; the units it uses go first.
@@ -600,7 +611,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
         // Step 4 of 16.2: a translation that departs from what the analyses
         // found is wrong too, unless it says why.
         let mut report = report;
-        for &u in &order {
+        for &u in order.iter().filter(|u| !bridged.contains(u)) {
             for d in departures(&units[u], translated[u].as_deref().unwrap_or("")) {
                 report.push_str(&format!("{}: {d}\n", units[u].name));
                 failures.push((u, d));
@@ -619,6 +630,26 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
                 .filter(|&u| !units[u].uses.iter().any(|n| f.iter().any(|&o| &units[o].name == n)))
                 .collect()
         };
+        // Each round bridges what newly fails; a bridged unit that still
+        // fails ends the migration.
+        if retried >= args.retries
+            && !failing.is_empty()
+            && !args.strict
+            && failing.iter().all(|u| !bridged.contains(u))
+        {
+            // Step 6: what still fails stays in Python, over the bridge.
+            if let Some(stubs) = bridge(&out, &names, &units, &imports, &failing, profile.as_ref()) {
+                for (u, stub) in stubs {
+                    eprintln!(
+                        "keeping {}:{} ({} {}) in Python, called over the bridge",
+                        names[units[u].file], units[u].start, units[u].kind, units[u].name
+                    );
+                    translated[u] = Some(stub);
+                    bridged.push(u);
+                }
+                continue;
+            }
+        }
         if retried >= args.retries || failing.is_empty() {
             eprint!("{report}");
             let what = if !check.status.success() {
@@ -707,8 +738,20 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
     report.push_str(&row("Model", format!("`{command}`")));
     report.push_str(&row(
         "Translated",
-        format!("100.0 %   (all checked; {:.1} % on a later attempt)", percent(second.len())),
+        format!(
+            "{:.1} %   (all checked; {:.1} % on a later attempt)",
+            100.0 - percent(bridged.len()),
+            percent(second.iter().filter(|u| !bridged.contains(u)).count())
+        ),
     ));
+    if !bridged.is_empty() {
+        let mut which: Vec<&str> = bridged.iter().map(|&u| units[u].name.as_str()).collect();
+        which.sort();
+        report.push_str(&row(
+            "Left on the Python bridge",
+            format!("{:.1} %    ({})", percent(bridged.len()), which.join(", ")),
+        ));
+    }
     report.push_str(&row(
         "Recorded tests",
         match (args.tests.is_some(), passed) {
@@ -895,6 +938,112 @@ fn located(block: &str, spans: &[(usize, String, usize, usize)]) -> Option<usize
     spans.iter().find(|s| s.1 == file && s.2 <= line && line <= s.3).map(|s| s.0)
 }
 
+/// Keeps failing functions in Python (16.2, step 6): writes each file's
+/// imports and functions and classes to `python/<file>_original.py`, which
+/// the program finds (chapter 15), and gives each failing function a Dovy
+/// stub with the profiled signature, or `dyn` where none was seen, that
+/// calls the original. `None` when a failing unit cannot be bridged: the
+/// module's code, a class, or a function that changes an argument in place,
+/// whose change a converted argument would not carry back.
+fn bridge(
+    out: &Path,
+    names: &[String],
+    units: &[Unit],
+    imports: &[String],
+    failing: &[usize],
+    profile: Option<&serde_json::Value>,
+) -> Option<Vec<(usize, String)>> {
+    if failing.iter().any(|&u| units[u].kind != "function" || units[u].facts.iter().any(|f| f["check"] == "inout")) {
+        return None;
+    }
+    let dir = out.join("python");
+    std::fs::create_dir_all(&dir).ok()?;
+    let module = |f: usize| format!("{}_original", dovy_file_name(&names[f]).trim_end_matches('_'));
+    let mut files: Vec<usize> = failing.iter().map(|&u| units[u].file).collect();
+    files.sort();
+    files.dedup();
+    for &f in &files {
+        let mut text = format!("# The original {}, kept for what `dovy migrate` left in Python.\n", names[f]);
+        text.push_str(&imports[f]);
+        for u in units.iter().filter(|u| u.file == f && u.kind != "module") {
+            text.push_str("\n\n");
+            text.push_str(u.source.trim_end());
+            text.push('\n');
+        }
+        std::fs::write(dir.join(format!("{}.py", module(f))), text).ok()?;
+    }
+    let seen = profile.map(signatures).unwrap_or_default();
+    let mut stubs = Vec::new();
+    for &u in failing {
+        let unit = &units[u];
+        let name = camel(&unit.name);
+        // The profiled signature, `fun name(a: A, b: B): R`, if any.
+        let signature = seen.lines().find(|l| l.starts_with(&format!("fun {name}(")));
+        let (types, result) = match signature {
+            Some(l) => {
+                let inner = &l[l.find('(')? + 1..l.rfind(')')?];
+                let types: Vec<String> = split_params(inner)
+                    .iter()
+                    .map(|p| p.split_once(": ").map(|x| x.1).unwrap_or("dyn").to_string())
+                    .collect();
+                let result = l[l.rfind(')')? + 1..].trim().strip_prefix(':').map(|r| r.trim().to_string());
+                (types, result)
+            }
+            None => (vec!["dyn".to_string(); unit.params.len()], Some("dyn".to_string())),
+        };
+        if types.len() != unit.params.len() || unit.params.iter().any(|p| p.1.as_deref() == Some("?")) {
+            return None;
+        }
+        let params: Vec<String> = unit
+            .params
+            .iter()
+            .zip(&types)
+            .map(|((p, d), t)| match d {
+                Some(d) => format!("{}: {t} = {d}", camel(p)),
+                None => format!("{}: {t}", camel(p)),
+            })
+            .collect();
+        let args: Vec<String> = unit.params.iter().map(|p| camel(&p.0)).collect();
+        let alias = camel(&module(unit.file));
+        let call = format!("{alias}.{}({})", unit.name, args.join(", "));
+        let body = match &result {
+            Some(r) if r == "dyn" => format!(": dyn = {call}"),
+            Some(r) => format!(": {r} = {call} as {r}"),
+            None => format!(" {{\n    {call}\n}}"),
+        };
+        stubs.push((
+            u,
+            format!(
+                "import py \"{}\" as {alias}\n\n// Left in Python by `dovy migrate`: it failed every translation (16.2, step 6).\ninternal fun {name}({}){body}",
+                module(unit.file),
+                params.join(", ")
+            ),
+        ));
+    }
+    Some(stubs)
+}
+
+/// The parameters of a signature's list, split at its top-level commas.
+fn split_params(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '<' | '[' => depth += 1,
+            ')' | '>' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(text[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if !text[start..].trim().is_empty() {
+        out.push(text[start..].trim());
+    }
+    out
+}
+
 /// The facts of 16.3 a unit's Dovy departs from, each with the reason:
 /// a nullable parameter or result written without `?`, a parameter changed
 /// in place written without `inout`, a value written as
@@ -990,9 +1139,13 @@ fn python_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
+/// What the splitter gives: the files' names, the units, the lines where
+/// each file's statements start, and each file's top-level imports.
+type Split = (Vec<String>, Vec<Unit>, Vec<Vec<u64>>, Vec<String>);
+
 /// The units of every file, by the Python splitter, and the files' names
 /// as the prompts and source maps give them.
-fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>, Vec<Vec<u64>>), String> {
+fn split_units(files: &[PathBuf]) -> Result<Split, String> {
     let script = std::env::temp_dir().join(format!("dovy-py-units-{}.py", std::process::id()));
     std::fs::write(&script, PY_UNITS).map_err(|e| format!("cannot write {}: {e}", script.display()))?;
     let output = std::process::Command::new(crate::python::interpreter()).arg("-I").arg(&script).args(files).output();
@@ -1006,7 +1159,9 @@ fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>, Vec<Vec<u64
     let mut names = Vec::new();
     let mut units = Vec::new();
     let mut statements = Vec::new();
+    let mut imports = Vec::new();
     for (i, f) in json["files"].as_array().into_iter().flatten().enumerate() {
+        imports.push(f["imports"].as_str().unwrap_or("").to_string());
         statements.push(f["statements"].as_array().into_iter().flatten().filter_map(|l| l.as_u64()).collect());
         let path = f["file"].as_str().unwrap_or("?");
         names.push(Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string());
@@ -1020,10 +1175,16 @@ fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>, Vec<Vec<u64
                 source: u["source"].as_str().unwrap_or("").to_string(),
                 uses: u["uses"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect(),
                 facts: u["facts"].as_array().cloned().unwrap_or_default(),
+                params: u["params"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|p| (p["name"].as_str().unwrap_or("_").to_string(), p["default"].as_str().map(String::from)))
+                    .collect(),
             });
         }
     }
-    Ok((names, units, statements))
+    Ok((names, units, statements, imports))
 }
 
 /// The units with each after the units it uses (16.2: dependency order);
@@ -1177,6 +1338,7 @@ mod tests {
             source: String::new(),
             uses: Vec::new(),
             facts: facts.as_array().cloned().unwrap_or_default(),
+            params: Vec::new(),
         }
     }
 
