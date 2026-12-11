@@ -1,0 +1,44 @@
+{"data":{"todos":[{"id":1,"title":"tea"},{"id":2,"title":"milk"}]}}
+{"data":{"open":[{"title":"tea","author":{"name":"ana"},"__typename":"Todo"}]}}
+{"data":{"todo":{"id":2,"tags":[],"state":"Done"},"none":null}}
+{"data":{"todos":[{"id":1,"author":{"id":7}}]}}
+{"data":{"addTodo":{"id":3,"title":"bread","tags":["shop"]}}}
+{"errors":[{"message":"ids are positive","path":["todo"]}],"data":{"todo":null,"todos":[{"id":1}]}}
+{"errors":[{"message":"internal error","path":["broken"]}],"data":{"broken":null}}
+{"errors":[{"message":"`Todo` has no field `nope`","path":["todos",0]}],"data":{"todos":null}}
+{"errors":[{"message":"a selection that does not end"}]}
+type Query {
+  todos(state: State = null, first: Int! = 50): [Todo!]!
+  todo(id: Int!): Todo
+  broken: Int!
+}
+
+type Mutation {
+  addTodo(input: NewTodoInput!): Todo!
+}
+
+enum State {
+  Open
+  Done
+}
+
+type User {
+  id: Int!
+  name: String!
+}
+
+type Todo {
+  id: Int!
+  title: String!
+  state: State!
+  author: User!
+  tags: [String!]!
+}
+
+input NewTodoInput {
+  title: String!
+  tags: [String!]!
+}
+
+{"data":{"todo":{"title":"tea"}}}
+{"data":{"todos":[{"id":1},{"id":2},{"id":3}]}}

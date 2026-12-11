@@ -333,7 +333,7 @@ trait Shop {
 }
 ```
 
-Status: not yet. The `graphql` package is Phase 2, step 10 of the [roadmap](roadmap.md).
+Status: a `shared class` marked `@GraphQL` (which imports `graphql`, `json` and `http`) gets `execute(query, variables, operationName)`, `graphqlRouter(path = "/graphql")` serving POST and GET requests, and a static `graphqlSchema()`, and `dovy doc --graphql` writes the schema of every such class (`run/graphql.dovy`). Its `@Query` and `@Mutation` methods are the root fields; arguments are read from the query by their types, with the methods' defaults; documents are read with operations, aliases, variables and their defaults, fragments, inline fragments, `@skip` and `@include`; results are written with only the selected fields by compile-time reflection, `__typename` included; an `Err` of `graphql.GraphQLFailure` gives its message and path, any other error "internal error". The schema comes from the types: values and classes are object types (input types `<Name>Input` as arguments), enums are enums, `T?` is nullable, lists are lists, maps are a `JSON` scalar. Not yet: `@Derive(GraphQL)` as the only way in (any type is accepted), interfaces and unions, `@Field(of = T)` and `@Batch`, constraints on arguments, depth and cost limits, persisted queries, introspection, descriptions from comments, subscriptions (which wait for `Seq`), and typed clients.
 
 ### gRPC
 

@@ -3510,6 +3510,13 @@ pub annotation Body on Parameter
 /// (24.5).
 pub annotation HttpClient on Type
 
+/// GraphQL (24.5): a `shared class` whose `@Query` and `@Mutation` methods
+/// are the root fields of a schema the `graphql` package serves.
+pub annotation GraphQL on Type
+
+/// A mutation field of a `@GraphQL` class.
+pub annotation Mutation on Function
+
 /// Databases (24.6): a trait whose class `<Trait>Impl(db)` is generated
 /// over the `sql` package.
 pub annotation Repository on Type

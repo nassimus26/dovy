@@ -124,6 +124,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("net.tls", "net/tls/tls.dovy", include_str!("../../../std/net/tls/tls.dovy")),
     ("net.tls", "net/tls/quic_handshake.dovy", include_str!("../../../std/net/tls/quic_handshake.dovy")),
     ("net.quic", "net/quic/quic.dovy", include_str!("../../../std/net/quic/quic.dovy")),
+    ("graphql", "graphql/graphql.dovy", include_str!("../../../std/graphql/graphql.dovy")),
     ("grpc", "grpc/grpc.dovy", include_str!("../../../std/grpc/grpc.dovy")),
     ("grpc", "grpc/proto.dovy", include_str!("../../../std/grpc/proto.dovy")),
     ("sql", "sql/sql.dovy", include_str!("../../../std/sql/sql.dovy")),
