@@ -11,6 +11,7 @@ mod loaded;
 mod pattern;
 mod reflect;
 mod remote;
+pub(crate) use remote::remote_dispatch;
 mod select;
 mod sqlq;
 mod supers;
@@ -4816,6 +4817,13 @@ impl<'a> BodyCk<'a> {
             && self.extensions_for(rt, &name).is_empty()
         {
             return self.dyn_call(recv, &name, args, range);
+        }
+        if name == "run"
+            && self.is_cluster(rt)
+            && let Some((adt, _)) = self.cx.hir.adt_of(rt)
+            && let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get("run").copied()
+        {
+            return self.remote_task(recv, f, name_range, args, range, expect);
         }
         if let Some(target) = self.remote_target(rt)
             && let Some((adt, _)) = self.cx.hir.adt_of(rt)

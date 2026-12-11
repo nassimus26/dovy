@@ -370,6 +370,13 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         handlers[name] = Handler(run)
     }
 
+    // Runs `body` on `target` and gives back its value (29.4). The
+    // compiler turns each call into a remote task: the block is the same
+    // on every node of the build, and what it captures is copied there,
+    // so it must be able to cross machines (29.3), as must its value.
+    pub fun run<T>(target: Node, body: () -> T): Result<T, RemoteError> =
+        Err(RemoteError(RemoteErrorKind.Rejected, target, "a remote task is compiled where it is called"))
+
     // Stops serving `name`: later calls fail with `Gone`.
     pub fun unhandle(name: String): Unit {
         _ = handlers.remove(name)
@@ -600,6 +607,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             merge(r.payload)
             Ok(table())
         }
+        handle("cluster.task") { r -> runTaskMessage(r.payload) }
         handle("cluster.has") { r -> Ok((if serves(r.payload.decodeUtf8() ?? "") { "yes" } else { "no" }).bytes()) }
         handle("cluster.pingReq") { r -> Ok(pingFor(r.payload.decodeUtf8() ?? "")) }
         handle("cluster.leave") { r ->

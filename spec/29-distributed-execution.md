@@ -127,6 +127,8 @@ scope.spawn(on = cluster.least(Load.Cpu)) {
 - **Failures.** A bug in a remote task, `fail(...)`, comes back as `RemoteError.Failed`, carrying the message and the remote stack trace. The caller decides: `?` passes it on as an error, and `.orFail()` turns it back into a failure of the calling fiber.
 - `parMap(on = placement)` and `race(on = ...)` are the distributed forms of the helpers of 11.2.
 
+**Status (2026-12-11).** `on.run(node) { ... }` is in: `on` is the calling node's `Cluster` handle (there is no current node to read it from), and the block, written at the call, becomes an entry point of its own made by the compiler, the same on every node of one build. What the block captures is copied to `node` in the binary format of 29.3, and its value comes back as `Result<T, RemoteError>`; capturing `self`, an object or a `var`, or returning a type that cannot cross machines, is a compile error at the call. The task runs on a fiber of `node`, with that node's disk in a simulation; a failure in it is `Failed` with its message, and a lost node `NodeLost` (`run/cluster_remote_tasks.dovy`). Not yet: `scope.spawn(on =)`, placements, leases and the cancellation protocol, travelling deadlines and context values, remote stack traces, and `parMap`/`race` on a cluster.
+
 ## 29.5 Remote objects
 
 A `shared class` instance can be published, which makes it callable from every node. This is how mutable state is shared between machines: each object lives on one node, its *home*, and other nodes send it calls. It is the actor model, written as an ordinary class.
