@@ -9,14 +9,15 @@
 //     let table = parquet.read(bytes, columns = ["country", "amount"])?
 //
 // A file is read whole from `Bytes`: its footer, then the pages of each
-// column asked for. Flat schemas are read, required and optional columns
-// of every physical type; columns inside groups or repeated are skipped
-// unless asked for by name, which is an error. Pages are data pages of
+// column asked for. Required and optional columns of every physical type
+// are read, at the top or inside groups (structs, named by their path,
+// `home.city`), and LIST columns of primitives; maps, lists of lists and
+// lists inside groups are skipped unless asked for by name, which is an
+// error. Pages are data pages of
 // version 1 or 2 and dictionary pages, encoded PLAIN, RLE_DICTIONARY
 // (PLAIN_DICTIONARY), RLE booleans, DELTA_BINARY_PACKED,
 // DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY or BYTE_STREAM_SPLIT, and
-// either uncompressed or compressed with Snappy, gzip or zstd (zstd is
-// read only). Written files have one data page per column of each row
+// either uncompressed or compressed with Snappy, gzip or zstd. Written files have one data page per column of each row
 // group, strings with few distinct values in a dictionary.
 
 import compress
@@ -46,7 +47,13 @@ pub enum ParquetType {
 // A column of the schema. A `repeated` column holds a list in each row
 // (Parquet's LIST), of elements of `kind` that may be null when
 // `elementOptional`; `optional` then says the list itself may be null.
-pub value Field(pub name: String, pub kind: ParquetType, pub optional: Bool = false, pub length: Int = 0, pub repeated: Bool = false, pub elementOptional: Bool = false)
+// A column of a group (a struct) is named by its path (`address.city`),
+// and `groups` says of each enclosing group, outermost first, whether it
+// may be null.
+pub value Field(pub name: String, pub kind: ParquetType, pub optional: Bool = false, pub length: Int = 0, pub repeated: Bool = false, pub elementOptional: Bool = false, pub groups: List<Bool> = []) {
+    // The definition level of a present value.
+    pub get maxDef: Int = groups.fold(0) { n, g -> if g { n + 1 } else { n } } + (if optional { 1 } else { 0 })
+}
 
 // The values of a column, one per row; a null row holds a zero, `false`
 // or an empty value here, and is marked in the column's `nulls`.
@@ -65,7 +72,9 @@ pub enum Values {
 // otherwise has a flag per value. In a repeated column the values are the
 // lists' elements one after the other, row `r`'s from `offsets[r]` until
 // `offsets[r + 1]`, and `listNulls` flags the rows whose list is null.
-pub value Column(pub field: Field, pub values: Values, pub nulls: List<Bool>, pub offsets: List<Int> = [], pub listNulls: List<Bool> = []) {
+// Under groups that may be null, `levels` has each row's definition
+// level: how many of the optional groups, then the value, are present.
+pub value Column(pub field: Field, pub values: Values, pub nulls: List<Bool>, pub offsets: List<Int> = [], pub listNulls: List<Bool> = [], pub levels: List<Int> = []) {
     // How many rows.
     pub get count: Int = if field.repeated { offsets.count - 1 } else { valueCount }
 
@@ -83,6 +92,23 @@ pub value Column(pub field: Field, pub values: Values, pub nulls: List<Bool>, pu
 
     // Whether row `r` is null: its value, or in a repeated column its list.
     pub fun isNullRow(r: Int): Bool = if field.repeated { listNulls.count > 0 and listNulls[r] } else { isNull(r) }
+
+    // Whether, in row `r`, the enclosing group `depth` (0 the outermost)
+    // is null.
+    pub fun isNullGroup(r: Int, depth: Int): Bool {
+        if depth >= field.groups.count or not field.groups[depth] or levels.count == 0 {
+            return false
+        }
+        var def = 0
+        var k = 0
+        while k <= depth {
+            if field.groups[k] {
+                def += 1
+            }
+            k += 1
+        }
+        return levels[r] < def
+    }
 }
 
 // Columns of the same number of rows.
@@ -236,48 +262,238 @@ pub fun rows<T>(table: Table): Result<List<T>, ParquetError> {
 // A file of the rows, a column per field: `Int` as Int64, `i32` as Int32,
 // `f64` and `f32` as Float64 and Float32, `String` and enums as text,
 // `Bytes` as binary, `Bool` as boolean, nullable fields as optional
-// columns, and a value of one field as that field.
+// columns, a value of one field as that field, a value of several as a
+// group of columns (`home.city`), and a `List` as a LIST column.
 pub fun encode<T>(items: List<T>, compression: Compression = Compression.Snappy, rowGroupRows: Int = 65536): Bytes =
     write(table(items), compression, rowGroupRows)
 
 // The table of the rows, as `encode` writes it.
 pub fun table<T>(items: List<T>): Table {
-    var out: List<Column> = []
-    comptime for f in T.fields {
-        let b = Builder(Field(f.name, kindOf<f.type>(), optionalOf<f.type>(), 0, repeatedOf<f.type>(), elementOptionalOf<f.type>()))
-        for x in items {
-            push(b, x.get(f))
-        }
-        out.add(b.column())
+    let builders = Builders()
+    groupBuilders<T>("", [], builders)
+    for x in items {
+        builders.at = 0
+        pushGroup(builders, x, 0)
     }
-    return Table(out)
+    return Table(builders.items.map { b -> b.column() })
+}
+
+// The builders of the columns of a row, in order, and the next to fill.
+class Builders {
+    internal var items = List<Builder>()
+    internal var at = 0
+
+    internal fun next(): Builder {
+        let b = items[at]
+        at += 1
+        return b
+    }
+}
+
+// Whether a field of type `T` is a group of columns: a value of more
+// than one field, or such a value made nullable.
+fun isGroup<T>(): Bool {
+    comptime if T.kind == Nullable {
+        return isGroup<T.inner>()
+    } else if T.kind == Value {
+        return T.fields.count > 1
+    } else {
+        return false
+    }
+}
+
+fun groupBuilders<T>(prefix: String, groups: List<Bool>, out: Builders) {
+    comptime for f in T.fields {
+        fieldBuilders<f.type>("$prefix${f.name}", groups, out)
+    }
+}
+
+fun fieldBuilders<T>(name: String, groups: List<Bool>, out: Builders) {
+    comptime if T.kind == Nullable {
+        nullableBuilders<T.inner>(name, groups, out)
+    } else if T.kind == Value and T.fields.count > 1 {
+        var inner = groups
+        inner.add(false)
+        groupBuilders<T>("$name.", inner, out)
+    } else {
+        leafBuilder<T>(name, groups, out)
+    }
+}
+
+fun nullableBuilders<T>(name: String, groups: List<Bool>, out: Builders) {
+    comptime if T.kind == Value and T.fields.count > 1 {
+        var inner = groups
+        inner.add(true)
+        groupBuilders<T>("$name.", inner, out)
+    } else {
+        leafBuilder<T?>(name, groups, out)
+    }
+}
+
+fun leafBuilder<T>(name: String, groups: List<Bool>, out: Builders) {
+    if groups.count > 0 and repeatedOf<T>() {
+        fail("parquet: `$name` is a list inside a group, which is not written yet")
+    }
+    out.items.add(Builder(Field(name, kindOf<T>(), optionalOf<T>(), 0, repeatedOf<T>(), elementOptionalOf<T>(), groups)))
+}
+
+// Adds the fields of `x`, `def` the definition level its groups reach.
+fun pushGroup<T>(bs: Builders, x: T, def: Int) {
+    comptime for f in T.fields {
+        pushField(bs, x.get(f), def)
+    }
+}
+
+fun pushField<T>(bs: Builders, x: T, def: Int) {
+    comptime if T.kind == Nullable {
+        pushNullable<T.inner>(bs, x, def)
+    } else if T.kind == Value and T.fields.count > 1 {
+        pushGroup(bs, x, def)
+    } else {
+        pushLeaf(bs, x, def)
+    }
+}
+
+fun pushNullable<T>(bs: Builders, x: T?, def: Int) {
+    comptime if T.kind == Value and T.fields.count > 1 {
+        if x == null {
+            nullGroup<T>(bs, def)
+        } else {
+            let inner: T = x
+            pushGroup(bs, inner, def + 1)
+        }
+    } else {
+        pushLeaf(bs, x, def)
+    }
+}
+
+fun pushLeaf<T>(bs: Builders, x: T, def: Int) {
+    let b = bs.next()
+    push(b, x)
+    if b.keepsLevels {
+        b.levels.add(if b.nulls[b.nulls.count - 1] { def } else { def + (if b.field.optional { 1 } else { 0 }) })
+    }
+}
+
+// Adds nulls for the columns of a group that is null.
+fun nullGroup<T>(bs: Builders, def: Int) {
+    comptime for f in T.fields {
+        nullField<f.type>(bs, def)
+    }
+}
+
+fun nullField<T>(bs: Builders, def: Int) {
+    comptime if T.kind == Nullable {
+        nullField<T.inner>(bs, def)
+    } else if T.kind == Value and T.fields.count > 1 {
+        nullGroup<T>(bs, def)
+    } else {
+        let b = bs.next()
+        b.addNull()
+        if b.keepsLevels {
+            b.levels.add(def)
+        }
+    }
+}
+
+// The names of the columns `T` is read from: its fields', and the paths
+// of its groups' columns.
+fun leafNames<T>(prefix: String, out: Names) {
+    comptime for f in T.fields {
+        fieldLeafNames<f.type>("$prefix${f.name}", out)
+    }
+}
+
+class Names {
+    internal var items = List<String>()
+}
+
+fun fieldLeafNames<T>(name: String, out: Names) {
+    comptime if T.kind == Nullable {
+        fieldLeafNames<T.inner>(name, out)
+    } else if T.kind == Value and T.fields.count > 1 {
+        leafNames<T>("$name.", out)
+    } else {
+        out.items.add(name)
+    }
 }
 
 fun fieldNames<T>(): List<String> {
-    var out: List<String> = []
-    comptime for f in T.fields {
-        out.add(f.name)
-    }
-    return out
+    let out = Names()
+    leafNames<T>("", out)
+    return out.items
 }
 
-fun row<T>(table: Table, index: Map<String, Int>, r: Int): Result<T, ParquetError> {
+fun row<T>(table: Table, index: Map<String, Int>, r: Int): Result<T, ParquetError> = groupValue<T>(table, index, "", 0, r)
+
+// Row `r` of the group of columns under `prefix` as a `T`, `depth` the
+// group's place among the groups of its columns.
+fun groupValue<T>(table: Table, index: Map<String, Int>, prefix: String, depth: Int, r: Int): Result<T, ParquetError> {
     return Ok(T.construct { f ->
-        let at = index[f.name] ?? -1
-        if at < 0 {
-            comptime if f.hasDefault {
-                f.default
+        let name = "$prefix${f.name}"
+        comptime if f.hasDefault {
+            if hasColumns(index, name) {
+                fieldValue<f.type>(table, index, name, depth, r)?
             } else {
-                comptime if f.type.kind == Nullable {
-                    null
-                } else {
-                    return Err(ParquetError("no column `${f.name}`"))
-                }
+                f.default
             }
         } else {
-            cell(table.columns[at], r)?
+            fieldValue<f.type>(table, index, name, depth, r)?
         }
     })
+}
+
+fun hasColumns(index: Map<String, Int>, name: String): Bool {
+    if index[name] != null {
+        return true
+    }
+    for k in index.keys {
+        if k.startsWith("$name.") {
+            return true
+        }
+    }
+    return false
+}
+
+fun fieldValue<T>(table: Table, index: Map<String, Int>, name: String, depth: Int, r: Int): Result<T, ParquetError> {
+    comptime if T.kind == Nullable {
+        return nullableValue<T.inner>(table, index, name, depth, r)
+    } else if T.kind == Value and T.fields.count > 1 {
+        return groupValue(table, index, "$name.", depth + 1, r)
+    } else {
+        return leafValue<T>(table, index, name, r)
+    }
+}
+
+fun nullableValue<T>(table: Table, index: Map<String, Int>, name: String, depth: Int, r: Int): Result<T?, ParquetError> {
+    comptime if T.kind == Value and T.fields.count > 1 {
+        var first = -1
+        for k in index.keys {
+            let at = index[k] ?? -1
+            if k.startsWith("$name.") and (first < 0 or at < first) {
+                first = at
+            }
+        }
+        if first < 0 or table.columns[first].isNullGroup(r, depth) {
+            return Ok(null)
+        }
+        let inner: T = groupValue(table, index, "$name.", depth + 1, r)?
+        return Ok(inner)
+    } else {
+        return leafValue<T?>(table, index, name, r)
+    }
+}
+
+fun leafValue<T>(table: Table, index: Map<String, Int>, name: String, r: Int): Result<T, ParquetError> {
+    let at = index[name] ?? -1
+    if at < 0 {
+        comptime if T.kind == Nullable {
+            return Ok(null)
+        } else {
+            return Err(ParquetError("no column `$name`"))
+        }
+    }
+    return cell(table.columns[at], r)
 }
 
 // Row `r` of a column as a `T`.
@@ -516,6 +732,8 @@ fun familyOf(kind: ParquetType): Int = match kind {
 }
 
 class Builder(internal let field: Field) {
+    internal var levels = List<Int>()
+    internal let keepsLevels = field.groups.contains(true)
     internal var offsets = List<Int>()
     internal var listNulls = List<Bool>()
     internal var anyListNull = false
@@ -596,7 +814,7 @@ class Builder(internal let field: Field) {
             ends.add(nulls.count)
             return Column(field, values, if anyNull { nulls } else { [] }, ends, if anyListNull { listNulls } else { [] })
         }
-        return Column(field, values, if anyNull { nulls } else { [] })
+        return Column(field, values, if anyNull { nulls } else { [] }, [], [], levels)
     }
 }
 
@@ -680,6 +898,9 @@ fun walk(schema: List<Thrift>, at: Int, nested: Bool, depth: Int, leaves: Leaves
                 leaves.items.add(found.leaf)
                 return Ok(found.next)
             }
+            if repetition != 2 and plainGroup(schema, at, 0)? {
+                return walkGroup(schema, at, "", [], 0, leaves)
+            }
         }
         var next = at + 1
         var c = 0
@@ -702,6 +923,67 @@ fun walk(schema: List<Thrift>, at: Int, nested: Bool, depth: Int, leaves: Leaves
 }
 
 value Listed(leaf: Leaf, next: Int)
+
+// Whether the group at `at` holds only groups and primitives, none
+// repeated or annotated as a list or map.
+fun plainGroup(schema: List<Thrift>, at: Int, depth: Int): Result<Bool, ParquetError> {
+    return Ok(plainEnd(schema, at, depth)? >= 0)
+}
+
+// The index after the plain subtree at `at`, or -1 when it is not plain.
+fun plainEnd(schema: List<Thrift>, at: Int, depth: Int): Result<Int, ParquetError> {
+    if at >= schema.count or depth > 64 {
+        return Err(ParquetError("the schema's element counts do not add up"))
+    }
+    let e = tstruct(schema[at])
+    if (tint(e, 3) ?? 0) == 2 {
+        return Ok(-1)
+    }
+    let children = tint(e, 5) ?? 0
+    if children == 0 {
+        return Ok(at + 1)
+    }
+    let converted = tint(e, 6) ?? -1
+    let logical = tstruct(e[10] ?? Thrift.TStruct(Map()))
+    if converted == 1 or converted == 2 or converted == 3 or logical[2] != null or logical[3] != null {
+        return Ok(-1)
+    }
+    var next = at + 1
+    var c = 0
+    while c < children {
+        next = plainEnd(schema, next, depth + 1)?
+        if next < 0 {
+            return Ok(-1)
+        }
+        c += 1
+    }
+    return Ok(next)
+}
+
+// The leaves of the plain group or primitive at `at`, named by their path
+// under `prefix`, `groups` the optional flags of the groups around it and
+// `def` how many of them are optional.
+fun walkGroup(schema: List<Thrift>, at: Int, prefix: String, groups: List<Bool>, def: Int, leaves: Leaves): Result<Int, ParquetError> {
+    let e = tstruct(schema[at])
+    let optional = (tint(e, 3) ?? 0) == 1
+    let name = prefix + (tbinary(e, 4)?.decodeUtf8() ?? "")
+    let children = tint(e, 5) ?? 0
+    let below = def + (if optional { 1 } else { 0 })
+    if children == 0 {
+        let f = leafField(e, name, optional, false, false, groups)?
+        leaves.items.add(Leaf(f, false, below, tint(e, 1) ?? -1))
+        return Ok(at + 1)
+    }
+    var inner = groups
+    inner.add(optional)
+    var next = at + 1
+    var c = 0
+    while c < children {
+        next = walkGroup(schema, next, "$name.", inner, below, leaves)?
+        c += 1
+    }
+    return Ok(next)
+}
 
 // The leaf of a top-level LIST group of primitives at `at` (three levels,
 // or two when the repeated field is the element), or null.
@@ -738,7 +1020,7 @@ fun listColumn(schema: List<Thrift>, at: Int, e: Map<Int, Thrift>, name: String,
 }
 
 // The field of primitive schema element `e`, named `name`.
-fun leafField(e: Map<Int, Thrift>, name: String, optional: Bool, repeated: Bool, elementOptional: Bool): Result<Field, ParquetError> {
+fun leafField(e: Map<Int, Thrift>, name: String, optional: Bool, repeated: Bool, elementOptional: Bool, groups: List<Bool> = []): Result<Field, ParquetError> {
     let physical = tint(e, 1) ?? -1
     let converted = tint(e, 6) ?? -1
     let logical = tstruct(e[10] ?? Thrift.TStruct(Map()))
@@ -762,7 +1044,7 @@ fun leafField(e: Map<Int, Thrift>, name: String, optional: Bool, repeated: Bool,
     } else {
         return Err(ParquetError("column `$name` has unknown type $physical"))
     }
-    return Ok(Field(name, kind, optional, tint(e, 2) ?? 0, repeated, elementOptional))
+    return Ok(Field(name, kind, optional, tint(e, 2) ?? 0, repeated, elementOptional, groups))
 }
 
 // ---------------------------------------------------------------------
@@ -984,6 +1266,9 @@ fun values(r: Cursor, leaf: Leaf, encoding: Int, n: Int, given: Levels, dictiona
                 k += 1
             } else {
                 into.addNull()
+            }
+            if into.keepsLevels {
+                into.levels.add(l)
             }
         }
     }

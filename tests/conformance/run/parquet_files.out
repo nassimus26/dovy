@@ -20,6 +20,12 @@ lists Snappy true [id:false:false:false, tags:true:false:false, scores:true:true
 lists Gzip true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
 lists Zstd true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
 [] null, [red] [-7], [red, tag2] [-7, -5], [red, tag3, red] null, [] [null, -3, 1, 5], [red] []
+groups Uncompressed true
+groups Zstd true
+[id[], name[], home.city[true], home.at.x[true, true], home.at.y[true, true]?, home.zip[true]?, work.city[false], work.at.x[false, true], work.at.y[false, true]?, work.zip[false]?]
+null, Address(city=c1, at=Point(x=1, y=0.5), zip=75001), Address(city=c2, at=Point(x=2, y=1), zip=null), Address(city=c3, at=null, zip=75003)
+300 Slim(id=1, home=Address(city=c1, at=Point(x=1, y=0.5), zip=75001))
+[0, 3, 3, 1, 2, 0] true true false
 parquet: not a Parquet file
 parquet: no column `nope`
 parquet: no row group 5: the file has 1
