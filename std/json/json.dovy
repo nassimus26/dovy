@@ -282,6 +282,21 @@ internal class Parser(text: String) {
 
     internal fun string(): Result<String, DecodeError> {
         i += 1
+        // Most strings have no escape: they are one piece of the text.
+        let first = i
+        while i < bytes.count {
+            let b = bytes[i]
+            if b == u8(34) {
+                let plain = text.__slice(first, i)
+                i += 1
+                return Ok(plain)
+            }
+            if b == u8(92) or b < u8(32) {
+                break
+            }
+            i += 1
+        }
+        i = first
         let out = StringBuilder()
         var run = i
         while i < bytes.count {
@@ -387,6 +402,16 @@ internal class Parser(text: String) {
             if i == e {
                 return Err(fail("expected a digit in the exponent"))
             }
+        }
+        if whole and i - digits <= 18 {
+            // Too few digits to leave `Int`: read where they are.
+            var n = 0
+            var k = digits
+            while k < i {
+                n = n * 10 + (Int(bytes[k]) - 48)
+                k += 1
+            }
+            return Ok(JsonValue.Integer(if digits > start { -n } else { n }))
         }
         let written = text.slice(StrIndex(start), StrIndex(i))
         if whole {
@@ -669,6 +694,22 @@ fun newline(out: StringBuilder, pretty: Bool, depth: Int) {
 
 fun quote(s: String, out: StringBuilder) {
     out.append("\"")
+    // Most strings need no escape: they are written whole.
+    var plain = true
+    var k = 0
+    while k < s.byteCount {
+        let b = s.__byte(k)
+        if b < 32 or b == 34 or b == 92 {
+            plain = false
+            break
+        }
+        k += 1
+    }
+    if plain {
+        out.append(s)
+        out.append("\"")
+        return
+    }
     for c in s.chars() {
         let n = Int(c)
         if c == '"' {
