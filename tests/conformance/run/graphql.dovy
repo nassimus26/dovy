@@ -21,6 +21,12 @@ value User(pub id: Int, pub name: String)
 
 value Todo(pub id: Int, pub title: String, pub state: State, pub author: User, pub tags: List<String> = [])
 
+// A sum type is a union.
+enum Hit {
+    TodoHit(todo: Todo)
+    UserHit(user: User)
+}
+
 value NewTodo(pub title: String, pub tags: List<String> = [])
 
 @GraphQL
@@ -73,6 +79,10 @@ shared class TodoGraph() {
     }
 
     @Query
+    fun search(text: String): List<Hit> =
+        [Hit.TodoHit(items[0]), Hit.UserHit(User(7, "ana"))]
+
+    @Query
     fun batchCount(): Int = batches
 
     @Mutation
@@ -99,6 +109,7 @@ fun main(): Result<Unit, HttpError> {
     show(g.execute("{ todos { nope } }"))
     show(g.execute("{ todos { id owner { name } shout(times: 2) } }"))
     show(g.execute("{ batchCount todo(id: 1) { shout(times: -1) } }"))
+    show(g.execute("{ search(text: \"a\") { __typename ... on Todo { title } ... on User { name } } }"))
     show(g.execute("{ todos { id }"))
     show(g.execute("{ todos { author { name } } }", maxDepth = 2))
     show(g.execute("{ a: todos { id } b: todos { id } }", maxCost = 3))

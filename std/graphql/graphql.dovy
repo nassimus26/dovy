@@ -568,7 +568,27 @@ pub fun select<T>(x: T, sel: List<GField>, path: String, pending: Pending? = nul
         }
         let inner: T.inner = x
         return select(inner, sel, path, pending)
-    } else if T.kind == Primitive or T.kind == Enum or T.name == "Map" or T.name == "JsonValue" {
+    } else if T.kind == Enum {
+        // A sum type is a union: each variant holds one object, written as
+        // that object.
+        comptime for v in T.variants {
+            comptime if v.hasFields {
+                if x.isVariant(v) {
+                    comptime for f in v.fields {
+                        return select(x.get(f), sel, path, pending)
+                    }
+                }
+            } else {
+                if x.isVariant(v) {
+                    if not sel.isEmpty {
+                        return Err(GraphQLFailure("a `${T.name}` has no fields to select", path))
+                    }
+                    return Ok(JsonValue.Str(v.name))
+                }
+            }
+        }
+        return Err(GraphQLFailure("a `${T.name}` of no variant", path))
+    } else if T.kind == Primitive or T.name == "Map" or T.name == "JsonValue" {
         if not sel.isEmpty {
             return Err(GraphQLFailure("a `${T.name}` has no fields to select", path))
         }
@@ -787,10 +807,21 @@ internal fun refOf<T>(b: SchemaBuilder, input: Bool): String {
     } else if T.kind == Enum {
         if b.claim(T.name) {
             var names = List<String>()
+            var members = List<String>()
             comptime for v in T.variants {
                 names.add("  ${v.name}")
+                comptime if v.hasFields {
+                    comptime for f in v.fields {
+                        let r = refOf<f.type>(b, input)
+                        members.add(r.__slice(0, r.byteCount - 1))
+                    }
+                }
             }
-            b.types.add("enum ${T.name} {\n${names.join("\n")}\n}\n")
+            if members.isEmpty {
+                b.types.add("enum ${T.name} {\n${names.join("\n")}\n}\n")
+            } else {
+                b.types.add("union ${T.name} = ${members.join(" | ")}\n")
+            }
         }
         return "${T.name}!"
     } else if T.kind == Value or T.kind == Class {
@@ -923,6 +954,8 @@ pub fun schemaOf(sdl: String): ISchema {
                 namedKinds.set(words[1], "INPUT_OBJECT")
             } else if words[0] == "enum" {
                 namedKinds.set(words[1], "ENUM")
+            } else if words[0] == "union" {
+                namedKinds.set(words[1], "UNION")
             }
         }
     }
@@ -937,6 +970,10 @@ pub fun schemaOf(sdl: String): ISchema {
     for line in sdl.split("\n") {
         if line.startsWith("scalar ") {
             types.add(IType("SCALAR", name = line.__slice(7, line.byteCount).trim()))
+        } else if line.startsWith("union ") {
+            let eq = line.__find(" = ", 0)
+            let members = line.__slice(eq + 3, line.byteCount).split(" | ").map { m -> IType("OBJECT", name = m.trim()) }
+            types.add(IType("UNION", name = line.__slice(6, eq).trim(), possibleTypes = members))
         } else if line.endsWith("{") {
             head = line.split(" ")
             body = List<String>()
