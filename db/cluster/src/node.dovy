@@ -59,9 +59,9 @@ internal value SpanIntent(anchor: Int, wall: Int, spans: List<SpanMark>)
 internal value ScanRequest(range: Int, start: Bytes, end: Bytes?)
 
 // A table scan run on a range's leader: the table, and what to keep.
-internal value TableScanRequest(range: Int, start: Bytes, end: Bytes?, name: String, columns: List<Column>, storage: Storage, select: List<Int>?, ranges: List<Range>)
+internal value TableScanRequest(range: Int, start: Bytes, end: Bytes?, name: String, columns: List<Column>, storage: Storage, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery? = null)
 
-internal value TableScanReply(leader: Int, served: Bool, rows: List<Row>, stats: ScanStats, at: Int, error: String = "")
+internal value TableScanReply(leader: Int, served: Bool, rows: List<Row>, stats: ScanStats, at: Int, error: String = "", groups: List<AggGroup> = [])
 
 internal value ScanReply(leader: Int, served: Bool, keys: List<Bytes>, values: List<Bytes>, at: Int, error: String = "")
 
@@ -433,7 +433,18 @@ pub shared class ClusterDatabase(
         let base = baseOf(t, req.range).ok() ?? 0
         let at = base + (if applied.count == 8 { fixed8At(applied, 0) } else { 0 })
         let view = RangeView(t, req.start, req.end)
-        let got = Table(req.name, req.columns, req.storage).scan(view, req.select, req.ranges)
+        let table = Table(req.name, req.columns, req.storage)
+        let query = req.aggregate
+        if query != null {
+            // Folded here: only the range's partial groups go back.
+            let folded = table.aggregate(view, query, req.ranges)
+            t.rollback()
+            return Ok(binary.encode(match folded {
+                Ok(groups) -> TableScanReply(id, true, [], none, at, groups = groups)
+                Err(e) -> TableScanReply(id, true, [], none, 0, e.message)
+            }))
+        }
+        let got = table.scan(view, req.select, req.ranges)
         t.rollback()
         return Ok(binary.encode(match got {
             Ok(v) -> TableScanReply(id, true, v.0, v.1, at)

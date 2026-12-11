@@ -503,6 +503,121 @@ internal fun aggregate(name: String, args: List<Expr>, star: Bool, rows: List<Li
     return Ok(Datum.F(fsum / f64(values.count)))
 }
 
+// A grouped query over one table that the store folds where the rows are:
+// its groups, and the aggregate calls each `AggSpec` stands for (`avg`
+// is a sum read as an average).
+internal value AggPlan(query: AggQuery, calls: List<String>, averages: List<Bool>, groups: List<AggGroup>)
+
+internal fun callKey(name: String, args: List<Expr>, star: Bool): String {
+    if star {
+        return "$name(*)"
+    }
+    return match args[0] {
+        Expr.Col(t, n) -> "$name($t.$n)"
+        else -> ""
+    }
+}
+
+// `e` with each aggregate call replaced by its value in `values`.
+internal fun folded(e: Expr, values: Map<String, Datum>): Expr = match e {
+    Expr.Call(name, args, star) -> {
+        if AGGREGATES.contains(name) {
+            Expr.Lit(values[callKey(name, args, star)] ?? Datum.Null)
+        } else {
+            Expr.Call(name, args.map({ folded(it, values) }), star)
+        }
+    }
+    Expr.Op(op, args) -> Expr.Op(op, args.map({ folded(it, values) }))
+    else -> e
+}
+
+// Collect the aggregate calls of `e` into `specs`, and say whether every
+// one can be folded by the store: `count(*)`, or count, sum, avg, min or
+// max of a column (sum and avg of a number), with any other column read
+// outside them one of the groups' columns. `strict` is false where a
+// name may be an output column (ORDER BY).
+internal fun foldable(e: Expr, tbl: Table, alias: String, groupBy: List<Int>, strict: Bool, specs: inout List<AggSpec>, calls: inout List<String>, averages: inout List<Bool>): Bool {
+    match e {
+        Expr.Call(name, args, star) -> {
+            if not AGGREGATES.contains(name) {
+                for a in args {
+                    if not foldable(a, tbl, alias, groupBy, strict, &specs, &calls, &averages) {
+                        return false
+                    }
+                }
+                return true
+            }
+            if star {
+                if name != "count" {
+                    return false
+                }
+                if not calls.contains("count(*)") {
+                    specs.add(AggSpec(AggKind.CountAll))
+                    calls.add("count(*)")
+                    averages.add(false)
+                }
+                return true
+            }
+            if args.count != 1 {
+                return false
+            }
+            let c = columnOf(args[0], tbl, alias) ?? return false
+            let type = tbl.columns[c].type
+            let numeric = type == ColumnType.Integer or type == ColumnType.Float
+            let kind = if name == "count" { AggKind.Count } else if name == "min" { AggKind.Min } else if name == "max" { AggKind.Max } else { AggKind.Sum }
+            if kind == AggKind.Sum and not numeric {
+                return false
+            }
+            let key = callKey(name, args, star)
+            if key == "" {
+                return false
+            }
+            if not calls.contains(key) {
+                specs.add(AggSpec(kind, c))
+                calls.add(key)
+                averages.add(name == "avg")
+            }
+            return true
+        }
+        Expr.Op(_, args) -> {
+            for a in args {
+                if not foldable(a, tbl, alias, groupBy, strict, &specs, &calls, &averages) {
+                    return false
+                }
+            }
+            return true
+        }
+        Expr.Col(t, n) -> {
+            let c = columnOf(e, tbl, alias)
+            if c != null {
+                return groupBy.contains(c)
+            }
+            return not strict and t == ""
+        }
+        else -> return true
+    }
+}
+
+// A filter every row that passes the scan's ranges passes too: a
+// conjunction of `column = v`, `<=`, `>=` and `between`.
+internal fun exactRanges(filter: Expr?, tbl: Table, alias: String, params: List<Datum>): List<Range>? {
+    var out = List<Range>()
+    let f = filter ?? return out
+    var conjuncts = List<Expr>()
+    flatten(f, &conjuncts)
+    for c in conjuncts {
+        let exact = match c {
+            Expr.Op(op, _) -> op == "=" or op == "<=" or op == ">=" or op == "between"
+            else -> false
+        }
+        if not exact {
+            return null
+        }
+        out.add(rangeOf(c, tbl, alias, params) ?? return null)
+    }
+    return out
+}
+
 // The name a select item is shown under.
 internal fun label(item: SelectItem): String {
     if item.alias != "" {
@@ -1196,7 +1311,58 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         return Scope(names)
     }
 
+    // The groups of `s`, folded by the store, when `s` groups the rows of
+    // one table by its columns and every aggregate and filter can be
+    // folded there; null otherwise.
+    internal fun aggregatePlan(t: any StoreTxn, s: Select, params: List<Datum>): Result<AggPlan?, SqlError> {
+        let from = s.from ?? return Ok(null)
+        if s.fromArgs != null or not s.joins.isEmpty or s.lock != null {
+            return Ok(null)
+        }
+        var grouped = not s.groupBy.isEmpty or s.having != null
+        for item in s.items {
+            if item.star != null {
+                return Ok(null)
+            }
+            let e = item.expr
+            if e != null and hasAggregate(e) {
+                grouped = true
+            }
+        }
+        if not grouped or (collectionNamed(t, from)?) != null {
+            return Ok(null)
+        }
+        let tbl = tableNamed(t, from)?
+        var groupBy = List<Int>()
+        for g in s.groupBy {
+            groupBy.add(columnOf(g, tbl, s.alias) ?? return Ok(null))
+        }
+        let ranges = exactRanges(s.filter, tbl, s.alias, params) ?? return Ok(null)
+        var specs = List<AggSpec>()
+        var calls = List<String>()
+        var averages = List<Bool>()
+        var exprs = List<(Expr, Bool)>()
+        for item in s.items {
+            exprs.add((item.expr ?? Expr.Lit(Datum.Null), true))
+        }
+        let having = s.having
+        if having != null {
+            exprs.add((having, true))
+        }
+        for o in s.orderBy {
+            exprs.add((o.expr, false))
+        }
+        for (e, strict) in exprs {
+            if not foldable(e, tbl, s.alias, groupBy, strict, &specs, &calls, &averages) {
+                return Ok(null)
+            }
+        }
+        let query = AggQuery(groupBy, specs)
+        return Ok(AggPlan(query, calls, averages, lift(tbl.aggregate(t, query, ranges))?))
+    }
+
     internal fun query(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
+        let plan = aggregatePlan(t, s, params)?
         var names = List<(String, String)>()
         var types = List<ColumnType>()
         var rows = List<List<Datum>>()
@@ -1243,7 +1409,9 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             // The index and chunk statistics apply only without joins,
             // where the filter names this table alone.
             let pushed = if s.joins.isEmpty { s.filter } else { null }
-            for r in candidates(t, tbl, from, s.alias, pushed, params)? {
+            // A plan folded the rows already.
+            let scanned = if plan == null { candidates(t, tbl, from, s.alias, pushed, params)? } else { [] }
+            for r in scanned {
                 rows.add(r.values)
                 ids.add(r.id)
             }
@@ -1364,7 +1532,40 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         if lock != null and (grouped or s.distinct) {
             return Err(SqlError("FOR UPDATE is not allowed with GROUP BY, DISTINCT or aggregate functions", "0A000"))
         }
-        if grouped {
+        if plan != null {
+            var groups = plan.groups
+            if groups.isEmpty and s.groupBy.isEmpty {
+                var none = List<AggState>()
+                for _ in plan.query.specs {
+                    none.add(AggState())
+                }
+                groups.add(AggGroup([], none))
+            }
+            for g in groups {
+                var first = nulls(names.count)
+                for (i, c) in plan.query.groupBy.indexed() {
+                    first[c] = g.key[i]
+                }
+                var values = Map<String, Datum>()
+                for (i, spec) in plan.query.specs.indexed() {
+                    values[plan.calls[i]] = if plan.averages[i] { g.states[i].average() } else { g.states[i].result(spec.kind) }
+                }
+                let having = s.having
+                if having != null and not truth(eval(folded(having, values), first, scope, params, [])?) {
+                    continue
+                }
+                var out = List<Datum>()
+                for item in items {
+                    out.add(eval(folded(item.expr ?? Expr.Lit(Datum.Null), values), first, scope, params, [])?)
+                }
+                output.add(out)
+                var keys = List<Datum>()
+                for o in s.orderBy {
+                    keys.add(orderValue(folded(o.expr, values), items, out, first, scope, params, [])?)
+                }
+                sortKeys.add(keys)
+            }
+        } else if grouped {
             // Groups in the order they first appear, found through buckets
             // of a hash of their key; each group's rows grow in place.
             var keys = List<List<Datum>>()
