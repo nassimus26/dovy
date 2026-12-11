@@ -129,6 +129,20 @@ shared class RangeState() {
     internal fun reached(range: Int, index: Int, vote: Bool) {
         applied[range] = index
         votes["$range/$index"] = vote
+        // Only the node that proposed an entry takes its vote: drop the
+        // ones nobody took, long applied.
+        if votes.count > 8192 {
+            var keep = Map<String, Bool>()
+            for (k, v) in votes {
+                let parts = k.split("/")
+                let r = parts[0].toInt() ?? 0
+                let i = parts[1].toInt() ?? 0
+                if i + 1024 > (applied[r] ?? 0) {
+                    keep[k] = v
+                }
+            }
+            votes = keep
+        }
     }
 
     internal fun setApplied(range: Int, index: Int) {
@@ -140,7 +154,9 @@ shared class RangeState() {
         waitUntil { (applied[range] ?? 0) >= index }
     }
 
-    internal fun takeVote(range: Int, index: Int): Bool = votes.remove("$range/$index") ?? false
+    // The vote of entry `index` of `range`, null when this node never
+    // applied it itself (it copied the range past it from another).
+    internal fun takeVote(range: Int, index: Int): Bool? = votes.remove("$range/$index")
 }
 
 // The leader each range last named, so calls go to it first.
@@ -446,6 +462,11 @@ pub shared class ClusterDatabase(
         if not (layout().range(req.range)?.holds(req.key) ?? false) {
             return Ok(binary.encode(GetReply(id, true, false, Bytes.empty(), 0, MOVED)))
         }
+        // Another transaction's intent on the key: its outcome may already
+        // be decided on its anchor, and then the read must see it.
+        if not settle(req.range, req.key) {
+            return Ok(binary.encode(GetReply(id, true, false, Bytes.empty(), 0, PENDING)))
+        }
         let t = local.begin(Isolation.ReadCommitted)
         let got = t.get(dataKey(req.key))
         t.rollback()
@@ -552,8 +573,18 @@ pub shared class ClusterDatabase(
         if p.error != null {
             return Ok(binary.encode(VoteReply(status.leader, false, false, p.error ?? "")))
         }
-        state.waitFor(req.range, p.index)
-        return Ok(binary.encode(VoteReply(id, true, state.takeVote(req.range, p.index))))
+        // A node taken out of the range never applies the entry: no wait
+        // without end.
+        if timeout(limit, { state.waitFor(req.range, p.index) }) == null {
+            return Ok(binary.encode(VoteReply(id, true, false, "the entry was not applied here in time", unknown = true)))
+        }
+        // This node may have copied the range past the entry instead of
+        // applying it, and then does not know the vote: the outcome is
+        // unknown to the caller rather than guessed. (A guessed "no" on an
+        // anchor's commit decision made the coordinator abort the other
+        // ranges of a transaction the anchor had committed.)
+        let vote = state.takeVote(req.range, p.index) ?? return Ok(binary.encode(VoteReply(id, true, false, "the entry's vote is not known here", unknown = true)))
+        return Ok(binary.encode(VoteReply(id, true, vote)))
     }
 
     internal fun serveStatus(r: Request): Result<Bytes, String> {
@@ -570,6 +601,27 @@ pub shared class ClusterDatabase(
             Err(_) -> return Ok(binary.encode(StatusReply(id, false, "")))
         }
         return Ok(binary.encode(StatusReply(id, true, state)))
+    }
+
+    // Settles another transaction's intent on `key` in `range`, which this
+    // node leads, from the outcome on its anchor; false while that
+    // transaction is still undecided there, or the anchor cannot be asked.
+    internal fun settle(range: Int, key: Bytes): Bool {
+        let t = local.begin(Isolation.ReadCommitted)
+        let raw = t.get(intentKey(key)).ok() ?? null
+        t.rollback()
+        let found = raw ?? return true
+        let i = binary.decode<Intent>(found).ok() ?? return true
+        if i.anchor == 0 {
+            return false
+        }
+        let state = statusOf(i.txn, i.anchor) ?? return false
+        if state != "C" and state != "A" {
+            return false
+        }
+        let d = DecideEntry(i.txn, state == "C", range == i.anchor, [], [key])
+        _ = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, RangeEntry(2, decide = d)))).ok() ?? return false
+        return true
     }
 
     // Settle the intents older than `age` in the ranges this node leads:
@@ -1312,6 +1364,10 @@ internal fun boundsKey(range: Int): Bytes = "Q/g/$range".bytes()
 internal fun baseKey(range: Int): Bytes = "Q/b/$range".bytes()
 
 internal const MOVED = "moved"
+
+// A read found another transaction's intent whose outcome is not decided
+// yet: the reader retries (40001).
+internal const PENDING = "pending"
 
 internal fun baseOf(t: Transaction, range: Int): Result<Int, DbError> {
     let raw = t.get(baseKey(range))? ?? return Ok(0)

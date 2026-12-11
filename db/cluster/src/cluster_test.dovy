@@ -31,6 +31,16 @@ internal fun soon(ready: () -> Bool): Bool {
     return false
 }
 
+// The sum of `accounts` read through `db`; -1 while any of them is held
+// by a transaction not settled yet.
+internal fun totalOf(db: ClusterDatabase, accounts: List<String>): Int {
+    var total = 0
+    for a in accounts {
+        total += cv(db, a).toInt() ?? return -1
+    }
+    return total
+}
+
 internal fun cnum(v: Bytes?): Int = (v?.decodeUtf8() ?? "0").toInt() ?? 0
 
 internal value Ring(nodes: List<Cluster>, dbs: List<ClusterDatabase>)
@@ -63,11 +73,16 @@ internal fun stop(r: Ring) {
     }
 }
 
+// The value of `key`, "-" when absent, "?" while a transaction whose
+// outcome is not settled yet holds it (the read is refused with 40001).
 internal fun cv(db: ClusterDatabase, key: String): String {
     let t = db.begin()
-    let v = t.get(ck(key)).must()?.decodeUtf8() ?? "-"
+    let got = t.get(ck(key))
     t.rollback()
-    return v
+    return match got {
+        Ok(v) -> v?.decodeUtf8() ?? "-"
+        Err(_) -> "?"
+    }
 }
 
 test "the layout spreads ranges evenly with the replication factor" {
@@ -133,11 +148,7 @@ test "concurrent transfers across ranges keep the total" {
     }
     scope.join()
     scope.close()
-    var total = 0
-    for a in accounts {
-        total += cv(r.dbs[1], a).toInt() ?? 0
-    }
-    assert total == 800
+    assert soon { totalOf(r.dbs[1], accounts) == 800 }
     stop(r)
 }
 
@@ -746,11 +757,10 @@ test "a cluster grows from 3 nodes to 6 and back under load, losing no commit" {
         let parts = k.split("-")
         assert soon { cv(reader, k) == parts[2] }
     }
-    var total = 0
-    for a in accounts {
-        total += cv(reader, a).toInt() ?? 0
-    }
-    assert total == 800
+    // A transfer whose coordinator lost its decision is settled by the
+    // ranges' leaders from its anchor; until then reading its keys is
+    // refused, never answered with half of it.
+    assert soon { totalOf(reader, accounts) == 800 }
     stop(r)
 }
 
@@ -828,11 +838,7 @@ test "transfers under repeated partitions of every node keep the total and every
         for k in keys {
             assert soon { cv(reader, k) == k.split("-")[2] }
         }
-        var total = 0
-        for a in accounts {
-            total += cv(reader, a).toInt() ?? 0
-        }
-        assert total == 800
+        assert soon { totalOf(reader, accounts) == 800 }
     }
     stop(r)
 }
@@ -921,11 +927,7 @@ test "a node that crashes and restarts during transfers comes back with every ac
         assert soon { cv(restarted, k) == k.split("-")[2] }
         assert soon { (restarted.localValue(ck(k))?.decodeUtf8() ?? "") == k.split("-")[2] }
     }
-    var total = 0
-    for x in accounts {
-        total += cv(dbs[2], x).toInt() ?? 0
-    }
-    assert total == 800
+    assert soon { totalOf(dbs[2], accounts) == 800 }
     let last = dbs[2]
     assert soon { [1, 2, 3, 4].all({ last.applied(it) > 0 }) }
     for i in 0..2 {

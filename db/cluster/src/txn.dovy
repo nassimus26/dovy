@@ -44,6 +44,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         let range = node.layout().rangeOf(key)
         let bytes = node.callLeader(range.id, "dovydb.get", binary.encode(GetRequest(range.id, key)))?
         let reply = binary.decode<GetReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+        if reply.error == PENDING {
+            return Err(conflict())
+        }
         if reply.error != "" {
             return Err(DbError(DbErrorKind.Io, reply.error))
         }
