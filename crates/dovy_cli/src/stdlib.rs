@@ -129,6 +129,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("toml", "toml/toml.dovy", include_str!("../../../std/toml/toml.dovy")),
     ("validation", "validation/validation.dovy", include_str!("../../../std/validation/validation.dovy")),
     ("web", "web/web.dovy", include_str!("../../../std/web/web.dovy")),
+    ("web", "web/openapi.dovy", include_str!("../../../std/web/openapi.dovy")),
     ("xml", "xml/xml.dovy", include_str!("../../../std/xml/xml.dovy")),
     ("yaml", "yaml/yaml.dovy", include_str!("../../../std/yaml/yaml.dovy")),
     ("time", "time/instant.dovy", include_str!("../../../std/time/instant.dovy")),

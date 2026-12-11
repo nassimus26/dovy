@@ -554,7 +554,7 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         // A value of one field is written as that field; an object with
         // that field's name is read as the value's fields, as configuration
         // files write them.
-        comptime if T.kind == Value and T.fields.count == 1 {
+        comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
             var named = false
             let isObject = match v {
                 JsonValue.Object(_) -> true
@@ -817,7 +817,7 @@ fun write<T>(x: T, out: StringBuilder, pretty: Bool, depth: Int) {
         quote(x.name, out)
         return
     } else if T.kind == Value or T.kind == Class {
-        comptime if T.kind == Value and T.fields.count == 1 {
+        comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
             comptime for f in T.fields {
                 write(x.get(f), out, pretty, depth)
             }

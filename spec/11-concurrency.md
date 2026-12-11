@@ -67,6 +67,8 @@ let pages = urls.parMap(limit = 8) { fetch(it) }            // at most 8 at a ti
 let first = race({ fetchFrom(primary) }, { fetchFrom(mirror) })   // first to finish; the other is cancelled
 ```
 
+**Status (2026-12-11).** `list.parMap(limit) { ... }`, `race(first, second)` and `raceAll(bodies)` are in the prelude (`run/par_map_race.dovy`): `parMap` runs its block on `limit` fibers at once (one per element when `limit` is 0), each taking the next element, and gives the values in the elements' order; a body of a race that fails does not win, and the race fails only when every body does, with the last failure.
+
 ## 11.3 Structured concurrency
 
 - A task belongs to the block that started it. The block does not finish until all its tasks have.

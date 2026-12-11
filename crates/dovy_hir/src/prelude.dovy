@@ -258,6 +258,11 @@ pub value List<T>() : MutableIndexed<T> {
         return out
     }
 
+    /// What `transform` gives for each element, in order, computed on
+    /// fibers running at once (11.2): at most `limit` at a time when it is
+    /// above zero. A failure in one fails the call once all have ended.
+    pub fun parMap<R>(limit: Int = 0, transform: shared (T) -> R): List<R> = __parMap(self, limit, transform)
+
     /// The lists `transform` gives for each element, joined.
     pub fun flatMap<R>(transform: (T) -> List<R>): List<R> {
         var out: List<R> = []
@@ -2688,6 +2693,99 @@ pub fun deterministic<R>(seed: Int = 1, explore: Bool = false, body: () -> R): R
     return out[0]
 }
 
+// The next index a worker of `parMap` takes.
+shared class ParCursor() {
+    var next = 0
+
+    internal fun take(): Int {
+        next += 1
+        return next - 1
+    }
+}
+
+// What one worker of `parMap` computed: the indexes it took and their
+// values, in the same order.
+value ParPart<R>(indexes: List<Int>, values: List<R>)
+
+fun __parMap<T, R>(items: List<T>, limit: Int, transform: shared (T) -> R): List<R> {
+    let n = items.count
+    let width = if limit <= 0 or limit > n { n } else { limit }
+    let cursor = ParCursor()
+    var workers: List<Task<ParPart<R>>> = []
+    for _ in 0..<width {
+        workers.add(async {
+            var indexes: List<Int> = []
+            var values: List<R> = []
+            var i = cursor.take()
+            while i < n {
+                indexes.add(i)
+                values.add(transform(items[i]))
+                i = cursor.take()
+            }
+            ParPart<R>(indexes, values)
+        })
+    }
+    var parts: List<ParPart<R>> = []
+    for w in workers {
+        parts.add(await w)
+    }
+    // Where each index's value is: its part, and its place in the part.
+    var part: List<Int> = []
+    var place: List<Int> = []
+    part.reserve(n)
+    place.reserve(n)
+    for _ in 0..<n {
+        part.add(0)
+        place.add(0)
+    }
+    for p in 0..<parts.count {
+        let indexes = parts[p].indexes
+        for k in 0..<indexes.count {
+            part[indexes[k]] = p
+            place[indexes[k]] = k
+        }
+    }
+    var out: List<R> = []
+    out.reserve(n)
+    for i in 0..<n {
+        out.add(parts[part[i]].values[place[i]])
+    }
+    return out
+}
+
+/// Runs `first` and `second` at once and gives the value of the first to
+/// finish; the other is cancelled (11.2). A body that fails does not win:
+/// the call fails only when both do, with the last failure.
+pub fun race<T>(first: shared () -> T, second: shared () -> T): T = raceAll([first, second])
+
+/// `race` over any number of bodies.
+pub fun raceAll<T>(bodies: List<shared () -> T>): T {
+    let done = Channel<RaceEnd<T>>(bodies.count)
+    let scope = TaskScope()
+    for body in bodies {
+        scope.spawn {
+            var out = List<T>()
+            let failure = runCaught { out.add(body()) }
+            done.send(if failure == null { RaceEnd<T>(out, null) } else { RaceEnd<T>(out, failure) })
+        }
+    }
+    var last: Failure? = null
+    for _ in 0..<bodies.count {
+        let end = done.receive() ?? break
+        if end.failure == null {
+            scope.close()
+            return end.value[0]
+        }
+        last = end.failure
+    }
+    scope.close()
+    raise(last ?? fail("race: no bodies"))
+    fail("race: no bodies")
+}
+
+// How one body of a race ended: its value, or its failure.
+value RaceEnd<T>(value: List<T>, failure: Failure?)
+
 /// A clock that moves only when a test moves it (19.7). Inside `run { }`,
 /// and in every task started there, `sleep`, `timeout`, `Instant.now()`
 /// and the clock of `cache`, `schedule`, `resilience`, `metrics` and
@@ -3153,6 +3251,10 @@ pub enum NamingStyle {
 
 /// Unknown members of the input are an error; by default they are ignored.
 pub annotation Strict on Type
+
+/// A value of one field written as an object of that field, not as the
+/// field itself.
+pub annotation AsObject on Type
 
 /// A variant of the enum written as an object with this member naming it.
 pub annotation Tagged(field: String) on Type

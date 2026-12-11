@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// logs.py translated: `logging` is the `log` package; `basicConfig`'s
+// level is `setLevel` on the root and its format a sink formatting each
+// `Record` (Dovy's level names are `warn` and `error`, printed here as
+// Python's, and the top-level functions' logger `app` as `root`);
+// `getLogger(name)` is `log.logger`, whose dotted names form
+// the same hierarchy, and `setLevel` takes the logger's name; a %-style
+// message is a string template, which is lazy, so it costs nothing when
+// the level is off; `isEnabledFor` is `isEnabled`; a division by zero
+// is a check before it, since Dovy fails instead of raising.
+
+import log
+import log.{Level}
+import compat.py
+
+fun pythonName(level: Level): String = match level {
+    Level.Trace -> "TRACE"
+    Level.Debug -> "DEBUG"
+    Level.Info -> "INFO"
+    Level.Warn -> "WARNING"
+    Level.Error -> "ERROR"
+    Level.Off -> "OFF"
+}
+
+fun split(total: Int, people: Int): Int? = if people == 0 { null } else { total / people }
+
+fun main() {
+    log.setSink { r -> print("${pythonName(r.level)} ${if r.logger == "app" { "root" } else { r.logger }}: ${r.message}") }
+    log.setLevel(Level.Warn)
+    log.info("not shown")
+    log.warn("disk low: ${12} GB free")
+    let orders = log.logger("orders")
+    log.setLevel(Level.Debug, "orders")
+    orders.debug("order ${42} placed, total ${py.format(9.5, ".2f")}")
+    let db = orders.child("db")
+    log.setLevel(Level.Error, "orders.db")
+    db.warn("not shown")
+    db.error("connection lost")
+    print("${py.repr(orders.isEnabled(Level.Debug))} ${py.repr(log.logger("shipping").isEnabled(Level.Info))}")
+    if split(10, 0) == null {
+        orders.error("could not split the bill")
+    }
+    log.reset()
+}

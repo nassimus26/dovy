@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Unknown fields (chapter 29.3): a value that declares a field of type
+// `UnknownFields` keeps the fields its build does not know when it is
+// decoded from the wire format, and sends them again when it is encoded,
+// so a node of an older build passes on what a newer one sent. Here the
+// two builds are two values whose fields share names, and so ids.
+import encoding.binary
+import encoding.binary.{Id, UnknownFields}
+
+// The newer build's order.
+value Order(item: String, quantity: Int, note: String = "", @Id(7) priority: Int = 0)
+
+// The older build's, which knows neither `note` nor `priority`.
+value OldOrder(item: String, quantity: Int, unknownFields: UnknownFields = UnknownFields())
+
+// An older build's order that keeps nothing it does not know.
+value PlainOrder(item: String, quantity: Int)
+
+fun main() {
+    let sent = Order("tea", 3, "green, not black", 2)
+    let wire = binary.encodeWire(sent)
+
+    // The older build reads it, keeping two fields it does not know.
+    let old = binary.decodeWire<OldOrder>(wire).ok() ?? fail("old")
+    print("${old.item} ${old.quantity} kept ${old.unknownFields.count}")
+
+    // It changes what it knows and sends the order on: the newer build
+    // gets its fields back.
+    let changed = OldOrder(old.item, old.quantity + 1, old.unknownFields)
+    let back = binary.decodeWire<Order>(binary.encodeWire(changed)).ok() ?? fail("back")
+    print("${back.item} ${back.quantity} '${back.note}' ${back.priority}")
+
+    // Without the field, the older build drops them.
+    let plain = binary.decodeWire<PlainOrder>(wire).ok() ?? fail("plain")
+    let lost = binary.decodeWire<Order>(binary.encodeWire(plain)).ok() ?? fail("lost")
+    print("'${lost.note}' ${lost.priority}")
+
+    // A value made here has none, and encodes as before.
+    let fresh = OldOrder("cake", 1)
+    print(fresh.unknownFields.isEmpty)
+    let again = binary.decodeWire<OldOrder>(binary.encodeWire(fresh)).ok() ?? fail("again")
+    print("${again.item} ${again.quantity} ${again.unknownFields.count}")
+}

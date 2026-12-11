@@ -56,6 +56,16 @@ pub struct Fiber {
     cancel: u64,
     /// What the fiber is parked on, for cancelling it there.
     parked: Park,
+    /// How many `close()` calls of dying objects this fiber is inside: a
+    /// cancellation from outside them waits until they end, so that a
+    /// cleanup that waits (for its tasks, its connections) finishes
+    /// instead of failing at its first wait and leaving work running on a
+    /// dying object. Timeouts armed inside still fire.
+    shield: u32,
+    /// The first timer armed inside the outermost such `close()`.
+    shield_from: u64,
+    /// A cancellation held back until the `close()` calls end, or 0.
+    held_cancel: u64,
     /// Objects this fiber destroys: their last reference went while it
     /// was destroying another, so they wait here instead of recursing
     /// (chapter 10.12). `destroying` says a destruction runs.
@@ -279,6 +289,9 @@ const fn thread_fiber() -> Fiber {
         exited: AtomicBool::new(false),
         cancel: 0,
         parked: Park::None,
+        shield: 0,
+        shield_from: 0,
+        held_cancel: 0,
         dying: crate::cycles::Blocks::new(),
         destroying: false,
         cycles: crate::cycles::State::new(),
@@ -677,6 +690,35 @@ pub extern "C" fn dovy_rt_sim_leave() {
         }
     }
     park_locked();
+}
+
+/// Enter (`by` 1) or leave (`by` -1) the `close()` of a dying object on
+/// the current fiber: cancellation waits meanwhile.
+pub fn shield(by: i32) {
+    if INIT.load(Ordering::Acquire) != 2 || worker().is_null() {
+        return;
+    }
+    let me = current();
+    if me.is_null() {
+        return;
+    }
+    lock();
+    // SAFETY: the running fiber; `LOCK` is held.
+    unsafe {
+        if by > 0 {
+            if (*me).shield == 0 {
+                (*me).held_cancel = core::mem::replace(&mut (*me).cancel, 0);
+                (*me).shield_from = NEXT_TIMER;
+            }
+            (*me).shield += 1;
+        } else if (*me).shield > 0 {
+            (*me).shield -= 1;
+            if (*me).shield == 0 && (*me).held_cancel != 0 {
+                (*me).cancel = core::mem::replace(&mut (*me).held_cancel, 0);
+            }
+        }
+    }
+    unlock();
 }
 
 /// The number of worker threads fibers run on: `DOVY_THREADS`, or the
@@ -1102,6 +1144,14 @@ fn cancel_locked(f: *mut Fiber, reason: u64) {
     // SAFETY: `LOCK` is held; `f` is a live fiber.
     unsafe {
         if (*f).done {
+            return;
+        }
+        if (*f).shield > 0 && (reason == CANCELLED || reason < (*f).shield_from) {
+            // From outside the cleanup it is in: it fails at its first
+            // parking point after.
+            if (*f).held_cancel == 0 {
+                (*f).held_cancel = reason;
+            }
             return;
         }
         if (*f).cancel == 0 {
@@ -1904,7 +1954,29 @@ unsafe fn wake_next(m: *mut Monitor) {
 unsafe fn acquire_locked(m: *mut Monitor, me: *mut Fiber, depth: usize) {
     // SAFETY: guaranteed by the caller.
     unsafe {
+        let mut outside_since = 0u64;
         while !try_take(m, me) {
+            if held_outside(m, me) {
+                // A fiber of a simulation waits for a lock that a fiber
+                // outside it holds (an object both reach, such as a
+                // context key's values): its carrier waits on this thread
+                // instead of running other fibers of the simulation, so
+                // the simulation's order and clock do not depend on when
+                // the other thread lets go. Past a few milliseconds it
+                // parks as usual rather than hold the carrier forever.
+                let now = sys::now();
+                if outside_since == 0 {
+                    outside_since = now;
+                }
+                if now - outside_since < OUTSIDE_WAIT_NANOS {
+                    unlock();
+                    for _ in 0..64 {
+                        core::hint::spin_loop();
+                    }
+                    lock();
+                    continue;
+                }
+            }
             append(&raw mut (*m).queue, me);
             // Freed between the two looks: the fiber that freed it may
             // have seen no queue.
@@ -1918,6 +1990,29 @@ unsafe fn acquire_locked(m: *mut Monitor, me: *mut Fiber, depth: usize) {
         (*m).depth = depth;
     }
     unlock();
+}
+
+/// How long a fiber of a simulation waits on its own carrier for a lock
+/// held outside the simulation before it parks, in nanoseconds.
+const OUTSIDE_WAIT_NANOS: u64 = 5_000_000;
+
+/// Whether `me` runs in a simulation and the fiber holding `m` is running
+/// on another carrier now. The holder is only compared with what each
+/// carrier runs, never read: a holder that is not running anywhere (parked
+/// with the lock, or gone) makes `me` park as usual.
+///
+/// # Safety
+/// `m` must be a live lock and `me` the current fiber; `LOCK` held.
+unsafe fn held_outside(m: *mut Monitor, me: *mut Fiber) -> bool {
+    // SAFETY: guaranteed by the caller; workers live for the program.
+    unsafe {
+        let w = (*me).worker;
+        if w.is_null() || (*w).sim.is_null() {
+            return false;
+        }
+        let o = owner(m).load(Ordering::Acquire);
+        !o.is_null() && every_worker().any(|x| x != w && (*x).current == o)
+    }
 }
 
 /// `locked(a, b) { ... }` (chapter 11.6): take both locks, lower address
