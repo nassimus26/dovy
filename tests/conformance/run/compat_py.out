@@ -24,3 +24,4 @@ ValueError: invalid literal for int() with base 10: '1_'
 OverflowError: int too large for Int: 99999999999999999999
 [a, b, c]
 []
+{'a': [1], 'b': []} None 4 Point(x=1, y=2.0) [("it's", True)]

@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// records.py translated: a frozen dataclass is a `value` (compared by
+// contents), a dict a `Map`, whose `==` ignores order as Python's does;
+// printing goes through `py.repr`, which writes dataclasses and dicts as
+// Python does.
+
+import compat.py
+
+value Point(x: Int, y: f64)
+
+fun main() {
+    let a = Point(1, 2.5)
+    print("${py.repr(a)} ${py.repr(a == Point(1, 2.5))} ${py.repr(a == Point(1, 3.0))}")
+    var stock: Map<String, Int> = ["apples": 3, "pears": 0]
+    print("${stock["figs"] ?? 0} ${stock["apples"] ?? 0} ${py.repr(stock.containsKey("pears"))}")
+    stock["figs"] = 7
+    print(py.repr(stock))
+    var byLetter: Map<String, List<String>> = [:]
+    for word in ["ant", "bee", "asp", "cat", "bat"] {
+        let first = word.take(1)
+        var group = byLetter[first] ?? []
+        group.add(word)
+        byLetter[first] = group
+    }
+    print(py.repr(byLetter))
+    let same = (["x": 1, "y": 2] as Map<String, Int>) == ["y": 2, "x": 1]
+    let different = (["x": 1] as Map<String, Int>) != ["x": 2]
+    print("${py.repr(same)} ${py.repr(different)}")
+    let items = stock.keys.map { (it, stock[it] ?? 0) }.sortedBy { -it.1 }
+    print(py.repr(items))
+}

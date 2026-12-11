@@ -7,6 +7,8 @@
 
 import compat.py
 
+value Point(x: Int, y: f64)
+
 fun main() {
     print([py.truthy(0), py.truthy(3), py.truthy(""), py.truthy("a"), py.truthy([1]), py.truthy(0.0)])
     let none: Int? = null
@@ -32,4 +34,8 @@ fun main() {
     }
     print(py.split("  a  b\tc\n"))
     print(py.split(""))
+    let m: Map<String, List<Int>> = ["a": [1], "b": []]
+    let missing: Int? = null
+    let some: Int? = 4
+    print("${py.repr(m)} ${py.repr(missing)} ${py.repr(some)} ${py.repr(Point(1, 2.0))} ${py.repr([("it's", true)])}")
 }
