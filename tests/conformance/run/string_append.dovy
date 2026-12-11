@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `s += x` and `s = s + x` on a String local join the new text in the
+// room its block has, so a loop of appends copies each byte a bounded
+// number of times; the strings that shared the old value keep reading
+// what they held (chapter 27.4).
+
+fun numbered(n: Int): String {
+    var s = ""
+    for i in 0..<n {
+        s += "x$i,"
+    }
+    return s
+}
+
+fun shared() {
+    var t = "ab"
+    let first = t
+    t += "cd"
+    let second = t
+    t = t + "ef"
+    let third = t
+    t += t
+    t += first
+    print("$first $second $third $t")
+}
+
+fun branches(n: Int): String {
+    var s = "start"
+    var other = s
+    for i in 0..<n {
+        if i % 3 == 0 {
+            other = s
+        }
+        s += if i % 2 == 0 { "é" } else { "-$i" }
+        if i % 5 == 0 {
+            other += "!"
+        }
+    }
+    return "$s|$other"
+}
+
+fun empties() {
+    var e = ""
+    e += ""
+    print(e.byteCount)
+    e += "é"
+    e = e + e
+    e += ""
+    print(e)
+    var literal = "fixed"
+    literal += " text"
+    literal += " grows"
+    print(literal)
+}
+
+fun captured(): String {
+    var s = "a"
+    let add = { x: String -> s += x }
+    add("b")
+    s += "c"
+    add("d")
+    return s
+}
+
+fun main() {
+    let s = numbered(3000)
+    print(s.byteCount)
+    print(s.endsWith("x2998,x2999,"))
+    shared()
+    print(branches(12))
+    empties()
+    print(captured())
+}
