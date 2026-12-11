@@ -1,0 +1,566 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compress` (chapter 17): DEFLATE (RFC 1951) and the formats around it,
+// gzip (RFC 1952) and zlib (RFC 1950), in memory; Zstandard frames are
+// written and read (`zstd`, `unzstd`, zstd.dovy).
+//
+//     let packed = compress.gzip(data)
+//     let back = compress.gunzip(packed)?        // every member, checked
+//
+// Reading takes every kind of block (stored, fixed and dynamic Huffman
+// codes). Writing finds repeats of 3 to 258 bytes up to 32 KiB back
+// through a hash of three bytes, and writes them with the fixed codes, or
+// stored when that is shorter.
+
+// Data that is not what it claims: a broken stream, a wrong checksum.
+pub value CompressError(pub detail: String) : Error {
+    pub get message: String = "compress: $detail"
+}
+
+// The DEFLATE stream of `data`.
+pub fun deflate(data: Bytes): Bytes {
+    let w = BitWriter()
+    deflateInto(data, w)
+    return w.finish()
+}
+
+// The bytes of a DEFLATE stream.
+pub fun inflate(stream: Bytes): Result<Bytes, CompressError> {
+    let r = BitReader(stream, 0)
+    return inflateFrom(r)
+}
+
+// A gzip file of one member holding `data`.
+pub fun gzip(data: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(0x1F)).add(u8(0x8B)).add(u8(8)).add(u8(0))
+    out.addU32(0)
+    out.add(u8(0)).add(u8(255))
+    out.addBytes(deflate(data))
+    out.addU32(crc32(data))
+    out.addU32(data.count & 0xFFFFFFFF)
+    return out.toBytes()
+}
+
+// The data of a gzip file: its members one after the other, each checked
+// against its CRC-32 and length.
+pub fun gunzip(file: Bytes): Result<Bytes, CompressError> {
+    let out = ByteBuffer()
+    var at = 0
+    var members = 0
+    while at < file.count {
+        if file.count - at < 18 or file.readU8(at) != 0x1F or file.readU8(at + 1) != 0x8B {
+            if members > 0 and allZero(file, at) {
+                break
+            }
+            return Err(CompressError("not gzip data"))
+        }
+        if file.readU8(at + 2) != 8 {
+            return Err(CompressError("gzip method ${file.readU8(at + 2)} is not DEFLATE"))
+        }
+        let flags = file.readU8(at + 3)
+        var p = at + 10
+        if (flags & 4) != 0 {
+            if p + 2 > file.count {
+                return Err(CompressError("a gzip header is cut short"))
+            }
+            p += 2 + file.readU16(p)
+        }
+        if (flags & 8) != 0 {
+            p = (file.indexOf(u8(0), p) ?? return Err(CompressError("a gzip name has no end"))) + 1
+        }
+        if (flags & 16) != 0 {
+            p = (file.indexOf(u8(0), p) ?? return Err(CompressError("a gzip comment has no end"))) + 1
+        }
+        if (flags & 2) != 0 {
+            p += 2
+        }
+        if p > file.count {
+            return Err(CompressError("a gzip header is cut short"))
+        }
+        let r = BitReader(file, p)
+        let data = inflateFrom(r)?
+        let end = r.byteEnd()
+        if end + 8 > file.count {
+            return Err(CompressError("a gzip member has no trailer"))
+        }
+        if file.readU32(end) != crc32(data) {
+            return Err(CompressError("a gzip member's CRC-32 does not match its data"))
+        }
+        if file.readU32(end + 4) != (data.count & 0xFFFFFFFF) {
+            return Err(CompressError("a gzip member's length does not match its data"))
+        }
+        out.addBytes(data)
+        at = end + 8
+        members += 1
+    }
+    if members == 0 {
+        return Err(CompressError("not gzip data"))
+    }
+    return Ok(out.toBytes())
+}
+
+// A zlib stream holding `data`.
+pub fun zlib(data: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(0x78)).add(u8(0x9C))
+    out.addBytes(deflate(data))
+    out.addU32(adler32(data), bigEndian = true)
+    return out.toBytes()
+}
+
+// The data of a zlib stream, checked against its Adler-32.
+pub fun unzlib(stream: Bytes): Result<Bytes, CompressError> {
+    if stream.count < 6 {
+        return Err(CompressError("not zlib data"))
+    }
+    let cmf = stream.readU8(0)
+    let flg = stream.readU8(1)
+    if (cmf & 15) != 8 or ((cmf << 8) | flg) % 31 != 0 {
+        return Err(CompressError("not zlib data"))
+    }
+    if (flg & 32) != 0 {
+        return Err(CompressError("zlib streams with a preset dictionary are not read"))
+    }
+    let r = BitReader(stream, 2)
+    let data = inflateFrom(r)?
+    let end = r.byteEnd()
+    if end + 4 > stream.count or stream.readU32(end, bigEndian = true) != adler32(data) {
+        return Err(CompressError("a zlib stream's Adler-32 does not match its data"))
+    }
+    return Ok(data)
+}
+
+fun allZero(b: Bytes, from: Int): Bool {
+    var k = from
+    while k < b.count {
+        if b.readU8(k) != 0 {
+            return false
+        }
+        k += 1
+    }
+    return true
+}
+
+// The CRC-32 of `data` (the polynomial of gzip, zip and PNG).
+pub fun crc32(data: Bytes, seed: Int = 0): Int {
+    let table = crcTable()
+    var c = seed ^ 0xFFFFFFFF
+    var k = 0
+    let n = data.count
+    while k < n {
+        c = table[(c ^ data.readU8(k)) & 255] ^ (c >> 8)
+        k += 1
+    }
+    return c ^ 0xFFFFFFFF
+}
+
+lazy let crcTableValue: List<Int> = makeCrcTable()
+
+fun crcTable(): List<Int> = crcTableValue
+
+fun makeCrcTable(): List<Int> {
+    var t: List<Int> = []
+    var n = 0
+    while n < 256 {
+        var c = n
+        var k = 0
+        while k < 8 {
+            c = if (c & 1) != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }
+            k += 1
+        }
+        t.add(c)
+        n += 1
+    }
+    return t
+}
+
+// The Adler-32 of `data` (zlib's checksum).
+pub fun adler32(data: Bytes): Int {
+    var a = 1
+    var b = 0
+    var k = 0
+    while k < data.count {
+        a = (a + data.readU8(k)) % 65521
+        b = (b + a) % 65521
+        k += 1
+    }
+    return (b << 16) | a
+}
+
+// ---------------------------------------------------------------------
+// Reading
+
+class BitReader(internal data: Bytes, start: Int) {
+    internal var at: Int = start
+    internal var bits: Int = 0
+    internal var count: Int = 0
+
+    internal fun need(n: Int): Result<Unit, CompressError> {
+        while count < n {
+            if at >= data.count {
+                return Err(CompressError("the stream ends early"))
+            }
+            bits = bits | (data.readU8(at) << count)
+            at += 1
+            count += 8
+        }
+        return Ok(Unit)
+    }
+
+    internal fun take(n: Int): Result<Int, CompressError> {
+        if n == 0 {
+            return Ok(0)
+        }
+        need(n)?
+        let v = bits & ((1 << n) - 1)
+        bits = bits >> n
+        count -= n
+        return Ok(v)
+    }
+
+    internal fun bit(): Result<Int, CompressError> = take(1)
+
+    // Drops the bits left of the current byte.
+    internal fun align() {
+        bits = 0
+        count = 0
+    }
+
+    // Where the next whole byte is.
+    internal fun byteEnd(): Int = at - count / 8
+}
+
+// A canonical Huffman code: how many codes each length has, and the
+// symbols in code order.
+class Huffman(lengths: List<Int>) {
+    internal var counts = List<Int>()
+    internal var symbols = List<Int>()
+
+    init {
+        var c = 0
+        while c < 16 {
+            counts.add(0)
+            c += 1
+        }
+        for l in lengths {
+            counts[l] = counts[l] + 1
+        }
+        counts[0] = 0
+        var offsets: List<Int> = [0, 0]
+        var l = 1
+        while l < 15 {
+            offsets.add(offsets[l] + counts[l])
+            l += 1
+        }
+        var s = 0
+        while s < lengths.count {
+            symbols.add(0)
+            s += 1
+        }
+        s = 0
+        while s < lengths.count {
+            let len = lengths[s]
+            if len != 0 {
+                symbols[offsets[len]] = s
+                offsets[len] = offsets[len] + 1
+            }
+            s += 1
+        }
+    }
+
+    internal fun decode(r: BitReader): Result<Int, CompressError> {
+        var code = 0
+        var first = 0
+        var index = 0
+        var len = 1
+        while len < 16 {
+            code = code | r.bit()?
+            let n = counts[len]
+            if code - first < n {
+                return Ok(symbols[index + code - first])
+            }
+            index += n
+            first = (first + n) << 1
+            code = code << 1
+            len += 1
+        }
+        return Err(CompressError("a Huffman code that is not in the table"))
+    }
+}
+
+fun lengthBase(): List<Int> = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+
+fun lengthExtra(): List<Int> = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+
+fun distanceBase(): List<Int> = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+
+fun distanceExtra(): List<Int> = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+fun fixedLengths(): List<Int> {
+    var out: List<Int> = []
+    var s = 0
+    while s < 288 {
+        out.add(if s < 144 { 8 } else if s < 256 { 9 } else if s < 280 { 7 } else { 8 })
+        s += 1
+    }
+    return out
+}
+
+fun inflateFrom(r: BitReader): Result<Bytes, CompressError> {
+    var out = List<u8>()
+    let lb = lengthBase()
+    let le = lengthExtra()
+    let db = distanceBase()
+    let de = distanceExtra()
+    var last = 0
+    while last == 0 {
+        last = r.bit()?
+        let kind = r.take(2)?
+        if kind == 0 {
+            r.align()
+            let at = r.at
+            if at + 4 > r.data.count {
+                return Err(CompressError("a stored block is cut short"))
+            }
+            let n = r.data.readU16(at)
+            if (n ^ 0xFFFF) != r.data.readU16(at + 2) {
+                return Err(CompressError("a stored block's length does not match its complement"))
+            }
+            if at + 4 + n > r.data.count {
+                return Err(CompressError("a stored block is cut short"))
+            }
+            out.addAll(r.data.slice(at + 4, at + 4 + n).toList())
+            r.at = at + 4 + n
+        } else if kind == 1 or kind == 2 {
+            var lit: Huffman? = null
+            var dist: Huffman? = null
+            if kind == 1 {
+                lit = Huffman(fixedLengths())
+                var d: List<Int> = []
+                while d.count < 30 {
+                    d.add(5)
+                }
+                dist = Huffman(d)
+            } else {
+                let hlit = r.take(5)? + 257
+                let hdist = r.take(5)? + 1
+                let hclen = r.take(4)? + 4
+                let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+                var cl: List<Int> = []
+                while cl.count < 19 {
+                    cl.add(0)
+                }
+                var k = 0
+                while k < hclen {
+                    cl[order[k]] = r.take(3)?
+                    k += 1
+                }
+                let clCode = Huffman(cl)
+                var lengths: List<Int> = []
+                while lengths.count < hlit + hdist {
+                    let sym = clCode.decode(r)?
+                    if sym < 16 {
+                        lengths.add(sym)
+                    } else if sym == 16 {
+                        if lengths.isEmpty {
+                            return Err(CompressError("a repeat with no length before it"))
+                        }
+                        let prev = lengths[lengths.count - 1]
+                        let times = 3 + r.take(2)?
+                        var t = 0
+                        while t < times {
+                            lengths.add(prev)
+                            t += 1
+                        }
+                    } else {
+                        let times = if sym == 17 { 3 + r.take(3)? } else { 11 + r.take(7)? }
+                        var t = 0
+                        while t < times {
+                            lengths.add(0)
+                            t += 1
+                        }
+                    }
+                }
+                if lengths.count > hlit + hdist {
+                    return Err(CompressError("code lengths run past their count"))
+                }
+                lit = Huffman(lengths.take(hlit))
+                dist = Huffman(lengths.drop(hlit))
+            }
+            let litCode = lit ?? return Err(CompressError("no code"))
+            let distCode = dist ?? return Err(CompressError("no code"))
+            while true {
+                let sym = litCode.decode(r)?
+                if sym < 256 {
+                    out.add(u8(sym))
+                } else if sym == 256 {
+                    break
+                } else {
+                    let li = sym - 257
+                    if li >= 29 {
+                        return Err(CompressError("length code $sym"))
+                    }
+                    let length = lb[li] + r.take(le[li])?
+                    let di = distCode.decode(r)?
+                    if di >= 30 {
+                        return Err(CompressError("distance code $di"))
+                    }
+                    let distance = db[di] + r.take(de[di])?
+                    if distance > out.count {
+                        return Err(CompressError("a distance of $distance reaches before the start"))
+                    }
+                    let from = out.count - distance
+                    var k = 0
+                    while k < length {
+                        out.add(out[from + k])
+                        k += 1
+                    }
+                }
+            }
+        } else {
+            return Err(CompressError("a block of reserved type 3"))
+        }
+    }
+    return Ok(Bytes.of(out))
+}
+
+// ---------------------------------------------------------------------
+// Writing
+
+class BitWriter {
+    internal let out = ByteBuffer()
+    internal var bits = 0
+    internal var count = 0
+
+    // Writes the `n` low bits of `v`, lowest first.
+    internal fun put(v: Int, n: Int) {
+        bits = bits | (v << count)
+        count += n
+        while count >= 8 {
+            out.add(u8(bits & 255))
+            bits = bits >> 8
+            count -= 8
+        }
+    }
+
+    // Writes a Huffman code of `n` bits, highest first.
+    internal fun code(c: Int, n: Int) {
+        var rev = 0
+        var k = 0
+        while k < n {
+            rev = (rev << 1) | ((c >> k) & 1)
+            k += 1
+        }
+        put(rev, n)
+    }
+
+    internal fun align() {
+        if count > 0 {
+            out.add(u8(bits & 255))
+        }
+        bits = 0
+        count = 0
+    }
+
+    internal fun finish(): Bytes {
+        align()
+        return out.toBytes()
+    }
+}
+
+fun fixedLiteral(w: BitWriter, s: Int) {
+    if s < 144 {
+        w.code(0x30 + s, 8)
+    } else if s < 256 {
+        w.code(0x190 + s - 144, 9)
+    } else if s < 280 {
+        w.code(s - 256, 7)
+    } else {
+        w.code(0xC0 + s - 280, 8)
+    }
+}
+
+// Blocks of up to 64 KiB of input, each with the fixed codes, or stored
+// when the codes would be longer.
+fun deflateInto(data: Bytes, w: BitWriter) {
+    let n = data.count
+    let lb = lengthBase()
+    let le = lengthExtra()
+    let db = distanceBase()
+    let de = distanceExtra()
+    var head = List<Int>()
+    while head.count < 32768 {
+        head.add(-1)
+    }
+    var start = 0
+    while start < n or start == 0 {
+        let end = if start + 65535 < n { start + 65535 } else { n }
+        let last = end == n
+        let block = BitWriter()
+        var at = start
+        while at < end {
+            var length = 0
+            var distance = 0
+            if at + 3 <= end {
+                let h = ((data.readU8(at) << 16) | (data.readU8(at + 1) << 8) | data.readU8(at + 2))
+                let slot = ((h * 0x9E3779B1) >> 17) & 32767
+                let candidate = head[slot]
+                head[slot] = at
+                if candidate >= 0 and at - candidate <= 32768 {
+                    var l = 0
+                    while l < 258 and at + l < end and data.readU8(candidate + l) == data.readU8(at + l) {
+                        l += 1
+                    }
+                    if l >= 3 {
+                        length = l
+                        distance = at - candidate
+                    }
+                }
+            }
+            if length == 0 {
+                fixedLiteral(block, data.readU8(at))
+                at += 1
+            } else {
+                var li = 28
+                while lb[li] > length {
+                    li -= 1
+                }
+                fixedLiteral(block, 257 + li)
+                block.put(length - lb[li], le[li])
+                var di = 29
+                while db[di] > distance {
+                    di -= 1
+                }
+                block.code(di, 5)
+                block.put(distance - db[di], de[di])
+                at += length
+            }
+        }
+        fixedLiteral(block, 256)
+        let codedBits = block.out.count * 8 + block.count
+        if codedBits > (end - start + 5) * 8 {
+            w.put(if last { 1 } else { 0 }, 1)
+            w.put(0, 2)
+            w.align()
+            w.out.addU16(end - start)
+            w.out.addU16((end - start) ^ 0xFFFF)
+            w.out.addBytes(data.slice(start, end))
+        } else {
+            w.put(if last { 1 } else { 0 }, 1)
+            w.put(1, 2)
+            let coded = block.out.toBytes()
+            var k = 0
+            while k < coded.count {
+                w.put(coded.readU8(k), 8)
+                k += 1
+            }
+            w.put(block.bits, block.count)
+        }
+        start = end
+        if n == 0 {
+            break
+        }
+    }
+}

@@ -1,0 +1,481 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Columns nested past the flat forms (lists of lists, lists and maps in
+// groups, groups in lists): typed rows assembled from their definition
+// and repetition levels, and shredded into them when written.
+
+// ---------------------------------------------------------------------
+// Reading
+
+// An element of the schema above columns with paths, with the levels it
+// is present at and the columns under it.
+internal class Element(internal let name: String, internal let repetition: Repetition, internal let def: Int, internal let rep: Int) {
+    internal var children = List<Element>()
+    // The column of a leaf, or -1.
+    internal var column = -1
+    internal var leaves = List<Int>()
+
+    internal fun child(n: String): Element? {
+        for c in children {
+            if c.name == n {
+                return c
+            }
+        }
+        return null
+    }
+}
+
+// The top-level fields of a table read from columns with paths, and
+// where each column stands while a row is assembled.
+internal class Nesting {
+    internal var roots = List<Element>()
+    internal var columns = List<Column>()
+    internal var defs = List<List<Int>>()
+    internal var reps = List<List<Int>>()
+    internal var pos = List<Int>()
+    internal var value = List<Int>()
+    // Per column, the entry and the value each row starts at.
+    internal var rowEntries = List<List<Int>>()
+    internal var rowValues = List<List<Int>>()
+
+    internal fun root(name: String): Element? {
+        for r in roots {
+            if r.name == name {
+                return r
+            }
+        }
+        return null
+    }
+
+    internal fun defAt(e: Element): Int {
+        let c = e.leaves[0]
+        let p = pos[c]
+        return if p < defs[c].count { defs[c][p] } else { 0 }
+    }
+
+    // Steps over one entry of every column under `e`: `e` is null or an
+    // empty list there.
+    internal fun skip(e: Element) {
+        for c in e.leaves {
+            pos[c] = pos[c] + 1
+        }
+    }
+
+    // Whether the list repeated at `e` has another element.
+    internal fun continues(e: Element): Bool {
+        let c = e.leaves[0]
+        let p = pos[c]
+        return p < reps[c].count and reps[c][p] >= e.rep
+    }
+
+    internal fun start(e: Element, r: Int) {
+        for c in e.leaves {
+            pos[c] = rowEntries[c][r]
+            value[c] = rowValues[c][r]
+        }
+    }
+}
+
+internal fun nestingOf(table: Table): Nesting {
+    let n = Nesting()
+    var k = 0
+    for c in table.columns {
+        n.columns.add(c)
+        n.defs.add(c.defs)
+        n.reps.add(c.reps)
+        n.pos.add(0)
+        n.value.add(0)
+        var entries: List<Int> = []
+        var values: List<Int> = []
+        let path = c.field.path
+        if path.count > 0 {
+            let maxDef = c.field.maxDef
+            var seen = 0
+            var i = 0
+            while i < c.reps.count {
+                if c.reps[i] == 0 {
+                    entries.add(i)
+                    values.add(seen)
+                }
+                if c.defs[i] == maxDef {
+                    seen += 1
+                }
+                i += 1
+            }
+            var chain: List<Element> = []
+            var def = 0
+            var rep = 0
+            var j = 0
+            while j < path.count {
+                let node = path[j]
+                if node.repetition != Repetition.Required {
+                    def += 1
+                }
+                if node.repetition == Repetition.Repeated {
+                    rep += 1
+                }
+                let found = if j == 0 { n.root(node.name) } else { chain[j - 1].child(node.name) }
+                let e = found ?? Element(node.name, node.repetition, def, rep)
+                if found == null {
+                    if j == 0 {
+                        n.roots.add(e)
+                    } else {
+                        chain[j - 1].children.add(e)
+                    }
+                }
+                e.leaves.add(k)
+                if j == path.count - 1 {
+                    e.column = k
+                }
+                chain.add(e)
+                j += 1
+            }
+        }
+        n.rowEntries.add(entries)
+        n.rowValues.add(values)
+        k += 1
+    }
+    return n
+}
+
+// Row `r` of the top-level field `e` as a `T`.
+internal fun nestedRow<T>(n: Nesting, e: Element, r: Int): Result<T, ParquetError> {
+    if r >= n.rowEntries[e.leaves[0]].count {
+        return Err(ParquetError("`${e.name}` has fewer rows than the table"))
+    }
+    n.start(e, r)
+    return elementValue<T>(n, e)
+}
+
+fun elementValue<T>(n: Nesting, e: Element): Result<T, ParquetError> {
+    comptime if T.kind == Nullable {
+        if e.repetition == Repetition.Optional and n.defAt(e) < e.def {
+            n.skip(e)
+            return Ok(null)
+        }
+        let v: T.inner = presentValue<T.inner>(n, e)?
+        return Ok(v)
+    } else {
+        if e.repetition == Repetition.Optional and n.defAt(e) < e.def {
+            return Err(ParquetError("a value of `${e.name}` is null, and the field is not nullable"))
+        }
+        return presentValue<T>(n, e)
+    }
+}
+
+// The element `e` as a `T` where its schema repeats it (a list of two
+// levels): it is there.
+fun repeatedValue<T>(n: Nesting, e: Element): Result<T, ParquetError> {
+    comptime if T.kind == Nullable {
+        let v: T.inner = presentValue<T.inner>(n, e)?
+        return Ok(v)
+    } else {
+        return presentValue<T>(n, e)
+    }
+}
+
+// The repeated element of a list or map at `e`.
+fun repeatedElement(e: Element): Result<Element, ParquetError> {
+    if e.repetition == Repetition.Repeated {
+        return Ok(e)
+    }
+    if e.children.count == 1 and e.children[0].repetition == Repetition.Repeated {
+        return Ok(e.children[0])
+    }
+    return Err(ParquetError("`${e.name}` is not a list"))
+}
+
+// Whether a list's repeated element is its element (two levels): the
+// list's own element repeats, or the repeated one is a column, a group of
+// several, or named as older writers named it.
+fun repeatsElement(e: Element, rep: Element): Bool =
+    e.repetition == Repetition.Repeated or rep.column >= 0 or rep.children.count != 1 or rep.name == "array" or rep.name == "${e.name}_tuple"
+
+fun presentValue<T>(n: Nesting, e: Element): Result<T, ParquetError> {
+    comptime if T.name == "List" {
+        let rep = repeatedElement(e)?
+        var out: T = []
+        if n.defAt(rep) < rep.def {
+            n.skip(e)
+            return Ok(out)
+        }
+        let two = repeatsElement(e, rep)
+        while true {
+            if two {
+                out.add(repeatedValue(n, rep)?)
+            } else {
+                out.add(elementValue(n, rep.children[0])?)
+            }
+            if not n.continues(rep) {
+                break
+            }
+        }
+        return Ok(out)
+    } else if T.name == "Map" {
+        let empty: T = Map()
+        return mapOf(empty, n, e)
+    } else if T.kind == Value and T.fields.count > 1 {
+        if e.column >= 0 {
+            return Err(ParquetError("`${e.name}` is a column, not a `${T.name}`"))
+        }
+        return Ok(T.construct { f ->
+            comptime if f.hasDefault {
+                if e.child(f.name) != null {
+                    fieldOf<f.type>(n, e, f.name)?
+                } else {
+                    f.default
+                }
+            } else {
+                fieldOf<f.type>(n, e, f.name)?
+            }
+        })
+    } else if T.kind == Value and T.fields.count == 1 and not leafType<T>() {
+        return Ok(T.construct { f -> elementValue<f.type>(n, e)? })
+    } else {
+        if e.column < 0 {
+            return Err(ParquetError("`${e.name}` is a group, not a `${T.name}`"))
+        }
+        let c = e.column
+        let v: T = at(n.columns[c], n.value[c])?
+        n.pos[c] = n.pos[c] + 1
+        n.value[c] = n.value[c] + 1
+        return Ok(v)
+    }
+}
+
+fun fieldOf<T>(n: Nesting, e: Element, name: String): Result<T, ParquetError> {
+    let child = e.child(name)
+    if child == null {
+        comptime if T.kind == Nullable {
+            return Ok(null)
+        } else {
+            return Err(ParquetError("`${e.name}` has no `$name`"))
+        }
+    }
+    let found: Element = child
+    return elementValue<T>(n, found)
+}
+
+fun mapOf<K: Hash, V>(empty: Map<K, V>, n: Nesting, e: Element): Result<Map<K, V>, ParquetError> {
+    var out = empty
+    let rep = repeatedElement(e)?
+    if n.defAt(rep) < rep.def {
+        n.skip(e)
+        return Ok(out)
+    }
+    if rep.children.count != 2 {
+        return Err(ParquetError("`${e.name}` is not a map of keys and values"))
+    }
+    let keys = rep.child("key") ?? rep.children[0]
+    let values = rep.child("value") ?? rep.children[1]
+    while true {
+        let k: K = elementValue(n, keys)?
+        let v: V = elementValue(n, values)?
+        out.set(k, v)
+        if not n.continues(rep) {
+            break
+        }
+    }
+    return Ok(out)
+}
+
+// ---------------------------------------------------------------------
+// Writing
+
+// Whether a field of type `T` is written to one column of its own: a
+// primitive, an enum, or a value of one such field, nullable or not.
+fun leafType<T>(): Bool {
+    comptime if T.kind == Nullable {
+        return leafType<T.inner>()
+    } else if T.name == "List" or T.name == "Map" {
+        return false
+    } else if T.kind == Value and T.fields.count == 1 {
+        comptime for f in T.fields {
+            return leafType<f.type>()
+        }
+        return true
+    } else if T.kind == Value and T.fields.count > 1 {
+        return false
+    } else {
+        return true
+    }
+}
+
+// Whether a field of type `T` (inside a group when `inGroup`) needs
+// columns with paths.
+internal fun needsPath<T>(inGroup: Bool): Bool {
+    comptime if T.kind == Nullable {
+        return needsPath<T.inner>(inGroup)
+    } else if T.name == "List" {
+        return inGroup or not leafType<T.inner>()
+    } else if T.name == "Map" {
+        // Maps are always written from their levels.
+        return true
+    } else if T.kind == Value and T.fields.count > 1 {
+        var any = false
+        comptime for f in T.fields {
+            if needsPath<f.type>(true) {
+                any = true
+            }
+        }
+        return any
+    } else if T.kind == Value and T.fields.count == 1 and not leafType<T>() {
+        comptime for f in T.fields {
+            return needsPath<f.type>(inGroup)
+        }
+        return false
+    } else {
+        return false
+    }
+}
+
+// How many columns a field of type `T` is written to.
+internal fun leafCount<T>(): Int {
+    comptime if T.kind == Nullable {
+        return leafCount<T.inner>()
+    } else if T.name == "List" {
+        return leafCount<T.inner>()
+    } else if T.name == "Map" {
+        let sample: T = Map()
+        return mapLeafCount(sample)
+    } else if T.kind == Value and T.fields.count > 1 {
+        var n = 0
+        comptime for f in T.fields {
+            n += leafCount<f.type>()
+        }
+        return n
+    } else if T.kind == Value and T.fields.count == 1 and not leafType<T>() {
+        comptime for f in T.fields {
+            return leafCount<f.type>()
+        }
+        return 0
+    } else {
+        return 1
+    }
+}
+
+fun mapLeafCount<K: Hash, V>(sample: Map<K, V>): Int = leafCount<K>() + leafCount<V>()
+
+// The builders of the columns of a field of type `T` named `name`, under
+// the elements `above`.
+internal fun pathBuilders<T>(above: List<Node>, name: String, out: Builders) {
+    comptime if T.kind == Nullable {
+        pathInner<T.inner>(above, name, Repetition.Optional, out)
+    } else {
+        pathInner<T>(above, name, Repetition.Required, out)
+    }
+}
+
+fun pathInner<T>(above: List<Node>, name: String, r: Repetition, out: Builders) {
+    comptime if T.name == "List" {
+        var p = above
+        p.add(Node(name, r, true, false))
+        p.add(Node("list", Repetition.Repeated))
+        pathBuilders<T.inner>(p, "element", out)
+    } else if T.name == "Map" {
+        let sample: T = Map()
+        mapBuildersAt(sample, above, name, r, out)
+    } else if T.kind == Value and T.fields.count > 1 {
+        var p = above
+        p.add(Node(name, r))
+        comptime for f in T.fields {
+            pathBuilders<f.type>(p, f.name, out)
+        }
+    } else if T.kind == Value and T.fields.count == 1 and not leafType<T>() {
+        comptime for f in T.fields {
+            comptime if f.type.kind == Nullable {
+                compileError("a value of one nullable field holding a list, map or group is not written to Parquet: make the field `${T.name}?` instead")
+            } else {
+                pathInner<f.type>(above, name, r, out)
+            }
+        }
+    } else {
+        var p = above
+        p.add(Node(name, r))
+        out.items.add(Builder(Field(p.map { e -> e.name }.join("."), kindOf<T>(), r == Repetition.Optional, 0, false, false, [], p)))
+    }
+}
+
+fun mapBuildersAt<K: Hash, V>(sample: Map<K, V>, above: List<Node>, name: String, r: Repetition, out: Builders) {
+    comptime if K.kind == Nullable {
+        compileError("the keys of a Parquet map cannot be null")
+    }
+    var p = above
+    p.add(Node(name, r, false, true))
+    p.add(Node("key_value", Repetition.Repeated))
+    pathBuilders<K>(p, "key", out)
+    pathBuilders<V>(p, "value", out)
+}
+
+// Adds the entries of `x` to the columns from `at` on: `d` is the
+// definition level its parent reaches, `r` the repetition level of its
+// first entry and `depth` how many lists hold it.
+internal fun shred<T>(bs: Builders, x: T, at: Int, d: Int, r: Int, depth: Int) {
+    comptime if T.kind == Nullable {
+        if x == null {
+            absent(bs, at, leafCount<T.inner>(), d, r)
+        } else {
+            let v: T.inner = x
+            shredPresent(bs, v, at, d + 1, r, depth)
+        }
+    } else {
+        shredPresent(bs, x, at, d, r, depth)
+    }
+}
+
+fun shredPresent<T>(bs: Builders, x: T, at: Int, d: Int, r: Int, depth: Int) {
+    comptime if T.name == "List" {
+        if x.count == 0 {
+            absent(bs, at, leafCount<T.inner>(), d, r)
+            return
+        }
+        var level = r
+        for e in x {
+            shred(bs, e, at, d + 1, level, depth + 1)
+            level = depth + 1
+        }
+    } else if T.name == "Map" {
+        shredMap(bs, x, at, d, r, depth)
+    } else if T.kind == Value and T.fields.count > 1 {
+        var k = at
+        comptime for f in T.fields {
+            shred(bs, x.get(f), k, d, r, depth)
+            k += leafCount<f.type>()
+        }
+    } else if T.kind == Value and T.fields.count == 1 and not leafType<T>() {
+        comptime for f in T.fields {
+            shred(bs, x.get(f), at, d, r, depth)
+        }
+    } else {
+        let b = bs.items[at]
+        pushValue(b, x)
+        b.defs.add(d)
+        b.reps.add(r)
+    }
+}
+
+fun shredMap<K: Hash, V>(bs: Builders, m: Map<K, V>, at: Int, d: Int, r: Int, depth: Int) {
+    if m.count == 0 {
+        absent(bs, at, leafCount<K>() + leafCount<V>(), d, r)
+        return
+    }
+    let values = at + leafCount<K>()
+    var level = r
+    for (k, v) in m.entries {
+        shred(bs, k, at, d + 1, level, depth + 1)
+        shred(bs, v, values, d + 1, level, depth + 1)
+        level = depth + 1
+    }
+}
+
+// One entry without a value in each of `n` columns from `at` on.
+fun absent(bs: Builders, at: Int, n: Int, d: Int, r: Int) {
+    var k = at
+    while k < at + n {
+        let b = bs.items[k]
+        b.defs.add(d)
+        b.reps.add(r)
+        k += 1
+    }
+}

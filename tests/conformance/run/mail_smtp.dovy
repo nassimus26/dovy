@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `mail` (17.2): a message with text, HTML and a file is written in MIME
+// and sent over SMTP to a server in this program, which sees EHLO, AUTH
+// PLAIN, every recipient (Bcc too, though the message does not name it)
+// and the message with its dot-stuffed lines; a refusal comes back as
+// the server's code; names and subjects that are not ASCII are encoded.
+
+import mail
+import mail.{Message, Address, Attachment, Smtp, Security}
+import net.{TcpListener, StreamReader}
+import time.{Instant}
+
+shared class Seen {
+    var commands = List<String>()
+    var data = ""
+
+    internal fun command(c: String) {
+        commands.add(c)
+    }
+
+    internal fun body(d: String) {
+        data = d
+    }
+
+    internal fun all(): List<String> = commands
+
+    internal fun message(): String = data
+}
+
+fun serve(listener: TcpListener, seen: Seen, refuse: String) {
+    let s = listener.accept().ok() ?? fail("accept")
+    let r = StreamReader(s)
+    _ = s.writeText("220 test ESMTP\r\n")
+    while true {
+        let line = (r.readLine().ok() ?? null) ?? ""
+        let l = if line.endsWith("\r") { line.take(line.charCount() - 1) } else { line }
+        seen.command(l)
+        if l.startsWith("EHLO") {
+            _ = s.writeText("250-test\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n")
+        } else if l.startsWith("AUTH PLAIN") {
+            _ = s.writeText("235 ok\r\n")
+        } else if l.startsWith("RCPT") and l.contains(refuse) and refuse != "" {
+            _ = s.writeText("550 no such user\r\n")
+        } else if l == "DATA" {
+            _ = s.writeText("354 go\r\n")
+            let body = StringBuilder()
+            while true {
+                let d = (r.readLine().ok() ?? null) ?? "."
+                let dl = if d.endsWith("\r") { d.take(d.charCount() - 1) } else { d }
+                if dl == "." {
+                    break
+                }
+                body.append(dl).append("\n")
+            }
+            seen.body(body.build())
+            _ = s.writeText("250 queued\r\n")
+        } else if l == "QUIT" {
+            _ = s.writeText("221 bye\r\n")
+            break
+        } else if l == "" {
+            break
+        } else {
+            _ = s.writeText("250 ok\r\n")
+        }
+    }
+    s.close()
+}
+
+fun main() {
+    let m = Message(
+        Address("shop@example.com", "Thé shop"),
+        [Address("ann@example.com", "Ann"), Address("bob@example.com")],
+        "Votre commande n° 12",
+        text = "Merci !\n.a line that starts with a dot\nUne très longue ligne de texte qui dépasse largement soixante-seize caractères pour voir le découpage.",
+        html = "<p>Merci&nbsp;!</p>",
+        cc = [Address("cc@example.com", "Copy, Inc.")],
+        bcc = [Address("hidden@example.com")],
+        attachments = [Attachment("bill.txt", "text/plain", "total 12".bytes())],
+    )
+    let text = mail.mime(m, Instant.parse("2026-12-11T19:05:00Z") ?? fail("date"))
+    for line in text.split("\r\n") {
+        if line.startsWith("From:") or line.startsWith("To:") or line.startsWith("Cc:") or line.startsWith("Subject:") or line.startsWith("Date:") or line.startsWith("Content-Disposition") or line.startsWith("MIME") {
+            print(line)
+        }
+    }
+    print("bcc written: ${text.contains("hidden")}, attachment: ${text.contains(mail.base64("total 12".bytes()))}")
+    print(mail.quotedPrintable("é = e, a tab\tthen space "))
+
+    for refuse in ["", "bob@"] {
+        let listener = TcpListener.bind("127.0.0.1", 0).ok() ?? fail("bind")
+        let port = (listener.localAddress().ok() ?? fail("addr")).port
+        let seen = Seen()
+        let server = async { serve(listener, seen, refuse) }
+        let result = mail.send(Smtp("127.0.0.1", port, Security.None, username = "shop", password = "pw"), m)
+        if refuse == "" {
+            await server
+        }
+        listener.close()
+        match result {
+            Ok(_) -> {
+                for c in seen.all() {
+                    print(if c.startsWith("AUTH PLAIN") { "AUTH PLAIN ${c.drop(11) == mail.base64("\u{0}shop\u{0}pw".bytes())}" } else { c })
+                }
+                let body = seen.message()
+                print("${body.contains("\n..a line that starts")} ${body.contains("Content-Type: multipart/alternative")} ${body.contains("=C3=A9")}")
+            }
+            Err(e) -> print(e.message)
+        }
+        if refuse != "" {
+            _ = server
+        }
+    }
+}

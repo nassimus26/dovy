@@ -47,11 +47,15 @@ fun main() {
     sim.close()
 }
 
-// Narrow stages run together on each partition's node.
+// Narrow stages run together on each partition's node, a chain of them
+// in one pass with the values each captures.
 fun narrow(a: Cluster, d: Distributed<Sale>) {
     let fr = "FR"
     let amounts = d.filter { it.country == fr }.map { it.amount * 2 }.collect()
     print(amounts.ok() ?? [])
+    let rate = 3
+    let tag = "x"
+    print(d.map { it.amount * rate }.filter { it > 20 }.flatMap { n -> [n, n + rate] }.map { "$it$tag" }.collect().ok() ?? [])
     print(d.map { it.amount }.reduce { x, y -> x + y }.ok() ?? -1)
     print(a.distributed(List<Int>()).reduce { x, y -> x + y }.ok())
     let repeat = 2

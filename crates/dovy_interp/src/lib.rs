@@ -1619,7 +1619,22 @@ impl<'p> Machine<'p> {
                 }
                 let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();
                 let b = self.str_bytes(arg(3)?)?;
-                let (status, text) = fs_op(op, &a, &b);
+                // Standard output and error, written without a line's end
+                // (`term`), in order with `print`.
+                let fd = a.split(' ').next().unwrap_or("");
+                let std_stream = op == 13
+                    && (fd == "1" || fd == "2")
+                    && OPEN_FILES.with(|t| !t.borrow().0.contains_key(&(if fd == "1" { 1 } else { 2 })));
+                let (status, text) = if std_stream {
+                    if fd == "1" {
+                        self.out.stdout.extend_from_slice(&b);
+                    } else {
+                        self.out.stderr.extend_from_slice(&b);
+                    }
+                    (0, Vec::new())
+                } else {
+                    fs_op(op, &a, &b)
+                };
                 self.fs_status = status;
                 self.new_str(out, &text)?;
                 None
@@ -2374,6 +2389,18 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
             Err(e) => fail(e),
         },
+        // Whether a standard stream is a terminal; its size is not known
+        // here.
+        27 => {
+            use std::io::IsTerminal;
+            let yes = match a.split(' ').next().unwrap_or("") {
+                "0" => std::io::stdin().is_terminal(),
+                "1" => std::io::stdout().is_terminal(),
+                "2" => std::io::stderr().is_terminal(),
+                _ => false,
+            };
+            if yes { (0, b"0 0".to_vec()) } else { (10000, Vec::new()) }
+        }
         _ => (8 * 10000, Vec::new()),
     }
 }

@@ -11,11 +11,13 @@
 //     for name in bucket.list("2026/")? { ... }
 //
 // Buckets are addressed by path (`endpoint/bucket/key`), which every
-// such service accepts.
+// such service accepts. `StoreAt.fromUrl("s3://bucket/key")` takes the
+// rest from the environment, as AWS's own tools do.
 
 import http.{Client, Headers, Response, HttpError, Url, percentEncode}
 import crypto
 import time.{Instant}
+import os
 
 pub value Credentials(pub accessKey: String, @Hidden pub secretKey: String, pub sessionToken: String = "")
 
@@ -23,6 +25,43 @@ pub value Credentials(pub accessKey: String, @Hidden pub secretKey: String, pub 
 // service's error code and message when it sent them.
 pub value StoreError(pub status: Int, pub code: String, pub detail: String) : Error {
     pub get message: String = if status == 0 { "object store: $detail" } else { "object store: $status $code: $detail" }
+}
+
+// A bucket's address and credentials: a value, so it can be sent to
+// the nodes of a cluster, each opening its own client.
+pub value StoreAt(pub endpoint: String, pub bucket: String, pub region: String = "us-east-1", @Hidden pub credentials: Credentials) {
+    pub fun open(): S3 = S3(endpoint, bucket, region, credentials)
+
+    pub fun show(): String = "$endpoint/$bucket"
+
+    // The bucket of an `s3://bucket/key` URL and the key (or pattern)
+    // after it. The credentials come from AWS_ACCESS_KEY_ID,
+    // AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, the region from
+    // AWS_REGION or AWS_DEFAULT_REGION (us-east-1 when neither is set),
+    // the endpoint from AWS_ENDPOINT_URL_S3 or AWS_ENDPOINT_URL (AWS's
+    // own for the region otherwise).
+    pub static fun fromUrl(url: String): Result<(StoreAt, String), StoreError> {
+        if not url.startsWith("s3://") {
+            return Err(StoreError(0, "", "`$url` is not an s3:// URL"))
+        }
+        let rest = url.drop(5)
+        let parts = rest.split("/")
+        let bucket = parts[0]
+        let key = rest.drop(bucket.charCount() + 1)
+        if bucket == "" {
+            return Err(StoreError(0, "", "`$url` names no bucket"))
+        }
+        let access = os.env("AWS_ACCESS_KEY_ID") ?? ""
+        let secret = os.env("AWS_SECRET_ACCESS_KEY") ?? ""
+        if access == "" or secret == "" {
+            return Err(StoreError(0, "", "no credentials for `$url`: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"))
+        }
+        let region = os.env("AWS_REGION") ?? os.env("AWS_DEFAULT_REGION") ?? "us-east-1"
+        let endpoint = os.env("AWS_ENDPOINT_URL_S3") ?? os.env("AWS_ENDPOINT_URL") ?? "https://s3.$region.amazonaws.com"
+        let credentials = Credentials(access, secret, os.env("AWS_SESSION_TOKEN") ?? "")
+        let base = if endpoint.endsWith("/") { endpoint.dropLast(1) } else { endpoint }
+        return Ok((StoreAt(base, bucket, region, credentials), key))
+    }
 }
 
 pub class S3(

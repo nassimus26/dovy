@@ -1,0 +1,732 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Brotli streams written (RFC 7932): matches found through chains of a
+// hash of four bytes (and the last distances again), one prefix code per
+// category for each meta-block, built from that meta-block's counts.
+// There is no context modelling and no use of the static dictionary, so
+// streams are about as small as the reference library's low qualities.
+// A meta-block that would not get smaller is stored uncompressed.
+
+// `data` as a Brotli stream.
+pub fun encode(data: Bytes): Bytes {
+    let w = BitOut()
+    // A window of 2^22 bytes.
+    w.put(1, 1)
+    w.put(WINDOW_BITS - 17, 3)
+    let m = Chains(data)
+    let ring = Ring()
+    var start = 0
+    while start < data.count {
+        let end = if start + BLOCK < data.count { start + BLOCK } else { data.count }
+        writeMetaBlock(w, data, start, end, m, ring)
+        start = end
+    }
+    // The last meta-block, empty.
+    w.put(3, 2)
+    return w.close()
+}
+
+const WINDOW_BITS: Int = 22
+const BLOCK: Int = 262144
+const HASH_BITS: Int = 16
+const CHAIN_MASK: Int = 65535
+const CHAIN_DEPTH: Int = 16
+const MIN_MATCH: Int = 4
+const MAX_MATCH: Int = 65536
+
+// Bits written from the lowest up.
+class BitOut {
+    internal let out = ByteBuffer()
+    internal var acc = 0
+    internal var n = 0
+
+    internal fun put(v: Int, count: Int) {
+        acc = acc | (v << n)
+        n += count
+        while n >= 8 {
+            out.add(u8(acc & 255))
+            acc = acc >> 8
+            n -= 8
+        }
+    }
+
+    internal fun align() {
+        if n > 0 {
+            put(0, 8 - n)
+        }
+    }
+
+    internal fun close(): Bytes {
+        align()
+        return out.toBytes()
+    }
+}
+
+// The last four distances, as the reader keeps them.
+class Ring {
+    internal var d: List<Int> = [4, 11, 15, 16]
+}
+
+// The last position of each hash of four bytes, and before each position
+// (by its low bits) the one before it with the same hash.
+class Chains(internal data: Bytes) {
+    internal var heads = List<Int>()
+    internal var chain = List<Int>()
+
+    internal fun insert(i: Int) {
+        if heads.count == 0 {
+            var k = 0
+            while k < (1 << HASH_BITS) {
+                heads.add(-1)
+                k += 1
+            }
+            k = 0
+            while k <= CHAIN_MASK {
+                chain.add(-1)
+                k += 1
+            }
+        }
+        let h = hashAt(i)
+        chain[i & CHAIN_MASK] = heads[h]
+        heads[h] = i
+    }
+
+    internal fun hashAt(i: Int): Int = ((data.readU32(i) * 0x2C1B3C6D) >> 20) & ((1 << HASH_BITS) - 1)
+}
+
+// A meta-block's commands: literals inserted, then a copy (none for the
+// last command when literals end the block) at a distance.
+class Commands {
+    internal var inserts = List<Int>()
+    internal var copies = List<Int>()
+    internal var distances = List<Int>()
+}
+
+// The longest match at `i` within `end` (its length and distance), or a
+// length of zero.
+class Match {
+    internal var length = 0
+    internal var distance = 0
+}
+
+fun longest(data: Bytes, i: Int, end: Int, m: Chains, ring: Ring, found: Match) {
+    found.length = 0
+    found.distance = 0
+    if i + MIN_MATCH > end {
+        return
+    }
+    let first = data.readU32(i)
+    let limit = if end - i < MAX_MATCH { end - i } else { MAX_MATCH }
+    // The last distance again costs almost nothing: prefer it.
+    let last = ring.d[0]
+    if last <= i and data.readU32(i - last) == first {
+        found.length = matchLength(data, i - last, i, limit) + 1
+        found.distance = last
+    }
+    if m.heads.count == 0 {
+        if found.length > 0 {
+            found.length -= 1
+        }
+        return
+    }
+    var candidate = m.heads[m.hashAt(i)]
+    var depth = 0
+    let reach = (1 << WINDOW_BITS) - 16
+    while candidate >= 0 and i - candidate <= reach and i - candidate <= CHAIN_MASK and depth < CHAIN_DEPTH {
+        if data.readU32(candidate) == first {
+            let n = matchLength(data, candidate, i, limit)
+            if n > found.length {
+                found.length = n
+                found.distance = i - candidate
+            }
+        }
+        let next = m.chain[candidate & CHAIN_MASK]
+        if next >= candidate {
+            break
+        }
+        candidate = next
+        depth += 1
+    }
+    if found.length > 0 and found.distance == last {
+        found.length -= 1
+    }
+}
+
+fun matchLength(data: Bytes, from: Int, i: Int, limit: Int): Int {
+    var n = MIN_MATCH
+    while n < limit and data.readU8(from + n) == data.readU8(i + n) {
+        n += 1
+    }
+    return n
+}
+
+fun commandsOf(data: Bytes, start: Int, end: Int, m: Chains, ring: Ring): Commands {
+    let cmds = Commands()
+    let here = Match()
+    let next = Match()
+    // Distances as the reader will have them, to find the last one again.
+    let seen = Ring()
+    seen.d = ring.d
+    var literalsFrom = start
+    var i = start
+    while i + MIN_MATCH <= end {
+        longest(data, i, end, m, seen, here)
+        if here.length < MIN_MATCH {
+            m.insert(i)
+            i += 1
+            continue
+        }
+        // One step of lazy matching: a longer match at the next byte wins.
+        m.insert(i)
+        longest(data, i + 1, end, m, seen, next)
+        if next.length > here.length + 1 {
+            i += 1
+            continue
+        }
+        cmds.inserts.add(i - literalsFrom)
+        cmds.copies.add(here.length)
+        cmds.distances.add(here.distance)
+        if here.distance != seen.d[0] {
+            seen.d = [here.distance, seen.d[0], seen.d[1], seen.d[2]]
+        }
+        var j = i + 1
+        i += here.length
+        while j < i and j + MIN_MATCH <= end {
+            m.insert(j)
+            j += 1
+        }
+        literalsFrom = i
+    }
+    if literalsFrom < end {
+        cmds.inserts.add(end - literalsFrom)
+        cmds.copies.add(0)
+        cmds.distances.add(0)
+    }
+    return cmds
+}
+
+// Lengths codes: the first length of each code and its extra bits.
+fun insertBase(): List<Int> = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594]
+fun insertExtra(): List<Int> = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24]
+fun copyBase(): List<Int> = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118]
+fun copyExtra(): List<Int> = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24]
+
+fun codeOf(bases: List<Int>, n: Int): Int {
+    var c = bases.count - 1
+    while bases[c] > n {
+        c -= 1
+    }
+    return c
+}
+
+// The symbols of a meta-block's commands and distances with their extra
+// bits, in the order they are written.
+class Symbols {
+    internal var commands = List<Int>()
+    internal var distances = List<Int>()
+    // Per command: insert extra (value, bits), copy extra, distance extra.
+    internal var extras = List<Int>()
+}
+
+fun symbolsOf(cmds: Commands, ring: Ring): Symbols {
+    let s = Symbols()
+    let ib = insertBase()
+    let ie = insertExtra()
+    let cb = copyBase()
+    let ce = copyExtra()
+    var k = 0
+    while k < cmds.inserts.count {
+        let inserts = cmds.inserts[k]
+        let copy = cmds.copies[k]
+        let distance = cmds.distances[k]
+        let ic = codeOf(ib, inserts)
+        let cc = if copy == 0 { 0 } else { codeOf(cb, copy) }
+        // The distance code: 0 for the last distance, 1 for the one
+        // before, otherwise one with extra bits.
+        var dcode = -1
+        var dextra = 0
+        var dbits = 0
+        if copy > 0 {
+            if distance == ring.d[0] {
+                dcode = 0
+            } else if distance == ring.d[1] {
+                dcode = 1
+            } else {
+                let v = distance + 3
+                var top = 0
+                while (v >> (top + 1)) != 0 {
+                    top += 1
+                }
+                let nbits = top - 1
+                let high = (v >> nbits) & 1
+                dcode = 16 + 2 * (nbits - 1) + high
+                dextra = v - ((2 + high) << nbits)
+                dbits = nbits
+            }
+            if dcode != 0 {
+                ring.d = [distance, ring.d[0], ring.d[1], ring.d[2]]
+            }
+        }
+        // Commands with the last distance and short lengths say so
+        // without a distance symbol.
+        let implicit = (copy == 0 or dcode == 0) and ic < 8 and cc < 16
+        var cell = 0
+        if implicit {
+            cell = if cc < 8 { 0 } else { 1 }
+        } else {
+            let want = (ic >> 3) * 3 + (cc >> 3)
+            // Cells 2 to 10 by (insert range, copy range).
+            let byPair = [2, 3, 6, 4, 5, 8, 7, 9, 10]
+            cell = byPair[want]
+        }
+        s.commands.add((cell << 6) | ((ic & 7) << 3) | (cc & 7))
+        s.extras.add(inserts - ib[ic])
+        s.extras.add(ie[ic])
+        s.extras.add(if copy == 0 { 0 } else { copy - cb[cc] })
+        s.extras.add(if copy == 0 { 0 } else { ce[cc] })
+        if not implicit and copy > 0 {
+            s.distances.add(dcode)
+        } else {
+            s.distances.add(-1)
+        }
+        s.extras.add(dextra)
+        s.extras.add(dbits)
+        k += 1
+    }
+    return s
+}
+
+fun writeMetaBlock(w: BitOut, data: Bytes, start: Int, end: Int, m: Chains, ring: Ring) {
+    let cmds = commandsOf(data, start, end, m, ring)
+    let before = ring.d
+    let syms = symbolsOf(cmds, ring)
+    var litCounts = zeros(256)
+    var cmdCounts = zeros(704)
+    var distCounts = zeros(64)
+    var i = start
+    while i < end {
+        let b = data.readU8(i)
+        litCounts[b] = litCounts[b] + 1
+        i += 1
+    }
+    var bits = 0
+    var k = 0
+    while k < syms.commands.count {
+        let c = syms.commands[k]
+        cmdCounts[c] = cmdCounts[c] + 1
+        let d = syms.distances[k]
+        if d >= 0 {
+            distCounts[d] = distCounts[d] + 1
+        }
+        bits += syms.extras[6 * k + 1] + syms.extras[6 * k + 3] + syms.extras[6 * k + 5]
+        k += 1
+    }
+    let lit = Code(huffmanLengths(litCounts, 15), litCounts)
+    let cmd = Code(huffmanLengths(cmdCounts, 15), cmdCounts)
+    let dist = Code(huffmanLengths(distCounts, 15), distCounts)
+    // The codes' descriptions, written aside to count their bits.
+    let aside = BitOut()
+    lit.describe(aside, 256)
+    cmd.describe(aside, 704)
+    dist.describe(aside, 64)
+    bits += lit.cost(litCounts) + cmd.cost(cmdCounts) + dist.cost(distCounts) + 8 * aside.out.count + aside.n + 16
+    let length = end - start
+    let nibbles = if length - 1 < (1 << 16) { 4 } else if length - 1 < (1 << 20) { 5 } else { 6 }
+    w.put(0, 1)
+    w.put(nibbles - 4, 2)
+    w.put(length - 1, 4 * nibbles)
+    if bits >= 8 * length {
+        ring.d = before
+        // Stored as it is.
+        w.put(1, 1)
+        w.align()
+        w.out.addBytes(data.slice(start, end))
+        return
+    }
+    w.put(0, 1)
+    // One block type per category.
+    w.put(0, 1)
+    w.put(0, 1)
+    w.put(0, 1)
+    // No postfix bits, no direct distances, literal context mode LSB6.
+    w.put(0, 2)
+    w.put(0, 4)
+    w.put(0, 2)
+    // One literal tree and one distance tree.
+    w.put(0, 1)
+    w.put(0, 1)
+    lit.describe(w, 256)
+    cmd.describe(w, 704)
+    dist.describe(w, 64)
+    var at = start
+    k = 0
+    while k < syms.commands.count {
+        cmd.write(w, syms.commands[k])
+        let e = 6 * k
+        w.put(syms.extras[e], syms.extras[e + 1])
+        w.put(syms.extras[e + 2], syms.extras[e + 3])
+        var n = 0
+        let inserts = cmds.inserts[k]
+        while n < inserts {
+            lit.write(w, data.readU8(at + n))
+            n += 1
+        }
+        at += inserts + cmds.copies[k]
+        let d = syms.distances[k]
+        if d >= 0 {
+            dist.write(w, d)
+            w.put(syms.extras[e + 4], syms.extras[e + 5])
+        }
+        k += 1
+    }
+}
+
+fun zeros(n: Int): List<Int> {
+    var l: List<Int> = []
+    var k = 0
+    while k < n {
+        l.add(0)
+        k += 1
+    }
+    return l
+}
+
+// A canonical prefix code, with each code's bits reversed as the stream
+// holds them.
+class Code(internal lengths: List<Int>, internal counts: List<Int>) {
+    internal var codes = List<Int>()
+    internal var used = List<Int>()
+
+    internal fun ready() {
+        if codes.count > 0 {
+            return
+        }
+        codes = zeros(lengths.count)
+        var max = 0
+        for l in lengths {
+            if l > max {
+                max = l
+            }
+        }
+        var code = 0
+        var len = 1
+        while len <= max {
+            var s = 0
+            while s < lengths.count {
+                if lengths[s] == len {
+                    codes[s] = reversed(code, len)
+                    code += 1
+                }
+                s += 1
+            }
+            code = code << 1
+            len += 1
+        }
+        var s = 0
+        while s < lengths.count {
+            if counts[s] > 0 {
+                used.add(s)
+            }
+            s += 1
+        }
+    }
+
+    internal fun cost(counts: List<Int>): Int {
+        var bits = 0
+        var s = 0
+        while s < counts.count {
+            bits += counts[s] * lengths[s]
+            s += 1
+        }
+        return bits
+    }
+
+    internal fun write(w: BitOut, symbol: Int) {
+        ready()
+        w.put(codes[symbol], lengths[symbol])
+    }
+
+    // The code's description: simple for at most four symbols, otherwise
+    // its lengths through a code of code lengths.
+    internal fun describe(w: BitOut, size: Int) {
+        ready()
+        if used.count <= 4 {
+            let width = alphabetBits(size)
+            w.put(1, 2)
+            if used.count == 0 {
+                w.put(0, 2)
+                w.put(0, width)
+                return
+            }
+            w.put(used.count - 1, 2)
+            // Shorter codes first; the reader gives lengths by position.
+            var order: List<Int> = []
+            var len = 0
+            while len <= 15 {
+                for s in used {
+                    if lengths[s] == len {
+                        order.add(s)
+                    }
+                }
+                len += 1
+            }
+            for s in order {
+                w.put(s, width)
+            }
+            if used.count == 4 {
+                w.put(if lengths[order[0]] == 1 { 1 } else { 0 }, 1)
+            }
+            return
+        }
+        // The lengths as code length symbols (16 and 17 repeat).
+        var last = 0
+        var s = 0
+        while s < lengths.count {
+            if lengths[s] > 0 {
+                last = s
+            }
+            s += 1
+        }
+        let rle = Rle()
+        var previous = 8
+        s = 0
+        while s <= last {
+            let v = lengths[s]
+            var run = 1
+            while s + run <= last and lengths[s + run] == v {
+                run += 1
+            }
+            if v == 0 {
+                rle.zeros(run)
+            } else {
+                rle.repeats(previous, v, run)
+                previous = v
+            }
+            s += run
+        }
+        var clCounts = zeros(18)
+        for c in rle.symbols {
+            clCounts[c] = clCounts[c] + 1
+        }
+        let cl = Code(huffmanLengths(clCounts, 5), clCounts)
+        cl.ready()
+        // No skipped code lengths; then the code length code's lengths in
+        // the stream's order, up to where its space is spent.
+        w.put(0, 2)
+        let order = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        let values = [0, 7, 3, 2, 1, 15]
+        let widths = [2, 4, 3, 2, 2, 4]
+        var count = 18
+        if cl.used.count > 1 {
+            // Stop after the last nonzero length.
+            count = 0
+            var k = 0
+            while k < 18 {
+                if cl.lengths[order[k]] > 0 {
+                    count = k + 1
+                }
+                k += 1
+            }
+        }
+        var k = 0
+        while k < count {
+            // A single code length symbol takes no bits; any length says so.
+            let l = if cl.used.count == 1 and order[k] == cl.used[0] { 1 } else { cl.lengths[order[k]] }
+            w.put(values[l], widths[l])
+            k += 1
+        }
+        k = 0
+        while k < rle.symbols.count {
+            let c = rle.symbols[k]
+            cl.write(w, c)
+            if c == 16 {
+                w.put(rle.extras[k], 2)
+            } else if c == 17 {
+                w.put(rle.extras[k], 3)
+            }
+            k += 1
+        }
+    }
+}
+
+// Code length symbols with the repeat codes, as the reference library
+// writes them.
+class Rle {
+    internal var symbols = List<Int>()
+    internal var extras = List<Int>()
+
+    internal fun one(c: Int, extra: Int) {
+        symbols.add(c)
+        extras.add(extra)
+    }
+
+    internal fun zeros(n: Int) {
+        var reps = n
+        if reps == 11 {
+            one(0, 0)
+            reps -= 1
+        }
+        if reps < 3 {
+            var k = 0
+            while k < reps {
+                one(0, 0)
+                k += 1
+            }
+            return
+        }
+        reps -= 3
+        let from = symbols.count
+        while true {
+            one(17, reps & 7)
+            reps = reps >> 3
+            if reps == 0 {
+                break
+            }
+            reps -= 1
+        }
+        reverseFrom(from)
+    }
+
+    internal fun repeats(previous: Int, v: Int, n: Int) {
+        var reps = n
+        if previous != v {
+            one(v, 0)
+            reps -= 1
+        }
+        if reps == 7 {
+            one(v, 0)
+            reps -= 1
+        }
+        if reps < 3 {
+            var k = 0
+            while k < reps {
+                one(v, 0)
+                k += 1
+            }
+            return
+        }
+        reps -= 3
+        let from = symbols.count
+        while true {
+            one(16, reps & 3)
+            reps = reps >> 2
+            if reps == 0 {
+                break
+            }
+            reps -= 1
+        }
+        reverseFrom(from)
+    }
+
+    internal fun reverseFrom(from: Int) {
+        var a = from
+        var b = symbols.count - 1
+        while a < b {
+            let s = symbols[a]
+            symbols[a] = symbols[b]
+            symbols[b] = s
+            let e = extras[a]
+            extras[a] = extras[b]
+            extras[b] = e
+            a += 1
+            b -= 1
+        }
+    }
+}
+
+fun reversed(code: Int, len: Int): Int {
+    var r = 0
+    var k = 0
+    while k < len {
+        r = (r << 1) | ((code >> k) & 1)
+        k += 1
+    }
+    return r
+}
+
+// Code lengths of a Huffman code for `counts` of at most `limit` bits;
+// zero for symbols that do not occur. Counts are halved until the code
+// fits.
+fun huffmanLengths(counts: List<Int>, limit: Int): List<Int> {
+    var weights = counts
+    while true {
+        let lengths = huffmanTree(weights)
+        var max = 0
+        for l in lengths {
+            if l > max {
+                max = l
+            }
+        }
+        if max <= limit {
+            return lengths
+        }
+        var k = 0
+        while k < weights.count {
+            if weights[k] > 0 {
+                weights[k] = (weights[k] + 1) / 2
+            }
+            k += 1
+        }
+    }
+    return []
+}
+
+fun huffmanTree(counts: List<Int>): List<Int> {
+    var weight: List<Int> = []
+    var parent: List<Int> = []
+    var live: List<Int> = []
+    var k = 0
+    while k < counts.count {
+        weight.add(counts[k])
+        parent.add(-1)
+        if counts[k] > 0 {
+            live.add(k)
+        }
+        k += 1
+    }
+    while live.count > 1 {
+        var a = 0
+        var b = 1
+        if weight[live[b]] < weight[live[a]] {
+            a = 1
+            b = 0
+        }
+        var j = 2
+        while j < live.count {
+            let wj = weight[live[j]]
+            if wj < weight[live[a]] {
+                b = a
+                a = j
+            } else if wj < weight[live[b]] {
+                b = j
+            }
+            j += 1
+        }
+        let node = weight.count
+        weight.add(weight[live[a]] + weight[live[b]])
+        parent.add(-1)
+        parent[live[a]] = node
+        parent[live[b]] = node
+        let hi = if a > b { a } else { b }
+        let lo = if a > b { b } else { a }
+        _ = live.removeAt(hi)
+        _ = live.removeAt(lo)
+        live.add(node)
+    }
+    var lengths: List<Int> = []
+    k = 0
+    while k < counts.count {
+        var depth = 0
+        if counts[k] > 0 {
+            var p = parent[k]
+            while p >= 0 {
+                depth += 1
+                p = parent[p]
+            }
+        }
+        lengths.add(depth)
+        k += 1
+    }
+    return lengths
+}

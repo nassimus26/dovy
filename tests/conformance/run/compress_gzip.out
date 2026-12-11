@@ -1,0 +1,13 @@
+1368 3745172696 the tea and the cake and th|scones!
+hello hello hello hello zlib
+3421780262 300286872
+6500 true true
+70000 true true
+0 true true
+1 true true
+true
+compress: a gzip member has no trailer
+compress: a gzip member's CRC-32 does not match its data
+compress: not gzip data
+compress: a gzip member's CRC-32 does not match its data
+compress: a zlib stream's Adler-32 does not match its data

@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `cli` (17.2): arguments read into a value by its fields: flags, options
+// with `=` or the next argument, short options joined, repeated options
+// into lists, positional arguments with the rest into a list, enums by
+// name, defaults and nullable fields left out; the help is made from the
+// fields, and wrong arguments are refused with a reason.
+
+import cli
+import cli.{Short, Help, Positional, CliErrorKind}
+
+enum Mode {
+    Fast
+    VerySafe
+}
+
+@Derive(Args)
+@Help("Copies files.")
+value Options(
+    @Positional @Help("where to copy from") pub from: String,
+    @Positional pub to: String,
+    @Positional pub more: List<String>,
+    @Short('v') @Help("says more") pub verbose: Bool = false,
+    @Short('q') pub quiet: Bool = false,
+    @Short('n') pub level: Int = 3,
+    pub maxSize: i32 = 100,
+    pub mode: Mode = Mode.Fast,
+    pub tags: List<String> = [],
+    pub ratio: f64? = null,
+    @Help("who asked") pub owner: String,
+)
+
+fun show(args: List<String>) {
+    match cli.parse<Options>(args, "copy") {
+        Ok(o) -> print(o)
+        Err(e) -> print(if e.kind == CliErrorKind.Help { "help" } else { e.message })
+    }
+}
+
+fun main() {
+    show(["a", "b", "--owner", "me"])
+    show(["-vq", "--level=7", "a", "--max-size", "5", "b", "c", "d", "--owner=ann", "--tags", "x", "--tags", "y"])
+    show(["--mode", "very-safe", "--ratio", "0.5", "-n9", "--no-verbose", "--owner", "o", "--", "-a", "--b"])
+    show(["--mode=VerySafe", "-n", "12", "--verbose=false", "src", "dst", "--owner", "o"])
+    show(["a", "--owner", "me"])
+    show(["a", "b"])
+    show(["a", "b", "--owner", "me", "--level", "x"])
+    show(["a", "b", "--owner", "me", "--colour"])
+    show(["a", "b", "--owner", "me", "-z"])
+    show(["a", "b", "--owner"])
+    show(["a", "b", "--owner", "me", "--mode", "slow"])
+    show(["a", "--help"])
+    print(cli.help<Options>("copy"))
+}
