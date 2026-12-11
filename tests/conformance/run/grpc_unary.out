@@ -4,3 +4,4 @@ Err(GrpcStatus(code=12, details=HTTP status 404))
 200 application/grpc-web+proto 46
 grpc-status:0
 0801
+opened 1

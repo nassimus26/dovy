@@ -79,17 +79,45 @@ internal fun timeoutHeader(d: Duration): String {
 // HTTP/2 in the clear, `https://` over TLS) with one request message and
 // gives the one response message.
 pub fun call(target: String, path: String, request: Bytes, metadata: Headers = Headers(), timeout: Duration? = null): Result<Bytes, GrpcStatus> {
-    var headers = metadata.with("content-type", "application/grpc").with("te", "trailers")
-    if timeout != null {
-        headers = headers.with("grpc-timeout", timeoutHeader(timeout))
-    }
     let base = if target.endsWith("/") { target.__slice(0, target.byteCount - 1) } else { target }
-    let response = match http.sendHttp2("POST", "$base$path", frame(request), headers, timeout = timeout) {
+    let response = match http.sendHttp2("POST", "$base$path", frame(request), callHeaders(metadata, timeout), timeout = timeout) {
         Ok(r) -> r
         Err(e) -> {
             return Err(statusOfHttp(e))
         }
     }
+    return replyOf(response)
+}
+
+// The same call on a kept connection of `client` (made with
+// `priorKnowledge = true` for `http` targets), so a client's calls share
+// one HTTP/2 connection, each on a stream of its own.
+pub fun callOn(client: http.Client, target: String, path: String, request: Bytes, metadata: Headers = Headers(), deadline: Duration? = null): Result<Bytes, GrpcStatus> {
+    let base = if target.endsWith("/") { target.__slice(0, target.byteCount - 1) } else { target }
+    let url = "$base$path"
+    let headers = callHeaders(metadata, deadline)
+    let limit = deadline ?? return sentOn(client, url, frame(request), headers)
+    let done = timeout(limit) { sentOn(client, url, frame(request), headers) }
+    return done ?? Err(GrpcStatus(DEADLINE_EXCEEDED, "no answer to $path within $limit"))
+}
+
+internal fun sentOn(client: http.Client, url: String, body: Bytes, headers: Headers): Result<Bytes, GrpcStatus> {
+    return match client.send("POST", url, body, headers) {
+        Ok(r) -> replyOf(r)
+        Err(e) -> Err(statusOfHttp(e))
+    }
+}
+
+internal fun callHeaders(metadata: Headers, timeout: Duration?): Headers {
+    var headers = metadata.with("content-type", "application/grpc").with("te", "trailers")
+    if timeout != null {
+        headers = headers.with("grpc-timeout", timeoutHeader(timeout))
+    }
+    return headers
+}
+
+// The one message of a unary call's response, or its status.
+internal fun replyOf(response: Response): Result<Bytes, GrpcStatus> {
     // A response without messages may carry its status in its headers.
     let status = response.trailers.get("grpc-status") ?? response.headers.get("grpc-status")
     if status == null {
