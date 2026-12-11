@@ -850,8 +850,22 @@ pub fun rangeOfValues(column: Int, values: List<Datum>): Range? {
 // row id, which it hands out to every transaction that inserts.
 pub shared class Table(pub name: String, pub columns: List<Column>, pub storage: Storage) {
     let ids = RowIds()
+    // The start of every key of this table, made once: point reads build
+    // a key per call.
+    let base = "${if storage == Storage.Rows { "R" } else { "C" }}/$name/".bytes()
 
-    internal fun prefix(part: String): Bytes = "${if storage == Storage.Rows { "R" } else { "C" }}/$name/$part".bytes()
+    internal fun prefix(part: String): Bytes = if part == "" { base } else { base.add(part.bytes()) }
+
+    // `prefix(part)` followed by `id` in `width` big-endian bytes, built in
+    // one buffer.
+    internal fun keyOf(part: String, id: Int, width: Int = 8): Bytes {
+        let more = part.bytes()
+        let out = ByteBuffer(capacity = base.count + more.count + width)
+        out.addBytes(base)
+        out.addBytes(more)
+        putFixed(out, id, width)
+        return out.toBytes()
+    }
 
     internal fun takeId(kv: any Kv): Int {
         let node = kv.kvNode()
@@ -885,27 +899,27 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     pub fun insert(kv: any Kv, values: List<Datum>): Result<Int, DbError> {
         let id = takeId(kv)
         let part = if storage == Storage.Rows { "" } else { "d/" }
-        kv.kvPut(prefix(part).add(beKey(id)), encodeRow(sealRow(kv, values)?))?
+        kv.kvPut(keyOf(part, id), encodeRow(sealRow(kv, values)?))?
         return Ok(id)
     }
 
     // The row `id` of a row table, or null.
     pub fun get(kv: any Kv, id: Int): Result<List<Datum>?, DbError> {
-        let raw = kv.kvGet(prefix("").add(beKey(id)))? ?? return Ok(null)
+        let raw = kv.kvGet(keyOf("", id))? ?? return Ok(null)
         return Ok(openRow(kv, decodeRow(raw), null)?)
     }
 
     // Delete the row `id`; whether it was there.
     pub fun delete(kv: any Kv, id: Int): Result<Bool, DbError> {
         if storage == Storage.Rows {
-            let key = prefix("").add(beKey(id))
+            let key = keyOf("", id)
             if kv.kvGet(key)? == null {
                 return Ok(false)
             }
             kv.kvDelete(key)?
             return Ok(true)
         }
-        let delta = prefix("d/").add(beKey(id))
+        let delta = keyOf("d/", id)
         if kv.kvGet(delta)? != null {
             kv.kvDelete(delta)?
             return Ok(true)
@@ -918,7 +932,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             let chunk = fixedAt(k, k.count - 8, 8)
             let ids = decodeInts(kv.kvGet(columnKey(chunk, -1))? ?? Bytes.empty(), meta.rows)
             let at = ids.indexOf(id) ?? continue
-            let mark = prefix("x/").add(beKey(chunk)).add(beKey(at, 4))
+            let mark = keyOf("x/", chunk).add(beKey(at, 4))
             if kv.kvGet(mark)? != null {
                 return Ok(false)
             }
@@ -932,7 +946,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     // delete and an insert under a new id, which is returned.
     pub fun update(kv: any Kv, id: Int, values: List<Datum>): Result<Int?, DbError> {
         if storage == Storage.Rows {
-            let key = prefix("").add(beKey(id))
+            let key = keyOf("", id)
             if kv.kvGet(key)? == null {
                 return Ok(null)
             }
@@ -946,7 +960,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
     }
 
     internal fun columnKey(chunk: Int, column: Int): Bytes =
-        prefix("c/").add(beKey(chunk)).add(beKey(column + 1, 2))
+        keyOf("c/", chunk).add(beKey(column + 1, 2))
 
     // The groups of `query` over the rows visible to `kv` that are within
     // every range of `ranges`, in the order their keys first come.
@@ -1117,7 +1131,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 read += 1
                 let ids = decodeInts(kv.kvGet(columnKey(chunk, -1))? ?? Bytes.empty(), meta.rows)
                 var deleted = Set<Int>()
-                let marks = prefix("x/").add(beKey(chunk))
+                let marks = keyOf("x/", chunk)
                 for (mk, _) in kv.kvScan(marks, after(marks))? {
                     deleted.add(fixedAt(mk, mk.count - 4, 4))
                 }
@@ -1296,7 +1310,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 highId = id
             }
         }
-        kv.kvPut(prefix("m/").add(beKey(chunk)), ChunkMeta(rows.count, lowId, highId, mins, maxs).encode())?
+        kv.kvPut(keyOf("m/", chunk), ChunkMeta(rows.count, lowId, highId, mins, maxs).encode())?
         return Ok(Unit)
     }
 
@@ -1312,7 +1326,7 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             target.seen(kv, r.id)
             let stored = target.sealRow(kv, r.values)?
             if to == Storage.Rows {
-                kv.kvPut(target.prefix("").add(beKey(r.id)), encodeRow(stored))?
+                kv.kvPut(target.keyOf("", r.id), encodeRow(stored))?
             } else {
                 ids.add(r.id)
                 values.add(stored)
