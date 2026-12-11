@@ -56,6 +56,7 @@ Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time res
 
 - An acknowledged commit survives the loss of any minority of each range's voters.
 - No replica, voting or not, shows a state the database did not have: whole commits, in commit order.
+- Reads through range leaders are linearizable: a leader answers only under its lease, or after a round a majority acknowledged, and only once it has applied every commit made before the read. An old leader cut off from the others stops answering when its lease ends.
 - Encrypted databases ([security.md](security.md)) stay encrypted on every copy: log records travel sealed, and each node unwraps its data keys with its own master key.
 - Simulation tests (crashes, partitions, disk faults, clock drift, replayable from a seed) check these; a failover test kills leaders under load; a balancing test grows a cluster from 3 to 6 nodes and back under load and checks that no commit is lost and data stays even.
 
@@ -71,7 +72,7 @@ Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time res
 | Point reads from a node that does not lead (reads/s) | 4000 | 9007 | 206527 | 0.04x |
 | SQL group-by sum, folded on the leaders (queries/s) | 40000 | 10 | 18 | 0.55x |
 
-A commit waits for the leader's and one follower's log syncs and two loopback round trips, so one writer is bound by latency; batching waiting proposals in the Raft service doubled the 16-fiber rate, and applies no longer sync on their own. What is left: pipelining appends instead of one round per ready batch, a read path that answers from the leader's lease without a full call, and parallel folding inside each leader.
+A commit waits for the leader's and one follower's log syncs and two loopback round trips, so one writer is bound by latency; batching waiting proposals in the Raft service doubled the 16-fiber rate, and applies no longer sync on their own. Since then a leader sends its appends before syncing its own log (the followers write while it does), and each node applies the entries that arrive together in one local commit, which tripled the 16-fiber rate in development builds. What is left: pipelining appends instead of one round per ready batch, reads served by followers under the leader's lease, and parallel folding inside each leader.
 
 ---
 
