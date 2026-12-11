@@ -899,6 +899,10 @@ pub enum RuntimeFn {
     Print,
     /// `(out: *String, a: *String, b: *String)`
     Concat,
+    /// As `Concat`, for `s += b` on a local: when nothing else holds
+    /// `a`'s block and it has room after `a`, `b` is copied there and the
+    /// result shares the block; a new block is made with room to grow.
+    ConcatGrow,
     /// `(out: *String, a, b, c: *String)`: three texts joined in one new
     /// string, for interpolations.
     Concat3,
@@ -1222,6 +1226,7 @@ impl RuntimeFn {
         match self {
             RuntimeFn::Print => "dovy_rt_print",
             RuntimeFn::Concat => "dovy_rt_concat",
+            RuntimeFn::ConcatGrow => "dovy_rt_concat_grow",
             RuntimeFn::Concat3 => "dovy_rt_concat3",
             RuntimeFn::Concat4 => "dovy_rt_concat4",
             RuntimeFn::FmtI64 => "dovy_rt_fmt_i64",
@@ -1362,7 +1367,7 @@ impl RuntimeFn {
         use MTy::*;
         match self {
             RuntimeFn::Print => (&[Ptr], None),
-            RuntimeFn::Concat => (&[Ptr, Ptr, Ptr], None),
+            RuntimeFn::Concat | RuntimeFn::ConcatGrow => (&[Ptr, Ptr, Ptr], None),
             RuntimeFn::Concat3 => (&[Ptr, Ptr, Ptr, Ptr], None),
             RuntimeFn::Concat4 => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
             RuntimeFn::FmtI64 | RuntimeFn::FmtU64 | RuntimeFn::FmtHex => (&[Ptr, I64], None),
