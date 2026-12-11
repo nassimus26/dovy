@@ -17,6 +17,7 @@ mod fmt;
 mod link;
 mod lsp;
 mod migrate;
+mod openapi;
 mod project;
 mod pystubs;
 mod python;

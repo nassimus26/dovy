@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import openapi` (chapter 18.8): a YAML document becomes value types, a
+// client trait with its generated client, and a service trait served by a
+// generated controller. Here the client calls the controller.
+
+import http.{Server, HttpError}
+import json
+import web
+import openapi "openapi_import.yaml" as todos
+
+shared class Todos() : todos.ApiService {
+    fun searchTodos(q: String, maxCount: Int? = null): List<todos.Todo> =
+        [todos.Todo(1, "$q ${maxCount ?? 0}", todos.State.Open, tags = ["a"])]
+
+    fun addTodo(body: todos.NewTodo): web.Created<todos.Todo> =
+        web.Created(todos.Todo(5, "${body.title} for ${body.owner?.name ?? "nobody"}", todos.State.Open))
+
+    fun findTodo(todoId: Int): todos.Todo? =
+        if todoId < 3 { todos.Todo(todoId, "todo $todoId", todos.State.Done, dueAt = "2027-01-01") } else { null }
+
+    fun removeTodo(todoId: Int, xReason: String? = null): Result<Unit, web.HttpStatus> =
+        if todoId == 1 { Ok(()) } else { Err(web.HttpStatus(409, "busy")) }
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let router = todos.ApiController(Todos()).router()
+    let serving = async { server.serve(router, connections = 6) }
+    let client: any todos.Api = todos.ApiClient("http://127.0.0.1:${server.port}")
+    print(client.searchTodos("milk", 3))
+    print(client.addTodo(todos.NewTodo("bread", todos.NewTodoOwner("ana"))))
+    print(client.findTodo(2))
+    print(client.findTodo(9))
+    print(client.removeTodo(1))
+    print(client.removeTodo(2))
+    // Written as the document names and shapes them.
+    print(json.encode(todos.NewTodo("tea", todos.NewTodoOwner("bo"))))
+    print(json.encode(todos.Todo(7, "t", todos.State.Done, dueAt = "today")))
+    let _ = await serving
+    return Ok(())
+}
