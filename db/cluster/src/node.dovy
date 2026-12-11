@@ -159,14 +159,23 @@ shared class Leaders() {
 // The nodes of the cluster, by Raft id.
 shared class PeerList(first: List<RaftPeer>) {
     var list = first
+    var leaving = Set<Int>()
 
     internal fun all(): List<RaftPeer> = list
 
+    // The voting nodes ranges may be placed on: not learners, not leaving.
+    internal fun placeable(): List<Int> = list.filter({ not it.learner and not leaving.contains(it.id) }).map({ it.id })
+
     internal fun add(p: RaftPeer): List<RaftPeer> {
+        leaving.remove(p.id)
         if not list.any({ it.id == p.id }) {
             list.add(p)
         }
         return list
+    }
+
+    internal fun leave(id: Int) {
+        leaving.add(id)
     }
 }
 
@@ -708,7 +717,7 @@ pub shared class ClusterDatabase(
         var moves = 0
         while moves < 64 {
             let l = layout()
-            let ids = known.all().filter({ not it.learner }).map({ it.id })
+            let ids = known.placeable()
             var weights = Map<Int, Int>()
             for r in l.ranges {
                 weights[r.id] = match by {
@@ -818,19 +827,22 @@ pub shared class ClusterDatabase(
     }
 
     // Move every range off node `node`, each to the node that holds the
-    // fewest ranges and not that one already; the number of moves.
+    // fewest ranges and not that one already; the number of moves. The
+    // node is leaving: nothing is placed on it again until `addNode`.
     pub fun drain(node: Int): Result<Int, DbError> {
+        known.leave(node)
+        let targets = known.placeable()
         var moves = 0
         for r in layout().rangesOf(node) {
             let l = layout()
             let def = l.range(r.id) ?? continue
             var best = 0
-            for p in known.all() {
-                if p.learner or p.id == node or def.replicas.contains(p.id) {
+            for p in targets {
+                if def.replicas.contains(p) {
                     continue
                 }
-                if best == 0 or l.rangesOf(p.id).count < l.rangesOf(best).count {
-                    best = p.id
+                if best == 0 or l.rangesOf(p).count < l.rangesOf(best).count {
+                    best = p
                 }
             }
             if best == 0 {
@@ -909,7 +921,7 @@ pub shared class ClusterDatabase(
     // or loses them from the nodes holding the most. The factor of a table
     // is this over the table's keys.
     pub fun replicate(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> {
-        let nodes = known.all().filter({ not it.learner }).map({ it.id })
+        let nodes = known.placeable()
         if factor < 1 or factor > nodes.count {
             return Err(DbError(DbErrorKind.Schema, "a replication factor from 1 to ${nodes.count}, not $factor", "22023"))
         }
@@ -1354,29 +1366,51 @@ internal fun appliedIn(db: Database, range: Int): Result<Int, DbError> {
     return Ok(if raw.count == 8 { fixed8At(raw, 0) } else { 0 })
 }
 
-// Apply entry `index` of `range`; its vote.
+// Apply entry `index` of `range`; its vote. Applying is deterministic, so
+// an attempt that loses a lock to the node's other local work (a copy
+// being installed, a range dropped) is run again.
 internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes): Bool {
-    let t = db.begin(Isolation.ReadCommitted)
-    // Versions go on from the range this one was split from.
-    let version = match baseOf(t, range) {
-        Ok(b) -> b + index
-        Err(e) -> fail("a range cannot apply an agreed entry: ${e.message}")
-    }
-    let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {
-        Ok(e) -> match applyIn(t, e, range, version) {
-            Ok(v) -> v
-            Err(err) -> fail("a range cannot apply an agreed entry: ${err.message}")
+    var attempt = 0
+    while true {
+        match applyOnce(db, range, index, data) {
+            Ok(vote) -> return vote
+            Err(e) -> {
+                let retry = e.sqlState == "40P01" or e.sqlState == "40001" or e.sqlState == "55P03"
+                if not retry or attempt >= 100 {
+                    fail("a range cannot apply an agreed entry: ${e.message}")
+                }
+            }
         }
+        attempt += 1
+        sleep(Duration(1000000 * (attempt % 10 + 1)))
+    }
+    return false
+}
+
+internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Result<Bool, DbError> {
+    let t = db.begin(Isolation.ReadCommitted)
+    let vote = match applyEntryIn(t, range, index, data) {
+        Ok(v) -> v
+        Err(e) -> {
+            t.rollback()
+            return Err(e)
+        }
+    }
+    t.commit()?
+    return Ok(vote)
+}
+
+internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes): Result<Bool, DbError> {
+    // Versions go on from the range this one was split from.
+    let version = baseOf(t, range)? + index
+    let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {
+        Ok(e) -> applyIn(t, e, range, version)?
         Err(_) -> fail("a range entry that does not decode")
     } }
     let mark = ByteBuffer()
     putFixed8(mark, index)
-    must(t.put(appliedKey(range), mark.toBytes()))
-    match t.commit() {
-        Ok(_) -> {}
-        Err(e) -> fail("a range cannot apply an agreed entry: ${e.message}")
-    }
-    return vote
+    t.put(appliedKey(range), mark.toBytes())?
+    return Ok(vote)
 }
 
 internal fun must(r: Result<Unit, DbError>) {
