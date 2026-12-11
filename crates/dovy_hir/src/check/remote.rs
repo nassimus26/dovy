@@ -174,15 +174,21 @@ impl BodyCk<'_> {
             self.error(text.text_range(), "a remote task's block takes no parameters");
             return self.error_expr(range);
         }
-        let Some((ret, _)) = self.cx.hir.result_of(self.ty(call)) else { return self.error_expr(range) };
-        if ret == Ty::Error {
+        // `spawn` starts the task and lets its value go.
+        let detached = self.cx.hir.funcs[f.0 as usize].name.ends_with(".spawn");
+        let Some((_, block_ret)) = self.cx.hir.fn_of(self.ty(block)).map(|(p, r)| (p.len(), r)) else {
+            return self.error_expr(range);
+        };
+        let ret = if detached { Ty::Unit } else { block_ret };
+        if ret == Ty::Error || block_ret == Ty::Error {
             return self.error_expr(range);
         }
         let pkg = self.cx.pkgs.names.iter().position(|n| n == "std.cluster");
         let items = pkg.map(|p| &self.cx.pkgs.items[p]);
-        let (Some(Item::Func(run)), Some(Item::Func(run_unit)), Some(Item::Func(encode))) = (
+        let (Some(Item::Func(run)), Some(Item::Func(run_unit)), Some(Item::Func(spawn)), Some(Item::Func(encode))) = (
             items.and_then(|i| i.get("runRemote").copied()),
             items.and_then(|i| i.get("runRemoteUnit").copied()),
+            items.and_then(|i| i.get("spawnRemote").copied()),
             items.and_then(|i| i.get("encodeArg").copied()),
         ) else {
             return self.error_expr(range);
@@ -241,8 +247,9 @@ impl BodyCk<'_> {
         let key = format!("t{}", self.cx.remote_tasks.len());
         let r = self.show(ret);
         let n = sent.len();
+        let r = if detached { self.show(block_ret) } else { r };
         let finish = if ret == Ty::Unit {
-            "    __body()\n    return Ok(Bytes.empty())\n".to_string()
+            "    _ = __body()\n    return Ok(Bytes.empty())\n".to_string()
         } else {
             format!("    return Ok({bind}.encodeArg(__body()))\n")
         };
@@ -308,7 +315,13 @@ impl BodyCk<'_> {
         let key = self.alloc(ExprKind::Lit(Lit::Str(key)), Ty::Str, range);
         let ty = self.ty(call);
         let args = vec![(0, recv), (1, node), (2, key), (3, list)];
-        let (func, targs) = if ret == Ty::Unit { (run_unit, Vec::new()) } else { (run, vec![ret]) };
+        let (func, targs) = if detached {
+            (spawn, Vec::new())
+        } else if ret == Ty::Unit {
+            (run_unit, Vec::new())
+        } else {
+            (run, vec![ret])
+        };
         let kind = match self.expand(func, &targs, range) {
             Some(Some(x)) => ExprKind::Call { func: x, receiver: None, args, defaults: Vec::new(), targs: Vec::new() },
             Some(None) => return self.error_expr(range),

@@ -4818,10 +4818,10 @@ impl<'a> BodyCk<'a> {
         {
             return self.dyn_call(recv, &name, args, range);
         }
-        if name == "run"
+        if (name == "run" || name == "spawn")
             && self.is_cluster(rt)
             && let Some((adt, _)) = self.cx.hir.adt_of(rt)
-            && let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get("run").copied()
+            && let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get(&name).copied()
         {
             return self.remote_task(recv, f, name_range, args, range, expect);
         }
