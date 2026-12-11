@@ -20,4 +20,11 @@ fun main() {
     print(amzDateOf(Instant(1440938160000000000)))
     // Credentials keep their secret out of what they show.
     print("${creds}".contains("wJalr"))
+    // URLs that name no bucket are refused before the environment is read.
+    for url in ["https://example.com/a", "s3:///key"] {
+        match StoreAt.fromUrl(url) {
+            Ok(_) -> print("taken?")
+            Err(e) -> print(e.message)
+        }
+    }
 }

@@ -525,16 +525,25 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     pub fun parquetObjects<T>(store: StoreAt, keys: List<String>, placement: any Placement = any(), chunk: Int = 4096): Distributed<T> =
         objectsOf<T>(self, store, keys, shapeOf<T>(), placement, chunk)
 
-    /// The rows of the Parquet objects of `store` whose keys `pattern`
-    /// matches (`*` for any text, `"sales/2026/*.parquet"`), as `T`s, a
-    /// partition each; the keys are listed here, the objects read on the
-    /// nodes (29.10).
-    pub fun dataset<T>(store: StoreAt, pattern: String, placement: any Placement = any(), chunk: Int = 4096): Result<Distributed<T>, JobError> {
-        let keys = match keysMatching(store, pattern) {
+    /// The rows of the Parquet objects whose keys a pattern matches (`*`
+    /// for any text), as `T`s, a partition each: `url` is
+    /// `"s3://sales/2026/*.parquet"`, the bucket's address and credentials
+    /// then taken from the environment (`StoreAt.fromUrl`), or, with
+    /// `store`, the pattern in its bucket. The keys are listed here, the
+    /// objects read on the nodes (29.10).
+    pub fun dataset<T>(url: String, store: StoreAt? = null, placement: any Placement = any(), chunk: Int = 4096): Result<Distributed<T>, JobError> {
+        let (bucket, pattern) = match store {
+            null -> match StoreAt.fromUrl(url) {
+                Ok(found) -> found
+                Err(e) -> return Err(JobError(JobErrorKind.Failed, e.message))
+            }
+            else -> (store ?? fail("matched"), if url.startsWith("s3://") { url.drop(5).split("/").drop(1).join("/") } else { url })
+        }
+        let keys = match keysMatching(bucket, pattern) {
             Ok(k) -> k
             Err(e) -> return Err(JobError(JobErrorKind.Failed, e))
         }
-        return Ok(objectsOf<T>(self, store, keys, shapeOf<T>(), placement, chunk))
+        return Ok(objectsOf<T>(self, bucket, keys, shapeOf<T>(), placement, chunk))
     }
 
     /// What `target` reports of its load, or null when it does not answer.

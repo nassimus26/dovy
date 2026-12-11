@@ -3,7 +3,7 @@
 
 // Distributed collections read from Parquet files and object stores
 // (chapter 29.10): `on.parquetFiles<T>(files)` reads each file's rows as
-// `T`s on the node that has it; `on.dataset<T>(store, pattern)` lists the
+// `T`s on the node that has it; `on.dataset<T>(url, store)` lists the
 // Parquet objects of a bucket whose keys match and reads each on a node,
 // and `on.textObjects` reads objects of lines. List columns become `List`
 // fields, with null lists and null elements.
@@ -126,8 +126,10 @@ fun main() {
     let listening = Server(host = "127.0.0.1", port = 0, workers = 2).bind().ok() ?? fail("bind")
     let serving = async { listening.serve(router) }
     let store = StoreAt("http://127.0.0.1:${listening.port}", "lake", "us-east-1", Credentials("KEY", "secret"))
-    let lake = a.dataset<Sale>(store, "sales/2026/*.parquet").ok() ?? fail("dataset")
+    let lake = a.dataset<Sale>("sales/2026/*.parquet", store).ok() ?? fail("dataset")
     print("${lake.partitions} ${totals(lake)}")
+    let named = a.dataset<Sale>("s3://lake/sales/2026/m1*", store).ok() ?? fail("dataset by url")
+    print("${named.partitions} ${totals(named)}")
     print(a.textObjects(store, ["notes/a.txt"]).collect().ok() ?? [])
     match a.parquetObjects<Sale>(store, ["sales/2027/none.parquet"]).collect() {
         Ok(v) -> print("read? $v")
