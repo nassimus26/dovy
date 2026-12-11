@@ -240,6 +240,13 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         reads.sort_by_key(|g| g.0);
         reads.dedup();
         reads.retain(|g| *g != id);
+        // A body read before its turn, such as a constructor whose field a
+        // method read, is checked now, so its facts are there to compare.
+        for g in reads.clone() {
+            if cx.checked[g.0 as usize] == Progress::NotStarted && !generic_only(cx, g) {
+                ensure_body(cx, g);
+            }
+        }
         let source = &cx.sources[i];
         let (file, extent) = incremental::extent(source, cx.hir.funcs[i].span);
         // A body read while it was still being checked (a cycle, which is
