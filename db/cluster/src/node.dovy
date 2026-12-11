@@ -238,6 +238,7 @@ pub shared class ClusterDatabase(
     let applier = TaskScope()
     let ids = TxnIds()
     let load = RangeLoad()
+    internal let archiving = ArchiveDir()
 
     // Start node `id` of the cluster `peers` (every node of it, by Raft
     // id) with `layout`, keeping its copy in `dir`.
@@ -275,8 +276,16 @@ pub shared class ClusterDatabase(
         // the range from its leader.
         keepEntries: Int = 10000,
         compactEvery: Duration = Duration(30000000000),
+        // Where this node archives every transaction its ranges commit,
+        // for point-in-time recovery over a cluster backup (archive.dovy),
+        // written every `archiveEvery`; null archives nothing.
+        archive: String? = null,
+        archiveEvery: Duration = Duration(10000000000),
     ): Result<ClusterDatabase, DbError> {
         let db = Database.open(dir, options)?
+        if archive != null {
+            startArchiving(db, archive)?
+        }
         let state = RangeState()
         // A restarted node goes on from the layout it kept.
         let kept = storedLayout(db)?
@@ -375,6 +384,10 @@ pub shared class ClusterDatabase(
             node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
         }
         node.applier.every(splitEvery) { node.splitBusy(splitLoad) }
+        if archive != null {
+            node.archiving.set(archive)
+            node.applier.every(archiveEvery) { _ = node.archiveNow() }
+        }
         return Ok(node)
     }
 
@@ -1742,9 +1755,10 @@ internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes):
 // null when a lock got in the way, so the caller applies them one by one.
 internal fun applyBatch(db: Database, entries: List<Committed>): List<Bool?>? {
     let t = db.begin(Isolation.ReadCommitted)
+    let archiving = (t.get(ARCHIVING_KEY).ok() ?? null) != null
     var votes = List<Bool?>()
     for c in entries {
-        match applyEntryIn(t, c.group, c.index, c.data) {
+        match applyEntryIn(t, c.group, c.index, c.data, archiving) {
             Ok(v) -> votes.add(v)
             Err(e) -> {
                 t.rollback()
@@ -1768,7 +1782,8 @@ internal fun applyBatch(db: Database, entries: List<Committed>): List<Bool?>? {
 
 internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Result<Bool?, DbError> {
     let t = db.begin(Isolation.ReadCommitted)
-    let vote = match applyEntryIn(t, range, index, data) {
+    let archiving = (t.get(ARCHIVING_KEY).ok() ?? null) != null
+    let vote = match applyEntryIn(t, range, index, data, archiving) {
         Ok(v) -> v
         Err(e) -> {
             t.rollback()
@@ -1782,7 +1797,7 @@ internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Resul
     return Ok(vote)
 }
 
-internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes): Result<Bool?, DbError> {
+internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes, archiving: Bool = false): Result<Bool?, DbError> {
     // A range dropped from this node: entries its group still delivered
     // must not leave intents behind for a later copy to keep, and their
     // outcome is unknown here (null), never a vote.
@@ -1792,7 +1807,7 @@ internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes): 
     // Versions go on from the range this one was split from.
     let version = baseOf(t, range)? + index
     let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {
-        Ok(e) -> applyIn(t, e, range, version)?
+        Ok(e) -> applyIn(t, e, range, version, archiving)?
         Err(_) -> fail("a range entry that does not decode")
     } }
     let mark = ByteBuffer()
@@ -1808,7 +1823,7 @@ internal fun must(r: Result<Unit, DbError>) {
     }
 }
 
-internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Result<Bool, DbError> {
+internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, archiving: Bool = false): Result<Bool, DbError> {
     if e.kind == 4 {
         let sp = e.split ?? return Ok(false)
         return applySplit(t, range, sp, index)
@@ -1832,7 +1847,7 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
     if e.kind == 2 {
         let d = e.decide ?? return Ok(false)
         // The vote is the outcome that stands.
-        return decide(t, d, range, index)
+        return decide(t, d, range, index, archiving)
     }
     let p = e.prepare ?? return Ok(false)
     // Keys this range no longer holds: the coordinator's layout was behind.
@@ -1857,6 +1872,9 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
     if e.kind == 3 {
         for w in p.writes {
             t.put(dataKey(w.key), encodeStored(Stored(w.value != null, w.value ?? Bytes.empty(), index)))?
+        }
+        if archiving and not p.writes.isEmpty {
+            keepForArchive(t, range, ArchiveRecord(p.txn, p.wall, index, p.writes))?
         }
         t.put(stateKey(range, p.txn), record("C", p.wall))?
         return Ok(true)
@@ -1944,7 +1962,8 @@ internal fun writeIntentOther(t: Transaction, key: Bytes, txn: String): Result<B
     return Ok(i.txn != txn)
 }
 
-internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int): Result<Bool, DbError> {
+internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int, archiving: Bool = false): Result<Bool, DbError> {
+    var archived = List<Change>()
     var commit = d.commit
     let rec = stateKey(range, d.txn)
     let raw = t.get(rec)?
@@ -1967,8 +1986,14 @@ internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int): Res
         if commit {
             let v = i.change.value
             t.put(dataKey(k), encodeStored(Stored(v != null, v ?? Bytes.empty(), index)))?
+            if archiving {
+                archived.add(i.change)
+            }
         }
         t.delete(intentKey(k))?
+    }
+    if not archived.isEmpty {
+        keepForArchive(t, range, ArchiveRecord(d.txn, d.wall, index, archived))?
     }
     for k in d.reads {
         t.delete(readIntentPrefix(k).add(d.txn.bytes()))?

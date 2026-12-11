@@ -1,0 +1,189 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Archives of what a cluster commits, for point-in-time recovery.
+//
+// A node started with `archive` keeps, in the same local transaction that
+// applies it, a record of every transaction its ranges commit: the
+// transaction, the wall-clock time of its decision (or of its one-phase
+// commit), the version it wrote at, and its writes on that range. Every
+// `archiveEvery` the node moves the records it kept into a checksummed
+// file in its archive directory. Every replica archives what it applies,
+// so a record is usually in several archives; a restore keeps one copy.
+//
+// To recover the cluster as of a time `T`: read a cluster backup taken
+// before `T` and the archives of every node, and roll the backup forward
+// with the transactions decided after the backup and at or before `T`.
+// For each key the write of the newest version among them stands. Every
+// range of a transaction committed across ranges carries the same
+// decision time, so `T` never splits one.
+
+import encoding.binary
+import crypto
+import fs
+import dovydb.*
+
+// Where a node archives, once it is started; its own small lock, so the
+// node's other methods take none.
+internal shared class ArchiveDir() {
+    var dir: String? = null
+
+    internal fun set(d: String) {
+        dir = d
+    }
+
+    internal fun get(): String? = dir
+}
+
+// One committed transaction as one range applied it.
+pub value ArchiveRecord(pub txn: String, pub wall: Int, pub version: Int, pub writes: List<Change>)
+
+internal value ArchiveFile(records: List<ArchiveRecord>)
+
+internal lazy let ARCHIVE_MAGIC = "DOVYDB-CLUSTER-ARCHIVE-1\n".bytes()
+
+// Set on a node's local database while it archives: its applies keep a
+// record of each commit under `H/`.
+internal lazy let ARCHIVING_KEY = "Q/archiving".bytes()
+
+internal fun startArchiving(db: Database, dir: String): Result<Unit, DbError> {
+    match fs.createDir(dir, parents = true) {
+        Ok(_) -> {}
+        Err(e) -> return Err(DbError(DbErrorKind.Io, "the archive directory cannot be made: ${e.message}"))
+    }
+    let t = db.begin()
+    t.put(ARCHIVING_KEY, "1".bytes())?
+    t.commit()?
+    return Ok(Unit)
+}
+
+// Keep `r` with the apply, until the node moves it to its archive.
+internal fun keepForArchive(t: Transaction, range: Int, r: ArchiveRecord): Result<Unit, DbError> {
+    let key = ByteBuffer()
+    key.addBytes("H/".bytes())
+    putFixed8(key, r.version)
+    key.addBytes("/$range/${r.txn}".bytes())
+    t.put(key.toBytes(), binary.encode(r))?
+    return Ok(Unit)
+}
+
+// Move the records this node kept into a new file of its archive; the
+// number moved.
+pub fun ClusterDatabase.archiveNow(): Result<Int, DbError> {
+    let dir = archiving.get() ?? return Ok(0)
+    let t = local.begin(Isolation.RepeatableRead)
+    let prefix = "H/".bytes()
+    let kept = match t.scan(prefix, upTo(prefix)) {
+        Ok(v) -> v
+        Err(e) -> {
+            t.rollback()
+            return Err(e)
+        }
+    }
+    if kept.isEmpty {
+        t.rollback()
+        return Ok(0)
+    }
+    var records = List<ArchiveRecord>()
+    for (_, v) in kept {
+        records.add(binary.decode<ArchiveRecord>(v).ok() ?? continue)
+    }
+    let body = binary.encode(ArchiveFile(records))
+    let data = ARCHIVE_MAGIC.add(crypto.sha256(body)).add(body)
+    let name = "$dir/${__wallNanos()}-$id.archive"
+    let staging = "$name.dovy-new"
+    let written = fs.writeBytes(staging, data).ok() != null and fs.rename(staging, name).ok() != null and fs.syncDir(dir).ok() != null
+    if not written {
+        t.rollback()
+        return Err(DbError(DbErrorKind.Io, "the archive file $name cannot be written"))
+    }
+    // Written and synced: the kept records can go.
+    for (k, _) in kept {
+        match t.delete(k) {
+            Ok(_) -> {}
+            Err(e) -> {
+                t.rollback()
+                return Err(e)
+            }
+        }
+    }
+    t.commit()?
+    return Ok(records.count)
+}
+
+// Every record in the archive directories `dirs` (one per node, or one
+// shared), each once; XX001 for a damaged file.
+pub fun readClusterArchive(dirs: List<String>): Result<List<ArchiveRecord>, DbError> {
+    var out = List<ArchiveRecord>()
+    var seen = Set<String>()
+    for dir in dirs {
+        let names = match fs.list(dir) {
+            Ok(v) -> v
+            Err(e) -> return Err(DbError(DbErrorKind.Io, "the archive $dir cannot be listed: ${e.message}"))
+        }
+        for name in names {
+            if not name.endsWith(".archive") {
+                continue
+            }
+            let path = "$dir/$name"
+            let data = match fs.readBytes(path) {
+                Ok(v) -> v
+                Err(e) -> return Err(DbError(DbErrorKind.Io, "the archive file $path cannot be read: ${e.message}"))
+            }
+            let head = ARCHIVE_MAGIC.count
+            if data.count < head + 32 or not data.startsWith(ARCHIVE_MAGIC) {
+                return Err(DbError(DbErrorKind.Corruption, "not a cluster archive file: $path", "XX001"))
+            }
+            let body = data.drop(head + 32)
+            if crypto.sha256(body) != data.slice(head, head + 32) {
+                return Err(DbError(DbErrorKind.Corruption, "a damaged cluster archive file: $path", "XX001"))
+            }
+            let file = binary.decode<ArchiveFile>(body).ok() ?? return Err(DbError(DbErrorKind.Corruption, "a cluster archive file that does not decode: $path", "XX001"))
+            for r in file.records {
+                // The same commit archived by several replicas, or by a
+                // range and the one split from it: one copy per write.
+                let id = "${r.txn}/${r.version}/${r.writes.map({ it.key.hex() }).join(",")}"
+                if seen.contains(id) {
+                    continue
+                }
+                seen.add(id)
+                out.add(r)
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// This backup rolled forward to wall-clock time `to` (nanoseconds since
+// 1970) with `records`: the transactions decided after the backup was
+// taken and at or before `to`, each key taking the write of the newest
+// version among them.
+pub fun ClusterBackup.rolledForward(records: List<ArchiveRecord>, to: Int): ClusterBackup {
+    var newest = Map<String, (Int, Change)>()
+    for r in records {
+        if r.wall <= self.wall or r.wall > to {
+            continue
+        }
+        for w in r.writes {
+            let k = w.key.hex()
+            let before = newest[k]
+            if before == null or before.0 < r.version {
+                newest[k] = (r.version, w)
+            }
+        }
+    }
+    var rows = Map<String, (Bytes, Bytes)>()
+    for i in 0..<self.keys.count {
+        rows[self.keys[i].hex()] = (self.keys[i], self.values[i])
+    }
+    for (k, (_, w)) in newest {
+        let v = w.value
+        if v == null {
+            rows.remove(k)
+        } else {
+            rows[k] = (w.key, v)
+        }
+    }
+    let ordered = rows.values.sortedWith({ a, b -> a.0.compare(b.0) })
+    return ClusterBackup(to, ordered.map({ it.0 }), ordered.map({ it.1 }))
+}
