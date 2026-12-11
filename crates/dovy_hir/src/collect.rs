@@ -192,6 +192,9 @@ pub(crate) struct Cx {
     /// While a body the compiler wrote is checked: it sees the prelude's
     /// private helpers, such as `__programArgs`.
     pub in_generated_body: bool,
+    /// The entry points made for remote tasks (chapter 29.4): the key a
+    /// task is sent under and the function that runs it.
+    pub remote_tasks: Vec<(String, crate::FuncId)>,
     /// Errors of expansions a generated body asked for: they keep their
     /// own positions, rather than taking the generated body's.
     pub held_diags: Vec<crate::Diagnostic>,
@@ -1320,6 +1323,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         tests: layout.tests.cloned(),
         in_test_body: false,
         in_generated_body: false,
+        remote_tasks: Vec::new(),
         held_diags: Vec::new(),
         meta_types: Vec::new(),
         wires: Vec::new(),
@@ -1705,6 +1709,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     if files.iter().any(|p| p.syntax().descendants().any(|n| n.kind() == DYN_TYPE)) {
         crate::derive::dyn_calls(&mut cx, &shown);
     }
+    crate::derive::remote_calls(&mut cx, &adts);
     if let Some(Item::Adt(id)) = &cx.prelude_item("TypeKind") {
         cx.hir.type_kind = Some(*id);
     }

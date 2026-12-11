@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Assigning one field of a class to another (chapter 10.3): the target
+// takes its own reference to each part of a value of several words, such
+// as a map or a set, in a class and in a shared class.
+class Store() {
+    var names: Map<String, Int> = [:]
+    var durable: Map<String, Int> = ["a": 1]
+    var tags: Set<String> = Set()
+    var kept: Set<String> = Set()
+
+    internal fun commit() {
+        durable = names
+        kept = tags
+    }
+
+    internal fun revert() {
+        names = durable
+        tags = kept
+    }
+
+    internal fun put(name: String, n: Int) {
+        names[name] = n
+        tags.add(name)
+    }
+
+    internal fun show(): String = "${names.count} ${durable.count} ${tags.count} ${kept.count}"
+}
+
+shared class Shared() {
+    var now: Map<Int, Bytes> = [:]
+    var saved: Map<Int, Bytes> = [:]
+
+    internal fun write(k: Int, b: Bytes) {
+        now[k] = b
+    }
+
+    internal fun save() {
+        saved = now
+    }
+
+    internal fun restore() {
+        now = saved
+    }
+
+    internal fun size(): Int = now.count
+}
+
+fun main() {
+    let s = Store()
+    s.put("x", 1)
+    s.commit()
+    s.put("y", 2)
+    print(s.show())
+    s.revert()
+    print(s.show())
+    let h = Shared()
+    h.write(1, "one".bytes())
+    h.save()
+    h.write(2, "two".bytes())
+    print(h.size())
+    h.restore()
+    print(h.size())
+}
