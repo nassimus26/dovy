@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Mixed precision in `ml` (autocast): a layer's matrix products run on
+// operands rounded to bf16 or f16, accumulate in f32 and round the result
+// once, while parameters and gradients stay f32; training follows f32's.
+
+import tensor.{Tensor, randn}
+import ml.{Sequential, Linear, ReLU, MultiHeadAttention, Conv2d, Adam, Precision, product, mse}
+
+fun largest(t: Tensor<f32>): f32 = t.map({ v -> if v < f32(0) { -v } else { v } }).max().item()
+
+fun main() {
+    let a = randn<f32>([3, 5], seed = 1)
+    let b = randn<f32>([5, 2], seed = 2)
+    let exact = a @ b
+    let half = product(a, b, Precision.Bf16)
+    let rounded = (a.toBf16().toF32() @ b.toBf16().toF32()).toBf16().toF32()
+    print(half.toList() == rounded.toList())
+    print(half.toList() == exact.toList())
+    print(largest(exact - half) < f32(0.05))
+    print(largest(exact - product(a, b, Precision.F16)) < f32(0.01))
+
+    // The same network trained in each precision.
+    let x = randn<f32>([64, 4], seed = 3)
+    let y = x.sum(1, keep = true)
+    var losses: List<f32> = []
+    for precision in [Precision.F32, Precision.Bf16, Precision.F16] {
+        let net = Sequential([Linear(4, 16, seed = 1), ReLU(), Linear(16, 1, seed = 2)])
+        net.autocast(precision)
+        let adam = Adam(net.parameters(), rate = f32(0.01))
+        var last = f32(0)
+        for step in 0..<300 {
+            let loss = mse(net.forward(x), y)
+            last = loss.value
+            net.backward(loss.grad)
+            adam.step()
+        }
+        losses.add(last)
+    }
+    print(losses[0] < f32(0.01))
+    print(losses[1] < f32(0.05) and losses[2] < f32(0.02))
+    print(losses[0] != losses[1])
+
+    // Attention and convolution compute their products in half too.
+    let attention = MultiHeadAttention(8, 2, seed = 1)
+    let t = randn<f32>([2, 3, 8], seed = 4)
+    let full = attention.forward(t)
+    attention.autocast(Precision.Bf16)
+    let low = attention.forward(t)
+    print(low.shape)
+    print(largest(full - low) < f32(0.1) and full.toList() != low.toList())
+    print(attention.backward(low).shape)
+    let conv = Conv2d(2, 3, 3, padding = 1, seed = 5)
+    conv.autocast(Precision.F16)
+    let image = randn<f32>([1, 2, 4, 4], seed = 6)
+    print(conv.forward(image).shape)
+    print(conv.backward(conv.forward(image)).shape)
+}
