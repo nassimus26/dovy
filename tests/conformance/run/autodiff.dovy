@@ -144,6 +144,25 @@ fun rows(x: Tensor<f64>, w: Tensor<f64>): f64 {
     return h.sum().item()
 }
 
+// A derivative supplied by hand (`softplus` is not @Differentiable), and
+// an `Int` parameter, a constant with no gradient.
+fun softplus(x: f64): f64 = diff.log(1.0 + diff.exp(x))
+
+@Derivative(of = softplus)
+fun softplusVjp(x: f64): (f64, (f64) -> f64) {
+    let slope = 1.0 / (1.0 + diff.exp(-x))
+    return (softplus(x), { d -> d * slope })
+}
+
+@Differentiable
+fun powered(x: f64, n: Int): f64 {
+    var total = 0.0
+    for i in 0..<n {
+        total += softplus(x * f64(i)) * x
+    }
+    return total
+}
+
 // A network of two layers and its mean squared error, as `ml` computes it.
 @Differentiable
 fun xorLoss(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>): f32 {
@@ -222,6 +241,8 @@ fun main() {
     let rx: Tensor<f64> = randn([2, 3], seed = 7)
     let (qx, qw) = grad(rows)(rx, rw)
     print("${allClose(qx, numeric({ t -> rows(t, rw) }, rx))} ${allClose(qw, numeric({ t -> rows(rx, t) }, rw))}")
+    let px = grad(powered)(0.3, 4)
+    print("${close(px, (powered(0.3 + h, 4) - powered(0.3 - h, 4)) / (2.0 * h))} ${close(grad(softplus)(2.0), 1.0 / (1.0 + diff.exp(-2.0)))}")
     trainXor()
     let (aq, ak) = grad(attend)(x, w.t)
     print("${allClose(aq, numeric({ t -> attend(t, w.t) }, x))} ${allClose(ak, numeric({ t -> attend(x, t) }, w.t))}")
