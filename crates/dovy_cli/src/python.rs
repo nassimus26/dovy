@@ -592,18 +592,24 @@ fn install(
     run_pip(cmd, &[crate::targets::host_name().to_string()], allow_source)
 }
 
-/// A release build ships the packages of `[python-dependencies]` next to
-/// the executable, in `lib/python`, where the program looks first, so the
-/// machine it runs on needs only the interpreter (chapter 12.11).
+/// A release build ships the project's own Python modules (`python/`) and
+/// the packages of `[python-dependencies]` next to the executable, in
+/// `lib/python`, where the program looks first, so the machine it runs on
+/// needs only the interpreter (chapter 12.11).
 pub fn ship(unit: &Unit, exe: &Path) -> Result<(), String> {
-    let Some(site) = &unit.python_env else { return Ok(()) };
-    if !used(unit) {
+    let own = unit.root.as_ref().map(|r| r.join("python")).filter(|p| p.is_dir());
+    if !used(unit) || (unit.python_env.is_none() && own.is_none()) {
         return Ok(());
     }
     let to = exe.parent().unwrap_or(Path::new(".")).join("lib").join("python");
     if to.exists() {
         std::fs::remove_dir_all(&to).map_err(|e| format!("cannot remove {}: {e}", to.display()))?;
     }
+    // The project's own modules, `python/` beside `src/`, ship with them.
+    if let Some(own) = &own {
+        copy_dir(own, &to)?;
+    }
+    let Some(site) = &unit.python_env else { return Ok(()) };
     copy_dir(site, &to)?;
     // pip made the environment; the program does not need it.
     for entry in std::fs::read_dir(&to).map_err(|e| e.to_string())?.flatten() {
@@ -648,12 +654,19 @@ pub fn add_environment(unit: &mut Unit, site: Option<&Path>) {
     if !used(unit) {
         return;
     }
-    let paths = site
+    // The project's own Python modules (`python/` beside `src/`), then the
+    // environment of `[python-dependencies]`.
+    let own = unit.root.as_ref().map(|r| r.join("python")).filter(|p| p.is_dir());
+    let paths = own
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(site)
         .map(|s| {
             let text = s.display().to_string().replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
             format!("\"{text}\"")
         })
-        .unwrap_or_default();
+        .collect::<Vec<_>>()
+        .join(", ");
     let Some(i) = unit.files.iter().position(|f| f.package == "std.python" || f.package.ends_with(".std.python"))
     else {
         return;
