@@ -43,7 +43,7 @@ internal fun amount(v: Bytes?): Int = (v?.decodeUtf8() ?? "0").toInt() ?? 0
 
 internal value Trio(nodes: List<Cluster>, dbs: List<ReplicatedDatabase>, dirs: List<String>, peers: List<RaftPeer>)
 
-internal fun trio(name: String): Trio {
+internal fun trio(name: String, keep: Int = 10000, every: Duration = Duration(30000000000)): Trio {
     let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
     let seed = "127.0.0.1:${a.node.port}"
     let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
@@ -57,7 +57,7 @@ internal fun trio(name: String): Trio {
         let dir = ".dovy-build/replica-test-$name-$i-${__wallNanos()}"
         _ = fs.createDir(dir, parents = true)
         dirs.add(dir)
-        dbs.add(ReplicatedDatabase.start(dir, nodes[i], i + 1, peers, config = RaftConfig(seed = i + 1)).must())
+        dbs.add(ReplicatedDatabase.start(dir, nodes[i], i + 1, peers, config = RaftConfig(seed = i + 1), keepEntries = keep, compactEvery = every).must())
     }
     assert eventually { dbs.any({ it.isLeader() }) }
     return Trio(nodes, dbs, dirs, peers)
@@ -407,5 +407,70 @@ test "a partitioned leader cannot commit; the majority elects another; after hea
     for i in 0..2 {
         dbs[i].close()
         nodes[i].close()
+    }
+}
+
+test "a replica behind the trimmed log, or joining after it, copies the database from the leader" {
+    let t = trio("copy", keep = 5, every = Duration(50000000))
+    let leader = leaderIn(t)
+    let w = leader.begin()
+    w.put(rk("gone"), rk("soon")).must()
+    _ = w.commit().must()
+    let lag = t.dbs.find { it.id != leader.id } ?? fail("follower")
+    assert eventually { rv(lag, "gone") == "soon" }
+    var others = List<Int>()
+    for d in t.dbs {
+        if d.id != lag.id {
+            others.add(d.id)
+        }
+    }
+    lag.partition(others)
+    for d in t.dbs {
+        if d.id != lag.id {
+            d.partition([lag.id])
+        }
+    }
+    for n in 0..<40 {
+        _ = leader.transact<Unit> { x ->
+            x.put(rk("k$n"), rk("v$n"))?
+            if n == 7 {
+                x.delete(rk("gone"))?
+            }
+            Ok(Unit)
+        }.must()
+    }
+    assert rv(lag, "k39") == "-"
+    // The others trim their logs past what the cut-off replica has.
+    sleep(Duration(300000000))
+    for d in t.dbs {
+        d.partition([])
+    }
+    assert eventually { rv(lag, "k39") == "v39" }
+    assert rv(lag, "gone") == "-" and rv(lag, "k0") == "v0"
+    // It goes on from the log after the copy.
+    let w2 = leader.begin()
+    w2.put(rk("after"), rk("yes")).must()
+    let token = w2.commit().must()
+    assert lag.waitFor(token) and rv(lag, "after") == "yes"
+    // A replica that joins now starts from a copy too.
+    let seed = "127.0.0.1:${t.nodes[0].node.port}"
+    let d = cluster.join(ClusterConfig(name = "copy-d", seeds = [seed])).ok() ?? fail("d")
+    assert eventually { d.nodes().count == 4 }
+    let dir = ".dovy-build/replica-test-copy-d-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    var peersNow = t.peers
+    peersNow.add(RaftPeer(4, d.node))
+    let dd = ReplicatedDatabase.start(dir, d, 4, peersNow, config = RaftConfig(seed = 4), join = true, keepEntries = 5, compactEvery = Duration(50000000)).must()
+    assert eventually { leader.addReplica(RaftPeer(4, d.node)).ok() != null }
+    assert eventually { rv(dd, "k21") == "v21" and rv(dd, "after") == "yes" }
+    let w3 = leader.begin()
+    w3.put(rk("last"), rk("3")).must()
+    let t3 = w3.commit().must()
+    assert dd.waitFor(t3) and rv(dd, "last") == "3"
+    dd.close()
+    d.close()
+    for i in 0..2 {
+        t.dbs[i].close()
+        t.nodes[i].close()
     }
 }
