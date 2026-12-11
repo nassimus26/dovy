@@ -133,3 +133,13 @@ Geometric means over sixteen programs: C 1.22x, Rust 1.30x, Go 1.72x.
 `format` and `words` alone run again in every language and merged into `2026-12-11-languages-linux-x64.json`. `format`: Dovy 0.088 s (was 0.105 s), C 0.071 s (0.81x, was 0.73x), Rust 0.105 s (1.20x, was 0.88x), Go 1.72x. `words`: Dovy 0.064 s, C 0.051 s (0.80x), Rust 0.079 s (1.23x), Go 0.072 s (1.11x). The runtime copies texts of up to sixteen bytes as two words, searches for one byte by words to the end of the text, frees a string at its last release without changing its count, and releases a list of strings without the destruction work list (10.4). `format` at 300 000 lines: 479 M instructions before, 425 M after, C 352 M. Gates: format 1.31x (was 1.46x), words 1.27x (single limit 1.50x).
 
 Geometric means over sixteen programs: C 1.23x, Rust 1.34x, Go 1.75x.
+
+## 2026-12-11, hashmap, words and format again after the map index and lent elements
+
+`hashmap`, `words` and `format` alone run again in every language and merged into `2026-12-11-languages-linux-x64.json`. `hashmap`: Dovy 0.171 s, C 0.157 s (0.92x, was 0.85x), Rust 1.43x, Go 1.79x; a full run of all programs an hour earlier, not published because its spreads reached 60% on a busy host, had it at 0.163 s against C's 0.165 s. `format`: C 0.90x (was 0.81x), Rust 1.13x. `words`: C 0.78x, Rust 1.12x, Go 1.14x. The host was noisy for both runs (spreads of 20% to 50% on these three), so the figures are the best of five as always, and a figure within a tenth of 1.00x says level, not ahead or behind.
+
+What changed (28.3, 10.4): a `Map`'s slot holds where its key's probing starts, so the index grows from its own slots without reading a key or computing a hash; probing starts from the top bits of the hash (1.5 probes per operation in this program where the low bits gave 1.9); a probe tests no bounds. An element of a function's own list given to a call is lent, and `s.chars()` is a value.
+
+Looked at and left: `nbody` against Rust (rustc's LLVM 22 pairs the square roots and divisions of two planets in one instruction; clang 18 does not, for C either, so Dovy and C are level and both behind), `binary-trees` against Java (the same processor time, about 1.15 s; Java's collector runs on the other cores and takes 496 MiB where Dovy takes 34), `dot` (the same instructions as Rust, and times within the host's noise). `spectral-norm` against C (0.92x to 0.99x by the run): C computes its divisions two at a time, Dovy one at a time, because the overflow checks of `(i + j) * (i + j + 1)` stay in the loop.
+
+Geometric means over sixteen programs: C 1.24x, Rust 1.35x, Go 1.76x.
