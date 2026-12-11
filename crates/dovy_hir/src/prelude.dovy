@@ -947,6 +947,34 @@ pub fun List<T>.min<T: Ord>(): T? = minBy { it }
 /// The largest element, the first of them; null when the list is empty.
 pub fun List<T>.max<T: Ord>(): T? = maxBy { it }
 
+/// `a == b` on maps (the checker calls it): the same keys with equal
+/// values, in any order.
+pub fun __mapEquals<K: Hash, V: Eq>(a: Map<K, V>, b: Map<K, V>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    for (k, v) in a {
+        let other = b[k] ?? return false
+        if other != v {
+            return false
+        }
+    }
+    return true
+}
+
+/// `a == b` on sets (the checker calls it): the same elements, in any order.
+pub fun __setEquals<T: Hash>(a: Set<T>, b: Set<T>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    for x in a {
+        if not b.contains(x) {
+            return false
+        }
+    }
+    return true
+}
+
 /// Whether an element equals `element`.
 pub fun List<T>.contains<T: Eq>(element: T): Bool = any { it == element }
 
