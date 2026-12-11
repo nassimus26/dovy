@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Concurrent stages of a sequence (chapter 28.7): `buffer` pulls ahead in
+// a task of its own, `mapConcurrent` and `mapUnordered` run several calls
+// at once, `merge` reads two sources as they produce, `batch` groups
+// elements by count and time, and `timeout` ends a sequence that waits too
+// long; closing the sequence cancels their tasks.
+
+fun slowly(ms: Int): Int {
+    sleep(Duration(ms * 1000000))
+    return ms
+}
+
+fun elapsedMs(start: Int): Int = (__monotonicNanos() - start) / 1000000
+
+fun stages() {
+    print([1, 2, 3, 4].lazy().buffer(2).map { it * 2 }.toList())
+
+    // Eight calls of 200 ms each, all at once, in the input's order.
+    let start = __monotonicNanos()
+    let inOrder = [200, 200, 200, 200, 200, 200, 200, 210].lazy().mapConcurrent(8) { slowly(it) }.toList()
+    print(inOrder)
+    print(elapsedMs(start) < 1200)
+
+    // As they come: the quick call first.
+    let ready = [600, 10].lazy().mapUnordered(2) { slowly(it) }.toList()
+    print(ready)
+
+    print([1, 3, 5].lazy().merge([2, 4].lazy()).toList().sorted())
+
+    // A stage keeps going only as far as it is pulled.
+    print(Seq.iterate(1) { it + 1 }.mapConcurrent(4) { it * it }.take(5).toList())
+}
+
+fun grouping() {
+    print([1, 2, 3, 4, 5, 6, 7].lazy().batch(3, Duration(500000000)).toList())
+    let trickle = Seq<Int>.produce {
+        for i in 1..3 {
+            it.emit(i)
+            sleep(Duration(300000000))
+        }
+    }
+    print(trickle.batch(5, Duration(50000000)).toList())
+}
+
+fun timeouts() {
+    let quick = [1, 2].lazy().timeout(Duration(1000000000)).toList()
+    print(quick)
+    let stuck = Seq<Int>.produce {
+        it.emit(1)
+        sleep(Duration(60000000000))
+    }
+    match stuck.timeout(Duration(200000000)).toList() {
+        Ok(items) -> print("finished with $items")
+        Err(t) -> print("timed out after ${t.after.nanos / 1000000} ms")
+    }
+}
+
+fun failures() {
+    let caught = catchFailure { [1, 2, 3].lazy().mapConcurrent(2) { if it == 2 { fail("bad item") } else { it } }.toList() }
+    match caught {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+}
+
+fun main() {
+    stages()
+    grouping()
+    timeouts()
+    failures()
+}
