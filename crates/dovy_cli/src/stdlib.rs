@@ -39,6 +39,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("compat.py", "compat/pyobject.dovy", include_str!("../../../std/compat/pyobject.dovy")),
     ("compat.py", "compat/pyformat.dovy", include_str!("../../../std/compat/pyformat.dovy")),
     ("compat.py", "compat/pylist.dovy", include_str!("../../../std/compat/pylist.dovy")),
+    ("compat.py", "compat/pybig.dovy", include_str!("../../../std/compat/pybig.dovy")),
     ("cluster.consensus", "cluster/consensus/raft.dovy", include_str!("../../../std/cluster/consensus/raft.dovy")),
     ("cluster.consensus", "cluster/consensus/host.dovy", include_str!("../../../std/cluster/consensus/host.dovy")),
     (
@@ -94,6 +95,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("cluster", "cluster/sim.dovy", include_str!("../../../std/cluster/sim.dovy")),
     ("cluster", "cluster/remote.dovy", include_str!("../../../std/cluster/remote.dovy")),
     ("cluster", "cluster/channel.dovy", include_str!("../../../std/cluster/channel.dovy")),
+    ("cluster", "cluster/shard.dovy", include_str!("../../../std/cluster/shard.dovy")),
     ("sync", "sync/atomic.dovy", include_str!("../../../std/sync/atomic.dovy")),
     ("sync", "sync/concurrent_map.dovy", include_str!("../../../std/sync/concurrent_map.dovy")),
     ("sync", "sync/concurrent_set.dovy", include_str!("../../../std/sync/concurrent_set.dovy")),

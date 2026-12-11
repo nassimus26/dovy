@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// bigints.py translated: integers that may outgrow 64 bits are `BigInt`
+// (`Int` fails on overflow instead of growing), and `//` and `%` on them
+// keep Python's flooring through `py.floorDivBig` and `py.modBig`.
+
+import compat.py
+import math.{BigInt}
+
+fun factorial(n: Int): BigInt {
+    var r = BigInt.of(1)
+    for i in 2..n {
+        r = r * BigInt.of(i)
+    }
+    return r
+}
+
+fun fib(n: Int): BigInt {
+    var a = BigInt.of(0)
+    var b = BigInt.of(1)
+    for _ in 0..<n {
+        let next = a + b
+        a = b
+        b = next
+    }
+    return a
+}
+
+fun main() {
+    print(factorial(25))
+    let power = BigInt.of(2).pow(100)
+    var digits = 0
+    for c in power.show().chars() {
+        digits += "${c}".toInt() ?? 0
+    }
+    print("${power} ${digits}")
+    print(fib(100))
+    let ten20 = BigInt.of(10).pow(20)
+    let big = BigInt.of(0) - ten20
+    let seven = BigInt.of(7)
+    let minusSeven = BigInt.of(-7)
+    print("${py.floorDivBig(big, seven)} ${py.modBig(big, seven)} ${py.floorDivBig(ten20, minusSeven)} ${py.modBig(ten20, minusSeven)}")
+    print("${factorial(30) / factorial(28)} ${py.repr(factorial(20) < BigInt.of(2).pow(63))}")
+}

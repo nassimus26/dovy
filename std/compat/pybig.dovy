@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Python's integers past 64 bits (16.4): `BigInt` divides toward zero, as
+// `Int` does, while Python's `//` floors and `%` takes the divisor's sign.
+
+import math.{BigInt}
+
+// `a // b` on integers of any size.
+pub fun floorDivBig(a: BigInt, b: BigInt): BigInt {
+    let (q, r) = a.divRem(b)
+    return if not r.isZero and (r.isNegative != b.isNegative) { q - BigInt.of(1) } else { q }
+}
+
+// `a % b` on integers of any size, with the divisor's sign.
+pub fun modBig(a: BigInt, b: BigInt): BigInt {
+    let r = a.divRem(b).1
+    return if not r.isZero and (r.isNegative != b.isNegative) { r + b } else { r }
+}

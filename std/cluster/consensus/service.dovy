@@ -197,6 +197,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 break
             }
             let ready = host.ready()
+            // A leader's appends go out before its own log is synced: the
+            // followers write while the leader does (Raft thesis 10.2.1).
+            // That is safe because a reply is only taken in a later round,
+            // after this sync, so an entry never counts the leader's copy
+            // before it is kept. Everything else waits for the sync.
+            sendBatches(on, ready.batches, peers, cut, true)
             // What a group must keep before it answers anyone.
             for g in ready.groups {
                 if g.ready.mustSync {
@@ -227,15 +233,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     waiting = still
                 }
             }
-            for b in ready.batches {
-                if cut.contains(b.to) {
-                    continue
-                }
-                let peer = peers.find { it.id == b.to } ?? continue
-                let bytes = encodeBatch(b)
-                let target = current(on, peer.node)
-                scope.spawn { _ = on.call(target, "raft", bytes, Duration(1000000000)) }
-            }
+            sendBatches(on, ready.batches, peers, cut, false)
         }
         // Stopped: no command is taken any more, and everyone waiting gets
         // an answer, so no caller waits for a service that is gone.
@@ -253,6 +251,24 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             reply.close()
         }
         finished.close()
+    }
+
+    // Sends the leaders' appends (`early`) or every other message of
+    // `batches` to their nodes.
+    internal fun sendBatches(on: Cluster, batches: List<Batch>, peers: List<RaftPeer>, cut: List<Int>, early: Bool) {
+        for b in batches {
+            if cut.contains(b.to) {
+                continue
+            }
+            let part = b.envelopes.filter { isLeaderMessage(it.message) == early }
+            if part.count == 0 {
+                continue
+            }
+            let peer = peers.find { it.id == b.to } ?? continue
+            let bytes = encodeBatch(Batch(b.from, b.to, part))
+            let target = current(on, peer.node)
+            scope.spawn { _ = on.call(target, "raft", bytes, Duration(1000000000)) }
+        }
     }
 
     // Propose `data` to `group` and wait until it is committed and handed

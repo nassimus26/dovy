@@ -4,6 +4,21 @@
 // The translation of app.py's plain functions and dataclasses, checked by the tests
 // `dovy migrate profile --tests` records from a run of app.py.
 
+class Item(pub var name: String, pub var price: f64, tags: List<String>?) {
+    pub var tagList: List<String> = tags ?? []
+}
+
+fun total(items: List<Item>, discount: Int?): f64 {
+    var s = items.fold(0.0) { sum, i -> sum + i.price }
+    let d = discount ?? return s
+    if d != 0 {
+        s -= f64(d)
+    }
+    return s
+}
+
+fun findItem(d: Map<String, Item>, name: String): Item? = d[name]
+
 fun mixed(x: dyn): dyn = x
 
 fun scale(values: List<f64>, factor: Int): List<f64> = values.map { it * f64(factor) }
@@ -27,6 +42,15 @@ class Cart(pub var owner: String, pub var prices: List<f64>) {
 
 value Money(pub cents: Int) {
     fun plus(other: Money): Money = Money(cents + other.cents)
+}
+
+class Counter(start: Int) {
+    pub var count: Int = start
+
+    fun bump(by: Int): Int {
+        count += by
+        count
+    }
 }
 
 fun main() {}
