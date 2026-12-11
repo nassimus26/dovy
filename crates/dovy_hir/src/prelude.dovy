@@ -165,6 +165,11 @@ pub value List<T>() : MutableIndexed<T> {
     /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
     pub mut fun __orderByStrings(keys: List<String>): Unit = intrinsic()
 
+    /// For a list of `String` with room for them: the pieces of `text`
+    /// between each `separator`, which is not empty, added at the end
+    /// (`split`, 17.4).
+    pub mut fun __splitInto(text: String, separator: String): Unit = intrinsic()
+
     /// Adds at the end, in amortized constant time.
     pub mut fun add(element: T): Unit = intrinsic()
 
@@ -4421,6 +4426,10 @@ pub fun String.__slice(start: Int, end: Int): String = intrinsic()
 /// Where `needle` first starts at or after byte `from`, or -1.
 pub fun String.__find(needle: String, from: Int): Int = intrinsic()
 
+/// How many times `needle`, which is not empty, is found when each search
+/// starts after the last one found.
+pub fun String.__count(needle: String): Int = intrinsic()
+
 /// What changing the case of the text takes (`which`: 0 upper, otherwise
 /// lower): 0 when a byte is not ASCII, so that the tables decide; 1 when
 /// all are ASCII and a letter changes; 2 when all are and none does.
@@ -5426,6 +5435,7 @@ pub class StringBuilder(capacity: Int = 0) {
     /// How many bytes so far.
     pub get byteCount: Int = bytes.count
 
+    @Inline
     pub fun append(text: String): StringBuilder {
         if bytes.count == 0 and capacity > 0 {
             bytes.reserve(capacity)
@@ -5589,15 +5599,11 @@ extend String {
     /// `["a", "", "b"]`.
     pub fun split(separator: String): List<String> {
         require(separator.byteCount > 0, "split needs a separator that is not empty")
+        // The pieces are counted first, so the list is made once, and
+        // each piece is put in it as it is made.
         var out = List<String>()
-        var done = 0
-        var at = __find(separator, 0)
-        while at >= 0 {
-            out.add(__slice(done, at))
-            done = at + separator.byteCount
-            at = __find(separator, done)
-        }
-        out.add(__slice(done, byteCount))
+        out.reserve(__count(separator) + 1)
+        out.__splitInto(self, separator)
         return out
     }
 

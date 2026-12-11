@@ -546,6 +546,20 @@ impl FnLower<'_, '_> {
                 });
                 Val::None
             }
+            // `pieces.__splitInto(text, separator)`: the pieces of `text`
+            // added to a list that has room for them, each made once and
+            // owned by the list from the start (17.4).
+            "__splitInto" => {
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let (text, separator) = (param(self, 0), param(self, 1));
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::SplitInto),
+                    args: vec![p, Operand::Addr(text), Operand::Addr(separator)],
+                });
+                Val::None
+            }
             // `pairs.__setSecond(i, v)`: the second component of a pair
             // replaced where it is; the first is neither read nor counted.
             "__setSecond" => {
