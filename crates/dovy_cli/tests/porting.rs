@@ -277,6 +277,30 @@ fn migrating_python_translates_checks_and_compares() {
     let main = std::fs::read_to_string(work.join("out/src/main.dovy")).unwrap();
     assert!(main.starts_with("// Translated by `dovy migrate` from shop.py"), "{main}");
     assert!(main.find("priceWithTax").unwrap() < main.find("fun total").unwrap(), "{main}");
+    // A first answer that does not compile and one that computes something
+    // else are both translated again with their failure.
+    let retry = |retries: &str, out: &str| {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["migrate", "--from", "python", "shop.py", "--model-command", &model, "--retries", retries])
+            .args(["--out", &path(out), "--tests", &path("recorded.dovy")])
+            .current_dir(&dir)
+            .env("DOVY_PYTHON", &python)
+            .env("NO_COLOR", "1")
+            .env("FAKE_BREAK", "total")
+            .env("FAKE_WRONG", "price_with_tax")
+            .output()
+            .unwrap()
+    };
+    let fixed = retry("2", "fixed");
+    let report = String::from_utf8_lossy(&fixed.stderr).into_owned();
+    assert!(fixed.status.success(), "{report}");
+    assert!(
+        report.contains("(function total) again") && report.contains("(function price_with_tax) again"),
+        "{report}"
+    );
+    let given_up = retry("0", "given-up");
+    assert!(!given_up.status.success());
+    assert!(String::from_utf8_lossy(&given_up.stderr).contains("does not compile"));
     let dry = dovy(&[
         "migrate",
         "--from",

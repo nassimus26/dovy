@@ -400,6 +400,10 @@ pub struct MigrateArgs {
     /// Write each unit's prompt to `prompts/` and call no model.
     #[arg(long)]
     dry_run: bool,
+    /// How many times a unit that fails to compile or fails its recorded
+    /// tests is translated again, with the failure in its prompt.
+    #[arg(long, default_value_t = 2)]
+    retries: usize,
     /// Also run the first file with Python and the translation with
     /// `dovy run`, with no input, and require the same output (16.1).
     #[arg(long)]
@@ -464,6 +468,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
     .map_err(|e| format!("cannot write the manifest: {e}"))?;
     let guide = PYTHON.iter().find(|(p, _)| p.starts_with("docs/")).map(|(_, t)| *t).unwrap_or("");
     let mut translated: Vec<Option<String>> = vec![None; units.len()];
+    let mut prompts: Vec<String> = vec![String::new(); units.len()];
     for (step, &u) in order.iter().enumerate() {
         let unit = &units[u];
         let deps: Vec<String> = unit
@@ -473,6 +478,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             .filter_map(|d| translated[d].clone())
             .collect();
         let prompt = prompt(unit, &names[unit.file], u == first_module(&units), guide, profile.as_ref(), &deps);
+        prompts[u] = prompt.clone();
         match &model {
             None => {
                 let dir = out.join("prompts");
@@ -490,63 +496,83 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
         println!("wrote {} prompts to {}, in dependency order", units.len(), out.join("prompts").display());
         return Ok(());
     }
-    for (f, name) in names.iter().enumerate() {
-        // Imports a unit's answer starts with go to the top of the file.
-        let mut imports: Vec<String> = Vec::new();
-        let mut body = String::new();
-        for &u in &order {
-            if units[u].file != f {
-                continue;
-            }
-            let unit = &units[u];
-            body.push_str(&format!("\n// {name}:{}-{}\n", unit.start, unit.end));
-            let mut code = Vec::new();
-            for line in translated[u].as_deref().unwrap_or("").lines() {
-                if line.starts_with("import ") {
-                    if !imports.iter().any(|i| i == line) {
-                        imports.push(line.to_string());
-                    }
-                } else {
-                    code.push(line);
-                }
-            }
-            body.push_str(code.join("\n").trim_matches('\n'));
-            body.push('\n');
-        }
-        let mut text = format!("// Translated by `dovy migrate` from {name}; each part names its original lines.\n");
-        if !imports.is_empty() {
-            text.push('\n');
-            text.push_str(&imports.join("\n"));
-            text.push('\n');
-        }
-        text.push_str(&body);
-        // The first file holds `main`, so it is the package's main file.
-        let file = if f == 0 { "main".to_string() } else { dovy_file_name(name) };
-        let dest = out.join("src").join(format!("{file}.dovy"));
-        std::fs::write(&dest, text).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
-    }
     if let Some(tests) = &args.tests {
         let text = std::fs::read_to_string(tests).map_err(|e| format!("cannot read {}: {e}", tests.display()))?;
         std::fs::write(out.join("src").join("recorded_test.dovy"), text)
             .map_err(|e| format!("cannot write the recorded tests: {e}"))?;
     }
     let dovy = std::env::current_exe().map_err(|e| format!("cannot find dovy itself: {e}"))?;
-    let check = std::process::Command::new(&dovy)
-        .arg("check")
-        .current_dir(&out)
-        .status()
-        .map_err(|e| format!("cannot run dovy check: {e}"))?;
-    if !check.success() {
-        return Err(format!("the translation in {} does not compile yet (above)", out.display()));
-    }
-    if args.tests.is_some() {
-        let test = std::process::Command::new(&dovy)
-            .arg("test")
+    let command = model.as_deref().unwrap_or("");
+    let mut retried = 0;
+    // Steps 5 and 6: a unit that does not compile, or whose recorded tests
+    // fail, is translated again with the failure in hand, up to
+    // `--retries` times; the units it uses go first.
+    loop {
+        let spans = assemble(&out, &names, &units, &order, &translated)?;
+        let check = std::process::Command::new(&dovy)
+            .arg("check")
             .current_dir(&out)
-            .status()
-            .map_err(|e| format!("cannot run dovy test: {e}"))?;
-        if !test.success() {
-            return Err(format!("the translation in {} compiles, but recorded tests fail (above)", out.display()));
+            .env("NO_COLOR", "1")
+            .output()
+            .map_err(|e| format!("cannot run dovy check: {e}"))?;
+        let mut failures: Vec<(usize, String)> = Vec::new();
+        let report;
+        if !check.status.success() {
+            report = String::from_utf8_lossy(&check.stderr).into_owned();
+            for block in diagnostics(&report) {
+                if let Some(u) = located(&block, &spans) {
+                    failures.push((u, block));
+                }
+            }
+        } else if args.tests.is_some() {
+            let test = std::process::Command::new(&dovy)
+                .arg("test")
+                .current_dir(&out)
+                .env("NO_COLOR", "1")
+                .output()
+                .map_err(|e| format!("cannot run dovy test: {e}"))?;
+            if test.status.success() {
+                break;
+            }
+            report = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
+            for block in report.split("\n\n").filter(|b| b.starts_with("FAIL test \"")) {
+                let name = block.trim_start_matches("FAIL test \"").split(',').next().unwrap_or("");
+                if let Some(u) = units.iter().position(|o| camel(&o.name) == name) {
+                    failures.push((u, block.to_string()));
+                }
+            }
+        } else {
+            break;
+        }
+        let failing: Vec<usize> = {
+            let mut f: Vec<usize> = failures.iter().map(|x| x.0).collect();
+            f.sort();
+            f.dedup();
+            // Only the units none of whose dependencies fail too.
+            f.iter()
+                .copied()
+                .filter(|&u| !units[u].uses.iter().any(|n| f.iter().any(|&o| &units[o].name == n)))
+                .collect()
+        };
+        if retried >= args.retries || failing.is_empty() {
+            eprint!("{report}");
+            let what = if check.status.success() { "compiles, but recorded tests fail" } else { "does not compile" };
+            return Err(format!("the translation in {} {what} (above)", out.display()));
+        }
+        retried += 1;
+        for u in failing {
+            let errors: Vec<&str> = failures.iter().filter(|x| x.0 == u).map(|x| x.1.as_str()).collect();
+            eprintln!(
+                "translating {}:{} ({} {}) again",
+                names[units[u].file], units[u].start, units[u].kind, units[u].name
+            );
+            let again = format!(
+                "{}\n\nYour previous answer for this unit was:\n{}\n\nIt failed:\n{}\n\nAnswer with the corrected unit, Dovy code only.\n",
+                prompts[u],
+                translated[u].as_deref().unwrap_or(""),
+                errors.join("\n\n")
+            );
+            translated[u] = Some(ask_model(command, &again)?);
         }
     }
     if args.compare {
@@ -583,6 +609,81 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
         if args.compare { "; it prints what the original prints" } else { "" }
     );
     Ok(())
+}
+
+/// Writes the project's files from the units' Dovy, in dependency order
+/// within each file and with imports first, and returns where each unit
+/// landed: the unit, its file under `src/`, and its first and last lines.
+fn assemble(
+    out: &Path,
+    names: &[String],
+    units: &[Unit],
+    order: &[usize],
+    translated: &[Option<String>],
+) -> Result<Vec<(usize, String, usize, usize)>, String> {
+    let mut spans = Vec::new();
+    for (f, name) in names.iter().enumerate() {
+        // The first file holds `main`, so it is the package's main file.
+        let file = format!("{}.dovy", if f == 0 { "main".to_string() } else { dovy_file_name(name) });
+        let mut imports: Vec<String> = Vec::new();
+        let mut parts: Vec<(usize, String)> = Vec::new();
+        for &u in order {
+            if units[u].file != f {
+                continue;
+            }
+            let mut code = Vec::new();
+            for line in translated[u].as_deref().unwrap_or("").lines() {
+                if line.starts_with("import ") {
+                    if !imports.iter().any(|i| i == line) {
+                        imports.push(line.to_string());
+                    }
+                } else {
+                    code.push(line);
+                }
+            }
+            parts.push((u, code.join("\n").trim_matches('\n').to_string()));
+        }
+        let mut text = format!("// Translated by `dovy migrate` from {name}; each part names its original lines.\n");
+        if !imports.is_empty() {
+            text.push('\n');
+            text.push_str(&imports.join("\n"));
+            text.push('\n');
+        }
+        for (u, code) in parts {
+            text.push_str(&format!("\n// {name}:{}-{}\n", units[u].start, units[u].end));
+            let first = text.lines().count() + 1;
+            text.push_str(&code);
+            text.push('\n');
+            spans.push((u, file.clone(), first, text.lines().count()));
+        }
+        let dest = out.join("src").join(&file);
+        std::fs::write(&dest, text).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+    }
+    Ok(spans)
+}
+
+/// The errors of `dovy check`'s output, one block each.
+fn diagnostics(output: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    for line in output.lines() {
+        if line.starts_with("error") || line.starts_with("warning") {
+            blocks.push(String::new());
+        }
+        if let Some(b) = blocks.last_mut() {
+            b.push_str(line);
+            b.push('\n');
+        }
+    }
+    blocks.into_iter().filter(|b| b.starts_with("error") && b.contains("-->")).collect()
+}
+
+/// The unit a diagnostic points into, from its `--> src/file.dovy:line`.
+fn located(block: &str, spans: &[(usize, String, usize, usize)]) -> Option<usize> {
+    let at = block.lines().find_map(|l| l.trim_start().strip_prefix("--> "))?;
+    let mut parts = at.rsplitn(3, ':');
+    let (_col, line, path) = (parts.next()?, parts.next()?.parse::<usize>().ok()?, parts.next()?);
+    let file = Path::new(path).file_name()?.to_str()?;
+    spans.iter().find(|s| s.1 == file && s.2 <= line && line <= s.3).map(|s| s.0)
 }
 
 /// The `.py` files among `paths`, directories searched in name order.
