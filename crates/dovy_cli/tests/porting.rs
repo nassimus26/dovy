@@ -203,14 +203,14 @@ fn recorded_calls_check_a_translation() {
         return;
     }
     assert!(run.status.success(), "{stderr}");
-    assert!(stderr.contains("wrote 11 recorded tests"), "{stderr}");
+    assert!(stderr.contains("wrote 15 recorded tests"), "{stderr}");
     let recorded = std::fs::read_to_string(&tests).unwrap();
     let translation = std::fs::read_to_string(dir.join("app.dovy")).unwrap();
     std::fs::write(work.join("src/main.dovy"), format!("{translation}\n{recorded}")).unwrap();
     let test =
         Command::new(env!("CARGO_BIN_EXE_dovy")).arg("test").current_dir(&work).env("NO_COLOR", "1").output().unwrap();
     let report = format!("{}{}", String::from_utf8_lossy(&test.stdout), String::from_utf8_lossy(&test.stderr));
-    assert!(test.status.success() && report.contains("11 passed"), "{report}");
+    assert!(test.status.success() && report.contains("15 passed"), "{report}");
     let _ = std::fs::remove_dir_all(&work);
 }
 

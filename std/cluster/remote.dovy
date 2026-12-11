@@ -26,6 +26,40 @@ pub value Remote<T>(pub on: Cluster, pub node: Node, pub name: String) {
 // A call of a method of a published object, as it crosses machines.
 internal value RemoteCallMsg(method: String, args: List<Bytes>)
 
+// The manifest of this build (29.8): its remote methods and tasks and the
+// shapes of the values they send. The compiler writes it in.
+internal fun buildManifest(): String = ""
+
+// Whether this build and `theirs` agree on `entry`, a line prefix such
+// as "method Book.place(": the entry itself, and every type both builds
+// send. Empty when they do, else why not.
+internal fun disagreement(theirs: String, entry: String): String {
+    let mine = buildManifest()
+    if theirs == mine {
+        return ""
+    }
+    let ours = mine.split("\n")
+    let others = theirs.split("\n")
+    let have = ours.find { it.startsWith(entry) }
+    let got = others.find { it.startsWith(entry) }
+    if have != null and got == null {
+        return "the other build has no `${entry.dropLast(1)}`"
+    }
+    if have != null and got != null and have != got {
+        return "`${have.split(" ").drop(1).join(" ")}` is `${got.split(" ").drop(1).join(" ")}` in the other build"
+    }
+    for line in ours {
+        if line.startsWith("type ") {
+            let name = line.split(" = ")[0]
+            let other = others.find { it.startsWith("$name = ") }
+            if other != null and other != line {
+                return "`${name.drop(5)}` has another shape in the other build"
+            }
+        }
+    }
+    return ""
+}
+
 // One argument or result in the binary format of 29.3.
 pub fun encodeArg<A>(x: A): Bytes = binary.encode(x)
 
@@ -38,6 +72,7 @@ pub fun decodeArg<A>(b: Bytes): Result<A, String> = match binary.decode<A>(b) {
 // Calls `method` of `remote` with its encoded arguments, parking until
 // the reply. Calls written on a `Remote<T>` come here.
 pub fun invokeRemote<T, R>(remote: Remote<T>, method: String, args: List<Bytes>): Result<R, RemoteError> {
+    remote.on.agrees(remote.node, "method ${T.name}.$method(")?
     let reply = remote.on.call(remote.node, "obj:${remote.name}", binary.encode(RemoteCallMsg(method, args)))?
     return match binary.decode<R>(reply) {
         Ok(r) -> Ok(r)
@@ -47,6 +82,7 @@ pub fun invokeRemote<T, R>(remote: Remote<T>, method: String, args: List<Bytes>)
 
 // `invokeRemote` for a method that returns nothing.
 pub fun invokeRemoteUnit<T>(remote: Remote<T>, method: String, args: List<Bytes>): Result<Unit, RemoteError> {
+    remote.on.agrees(remote.node, "method ${T.name}.$method(")?
     _ = remote.on.call(remote.node, "obj:${remote.name}", binary.encode(RemoteCallMsg(method, args)))?
     return Ok(())
 }
@@ -119,9 +155,12 @@ internal class TaskGuard(on: Cluster, node: Node, token: String) : Closeable {
 
 // Sends remote task `task` to `node` and parks until the reply.
 fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<Bytes, RemoteError> {
+    on.agrees(node, "task $task(")?
     let token = on.newTaskToken()
     use guard = TaskGuard(on, node, token)
-    let reply = on.call(node, "cluster.task", binary.encode(TaskMsg(task, args, token)), on.taskLimit())
+    let payload = binary.encode(TaskMsg(task, args, token))
+    // On this node too the task runs on a fiber of the node's own.
+    let reply = if node.id == on.node.id { on.runHere("cluster.task", payload) } else { on.call(node, "cluster.task", payload, on.taskLimit()) }
     // A task the caller stopped waiting for is cancelled where it runs.
     let timedOut = match reply {
         Ok(_) -> false
@@ -149,6 +188,26 @@ pub fun runRemoteUnit(on: Cluster, node: Node, task: String, args: List<Bytes>):
     return Ok(())
 }
 
+// Starts remote task `task` on `node` in `TaskScope.current`, letting its
+// value go. `on.spawn(node) { ... }` comes here.
+pub fun spawnRemote(on: Cluster, node: Node, task: String, args: List<Bytes>): Unit {
+    TaskScope.current.spawn {
+        match sendTask(on, node, task, args) {
+            Ok(_) -> {}
+            Err(e) -> if not e.detail.startsWith("cancelled") {
+                fail("a remote task on ${node} failed: ${e.message}")
+            }
+        }
+    }
+}
+
+// Counts down a remote task running on this node when it ends.
+internal class TaskCount(on: Cluster) : Closeable {
+    pub fun close() {
+        on.taskEnded()
+    }
+}
+
 // Runs the remote task the payload names on this node: the compiler adds
 // an arm for each `on.run(node) { ... }` of the build.
 internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = match id {
@@ -164,6 +223,8 @@ internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
         Ok(m) -> m
         Err(e) -> return Err("incompatible: ${e.reason}")
     }
+    on.taskStarted()
+    use count = TaskCount(on)
     let done = Channel<Result<Bytes, String>>(1)
     let work = TaskScope()
     work.spawn {

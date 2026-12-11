@@ -79,3 +79,105 @@ fn manifests_compare_two_builds() {
     assert!(out.status.success(), "{}", text(&out.stdout));
     assert!(text(&out.stdout).contains("agree"));
 }
+
+const SERVER: &str = r#"import cluster
+import cluster.{ClusterConfig}
+import fs
+
+value Order(item: String, quantity: Int)
+
+shared class Book {
+    var placed = 0
+
+    pub fun place(order: Order): Int {
+        placed += order.quantity
+        return placed
+    }
+}
+
+fun main(args: List<String>): Result<Unit> {
+    let c = cluster.join(ClusterConfig(name = "old")).ok() ?? fail("join")
+    cluster.publish(c, "book", Book())
+    fs.writeText(args[0], "${c.node.port}")?
+    while not fs.exists(args[1]) {
+        sleep(Duration(50000000))
+    }
+    c.close()
+    return Ok(())
+}
+"#;
+
+const CLIENT: &str = r#"import cluster
+import cluster.{ClusterConfig, RemoteErrorKind}
+
+value Order(item: String, quantity: Int)
+
+shared class Book {
+    var placed = 0
+
+    pub fun place(order: Order): Int {
+        placed += order.quantity
+        return placed
+    }
+}
+
+fun main(args: List<String>) {
+    let c = cluster.join(ClusterConfig(name = "new", seeds = ["127.0.0.1:${args[0]}"])).ok() ?? fail("join")
+    let book = cluster.lookup<Book>(c, "book").ok() ?? fail("lookup")
+    match book.place(Order("pen", 2)) {
+        Ok(n) -> print("placed $n")
+        Err(e) -> print("${e.kind == RemoteErrorKind.Incompatible}: ${e.detail}")
+    }
+    c.close()
+}
+"#;
+
+/// Two builds of one program in a cluster: a call between them goes
+/// through only if they agree on its method and the values it sends.
+#[test]
+fn builds_that_disagree_refuse_calls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("server.dovy"), SERVER).unwrap();
+    std::fs::write(dir.join("same.dovy"), CLIENT).unwrap();
+    std::fs::write(
+        dir.join("changed.dovy"),
+        CLIENT.replace(
+            "value Order(item: String, quantity: Int)",
+            "value Order(item: String, quantity: Int, rush: Bool = false)",
+        ),
+    )
+    .unwrap();
+    for name in ["server", "same", "changed"] {
+        let out = dovy(dir, &["build", &format!("{name}.dovy")]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    let port_file = dir.join("port");
+    let stop_file = dir.join("stop");
+    let exe = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let mut server = Command::new(exe("server"))
+        .args([port_file.to_str().unwrap(), stop_file.to_str().unwrap()])
+        .current_dir(dir)
+        .spawn()
+        .expect("the server starts");
+    let mut port = String::new();
+    for _ in 0..400 {
+        if let Ok(p) = std::fs::read_to_string(&port_file)
+            && !p.is_empty()
+        {
+            port = p;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let run = |name: &str| {
+        let out = Command::new(exe(name)).arg(&port).current_dir(dir).output().expect("the client runs");
+        format!("{}{}", text(&out.stdout), text(&out.stderr))
+    };
+    let same = run("same");
+    let changed = run("changed");
+    std::fs::write(&stop_file, "").unwrap();
+    let _ = server.wait();
+    assert_eq!(same, "placed 2\n");
+    assert_eq!(changed, "true: `Order` has another shape in the other build\n");
+}
