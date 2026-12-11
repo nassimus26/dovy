@@ -1,0 +1,229 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Leases, locks and leaders (29.9), as replicated states of
+// `replicated.dovy`: `consensus.lease(on, name, ttl)` is held by at most
+// one node at a time while a majority of its replicas is reachable, with
+// a fencing token that grows with each new holder; `lock` waits for it;
+// `leadership` keeps trying for it and says who holds it.
+//
+// Only monotonic clocks are read, never the wall clock, and no clock is
+// compared across nodes. A holder counts its lease from the moment it
+// sent the request that granted or renewed it, for `ttl` shortened by
+// the drift bound. Another node may take the lease only once it has
+// seen the same holder at the same renewal round for `ttl` lengthened by
+// twice the drift bound, measured from when it first saw that round on
+// its own clock, which is after the holder sent the request behind it.
+// The take names the round it waited out, so it fails if the holder
+// renewed meanwhile. A process paused past its lease finds the lease
+// over at its next `token()`, which is why work is fenced with the token
+// and not with a remembered flag.
+
+import cluster
+import cluster.{Cluster, Node, RemoteError, RemoteErrorKind}
+
+// The agreed state of a lease: who holds it ("" for nobody), its fencing
+// token, and how many times it was taken, renewed or released.
+pub value LeaseState(pub holder: String, pub token: Int, pub round: Int)
+
+pub enum LeaseCommand {
+    // `node` takes the lease if it is still held by `holder` at `round`.
+    Take(node: String, holder: String, round: Int)
+    Renew(node: String, token: Int)
+    Release(node: String, token: Int)
+}
+
+internal fun nextLease(s: LeaseState, c: LeaseCommand): LeaseState = match c {
+    LeaseCommand.Take(node, holder, round) -> {
+        if s.holder != holder or s.round != round {
+            s
+        } else {
+            LeaseState(node, if holder == node { s.token } else { s.token + 1 }, s.round + 1)
+        }
+    }
+    LeaseCommand.Renew(node, token) -> if s.holder == node and s.token == token { LeaseState(node, token, s.round + 1) } else { s }
+    LeaseCommand.Release(node, token) -> if s.holder == node and s.token == token { LeaseState("", token, s.round + 1) } else { s }
+}
+
+// This node's view of one lease, on its monotonic clock.
+internal shared class LeaseClock() {
+    // While this node holds the lease: until when, and the token.
+    var until = 0
+    var token = 0
+    // The round of another holder this node is waiting out, and since
+    // when it has seen it.
+    var seenHolder = ""
+    var seenRound = -1
+    var seenAt = 0
+
+    internal fun held(): Int? = if token > 0 and __monotonicNanos() < until { token } else { null }
+
+    internal fun heldToken(): Int = token
+
+    internal fun grant(t: Int, until: Int) {
+        token = t
+        self.until = until
+    }
+
+    internal fun drop() {
+        token = 0
+        until = 0
+    }
+
+    // How long this node has seen `holder` at `round`, unchanged.
+    internal fun seen(holder: String, round: Int): Int {
+        let now = __monotonicNanos()
+        if holder != seenHolder or round != seenRound {
+            seenHolder = holder
+            seenRound = round
+            seenAt = now
+        }
+        return now - seenAt
+    }
+}
+
+// A lease as this node uses it.
+pub shared class Lease(
+    pub on: Cluster,
+    pub name: String,
+    pub ttl: Duration,
+    internal state: Replicated<LeaseState, LeaseCommand>,
+    internal clock: LeaseClock,
+    internal driftPpm: Int,
+    internal keeper: TaskScope,
+) : Closeable {
+    // Tries once to take the lease, or to renew it when this node holds
+    // it: the fencing token while this node holds it, null while another
+    // node does.
+    pub fun acquire(): Result<Int?, RemoteError> {
+        let me = on.node.id
+        let s = state.read({ it })?
+        if s.holder == me and s.token == clock.heldToken() {
+            return settle(LeaseCommand.Renew(me, s.token))
+        }
+        if s.holder == "" or s.holder == me {
+            return settle(LeaseCommand.Take(me, s.holder, s.round))
+        }
+        let waited = clock.seen(s.holder, s.round)
+        if waited < ttl.nanos + 2 * margin() {
+            clock.drop()
+            return Ok(null)
+        }
+        return settle(LeaseCommand.Take(me, s.holder, s.round))
+    }
+
+    // The fencing token while this node holds the lease, else null. Pass
+    // it to whatever the lease guards, which refuses smaller tokens.
+    pub fun token(): Int? = clock.held()
+
+    // The node that holds the lease by the agreed state, null for none.
+    // It may have lost the lease since without knowing: use `token()`
+    // for this node's own hold.
+    pub fun holder(): Result<Node?, RemoteError> {
+        let s = state.read({ it })?
+        if s.holder == "" {
+            return Ok(null)
+        }
+        return Ok(on.nodes().find { it.id == s.holder })
+    }
+
+    // Renews the lease in the background every third of `ttl` while this
+    // node holds it, and takes it when it falls free, until `close`.
+    pub fun keep() {
+        let lease = self
+        keeper.spawn {
+            while true {
+                _ = lease.acquire()
+                sleep(Duration(lease.ttl.nanos / 3))
+            }
+        }
+    }
+
+    // Gives the lease up, if this node holds it.
+    pub fun release() {
+        let t = clock.heldToken()
+        clock.drop()
+        if t > 0 {
+            _ = state.apply(LeaseCommand.Release(on.node.id, t))
+        }
+    }
+
+    pub fun close() {
+        keeper.close()
+        release()
+        state.close()
+    }
+
+    fun margin(): Int = (ttl.nanos / 1000000) * driftPpm + 1
+
+    // Applies a take or renewal and reads whether it held; the hold counts
+    // from before the request was sent.
+    fun settle(command: LeaseCommand): Result<Int?, RemoteError> {
+        let sent = __monotonicNanos()
+        state.apply(command)?
+        let s = state.read({ it })?
+        if s.holder != on.node.id {
+            clock.drop()
+            return Ok(null)
+        }
+        clock.grant(s.token, sent + ttl.nanos - margin())
+        return Ok(s.token)
+    }
+}
+
+// Declares the lease `name` on `on`, replicated on `replicas` nodes.
+// Every node that uses it declares it the same way.
+pub fun lease(on: Cluster, name: String, ttl: Duration, replicas: Int = 3, config: RaftConfig = RaftConfig()): Result<Lease, RemoteError> {
+    let state = replicated<LeaseState, LeaseCommand>(on, "lease:$name", LeaseState("", 0, 0), replicas = replicas, config = config) { s, c -> nextLease(s, c) }?
+    return Ok(Lease(on, name, ttl, state, LeaseClock(), config.maxDriftPpm, TaskScope()))
+}
+
+// A lock across the cluster: a lease taken by waiting for it.
+pub shared class ClusterLock(pub lease: Lease) : Closeable {
+    // Waits until this node holds the lock and gives the fencing token.
+    // The lock is renewed in the background until `unlock`.
+    pub fun lock(limit: Duration = Duration(30000000000)): Result<Int, RemoteError> {
+        let started = __monotonicNanos()
+        while __monotonicNanos() - started < limit.nanos {
+            let t = lease.acquire()?
+            if t != null {
+                return Ok(t)
+            }
+            sleep(Duration(lease.ttl.nanos / 4))
+        }
+        return Err(RemoteError(RemoteErrorKind.TimedOut, null, "lock ${lease.name}"))
+    }
+
+    // The token while this node holds the lock, else null.
+    pub fun token(): Int? = lease.token()
+
+    pub fun unlock() {
+        lease.release()
+    }
+
+    pub fun close() {
+        lease.close()
+    }
+}
+
+pub fun lock(on: Cluster, name: String, ttl: Duration = Duration(10000000000), replicas: Int = 3): Result<ClusterLock, RemoteError> =
+    Ok(ClusterLock(lease(on, "lock:$name", ttl, replicas)?))
+
+// Leadership: every node that declares it campaigns for the lease
+// `name`, and the one that holds it leads. `leader()` says who leads by
+// the agreed state; `leads()` whether this node does, by its own lease.
+pub shared class Leadership(pub lease: Lease) : Closeable {
+    pub fun leader(): Node? = lease.holder().ok() ?? null
+
+    pub fun leads(): Bool = lease.token() != null
+
+    pub fun close() {
+        lease.close()
+    }
+}
+
+pub fun leadership(on: Cluster, name: String, ttl: Duration = Duration(3000000000), replicas: Int = 3): Result<Leadership, RemoteError> {
+    let l = lease(on, "leader:$name", ttl, replicas)?
+    l.keep()
+    return Ok(Leadership(l))
+}

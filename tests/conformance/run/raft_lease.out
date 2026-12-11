@@ -1,0 +1,14 @@
+true
+a holds: true, token 1
+b while a holds: true
+a renews: true
+holder is a: true
+true
+b's token is higher: true
+a's own hold has ended: true
+c takes it at once after release: true
+b waits while a holds: true
+b gets the lock after unlock, token higher: true
+true
+true
+true
