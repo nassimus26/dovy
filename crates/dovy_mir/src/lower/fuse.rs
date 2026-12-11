@@ -130,9 +130,18 @@ impl FnLower<'_, '_> {
             // Lambdas that call the quiet methods of `String` (see
             // `counted`) still build their list in one loop.
             return match end {
-                End::Collect => self.counted(e, source, &stages, end),
-                _ => None,
+                End::Len | End::Count(_) => None,
+                _ => self.counted(e, source, &stages, end),
             };
+        }
+        // An action can change a variable: a stage that reads one must see
+        // what it holds after every action before, as stage by stage.
+        if let End::ForEach(_) = end
+            && stages.iter().any(|s| match s {
+                Stage::Map(f) | Stage::Filter(f) => self.reads_variable(self.lambda_body(*f)),
+            })
+        {
+            return None;
         }
         // The parts that can fail: with two or more, which failure ends
         // the chain depends on the order.
@@ -167,8 +176,8 @@ impl FnLower<'_, '_> {
             // A list of strings or other references is built in one loop
             // too, each element kept only if it goes into the list.
             return match end {
-                End::Collect => self.counted(e, source, &stages, end),
-                _ => None,
+                End::Len | End::Count(_) => None,
+                _ => self.counted(e, source, &stages, end),
             };
         }
         for &f in &lambdas {
@@ -376,30 +385,65 @@ impl FnLower<'_, '_> {
             })
             .chain(last)
             .collect();
+        // What the end computes with: the term of `sumOf`, the step of
+        // `fold`, which takes the result so far as well.
+        let (term, step) = match end {
+            End::SumOf(f) => (Some(f), None),
+            End::Fold(_, op) => (None, Some(op)),
+            _ => (None, None),
+        };
         let mut failing = 0;
-        for &f in &lambdas {
+        for &f in lambdas.iter().chain(&term).chain(&step) {
             let ExprKind::Lambda { params, body, .. } = &self.body.expr(f).kind else { return None };
-            if params.len() != 1 || !self.computes(*body) {
+            if params.len() != if Some(f) == step { 2 } else { 1 } || !self.computes(*body) {
                 return None;
             }
-            let pty = self.local_tys[params[0].0 as usize];
-            if self.l.mty(pty).is_none() || self.l.mty(self.ty(*body)).is_none() {
+            if params.iter().any(|p| self.l.mty(self.local_tys[p.0 as usize]).is_none())
+                || self.l.mty(self.ty(*body)).is_none()
+            {
                 return None;
             }
             failing += usize::from(self.fails(*body));
+        }
+        // What the loop accumulates holds no reference: a number.
+        let acc_ty = match end {
+            End::Sum | End::SumOf(_) | End::Fold(..) => self.ty(e),
+            _ => Ty::INT,
+        };
+        if self.l.managed(acc_ty) {
+            return None;
+        }
+        let acc_m = self.l.mty(acc_ty)?;
+        match end {
+            // A sum of `Int` fails when it leaves `Int`.
+            End::Sum | End::SumOf(_) if acc_ty == Ty::INT => failing += 1,
+            // An action may do anything: no stage may fail after it ran
+            // for an element before, nor read a variable it can change.
+            End::ForEach(_) if failing > 0 || lambdas.iter().any(|f| self.reads_variable(self.lambda_body(*f))) => {
+                return None;
+            }
+            _ => {}
         }
         if failing > 1 {
             return None;
         }
         let elem = self.l.list_elem(self.ty(source))?;
         self.l.mty(elem)?;
-        for &f in &lambdas {
+        for &f in lambdas.iter().chain(&term).chain(&step) {
             self.give_lambda_locals(f);
         }
         let list = self.expr(source);
         let list = self.op(list, MTy::Ptr);
         let block = self.ptr_local(list);
         let n = self.list_len(Operand::Copy(Place::local(block, MTy::Ptr)));
+        // The action of `forEach`, a closure made once.
+        let action = match end {
+            End::ForEach(f) => {
+                let v = self.expr(f);
+                Some(self.pin(v, self.ty(f)))
+            }
+            _ => None,
+        };
         // What each `map` gives, innermost first.
         let mut holders: Vec<(Place, Ty)> = Vec::new();
         for s in stages {
@@ -412,9 +456,16 @@ impl FnLower<'_, '_> {
                 holders.push((t, ty));
             }
         }
-        let acc = self.temp(MTy::I64);
-        let zero = self.int(0, MTy::I64);
-        self.assign(acc, Rvalue::Use(zero));
+        let acc = self.temp(acc_m);
+        let first = match end {
+            End::Fold(init, _) => {
+                let v = self.expr(init);
+                self.op(v, acc_m)
+            }
+            _ if acc_m == MTy::F64 => Operand::Const(crate::Const::F64(0.0)),
+            _ => self.int(0, acc_m),
+        };
+        self.assign(acc, Rvalue::Use(first));
         // The list a collecting chain builds, with room for every element.
         let out = match end {
             End::Collect => {
@@ -486,11 +537,54 @@ impl FnLower<'_, '_> {
                 }
                 self.bump_len(len, at, 1);
             }
-            None => {
-                // At most the list's length: it cannot leave `Int`.
-                let one = self.int(1, MTy::I64);
-                self.assign(acc, Rvalue::Bin(BinOp::AddWrap, num, Operand::Copy(acc), one, site));
-            }
+            None => match end {
+                End::Sum | End::SumOf(_) => {
+                    let v = match term {
+                        Some(f) => {
+                            self.open_temps();
+                            let v = self.lend(f, current);
+                            let m = self.l.mty(self.ty(self.lambda_body(f)))?;
+                            let v = self.op(v, m);
+                            let t = self.temp(m);
+                            self.assign(t, Rvalue::Use(v));
+                            self.close_temps();
+                            t
+                        }
+                        None => current,
+                    };
+                    let v = self.add_to(acc, acc_ty, Val::Op(Operand::Copy(v)));
+                    let v = self.op(v, acc_m);
+                    self.assign(acc, Rvalue::Use(v));
+                }
+                End::Fold(_, op) => {
+                    let ExprKind::Lambda { params, body, .. } = &self.body.expr(op).kind else {
+                        unreachable!("checked: a lambda")
+                    };
+                    let (so_far, item, body) = (params[0], params[1], *body);
+                    self.open_temps();
+                    for (p, value) in [(so_far, acc), (item, current)] {
+                        if let Some(l) = self.locals[p.0 as usize] {
+                            let m = self.func.locals[l.0 as usize];
+                            self.store(Place::local(l, m), super::rc::at(value));
+                        }
+                    }
+                    let v = self.expr(body);
+                    let v = self.op(v, acc_m);
+                    let t = self.temp(acc_m);
+                    self.assign(t, Rvalue::Use(v));
+                    self.close_temps();
+                    self.assign(acc, Rvalue::Use(Operand::Copy(t)));
+                }
+                End::ForEach(f) => {
+                    let action = action.expect("made above");
+                    self.call_closure(action, self.ty(f), super::rc::at(current), current_ty);
+                }
+                _ => {
+                    // At most the list's length: it cannot leave `Int`.
+                    let one = self.int(1, MTy::I64);
+                    self.assign(acc, Rvalue::Bin(BinOp::AddWrap, num, Operand::Copy(acc), one, site));
+                }
+            },
         }
         self.term_to(Terminator::Goto(next), next);
         for (t, ty) in holders {
@@ -502,7 +596,40 @@ impl FnLower<'_, '_> {
         let one = self.int(1, MTy::I64);
         self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
         self.term_to(Terminator::Goto(head), exit);
-        Some(Val::Op(Operand::Copy(out.unwrap_or(acc))))
+        Some(match end {
+            End::ForEach(_) => Val::None,
+            _ => Val::Op(Operand::Copy(out.unwrap_or(acc))),
+        })
+    }
+
+    /// Whether `e`, which only computes, reads a variable that code run
+    /// between two elements could change: a `var`, an `inout` parameter
+    /// or `self`.
+    fn reads_variable(&self, e: ExprId) -> bool {
+        match &self.body.expr(e).kind {
+            ExprKind::Lit(_) => false,
+            ExprKind::Local(l) => {
+                let def = self.body.local(*l);
+                def.mutable || def.boxed || def.inout || def.is_self
+            }
+            ExprKind::Unary(_, a) | ExprKind::Lift(a) => self.reads_variable(*a),
+            ExprKind::Binary(_, a, b) | ExprKind::Logic(_, a, b) => self.reads_variable(*a) || self.reads_variable(*b),
+            ExprKind::If { cond, then, els } => {
+                self.reads_variable(*cond) || self.reads_variable(*then) || els.is_some_and(|x| self.reads_variable(x))
+            }
+            ExprKind::Block { stmts, tail } => {
+                stmts.iter().any(|s| match s {
+                    hir::Stmt::Let { init: Some(i), .. } => self.reads_variable(*i),
+                    hir::Stmt::Expr(x) => self.reads_variable(*x),
+                    _ => true,
+                }) || tail.is_some_and(|t| self.reads_variable(t))
+            }
+            ExprKind::Builtin(_, args) => args.iter().any(|a| self.reads_variable(*a)),
+            ExprKind::Call { .. } => self
+                .quiet_call(e)
+                .is_none_or(|(r, args)| self.reads_variable(r) || args.iter().any(|a| self.reads_variable(*a))),
+            _ => true,
+        }
     }
 
     /// The body of the lambda `f` written here, its one parameter reading
@@ -532,6 +659,8 @@ impl FnLower<'_, '_> {
             ExprKind::Call { .. } => {
                 self.quiet_call(e).is_some_and(|(r, args)| self.computes(r) && args.iter().all(|a| self.computes(*a)))
             }
+            // `text.byteCount` reads a length.
+            ExprKind::Builtin(hir::Builtin::ByteCount, args) => args.iter().all(|a| self.computes(*a)),
             _ => false,
         }
     }
@@ -626,6 +755,7 @@ impl FnLower<'_, '_> {
         let int = |x: ExprId| matches!(self.ty(x), Ty::Int(_));
         match &self.body.expr(e).kind {
             ExprKind::Lit(_) | ExprKind::Local(_) => false,
+            ExprKind::Builtin(hir::Builtin::ByteCount, args) => args.iter().any(|a| self.fails(*a)),
             ExprKind::Call { .. } if self.quiet_call(e).is_some() => {
                 let (r, args) = self.quiet_call(e).expect("checked");
                 self.fails(r) || args.iter().any(|a| self.fails(*a))
