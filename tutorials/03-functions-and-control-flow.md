@@ -88,10 +88,6 @@ fizz
 
 `match` compares a value with patterns, in order, and gives the value of the first arm that fits. `_` fits anything. The compiler checks that the arms cover every case, which matters most with enums (level 5).
 
-## Try it
-
-Write `fun fizzBuzz(n: Int): String` that gives `"Fizz"` for multiples of 3, `"Buzz"` for multiples of 5, `"FizzBuzz"` for both and the number otherwise, and print it for 1 to 15.
-
 Previous: [Values and types](02-values-and-types.md) · Next: [Collections](04-collections.md).
 
 ---

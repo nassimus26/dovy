@@ -194,8 +194,6 @@ still running
 <li><code>catchFailure { ... }</code> runs a block and gives its failure as a <code>Result</code>, for the places that must survive a bug, such as a server handling one request.</li>
 <li><code>use conn = ...</code> closes <code>conn</code> when the enclosing block ends, however it ends: by returning, with an error, or with a failure. Any type that implements <code>Closeable</code> works with <code>use</code>.</li>
 </ul>
-<h2 id="try-it">Try it</h2>
-<p>Write <code>fun parseDate(text: String): Result&lt;(Int, Int, Int), DateError&gt;</code> for <code>"2026-12-11"</code>, with an error for each way the text can be wrong.</p>
 <p>Previous: <a href="06-traits-and-generics.html">Traits and generics</a> · Next: <a href="08-closures-and-pipelines.html">Closures and pipelines</a>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -207,7 +205,6 @@ still running
 <ul>
 <li><a href="#errors-as-values">Errors as values</a></li>
 <li><a href="#failures-and-resources">Failures and resources</a></li>
-<li><a href="#try-it">Try it</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

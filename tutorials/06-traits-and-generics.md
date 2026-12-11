@@ -84,10 +84,6 @@ A `trait` declares what a type can do. `Animal` asks for a `name` and a `sound()
 
 `fun String.shout()` adds a function to an existing type, called like a method. Inside it, the members of the string are used directly, as in `upper()`.
 
-## Try it
-
-Write a trait `Priced` with `get cents: Int`, implement it for two values, and write `fun total(items: List<any Priced>): Int`.
-
 Previous: [Your own types](05-your-own-types.md) · Next: [Errors and resources](07-errors-and-resources.md).
 
 ---

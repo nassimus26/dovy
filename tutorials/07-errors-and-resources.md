@@ -115,10 +115,6 @@ still running
 - `catchFailure { ... }` runs a block and gives its failure as a `Result`, for the places that must survive a bug, such as a server handling one request.
 - `use conn = ...` closes `conn` when the enclosing block ends, however it ends: by returning, with an error, or with a failure. Any type that implements `Closeable` works with `use`.
 
-## Try it
-
-Write `fun parseDate(text: String): Result<(Int, Int, Int), DateError>` for `"2026-12-11"`, with an error for each way the text can be wrong.
-
 Previous: [Traits and generics](06-traits-and-generics.md) · Next: [Closures and pipelines](08-closures-and-pipelines.md).
 
 ---
