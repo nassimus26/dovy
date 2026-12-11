@@ -69,7 +69,7 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 | Python multiple inheritance | `compat.py` objects (`PyClass`, `PyObject`: C3 method resolution order, cooperative `super()`, instance and class attributes, `isinstance`) | Traits where the bases have no state |
 | Python `//` and `%` (floor division, the divisor's sign) | `compat.py.floorDiv`, `mod`, `floorDivFloat`, `modFloat` | `/` and `%` where the operands are known not to be negative |
 | Python `round` (ties to even), negative indices, slices, `range` | `compat.py.round`, `at`, `slice`, `range` | `Int(x.round())`, `list[i]`, `slice` and `..<` where the bounds are known |
-| Python `str` of a float (`4.0`, `1e-05`), `repr` of strings, tuples and lists | `compat.py.str`, `repr` | Dovy's own formatting where the text is not compared |
+| Python `str` of a float (`4.0`, `1e-05`), `repr` of strings, tuples, lists, dicts, `None` and dataclasses | `compat.py.str`, `repr` | Dovy's own formatting where the text is not compared |
 | Python `int(text)` (whitespace, underscores, no `0x`), `text.split()` (runs of whitespace) | `compat.py.int`, `split` | `toInt()`, `split(" ")` where the text is known to be plain |
 | Python `format(x, spec)` and f-string `{x:spec}` (rounding from the exact binary value, ties to even; fill, alignment, sign, grouping, `f e g %`, `d x o b`) | `compat.py.format` | Dovy's own formatting where the text is not compared |
 | Python exceptions a caller catches | `Result<T, compat.py.PyError>`, the error named after the exception's class | A specific error type per failure |

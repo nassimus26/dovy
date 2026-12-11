@@ -179,6 +179,22 @@ pub fun repr<T>(x: T): String {
         return str(x)
     } else if T.name == "Int" {
         return "${x}"
+    } else if T.kind == Nullable {
+        let v = x ?? return "None"
+        return repr(v)
+    } else if T.name == "Map" {
+        var parts: List<String> = []
+        for (k, v) in x {
+            parts.add("${repr(k)}: ${repr(v)}")
+        }
+        return "{${parts.join(", ")}}"
+    } else if (T.kind == Value or T.kind == Class) and T.name != "List" and T.name != "Set" {
+        // A dataclass's repr: `Point(x=1, y=2)`.
+        var parts: List<String> = []
+        comptime for f in T.fields {
+            parts.add("${f.name}=${repr(x.get(f))}")
+        }
+        return "${T.name}(${parts.join(", ")})"
     } else if T.kind == Tuple {
         var parts: List<String> = []
         comptime for f in T.fields {
