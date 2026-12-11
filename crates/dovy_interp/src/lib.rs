@@ -1227,14 +1227,22 @@ impl<'p> Machine<'p> {
                 self.out.stderr.extend_from_slice(&t);
                 None
             }
-            R::Concat => {
-                let mut t = self.str_bytes(arg(1)?)?;
-                t.extend(self.str_bytes(arg(2)?)?);
+            R::Concat | R::Concat3 | R::Concat4 => {
+                let mut t = Vec::new();
+                let parts = match r {
+                    R::Concat => 2,
+                    R::Concat3 => 3,
+                    _ => 4,
+                };
+                for part in 1..=parts {
+                    t.extend(self.str_bytes(arg(part)?)?);
+                }
                 self.new_str(arg(0)?, &t)?;
                 None
             }
-            R::FmtI64 => self.fmt(arg(0)?, (arg(1)? as i64).to_string())?,
-            R::FmtU64 => self.fmt(arg(0)?, arg(1)?.to_string())?,
+            // The interpreter gives the text a block of its own in both forms.
+            R::FmtI64 | R::FmtI64In => self.fmt(arg(0)?, (arg(1)? as i64).to_string())?,
+            R::FmtU64 | R::FmtU64In => self.fmt(arg(0)?, arg(1)?.to_string())?,
             R::FmtHex => self.fmt(arg(0)?, format!("{:x}", arg(1)?))?,
             R::FmtF64 => self.fmt(arg(0)?, f64::from_bits(arg(1)?).to_string())?,
             R::FmtF32 => self.fmt(arg(0)?, f32::from_bits(arg(1)? as u32).to_string())?,
