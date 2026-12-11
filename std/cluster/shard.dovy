@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sharded objects (29.5): `cluster.sharded<K, T>(on, name) { key -> T(key) }`
+// gives one object per key, made on first use on the node that owns the
+// key, and `shards.at(key)` the `Remote<T>` that reaches it. Every node
+// that uses the shards declares them the same way, so that any of them
+// can make the object for a key it owns.
+//
+// A key's owner is chosen by rendezvous hashing over the live members:
+// each node scores the key, the highest score owns it, and a change of
+// membership moves only the keys of the nodes that came or went. This
+// part has no moves: once the owner of a key changes, the next use makes
+// a new object on the new owner, and the old one is left where it was.
+// The agreed placement table and the moves of 29.5 come later.
+
+import encoding.binary
+
+// The objects of one sharded name, as this node reaches them.
+pub shared class Sharded<K, T: Published>(
+    pub on: Cluster,
+    pub name: String,
+    keyBytes: shared (K) -> Bytes,
+) {
+    // The object for `key`, made on its owner if it does not exist yet.
+    pub fun at(key: K): Result<Remote<T>, RemoteError> {
+        let kb = keyBytes(key)
+        let owner = ownerOf(kb) ?? return Err(RemoteError(RemoteErrorKind.Unreachable, null, name))
+        _ = on.call(owner, "shard:$name", kb)?
+        return Ok(Remote<T>(on, owner, objectName(name, kb)))
+    }
+
+    // The node that owns `key` now.
+    pub fun owner(key: K): Node? = ownerOf(keyBytes(key))
+
+    fun ownerOf(kb: Bytes): Node? {
+        var best: Node? = null
+        var top = -1
+        for n in on.nodes() {
+            let score = fnv(n.id.bytes().add(kb))
+            if score > top {
+                best = n
+                top = score
+            }
+        }
+        return best
+    }
+}
+
+// The name an object of a shard is published under.
+fun objectName(name: String, kb: Bytes): String = "$name/${kb.hex()}"
+
+// A 32-bit FNV-1a hash, the same on every node.
+fun fnv(b: Bytes): Int {
+    var h = 2166136261
+    for byte in b {
+        h = ((h ^ Int(byte)) * 16777619) % 4294967296
+    }
+    return h
+}
+
+// Declares the sharded objects `name` on `on`: `make` builds the object
+// for a key this node owns, on first use.
+pub fun sharded<K, T: Published>(on: Cluster, name: String, make: shared (K) -> T): Sharded<K, T> {
+    let made = ShardTable()
+    on.handle("shard:$name") { r ->
+        let object = objectName(name, r.payload)
+        if made.claim(object) {
+            let decoded = binary.decode<K>(r.payload)
+            match decoded {
+                Ok(key) -> {
+                    publish(on, object, make(key))
+                    made.ready(object)
+                    Ok(Bytes.empty())
+                }
+                Err(e) -> {
+                    made.release(object)
+                    Err("incompatible: ${e.reason}")
+                }
+            }
+        } else if made.awaitReady(object) {
+            Ok(Bytes.empty())
+        } else {
+            Err("gone:$object")
+        }
+    }
+    return Sharded<K, T>(on, name, { k -> binary.encode(k) })
+}
+
+// The objects a node made for a sharded name.
+internal shared class ShardTable {
+    var names: Set<String> = Set()
+    var made: Set<String> = Set()
+
+    internal fun ready(object: String) {
+        made.add(object)
+    }
+
+    // Waits until `object` is made by the call that claimed it; false if
+    // that call gave up.
+    internal fun awaitReady(object: String): Bool {
+        waitUntil { made.contains(object) or not names.contains(object) }
+        return made.contains(object)
+    }
+
+    // True for the first claim of `object`.
+    internal fun claim(object: String): Bool {
+        if names.contains(object) {
+            return false
+        }
+        names.add(object)
+        return true
+    }
+
+    internal fun release(object: String) {
+        names.remove(object)
+    }
+}
