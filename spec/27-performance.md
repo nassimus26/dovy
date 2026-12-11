@@ -220,25 +220,30 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 - **Continuous runs.** The suite runs on every merge to the main branch. A change that regresses a benchmark beyond the thresholds is reverted or fixed before more work lands on top of it.
 - **Publication.** Results are published with every release on the project site, with the programs, the machines and the raw data, including the benchmarks Dovy loses.
 
-**Status on 2026-12-09.** The suite and its runner exist: `bench/manifest.toml` defines each gate with the fields above, and `dovy bench-gate` builds each program in a release build and its C reference with the manifest's flags, checks that both print the same results within the entry's precision, alternates warm-up and timed runs, and applies the targets of 27.2 and the regression thresholds of gate 2 (medians, Mann-Whitney at 1%) against a run saved with `--save`. A run on a machine that is not in the manifest's list is reported, not gated; the test suite runs every benchmark at small sizes to check its results. The latest run, on a shared 4-core cloud machine rather than a gate machine (`bench/results/2026-12-09-gate-linux-x64-third.json`):
+**Status on 2026-12-11.** The suite and its runner exist: `bench/manifest.toml` defines each gate with the fields above, and `dovy bench-gate` builds each program in a release build and its C reference with the manifest's flags, checks that both print the same results within the entry's precision, alternates warm-up and timed runs, and applies the targets of 27.2 and the regression thresholds of gate 2 (medians, Mann-Whitney at 1%) against a run saved with `--save`. A run on a machine that is not in the manifest's list is reported, not gated; the test suite runs every benchmark at small sizes to check its results. The latest run, on a shared 4-core cloud machine rather than a gate machine (`bench/results/2026-12-11-gate-linux-x64.json`):
 
 | Benchmark | Suite | Time against the C reference | Target |
 |---|---|---|---|
-| n-body | general | 1.07x | met (single 1.50x) |
-| spectral norm | general | 1.19x | met |
-| binary trees | general | 0.95x | met |
-| sort | general | 1.24x | met |
-| dynamic dispatch | general | 1.25x | met |
-| channels | general | 0.48x | met |
-| hash map | general | 1.34x | met |
-| stream pipeline | general | 1.42x | met |
-| dot product | numeric | 1.05x | met |
-| `Simd` dot product | SIMD | 1.05x | met |
-| **General suite, geometric mean** | | **1.07x** | met (1.10x) |
-| **Numeric suite, geometric mean** | | **1.05x** | met (1.05x) |
-| **SIMD suite, geometric mean** | | **1.05x** | met (1.05x) |
+| n-body | general | 1.01x | met (single 1.50x) |
+| spectral norm | general | 1.03x | met |
+| binary trees | general | 0.76x | met |
+| hash map | general | 1.22x | met |
+| sort | general | 0.25x | met |
+| dynamic dispatch | general | 0.91x | met |
+| stream pipeline | general | 1.02x | met |
+| channels | general | 0.18x | met |
+| dot product | numeric | 1.02x | met |
+| `Simd` dot product | SIMD | 1.05x | at the limit: 0.99x to 1.07x over four runs |
+| quantized dot product | SIMD | 0.94x | met |
+| `Simd` clamp | SIMD | 0.76x | met |
+| saxpy | autovec | 1.02x | met |
+| checked `Int` sum | autovec | 1.18x | **missed** (single 1.05x) |
+| **General suite, geometric mean** | | **0.67x** | met (1.10x) |
+| **Numeric suite, geometric mean** | | **1.02x** | met (1.05x) |
+| **SIMD suite, geometric mean** | | **0.91x** | met (1.05x) |
+| **Autovec suite, geometric mean** | | **1.10x** | **missed** (1.05x) |
 
-Every gate passes on this run. The numeric and SIMD suites are at their limit, and this machine's noise is several percent, so a dedicated gate machine is what will settle them. Not yet in place: the rest of each suite, the managed-stack comparisons inside the gate (a separate cross-language comparison is in `bench/results/2026-12-09-languages-linux-x64.md`), compile-time and binary-size budgets, the dedicated machines and runs on every merge. This table is replaced, not extended, at each measurement; the earlier measurements and the changes that produced them are in `bench/results/HISTORY.md`.
+One gate fails on this run: the checked `Int` sum, and with it the autovec suite's mean. Its C reference adds without a check; Dovy's sum keeps the overflow failure and pays one add and one or a vector for it ([14.5](14-numerics-and-ai.md)), 1.6 times the instructions, and no cheaper exact test was found (`bench/results/HISTORY.md`). Against C with the same checks Dovy is 1.2x to 2x faster. Under this chapter's rule it is the project owner's to settle: a decision-log exception for this entry, or a reference with the same checks. The `Simd` dot product is inside this machine's noise of several percent around its limit, which a dedicated gate machine will settle. Not yet in place: the rest of each suite, the managed-stack comparisons inside the gate (a separate cross-language comparison is in `bench/results/2026-12-11-languages-linux-x64.md`), compile-time and binary-size budgets, the dedicated machines and runs on every merge. This table is replaced, not extended, at each measurement; the earlier measurements and the changes that produced them are in `bench/results/HISTORY.md`.
 
 Targets come into force with the phase that builds what they measure ([roadmap](roadmap.md)): scalar, numeric, SIMD, startup, memory, concurrency, data and web targets from Phase 2; CPU tensors, CUDA and Metal, training and inference from Phase 5, and every GPU backend at 1.0.
 
