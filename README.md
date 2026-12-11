@@ -7,7 +7,7 @@
 
 # Dovy
 
-**Write it like Python or Kotlin. Run it like C. Ship it as one file.**
+**Write it better than Python or Kotlin. Run it faster than C or Rust. Ship it as one file.**
 
 *Readable or fast? Stop choosing: Dovy gives you both.*
 
