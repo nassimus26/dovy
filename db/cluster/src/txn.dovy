@@ -416,7 +416,13 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         decisionOrder.addAll(prepared.filter({ it != anchor }))
         for id in decisionOrder {
             let d = DecideEntry(txn, yes, id == anchor, keysOf(rangeReads[id] ?? []), changedKeys(rangeWrites[id] ?? []))
-            match vote(id, RangeEntry(2, decide = d)) {
+            var answer = vote(id, RangeEntry(2, decide = d))
+            if id == anchor and answer.ok() == null {
+                // The anchor's leader could not tell (it changed, or no
+                // longer holds the range): the outcome is in its record.
+                answer = recorded(anchor) ?? answer
+            }
+            match answer {
                 Ok(stands) -> {
                     if id == anchor and stands != yes {
                         // A resolver aborted it on the anchor first.
@@ -440,6 +446,23 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             return Ok(Unit)
         }
         return Err(failure ?? conflict())
+    }
+
+    // The outcome the anchor recorded for this transaction, asked for a
+    // while; null while it is not known.
+    internal fun recorded(anchor: Int): Result<Bool, DbError>? {
+        let start = __monotonicNanos()
+        while __monotonicNanos() - start < 5000000000 {
+            let state = node.statusOf(txn, anchor) ?? ""
+            if state == "C" {
+                return Ok(true)
+            }
+            if state == "A" {
+                return Ok(false)
+            }
+            sleep(Duration(20000000))
+        }
+        return null
     }
 
     internal fun runWhilePrepared(): Result<Unit, DbError> {

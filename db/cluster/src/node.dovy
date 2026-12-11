@@ -127,9 +127,11 @@ shared class RangeState() {
 
     internal fun appliedOf(range: Int): Int = applied[range] ?? 0
 
-    internal fun reached(range: Int, index: Int, vote: Bool) {
+    internal fun reached(range: Int, index: Int, vote: Bool?) {
         applied[range] = index
-        votes["$range/$index"] = vote
+        if vote != null {
+            votes["$range/$index"] = vote
+        }
         // Only the node that proposed an entry takes its vote: drop the
         // ones nobody took, long applied.
         if votes.count > 8192 {
@@ -301,7 +303,7 @@ pub shared class ClusterDatabase(
                         var i = 0
                         while i < fresh.count {
                             let e = fresh[i]
-                            if votes[i] {
+                            if votes[i] ?? false {
                                 node.afterSplit(e.group, e.data)
                             }
                             state.reached(e.group, e.index, votes[i])
@@ -325,7 +327,7 @@ pub shared class ClusterDatabase(
                     }
                     if c.index > state.appliedOf(c.group) {
                         let vote = applyRangeEntry(db, c.group, c.index, c.data)
-                        if vote {
+                        if vote ?? false {
                             node.afterSplit(c.group, c.data)
                         }
                         state.reached(c.group, c.index, vote)
@@ -1003,8 +1005,19 @@ pub shared class ClusterDatabase(
             return Ok(false)
         }
         let target = nodeOf(to) ?? return Err(DbError(DbErrorKind.Schema, "no node $to"))
-        let got = on.call(target, "dovydb.receive", binary.encode(SnapshotRequest(range)), limit)
-        if (got.ok()?.decodeUtf8() ?? "") != "ok" {
+        // A lost request or answer is asked again: a node that already
+        // runs the range's group answers ok at once.
+        var copied = false
+        var tries = 0
+        while not copied and tries < 20 {
+            let got = on.call(target, "dovydb.receive", binary.encode(SnapshotRequest(range)), limit)
+            copied = (got.ok()?.decodeUtf8() ?? "") == "ok"
+            if not copied {
+                tries += 1
+                sleep(Duration(nanos = 50000000 * tries))
+            }
+        }
+        if not copied {
             return Err(DbError(DbErrorKind.Io, "node $to could not copy range $range", "08006"))
         }
         var next = List<Int>()
@@ -1090,8 +1103,8 @@ pub shared class ClusterDatabase(
     }
 
     internal fun changeVoters(range: Int, voters: List<Int>): Result<Unit, DbError> {
-        let started = __wallNanos()
-        while __wallNanos() - started < limit.nanos {
+        let started = __monotonicNanos()
+        while __monotonicNanos() - started < limit.nanos {
             let bytes = callLeader(range, "dovydb.members", binary.encode(MembersRequest(range, voters)))?
             let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
             if reply.vote {
@@ -1149,6 +1162,10 @@ pub shared class ClusterDatabase(
     // as a member that the leader adds.
     internal fun serveReceive(r: Request): Result<Bytes, String> {
         let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a receive request")
+        if service.status(req.range) != null {
+            // Asked again after an answer was lost: the copy is done.
+            return Ok("ok".bytes())
+        }
         let problem = copyFromLeader(req.range)
         if problem != "" {
             return Ok(problem.bytes())
@@ -1286,9 +1303,9 @@ pub shared class ClusterDatabase(
     // time limit.
     internal fun callLeader(range: Int, name: String, payload: Bytes): Result<Bytes, DbError> {
         let def = layout().range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
-        let started = __wallNanos()
+        let started = __monotonicNanos()
         var turn = 0
-        while __wallNanos() - started < limit.nanos {
+        while __monotonicNanos() - started < limit.nanos {
             var target = leaders.get(range)
             if target == 0 {
                 target = def.replicas[turn % def.replicas.count]
@@ -1520,7 +1537,7 @@ internal fun appliedIn(db: Database, range: Int): Result<Int, DbError> {
 // Apply entry `index` of `range`; its vote. Applying is deterministic, so
 // an attempt that loses a lock to the node's other local work (a copy
 // being installed, a range dropped) is run again.
-internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes): Bool {
+internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes): Bool? {
     var attempt = 0
     while true {
         match applyOnce(db, range, index, data) {
@@ -1540,9 +1557,9 @@ internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes):
 
 // Applies `entries` in order in one transaction and gives their votes;
 // null when a lock got in the way, so the caller applies them one by one.
-internal fun applyBatch(db: Database, entries: List<Committed>): List<Bool>? {
+internal fun applyBatch(db: Database, entries: List<Committed>): List<Bool?>? {
     let t = db.begin(Isolation.ReadCommitted)
-    var votes = List<Bool>()
+    var votes = List<Bool?>()
     for c in entries {
         match applyEntryIn(t, c.group, c.index, c.data) {
             Ok(v) -> votes.add(v)
@@ -1566,7 +1583,7 @@ internal fun applyBatch(db: Database, entries: List<Committed>): List<Bool>? {
     }
 }
 
-internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Result<Bool, DbError> {
+internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Result<Bool?, DbError> {
     let t = db.begin(Isolation.ReadCommitted)
     let vote = match applyEntryIn(t, range, index, data) {
         Ok(v) -> v
@@ -1582,11 +1599,12 @@ internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Resul
     return Ok(vote)
 }
 
-internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes): Result<Bool, DbError> {
+internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes): Result<Bool?, DbError> {
     // A range dropped from this node: entries its group still delivered
-    // must not leave intents behind for a later copy to keep.
+    // must not leave intents behind for a later copy to keep, and their
+    // outcome is unknown here (null), never a vote.
     if t.get(boundsKey(range))? == null {
-        return Ok(false)
+        return Ok(null)
     }
     // Versions go on from the range this one was split from.
     let version = baseOf(t, range)? + index
@@ -1629,20 +1647,25 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
     if bounds != null and not fits(binary.decode<RangeDef>(bounds).ok(), p) {
         return Ok(false)
     }
-    if e.kind == 1 and p.anchor and t.get(stateKey(range, p.txn))? != null {
-        // Decided before its prepare arrived: aborted by a resolver.
-        return Ok(false)
+    // A proposal sent again after its answer was lost is a second entry
+    // of the same transaction: it gets the first one's outcome, from the
+    // range's record of the transaction, and changes nothing.
+    let seen = (t.get(stateKey(range, p.txn))?)?.decodeUtf8()
+    if seen != null {
+        // A prepare: still prepared ("P") or decided already, perhaps
+        // aborted by a resolver before it arrived. A one-phase commit:
+        // applied ("C") or refused ("A").
+        return Ok(seen == (if e.kind == 3 { "C" } else { "P" }))
     }
     if not (valid(t, p)?) {
-        if e.kind == 1 and p.anchor {
-            t.put(stateKey(range, p.txn), "A".bytes())?
-        }
+        t.put(stateKey(range, p.txn), "A".bytes())?
         return Ok(false)
     }
     if e.kind == 3 {
         for w in p.writes {
             t.put(dataKey(w.key), encodeStored(Stored(w.value != null, w.value ?? Bytes.empty(), index)))?
         }
+        t.put(stateKey(range, p.txn), "C".bytes())?
         return Ok(true)
     }
     for m in p.reads {
@@ -1654,9 +1677,7 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
     if not p.spans.isEmpty {
         t.put(spanKey(range, p.txn), binary.encode(SpanIntent(p.anchorRange, p.wall, p.spans)))?
     }
-    if p.anchor {
-        t.put(stateKey(range, p.txn), "P".bytes())?
-    }
+    t.put(stateKey(range, p.txn), "P".bytes())?
     return Ok(true)
 }
 
@@ -1732,16 +1753,16 @@ internal fun writeIntentOther(t: Transaction, key: Bytes, txn: String): Result<B
 
 internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int): Result<Bool, DbError> {
     var commit = d.commit
-    if d.anchor {
-        let rec = stateKey(range, d.txn)
-        let now = (t.get(rec)?)?.decodeUtf8() ?? "P"
-        if now == "P" {
-            t.put(rec, (if d.commit { "C" } else { "A" }).bytes())?
-        } else {
-            // Decided already: the first decision stands, and settles
-            // whatever intents this entry names.
-            commit = now == "C"
-        }
+    let rec = stateKey(range, d.txn)
+    let now = (t.get(rec)?)?.decodeUtf8() ?? "P"
+    if now == "P" {
+        // Recorded on every range, so a prepare of this transaction that
+        // arrives late changes nothing.
+        t.put(rec, (if d.commit { "C" } else { "A" }).bytes())?
+    } else if d.anchor {
+        // Decided already: the first decision stands, and settles
+        // whatever intents this entry names.
+        commit = now == "C"
     }
     for k in d.writes {
         let raw = t.get(intentKey(k))? ?? continue

@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The cluster inside `deterministic { }` (19.9, 29.11): three nodes over a
+// simulated network that loses and delays messages, simulated disks, a
+// virtual clock and, with `explore`, an order of fibers picked by the
+// seed. Transfers across ranges, a backup and a range move keep the total,
+// and the same seed replays the whole run exactly.
+
+import cluster
+import cluster.{Cluster, Faults}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import fs.{DiskFaults}
+
+internal fun simulatedBank(seed: Int): String {
+    return deterministic<String>(seed = seed, explore = true) {
+        let start = __monotonicNanos()
+        var log = List<String>()
+        let faults = Faults(drop = 0.02, delay = Duration(500000), jitter = Duration(2000000), seed = seed)
+        let sim = cluster.simulate(3, faults, disks = DiskFaults(seed = seed)).ok() ?? fail("simulate")
+        var nodes = List<Cluster>()
+        for i in 0..2 {
+            nodes.add(sim.at(i) ?? fail("node $i"))
+        }
+        assert soon { nodes.all({ it.nodes().count == 3 }) }
+        let peers = [RaftPeer(1, nodes[0].node), RaftPeer(2, nodes[1].node), RaftPeer(3, nodes[2].node)]
+        let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], 2)
+        var dbs = List<ClusterDatabase>()
+        for i in 0..2 {
+            let on = nodes[i]
+            dbs.add(sim.run(i) { ClusterDatabase.start("/cluster", on, i + 1, peers, layout, config = RaftConfig(seed = i + 1)).must() })
+        }
+        for r in layout.ranges {
+            assert soon { dbs.any({ it.leads(r.id) }) }
+        }
+        log.add("leaders at ${(__monotonicNanos() - start) / 1000}us")
+        let accounts = ["ant", "bee", "hen", "jay", "owl", "pig", "yak", "zoo"]
+        let db0 = dbs[0]
+        _ = db0.transact<Unit> { t ->
+            for a in accounts {
+                t.put(ck(a), ck("100"))
+            }
+            Ok(Unit)
+        }.must()
+        let done = Channel<String>(capacity = 1000)
+        let scope = TaskScope()
+        for f in 0..2 {
+            let db = dbs[f]
+            scope.spawn {
+                var n = 0
+                while n < 12 {
+                    let from = accounts[(f + n) % 8]
+                    let to = accounts[(f * 3 + n + 1) % 8]
+                    if from != to {
+                        let r = db.transact<Unit> { t ->
+                            let a = cnum(t.get(ck(from))?)
+                            let b = cnum(t.get(ck(to))?)
+                            t.put(ck(from), ck("${a - 1}"))
+                            t.put(ck(to), ck("${b + 1}"))
+                            Ok(Unit)
+                        }
+                        match r {
+                            Ok(_) -> done.send("$from>$to")
+                            // The outcome is unknown: either way is right.
+                            Err(e) -> if e.sqlState == "08007" { done.send("?$from>$to") }
+                        }
+                    }
+                    n += 1
+                }
+            }
+        }
+        let b = dbs[1].backup().must()
+        var saved = 0
+        for i in 0..<b.count {
+            saved += cnum(b.values[i])
+        }
+        assert saved == 800
+        // A range moves to the node that does not hold it, under load.
+        let moving = db0.layout().ranges[0]
+        let away = [1, 2, 3].find({ not moving.replicas.contains(it) }) ?? fail("no node without the range")
+        _ = db0.move(moving.id, moving.replicas[0], away).must()
+        scope.join()
+        scope.close()
+        assert soon { totalOf(dbs[2], accounts) == 800 }
+        // Every acknowledged transfer is there, and nothing else.
+        done.close()
+        var expected = Map<String, Int>()
+        for a in accounts {
+            expected[a] = 100
+        }
+        var unknown = 0
+        while true {
+            let d = done.receive() ?? break
+            if d.startsWith("?") {
+                unknown += 1
+                continue
+            }
+            let ends = d.split(">")
+            expected[ends[0]] = (expected[ends[0]] ?? 0) - 1
+            expected[ends[1]] = (expected[ends[1]] ?? 0) + 1
+        }
+        if unknown == 0 {
+            for a in accounts {
+                assert cv(dbs[2], a) == "${expected[a] ?? 0}"
+            }
+        }
+        log.add("transfers done at ${(__monotonicNanos() - start) / 1000}us")
+        log.add(accounts.map({ "$it=${cv(dbs[0], it)}" }).join(" "))
+        for d in dbs {
+            d.close()
+        }
+        sim.close()
+        log.join(", ")
+    }
+}
+
+@Serial
+test "a simulated cluster keeps the total through transfers, a backup and a move, and replays from its seed" {
+    let one = simulatedBank(21)
+    assert one.contains("transfers done")
+    assert simulatedBank(21) == one
+}
+
