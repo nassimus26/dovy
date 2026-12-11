@@ -37,10 +37,11 @@ internal enum ServiceCommand {
     Members(group: Int, voters: List<Int>, learners: List<Int>, reply: Channel<Proposed>)
     Peers(peers: List<RaftPeer>)
     Cut(ids: List<Int>)
+    Open(group: Int, voters: List<Int>)
     Stop
 }
 
-pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int) : Closeable {
+pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int, internal logs: String? = null) : Closeable {
     let scope = TaskScope()
 
     // Run the groups `groups` of node `id` on `on`, each bootstrapped with
@@ -66,7 +67,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         layout: Map<Int, List<Int>> = Map(),
     ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
-        let service = RaftService(inbox, id)
+        let service = RaftService(inbox, id, logs)
         on.handle("raft") { r ->
             let b = decodeBatch(r.payload) ?? return Err("not a Raft batch")
             inbox.send(ServiceCommand.Step(b))
@@ -116,6 +117,16 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     }
                 }
                 ServiceCommand.Cut(ids) -> { cut = ids }
+                ServiceCommand.Open(group, voters) -> {
+                    if host.group(group) == null {
+                        let dir = logs
+                        if dir != null {
+                            _ = host.open(group, FileLog.open("$dir/group-$group", voters, []).ok() ?? fail("the log of group $group cannot be opened"))
+                        } else {
+                            _ = host.open(group, MemoryLog.bootstrap(voters, []))
+                        }
+                    }
+                }
                 ServiceCommand.Propose(group, data, term, reply) -> {
                     let raft = host.group(group)
                     if raft == null {
@@ -228,6 +239,13 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     }
 
     // The nodes of the groups' members from now on, by Raft id.
+    // Start running group `group` on this node, bootstrapped with
+    // `voters`, as every one of them does: a group made by splitting
+    // another, whose state the program already holds.
+    pub fun open(group: Int, voters: List<Int>) {
+        inbox.send(ServiceCommand.Open(group, voters))
+    }
+
     pub fun setPeers(peers: List<RaftPeer>) {
         inbox.send(ServiceCommand.Peers(peers))
     }

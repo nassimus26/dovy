@@ -32,6 +32,7 @@
 import cluster.{Cluster, Node, Request}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 import binary
+import crypto
 import dovydb.*
 
 pub value ReadMark(pub key: Bytes, pub version: Int)
@@ -61,8 +62,13 @@ internal value ScanReply(leader: Int, served: Bool, keys: List<Bytes>, values: L
 
 internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>)
 
-// One entry of a range's log: `kind` 1 prepare, 2 decide, 3 one phase.
-internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null)
+// The keys from `at` up move to the new range `newId`, on the same
+// replicas.
+internal value SplitEntry(at: Bytes, newId: Int)
+
+// One entry of a range's log: `kind` 1 prepare, 2 decide, 3 one phase,
+// 4 split.
+internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null)
 
 internal value GetRequest(range: Int, key: Bytes)
 
@@ -75,13 +81,13 @@ internal value VoteReply(leader: Int, served: Bool, vote: Bool, error: String = 
 // Each range's last applied entry, and the votes of recent entries.
 shared class RangeState() {
     var applied = Map<Int, Int>()
-    var votes = Map<Int, Bool>()
+    var votes = Map<String, Bool>()
 
     internal fun appliedOf(range: Int): Int = applied[range] ?? 0
 
     internal fun reached(range: Int, index: Int, vote: Bool) {
         applied[range] = index
-        votes[range * 1099511627776 + index] = vote
+        votes["$range/$index"] = vote
     }
 
     internal fun setApplied(range: Int, index: Int) {
@@ -93,7 +99,7 @@ shared class RangeState() {
         waitUntil { (applied[range] ?? 0) >= index }
     }
 
-    internal fun takeVote(range: Int, index: Int): Bool = votes.remove(range * 1099511627776 + index) ?? false
+    internal fun takeVote(range: Int, index: Int): Bool = votes.remove("$range/$index") ?? false
 }
 
 // The leader each range last named, so calls go to it first.
@@ -107,9 +113,22 @@ shared class Leaders() {
     }
 }
 
+// The ranges as this node knows them: its own ranges as their logs left
+// them, the others as last heard.
+shared class Topology(first: Layout) {
+    var now = first
+
+    internal fun current(): Layout = now
+
+    internal fun merge(other: Layout): Layout {
+        now = now.merged(other)
+        return now
+    }
+}
+
 pub shared class ClusterDatabase(
     pub id: Int,
-    pub layout: Layout,
+    internal topology: Topology,
     internal on: Cluster,
     internal local: Database,
     internal service: RaftService,
@@ -129,7 +148,7 @@ pub shared class ClusterDatabase(
         on: Cluster,
         id: Int,
         peers: List<RaftPeer>,
-        layout: Layout,
+        first: Layout,
         options: Options = Options(),
         config: RaftConfig = RaftConfig(),
         commitTimeout: Duration = Duration(10000000000),
@@ -140,6 +159,9 @@ pub shared class ClusterDatabase(
     ): Result<ClusterDatabase, DbError> {
         let db = Database.open(dir, options)?
         let state = RangeState()
+        // A restarted node goes on from the layout it kept.
+        let kept = storedLayout(db)?
+        let layout = if kept != null { kept.merged(first) } else { first }
         let mine = layout.rangesOf(id)
         var voters = Map<Int, List<Int>>()
         for r in mine {
@@ -154,15 +176,22 @@ pub shared class ClusterDatabase(
                 return Err(DbError(DbErrorKind.Io, "the node's Raft logs: ${e.message}"))
             }
         }
-        let node = ClusterDatabase(id, layout, on, db, service, state, feed, peers, Leaders(), commitTimeout)
+        let node = ClusterDatabase(id, Topology(layout), on, db, service, state, feed, peers, Leaders(), commitTimeout)
+        for r in mine {
+            must(node.keepBounds(r))
+        }
         node.applier.spawn {
             for c in feed {
                 if c.index > state.appliedOf(c.group) {
                     let vote = applyRangeEntry(db, c.group, c.index, c.data)
+                    if vote {
+                        node.afterSplit(c.group, c.data)
+                    }
                     state.reached(c.group, c.index, vote)
                 }
             }
         }
+        on.handle("dovydb.layout") { r -> node.serveLayout(r) }
         on.handle("dovydb.get") { r -> node.serveGet(r) }
         on.handle("dovydb.propose") { r -> node.serveProposal(r) }
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
@@ -196,6 +225,34 @@ pub shared class ClusterDatabase(
         return Err(DbError(DbErrorKind.Conflict, "gave up"))
     }
 
+    // The ranges as this node knows them now.
+    pub fun layout(): Layout = topology.current()
+
+    // Split range `range` at `at`: the keys from `at` up move to a new
+    // range on the same replicas, which serves them at once, since every
+    // replica already holds them. Refused (false) while a transaction holds
+    // intents in the part that moves, or when `at` is not inside the range.
+    pub fun split(range: Int, at: Bytes): Result<Int?, DbError> {
+        let raw = crypto.random(4)
+        var newId = 0
+        for b in raw {
+            newId = newId * 256 + Int(b)
+        }
+        newId += 1000
+        let entry = RangeEntry(4, split = SplitEntry(at, newId))
+        let bytes = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
+        let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+        if reply.unknown {
+            return Err(DbError(DbErrorKind.Io, "no majority agreed in time; the outcome is unknown", "08007"))
+        }
+        if not reply.vote {
+            return Ok(null)
+        }
+        // The node that served it already knows; this one learns from it.
+        _ = refreshLayout(leaders.get(range))
+        return Ok(newId)
+    }
+
     // Whether this node leads range `range` now.
     pub fun leads(range: Int): Bool = (service.status(range)?.leader ?? 0) == id
 
@@ -222,6 +279,9 @@ pub shared class ClusterDatabase(
         if leader != id {
             return Ok(binary.encode(GetReply(leader, false, false, Bytes.empty(), 0)))
         }
+        if not (layout().range(req.range)?.holds(req.key) ?? false) {
+            return Ok(binary.encode(GetReply(id, true, false, Bytes.empty(), 0, MOVED)))
+        }
         let t = local.begin(Isolation.ReadCommitted)
         let got = t.get(dataKey(req.key))
         t.rollback()
@@ -241,6 +301,9 @@ pub shared class ClusterDatabase(
         if leader != id {
             return Ok(binary.encode(ScanReply(leader, false, [], [], 0)))
         }
+        if not (layout().range(req.range)?.covers(req.start, req.end) ?? false) {
+            return Ok(binary.encode(ScanReply(id, true, [], [], 0, MOVED)))
+        }
         let t = local.begin(Isolation.ReadCommitted)
         let reply = scanIn(t, req)
         t.rollback()
@@ -252,7 +315,7 @@ pub shared class ClusterDatabase(
 
     internal fun scanIn(t: Transaction, req: ScanRequest): Result<ScanReply, DbError> {
         let raw = t.get(appliedKey(req.range))? ?? Bytes.empty()
-        let at = if raw.count == 8 { fixed8At(raw, 0) } else { 0 }
+        let at = baseOf(t, req.range)? + (if raw.count == 8 { fixed8At(raw, 0) } else { 0 })
         let high = match req.end {
             null -> upTo("U/".bytes())
             e -> dataKey(e)
@@ -274,6 +337,10 @@ pub shared class ClusterDatabase(
         let status = service.status(req.range) ?? return Ok(binary.encode(VoteReply(0, false, false, "no range ${req.range} here")))
         if status.leader != id {
             return Ok(binary.encode(VoteReply(status.leader, false, false)))
+        }
+        let prep = req.entry.prepare
+        if prep != null and not fits(layout().range(req.range), prep) {
+            return Ok(binary.encode(VoteReply(id, true, false, MOVED)))
         }
         let p = service.propose(req.range, binary.encode(req.entry), term = status.term, limit = limit)
         if p.unknown {
@@ -314,7 +381,7 @@ pub shared class ClusterDatabase(
             if i.anchor == 0 or now - i.wall < age.nanos {
                 continue
             }
-            let range = layout.rangeOf(i.change.key).id
+            let range = layout().rangeOf(i.change.key).id
             if not leads(range) {
                 continue
             }
@@ -337,7 +404,7 @@ pub shared class ClusterDatabase(
             }
             let key = Bytes.fromHex(parts[2]) ?? continue
             let txn = parts.drop(3).join("/")
-            let range = layout.rangeOf(key).id
+            let range = layout().rangeOf(key).id
             if not leads(range) {
                 continue
             }
@@ -396,6 +463,81 @@ pub shared class ClusterDatabase(
         return reply.state
     }
 
+    // --- splits ---
+
+    // Record `r`'s bounds for its log, where none are yet.
+    internal fun keepBounds(r: RangeDef): Result<Unit, DbError> {
+        let t = local.begin(Isolation.ReadCommitted)
+        if t.get(boundsKey(r.id))? == null {
+            t.put(boundsKey(r.id), binary.encode(r))?
+            t.commit()?
+        } else {
+            t.rollback()
+        }
+        return Ok(Unit)
+    }
+
+    // After entry `data` of `range` applied: when it was a split, take the
+    // two ranges its log recorded, start the new one, and tell the others.
+    internal fun afterSplit(range: Int, data: Bytes) {
+        let e = binary.decode<RangeEntry>(data).ok() ?? return
+        let sp = e.split ?? return
+        let t = local.begin(Isolation.ReadCommitted)
+        let left = t.get(boundsKey(range)).ok()
+        let right = t.get(boundsKey(sp.newId)).ok()
+        t.rollback()
+        let l = binary.decode<RangeDef>((left ?? return) ?? return).ok() ?? return
+        let r = binary.decode<RangeDef>((right ?? return) ?? return).ok() ?? return
+        let now = topology.merge(Layout([l, r]))
+        keepLayout(now)
+        state.setApplied(r.id, 0)
+        service.open(r.id, r.replicas)
+        if leads(range) {
+            let bytes = binary.encode(now)
+            for p in peers {
+                if p.id != id {
+                    let target = p.node
+                    applier.spawn { _ = on.call(target, "dovydb.layout", bytes, Duration(2000000000)) }
+                }
+            }
+        }
+    }
+
+    internal fun keepLayout(l: Layout) {
+        let t = local.begin(Isolation.ReadCommitted)
+        must(t.put("Q/L".bytes(), binary.encode(l)))
+        match t.commit() {
+            Ok(_) -> {}
+            Err(e) -> fail("the layout cannot be kept: ${e.message}")
+        }
+    }
+
+    // Merge a layout sent, if any; answer with this node's.
+    internal fun serveLayout(r: Request): Result<Bytes, String> {
+        if r.payload.count > 0 {
+            let l = binary.decode<Layout>(r.payload).ok() ?? return Err("not a layout")
+            let before = layout()
+            let now = topology.merge(l)
+            if now != before {
+                keepLayout(now)
+            }
+        }
+        return Ok(binary.encode(layout()))
+    }
+
+    // Learn node `target`'s layout.
+    internal fun refreshLayout(target: Int): Bool {
+        let node = nodeOf(target) ?? return false
+        let bytes = on.call(node, "dovydb.layout", Bytes.empty(), Duration(2000000000)).ok() ?? return false
+        let l = binary.decode<Layout>(bytes).ok() ?? return false
+        let before = layout()
+        let now = topology.merge(l)
+        if now != before {
+            keepLayout(now)
+        }
+        return true
+    }
+
     // --- called by transactions ---
 
     internal fun nodeOf(id: Int): Node? = peers.find({ it.id == id })?.node
@@ -404,7 +546,7 @@ pub shared class ClusterDatabase(
     // first, then each replica, following redirects, for up to the commit
     // time limit.
     internal fun callLeader(range: Int, name: String, payload: Bytes): Result<Bytes, DbError> {
-        let def = layout.range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
+        let def = layout().range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
         let started = __wallNanos()
         var turn = 0
         while __wallNanos() - started < limit.nanos {
@@ -417,6 +559,13 @@ pub shared class ClusterDatabase(
             match on.call(node, name, payload, Duration(2000000000)) {
                 Ok(bytes) -> {
                     let hint = leaderIn(name, bytes)
+                    if hint.moved {
+                        // This node's layout is behind: learn the new one
+                        // and run the transaction again.
+                        leaders.set(range, target)
+                        _ = refreshLayout(target)
+                        return Err(DbError(DbErrorKind.Conflict, "range $range has split; the layout was refreshed", "40001"))
+                    }
                     if hint.served {
                         leaders.set(range, target)
                         return Ok(bytes)
@@ -433,7 +582,7 @@ pub shared class ClusterDatabase(
     }
 }
 
-internal value Hint(leader: Int, served: Bool)
+internal value Hint(leader: Int, served: Bool, moved: Bool = false)
 
 internal value StatusRequest(range: Int, txn: String)
 
@@ -448,14 +597,14 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
     }
     if name == "dovydb.scan" {
         let r = binary.decode<ScanReply>(bytes).ok() ?? return Hint(0, false)
-        return Hint(r.leader, r.served or r.error != "")
+        return Hint(r.leader, r.served or r.error != "", r.error == MOVED)
     }
     if name == "dovydb.get" {
         let r = binary.decode<GetReply>(bytes).ok() ?? return Hint(0, false)
-        return Hint(r.leader, r.served)
+        return Hint(r.leader, r.served, r.error == MOVED)
     }
     let r = binary.decode<VoteReply>(bytes).ok() ?? return Hint(0, false)
-    return Hint(r.leader, r.served)
+    return Hint(r.leader, r.served, r.error == MOVED)
 }
 
 shared class TxnIds() {
@@ -478,6 +627,66 @@ internal fun intentKey(key: Bytes): Bytes = "Q/i/${key.hex()}".bytes()
 internal fun readIntentPrefix(key: Bytes): Bytes = "Q/r/${key.hex()}/".bytes()
 
 internal fun appliedKey(range: Int): Bytes = "Q/a/$range".bytes()
+
+// A range's bounds, as its log left them.
+internal fun boundsKey(range: Int): Bytes = "Q/g/$range".bytes()
+
+// The version a range's entry 0 stands for: the version of the split
+// that made it, so versions keep growing across splits.
+internal fun baseKey(range: Int): Bytes = "Q/b/$range".bytes()
+
+internal const MOVED = "moved"
+
+internal fun baseOf(t: Transaction, range: Int): Result<Int, DbError> {
+    let raw = t.get(baseKey(range))? ?? return Ok(0)
+    return Ok(if raw.count == 8 { fixed8At(raw, 0) } else { 0 })
+}
+
+internal fun storedLayout(db: Database): Result<Layout?, DbError> {
+    let t = db.begin(Isolation.ReadCommitted)
+    let raw = t.get("Q/L".bytes())
+    t.rollback()
+    let b = raw? ?? return Ok(null)
+    return Ok(binary.decode<Layout>(b).ok())
+}
+
+// Whether every key and span of `p` is in `def`.
+internal fun fits(def: RangeDef?, p: PrepareEntry): Bool {
+    let d = def ?? return false
+    return p.reads.all({ d.holds(it.key) }) and p.writes.all({ d.holds(it.key) }) and p.spans.all({ d.covers(it.start, it.end) })
+}
+
+// Split `range` at `sp.at`, as entry version `version`: refused when `at`
+// is not inside it, the new id is taken, or a transaction holds intents
+// in the part that moves.
+internal fun applySplit(t: Transaction, range: Int, sp: SplitEntry, version: Int): Result<Bool, DbError> {
+    let raw = t.get(boundsKey(range))? ?? return Ok(false)
+    let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
+    if compareKeys(sp.at, def.start) <= 0 or not def.holds(sp.at) {
+        return Ok(false)
+    }
+    if t.get(boundsKey(sp.newId))? != null {
+        return Ok(false)
+    }
+    let end = def.end
+    for prefix in ["Q/i/", "Q/r/"] {
+        let low = "$prefix${sp.at.hex()}".bytes()
+        let high = if end != null { "$prefix${end.hex()}".bytes() } else { upTo(prefix.bytes()) }
+        if not (t.scan(low, high)?).isEmpty {
+            return Ok(false)
+        }
+    }
+    let spans = "Q/s/$range/".bytes()
+    if not (t.scan(spans, upTo(spans))?).isEmpty {
+        return Ok(false)
+    }
+    t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, sp.at, def.replicas, def.gen + 1)))?
+    t.put(boundsKey(sp.newId), binary.encode(RangeDef(sp.newId, sp.at, def.end, def.replicas, def.gen + 1)))?
+    let mark = ByteBuffer()
+    putFixed8(mark, version)
+    t.put(baseKey(sp.newId), mark.toBytes())?
+    return Ok(true)
+}
 
 internal fun spanKey(range: Int, txn: String): Bytes = "Q/s/$range/$txn".bytes()
 
@@ -514,8 +723,13 @@ internal fun appliedIn(db: Database, range: Int): Result<Int, DbError> {
 // Apply entry `index` of `range`; its vote.
 internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes): Bool {
     let t = db.begin(Isolation.ReadCommitted)
+    // Versions go on from the range this one was split from.
+    let version = match baseOf(t, range) {
+        Ok(b) -> b + index
+        Err(e) -> fail("a range cannot apply an agreed entry: ${e.message}")
+    }
     let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {
-        Ok(e) -> match applyIn(t, e, range, index) {
+        Ok(e) -> match applyIn(t, e, range, version) {
             Ok(v) -> v
             Err(err) -> fail("a range cannot apply an agreed entry: ${err.message}")
         }
@@ -539,12 +753,21 @@ internal fun must(r: Result<Unit, DbError>) {
 }
 
 internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Result<Bool, DbError> {
+    if e.kind == 4 {
+        let sp = e.split ?? return Ok(false)
+        return applySplit(t, range, sp, index)
+    }
     if e.kind == 2 {
         let d = e.decide ?? return Ok(false)
         // The vote is the outcome that stands.
         return decide(t, d, range, index)
     }
     let p = e.prepare ?? return Ok(false)
+    // Keys this range no longer holds: the coordinator's layout was behind.
+    let bounds = t.get(boundsKey(range))?
+    if bounds != null and not fits(binary.decode<RangeDef>(bounds).ok(), p) {
+        return Ok(false)
+    }
     if e.kind == 1 and p.anchor and t.get("Q/t/${p.txn}".bytes())? != null {
         // Decided before its prepare arrived: aborted by a resolver.
         return Ok(false)

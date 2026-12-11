@@ -9,14 +9,35 @@
 // node holds as many ranges as any other. No shard key is declared.
 
 // The keys from `start` (included) to `end` (excluded; null is the end of
-// the key space), held by the nodes `replicas`. `id` is its Raft group.
-pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>) {
+// the key space), held by the nodes `replicas`. `id` is its Raft group;
+// `gen` counts the splits that made it, so of two overlapping definitions
+// the higher is the newer.
+pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>, pub gen: Int = 0) {
     pub fun holds(key: Bytes): Bool {
         if compareKeys(key, start) < 0 {
             return false
         }
         let e = end ?? return true
         return compareKeys(key, e) < 0
+    }
+
+    // Whether the keys from `from` to `to` (null: no end) are all in it.
+    pub fun covers(from: Bytes, to: Bytes?): Bool {
+        if compareKeys(from, start) < 0 {
+            return false
+        }
+        let e = end ?? return true
+        let t = to ?? return false
+        return compareKeys(t, e) <= 0
+    }
+
+    pub fun overlaps(other: RangeDef): Bool {
+        let e = end
+        if e != null and compareKeys(other.start, e) >= 0 {
+            return false
+        }
+        let oe = other.end ?? return true
+        return compareKeys(start, oe) < 0
     }
 }
 
@@ -32,6 +53,27 @@ pub value Layout(pub ranges: List<RangeDef>) {
     }
 
     pub fun range(id: Int): RangeDef? = ranges.find { it.id == id }
+
+    // This layout with what `other` knows: of overlapping ranges the
+    // newer (higher `gen`) stays. Splits only refine ranges, so the result
+    // still covers the key space once.
+    pub fun merged(other: Layout): Layout {
+        var all = List<RangeDef>()
+        all.addAll(ranges)
+        all.addAll(other.ranges)
+        var out = List<RangeDef>()
+        for r in all {
+            if all.any({ it.gen > r.gen and it.overlaps(r) }) {
+                continue
+            }
+            if out.any({ it.id == r.id }) {
+                continue
+            }
+            out.add(r)
+        }
+        out.sortWith({ a, b -> compareKeys(a.start, b.start) })
+        return Layout(out)
+    }
 
     // The ranges node `node` holds.
     pub fun rangesOf(node: Int): List<RangeDef> = ranges.filter { it.replicas.contains(node) }
