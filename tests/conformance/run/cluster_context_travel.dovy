@@ -2,15 +2,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Context values and deadlines travel (chapter 29.4): the value of a key
-// made with `cluster.travelling` goes with a remote task to its node, and
-// so does the deadline of the innermost `timeout` around the call, which
-// stops the task there once it passes.
+// made with `cluster.travelling`, or of any key of the program whose type
+// can cross machines, goes with a remote task to its node, and so does
+// the deadline of the innermost `timeout` around the call, which stops
+// the task there once it passes.
 import cluster
 import cluster.{Cluster, Node, Simulation}
 
 lazy let requestId: ContextKey<String> = cluster.travelling<String>("requestId")
 
-lazy let localOnly: ContextKey<String> = ContextKey<String>()
+lazy let plain: ContextKey<String> = ContextKey<String>()
+
+// A shared object cannot cross machines, so neither does its key's value.
+lazy let localOnly: ContextKey<Holder> = ContextKey<Holder>()
+
+shared class Holder()
 
 fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
 
@@ -19,9 +25,11 @@ fun values(a: Cluster, b: Node) {
     print(a.run(b) { requestId.get() ?? "none" }.ok() ?? "lost")
     let seen = requestId.with("req-42") { a.run(b) { requestId.get() ?? "none" } }
     print(seen.ok() ?? "lost")
-    // A key not made to travel stays on its node.
-    let kept = localOnly.with("here") { a.run(b) { localOnly.get() ?? "none" } }
-    print(kept.ok() ?? "lost")
+    // A key of the program travels too, when its type can.
+    let went = plain.with("here") { a.run(b) { plain.get() ?? "none" } }
+    print(went.ok() ?? "lost")
+    let kept = localOnly.with(Holder()) { a.run(b) { localOnly.get() == null } }
+    print(kept.ok() ?? false)
     // On the remote node, an inner `with` hides the value that came.
     let inner = requestId.with("req-1") { a.run(b) { requestId.with("req-2") { requestId.get() ?? "none" } } }
     print(inner.ok() ?? "lost")
