@@ -476,6 +476,42 @@ fn dovy_test_race_finds_and_replays_a_schedule() {
 }
 
 #[test]
+fn dovy_test_measures_line_coverage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"cover\"\n"),
+            (
+                "src/main.dovy",
+                "fun classify(n: Int): String {\n    if n < 0 {\n        return \"negative\"\n    }\n    if n == 0 {\n        return \"zero\"\n    }\n    return \"positive\"\n}\n\nfun unused(x: Int): Int {\n    let y = x * 2\n    return y + 1\n}\n\nfun main() {\n    print(classify(5))\n}\n",
+            ),
+            (
+                "tests/classify_test.dovy",
+                "test \"signs\" {\n    assert classify(-1) == \"negative\"\n    assert classify(7) == \"positive\"\n}\n",
+            ),
+        ],
+    );
+    let t = dovy(root, &["test", "--coverage"]);
+    let err = stderr(&t);
+    assert!(t.status.success(), "{err}");
+    assert!(err.contains("coverage: 50.0% of lines (4 of 8)"), "{err}");
+    assert!(err.contains("src/main.dovy") && err.contains("not run: 6, 12-13, 17"), "{err}");
+    let lcov = std::fs::read_to_string(root.join("target/test/lcov.info")).unwrap();
+    assert!(
+        lcov.starts_with("SF:src/main.dovy\nDA:2,1\n") && lcov.contains("DA:6,0\n") && lcov.contains("LH:4\n"),
+        "{lcov}"
+    );
+    let min = dovy(root, &["test", "--coverage-min", "75"]);
+    assert!(!min.status.success());
+    assert!(stderr(&min).contains("coverage 50.0% is below the minimum of 75%"), "{}", stderr(&min));
+    // Without the flag, nothing is measured.
+    let plain = dovy(root, &["test"]);
+    assert!(plain.status.success() && !stderr(&plain).contains("coverage"), "{}", stderr(&plain));
+}
+
+#[test]
 fn dovy_fmt_formats_and_checks() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
