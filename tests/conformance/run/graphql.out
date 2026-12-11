@@ -7,6 +7,8 @@
 {"errors":[{"message":"internal error","path":["broken"]}],"data":{"broken":null}}
 {"errors":[{"message":"`Todo` has no field `nope`","path":["todos",0]}],"data":{"todos":null}}
 {"errors":[{"message":"a selection that does not end"}]}
+{"errors":[{"message":"the query is 3 fields deep, more than the 2 allowed"}]}
+{"errors":[{"message":"the query selects 4 fields, more than the 3 allowed"}]}
 type Query {
   todos(state: State = null, first: Int! = 50): [Todo!]!
   todo(id: Int!): Todo
