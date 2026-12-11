@@ -1005,6 +1005,11 @@ pub enum RuntimeFn {
     /// Fill a list of `Int` with the places of a list's strings in sorted
     /// order, equal strings in the order they have: `(order, keys)`.
     OrderStrs,
+    /// How many times a string holds another, counted as `split` cuts.
+    StrCuts,
+    /// The pieces of a string between a separator, put at the end of a
+    /// list block of strings that has room for them.
+    SplitInto,
     /// Fill a hash table of slots from the slots of a smaller one.
     Rehash,
     /// `(s: *String) -> f64`: the nearest `f64` to a float literal the
@@ -1260,6 +1265,8 @@ impl RuntimeFn {
             RuntimeFn::AppendBytes => "dovy_rt_append_bytes",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
             RuntimeFn::OrderStrs => "dovy_rt_order_strs",
+            RuntimeFn::StrCuts => "dovy_rt_str_cuts",
+            RuntimeFn::SplitInto => "dovy_rt_split_into",
             RuntimeFn::Rehash => "dovy_rt_rehash",
             RuntimeFn::CopyBytes => "dovy_rt_copy_bytes",
             RuntimeFn::Alloc => "dovy_rt_alloc",
@@ -1389,6 +1396,8 @@ impl RuntimeFn {
             RuntimeFn::AppendBytes => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
             RuntimeFn::OrderStrs => (&[Ptr, Ptr], None),
+            RuntimeFn::StrCuts => (&[Ptr, Ptr], Some(I64)),
+            RuntimeFn::SplitInto => (&[Ptr, Ptr, Ptr], None),
             RuntimeFn::Rehash => (&[Ptr, Ptr], None),
             RuntimeFn::CopyBytes => (&[Ptr, Ptr, I64], None),
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),

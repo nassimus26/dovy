@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `split` counts its pieces, makes its list once and puts each piece in
+// it as it is made (chapter 17.4). The pieces are those between each
+// separator, searched for after the last one found, whatever the length
+// of the text and wherever in it the separators fall.
+
+fun edges() {
+    print("a,,b".split(","))
+    print("".split(",").count)
+    print(",".split(",").count)
+    print("abc".split(","))
+    print("a--b--".split("--"))
+    print("aaa".split("aa"))
+    print("héllo wörld ça".split(" "))
+    print("x".split("xyz"))
+    print("12345678,12345678".split(","))
+    print(",1234567,12345678,123456789,".split(","))
+    print("one\u{0}two".split("\u{0}").count)
+    print(comptime { "p:q:r".split(":").count })
+}
+
+// Texts of every length up to 40 made of a few letters and separators:
+// joined again the pieces give the text, and none holds the separator.
+fun made(separator: String, letters: List<String>): String {
+    var x = 7
+    var good = 0
+    var pieces = 0
+    var check = 0
+    for round in 0..<400 {
+        let text = StringBuilder()
+        for _ in 0..<round % 41 {
+            x = x * 48271 % 2147483647
+            text.append(letters[x % letters.count])
+        }
+        let whole = text.build()
+        let parts = whole.split(separator)
+        var clean = true
+        for p in parts {
+            if p.contains(separator) { clean = false }
+            check = (check * 31 + p.byteCount) % 1000000007
+        }
+        if clean and parts.join(separator) == whole { good += 1 }
+        pieces += parts.count
+    }
+    return "$good of 400, $pieces pieces, $check"
+}
+
+fun main() {
+    edges()
+    print(made(",", ["a", "b", ",", "é", ","]))
+    print(made(" ", ["ka", "to", " ", "mi"]))
+    print(made("::", ["a", ":", "::", "b", "c"]))
+    print(made("é", ["a", "é", "è", "b"]))
+}

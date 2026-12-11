@@ -1334,6 +1334,141 @@ pub unsafe extern "C" fn dovy_rt_str_slice(out: *mut Str, s: *const Str, start: 
     unsafe { out.write(s) };
 }
 
+/// The top bit of each byte of `w` that equals the byte `pattern` repeats,
+/// exactly: no carry leaves a byte.
+#[inline(always)]
+fn equal_bytes(w: u64, pattern: u64) -> u64 {
+    const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    let x = w ^ pattern;
+    !((x & LOW).wrapping_add(LOW) | x | LOW)
+}
+
+/// Where the pieces of `hay` between each `needle`, which is not empty,
+/// start and end, given to `piece` in order: what `split` returns.
+#[inline(always)]
+fn each_piece(hay: &[u8], needle: &[u8], mut piece: impl FnMut(usize, usize)) {
+    let n = hay.len();
+    let mut done = 0;
+    if needle.len() == 1 {
+        // One byte: eight bytes of the text at a time, then the rest.
+        let first = needle[0];
+        let pattern = 0x0101_0101_0101_0101 * u64::from(first);
+        let mut i = 0;
+        while i + 8 <= n {
+            // SAFETY: eight bytes from `i` are within `hay`.
+            let w = u64::from_le(unsafe { hay.as_ptr().add(i).cast::<u64>().read_unaligned() });
+            let mut found = equal_bytes(w, pattern);
+            while found != 0 {
+                let at = i + found.trailing_zeros() as usize / 8;
+                piece(done, at);
+                done = at + 1;
+                found &= found - 1;
+            }
+            i += 8;
+        }
+        if i < n {
+            // The bytes left, fewer than eight, as one word: the end of
+            // the last eight bytes of a text that long, or a short text
+            // read by its halves, which may overlap.
+            let left = n - i;
+            let p = hay.as_ptr();
+            // SAFETY: every read is within the `n` bytes.
+            let w = unsafe {
+                if n >= 8 {
+                    u64::from_le(p.add(n - 8).cast::<u64>().read_unaligned()) >> ((8 - left) * 8)
+                } else if n >= 4 {
+                    let (a, b) = (p.cast::<u32>().read_unaligned(), p.add(n - 4).cast::<u32>().read_unaligned());
+                    u64::from(u32::from_le(a)) | u64::from(u32::from_le(b)) << ((n - 4) * 8)
+                } else if n >= 2 {
+                    let (a, b) = (p.cast::<u16>().read_unaligned(), p.add(n - 2).cast::<u16>().read_unaligned());
+                    u64::from(u16::from_le(a)) | u64::from(u16::from_le(b)) << ((n - 2) * 8)
+                } else {
+                    u64::from(*p)
+                }
+            };
+            let mut found = equal_bytes(w, pattern) & ((1u64 << (left * 8)) - 1);
+            while found != 0 {
+                let at = i + found.trailing_zeros() as usize / 8;
+                piece(done, at);
+                done = at + 1;
+                found &= found - 1;
+            }
+        }
+    } else if !needle.is_empty() {
+        let mut from = 0;
+        loop {
+            let at = find_long(hay, needle, from);
+            if at < 0 {
+                break;
+            }
+            piece(done, at as usize);
+            from = at as usize + needle.len();
+            done = from;
+        }
+    }
+    piece(done, n);
+}
+
+/// Where `needle`, of two bytes or more, first starts in `hay` at or after
+/// `from`, or -1. Kept out of line: the one-byte search is the usual one.
+#[inline(never)]
+fn find_long(hay: &[u8], needle: &[u8], from: usize) -> i64 {
+    let mut i = from;
+    while i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()] == *needle {
+            return i as i64;
+        }
+        i += 1;
+    }
+    -1
+}
+
+/// How many times `s` holds `needle`, each search starting after the last
+/// one found: one less than the pieces `split` makes.
+///
+/// # Safety
+/// Both must point to valid strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_cuts(s: *const Str, needle: *const Str) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    let (hay, needle) = unsafe { ((*s).bytes(), (*needle).bytes()) };
+    let mut n = -1;
+    each_piece(hay, needle, |_, _| n += 1);
+    n
+}
+
+/// Add the pieces of `s` between each `needle` to the list block `block`,
+/// as far as it has room (`String.split`, 17.4).
+///
+/// # Safety
+/// `block` must be null or a list block of strings that nothing else
+/// uses; the other two must point to valid strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_split_into(block: *mut u8, s: *const Str, needle: *const Str) {
+    if block.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller: a count at 16, the room at 24,
+    // then the strings, of which those below the count are in use. Each
+    // piece lies within the text.
+    unsafe {
+        let (hay, needle) = ((*s).bytes(), (*needle).bytes());
+        let mut n = *(block.add(16) as *const i64) as usize;
+        let room = *(block.add(24) as *const i64) as usize;
+        let items = block.add(32) as *mut Str;
+        let from = hay.as_ptr();
+        each_piece(hay, needle, |start, end| {
+            if n < room {
+                let len = end - start;
+                let piece = new_str(len, |buf| copy_short(buf.as_mut_ptr(), from.add(start), len));
+                items.add(n).write(piece);
+                n += 1;
+            }
+        });
+        *(block.add(16) as *mut i64) = n as i64;
+    }
+}
+
 /// Where `needle` first starts in `s` at or after byte `from`, or -1.
 ///
 /// # Safety
@@ -1550,8 +1685,9 @@ pub unsafe extern "C" fn dovy_rt_str_to_f64(s: *const Str) -> f64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_copy_bytes(to: *mut u8, from: *const u8, count: i64) {
     if count > 0 {
-        // SAFETY: guaranteed by the caller.
-        unsafe { core::ptr::copy_nonoverlapping(from, to, count as usize) };
+        // SAFETY: guaranteed by the caller. Usually a few bytes (a word
+        // appended to a text), which need no call.
+        unsafe { copy_short(to, from, count as usize) };
     }
 }
 
