@@ -317,6 +317,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             list_counts: std::collections::HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
+            wrap: false,
         };
         let lambda_of = lambda_of_locals(body);
         f.make_locals(|i| lambda_of[i] == Some(e) || captures.contains(&hir::LocalId(i as u32)));
