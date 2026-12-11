@@ -104,6 +104,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             let ask = asks[i]
             let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
             let reply = binary.decode<ScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            if reply.error == PENDING {
+                return Err(conflict())
+            }
             if reply.error != "" {
                 return Err(DbError(DbErrorKind.Io, reply.error))
             }
@@ -259,6 +262,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             let ask = asks[i]
             let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
             let reply = binary.decode<TableScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            if reply.error == PENDING {
+                return Err(conflict())
+            }
             if reply.error != "" {
                 return Err(DbError(DbErrorKind.Io, reply.error))
             }
