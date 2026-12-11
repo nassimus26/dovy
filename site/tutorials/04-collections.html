@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collections · Dovy tutorials</title>
+<meta name="description" content="Level 4 · Beginner. Lists, maps and sets, and the operations that make loops shorter.">
+<link rel="canonical" href="https://dovy.cc/tutorials/04-collections.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Collections · Dovy tutorials">
+<meta property="og:description" content="Level 4 · Beginner. Lists, maps and sets, and the operations that make loops shorter.">
+<meta property="og:url" content="https://dovy.cc/tutorials/04-collections.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Collections",
+  "description": "Level 4 · Beginner. Lists, maps and sets, and the operations that make loops shorter.",
+  "url": "https://dovy.cc/tutorials/04-collections.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Beginner"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Collections", "item": "https://dovy.cc/tutorials/04-collections.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Collections</h1>
+<p class="lead"><strong>Level 4 · Beginner.</strong> Lists, maps and sets, and the operations that make loops shorter.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    var fruits = ["apple", "banana", "cherry"]
+    fruits.add("date")
+    print("${fruits.count} fruits, the first is ${fruits[0]}")
+    for (i, fruit) in fruits.indexed() {
+        print("$i: $fruit")
+    }
+
+    let numbers = [5, 3, 8, 1, 9, 2]
+    let evens = numbers.filter { it % 2 == 0 }
+    let squares = numbers.map { it * it }
+    let total = numbers.fold(0) { acc, n -&gt; acc + n }
+    print("$evens $squares $total")
+    print(numbers.sorted())
+    print("${numbers.any { it &gt; 8 }} ${numbers.all { it &gt; 0 }}")
+
+    var stock = Map&lt;String, Int&gt;()
+    stock["apple"] = 3
+    stock["pear"] = 0
+    stock["apple"] = (stock["apple"] ?? 0) + 2
+    print(stock["apple"] ?? 0)
+    print(stock["kiwi"] ?? 0)
+    for (name, n) in stock {
+        print("$name -&gt; $n")
+    }
+
+    var seen = Set&lt;String&gt;()
+    for word in ["to", "be", "or", "not", "to", "be"] {
+        seen.add(word)
+    }
+    print("${seen.count} distinct words, has 'or': ${seen.contains("or")}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+4 fruits, the first is apple
+0: apple
+1: banana
+2: cherry
+3: date
+[8, 2] [25, 9, 64, 1, 81, 4] 28
+[1, 2, 3, 5, 8, 9]
+true true
+5
+0
+apple -&gt; 5
+pear -&gt; 0
+4 distinct words, has 'or': true</div></div>
+<h2 id="lists">Lists</h2>
+<p><code>[1, 2, 3]</code> is a <code>List&lt;Int&gt;</code>. <code>list[i]</code> reads an element (an index outside the list stops the program with a clear message), <code>count</code> is the number of elements and <code>add</code> appends one. <code>for (i, x) in list.indexed()</code> gives each element with its position.</p>
+<p>Collections are values: assigning a list to another variable gives an independent copy as far as your code can tell. Dovy shares the memory until one of them changes, so the copy costs nothing until then.</p>
+<h2 id="maps">Maps</h2>
+<p><code>Map&lt;String, Int&gt;()</code> is an empty map from names to numbers. <code>map[key]</code> gives a <code>Value?</code>, <code>null</code> when the key is absent, so <code>?? 0</code> supplies a default. <code>map[key] = value</code> adds or replaces. A map remembers the order its keys were added, and <code>for (key, value) in map</code> follows it.</p>
+<h2 id="sets">Sets</h2>
+<p>A <code>Set</code> holds each value once: adding a word twice keeps one. <code>contains</code> tells whether a value is in it.</p>
+<h2 id="operations-that-take-a-function">Operations that take a function</h2>
+<p>The block in braces after <code>filter</code>, <code>map</code>, <code>any</code> or <code>all</code> is a function, called for each element; inside it, <code>it</code> is the element.</p>
+<div class="table"><table>
+<tr><th>Operation</th><th>Gives</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>filter { it &gt; 2 }</code></td><td>the elements that pass</td></tr>
+<tr><td><code>map { it * it }</code></td><td>each element transformed</td></tr>
+<tr><td><code>fold(0) { acc, n -&gt; acc + n }</code></td><td>one value built from all of them</td></tr>
+<tr><td><code>any { ... }</code>, <code>all { ... }</code></td><td>whether one, or every, element passes</td></tr>
+<tr><td><code>sorted()</code></td><td>a sorted copy</td></tr>
+<tr><td><code>sumOf { ... }</code>, <code>maxBy { ... }</code>, <code>take(n)</code></td><td>more in level 8</td></tr>
+</table></div>
+<h2 id="try-it">Try it</h2>
+<p>Count how many times each word appears in a sentence with a <code>Map&lt;String, Int&gt;</code>, then print the words that appear more than once.</p>
+<p>Previous: <a href="03-functions-and-control-flow.html">Functions and control flow</a> · Next: <a href="05-your-own-types.html">Your own types</a>.</p>
+<nav class="pager"><a href="03-functions-and-control-flow.html">← Functions and control flow</a><a href="index.html">All</a><a href="05-your-own-types.html">Your own types →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

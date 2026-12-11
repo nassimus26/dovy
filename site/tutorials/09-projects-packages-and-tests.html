@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projects, packages and tests · Dovy tutorials</title>
+<meta name="description" content="Level 9 · Intermediate. Splitting a program into packages, making names public, and testing it with dovy test.">
+<link rel="canonical" href="https://dovy.cc/tutorials/09-projects-packages-and-tests.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Projects, packages and tests · Dovy tutorials">
+<meta property="og:description" content="Level 9 · Intermediate. Splitting a program into packages, making names public, and testing it with dovy test.">
+<meta property="og:url" content="https://dovy.cc/tutorials/09-projects-packages-and-tests.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Projects, packages and tests",
+  "description": "Level 9 · Intermediate. Splitting a program into packages, making names public, and testing it with dovy test.",
+  "url": "https://dovy.cc/tutorials/09-projects-packages-and-tests.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Intermediate"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Projects, packages and tests", "item": "https://dovy.cc/tutorials/09-projects-packages-and-tests.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Projects, packages and tests</h1>
+<p class="lead"><strong>Level 9 · Intermediate.</strong> Splitting a program into packages, making names public, and testing it with <code>dovy test</code>.</p>
+<h2 id="a-project-with-a-package">A project with a package</h2>
+<p>A project is a directory with a <code>dovy.toml</code>. Every <code>.dovy</code> file in <code>src/</code> belongs to the root package, and each directory under <code>src/</code> is a package of its own, named by its path. Create a project and a <code>pricing</code> package:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new shop
+mkdir shop/src/pricing</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/pricing/pricing.dovy</em></div><pre><code class="dovy">// The prices of a cart, with discounts.
+
+pub value Item(pub name: String, pub cents: Int, pub quantity: Int = 1)
+
+pub fun total(items: List&lt;Item&gt;): Int = items.sumOf { it.cents * it.quantity }
+
+pub fun discounted(cents: Int, percent: Int): Int = cents - cents * percent / 100
+
+test "a total counts every unit" {
+    assert total([Item("pen", 150, 2), Item("book", 1200)]) == 1500
+}
+
+test "a discount takes a percentage off" {
+    assert discounted(1000, 15) == 850
+    assert discounted(0, 50) == 0
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import pricing.{Item, total, discounted}
+
+fun main() {
+    let cart = [Item("pen", 150, 2), Item("book", 1200), Item("lamp", 2999)]
+    let sum = total(cart)
+    print("total: ${sum / 100}.${sum % 100} EUR")
+    print("with 10% off: ${discounted(sum, 10)} cents")
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run</span>
+total: 44.99 EUR
+with 10% off: 4050 cents</div></div>
+<h2 id="visibility">Visibility</h2>
+<p>Everything is private by default: to its type for members, to its file for top-level declarations. <code>pub</code> makes a declaration visible to other packages, <code>internal</code> to the other files of the same package. Only what <code>pricing</code> marks <code>pub</code> can be imported by <code>main.dovy</code>. Here the <code>Item</code> fields are <code>pub</code> too, so other packages can read them.</p>
+<p><code>import pricing.{Item, total, discounted}</code> brings those names in; <code>import pricing</code> alone lets you write <code>pricing.total(...)</code>.</p>
+<h2 id="tests">Tests</h2>
+<p>A <code>test</code> block sits next to the code it checks, and <code>assert</code> checks a condition. Test code is left out of normal builds entirely. <code>dovy test</code> finds every test of the project, runs them in parallel, and reports:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test</span>
+test result: ok. 2 passed, 0 failed; 0.00 s</div></div>
+<p>When an <code>assert</code> fails, the report shows the expression, the values on each side and the line. Tests can also go in <code>*_test.dovy</code> files or a <code>tests/</code> directory, and <code>dovy test --coverage</code> shows which lines the tests ran.</p>
+<h2 id="formatting">Formatting</h2>
+<p><code>dovy fmt</code> formats every file in the one standard style, and <code>dovy fmt --check</code> fails when a file is not formatted, which is what continuous integration runs. There are no options to argue about.</p>
+<h2 id="try-it">Try it</h2>
+<p>Add <code>fun withTax(cents: Int, percent: Int): Int</code> to <code>pricing</code> with two tests, one of them on an empty cart.</p>
+<p>Previous: <a href="08-closures-and-pipelines.html">Closures and pipelines</a> · Next: <a href="10-dependencies.html">Dependencies</a>.</p>
+<nav class="pager"><a href="08-closures-and-pipelines.html">← Closures and pipelines</a><a href="index.html">All</a><a href="10-dependencies.html">Dependencies →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

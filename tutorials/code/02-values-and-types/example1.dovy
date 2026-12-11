@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Values and types" (tutorials/02-values-and-types.md), licensed like the documentation (LICENSE-DOCS).
+
+fun main() {
+    let count: Int = 42
+    let price = 19.99
+    let ratio: f32 = 0.5
+    let ready = true
+    let letter = "Dovy"
+    print("$count ${price * 2.0} $ratio $ready ${letter.byteCount}")
+
+    let total = count + 8
+    let average = f64(count) / 8.0
+    print("$total $average")
+
+    let nickname: String? = null
+    print(nickname ?? "no nickname")
+    let size = nickname?.byteCount ?? 0
+    print(size)
+
+    let parsed = "123".toInt()
+    print(parsed ?? -1)
+    print(7 / 2)
+    print(7 % 2)
+    print(2 ** 10)
+}

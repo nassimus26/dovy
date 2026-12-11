@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Hello, Dovy" (tutorials/01-hello-dovy.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: hello/src/main.dovy
+fun main() {
+    let name = "Ada"
+    var visits = 1
+    visits += 1
+    print("Hello, $name")
+    print("$name came back: ${visits} visits, ${visits * 10} points")
+}

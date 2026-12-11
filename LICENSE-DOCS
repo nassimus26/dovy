@@ -2,7 +2,8 @@ Dovy specification and documentation
 Copyright (c) 2026 Nassim MOUALEK
 
 The Dovy specification and documentation (SPEC.md, everything under spec/,
-everything under docs/, and the database's documentation under db/docs/)
+everything under docs/, the tutorials and their code under tutorials/, and
+the database's documentation under db/docs/)
 are licensed under the Creative
 Commons Attribution-NonCommercial-ShareAlike 4.0 International licence
 (CC BY-NC-SA 4.0):
@@ -22,4 +23,5 @@ this licence: they are licensed under the MIT License or the Apache License,
 Version 2.0, at your option (LICENSE-MIT, LICENSE-APACHE). Code examples in
 the specification may be used in your own programs under those code
 licences; reproducing them as part of the documentation text is covered by
-this licence.
+this licence. The code of the tutorials, under tutorials/code/, is covered
+by this licence too, like the tutorials' text.

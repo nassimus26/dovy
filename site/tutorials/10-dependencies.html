@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dependencies · Dovy tutorials</title>
+<meta name="description" content="Level 10 · Intermediate. Using other people's packages, and your own, with the package manager built into dovy.">
+<link rel="canonical" href="https://dovy.cc/tutorials/10-dependencies.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Dependencies · Dovy tutorials">
+<meta property="og:description" content="Level 10 · Intermediate. Using other people's packages, and your own, with the package manager built into dovy.">
+<meta property="og:url" content="https://dovy.cc/tutorials/10-dependencies.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Dependencies",
+  "description": "Level 10 · Intermediate. Using other people's packages, and your own, with the package manager built into dovy.",
+  "url": "https://dovy.cc/tutorials/10-dependencies.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Intermediate"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Dependencies", "item": "https://dovy.cc/tutorials/10-dependencies.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Dependencies</h1>
+<p class="lead"><strong>Level 10 · Intermediate.</strong> Using other people's packages, and your own, with the package manager built into <code>dovy</code>.</p>
+<p>There is no separate package manager to install: <code>dovy</code> itself adds, resolves, locks and downloads dependencies. Dovy packages come from Git repositories, addressed by their URL, with version numbers taken from the repositories' tags.</p>
+<h2 id="a-dependency-of-your-own">A dependency of your own</h2>
+<p>Start with two projects side by side: a library, <code>greetings</code>, and a program, <code>app</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new greetings
+dovy new app</code></pre></div>
+<p>A library needs no <code>main</code>, only public declarations:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>greetings/src/main.dovy</em></div><pre><code class="dovy">// A library: no main, only public functions.
+
+pub fun hello(name: String): String = "Hello, $name, from a dependency"</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>app/src/main.dovy</em></div><pre><code class="dovy">import greetings
+
+fun main() {
+    print(greetings.hello("Ada"))
+}</code></pre></div>
+<p>Add the library to <code>app</code> by its path, then run:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">app $ dovy add --path ../greetings</span>
+Added greetings</div></div>
+<div class="code-card"><div class="code-out"><span class="prompt">app $ dovy run</span>
+Hello, Ada, from a dependency</div></div>
+<p><code>dovy add</code> wrote the dependency into <code>app/dovy.toml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+greetings = { path = "../greetings" }</code></pre></div>
+<p>The key, <code>greetings</code>, is the name the code imports.</p>
+<h2 id="dependencies-from-git">Dependencies from Git</h2>
+<p>A published package is added by its repository and a version requirement:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add github.com/acme/orm@0.9
+dovy add github.com/acme/tools --branch main
+dovy add github.com/acme/testkit@1.2 --dev</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+orm   = "github.com/acme/orm@0.9"                              # newest tag compatible with 0.9
+tools = { git = "github.com/acme/tools", branch = "main" }     # follows a branch
+core  = { git = "github.com/acme/platform", dir = "packages/core", version = "2" }
+
+[dev-dependencies]
+testkit = "github.com/acme/testkit@1.2"                         # for tests only</code></pre></div>
+<ul>
+<li><strong>Versions are Git tags.</strong> A tag <code>v1.4.2</code> (or <code>1.4.2</code>) is version 1.4.2. <code>"1.4"</code> means at least 1.4.0 and below 2.0.0; before 1.0, <code>"0.9"</code> means below 0.10.0. <code>"=1.4.2"</code> pins one version.</li>
+<li><strong>Any Git host works</strong>: GitHub, GitLab, Bitbucket or your own server, over HTTPS or SSH for private repositories.</li>
+<li><strong>The resolver</strong> picks, for each package, the newest version that satisfies every requirement in the whole graph, and explains the conflict as a chain when none does.</li>
+</ul>
+<h2 id="the-lock-file">The lock file</h2>
+<p>The first build writes <code>dovy.lock</code>: the exact commit and checksum of every dependency. Commit it. Every later build, on any machine, uses exactly those versions, until you ask for newer ones.</p>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy add &lt;repo&gt;@&lt;version&gt;</code></td><td>Adds a dependency (<code>--path</code>, <code>--branch</code>, <code>--tag</code>, <code>--rev</code>, <code>--dev</code>, <code>--features</code>)</td></tr>
+<tr><td><code>dovy remove &lt;name&gt;</code></td><td>Removes it</td></tr>
+<tr><td><code>dovy update [name]</code></td><td>Moves to the newest versions the requirements allow, and rewrites the lock file</td></tr>
+<tr><td><code>dovy outdated</code></td><td>Shows the locked, allowed and newest version of each dependency</td></tr>
+<tr><td><code>dovy tree</code></td><td>Shows the dependency graph</td></tr>
+<tr><td><code>dovy why &lt;name&gt;</code></td><td>Shows which packages bring a dependency in</td></tr>
+<tr><td><code>dovy fetch</code></td><td>Downloads everything locked, for offline work (<code>--offline</code> then uses only the cache)</td></tr>
+<tr><td><code>dovy vendor</code></td><td>Copies every dependency's source into <code>vendor/</code></td></tr>
+</table></div>
+<h2 id="libraries-from-other-languages">Libraries from other languages</h2>
+<p>Dovy calls C, Python and Java libraries directly, and <code>dovy.toml</code> declares them in their own sections. <code>dovy</code> resolves and pins them in the same lock file:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[c-dependencies]
+sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }
+
+[python-dependencies]
+numpy = "&gt;=2.0"</code></pre></div>
+<p>Python packages are installed into a private environment of the project and shipped next to the executable by release builds. System C libraries are never installed for you: <code>dovy</code> prints the <code>brew</code> or <code>apt</code> command to run.</p>
+<h2 id="try-it">Try it</h2>
+<p>Give <code>greetings</code> a second function and a test, run <code>dovy test</code> inside it, then use the function from <code>app</code>.</p>
+<p>Previous: <a href="09-projects-packages-and-tests.html">Projects, packages and tests</a> · Next: <a href="11-concurrency.html">Concurrency</a>.</p>
+<nav class="pager"><a href="09-projects-packages-and-tests.html">← Projects, packages and tests</a><a href="index.html">All</a><a href="11-concurrency.html">Concurrency →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Closures and pipelines · Dovy tutorials</title>
+<meta name="description" content="Level 8 · Intermediate. Functions as values, closures that remember their variables, and data processed in readable chains.">
+<link rel="canonical" href="https://dovy.cc/tutorials/08-closures-and-pipelines.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Closures and pipelines · Dovy tutorials">
+<meta property="og:description" content="Level 8 · Intermediate. Functions as values, closures that remember their variables, and data processed in readable chains.">
+<meta property="og:url" content="https://dovy.cc/tutorials/08-closures-and-pipelines.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Closures and pipelines",
+  "description": "Level 8 · Intermediate. Functions as values, closures that remember their variables, and data processed in readable chains.",
+  "url": "https://dovy.cc/tutorials/08-closures-and-pipelines.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Intermediate"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Closures and pipelines", "item": "https://dovy.cc/tutorials/08-closures-and-pipelines.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Closures and pipelines</h1>
+<p class="lead"><strong>Level 8 · Intermediate.</strong> Functions as values, closures that remember their variables, and data processed in readable chains.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Order(customer: String, item: String, price: Int, quantity: Int)
+
+fun twice(f: (Int) -&gt; Int): (Int) -&gt; Int = { x -&gt; f(f(x)) }
+
+fun counter(): () -&gt; Int {
+    var count = 0
+    return {
+        count += 1
+        count
+    }
+}
+
+fun main() {
+    let addTen = { x: Int -&gt; x + 10 }
+    print(twice(addTen)(1))
+
+    let next = counter()
+    next()
+    next()
+    print("counted ${next()}")
+
+    let orders = [
+        Order("ada", "book", 12, 2),
+        Order("linus", "pen", 2, 10),
+        Order("ada", "lamp", 30, 1),
+        Order("grace", "book", 12, 1),
+    ]
+    let revenue = orders.sumOf { it.price * it.quantity }
+    print("revenue $revenue")
+
+    var byCustomer = Map&lt;String, List&lt;String&gt;&gt;()
+    for o in orders {
+        var items = byCustomer[o.customer] ?? []
+        items.add(o.item)
+        byCustomer[o.customer] = items
+    }
+    for (name, items) in byCustomer {
+        print("$name bought $items")
+    }
+
+    let top = orders
+        .filter { it.price &gt;= 10 }
+        .sortedBy { -it.price * it.quantity }
+        .map { "${it.customer}:${it.item}" }
+        .take(2)
+    print(top)
+
+    let words = "the quick brown fox jumps over the lazy dog".split(" ")
+    let longest = words.maxBy { it.byteCount } ?? ""
+    var distinct = Set&lt;String&gt;()
+    words.forEach { distinct.add(it) }
+    print("$longest, ${distinct.count} distinct words")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+21
+counted 3
+revenue 86
+ada bought [book, lamp]
+linus bought [pen]
+grace bought [book]
+[ada:lamp, ada:book]
+quick, 8 distinct words</div></div>
+<h2 id="functions-are-values">Functions are values</h2>
+<ul>
+<li><code>{ x: Int -&gt; x + 10 }</code> is a function written in place, a lambda. Its type is <code>(Int) -&gt; Int</code>.</li>
+<li><code>twice</code> takes a function and returns a new one: functions are passed and returned like any other value.</li>
+<li>When a lambda has one parameter and its type is known, <code>it</code> names it: <code>orders.sumOf { it.price * it.quantity }</code>.</li>
+<li>When the last argument is a function, it goes after the parentheses, which can then be left out: <code>numbers.filter { it &gt; 2 }</code>.</li>
+</ul>
+<h2 id="closures">Closures</h2>
+<p>The lambda <code>counter</code> returns keeps using <code>count</code> after <code>counter</code> has returned: it captures the variable, and each call changes it. Each call of <code>counter()</code> makes a new, independent count.</p>
+<h2 id="pipelines">Pipelines</h2>
+<p>A chain such as <code>filter</code>, <code>sortedBy</code>, <code>map</code>, <code>take</code> reads top to bottom, in the order the data flows. Each step gives a new list, and the compiler fuses chains where it can, so writing it this way costs little against a hand-written loop.</p>
+<div class="table"><table>
+<tr><th>Operation</th><th>Gives</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>sumOf { ... }</code></td><td>the sum of what the function gives for each element</td></tr>
+<tr><td><code>sortedBy { key }</code></td><td>a copy sorted by a key (<code>-key</code> for the largest first)</td></tr>
+<tr><td><code>maxBy { key }</code></td><td>the element with the largest key, or <code>null</code> for an empty list</td></tr>
+<tr><td><code>take(n)</code></td><td>the first <code>n</code> elements</td></tr>
+<tr><td><code>split(" ")</code></td><td>the parts of a string</td></tr>
+<tr><td><code>forEach { ... }</code></td><td>runs the function for each element</td></tr>
+</table></div>
+<h2 id="try-it">Try it</h2>
+<p>From the orders, print each customer with the total they spent, the biggest spender first.</p>
+<p>Previous: <a href="07-errors-and-resources.html">Errors and resources</a> · Next: <a href="09-projects-packages-and-tests.html">Projects, packages and tests</a>.</p>
+<nav class="pager"><a href="07-errors-and-resources.html">← Errors and resources</a><a href="index.html">All</a><a href="09-projects-packages-and-tests.html">Projects, packages and tests →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Projects, packages and tests" (tutorials/09-projects-packages-and-tests.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: shop/src/main.dovy
+import pricing.{Item, total, discounted}
+
+fun main() {
+    let cart = [Item("pen", 150, 2), Item("book", 1200), Item("lamp", 2999)]
+    let sum = total(cart)
+    print("total: ${sum / 100}.${sum % 100} EUR")
+    print("with 10% off: ${discounted(sum, 10)} cents")
+}

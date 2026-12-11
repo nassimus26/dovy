@@ -1,0 +1,123 @@
+# The dovy command
+
+One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager. There is no separate tool to install. This page lists the commands and the `dovy.toml` manifest; `dovy <command> --help` gives every option of a command.
+
+## Build and run
+
+| Command | What it does |
+|---|---|
+| `dovy new <name>` | Creates a project in a new directory |
+| `dovy run [file] [-- args]` | Builds and runs; arguments after `--` go to the program |
+| `dovy build [file]` | Builds an executable: `target/dev/<name>`, or `target/release/<name>` with `--release` |
+| `dovy check [file]` | Checks for errors without generating code: the fastest feedback |
+| `dovy targets` | Lists the targets and whether this `dovy` can build for each |
+
+Useful build options:
+
+| Option | Effect |
+|---|---|
+| `--release` | Optimized build through LLVM |
+| `--target <name>` | Builds for another target, such as `linux-arm64` or `wasm32-wasi` |
+| `-o <path>` | Writes the executable somewhere else |
+| `--cpu <level>` | Instruction-set baseline of release code: `native`, `x86-64-v3`, `apple-m1`... |
+| `--pgo record` / `--pgo <dir>` | Profile-guided optimization: record a profile, then build with it |
+| `--explain` | Writes what the optimizer did, line by line, and why it did not |
+| `--size-report` | Lists what the binary contains and why each part is there |
+| `--timings` | Says how long each phase of the build took |
+| `--features a,b` / `--no-default-features` | Chooses the project's features |
+| `--offline` | Uses only the cache and `vendor/`, never the network |
+
+## Test, format and document
+
+| Command | What it does |
+|---|---|
+| `dovy test` | Runs `test` blocks, `*_test.dovy` files and `tests/`, in parallel |
+| `dovy test --coverage` | Also writes `target/test/lcov.info`; `--coverage-min 80` fails below 80% |
+| `dovy test --format teamcity` | Output that editors read to build their test tree |
+| `dovy fmt` | Formats every file in the one style; `--check` only reports |
+| `dovy doc` | Writes the documentation of the project; `--openapi` writes its HTTP API |
+
+## Dependencies
+
+Dependencies are Git repositories with semver tags, or local paths. `dovy.toml` says what you want and `dovy.lock` pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.
+
+| Command | What it does |
+|---|---|
+| `dovy add github.com/acme/orm@0.9` | Adds a dependency (`--path ../lib` for a local one, `--dev` for tests only) |
+| `dovy remove orm` | Removes a dependency |
+| `dovy update [names]` | Moves to the newest versions the requirements allow |
+| `dovy outdated` | Shows newer versions, including those the requirements exclude |
+| `dovy tree` | Shows the dependency graph (`--json` for tools) |
+| `dovy why <name>` | Shows which packages pull a package in |
+| `dovy fetch` | Downloads every locked dependency into the cache |
+| `dovy vendor` | Copies every dependency's source into `vendor/` |
+| `dovy cache` | Manages the dependency cache |
+
+The [dependencies tutorial](../tutorials/10-dependencies.md) walks through them.
+
+## Release and operations
+
+| Command | What it does |
+|---|---|
+| `dovy sbom <program>` | Prints the bill of materials of a built program |
+| `dovy sign` / `dovy verify` | Signs a build with ML-DSA-65 and Ed25519, and checks the signature |
+| `dovy db` | Database migrations, and the SQL of repositories |
+| `dovy cluster` | What a build lets other nodes call; compares two builds before a rolling upgrade |
+| `dovy migrate` | Moves code from another language (Python today) |
+
+## Editors
+
+| Command | What it does |
+|---|---|
+| `dovy lsp` | The language server: errors, completion, navigation, rename |
+| `dovy dap` | The debug adapter, on top of LLVM's `lldb-dap` |
+
+The VS Code and IntelliJ extensions start both for you.
+
+## The manifest: dovy.toml
+
+```toml
+[package]
+name = "shop"
+version = "0.3.0"
+edition = "2027"
+description = "Order service"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+http = "github.com/dovy-lang/http@1.4"                      # newest tag compatible with 1.4
+orm = { git = "github.com/acme/orm", version = "=0.9.3" }   # one exact version
+tools = { git = "github.com/acme/tools", branch = "main" }  # follows a branch
+utils = { path = "../utils" }                                # a local package
+
+[dev-dependencies]                                           # only for tests
+testcontainers = "github.com/dovy-lang/testcontainers@0.5"
+
+[features]
+default = ["json"]
+json = []
+
+[profile.release]
+lto = true
+```
+
+| Section | What it holds |
+|---|---|
+| `[package]` | Name, version, edition, description, licence |
+| `[dependencies]` | Dovy packages: short form `repo@version`, or a table with `git` and one of `version`, `tag`, `branch`, `rev`; or `path` |
+| `[dev-dependencies]` | Packages that only tests use |
+| `[features]` | Optional parts of the package and what each enables |
+| `[patch]` | Replaces a package everywhere in the graph, for example with a local checkout |
+| `[profile.release]` | Release build settings |
+| `[workspace]` | Several projects built together, with one lock file; `[workspace.groups]` names sets of members |
+| `[c-dependencies]` | C and C++ libraries from vcpkg, Conan, Git or the system |
+| `[python-dependencies]`, `[python]` | PyPI packages, and the pinned Python they run on |
+| `[java-dependencies]` | Maven packages |
+
+Version requirements follow semver: `1.4` means any `1.x` from `1.4.0`, `=1.4.3` exactly that one, `>=2.0` anything from `2.0.0`.
+
+The full rules are in [chapter 12 of the specification](../spec/12-modules-and-packages.md).
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
