@@ -1,0 +1,184 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The reactive API: key watches, row watches of row and column tables,
+// and live queries whose events rebuild the query's result.
+
+import fs
+
+internal fun liveDb(name: String): Database {
+    let dir = ".dovy-build/reactive-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return Database.open(dir).must()
+}
+
+internal fun liveTable(db: Database, name: String, storage: Storage): Table =
+    Table(name, [Column("n", ColumnType.Integer), Column("label", ColumnType.Text)], storage)
+
+internal fun insertRow(db: Database, t: Table, n: Int, label: String): Int {
+    let x = db.begin()
+    let id = t.insert(x, [Datum.I(n), Datum.S(label)]).must()
+    _ = x.commit().must()
+    return id
+}
+
+internal fun showChange(c: RowChange): String {
+    let row = c.row ?? return "${c.id}:deleted"
+    return "${c.id}:${row.map { showDatum(it) }.join("/")}"
+}
+
+internal fun showDatum(d: Datum): String = match d {
+    Datum.I(x) -> "$x"
+    Datum.S(s) -> s
+    else -> "?"
+}
+
+internal fun nextChange(w: TableWatch): RowChange {
+    let r = w.next() ?? fail("the watch ended")
+    return r.must()
+}
+
+internal fun nextLive(q: LiveQuery): LiveEvent {
+    let r = q.next() ?? fail("the live query ended")
+    return r.must()
+}
+
+test "a key watch gives only the commits and writes inside its range" {
+    let db = liveDb("keys")
+    let t0 = db.begin()
+    t0.put("a/old".bytes(), "1".bytes()).must()
+    _ = t0.commit().must()
+    let w = db.watchKeys("b/".bytes(), "b0".bytes()).must()
+    let t1 = db.begin()
+    t1.put("a/x".bytes(), "1".bytes()).must()
+    _ = t1.commit().must()
+    let t2 = db.begin()
+    t2.put("a/y".bytes(), "2".bytes()).must()
+    t2.put("b/y".bytes(), "3".bytes()).must()
+    let second = t2.commit().must()
+    let r = w.next() ?? fail("ended")
+    let e = r.must()
+    assert e.commit == second
+    assert e.writes.count == 1 and (e.writes[0].key.decodeUtf8() ?? "") == "b/y"
+    assert w.token == second
+    w.close()
+    assert w.next() == null
+    db.close()
+}
+
+test "a row watch decodes inserts, updates and deletes of a row table" {
+    let db = liveDb("rows")
+    let t = liveTable(db, "people", Storage.Rows)
+    let before = insertRow(db, t, 1, "old")
+    let w = t.watch(db).must()
+    let id = insertRow(db, t, 2, "two")
+    let x = db.begin()
+    _ = t.update(x, id, [Datum.I(3), Datum.S("three")]).must()
+    _ = t.delete(x, before).must()
+    _ = x.commit().must()
+    assert showChange(nextChange(w)) == "$id:2/two"
+    // One commit, in key order.
+    assert showChange(nextChange(w)) == "$before:deleted"
+    assert showChange(nextChange(w)) == "$id:3/three"
+    w.close()
+    db.close()
+}
+
+test "a row watch of a column table skips rows moved into chunks and finds deleted chunk rows" {
+    let db = liveDb("columns")
+    let t = liveTable(db, "events", Storage.Columns)
+    let a = insertRow(db, t, 10, "a")
+    let b = insertRow(db, t, 20, "b")
+    let w = t.watch(db).must()
+    let m = db.begin()
+    assert t.moveRows(m).must() == 2
+    _ = m.commit().must()
+    let c = insertRow(db, t, 30, "c")
+    let d = db.begin()
+    assert t.delete(d, b).must()
+    _ = d.commit().must()
+    assert showChange(nextChange(w)) == "$c:30/c"
+    assert showChange(nextChange(w)) == "$b:deleted"
+    w.close()
+    _ = a
+    db.close()
+}
+
+test "a live query's events rebuild the query's result at each commit" {
+    let db = liveDb("live")
+    let t = liveTable(db, "scores", Storage.Rows)
+    let low = insertRow(db, t, 5, "low")
+    let high = insertRow(db, t, 50, "high")
+    let q = t.live(db, select = [1], ranges = [Range(0, low = Datum.I(10))]).must()
+    match nextLive(q) {
+        LiveEvent.Snapshot(rows, token) -> {
+            assert rows.count == 1 and rows[0].id == high
+            assert showDatum(rows[0].values[0]) == "high" and rows[0].values.count == 1
+            assert token == q.token
+        }
+        else -> fail("the first event is the snapshot")
+    }
+    // Comes in.
+    let x = db.begin()
+    _ = t.update(x, low, [Datum.I(15), Datum.S("raised")]).must()
+    let raised = x.commit().must()
+    match nextLive(q) {
+        LiveEvent.Added(row, token) -> { assert row.id == low and token == raised and showDatum(row.values[0]) == "raised" }
+        else -> fail("expected Added")
+    }
+    // A row outside the result changes: nothing.
+    _ = insertRow(db, t, 1, "outside")
+    // Changes and stays in.
+    let y = db.begin()
+    _ = t.update(y, high, [Datum.I(60), Datum.S("higher")]).must()
+    _ = y.commit().must()
+    match nextLive(q) {
+        LiveEvent.Changed(row, _) -> { assert row.id == high and showDatum(row.values[0]) == "higher" }
+        else -> fail("expected Changed")
+    }
+    // Leaves by an update, then by a delete.
+    let z = db.begin()
+    _ = t.update(z, high, [Datum.I(0), Datum.S("dropped")]).must()
+    _ = t.delete(z, low).must()
+    _ = z.commit().must()
+    var removed = List<Int>()
+    for _ in 0..<2 {
+        match nextLive(q) {
+            LiveEvent.Removed(id, _) -> removed.add(id)
+            else -> fail("expected Removed")
+        }
+    }
+    assert removed.contains(low) and removed.contains(high)
+    q.close()
+    db.close()
+}
+
+test "a live query read as a Seq stops when it is closed" {
+    let db = liveDb("seq")
+    let t = liveTable(db, "items", Storage.Rows)
+    _ = insertRow(db, t, 1, "one")
+    let q = t.live(db).must()
+    let w = t.watch(db).must()
+    _ = insertRow(db, t, 2, "two")
+    var seen = List<String>()
+    for c in w.events() {
+        seen.add(showChange(c))
+        if seen.count == 1 {
+            w.close()
+        }
+    }
+    assert seen.count == 1
+    var kinds = List<String>()
+    for e in q.events() {
+        match e {
+            LiveEvent.Snapshot(rows, _) -> kinds.add("snapshot ${rows.count}")
+            LiveEvent.Added(row, _) -> {
+                kinds.add("added ${row.id}")
+                q.close()
+            }
+            else -> kinds.add("other")
+        }
+    }
+    assert kinds.join(",").startsWith("snapshot 1,added")
+    db.close()
+}
