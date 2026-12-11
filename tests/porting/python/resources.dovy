@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// resources.py translated: a context manager is a `Closeable` bound with
+// `use`, closed on every way out; a hierarchy of exceptions the caller
+// catches is an enum of errors returned in a `Result`, where catching the
+// base class is matching the remaining cases; `finally` is the code after
+// the `match`.
+
+class Session(pub name: String) : Closeable {
+    fun close() {
+        print("close ${name}")
+    }
+}
+
+// `with Session(name)`: `__enter__` prints, `__exit__` is `close`.
+fun session(name: String): Session {
+    print("open ${name}")
+    return Session(name)
+}
+
+enum InventoryError {
+    OutOfStock(item: String, wanted: Int)
+    UnknownItem(item: String)
+}
+
+fun take(stock: inout Map<String, Int>, item: String, n: Int): Result<Int, InventoryError> {
+    use s = session(item)
+    let have = stock[item] ?? return Err(UnknownItem(item))
+    if have < n {
+        return Err(OutOfStock(item, n))
+    }
+    stock[item] = have - n
+    return Ok(have - n)
+}
+
+fun main() {
+    var stock: Map<String, Int> = ["pen": 2]
+    for (item, n) in [("pen", 1), ("pen", 5), ("ink", 1)] {
+        match take(&stock, item, n) {
+            Ok(left) -> print("left ${left}")
+            Err(OutOfStock(it, wanted)) -> print("out of stock: ${it}: ${wanted} wanted ${it}")
+            Err(UnknownItem(it)) -> print("UnknownItem ${it}")
+        }
+        print("done ${item}")
+    }
+}
