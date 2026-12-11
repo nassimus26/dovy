@@ -719,6 +719,25 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
     conn.close()
 }
 
+// Send a request over HTTP/2 and read the whole response with its
+// trailers: `http` URLs speak it from the first byte (prior knowledge),
+// `https` ones through TLS, as gRPC does. Each call opens a connection of
+// its own.
+pub fun sendHttp2(
+    method: String,
+    url: String,
+    body: Bytes = Bytes.empty(),
+    headers: Headers = Headers(),
+    maxBody: Int = 268435456,
+    tls: TlsConfig = TlsConfig(),
+    timeout: Duration? = null
+): Result<Response, HttpError> {
+    if timeout == null {
+        return exchange(method, url, body, headers, maxBody, tls, true, true)
+    }
+    return within(timeout, method, url, body, headers, maxBody, tls, true, true)
+}
+
 // Send a request and read the whole response. Each call opens a connection
 // of its own; `https` checks the server's certificate as `tls` says, and
 // speaks HTTP/2 when the server picks it and `http2` allows it. With a
@@ -748,9 +767,10 @@ internal fun within(
     headers: Headers,
     maxBody: Int,
     tls: TlsConfig,
-    http2: Bool
+    http2: Bool,
+    h2c: Bool = false
 ): Result<Response, HttpError> {
-    let done = timeout(limit) { exchange(method, url, body, headers, maxBody, tls, http2) }
+    let done = timeout(limit) { exchange(method, url, body, headers, maxBody, tls, http2, h2c) }
     return done ?? Err(HttpError(HttpErrorKind.TimedOut, "no response to $method $url within $limit"))
 }
 
@@ -761,7 +781,8 @@ internal fun exchange(
     headers: Headers,
     maxBody: Int,
     tls: TlsConfig,
-    http2: Bool
+    http2: Bool,
+    h2c: Bool = false
 ): Result<Response, HttpError> {
     let u = Url.parse(url)?
     let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
@@ -784,7 +805,7 @@ internal fun exchange(
         }
     }
     let conn = Connection(tcp, secure)
-    if (secure?.alpn ?? "") == "h2" {
+    if (secure?.alpn ?? "") == "h2" or (h2c and secure == null) {
         let h2 = H2Conn(conn, Wire(conn, maxBody), false, maxBody)
         return match h2.request(method, u, headers, body) {
             Ok(r) -> Ok(r)

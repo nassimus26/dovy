@@ -371,7 +371,7 @@ log("request ${requestId.get() ?? "none"}")
 
 A context value is visible to the code inside `with` and to every task started there. It replaces thread-local variables, and is how deadlines, request identifiers and transactions travel without being passed through every call.
 
-**Status:** `ContextKey<T>` is in the prelude with `with` and `get` (`run/scopes.dovy`). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside `with`, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The `log` package's `withFields` and the `trace` package's current span are context values. Not yet: deadlines and transactions carried this way.
+**Status:** `ContextKey<T>` is in the prelude with `with` and `get` (`run/scopes.dovy`). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside `with`, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The `log` package's `withFields` and the `trace` package's current span are context values. `timeout` sets a `Deadline` in the context, the earlier of its own and the outer one, which `Deadline.current()` reads and remote tasks take to their node ([29.4](29-distributed-execution.md#294-remote-tasks)); keys made with `cluster.travelling` go with them too. Not yet: transactions carried this way.
 
 ## 11.10 Parallelism
 

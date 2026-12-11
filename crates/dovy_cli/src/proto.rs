@@ -11,7 +11,9 @@
 //!   the `grpc` package; nested messages and enums as `OuterInner`;
 //! - each enum as an `enum X: Int` whose variants carry their numbers;
 //! - each `oneof` as an enum with a variant per field, held as `T?`;
-//! - each service as a trait with a method per call.
+//! - each service as a trait with a method per call, a client class
+//!   `<Service>Client(target)` implementing it over gRPC, and
+//!   `<service>Router(service)` serving an implementation.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -990,8 +992,9 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
         g.types.insert(e.full.clone(), Kind::Enum(name, first));
     }
     g.out.push_str(&format!(
-        "// Generated from the Protocol Buffers file \"{target}\"{} (chapter 24.5).\n// Edit the file, not this one.\n\nimport grpc\n\n",
-        if package.is_empty() { String::new() } else { format!(", package `{package}`") }
+        "// Generated from the Protocol Buffers file \"{target}\"{} (chapter 24.5).\n// Edit the file, not this one.\n\nimport grpc\n{}\n",
+        if package.is_empty() { String::new() } else { format!(", package `{package}`") },
+        if files.iter().any(|f| !f.services.is_empty()) { "import http\n" } else { "" }
     ));
     for e in &enums {
         let Kind::Enum(name, _) = g.types[&e.full].clone() else { unreachable!() };
@@ -1018,6 +1021,9 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
     for f in files {
         for s in &f.services {
             let mut methods = String::new();
+            let mut client = String::new();
+            let mut routes = String::new();
+            let tname = type_name(&s.name, "");
             for r in &s.rpcs {
                 let input = match g.kind(&r.input, &f.package)? {
                     Kind::Message(t) => t,
@@ -1031,6 +1037,14 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
                     methods.push_str(&format!("    // `rpc {}` streams, which is not compiled yet.\n", r.name));
                     continue;
                 }
+                let path = format!("/{}/{}", s.full, r.name);
+                let fname = field_name(&r.name);
+                client.push_str(&format!(
+                    "    pub fun {fname}(request: {input}): Result<{output}> {{\n        let out = grpc.call(target, \"{path}\", request.encode(), metadata, timeout)?\n        return Ok({output}.decode(out)?)\n    }}\n"
+                ));
+                routes.push_str(&format!(
+                    "\n        .route(\"POST\", \"{path}\") {{ request -> grpc.answer(request) {{ body -> Ok((service.{fname}({input}.decode(body)?)?).encode()) }} }}"
+                ));
                 let (param, ret) = (input, format!("Result<{output}>"));
                 methods.push_str(&format!(
                     "    // `rpc {}` of `{}`.\n    fun {}(request: {param}): {ret}\n",
@@ -1039,10 +1053,15 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
                     field_name(&r.name)
                 ));
             }
+            g.out.push_str(&format!("// The service `{}`.\npub trait {tname} {{\n{methods}}}\n\n", s.full));
             g.out.push_str(&format!(
-                "// The service `{}`.\npub trait {} {{\n{methods}}}\n\n",
-                s.full,
-                type_name(&s.name, "")
+                "// Calls `{}` on the server at `target`: `http://host:port` for HTTP/2 in the clear, `https://` over TLS.\npub class {tname}Client(pub target: String, pub metadata: http.Headers = http.Headers(), pub timeout: Duration? = null) : {tname} {{\n{client}}}\n\n",
+                s.full
+            ));
+            let lower = field_name(&tname);
+            g.out.push_str(&format!(
+                "// The routes that serve `{}` from `service`, for `http.Server.serve`.\npub fun {lower}Router<S: {tname}>(service: S): http.Router {{\n    return http.Router(){routes}\n        .route(\"POST\", \"/grpc.health.v1.Health/Check\") {{ request -> grpc.health(request) }}\n}}\n\n",
+                s.full
             ));
         }
     }

@@ -604,6 +604,12 @@ pub(crate) fn unused_imports(cx: &Cx) -> Vec<Diagnostic> {
             if i.public || used.contains(&(file, k)) {
                 continue;
             }
+            // Calls of these name a `@Differentiable` function and were
+            // replaced by its generated derivatives (`diff.rs`).
+            if cx.pkgs.names[i.pkg].ends_with("math.diff") && ["grad", "valueAndGrad", "vjp"].contains(&i.bind.as_str())
+            {
+                continue;
+            }
             let what = match i.kind {
                 ImportKind::Star => format!("nothing from `{}` is used", cx.pkgs.names[i.pkg]),
                 _ => format!("`{}` is imported but never used", i.bind),

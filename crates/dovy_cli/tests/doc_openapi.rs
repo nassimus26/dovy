@@ -39,3 +39,22 @@ fn the_document_has_every_controllers_routes() {
     assert_eq!(doc["paths"]["/admin/{id}"]["get"]["operationId"], "find2");
     assert!(doc["components"]["schemas"]["Item"].is_object());
 }
+
+#[test]
+fn the_graphql_schema_is_written_in_sdl() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("dovy.toml"), "[package]\nname = \"shop\"\nversion = \"1.0.0\"\nedition = \"2027\"\n")
+        .unwrap();
+    std::fs::write(
+        root.join("src/main.dovy"),
+        "import graphql\nimport http\nimport json\n\nvalue Item(pub id: Int, pub name: String?)\n\n@GraphQL\nshared class Shop() {\n    @Query\n    fun items(first: Int = 10): List<Item> = []\n}\n\nfun main() {\n    print(\"serving\")\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["doc", "--graphql"]).current_dir(root).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let sdl = String::from_utf8_lossy(&out.stdout);
+    assert!(sdl.contains("type Query {\n  items(first: Int! = 10): [Item!]!\n}"), "{sdl}");
+    assert!(sdl.contains("type Item {\n  id: Int!\n  name: String\n}"), "{sdl}");
+}

@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// GraphQL (chapter 24.5): a `@GraphQL` class's `@Query` and `@Mutation`
+// methods are the root fields; results are written with only the fields
+// selected, through aliases, fragments, variables and `@skip`; errors carry
+// their paths; the schema comes from the types; and the class serves
+// itself over HTTP.
+
+import graphql
+import http
+import http.{Server, HttpError}
+import json
+
+enum State {
+    Open
+    Done
+}
+
+value User(pub id: Int, pub name: String)
+
+value Todo(pub id: Int, pub title: String, pub state: State, pub author: User, pub tags: List<String> = [])
+
+// A sum type is a union.
+enum Hit {
+    TodoHit(todo: Todo)
+    UserHit(user: User)
+}
+
+value NewTodo(pub title: String, pub tags: List<String> = [])
+
+@GraphQL
+shared class TodoGraph() {
+    var items: List<Todo> = [
+        Todo(1, "tea", State.Open, User(7, "ana"), ["home"]),
+        Todo(2, "milk", State.Done, User(8, "bo"))
+    ]
+
+    @Query
+    fun todos(state: State? = null, first: Int = 50): List<Todo> =
+        items.filter { t -> state == null or t.state == state }.take(first)
+
+    @Query
+    fun todo(id: Int): Result<Todo?> {
+        if id < 0 {
+            return Err(graphql.GraphQLFailure("ids are positive"))
+        }
+        return Ok(items.find { t -> t.id == id })
+    }
+
+    @Query
+    fun broken(): Result<Int> = Err(json.DecodeError("a secret", ""))
+
+    var batches = 0
+
+    // A field of `Todo` computed here: one call for every todo of a level.
+    @Field
+    @Batch
+    fun owner(todos: List<Todo>): Map<Int, User> {
+        batches += 1
+        var out = Map<Int, User>()
+        for t in todos {
+            out.set(t.id, User(t.author.id * 10, "${t.author.name} (owner)"))
+        }
+        return out
+    }
+
+    // One call per todo, with an argument.
+    @Field
+    fun shout(todo: Todo, times: Int = 1): Result<String> {
+        if times < 0 {
+            return Err(graphql.GraphQLFailure("times is never negative"))
+        }
+        var out = ""
+        for i in 0..<times {
+            out = out + todo.title.upper()
+        }
+        return Ok(out)
+    }
+
+    @Query
+    fun search(text: String): List<Hit> =
+        [Hit.TodoHit(items[0]), Hit.UserHit(User(7, "ana"))]
+
+    @Query
+    fun batchCount(): Int = batches
+
+    @Mutation
+    fun addTodo(input: NewTodo): Todo {
+        let t = Todo(items.count + 1, input.title, State.Open, User(7, "ana"), input.tags)
+        items.add(t)
+        return t
+    }
+}
+
+fun show(v: json.JsonValue) {
+    print(json.encode(v))
+}
+
+fun main(): Result<Unit, HttpError> {
+    let g = TodoGraph()
+    show(g.execute("{ todos { id title } }"))
+    show(g.execute("query Q(\$s: State) { open: todos(state: \$s) { title author { name } __typename } }", json.parse("{\"s\": \"Open\"}").ok() ?? json.JsonValue.Null))
+    show(g.execute("{ todo(id: 2) { ...parts state } none: todo(id: 9) { id } } fragment parts on Todo { id tags }"))
+    show(g.execute("query(\$x: Boolean = true) { todos(first: 1) { id title @skip(if: \$x) author @include(if: \$x) { id } } }"))
+    show(g.execute("mutation { addTodo(input: {title: \"bread\", tags: [\"shop\"]}) { id title tags } }"))
+    show(g.execute("{ todo(id: -1) { id } todos(first: 1) { id } }"))
+    show(g.execute("{ broken }"))
+    show(g.execute("{ todos { nope } }"))
+    show(g.execute("{ todos { id owner { name } shout(times: 2) } }"))
+    show(g.execute("{ batchCount todo(id: 1) { shout(times: -1) } }"))
+    show(g.execute("{ search(text: \"a\") { __typename ... on Todo { title } ... on User { name } } }"))
+    show(g.execute("{ todos { id }"))
+    show(g.execute("{ todos { author { name } } }", maxDepth = 2))
+    show(g.execute("{ a: todos { id } b: todos { id } }", maxCost = 3))
+    print(TodoGraph.graphqlSchema())
+    show(g.execute("{ __schema { queryType { name } types { name kind } } }"))
+    show(g.execute("{ __type(name: \"Todo\") { name fields { name args { name defaultValue } type { kind name ofType { kind name } } } } }"))
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(g.graphqlRouter(), connections = 2) }
+    let posted = http.send("POST", "http://127.0.0.1:${server.port}/graphql", "{\"query\": \"{ todo(id: 1) { title } }\"}".bytes(), http.Headers().with("Content-Type", "application/json"))?
+    print(posted.body.decodeUtf8() ?? "")
+    let got = http.send("GET", "http://127.0.0.1:${server.port}/graphql?query=%7Btodos%7Bid%7D%7D")?
+    print(got.body.decodeUtf8() ?? "")
+    let _ = await serving
+    return Ok(())
+}
