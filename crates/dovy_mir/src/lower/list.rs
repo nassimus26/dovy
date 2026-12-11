@@ -441,6 +441,19 @@ impl FnLower<'_, '_> {
                 self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::SortStrs), args: vec![p] });
                 Val::None
             }
+            // `order.__orderByStrings(keys)`: `order`, as long as `keys`,
+            // becomes the places of the keys in sorted order (10.4).
+            "__orderByStrings" => {
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let keys = Operand::Copy(param(self, 0));
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::OrderStrs),
+                    args: vec![p, keys],
+                });
+                Val::None
+            }
             // `pairs.__setSecond(i, v)`: the second component of a pair
             // replaced where it is; the first is neither read nor counted.
             "__setSecond" => {

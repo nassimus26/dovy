@@ -1180,6 +1180,31 @@ pub unsafe extern "C" fn dovy_rt_sort_strs(block: *mut u8) {
     }
 }
 
+/// Fill the list block `order` with the places of the strings of `keys`
+/// in sorted order, equal strings in the order they have in `keys`.
+///
+/// # Safety
+/// Each is null or a list block; `order` holds `Int`s, is as long as
+/// `keys` at most and nothing else uses it; `keys` holds strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_order_strs(order: *mut u8, keys: *const u8) {
+    if order.is_null() || keys.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller: a count at 16, then the elements.
+    unsafe {
+        let n = *(order.add(16) as *const i64) as usize;
+        let keys = core::slice::from_raw_parts(keys.add(32) as *const Str, *(keys.add(16) as *const i64) as usize);
+        let places = core::slice::from_raw_parts_mut(order.add(32) as *mut i64, n.min(keys.len()));
+        for (i, place) in places.iter_mut().enumerate() {
+            *place = i as i64;
+        }
+        places.sort_unstable_by(|a, b| {
+            keys[*a as usize].bytes().cmp(keys[*b as usize].bytes()).then(a.cmp(b))
+        });
+    }
+}
+
 /// `s.count`: the number of characters.
 ///
 /// # Safety
