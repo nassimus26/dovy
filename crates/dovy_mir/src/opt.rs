@@ -33,9 +33,11 @@ pub fn moves(func: &mut Function) {
         while i < func.blocks[bi].stmts.len() {
             if let Some((place, release)) = retained(&func.blocks[bi].stmts[i].kind)
                 && let Base::Local(l) = place.base
-                && !addressed.contains(&l)
-                && let Some((j, raising)) =
+                && let Some((j, raising)) = if addressed.contains(&l) {
+                    next_release(&func.blocks[bi].stmts[i + 1..], place, release)
+                } else {
                     matching_release(&func.blocks[bi].stmts[i + 1..], place, l, release, &addressed)
+                }
             {
                 let mut retarget = Vec::new();
                 for k in raising {
@@ -162,6 +164,19 @@ fn matching_release(
         }
     }
     None
+}
+
+/// For a variable whose address was taken, which a call could reach: the
+/// release of `place` that comes right after its one copy to a new owner,
+/// as in `return out`. Nothing runs between the retain and the release
+/// but that copy, so nothing can see the count they would have held.
+fn next_release(rest: &[Statement], place: Place, release: RuntimeFn) -> Option<(usize, Vec<usize>)> {
+    let [first, second, ..] = rest else { return None };
+    let moved = matches!(&first.kind, Stmt::Assign(dst, Rvalue::Use(Operand::Copy(src)))
+        if *src == place && dst.base != place.base && matches!(dst.base, Base::Local(_)));
+    let released = matches!(&second.kind, Stmt::Call { dest: None, callee: Callee::Runtime(f), args }
+        if *f == release && args.as_slice() == [Operand::Copy(place)]);
+    (moved && released).then(|| (1, Vec::new()))
 }
 
 /// Whether the aggregate copied from `src` includes `place`.
