@@ -442,6 +442,7 @@ internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = mat
     "__shuffleFetch" -> runShuffleFetch(args)
     "__shuffleDrop" -> runShuffleDrop(args)
     "__sortSplit" -> runSortSplit(args)
+    "__bucketWhere" -> runBucketWhere(args)
     else -> Err("gone:$id")
 }
 
