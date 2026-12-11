@@ -121,7 +121,9 @@ internal class TaskGuard(on: Cluster, node: Node, token: String) : Closeable {
 fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<Bytes, RemoteError> {
     let token = on.newTaskToken()
     use guard = TaskGuard(on, node, token)
-    let reply = on.call(node, "cluster.task", binary.encode(TaskMsg(task, args, token)), on.taskLimit())
+    let payload = binary.encode(TaskMsg(task, args, token))
+    // On this node too the task runs on a fiber of the node's own.
+    let reply = if node.id == on.node.id { on.runHere("cluster.task", payload) } else { on.call(node, "cluster.task", payload, on.taskLimit()) }
     // A task the caller stopped waiting for is cancelled where it runs.
     let timedOut = match reply {
         Ok(_) -> false
@@ -149,6 +151,26 @@ pub fun runRemoteUnit(on: Cluster, node: Node, task: String, args: List<Bytes>):
     return Ok(())
 }
 
+// Starts remote task `task` on `node` in `TaskScope.current`, letting its
+// value go. `on.spawn(node) { ... }` comes here.
+pub fun spawnRemote(on: Cluster, node: Node, task: String, args: List<Bytes>): Unit {
+    TaskScope.current.spawn {
+        match sendTask(on, node, task, args) {
+            Ok(_) -> {}
+            Err(e) -> if not e.detail.startsWith("cancelled") {
+                fail("a remote task on ${node} failed: ${e.message}")
+            }
+        }
+    }
+}
+
+// Counts down a remote task running on this node when it ends.
+internal class TaskCount(on: Cluster) : Closeable {
+    pub fun close() {
+        on.taskEnded()
+    }
+}
+
 // Runs the remote task the payload names on this node: the compiler adds
 // an arm for each `on.run(node) { ... }` of the build.
 internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = match id {
@@ -164,6 +186,8 @@ internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
         Ok(m) -> m
         Err(e) -> return Err("incompatible: ${e.reason}")
     }
+    on.taskStarted()
+    use count = TaskCount(on)
     let done = Channel<Result<Bytes, String>>(1)
     let work = TaskScope()
     work.spawn {
