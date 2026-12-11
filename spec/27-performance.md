@@ -240,7 +240,7 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 | `Simd` clamp | SIMD | 0.76x | met |
 | saxpy | autovec | 1.02x | met |
 | checked `Int` sum | autovec | 1.18x | **missed** (single 1.05x) |
-| **General suite, geometric mean** | | **0.74x** | met (1.10x) |
+| **General suite, geometric mean** | | **0.75x** | met (1.10x) |
 | **Numeric suite, geometric mean** | | **1.02x** | met (1.05x) |
 | **SIMD suite, geometric mean** | | **0.91x** | met (1.05x) |
 | **Autovec suite, geometric mean** | | **1.10x** | **missed** (1.05x) |
