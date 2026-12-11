@@ -785,7 +785,7 @@ impl<'p> Module<'p> {
             let mut fields = vec![
                 f(info.drop),
                 f(info.trace),
-                format!("i64 {}", u64::from(info.cyclic)),
+                format!("i64 {}", u64::from(info.cyclic) | u64::from(info.shallow) << 1),
                 f(info.close),
                 match info.parent {
                     Some(t) => format!("ptr {}", self.shared(Shared::TypeInfo, t.0 as usize)),
