@@ -310,11 +310,17 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     // `f` applied to every element.
     pub fun map(f: (T) -> T): Tensor<T> {
-        let values = toList()
         var out: List<T> = []
-        out.reserve(values.count)
-        for x in values {
-            out.add(f(x))
+        out.reserve(count)
+        if isContiguous {
+            // Straight from the storage, without a copy of the elements.
+            for i in start..<start + count {
+                out.add(f(data[i]))
+            }
+        } else {
+            for x in toList() {
+                out.add(f(x))
+            }
         }
         return Tensor(out, dims, rowMajor(dims), 0, kind)
     }
@@ -322,6 +328,16 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // `f` of the elements of `self` and `other` at the same place, after
     // broadcasting both to one shape.
     pub fun zip(other: Tensor<T>, f: (T, T) -> T): Tensor<T> {
+        if dims == other.dims and isContiguous and other.isContiguous {
+            // One index for both, no odometer.
+            var out: List<T> = []
+            out.reserve(count)
+            let shift = other.start - start
+            for i in start..<start + count {
+                out.add(f(data[i], other.data[i + shift]))
+            }
+            return Tensor(out, dims, rowMajor(dims), 0, kind)
+        }
         let shape = broadcast(dims, other.dims)
         let a = expandedSteps(dims, steps, shape)
         let b = expandedSteps(other.dims, other.steps, shape)
@@ -608,11 +624,16 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     }
 
     fun withScalar(k: T, op: Int): Tensor<T> {
-        let values = toList()
         var out: List<T> = []
-        out.reserve(values.count)
-        for x in values {
-            out.add(apply(op, x, k))
+        out.reserve(count)
+        if isContiguous {
+            for i in start..<start + count {
+                out.add(apply(op, data[i], k))
+            }
+        } else {
+            for x in toList() {
+                out.add(apply(op, x, k))
+            }
         }
         return Tensor(out, dims, rowMajor(dims), 0, kind)
     }
