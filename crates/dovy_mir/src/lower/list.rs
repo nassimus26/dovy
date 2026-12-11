@@ -142,6 +142,47 @@ impl FnLower<'_, '_> {
         Some(Val::None)
     }
 
+    /// Whether `e` is `xs[i]` with `xs` a list parameter that nothing
+    /// reassigns (or a list borrowed from one), and elements that hold
+    /// references. The caller keeps the block until the function returns,
+    /// and a block with another holder is copied, not changed in place:
+    /// the element stays as it is, and alive.
+    pub(super) fn fixed_element(&mut self, e: ExprId) -> Option<(ExprId, ExprId)> {
+        let hir::ExprKind::Call { func, receiver: Some(r), ref args, ref defaults, .. } = self.body.expr(e).kind else {
+            return None;
+        };
+        let def = self.l.hir.func(func);
+        let on_list = matches!(def.kind, hir::FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
+        if !on_list || !defaults.is_empty() || args.len() != 1 || def.name.rsplit('.').next() != Some("get") {
+            return None;
+        }
+        // Not a `let` of the function's own: its last use may move its
+        // block to another holder, which may then change it in place.
+        if !self.stable_list(r) {
+            return None;
+        }
+        let elem = self.l.list_elem(self.ty(r))?;
+        self.l.managed(elem).then_some((r, args[0].1))
+    }
+
+    /// `xs[i]` of [`Self::fixed_element`], read where it is: checked, then
+    /// lent, with no reference of its own (chapter 10.4).
+    pub(super) fn get_in_place(&mut self, e: ExprId) -> Option<Val> {
+        let (r, idx) = self.fixed_element(e)?;
+        let elem = self.l.list_elem(self.ty(r))?;
+        let list = self.expr(r);
+        let list = self.op(list, MTy::Ptr);
+        let index = self.expr(idx);
+        let index = self.op(index, MTy::I64);
+        self.check_index(list, index);
+        let place = self.elem_place(list, index, elem)?;
+        // Read once into a temporary: whoever keeps the value counts and
+        // stores that one reading.
+        let t = self.temp(place.ty);
+        self.store(t, at(place));
+        Some(at(t))
+    }
+
     /// The body of a `List` member declared `= intrinsic()`.
     pub(super) fn intrinsic(&mut self, name: &str) {
         let (self_index, _) =
