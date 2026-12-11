@@ -7,9 +7,10 @@
 // of nodes. Remote tasks, remote objects and channels across machines
 // are built on `call` and `handle`.
 //
-// This first part speaks TCP without TLS and encodes its own messages as
-// text; the generated wire format, mutual TLS, QUIC and shared memory
-// come with the later parts of 29.
+// Nodes talk over TCP without TLS, or over the simulated network of
+// `simulate` (sim.dovy), which loses, delays and cuts messages by a
+// seeded policy; membership encodes its own messages as text. Mutual
+// TLS, QUIC and shared memory come with the later parts of 29.
 
 import net.{TcpListener, TcpStream}
 import sync.{ConcurrentMap}
@@ -129,8 +130,82 @@ fun encodeFrame(f: Frame): Bytes {
     return out.toBytes()
 }
 
-// Reads frames from a stream, keeping what arrived past the last one.
-internal class FrameReader(stream: TcpStream) {
+// One end of a connection between two nodes: a TCP stream, or a pipe of
+// the simulated network.
+internal shared class Wire(tcp: TcpStream?, pipe: SimPipe?) {
+    // The next bytes, or null once the connection closed.
+    internal fun read(): Bytes? {
+        let p = pipe
+        if p != null {
+            return p.read()
+        }
+        let s = tcp ?? return null
+        let b = s.read().ok() ?? return null
+        return if b.count == 0 { null } else { b }
+    }
+
+    internal fun write(b: Bytes): Bool {
+        let p = pipe
+        if p != null {
+            return p.write(b)
+        }
+        let s = tcp ?? return false
+        return match s.write(b) {
+            Ok(_) -> true
+            Err(_) -> false
+        }
+    }
+
+    internal fun close() {
+        let p = pipe
+        if p != null {
+            p.close()
+        }
+        let s = tcp
+        if s != null {
+            s.close()
+        }
+    }
+}
+
+// Where a node is reached: a TCP listener, or its place on a simulated
+// network.
+internal shared class Port(tcp: TcpListener?, sim: SimNet?, internal address: String) {
+    // The next connection made to this node, or null once it is closed.
+    internal fun accept(): Wire? {
+        let net = sim
+        if net != null {
+            return net.accept(address)
+        }
+        let l = tcp ?? return null
+        let s = l.accept().ok() ?? return null
+        return Wire(s, null)
+    }
+
+    // A connection from `from` to `target`, or null when it cannot be made.
+    internal fun connect(from: Node, target: Node): Wire? {
+        let net = sim
+        if net != null {
+            return net.connect(address, "${target.host}:${target.port}")
+        }
+        let s = TcpStream.connect(target.host, target.port).ok() ?? return null
+        return Wire(s, null)
+    }
+
+    internal fun close() {
+        let net = sim
+        if net != null {
+            net.unlisten(address)
+        }
+        let l = tcp
+        if l != null {
+            l.close()
+        }
+    }
+}
+
+// Reads frames from a connection, keeping what arrived past the last one.
+internal class FrameReader(wire: Wire) {
     var pending: Bytes = Bytes.empty()
 
     // The next frame, or null when the peer closed the connection.
@@ -148,33 +223,27 @@ internal class FrameReader(stream: TcpStream) {
                     return Frame(kind, id, name, payload)
                 }
             }
-            let more = stream.read().ok() ?? return null
-            if more.count == 0 {
-                return null
-            }
+            let more = wire.read() ?? return null
             pending = pending + more
         }
     }
 }
 
 // The writing side of a connection: one frame at a time.
-internal shared class Writer(stream: TcpStream) {
+internal shared class Writer(wire: Wire) {
     var frames = 0
 
     @ParksLocked
     internal fun send(f: Frame): Bool {
         frames += 1
-        return match stream.write(encodeFrame(f)) {
-            Ok(_) -> true
-            Err(_) -> false
-        }
+        return wire.write(encodeFrame(f))
     }
 }
 
 // A connection to a peer for this node's calls: replies are matched to
 // calls by id.
-internal shared class Peer(internal node: Node, internal stream: TcpStream) {
-    internal let writer: Writer = Writer(stream)
+internal shared class Peer(internal node: Node, internal wire: Wire) {
+    internal let writer: Writer = Writer(wire)
     internal let waiting: ConcurrentMap<Int, Channel<Frame>> = ConcurrentMap()
     internal let ids: PeerState = PeerState()
 
@@ -184,7 +253,7 @@ internal shared class Peer(internal node: Node, internal stream: TcpStream) {
 
     internal fun close() {
         if ids.shut() {
-            stream.close()
+            wire.close()
             for ch in waiting.values {
                 ch.close()
             }
@@ -243,9 +312,28 @@ pub value Request(pub from: Node, pub payload: Bytes)
 // failure.
 internal value Handler(run: shared (Request) -> Result<Bytes, String>)
 
+// What an entry point's refusal `text` means: no such entry point or
+// object, builds that disagree, or a failure.
+fun refusal(target: Node, name: String, text: String): RemoteError {
+    if text.startsWith("gone:") {
+        return RemoteError(RemoteErrorKind.Gone, target, name)
+    }
+    if text.startsWith("incompatible: ") {
+        return RemoteError(RemoteErrorKind.Incompatible, target, text.drop(14))
+    }
+    return RemoteError(RemoteErrorKind.Failed, target, text)
+}
+
+// The text that `refusal` reads back on the calling node.
+fun refusalText(e: RemoteError, name: String): String = match e.kind {
+    RemoteErrorKind.Gone -> "gone:$name"
+    RemoteErrorKind.Incompatible -> "incompatible: ${e.detail}"
+    else -> e.detail
+}
+
 // A node of the cluster: the handle `cluster.join` gives. Closing it
 // leaves the cluster.
-pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpListener) : Closeable {
+pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Closeable {
     let members: ConcurrentMap<String, Member> = ConcurrentMap()
     let handlers: ConcurrentMap<String, Handler> = ConcurrentMap()
     let peers: ConcurrentMap<String, Peer> = ConcurrentMap()
@@ -282,6 +370,24 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
         handlers[name] = Handler(run)
     }
 
+    // Runs `body` on `target` and gives back its value (29.4). The
+    // compiler turns each call into a remote task: the block is the same
+    // on every node of the build, and what it captures is copied there,
+    // so it must be able to cross machines (29.3), as must its value.
+    pub fun run<T>(target: Node, body: () -> T): Result<T, RemoteError> =
+        Err(RemoteError(RemoteErrorKind.Rejected, target, "a remote task is compiled where it is called"))
+
+    // Stops serving `name`: later calls fail with `Gone`.
+    pub fun unhandle(name: String): Unit {
+        _ = handlers.remove(name)
+    }
+
+    // Whether this node serves `name`.
+    internal fun serves(name: String): Bool = handlers[name] != null
+
+    // The time to wait for a quick question to a member.
+    internal fun probeLimit(): Duration = config.probeTimeout
+
     // Calls `name` on `target` with `payload`, parking until the reply.
     pub fun call(target: Node, name: String, payload: Bytes, limit: Duration? = null): Result<Bytes, RemoteError> {
         if target.id == node.id {
@@ -310,11 +416,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
             forget(target)
             return Err(RemoteError(RemoteErrorKind.NodeLost, target))
         }
-        let text = frame.payload.decodeUtf8() ?? ""
-        if text.startsWith("gone:") {
-            return Err(RemoteError(RemoteErrorKind.Gone, target, name))
-        }
-        return Err(RemoteError(RemoteErrorKind.Failed, target, text))
+        return Err(refusal(target, name, frame.payload.decodeUtf8() ?? ""))
     }
 
     // Runs an entry point of this node; a failure in it fails the call,
@@ -324,7 +426,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
         let outcome = catchFailure { h.run(Request(from, payload)) }
         return match outcome {
             Ok(Ok(b)) -> Ok(b)
-            Ok(Err(m)) -> Err(RemoteError(RemoteErrorKind.Failed, node, m))
+            Ok(Err(m)) -> Err(refusal(node, name, m))
             Err(f) -> Err(RemoteError(RemoteErrorKind.Failed, node, f.message))
         }
     }
@@ -335,8 +437,8 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
         if have != null and have.isOpen() {
             return have
         }
-        let stream = TcpStream.connect(target.host, target.port).ok() ?? return null
-        let peer = Peer(target, stream)
+        let wire = port.connect(node, target) ?? return null
+        let peer = Peer(target, wire)
         // Say who calls, so the other side knows the node of each call.
         if not peer.writer.send(Frame(REQUEST, 0, "cluster.hello", encodeMember(Member(node, MemberState.Alive, state.current(), 0)).bytes())) {
             peer.close()
@@ -353,7 +455,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
     }
 
     fun readReplies(peer: Peer) {
-        let reader = FrameReader(peer.stream)
+        let reader = FrameReader(peer.wire)
         while true {
             let f = reader.next() ?? break
             let ch = peer.waiting[f.id] ?? continue
@@ -369,9 +471,9 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
     }
 
     // Serves one accepted connection: requests in, replies out.
-    fun serve(stream: TcpStream) {
-        let reader = FrameReader(stream)
-        let writer = Writer(stream)
+    fun serve(wire: Wire) {
+        let reader = FrameReader(wire)
+        let writer = Writer(wire)
         var from = Node("?", "", 0)
         while true {
             let f = reader.next() ?? break
@@ -384,12 +486,12 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
             scope.spawn {
                 let reply = match local(caller, f.name, f.payload) {
                     Ok(b) -> Frame(REPLY, f.id, "", b)
-                    Err(e) -> Frame(FAILED, f.id, "", (if e.kind == RemoteErrorKind.Gone { "gone:${f.name}" } else { e.detail }).bytes())
+                    Err(e) -> Frame(FAILED, f.id, "", refusalText(e, f.name).bytes())
                 }
                 _ = writer.send(reply)
             }
         }
-        stream.close()
+        wire.close()
     }
 
     // The member table as text, this node first.
@@ -505,6 +607,8 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
             merge(r.payload)
             Ok(table())
         }
+        handle("cluster.task") { r -> runTaskMessage(r.payload) }
+        handle("cluster.has") { r -> Ok((if serves(r.payload.decodeUtf8() ?? "") { "yes" } else { "no" }).bytes()) }
         handle("cluster.pingReq") { r -> Ok(pingFor(r.payload.decodeUtf8() ?? "")) }
         handle("cluster.leave") { r ->
             merge(r.payload)
@@ -512,7 +616,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
         }
         scope.spawn {
             while true {
-                let s = listener.accept().ok() ?? break
+                let s = port.accept() ?? break
                 scope.spawn {
                     serve(s)
                 }
@@ -529,23 +633,27 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
     }
 
     // Asks the seeds for the members; the first that answers is enough.
+    // A network that loses messages may lose a request or its answer, so
+    // the seeds are asked in three rounds.
     internal fun contactSeeds(): Bool {
         if config.seeds.isEmpty {
             return true
         }
-        for seed in config.seeds {
-            let parts = seed.split(":")
-            if parts.count < 2 {
-                continue
+        for _ in 0..<3 {
+            for seed in config.seeds {
+                let parts = seed.split(":")
+                if parts.count < 2 {
+                    continue
+                }
+                let port = parts[parts.count - 1].toInt() ?? continue
+                let host = parts.take(parts.count - 1).join(":")
+                let target = Node("seed:$seed", host, port)
+                let r = call(target, "cluster.join", table(), Duration(config.probeTimeout.nanos * 10))
+                forget(target)
+                let body = r.ok() ?? continue
+                merge(body)
+                return true
             }
-            let port = parts[parts.count - 1].toInt() ?? continue
-            let host = parts.take(parts.count - 1).join(":")
-            let target = Node("seed:$seed", host, port)
-            let r = call(target, "cluster.join", table(), Duration(config.probeTimeout.nanos * 10))
-            forget(target)
-            let body = r.ok() ?? continue
-            merge(body)
-            return true
         }
         return false
     }
@@ -553,16 +661,24 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, listener: TcpLis
     // Leaves the cluster: the members hear that this node is lost, and its
     // work stops.
     pub fun close() {
+        stop(true)
+    }
+
+    // Stops this node; `announce` tells the members first, as `close`
+    // does, and a crash does not.
+    internal fun stop(announce: Bool) {
         if not state.close() {
             return
         }
-        let leaving = encodeMember(Member(node, MemberState.Lost, state.current() + 1, 0)).bytes()
-        for m in members.values {
-            if m.state != MemberState.Lost {
-                _ = call(m.node, "cluster.leave", leaving, config.probeTimeout)
+        if announce {
+            let leaving = encodeMember(Member(node, MemberState.Lost, state.current() + 1, 0)).bytes()
+            for m in members.values {
+                if m.state != MemberState.Lost {
+                    _ = call(m.node, "cluster.leave", leaving, config.probeTimeout)
+                }
             }
         }
-        listener.close()
+        port.close()
         for p in peers.values {
             p.close()
         }
@@ -586,7 +702,7 @@ pub fun join(config: ClusterConfig = ClusterConfig()): Result<Cluster, ClusterEr
     // The port tells apart the nodes of one host, the start time a node
     // from an earlier one on the same port.
     let id = "${config.name}-${address.port}-${__clockWallNanos()}"
-    let c = Cluster(Node(id, config.host, address.port, config.labels), config, listener)
+    let c = Cluster(Node(id, config.host, address.port, config.labels), config, Port(listener, null, "${config.host}:${address.port}"))
     c.start()
     if not c.contactSeeds() {
         c.close()

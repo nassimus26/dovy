@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Remote objects (29.5). A `shared class` declared in a file that imports
+// `cluster` can be published under a name: `publish(on, "orders", book)`.
+// Another node finds it with `lookup<OrderBook>(on, "orders")`, which
+// gives a `Remote<OrderBook>`, and calls its methods as if it were local:
+// `remote.place(order)` is a `Result<R, RemoteError>` of what the method
+// returns. Only public methods whose parameters and result can cross
+// machines (29.3) are reached; the compiler checks each call. The object
+// stays where it was published: every call runs there, under its lock.
+
+import encoding.binary
+
+// What a published object answers: generated for each `shared class` of
+// a file that imports `cluster`, never written by hand.
+pub trait Published {
+    fun __remoteCall(name: String, args: List<Bytes>): Result<Bytes, String>
+}
+
+// An object published on `node` under `name`, reached through `on`.
+pub value Remote<T>(pub on: Cluster, pub node: Node, pub name: String) {
+    pub fun show(): String = "$name on ${node}"
+}
+
+// A call of a method of a published object, as it crosses machines.
+internal value RemoteCallMsg(method: String, args: List<Bytes>)
+
+// One argument or result in the binary format of 29.3.
+pub fun encodeArg<A>(x: A): Bytes = binary.encode(x)
+
+// The argument or result `b` holds, or why the builds disagree.
+pub fun decodeArg<A>(b: Bytes): Result<A, String> = match binary.decode<A>(b) {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err("incompatible: ${e.reason}")
+}
+
+// Calls `method` of `remote` with its encoded arguments, parking until
+// the reply. Calls written on a `Remote<T>` come here.
+pub fun invokeRemote<T, R>(remote: Remote<T>, method: String, args: List<Bytes>): Result<R, RemoteError> {
+    let reply = remote.on.call(remote.node, "obj:${remote.name}", binary.encode(RemoteCallMsg(method, args)))?
+    return match binary.decode<R>(reply) {
+        Ok(r) -> Ok(r)
+        Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, remote.node, e.reason))
+    }
+}
+
+// `invokeRemote` for a method that returns nothing.
+pub fun invokeRemoteUnit<T>(remote: Remote<T>, method: String, args: List<Bytes>): Result<Unit, RemoteError> {
+    _ = remote.on.call(remote.node, "obj:${remote.name}", binary.encode(RemoteCallMsg(method, args)))?
+    return Ok(())
+}
+
+// Serves `obj` to the cluster under `name`; publishing another object
+// under the same name replaces it.
+pub fun publish<T: Published>(on: Cluster, name: String, obj: T): Unit {
+    on.handle("obj:$name") { r ->
+        match binary.decode<RemoteCallMsg>(r.payload) {
+            Ok(m) -> obj.__remoteCall(m.method, m.args)
+            Err(e) -> Err("incompatible: ${e.reason}")
+        }
+    }
+}
+
+// Stops serving the object published under `name`: later calls fail with
+// `Gone`.
+pub fun unpublish(on: Cluster, name: String): Unit {
+    on.unhandle("obj:$name")
+}
+
+// The object published under `name` on some live node, this one first,
+// then the others in the order of their ids; `Gone` if none has one.
+pub fun lookup<T>(on: Cluster, name: String): Result<Remote<T>, RemoteError> {
+    for n in on.nodes() {
+        if n.id == on.node.id {
+            if on.serves("obj:$name") {
+                return Ok(Remote<T>(on, n, name))
+            }
+        } else {
+            match on.call(n, "cluster.has", "obj:$name".bytes(), on.probeLimit()) {
+                Ok(b) -> if (b.decodeUtf8() ?? "") == "yes" {
+                    return Ok(Remote<T>(on, n, name))
+                }
+                Err(_) -> {}
+            }
+        }
+    }
+    return Err(RemoteError(RemoteErrorKind.Gone, null, name))
+}
+
+// The object published under `name` on `node`, checked there.
+pub fun lookupOn<T>(on: Cluster, node: Node, name: String): Result<Remote<T>, RemoteError> {
+    let b = on.call(node, "cluster.has", "obj:$name".bytes())?
+    if (b.decodeUtf8() ?? "") != "yes" {
+        return Err(RemoteError(RemoteErrorKind.Gone, node, name))
+    }
+    return Ok(Remote<T>(on, node, name))
+}
+
+// Runs remote task `task` on `node` with its captured values, parking
+// until its value comes back. `on.run(node) { ... }` comes here.
+pub fun runRemote<R>(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<R, RemoteError> {
+    let reply = on.call(node, "cluster.task", binary.encode(RemoteCallMsg(task, args)))?
+    return match binary.decode<R>(reply) {
+        Ok(r) -> Ok(r)
+        Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, node, e.reason))
+    }
+}
+
+// `runRemote` for a task whose value is nothing.
+pub fun runRemoteUnit(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<Unit, RemoteError> {
+    _ = on.call(node, "cluster.task", binary.encode(RemoteCallMsg(task, args)))?
+    return Ok(())
+}
+
+// Runs the remote task the payload names on this node: the compiler adds
+// an arm for each `on.run(node) { ... }` of the build.
+internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = match id {
+    else -> Err("gone:$id")
+}
+
+// A remote task as it arrives: its key and captured values.
+internal fun runTaskMessage(payload: Bytes): Result<Bytes, String> = match binary.decode<RemoteCallMsg>(payload) {
+    Ok(m) -> runTask(m.method, m.args)
+    Err(e) -> Err("incompatible: ${e.reason}")
+}

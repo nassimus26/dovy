@@ -8,7 +8,7 @@
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};
 
-use crate::collect::{Cx, Member, Source};
+use crate::collect::{Cx, Member, Source, name_of};
 use crate::{AdtId, AdtKind, Annotated, FuncKind, Ty};
 
 /// Whether `adt` shows its contents: values and enums always, classes
@@ -644,5 +644,141 @@ pub(crate) fn shows(cx: &mut Cx, adts: &[(AdtId, usize, TextRange)]) {
         if let Some(f) = add_method(cx, id, file, at, "show", &text) {
             cx.hir.show_methods.insert(id, f);
         }
+    }
+}
+
+/// Whether values of `ty` can cross machines (chapter 29.3): numbers,
+/// text, lists, sets and maps of such values, and values and enums whose
+/// fields can; never an object, whose identity a copy would lose, a
+/// function, a trait object or a type parameter.
+pub(crate) fn transferable(hir: &crate::Hir, ty: Ty) -> bool {
+    transferable_in(hir, &mut hir.tys.clone(), ty, &mut Vec::new())
+}
+
+fn transferable_in(hir: &crate::Hir, tys: &mut crate::TyTable, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+    match ty {
+        Ty::Unit | Ty::Bool | Ty::Char | Ty::Str | Ty::Int(_) | Ty::Float(_) => true,
+        Ty::Nullable(_) => {
+            let inner = tys.inner(ty).unwrap();
+            transferable_in(hir, tys, inner, seen)
+        }
+        Ty::Adt(_) | Ty::App(_) => {
+            if seen.contains(&ty) {
+                return true;
+            }
+            seen.push(ty);
+            let Some((id, args)) = tys.adt_of(ty) else { return false };
+            let args = args.to_vec();
+            if [hir.list, hir.set, hir.map].contains(&Some(id)) {
+                return args.iter().all(|a| transferable_in(hir, tys, *a, seen));
+            }
+            let def = &hir.adts[id.0 as usize];
+            if def.kind == AdtKind::Class {
+                return false;
+            }
+            let subst: Vec<_> = def.generics.iter().copied().zip(args.iter().copied()).collect();
+            let fields: Vec<Ty> =
+                def.fields.iter().chain(def.variants.iter().flat_map(|v| v.fields.iter())).map(|f| f.ty).collect();
+            fields.into_iter().all(|f| {
+                let f = tys.subst(f, &subst);
+                transferable_in(hir, tys, f, seen)
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The method of a published object that a remote call reaches (29.5): a
+/// public method that changes no value, with no type parameters of its
+/// own, whose parameters and result can cross machines.
+pub(crate) fn remote_method(cx: &Cx, id: AdtId, name: &str) -> Result<crate::FuncId, String> {
+    let Some(Member::Method(f)) = cx.members[id.0 as usize].get(name).copied() else {
+        return Err("no such method".into());
+    };
+    let public = matches!(cx.member_vis[id.0 as usize].get(name), None | Some(crate::collect::Vis::Pub));
+    let def = &cx.hir.funcs[f.0 as usize];
+    if !public || name.starts_with("__") {
+        return Err("it is not public".into());
+    }
+    if def.generics.len() > cx.hir.adts[id.0 as usize].generics.len() {
+        return Err("it has type parameters of its own".into());
+    }
+    if def.params.iter().any(|p| p.inout || p.lazy || p.variadic) {
+        return Err("it takes an `inout`, `lazy` or variadic parameter".into());
+    }
+    for p in &def.params {
+        if !transferable(&cx.hir, p.ty) {
+            return Err(format!("its parameter `{}` cannot cross machines", p.name));
+        }
+    }
+    if !transferable(&cx.hir, def.ret) {
+        return Err("its result cannot cross machines".into());
+    }
+    Ok(f)
+}
+
+/// `__remoteCall` for each `shared class` of a program that uses the
+/// cluster (chapter 29.5), declared in a file that imports `cluster`: its
+/// remote methods, reached by name with their arguments in the binary
+/// format, so that `cluster.publish` can serve the object to other nodes.
+/// The parameter types are written as the class writes them, in its file.
+pub(crate) fn remote_calls(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
+    let Some(pkg) = cx.pkgs.names.iter().position(|n| n == "std.cluster") else { return };
+    let Some(crate::collect::Item::Trait(tr)) = cx.pkgs.exported(pkg, "Published") else { return };
+    for a in adts {
+        let def = &cx.hir.adts[a.id.0 as usize];
+        if def.kind != AdtKind::Class || !def.shared || !def.generics.is_empty() {
+            continue;
+        }
+        let pkg_name = &cx.pkgs.names[cx.adt_pkg[a.id.0 as usize]];
+        if pkg_name == "std" || pkg_name.starts_with("std.") || cx.adt_pkg[a.id.0 as usize] == cx.pkgs.prelude {
+            continue;
+        }
+        if cx.members[a.id.0 as usize].contains_key("__remoteCall") {
+            continue;
+        }
+        let Some(bind) = crate::web::alias(cx, a.file, "std.cluster") else { continue };
+        let Some((_, at)) = name_of(&a.node) else { continue };
+        let body = a.node.children().find(|n| n.kind() == BODY);
+        let mut arms = String::new();
+        for fun in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == FUN_DECL) {
+            let Some(name) = fun.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()) else { continue };
+            let Ok(f) = remote_method(cx, a.id, &name) else { continue };
+            let mut types = Vec::new();
+            for p in fun.children().filter(|n| n.kind() == PARAM_LIST).flat_map(|l| l.children()) {
+                if p.kind() != PARAM {
+                    continue;
+                }
+                let text = p.text().to_string();
+                let before_default = text.split('=').next().unwrap_or("");
+                let Some((_, ty)) = before_default.split_once(':') else { continue };
+                types.push(ty.trim().to_string());
+            }
+            let n = cx.hir.funcs[f.0 as usize].params.len();
+            if types.len() != n {
+                continue;
+            }
+            let mut lines = format!(
+                "            if args.count != {n} {{\n                return Err(\"incompatible: `{name}` takes {n} arguments\")\n            }}\n"
+            );
+            for (i, t) in types.iter().enumerate() {
+                lines.push_str(&format!("            let a{i}: {t} = {bind}.decodeArg<{t}>(args[{i}])?\n"));
+            }
+            let call = format!("self.{name}({})", (0..n).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", "));
+            let ret = cx.hir.funcs[f.0 as usize].ret;
+            if ret == Ty::Unit {
+                lines.push_str(&format!("            {call}\n            Ok(Bytes.empty())\n"));
+            } else {
+                lines.push_str(&format!("            Ok({bind}.encodeArg({call}))\n"));
+            }
+            arms.push_str(&format!("        \"{name}\" -> {{\n{lines}        }}\n"));
+        }
+        let text = format!(
+            "pub fun __remoteCall(name: String, args: List<Bytes>): Result<Bytes, String> = match name {{\n{arms}        else -> Err(\"gone:$name\")\n    }}\n"
+        );
+        let Some(f) = add_method(cx, a.id, a.file, at, "__remoteCall", &text) else { continue };
+        cx.hir.adts[a.id.0 as usize]
+            .impls
+            .push(crate::Impl { trait_ref: crate::TraitRef { trait_: tr, args: Vec::new() }, funcs: vec![f] });
     }
 }

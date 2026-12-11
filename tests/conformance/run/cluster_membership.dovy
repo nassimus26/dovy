@@ -58,7 +58,7 @@ fun main() {
     let wrong = Endpoint<String, Int>("pricing.quote")
     match cluster.request(a, b.node, wrong, "pen") {
         Ok(_) -> print("decoded?")
-        Err(e) -> print("${e.kind == RemoteErrorKind.Failed} ${e.detail.startsWith("incompatible")}")
+        Err(e) -> print("${e.kind == RemoteErrorKind.Incompatible} ${e.detail.isEmpty}")
     }
 
     c.close()

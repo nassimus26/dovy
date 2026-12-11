@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A simulated disk (chapter 19.9): inside `disk.run { }` the `fs` calls
+// use a file system in memory that keeps apart what was written and what
+// reached stable storage, and a crash keeps only the latter. A file's
+// data is durable once synced, its name once its directory is synced.
+// Faults: a full disk, failed reads, and writes torn at sectors.
+import fs
+import fs.{File, SimDisk, DiskFaults, IoErrorKind}
+
+fun show(r: Result<String, fs.IoError>): String = match r {
+    Ok(t) -> t
+    Err(e) -> "error ${e.kind == IoErrorKind.NotFound}"
+}
+
+fun succeeded<T>(r: Result<T, fs.IoError>): Bool = match r {
+    Ok(_) -> true
+    Err(_) -> false
+}
+
+fun durability() {
+    let disk = SimDisk()
+    disk.run {
+        fs.createDir("/data").ok() ?? fail("dir")
+        fs.syncDir("/").ok() ?? fail("sync root")
+        fs.writeText("/data/a.txt", "not synced").ok() ?? fail("a")
+        use f = File.update("/data/b.txt").ok() ?? fail("b")
+        f.writeBytesAt(0, "synced".bytes()).ok() ?? fail("write b")
+        f.syncData().ok() ?? fail("sync b")
+        print("${fs.list("/data").ok()} ${fs.exists("/real/file")}")
+    }
+    // The real disk is not touched.
+    print(fs.exists("/data/b.txt"))
+    disk.crash()
+    disk.run {
+        // Neither name reached stable storage: the directory was never synced.
+        print("${fs.list("/data").ok()} ${show(fs.readText("/data/b.txt"))}")
+        fs.writeText("/data/c.txt", "first").ok() ?? fail("c")
+        use f = File.update("/data/c.txt").ok() ?? fail("open c")
+        f.sync().ok() ?? fail("sync c")
+        fs.syncDir("/data").ok() ?? fail("sync data")
+        f.writeAt(0, "FIRST, then more").ok() ?? fail("rewrite c")
+        fs.rename("/data/c.txt", "/data/d.txt").ok() ?? fail("rename")
+    }
+    disk.crash()
+    disk.run {
+        // The synced name and data survive; the later write and the
+        // unsynced rename do not.
+        print("${fs.list("/data").ok()} ${show(fs.readText("/data/c.txt"))}")
+        fs.rename("/data/c.txt", "/data/d.txt").ok() ?? fail("rename again")
+        fs.syncDir("/data").ok() ?? fail("sync data again")
+    }
+    disk.crash()
+    disk.run {
+        print("${fs.list("/data").ok()} ${show(fs.readText("/data/d.txt"))} ${disk.crashCount()}")
+    }
+}
+
+fun faults() {
+    let full = SimDisk(DiskFaults(capacity = 10))
+    full.run {
+        print(succeeded(fs.writeText("small.txt", "12345")))
+        match fs.appendText("small.txt", "6789012") {
+            Ok(_) -> print("fit?")
+            Err(e) -> print("full ${e.kind == IoErrorKind.Other} ${e.code}")
+        }
+        print("${show(fs.readText("small.txt"))} ${full.used()}")
+    }
+    let flaky = SimDisk(DiskFaults(readError = 1.0))
+    flaky.run {
+        fs.writeText("x", "x").ok() ?? fail("x")
+        print(not succeeded(fs.readText("x")))
+    }
+    // A crash tears unsynced writes at sector boundaries: the file ends up
+    // somewhere between what was synced and what was written.
+    let torn = SimDisk(DiskFaults(tornWrites = true, seed = 3))
+    torn.run {
+        use f = File.update("log").ok() ?? fail("log")
+        f.writeBytesAt(0, Bytes.zeros(1024)).ok() ?? fail("zeros")
+        f.sync().ok() ?? fail("sync log")
+        fs.syncDir("").ok() ?? fail("sync top")
+        var ones: List<u8> = []
+        for _ in 0..<2048 {
+            ones.add(u8(1))
+        }
+        f.writeBytesAt(0, Bytes.of(ones)).ok() ?? fail("ones")
+    }
+    torn.crash()
+    torn.run {
+        let b = fs.readBytes("log").ok() ?? fail("read log")
+        print(b.count == 1024 or b.count == 1536 or b.count == 2048 or b.count == 512)
+        var sectorsOk = true
+        var at = 0
+        while at < b.count {
+            let first = b.readU8(at)
+            for i in at..<(at + 512) {
+                if b.readU8(i) != first {
+                    sectorsOk = false
+                }
+            }
+            at += 512
+        }
+        print(sectorsOk)
+    }
+}
+
+// Tasks started inside `run` use the disk too.
+fun tasks() {
+    let disk = SimDisk()
+    disk.run {
+        let t = async { fs.writeText("from-task", "hello") }
+        (await t).ok() ?? fail("task write")
+    }
+    disk.run { print(show(fs.readText("from-task"))) }
+}
+
+fun main() {
+    durability()
+    faults()
+    tasks()
+}
