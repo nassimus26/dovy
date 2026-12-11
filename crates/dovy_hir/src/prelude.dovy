@@ -3131,6 +3131,230 @@ pub fun raceAll<T>(bodies: List<shared () -> T>): T {
 // How one body of a race ended: its value, or its failure.
 value RaceEnd<T>(value: List<T>, failure: Failure?)
 
+/// What `transform` gives for each element, in order, computed on fibers
+/// running at once like `parMap` (11.2), or the first error one of them
+/// gives. The first `Err` to arrive ends the call: the elements still being
+/// worked on are cancelled and the ones not started never are (fail fast,
+/// 11.3). A failure (a bug) cancels them the same way and goes on.
+pub fun List<T>.tryParMap<T, R, E>(limit: Int = 0, transform: shared (T) -> Result<R, E>): Result<List<R>, E> = __tryParMap(self, limit, transform)
+
+/// Runs `body` for each element on fibers running at once, at most `limit`
+/// at a time when it is above zero; returns once every element is done.
+/// A failure cancels the elements still running and goes on.
+pub fun List<T>.parEach<T>(limit: Int = 0, body: shared (T) -> Unit) {
+    let _ = __tryParMap<T, Unit, Bool>(self, limit) { x -> __unitOk(body, x) }
+}
+
+fun __unitOk<T>(body: shared (T) -> Unit, x: T): Result<Unit, Bool> {
+    body(x)
+    return Ok(())
+}
+
+/// `parEach` for a body that can give an error: the first `Err` cancels the
+/// rest and is the result.
+pub fun List<T>.tryParEach<T, E>(limit: Int = 0, body: shared (T) -> Result<Unit, E>): Result<Unit, E> {
+    let _ = __tryParMap(self, limit, body)?
+    return Ok(())
+}
+
+// How one worker of `tryParMap` ended: the indexes it finished and their
+// values, the error that stopped it, or its failure.
+value TryPart<R, E>(indexes: List<Int>, values: List<R>, errors: List<E>, failure: Failure?)
+
+fun __tryParMap<T, R, E>(items: List<T>, limit: Int, transform: shared (T) -> Result<R, E>): Result<List<R>, E> {
+    let n = items.count
+    if n == 0 {
+        return Ok([])
+    }
+    let width = if limit <= 0 or limit > n { n } else { limit }
+    let cursor = ParCursor()
+    let done = Channel<TryPart<R, E>>(width)
+    use scope = TaskScope()
+    for _ in 0..<width {
+        scope.spawn {
+            var indexes: List<Int> = []
+            var values: List<R> = []
+            var errors: List<E> = []
+            let failure = runCaught {
+                var i = cursor.take()
+                while i < n {
+                    match transform(items[i]) {
+                        Ok(v) -> {
+                            indexes.add(i)
+                            values.add(v)
+                            i = cursor.take()
+                        }
+                        Err(e) -> {
+                            errors.add(e)
+                            i = n
+                        }
+                    }
+                }
+            }
+            done.send(TryPart<R, E>(indexes, values, errors, failure))
+        }
+    }
+    var indexes: List<List<Int>> = []
+    var values: List<List<R>> = []
+    for _ in 0..<width {
+        let part = done.receive() ?? break
+        if part.failure != null {
+            scope.close()
+            raise(part.failure ?? fail("tryParMap: no failure"))
+        }
+        if part.errors.count > 0 {
+            scope.close()
+            return Err(part.errors[0])
+        }
+        indexes.add(part.indexes)
+        values.add(part.values)
+    }
+    return Ok(__inOrder(n, indexes, values))
+}
+
+// The values of parts that each computed some indexes, put back in the
+// indexes' order.
+fun __inOrder<R>(n: Int, indexes: List<List<Int>>, values: List<List<R>>): List<R> {
+    var part: List<Int> = []
+    var place: List<Int> = []
+    part.reserve(n)
+    place.reserve(n)
+    for _ in 0..<n {
+        part.add(0)
+        place.add(0)
+    }
+    for p in 0..<indexes.count {
+        let these = indexes[p]
+        for k in 0..<these.count {
+            part[these[k]] = p
+            place[these[k]] = k
+        }
+    }
+    var out: List<R> = []
+    out.reserve(n)
+    for i in 0..<n {
+        out.add(values[part[i]][place[i]])
+    }
+    return out
+}
+
+/// Runs `bodies` at once and gives the first `Ok` to arrive, cancelling the
+/// others (11.2). When every body gives an `Err`, the result is all of them,
+/// in the bodies' order. A failure (a bug) cancels the others and goes on.
+pub fun raceOk<T, E: Error>(bodies: List<shared () -> Result<T, E>>): Result<T, Errors<E>> {
+    let n = bodies.count
+    let done = Channel<RaceOkEnd<T, E>>(n)
+    use scope = TaskScope()
+    for i in 0..<n {
+        let body = bodies[i]
+        scope.spawn {
+            var values = List<T>()
+            var errors = List<E>()
+            let failure = runCaught {
+                match body() {
+                    Ok(v) -> values.add(v)
+                    Err(e) -> errors.add(e)
+                }
+            }
+            done.send(RaceOkEnd<T, E>(i, values, errors, failure))
+        }
+    }
+    var slots: List<Int> = []
+    var errors: List<E> = []
+    for _ in 0..<n {
+        let end = done.receive() ?? break
+        if end.failure != null {
+            scope.close()
+            raise(end.failure ?? fail("raceOk: no failure"))
+        }
+        if end.values.count > 0 {
+            scope.close()
+            return Ok(end.values[0])
+        }
+        slots.add(end.index)
+        errors.add(end.errors[0])
+    }
+    var order: List<Int> = []
+    for i in 0..<n {
+        let at = slots.indexOf(i) ?? continue
+        order.add(at)
+    }
+    var sorted: List<E> = []
+    var indexes: List<Int> = []
+    for at in order {
+        sorted.add(errors[at])
+        indexes.add(slots[at])
+    }
+    return Err(Errors<E>(sorted, indexes, n))
+}
+
+// How one body of `raceOk` ended.
+value RaceOkEnd<T, E>(index: Int, values: List<T>, errors: List<E>, failure: Failure?)
+
+/// Several errors from work that ran at once, kept together (9.5): each
+/// error with the index of the element or body that gave it, in index
+/// order, out of `total`. It is an `Error` whose cause is the first one.
+pub value Errors<E: Error>(pub errors: List<E>, pub indexes: List<Int>, pub total: Int) : Error {
+    pub get message: String {
+        let n = errors.count
+        if n == 0 {
+            return "no errors"
+        }
+        let first = errors[0].message
+        return "$n of $total failed; the first, at ${indexes[0]}: $first"
+    }
+
+    override get cause: any Error? = if errors.count > 0 { errors[0] } else { null }
+
+    /// Whether retrying could help every one of them.
+    override get isTransient: Bool = errors.count > 0 and errors.all { it.isTransient }
+}
+
+/// Every value when all are `Ok`; otherwise every error, each with its
+/// index (collect all, 9.3).
+pub fun List<Result<T, E>>.allOk<T, E: Error>(): Result<List<T>, Errors<E>> {
+    var values: List<T> = []
+    var errors: List<E> = []
+    var indexes: List<Int> = []
+    for i in 0..<count {
+        match self[i] {
+            Ok(v) -> values.add(v)
+            Err(e) -> {
+                errors.add(e)
+                indexes.add(i)
+            }
+        }
+    }
+    if errors.count > 0 {
+        return Err(Errors<E>(errors, indexes, count))
+    }
+    return Ok(values)
+}
+
+/// The values of the `Ok` results, in order (partial results).
+pub fun List<Result<T, E>>.oks<T, E>(): List<T> {
+    var out: List<T> = []
+    for r in self {
+        match r {
+            Ok(v) -> out.add(v)
+            Err(_) -> {}
+        }
+    }
+    return out
+}
+
+/// The errors of the `Err` results, in order.
+pub fun List<Result<T, E>>.errs<T, E>(): List<E> {
+    var out: List<E> = []
+    for r in self {
+        match r {
+            Ok(_) -> {}
+            Err(e) -> out.add(e)
+        }
+    }
+    return out
+}
+
 /// A clock that moves only when a test moves it (19.7). Inside `run { }`,
 /// and in every task started there, `sleep`, `timeout`, `Instant.now()`
 /// and the clock of `cache`, `schedule`, `resilience`, `metrics` and

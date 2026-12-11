@@ -1,0 +1,18 @@
+[page1, page2, page4, page5, page6, page11, page12]
+[item 3: not found, item 10: not found]
+2 of 9 failed; the first, at 2: item 3: not found
+[2, 6]
+item 3: not found
+started 9, finished 7
+stopped: item 3: not found
+started fewer than all: true
+Ok([page1, page2, page4, page5])
+Ok([])
+Ok(())
+Err(FetchError(id=3, reason=not found, transient=false))
+parEach ran 4
+Ok(primary)
+2 of 2 failed; the first, at 0: item 1: down
+[0, 1]
+transient: true
+failed: bug at 2
