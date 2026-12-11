@@ -101,7 +101,7 @@ failure: index out of range
 
 `dovy build --target <name>` selects a target. The names are `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`, `linux-x64-musl`, `linux-arm64-musl`, `wasm32-wasi` and `wasm32-web`.
 
-`dovy targets` lists the targets and whether this `dovy` can build for each. A `dovy` built from source carries the runtime of the machine it was built on; to cross-compile, build it with the other targets' runtimes, for example `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu cargo build`. All six native targets are built and tested in continuous integration.
+Dovy is native cross-platform: write it once, run everywhere. The same project builds a native executable for each target ([cross-platform guide](20-cross-platform.md)). `dovy targets` lists the targets and whether this `dovy` can build for each. A `dovy` built from source carries the runtime of the machine it was built on; to cross-compile, build it with the other targets' runtimes, for example `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu cargo build`. All six native targets are built and tested in continuous integration.
 
 | Build | Command | What you get |
 |---|---|---|
@@ -205,6 +205,7 @@ See the [dependencies tutorial](../tutorials/10-dependencies.md) and the [dovy c
 
 ## Next
 
+- [Language guide](08-language-guide.md): the whole language on one page.
 - [Tutorials](../tutorials/README.md): fourteen short lessons, from the first program to concurrency and AI.
 - [The dovy command](06-the-dovy-command.md): every command and the `dovy.toml` manifest.
 - [A tour of Dovy](../spec/00-tour.md): the whole language in fifteen minutes.

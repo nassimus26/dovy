@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security and cryptography · Dovy documentation</title>
+<meta name="description" content="Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked @Hidden never appear in logs, print or error mess…">
+<link rel="canonical" href="https://dovy.cc/docs/17-security.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Security and cryptography">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Security and cryptography · Dovy documentation">
+<meta property="og:description" content="Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked @Hidden never appear in logs, print or error mess…">
+<meta property="og:url" content="https://dovy.cc/docs/17-security.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Security and cryptography",
+  "description": "Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked @Hidden never appear in logs, print or error mess…",
+  "url": "https://dovy.cc/docs/17-security.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Security and cryptography", "item": "https://dovy.cc/docs/17-security.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html" aria-current="page">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Security and cryptography</h1>
+<p class="hero-lead">Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked <code>@Hidden</code> never appear in logs, <code>print</code> or error messages. For the rest, the standard library has modern cryptography and TLS, and the toolchain signs and describes what it builds.</p>
+</header>
+<h2 id="cryptography">Cryptography</h2>
+<p>The <code>crypto</code> package is a binding to AWS-LC, a widely reviewed library: Dovy never implements its own primitives.</p>
+<div class="table"><table>
+<tr><th>Need</th><th>What to use</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td>Hashes</td><td><code>crypto.sha256</code>, <code>sha384</code>, <code>sha512</code>, <code>digest(data, Hash.Sha3_256)</code></td></tr>
+<tr><td>Message authentication and key derivation</td><td><code>crypto.hmac</code>, <code>hkdfExtract</code> and <code>hkdfExpand</code>, <code>pbkdf2</code></td></tr>
+<tr><td>Encryption</td><td><code>AeadKey</code> with AES-GCM or ChaCha20-Poly1305: <code>seal</code> and <code>open</code></td></tr>
+<tr><td>Key agreement</td><td><code>X25519Key</code>, <code>P256Key</code>, and post-quantum <code>MlKemKey</code> (ML-KEM-768)</td></tr>
+<tr><td>Signatures</td><td><code>SigningKey</code> with Ed25519, ECDSA and RSA; <code>crypto.verify</code></td></tr>
+<tr><td>Random bytes and comparisons</td><td><code>crypto.random(n)</code>, <code>crypto.equal(a, b)</code> in constant time</td></tr>
+<tr><td>Certificates and key stores</td><td><code>crypto.x509</code> (parse, verify chains), <code>crypto.keystore</code> (PKCS #12, PKCS #8, PEM)</td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto
+
+print(crypto.sha256("abc".bytes()).hex())
+// ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+let mac = crypto.hmac("key".bytes(), "message".bytes())</code></pre></div>
+<p>Older algorithms that are still needed to talk to old systems (MD5, SHA-1) are in <code>crypto.legacy</code>, so their use stands out in review.</p>
+<h2 id="tls">TLS</h2>
+<p><code>net.tls</code> gives TLS 1.3 and 1.2 for clients and servers, used by HTTPS, HTTP/2, QUIC, HTTP/3, WebSockets and the database drivers. Clients check the certificate chain against the system's roots or a <code>TrustStore</code> you give, with OCSP and certificate transparency, and DNS can be resolved over DNSSEC or encrypted transports.</p>
+<h2 id="signed-builds-and-bills-of-materials">Signed builds and bills of materials</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy build --release</code></td><td>Writes a CycloneDX bill of materials beside the output, listing only what is in the binary</td></tr>
+<tr><td><code>dovy build --provenance</code></td><td>Writes SLSA provenance: hashes of the output, sources and lock file, and the compiler and command</td></tr>
+<tr><td><code>dovy sign &lt;output&gt;</code></td><td>Signs the output, its bill of materials and its provenance together, with ML-DSA-65 and Ed25519</td></tr>
+<tr><td><code>dovy verify &lt;output&gt;</code></td><td>Checks that signature</td></tr>
+<tr><td><code>dovy sbom &lt;program&gt;</code></td><td>Prints the bill of materials of a built program</td></tr>
+</table></div>
+<p>The bill also lists the cryptographic algorithms and protocols the program reaches, which compliance reviews ask for. The bill is reproducible: the same build gives the same bill.</p>
+<h2 id="dependencies">Dependencies</h2>
+<p><code>dovy.lock</code> pins every dependency to a commit and a checksum, Python wheels and C libraries included, and a build fails if a downloaded package does not match. <code>dovy vendor</code> copies every dependency into the repository for builds with no network.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="16-distributed-systems.html"><small>Previous</small>Distributed systems</a><a class="next" href="18-performance.html"><small>Next</small>Performance</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#cryptography">Cryptography</a></li>
+<li><a href="#tls">TLS</a></li>
+<li><a href="#signed-builds-and-bills-of-materials">Signed builds and bills of materials</a></li>
+<li><a href="#dependencies">Dependencies</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

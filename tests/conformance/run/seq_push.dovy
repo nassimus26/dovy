@@ -95,8 +95,40 @@ fun signals() {
     print(seen.next())
 }
 
+// Signals derived with `map` and `combine` follow their inputs.
+fun derived() {
+    let count = Signal<Int>(1)
+    let label = Signal<String>("x")
+    let doubled = count.map { it * 2 }
+    let both = Signal.combine(count, label) { n, s -> "$s$n" }
+    print("${doubled.value} ${both.value}")
+    count.set(5)
+    print("${doubled.value} ${both.value}")
+    let changes = doubled.changes()
+    print(changes.next())
+    let scope = TaskScope()
+    scope.spawn {
+        sleep(Duration(50000000))
+        count.set(7)
+    }
+    print(changes.next())
+    scope.close()
+    let tried = catchFailure { doubled.set(3) }
+    match tried {
+        Ok(_) -> print("set?")
+        Err(f) -> print(f.message)
+    }
+    let joined = both.changes()
+    print(joined.next())
+    label.set("y")
+    print(joined.next())
+    count.close()
+    label.close()
+}
+
 fun main() {
     broadcasts()
     overflows()
     signals()
+    derived()
 }

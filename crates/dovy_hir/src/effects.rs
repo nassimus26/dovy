@@ -153,7 +153,9 @@ pub(crate) struct Solved {
 }
 
 /// Run both proofs, adding their errors to `diags`.
-pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) {
+/// Gives what it found about parking, for the stages of distributed
+/// collections (chapter 29.10).
+pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> Parking {
     let locked_fn = hir.funcs.iter().position(|f| f.name == "locked" && f.span.file == hir.prelude_file);
     let mut pass = Pass {
         hir,
@@ -322,6 +324,46 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) {
                 help: Some("only a method of a `shared class` with a `var` field holds its object's lock".into()),
             });
         }
+    }
+    Parking { facts: pass.facts, any: pass.any.into_keys().collect() }
+}
+
+/// The call graph's parking facts, after the pass.
+pub(crate) struct Parking {
+    facts: BTreeMap<Node, Facts>,
+    any: std::collections::HashSet<Node>,
+}
+
+impl Parking {
+    /// Whether `f` may park other than inside the functions of `allowed`
+    /// (those marked `@Idempotent`, for a distributed stage). A call
+    /// through a function value that is not a parameter counts as parking
+    /// when the caller may park at all.
+    pub(crate) fn parks_outside(&self, f: FuncId, allowed: &std::collections::HashSet<FuncId>) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        self.reaches(Node::Func(f), allowed, &mut seen)
+    }
+
+    fn reaches(
+        &self,
+        n: Node,
+        allowed: &std::collections::HashSet<FuncId>,
+        seen: &mut std::collections::HashSet<Node>,
+    ) -> bool {
+        if let Node::Func(f) = n
+            && allowed.contains(&f)
+        {
+            return false;
+        }
+        if !self.any.contains(&n) || !seen.insert(n) {
+            return false;
+        }
+        let Some(facts) = self.facts.get(&n) else { return true };
+        if facts.parks.is_some() || facts.self_wait || !facts.value_calls.is_empty() {
+            return true;
+        }
+        facts.calls.iter().flat_map(|(callees, _)| callees).any(|c| self.reaches(Node::Func(*c), allowed, seen))
+            || facts.inline.iter().any(|l| self.reaches(*l, allowed, seen))
     }
 }
 

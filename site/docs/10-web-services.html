@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web services and HTTP · Dovy documentation</title>
+<meta name="description" content="The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, OpenAPI, gRPC and GraphQL. Requests are served on fibers, so a handler is plain sequential code that…">
+<link rel="canonical" href="https://dovy.cc/docs/10-web-services.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Web services and HTTP">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Web services and HTTP · Dovy documentation">
+<meta property="og:description" content="The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, OpenAPI, gRPC and GraphQL. Requests are served on fibers, so a handler is plain sequential code that…">
+<meta property="og:url" content="https://dovy.cc/docs/10-web-services.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Web services and HTTP",
+  "description": "The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, OpenAPI, gRPC and GraphQL. Requests are served on fibers, so a handler is plain sequential code that…",
+  "url": "https://dovy.cc/docs/10-web-services.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Web services and HTTP", "item": "https://dovy.cc/docs/10-web-services.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="10-web-services.html" aria-current="page">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Web services and HTTP</h1>
+<p class="hero-lead">The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, OpenAPI, gRPC and GraphQL. Requests are served on fibers, so a handler is plain sequential code that may wait on a database or another service without blocking anything. Every program on this page is part of the compiler's test suite.</p>
+</header>
+<h2 id="routers-and-the-server">Routers and the server</h2>
+<p>A <code>Router</code> maps methods and paths to handlers. <code>{id}</code> captures a segment and <code>{path...}</code> the rest of the path. <code>Server(...).bind()</code> opens the port and <code>serve</code> handles connections on fibers.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response}
+
+let router = Router()
+    .get("/hello") { req -&gt; Response.text("hello ${req.queryParam("name") ?? "world"}") }
+    .get("/todos/{id}") { req -&gt; Response.jsonText("{\"id\": ${req.param("id") ?? "?"}}") }
+    .get("/files/{path...}") { req -&gt; Response.text(req.param("path") ?? "") }
+    .post("/echo") { req -&gt; Response.bytes(req.body, "application/octet-stream", 201) }
+
+let server = Server(host = "0.0.0.0", port = 8080, workers = 4).bind()?
+server.serve(router)</code></pre></div>
+<h2 id="middleware-and-json-bodies">Middleware and JSON bodies</h2>
+<p><code>.use</code> wraps every request; the last one added is the outermost. A handler decodes its body with <code>req.json&lt;T&gt;()</code> and answers with <code>Response.json(value)</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response, Request, HttpError, Headers}
+import http
+
+@Derive(Json)
+value NewTodo(title: String, done: Bool = false)
+
+@Derive(Json)
+value Todo(id: Int, title: String, done: Bool)
+
+fun main(): Result&lt;Unit, HttpError&gt; {
+    let router = Router()
+        .post("/todos") { req -&gt;
+            match req.json&lt;NewTodo&gt;() {
+                Ok(t) -&gt; Response.json(Todo(7, t.title, t.done), 201)
+                Err(e) -&gt; Response.badRequest("invalid body: `${e.path}` ${e.reason}")
+            }
+        }
+        .get("/hello") { req -&gt; Response.text("hello ${req.header("X-User") ?? "nobody"}") }
+        .use { req, next -&gt;
+            // Inner: names the user from a token.
+            let token = req.header("Authorization") ?? ""
+            let user = if token == "Bearer ada" { "ada" } else { "" }
+            next(Request(req.method, req.path, req.query, req.headers.with("X-User", user), req.body, req.params, req.version))
+        }
+        .use { req, next -&gt;
+            // Outer: refuses requests without a token, and stamps responses.
+            if req.header("Authorization") == null and req.path != "/todos" {
+                Response.text("unauthorized", 401)
+            } else {
+                next(req).withHeader("X-Served-By", "dovy")
+            }
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 4) }
+    let base = "http://127.0.0.1:$port"
+    let a = http.get("$base/hello", Headers().with("Authorization", "Bearer ada"))?
+    print("${a.status} ${a.bodyText()?} [${a.header("X-Served-By") ?? "-"}]")
+    let b = http.get("$base/hello")?
+    print("${b.status} ${b.bodyText()?} [${b.header("X-Served-By") ?? "-"}]")
+    let c = http.send("POST", "$base/todos", "{\"title\": \"write docs\"}".bytes())?
+    print("${c.status} ${c.bodyText()?} ${c.header("Content-Type") ?? "?"}")
+    let d = http.send("POST", "$base/todos", "{\"done\": true}".bytes())?
+    print("${d.status} ${d.bodyText()?}")
+    (await serving)?
+    return Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+200 hello ada [dovy]
+401 unauthorized [-]
+201 {"id":7,"title":"write docs","done":false} application/json
+400 invalid body: `$.title` missing</div></div>
+<h2 id="controllers">Controllers</h2>
+<p>A <code>@Controller</code> class turns annotated methods into routes. Parameters come from the path, the query (<code>@Query</code>), headers (<code>@RequestHeader</code>) and the JSON body (<code>@Body</code>), are converted to their types and validated; results become responses: a value is JSON, <code>Created</code> is 201, <code>null</code> is 404, <code>Unit</code> is 204, and an error carries its status. A parameter that cannot be read, or a body that breaks a constraint such as <code>@Length</code>, gives a 400 that says why.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Request, Response, Headers}
+import web
+import web.{Created, HttpStatus}
+
+value Todo(pub id: Int, pub title: String, pub done: Bool = false)
+
+value NewTodo(@Length(1..40) pub title: String)
+
+@Controller("/todos")
+shared class TodoApi(seed: String) {
+    @Get
+    fun list(@Query done: Bool? = null, @Query limit: Int = 50): List&lt;Todo&gt; {
+        var out: List&lt;Todo&gt; = []
+        for t in [Todo(1, "$seed a"), Todo(2, "$seed b", true)] {
+            if (done == null or t.done == done) and out.count &lt; limit {
+                out.add(t)
+            }
+        }
+        return out
+    }
+
+    @Get("/{id}")
+    fun find(id: Int): Result&lt;Todo?, HttpStatus&gt; {
+        if id == 0 {
+            return Err(HttpStatus(418, "zero"))
+        }
+        return Ok(if id &lt; 3 { Todo(id, "$seed found") } else { null })
+    }
+
+    @Post
+    fun add(@Body todo: NewTodo, @RequestHeader("x-user") user: String = "anon"): Created&lt;Todo&gt; = Created(Todo(9, "${todo.title} by $user"))
+
+    @Delete("/{id}")
+    fun remove(id: Int) {
+    }
+
+    @Get("/hello/{name}")
+    fun hello(name: String): String = "hello $name"
+}
+
+fun show(r: Response) {
+    print("${r.status} ${r.bodyText().ok() ?? ""}")
+}
+
+fun main() {
+    let router = TodoApi("t").router()
+    show(router.handle(Request("GET", "/todos")))
+    show(router.handle(Request("GET", "/todos", query = "done=true&amp;limit=5")))
+    show(router.handle(Request("GET", "/todos", query = "limit=x")))
+    show(router.handle(Request("GET", "/todos/2")))
+    show(router.handle(Request("GET", "/todos/7")))
+    show(router.handle(Request("GET", "/todos/0")))
+    show(router.handle(Request("GET", "/todos/abc")))
+    show(router.handle(Request("POST", "/todos", body = "{\"title\":\"milk\"}".bytes())))
+    show(router.handle(Request("POST", "/todos", headers = Headers().with("x-user", "ada"), body = "{\"title\":\"\"}".bytes())))
+    show(router.handle(Request("DELETE", "/todos/4")))
+    show(router.handle(Request("GET", "/todos/hello/bob")))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+200 [{"id":1,"title":"t a","done":false},{"id":2,"title":"t b","done":true}]
+200 [{"id":2,"title":"t b","done":true}]
+400 `limit`: `x` is not a whole number
+200 {"id":2,"title":"t found","done":false}
+404 not found
+418 zero
+400 `id`: `abc` is not a whole number
+201 {"id":9,"title":"milk by anon","done":false}
+400 $.title: length must be at least 1
+204 
+200 hello bob</div></div>
+<p><code>router.handle(request)</code> answers a request without a network, which is how controllers are tested. <code>api.openApi()</code> gives the OpenAPI 3.1 document of a controller, with schemas from its types and constraints, and its router serves it at <code>/openapi.json</code>; <code>dovy doc --openapi</code> writes it to a file.</p>
+<h2 id="typed-http-clients">Typed HTTP clients</h2>
+<p>A trait marked <code>@HttpClient</code> gets a generated client class that makes the calls its annotations describe.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, HttpError}
+import web
+import web.{Created, HttpStatus}
+
+value Todo(pub id: Int, pub title: String)
+
+value NewTodo(pub title: String)
+
+@Controller("/todos")
+shared class TodoApi() {
+    @Get("/{id}")
+    fun find(id: Int): Todo? = if id &lt; 3 { Todo(id, "todo $id") } else { null }
+
+    @Get
+    fun search(@Query q: String, @Query limit: Int? = null): List&lt;Todo&gt; = [Todo(1, "$q ${limit ?? 0}")]
+
+    @Post
+    fun add(@Body todo: NewTodo): Created&lt;Todo&gt; = Created(Todo(5, todo.title))
+
+    @Delete("/{id}")
+    fun remove(id: Int): Result&lt;Unit, HttpStatus&gt; = if id == 1 { Ok(()) } else { Err(HttpStatus(409, "busy")) }
+}
+
+@HttpClient
+trait Todos {
+    @Get("/todos/{id}")
+    fun find(id: Int): Result&lt;Todo?&gt;
+
+    @Get("/todos")
+    fun search(@Query q: String, @Query limit: Int? = null): Result&lt;List&lt;Todo&gt;&gt;
+
+    @Post("/todos")
+    fun add(@Body todo: NewTodo): Result&lt;Todo&gt;
+
+    @Delete("/todos/{id}")
+    fun remove(id: Int): Result&lt;Unit&gt;
+}
+
+fun main(): Result&lt;Unit, HttpError&gt; {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let router = TodoApi().router()
+    let serving = async { server.serve(router, connections = 6) }
+    let client: any Todos = TodosClient("http://127.0.0.1:${server.port}")
+    print(client.find(2))
+    print(client.find(9))
+    print(client.search("a b&amp;c", 3))
+    print(client.add(NewTodo("milk")))
+    print(client.remove(1))
+    print(client.remove(2))
+    let _ = await serving
+    return Ok(())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(Todo(id=2, title=todo 2))
+Ok(null)
+Ok([Todo(id=1, title=a b&amp;c 3)])
+Ok(Todo(id=5, title=milk))
+Ok(())
+Err(busy)</div></div>
+<p>For one-off calls, <code>http.get</code>, <code>http.postText</code> and <code>http.send</code> return a <code>Response</code>, and the client keeps connections in a pool.</p>
+<h2 id="server-sent-events-and-websockets">Server-sent events and WebSockets</h2>
+<p><code>.events(path)</code> streams server-sent events, and <code>EventSource</code> reads them.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, EventSource, HttpError}
+
+fun main(): Result&lt;Unit, HttpError&gt; {
+    let router = Router()
+        .events("/ticks/{from}") { sink -&gt;
+            let from = (sink.request.param("from") ?? "0").toInt() ?? 0
+            for i in from..&lt;from + 3 {
+                _ = sink.send("tick $i", id = "$i")
+            }
+            _ = sink.comment("still here")
+            _ = sink.send("first line\nsecond line", event = "note")
+            _ = sink.retry(1500ms)
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 1) }
+    let source = EventSource.open("http://127.0.0.1:$port/ticks/7")?
+    while true {
+        let e = source.next()?
+        if e == null {
+            break
+        }
+        print("${e.event} [${e.id ?? "-"}]: ${e.data.replace("\n", " | ")}")
+    }
+    print("last id ${source.lastId ?? "none"}")
+    source.close()
+    (await serving)?
+    return Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+message [7]: tick 7
+message [8]: tick 8
+message [9]: tick 9
+note [9]: first line | second line
+last id 9</div></div>
+<p><code>.websocket(path) { ws -&gt; }</code> upgrades a route to a WebSocket, with text and binary messages and the closing handshake; <code>WebSocket.connect("ws://…")</code> or <code>"wss://…"</code> is the client.</p>
+<h2 id="tls-http2-and-http3">TLS, HTTP/2 and HTTP/3</h2>
+<p><code>Server(..., tls = TlsServerConfig(chain, key))</code> serves HTTPS, and <code>http.get(url, tls = config)</code> chooses which roots a client trusts. The server offers HTTP/2 through ALPN and the client uses it when offered; <code>serveHttp3</code> serves HTTP/3 over QUIC, which is written in Dovy. TLS 1.3 and 1.2 use AWS-LC for the cryptography, with certificate checks, OCSP and certificate transparency on the client side.</p>
+<h2 id="grpc">gRPC</h2>
+<p><code>import proto "file.proto" as name</code> reads a Protocol Buffers file at compile time: its messages become values, and each service a trait, a router and a client.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import grpc
+import proto "shop.proto" as shop
+
+shared class Shop() : shop.Shop {
+    fun place(request: shop.Order): Result&lt;shop.Order&gt; {
+        if request.lines.isEmpty {
+            return Err(grpc.GrpcStatus(grpc.INVALID_ARGUMENT, "an order needs lines"))
+        }
+        return Ok(shop.Order(id = "placed", status = shop.OrderStatus.Placed, lines = request.lines))
+    }
+}
+
+// Serving, and calling it:
+server.serve(shop.shopRouter(Shop()))
+let client = shop.ShopClient("http://127.0.0.1:8080", timeout = 5s)</code></pre></div>
+<p>Unary calls, server streams, client streams and both-way streams are supported, with status codes and deadlines.</p>
+<h2 id="graphql">GraphQL</h2>
+<p>A <code>@GraphQL</code> class's <code>@Query</code> and <code>@Mutation</code> methods are the root fields. The schema comes from the types, <code>enum</code>s with data become unions, <code>@Batch</code> fields load a whole level in one call, and results carry only the fields selected, through aliases, fragments, variables and directives.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@GraphQL
+shared class TodoGraph() {
+    var items: List&lt;Todo&gt; = []
+
+    @Query
+    fun todos(state: State? = null, first: Int = 50): List&lt;Todo&gt; =
+        items.filter { t -&gt; state == null or t.state == state }.take(first)
+
+    @Mutation
+    fun addTodo(input: NewTodo): Todo {
+        let t = Todo(items.count + 1, input.title, State.Open, input.tags)
+        items.add(t)
+        return t
+    }
+}</code></pre></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="09-concurrency.html"><small>Previous</small>Concurrency: fibers, threads and shared state</a><a class="next" href="11-application-services.html"><small>Next</small>Application services</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#routers-and-the-server">Routers and the server</a></li>
+<li><a href="#middleware-and-json-bodies">Middleware and JSON bodies</a></li>
+<li><a href="#controllers">Controllers</a></li>
+<li><a href="#typed-http-clients">Typed HTTP clients</a></li>
+<li><a href="#server-sent-events-and-websockets">Server-sent events and WebSockets</a></li>
+<li><a href="#tls-http2-and-http3">TLS, HTTP/2 and HTTP/3</a></li>
+<li><a href="#grpc">gRPC</a></li>
+<li><a href="#graphql">GraphQL</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

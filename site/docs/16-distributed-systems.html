@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Distributed systems · Dovy documentation</title>
+<meta name="description" content="A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. Remote calls return Results, so a lost node is an error the code handles, and every distributed feature can be tested inside one proc…">
+<link rel="canonical" href="https://dovy.cc/docs/16-distributed-systems.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Distributed systems">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Distributed systems · Dovy documentation">
+<meta property="og:description" content="A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. Remote calls return Results, so a lost node is an error the code handles, and every distributed feature can be tested inside one proc…">
+<meta property="og:url" content="https://dovy.cc/docs/16-distributed-systems.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Distributed systems",
+  "description": "A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. Remote calls return Results, so a lost node is an error the code handles, and every distributed feature can be tested inside one proc…",
+  "url": "https://dovy.cc/docs/16-distributed-systems.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Distributed systems", "item": "https://dovy.cc/docs/16-distributed-systems.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="16-distributed-systems.html" aria-current="page">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Distributed systems</h1>
+<p class="hero-lead">A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. Remote calls return <code>Result</code>s, so a lost node is an error the code handles, and every distributed feature can be tested inside one process with a deterministic simulator.</p>
+</header>
+<h2 id="joining-a-cluster">Joining a cluster</h2>
+<p><code>cluster.join(ClusterConfig(...))</code> starts a node and joins the others through seed addresses. Membership is kept by gossip with failure detection: a node that stops answering is declared lost on every side, and comes back as a new node.</p>
+<h2 id="remote-tasks">Remote tasks</h2>
+<p><code>on.run(node) { }</code> runs a block on another node and gives its value back as a <code>Result</code>. What the block captures is copied there, and the block reads that node's own state, such as its disk. A failure in the block comes back as <code>Failed</code>, a lost node as <code>NodeLost</code>, and the task stops when its caller stops waiting.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Shard(pub name: String, pub values: List&lt;Int&gt;)
+
+fun analyse(shard: Shard): Int = shard.values.fold(0) { sum, v -&gt; sum + v * v }
+
+let shard = Shard("s1", [1, 2, 3])
+print(a.run(b.node) { analyse(shard) })                    // Ok(14)
+let factor = 10
+print(a.run(c.node) { shard.values.map { it * factor } })  // Ok([10, 20, 30])</code></pre></div>
+<p>Placements choose where work runs: <code>cluster.any</code> goes round the live members, <code>cluster.least(load)</code> picks the least loaded, <code>cluster.owner(key)</code> the node that owns a key (the same answer from every node), and <code>cluster.on(node)</code> one node while it is live.</p>
+<h2 id="remote-and-sharded-objects">Remote and sharded objects</h2>
+<p>A <code>shared class</code> published on one node is found from the others by name, and its methods are called through a <code>Remote&lt;T&gt;</code> as if it were local, each call returning a <code>Result</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let book = OrderBook()
+cluster.publish(b, "orders", book)
+
+let fromA: Remote&lt;OrderBook&gt; = cluster.lookup&lt;OrderBook&gt;(a, "orders").ok() ?? fail("lookup")
+print(fromA.place(Order("apple", 3)))      // Ok(1)</code></pre></div>
+<p>Sharded objects go further: one object per key, created on first use on the node that owns the key by rendezvous hashing, and moved when the membership changes.</p>
+<h2 id="channels-across-machines">Channels across machines</h2>
+<p>A channel owned by one node can have ends on the others. A producer on another node waits while the owner's buffer is full, items from one producer arrive in order, and <code>select</code> waits on remote ends as on local ones.</p>
+<h2 id="replicated-state">Replicated state</h2>
+<p>For state that must survive the loss of a node, a replicated object applies commands in the same order on every replica through Raft consensus: a read from any node sees every command applied before it, logs are compacted, and when the leader's node leaves, the others elect a new one and keep the state. Leases and fencing tokens keep a lost leader from writing after it was replaced.</p>
+<h2 id="testing-a-cluster">Testing a cluster</h2>
+<p><code>cluster.simulate(nodes = 5)</code> runs a whole cluster inside one process over a simulated network. It loses, delays and reorders messages, cuts the network in two, crashes nodes (each with a disk of its own that keeps only what was synced) and skews their clocks. A run is decided by its seed, so a failure found once can be replayed.</p>
+<h2 id="rolling-upgrades">Rolling upgrades</h2>
+<p><code>dovy build --cluster-manifest</code> writes the remote methods and tasks of a build, with the shapes of the values they send. <code>dovy cluster check old new</code> compares two builds and reports what they would not agree on, before a rolling upgrade puts them side by side.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="15-interoperability.html"><small>Previous</small>Interoperability: Python and C</a><a class="next" href="17-security.html"><small>Next</small>Security and cryptography</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#joining-a-cluster">Joining a cluster</a></li>
+<li><a href="#remote-tasks">Remote tasks</a></li>
+<li><a href="#remote-and-sharded-objects">Remote and sharded objects</a></li>
+<li><a href="#channels-across-machines">Channels across machines</a></li>
+<li><a href="#replicated-state">Replicated state</a></li>
+<li><a href="#testing-a-cluster">Testing a cluster</a></li>
+<li><a href="#rolling-upgrades">Rolling upgrades</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

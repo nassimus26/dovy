@@ -310,7 +310,7 @@ pub shared class RemoteTask(pub node: Node) {
 }
 
 // Sends remote task `task` to `node` and parks until the reply.
-fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>, seen: RemoteTask? = null): Result<Bytes, RemoteError> {
+internal fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>, seen: RemoteTask? = null): Result<Bytes, RemoteError> {
     on.agrees(node, "task $task(")?
     let token = on.newTaskToken()
     on.leaseOut(node, token)
@@ -437,6 +437,7 @@ internal class TaskCount(on: Cluster, token: String) : Closeable {
 // Runs the remote task the payload names on this node: the compiler adds
 // an arm for each `on.run(node) { ... }` of the build.
 internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = match id {
+    "__pipeline" -> runPipeline(args)
     else -> Err("gone:$id")
 }
 

@@ -314,37 +314,7 @@ impl BodyCk<'_> {
             );
             return self.error_expr(range);
         };
-        let mut ok = true;
-        let mut decls = String::new();
-        let mut sent = Vec::new();
-        for (i, c) in captures.iter().enumerate() {
-            let local = self.body.locals[c.0 as usize].clone();
-            if local.is_self || !crate::derive::transferable(&self.cx.hir, local.ty) {
-                let what = if local.is_self { "`self`".to_string() } else { format!("`{}`", local.name) };
-                self.error_help(
-                    text.text_range(),
-                    format!("a remote task cannot capture {what}: its type cannot cross machines"),
-                    "a remote task copies what it captures to the other node: capture values of the types of 29.3",
-                );
-                ok = false;
-                continue;
-            }
-            if local.mutable {
-                self.error_help(
-                    text.text_range(),
-                    format!("a remote task cannot capture `{}`, a `var`", local.name),
-                    format!(
-                        "the task gets a copy, which the `var` would not follow: `let copy = {}` first",
-                        local.name
-                    ),
-                );
-                ok = false;
-                continue;
-            }
-            let t = self.show(local.ty);
-            decls.push_str(&format!("    let {}: {t} = {bind}.decodeArg<{t}>(__args[{i}])?\n", local.name));
-            sent.push((*c, local.ty));
-        }
+        let (mut ok, decls, sent) = self.task_captures(&text, &captures, &bind);
         if let Some(t) = item
             && !crate::derive::transferable(&self.cx.hir, t)
         {
@@ -389,61 +359,9 @@ impl BodyCk<'_> {
             "fun __remoteTask_{key}(__args: List<Bytes>): Result<Bytes, String> {{\n    if __args.count != {takes} {{\n        return Err(\"incompatible: the task takes {takes} values\")\n    }}\n{decls}    let __body: {sig} = {}\n{finish}}}\n",
             text.text()
         );
-        let parse = dovy_syntax::parse(&source);
-        let Some(decl) = parse.tree().decls().find(|d| d.kind() == dovy_syntax::SyntaxKind::FUN_DECL) else {
-            return self.error_expr(range);
-        };
-        let scope = std::mem::take(&mut self.cx.scope);
-        let entry = crate::collect::fun_signature(
-            self.cx,
-            self.file,
-            &decl,
-            format!("__remoteTask_{key}"),
-            crate::FuncKind::Free,
-            None,
-            false,
-        );
-        self.cx.scope = scope;
-        let Some(entry) = entry else { return self.error_expr(range) };
-        self.cx.sources[entry.0 as usize] =
-            crate::collect::Source::Generated { file: self.file, node: decl, at: range };
-        self.cx.hir.funcs[entry.0 as usize].span.range = range;
-        self.cx.remote_tasks.push((key.clone(), entry));
-        let captured = sent.iter().map(|(c, t)| (self.body.locals[c.0 as usize].name.clone(), *t)).collect();
-        let span = crate::Span { file: self.file, range };
-        self.cx.hir.remote_tasks.push(crate::RemoteTask { key: key.clone(), entry, captures: captured, ret, span });
-        let before = self.cx.diags.len();
-        super::ensure_body(self.cx, entry);
-        if self.cx.diags.len() > before {
-            return self.error_expr(range);
-        }
-        // The caller's side: the captured values, encoded.
-        let bytes = self.cx.hir.funcs[encode.0 as usize].ret;
-        let mut encoded = Vec::new();
-        for (c, ty) in sent {
-            let e = self.alloc(ExprKind::Local(c), ty, range);
-            let call = match self.expand(encode, &[ty], range) {
-                Some(Some(x)) => ExprKind::Call {
-                    func: x,
-                    receiver: None,
-                    args: vec![(0, e)],
-                    defaults: Vec::new(),
-                    targs: Vec::new(),
-                },
-                Some(None) => return self.error_expr(range),
-                None => ExprKind::Call {
-                    func: encode,
-                    receiver: None,
-                    args: vec![(0, e)],
-                    defaults: Vec::new(),
-                    targs: vec![ty],
-                },
-            };
-            encoded.push(self.alloc(call, bytes, range));
-        }
-        let Some(list) = self.cx.hir.list else { return self.error_expr(range) };
-        let list_ty = self.cx.hir.app(list, vec![bytes]);
-        let list = self.alloc(ExprKind::ListLit(encoded), list_ty, range);
+        let Some(entry) = self.task_entry(&key, &source, &sent, ret, range) else { return self.error_expr(range) };
+        _ = entry;
+        let Some(list) = self.encoded_captures(encode, sent, range) else { return self.error_expr(range) };
         let key = self.alloc(ExprKind::Lit(Lit::Str(key)), Ty::Str, range);
         let ty = self.ty(call);
         let mut args = vec![(0, recv)];
@@ -475,6 +393,375 @@ impl BodyCk<'_> {
         };
         self.alloc(kind, ty, range)
     }
+}
+
+impl BodyCk<'_> {
+    /// The values a remote block captures: the lines of its entry point
+    /// that decode them, and the locals to send. Reports captures that
+    /// cannot cross machines or are `var`s.
+    fn task_captures(
+        &mut self,
+        text: &SyntaxNode,
+        captures: &[LocalId],
+        bind: &str,
+    ) -> (bool, String, Vec<(LocalId, Ty)>) {
+        let mut ok = true;
+        let mut decls = String::new();
+        let mut sent = Vec::new();
+        for (i, c) in captures.iter().enumerate() {
+            let local = self.body.locals[c.0 as usize].clone();
+            if local.is_self || !crate::derive::transferable(&self.cx.hir, local.ty) {
+                let what = if local.is_self { "`self`".to_string() } else { format!("`{}`", local.name) };
+                self.error_help(
+                    text.text_range(),
+                    format!("a remote task cannot capture {what}: its type cannot cross machines"),
+                    "a remote task copies what it captures to the other node: capture values of the types of 29.3",
+                );
+                ok = false;
+                continue;
+            }
+            if local.mutable {
+                self.error_help(
+                    text.text_range(),
+                    format!("a remote task cannot capture `{}`, a `var`", local.name),
+                    format!(
+                        "the task gets a copy, which the `var` would not follow: `let copy = {}` first",
+                        local.name
+                    ),
+                );
+                ok = false;
+                continue;
+            }
+            let t = self.show(local.ty);
+            decls.push_str(&format!("    let {}: {t} = {bind}.decodeArg<{t}>(__args[{i}])?\n", local.name));
+            sent.push((*c, local.ty));
+        }
+        (ok, decls, sent)
+    }
+
+    /// Declares and checks the entry point `__remoteTask_{key}` written in
+    /// `source`, the same on every node of the build.
+    fn task_entry(
+        &mut self,
+        key: &str,
+        source: &str,
+        sent: &[(LocalId, Ty)],
+        ret: Ty,
+        range: TextRange,
+    ) -> Option<FuncId> {
+        let parse = dovy_syntax::parse(source);
+        let decl = parse.tree().decls().find(|d| d.kind() == dovy_syntax::SyntaxKind::FUN_DECL)?;
+        let scope = std::mem::take(&mut self.cx.scope);
+        let entry = crate::collect::fun_signature(
+            self.cx,
+            self.file,
+            &decl,
+            format!("__remoteTask_{key}"),
+            crate::FuncKind::Free,
+            None,
+            false,
+        );
+        self.cx.scope = scope;
+        let entry = entry?;
+        self.cx.sources[entry.0 as usize] =
+            crate::collect::Source::Generated { file: self.file, node: decl, at: range };
+        self.cx.hir.funcs[entry.0 as usize].span.range = range;
+        self.cx.remote_tasks.push((key.to_string(), entry));
+        let captured = sent.iter().map(|(c, t)| (self.body.locals[c.0 as usize].name.clone(), *t)).collect();
+        let span = crate::Span { file: self.file, range };
+        self.cx.hir.remote_tasks.push(crate::RemoteTask { key: key.to_string(), entry, captures: captured, ret, span });
+        let before = self.cx.diags.len();
+        super::ensure_body(self.cx, entry);
+        if self.cx.diags.len() > before {
+            return None;
+        }
+        Some(entry)
+    }
+
+    /// The caller's side of a remote block: its captured values, encoded,
+    /// as a `List<Bytes>`.
+    fn encoded_captures(&mut self, encode: FuncId, sent: Vec<(LocalId, Ty)>, range: TextRange) -> Option<ExprId> {
+        let bytes = self.cx.hir.funcs[encode.0 as usize].ret;
+        let mut encoded = Vec::new();
+        for (c, ty) in sent {
+            let e = self.alloc(ExprKind::Local(c), ty, range);
+            let call = match self.expand(encode, &[ty], range) {
+                Some(Some(x)) => ExprKind::Call {
+                    func: x,
+                    receiver: None,
+                    args: vec![(0, e)],
+                    defaults: Vec::new(),
+                    targs: Vec::new(),
+                },
+                Some(None) => return None,
+                None => ExprKind::Call {
+                    func: encode,
+                    receiver: None,
+                    args: vec![(0, e)],
+                    defaults: Vec::new(),
+                    targs: vec![ty],
+                },
+            };
+            encoded.push(self.alloc(call, bytes, range));
+        }
+        let list = self.cx.hir.list?;
+        let list_ty = self.cx.hir.app(list, vec![bytes]);
+        Some(self.alloc(ExprKind::ListLit(encoded), list_ty, range))
+    }
+
+    /// Whether `ty` is the cluster's `Distributed<T>`.
+    pub(super) fn is_distributed(&self, ty: Ty) -> bool {
+        self.is_cluster_adt(ty, "Distributed")
+    }
+
+    /// Whether `ty` is the type `name` of the `cluster` package.
+    pub(super) fn is_cluster_adt(&self, ty: Ty, name: &str) -> bool {
+        let Some(c) = self.cluster_adt(name) else { return false };
+        self.cx.hir.adt_of(ty).is_some_and(|(a, _)| a == c)
+    }
+
+    fn cluster_adt(&self, name: &str) -> Option<crate::AdtId> {
+        let pkg = self.cx.pkgs.names.iter().position(|n| n == "std.cluster")?;
+        match self.cx.pkgs.items[pkg].get(name).copied() {
+            Some(Item::Adt(c)) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// `d.collect()` and `d.count()` of a distributed collection: calls of
+    /// `collectRemote` and `countRemote`, free functions, which may decode
+    /// the elements of a type parameter where a method cannot.
+    pub(super) fn distributed_terminal(
+        &mut self,
+        recv: ExprId,
+        f: FuncId,
+        method: &str,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        let reported = self.cx.diags.len();
+        let call = self.finish_call(f, Some(recv), args, range, expect);
+        if self.cx.diags.len() > reported {
+            return self.error_expr(range);
+        }
+        let Some(elem) = self.cx.hir.adt_of(self.ty(recv)).and_then(|(_, a)| a.first().copied()) else {
+            return self.error_expr(range);
+        };
+        let pkg = self.cx.pkgs.names.iter().position(|n| n == "std.cluster");
+        let name = match method {
+            "count" => "countRemote",
+            "join" => "joinRemote",
+            _ => "collectRemote",
+        };
+        let Some(Item::Func(func)) = pkg.and_then(|p| self.cx.pkgs.items[p].get(name).copied()) else {
+            return self.error_expr(range);
+        };
+        let ty = self.ty(call);
+        let mut args = vec![(0, recv)];
+        let mut targs = vec![elem];
+        // `left.join(right)` on `KeyedDistributed<K, A>` and `<K, B>`.
+        if method == "join" {
+            let ExprKind::Call { args: cargs, .. } = self.kind(call).clone() else { return call };
+            let Some(right) = cargs.iter().find(|(i, _)| *i == 0).map(|x| x.1) else { return call };
+            let recv_args = self.cx.hir.adt_of(self.ty(recv)).map(|(_, a)| a.to_vec()).unwrap_or_default();
+            let right_args = self.cx.hir.adt_of(self.ty(right)).map(|(_, a)| a.to_vec()).unwrap_or_default();
+            let ([k, a], [_, b]) = (recv_args.as_slice(), right_args.as_slice()) else { return self.error_expr(range) };
+            targs = vec![*k, *a, *b];
+            args.push((1, right));
+        }
+        let kind = match self.expand(func, &targs, range) {
+            Some(Some(x)) => ExprKind::Call { func: x, receiver: None, args, defaults: Vec::new(), targs: Vec::new() },
+            Some(None) => return self.error_expr(range),
+            None => ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs },
+        };
+        self.alloc(kind, ty, range)
+    }
+
+    /// A stage of a distributed collection (chapter 29.10), such as
+    /// `d.map { ... }`: the block becomes an entry point of the build that
+    /// decodes a partition and the captured values, runs the stage over
+    /// the partition as on a list and encodes the result; the call adds
+    /// the entry point and the captured values to the job. Whether the
+    /// stage is free of effects, so that a lost partition may run again,
+    /// is written in after the effects pass.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn distributed_stage(
+        &mut self,
+        recv: ExprId,
+        f: FuncId,
+        method: &str,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        let written = self.extra_arg.clone();
+        let reported = self.cx.diags.len();
+        let call = self.finish_call(f, Some(recv), args, range, expect);
+        if self.cx.diags.len() > reported {
+            return self.error_expr(range);
+        }
+        let ExprKind::Call { args: cargs, .. } = self.kind(call).clone() else { return call };
+        let Some(mut block) = cargs.iter().find(|(i, _)| *i == 0).map(|x| x.1) else { return call };
+        let given = block;
+        while let ExprKind::Lift(e) | ExprKind::Upcast(e) = self.kind(block) {
+            block = *e;
+        }
+        let (Some(text), ExprKind::Lambda { captures, .. }) = (written, self.kind(block).clone()) else {
+            self.error_help(
+                name_range,
+                format!("the work of a distributed `{method}` is written at the call"),
+                format!("give it as a trailing block: `.{method} {{ ... }}`"),
+            );
+            return self.error_expr(range);
+        };
+        let Some(elem) = self.cx.hir.adt_of(self.ty(recv)).and_then(|(_, a)| a.first().copied()) else {
+            return self.error_expr(range);
+        };
+        let Some((_, block_ret)) = self.cx.hir.fn_of(self.ty(block)).map(|(p, r)| (p.to_vec(), r)) else {
+            return self.error_expr(range);
+        };
+        if block_ret == Ty::Error || elem == Ty::Error {
+            return self.error_expr(range);
+        }
+        let pkg = self.cx.pkgs.names.iter().position(|n| n == "std.cluster");
+        let items = pkg.map(|p| &self.cx.pkgs.items[p]);
+        let fun = |n: &str| match items.and_then(|i| i.get(n).copied()) {
+            Some(Item::Func(f)) => Some(f),
+            _ => None,
+        };
+        let (Some(encode), Some(stage), Some(group), Some(reduce), Some(sort), Some(keyed)) = (
+            fun("encodeArg"),
+            fun("stageRemote"),
+            fun("groupRemote"),
+            fun("reduceRemote"),
+            fun("sortRemote"),
+            fun("keyRemote"),
+        ) else {
+            return self.error_expr(range);
+        };
+        let Some(bind) = crate::web::alias(self.cx, self.file, "std.cluster") else {
+            self.error_help(
+                range,
+                "a distributed stage needs the `cluster` package itself",
+                "add `import cluster` to this file",
+            );
+            return self.error_expr(range);
+        };
+        let (mut ok, decls, sent) = self.task_captures(&text, &captures, &bind);
+        // What crosses machines: the elements, and what the block gives.
+        let out = match method {
+            "map" => Some(block_ret),
+            "flatMap" => self.cx.hir.adt_of(block_ret).and_then(|(_, a)| a.first().copied()),
+            "groupBy" | "keyBy" => Some(block_ret),
+            _ => Some(elem),
+        };
+        let Some(out) = out else { return self.error_expr(range) };
+        for t in [elem, out] {
+            if !crate::derive::transferable(&self.cx.hir, t) {
+                let shown = self.show(t);
+                self.error_help(
+                    text.text_range(),
+                    format!("a distributed collection cannot send `{shown}` values: they cannot cross machines"),
+                    "work on values of the types of 29.3",
+                );
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            return self.error_expr(range);
+        }
+        let key = format!("t{}", self.cx.remote_tasks.len());
+        let t = self.show(elem);
+        // The values the stages make (`Group`, `Keyed`, `Joined`) are written
+        // through the package where this file does not import them by name.
+        let mut t = t;
+        for name in ["Group", "Keyed", "Joined"] {
+            let named = self.cx.pkgs.imports[self.file]
+                .iter()
+                .any(|i| matches!(i.kind, crate::packages::ImportKind::Name) && i.bind == name);
+            if !named {
+                t = qualify(&t, name, &bind);
+            }
+        }
+        let n = sent.len();
+        let body = text.text();
+        let op = match method {
+            "map" => format!("__part.map({body})"),
+            "filter" => format!("__part.filter({body})"),
+            "flatMap" => format!("__part.flatMap({body})"),
+            "groupBy" => format!("{bind}.groupPart(__part, {body})"),
+            "keyBy" => format!("{bind}.keyPart(__part, {body})"),
+            "sortBy" => format!("__part.sortedBy({body})"),
+            _ => format!("{bind}.oneOrNone(__part.reduce({body}))"),
+        };
+        let source = format!(
+            "fun __remoteTask_{key}(__args: List<Bytes>): Result<Bytes, String> {{\n    if __args.count != {} {{\n        return Err(\"incompatible: the stage takes {} values\")\n    }}\n{decls}    let __part = {bind}.decodeArg<List<{t}>>(__args[{n}])?\n    let __out = {op}\n    return Ok({bind}.encodeArg(__out))\n}}\n",
+            n + 1,
+            n + 1
+        );
+        // The element type of what the entry point gives.
+        let sent_elem = match method {
+            "reduce" | "sortBy" | "filter" => elem,
+            "keyBy" => match self.cluster_adt("Keyed") {
+                Some(k) => self.cx.hir.app(k, vec![block_ret, elem]),
+                None => return self.error_expr(range),
+            },
+            _ => self.cx.hir.adt_of(self.ty(call)).and_then(|(_, a)| a.first().copied()).unwrap_or(out),
+        };
+        let list_ty = match self.cx.hir.list {
+            Some(l) => self.cx.hir.app(l, vec![sent_elem]),
+            None => return self.error_expr(range),
+        };
+        let Some(entry) = self.task_entry(&key, &source, &sent, list_ty, range) else { return self.error_expr(range) };
+        let Some(list) = self.encoded_captures(encode, sent, range) else { return self.error_expr(range) };
+        let key = self.alloc(ExprKind::Lit(Lit::Str(key)), Ty::Str, range);
+        let pure = self.alloc(ExprKind::Lit(Lit::Bool(false)), Ty::Bool, range);
+        self.cx.hir.distributed_stages.push((self.func, pure, entry));
+        let ty = self.ty(call);
+        let mut args = vec![(0, recv), (1, key), (2, list), (3, pure)];
+        let (func, targs) = match method {
+            "groupBy" => (group, vec![elem, out]),
+            "keyBy" => (keyed, vec![elem, block_ret]),
+            "sortBy" => {
+                args.push((4, given));
+                (sort, vec![elem, block_ret])
+            }
+            "reduce" => {
+                args.push((4, given));
+                (reduce, vec![elem])
+            }
+            _ => (stage, vec![elem, out]),
+        };
+        let kind = match self.expand(func, &targs, range) {
+            Some(Some(x)) => ExprKind::Call { func: x, receiver: None, args, defaults: Vec::new(), targs: Vec::new() },
+            Some(None) => return self.error_expr(range),
+            None => ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs },
+        };
+        self.alloc(kind, ty, range)
+    }
+}
+
+/// `text` with each type named `name` written `bind.name`.
+fn qualify(text: &str, name: &str, bind: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(name) {
+        let before = rest[..at].chars().last();
+        let after = rest[at + name.len()..].chars().next();
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.');
+        out.push_str(&rest[..at]);
+        if !word(before) && !after.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            out.push_str(bind);
+            out.push('.');
+        }
+        out.push_str(name);
+        rest = &rest[at + name.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The body of `cluster.runTask`, which runs a remote task sent to this

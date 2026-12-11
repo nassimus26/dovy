@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sequences over time and the try forms of their stages (chapter 28.7):
+// windowed, throttle, debounce, sample, combineLatest, tryMapConcurrent,
+// tryMapUnordered and tryFilter.
+
+// Steps of 2 ms, so the margins hold on a loaded machine.
+fun ms(n: Int): Duration = Duration(n * 2000000)
+
+// Elements at the given times from the start, in steps of 2 ms (`ms`).
+fun timed(at: List<Int>): Seq<Int> = Seq.produce { out ->
+    var last = 0
+    for t in at {
+        sleep(ms(t - last))
+        last = t
+        out.emit(t)
+    }
+}
+
+fun check(n: Int): Result<Int, String> = if n % 3 == 0 { Err("bad $n") } else { Ok(n * 10) }
+
+fun even(x: Int): Result<Bool, String> = if x > 4 { Err("big $x") } else { Ok(x % 2 == 0) }
+
+fun main() {
+    print(timed([0, 10, 20, 300, 310, 700]).windowed(ms(150)).toList())
+    print(timed([0, 10, 20, 300, 310, 700]).throttle(ms(150)).toList())
+    print(timed([0, 10, 20, 300, 310, 700]).debounce(ms(150)).toList())
+    print(timed([0, 10, 120, 450, 460]).sample(ms(200)).toList())
+
+    let letters = Seq<String>.produce { out ->
+        sleep(ms(50))
+        out.emit("a")
+        sleep(ms(200))
+        out.emit("b")
+    }
+    let combined = timed([0, 100, 400]).combineLatest(letters) { n, s -> "$s$n" }.toList()
+    print(combined)
+
+    print(Seq.of([1, 2, 4, 5]).tryMapConcurrent(2) { check(it) }.toList())
+    print(Seq.of([1, 2, 3, 4]).tryMapConcurrent(2) { check(it) }.toList())
+    print(Seq.of([1, 2, 4]).tryMapUnordered(2) { check(it) }.toList().ok()?.sorted())
+    print(Seq.of([1, 2, 4, 5]).tryFilter { even(it) }.toList())
+    print(Seq.of([1, 2, 4]).tryFilter { even(it) }.toList())
+}

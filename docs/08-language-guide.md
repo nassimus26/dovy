@@ -1,0 +1,272 @@
+# Language guide
+
+This guide is a compact tour of the whole language, for readers who already program. Every program on this page is run against the compiler by the documentation's tests. The [tutorials](../tutorials/README.md) teach the same things step by step, and the [specification](../SPEC.md) gives the exact rules.
+
+## Values, variables and types
+
+`let` names a value that does not change and `var` a variable. Types are inferred, and written after a colon when you want them.
+
+```kotlin dovy
+fun main() {
+    let name = "Ada"
+    var visits = 1
+    visits += 1
+    let ratio: f64 = 2.0 / 3.0
+    let big: Int = 9_000_000_000
+    let small = i8(100)
+    print("$name visited $visits times, ratio ${ratio > 0.6}, $big, $small")
+    print("${name.byteCount} bytes, upper ${name.upper()}")
+}
+```
+
+```text
+Ada visited 2 times, ratio true, 9000000000, 100
+3 bytes, upper ADA
+```
+
+- Integers are `Int` (64 bits), `i8` to `i64`, `u8` to `u64`; floats are `f64`, `f32`, `f16` and `bf16`.
+- Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
+- `String` is UTF-8; `"$x"` and `"${expr}"` interpolate.
+
+## Functions
+
+Functions take named and default arguments, and a function of one expression is written with `=`.
+
+```kotlin dovy
+fun area(width: f64, height: f64 = 1.0): f64 = width * height
+
+fun greet(name: String, greeting: String = "Hello"): String {
+    return "$greeting, $name"
+}
+
+fun main() {
+    print(area(3.0))
+    print(area(2.0, height = 5.0))
+    print(greet("Bob", greeting = "Hi"))
+}
+```
+
+```text
+3
+10
+Hi, Bob
+```
+
+`if` and `match` are expressions, `for` walks ranges and collections, and `while` loops.
+
+## Classes, values and enums
+
+A `value` is copied like a number and compared by its fields. A `class` is shared by reference. An `enum` lists cases, which can carry data, and `match` must cover every case.
+
+```kotlin dovy
+value Point(pub x: Int, pub y: Int)
+
+class Counter(pub var count: Int = 0) {
+    pub fun bump() {
+        count += 1
+    }
+}
+
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+fun area(s: Shape): f64 = match s {
+    Circle(r) -> 3.0 * r * r
+    Rect(w, h) -> w * h
+}
+
+fun main() {
+    let a = Point(1, 2)
+    print(a == Point(1, 2))
+    let c = Counter()
+    let same = c
+    same.bump()
+    print(c.count)
+    print(area(Shape.Rect(2.0, 3.0)) + area(Shape.Circle(1.0)))
+}
+```
+
+```text
+true
+1
+9
+```
+
+Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`.
+
+## Nullable types and errors
+
+`T?` may be `null`. `?.` reads through it and `??` gives a fallback. Errors are values of `Result<T, E>`, and `?` returns the error to the caller.
+
+```kotlin dovy
+value BadPort(text: String) : Error {
+    get message = "not a port: $text"
+}
+
+fun parsePort(text: String): Result<Int, BadPort> {
+    let n = text.toInt() ?? return Err(BadPort(text))
+    if n < 1 or n > 65535 {
+        return Err(BadPort(text))
+    }
+    return Ok(n)
+}
+
+fun config(): Result<Int, BadPort> {
+    let port = parsePort("8080")?
+    return Ok(port + 1)
+}
+
+fun main() {
+    let nick: String? = null
+    print(nick?.upper() ?? "no nickname")
+    print(config())
+    print(parsePort("http"))
+    print(parsePort("99999").ok() ?? 80)
+}
+```
+
+```text
+no nickname
+Ok(8081)
+Err(BadPort(text=http))
+80
+```
+
+A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler.
+
+## Traits and generics
+
+A trait declares what a type can do. Generic functions and types are compiled once per type they are used with, so they cost nothing at run time. `any Trait` is a value of any type that implements it.
+
+```kotlin dovy
+trait Shape {
+    fun area(): f64
+    fun describe(): String = "a shape of area ${area()}"
+}
+
+value Square(side: f64) : Shape {
+    pub fun area(): f64 = side * side
+}
+
+value Circle(r: f64) : Shape {
+    pub fun area(): f64 = 3.0 * r * r
+}
+
+fun largest<T: Shape>(shapes: List<T>): f64 = shapes.fold(0.0) { best, s -> if s.area() > best { s.area() } else { best } }
+
+fun main() {
+    let mixed: List<any Shape> = [Square(2.0), Circle(1.0)]
+    for s in mixed {
+        print(s.describe())
+    }
+    print(largest([Square(1.0), Square(3.0)]))
+}
+```
+
+```text
+a shape of area 4
+a shape of area 3
+9
+```
+
+## Closures and collections
+
+Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter.
+
+```kotlin dovy
+fun main() {
+    let prices = [12, 5, 30, 8]
+    let cheap = prices.filter { it < 10 }
+    let doubled = prices.map { p -> p * 2 }
+    print("$cheap $doubled ${prices.fold(0) { a, b -> a + b }}")
+    let stock = ["apples": 3, "pears": 0]
+    for (fruit, n) in stock {
+        print("$fruit: $n")
+    }
+    print(stock["kiwis"] ?? 0)
+    var seen = Set<String>()
+    seen.add("a")
+    seen.add("a")
+    print(seen.count)
+}
+```
+
+```text
+[5, 8] [24, 10, 60, 16] 55
+apples: 3
+pears: 0
+0
+1
+```
+
+`List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](04-collections.md) lists the others.
+
+## Tuples, extensions and operators
+
+```kotlin dovy
+value V(a: f64, b: f64) : Add {
+    pub fun add(other: V): V = V(a + other.a, b + other.b)
+}
+
+fun divmod(a: Int, b: Int): (Int, Int) = (a / b, a % b)
+
+fun String.shout(): String = self + "!"
+
+fun main() {
+    let (q, r) = divmod(17, 5)
+    print("$q $r")
+    print("hi".shout())
+    print(V(1.0, 2.0) + V(3.0, 4.0))
+}
+```
+
+```text
+3 2
+hi!
+V(a=4, b=6)
+```
+
+- **Extensions** add functions and properties to any type, including built-in ones; `extend T : Trait { }` implements a trait for a type you did not write.
+- **Operators** come from traits: `Add`, `Mul` and the others, and one type can implement `Mul<f64, V>` beside `Mul` to take another right operand.
+
+## Compile-time code
+
+`const` values and `comptime` blocks run in the compiler, and generic functions can look at their types' fields with `comptime for`. That is how JSON, validation and the database mapping are generated, with no run-time reflection.
+
+```kotlin dovy
+value Customer(pub id: Int, pub name: String)
+
+fun fieldNames<T>(): String {
+    var out = "${T.name}:"
+    comptime for f in T.fields {
+        out = out + " " + f.name
+    }
+    out
+}
+
+fun fib(n: Int): Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+const FIB = fib(20)
+
+fun main() {
+    print(fieldNames<Customer>())
+    print(FIB)
+}
+```
+
+```text
+Customer: id name
+6765
+```
+
+Annotations such as `@Data`, `@Builder` and your own `annotation` declarations attach information that compile-time code reads.
+
+## Memory
+
+There is no garbage collector to pause the program, and no borrow checker. Values are reference counted, the compiler removes most of the counting, and a cycle collector reclaims cycles. `weak var` breaks a cycle by design. The [memory model](02-memory-model.md) explains the details.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.

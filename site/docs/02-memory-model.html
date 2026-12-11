@@ -6,6 +6,8 @@
 <title>Memory without a garbage collector · Dovy documentation</title>
 <meta name="description" content="This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular. It is a guide, not the specification: the normative rules are in chapter 10, 3.4, 9.7 and chapter 11.">
 <link rel="canonical" href="https://dovy.cc/docs/02-memory-model.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Memory without a garbage collector">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Memory without a garbage collector · Dovy documentation">
@@ -55,9 +57,49 @@
     </div>
   </nav>
 </header>
-<main class="doc wrap">
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html" aria-current="page">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Memory without a garbage collector</h1>
-<p>This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular. It is a guide, not the specification: the normative rules are in <a href="https://github.com/nassimus26/dovy/blob/main/spec/10-memory.md">chapter 10</a>, <a href="https://github.com/nassimus26/dovy/blob/main/spec/03-bindings-and-functions.md#34-parameters-and-arguments">3.4</a>, <a href="https://github.com/nassimus26/dovy/blob/main/spec/09-errors.md#97-deterministic-cleanup">9.7</a> and <a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md">chapter 11</a>.</p>
+<p class="hero-lead">This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular. It is a guide, not the specification: the normative rules are in <a href="https://github.com/nassimus26/dovy/blob/main/spec/10-memory.md">chapter 10</a>, <a href="https://github.com/nassimus26/dovy/blob/main/spec/03-bindings-and-functions.md#34-parameters-and-arguments">3.4</a>, <a href="https://github.com/nassimus26/dovy/blob/main/spec/09-errors.md#97-deterministic-cleanup">9.7</a> and <a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md">chapter 11</a>.</p>
+</header>
 <h2 id="the-model-in-one-paragraph">The model in one paragraph</h2>
 <p>Dovy values (<code>value</code>, enums, tuples, numbers, and the buffers of strings and collections) are copied on assignment, stored inline, and never shared, so they need no garbage collection at all. Class instances live on the heap and are freed by <strong>reference counting</strong>, at the moment the last reference goes. The compiler removes most count updates (moves, borrowed parameters, reuse), and a <strong>per-fiber cycle collector</strong> frees the rare cycles that counting cannot. There are no pauses, no heap scans, and memory is returned as soon as it is no longer used.</p>
 <h2 id="why-not-a-borrow-checker">Why not a borrow checker</h2>
@@ -146,8 +188,22 @@
 <tr><td>Graphs, callbacks, shared mutable state</td><td>Need restructuring or <code>Rc&lt;RefCell&lt;_&gt;&gt;</code></td><td>Written directly</td></tr>
 <tr><td>Cost</td><td>Zero by construction</td><td>Near zero after optimization, and checked: hot loops must contain no count updates (27.4)</td></tr>
 </table></div>
-<nav class="pager"><a href="01-getting-started.html">← Getting started</a><a href="index.html">All</a><a href="03-building-by-module.html">Building by module →</a></nav>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="04-collections.html"><small>Previous</small>Collections</a><a class="next" href="05-dovy-for-python-developers.html"><small>Next</small>Dovy for Python developers</a></nav>
 </main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-model-in-one-paragraph">The model in one paragraph</a></li>
+<li><a href="#why-not-a-borrow-checker">Why not a borrow checker</a></li>
+<li><a href="#pattern-by-pattern">Pattern by pattern</a></li>
+<li><a href="#what-the-trade-buys">What the trade buys</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
 <footer class="foot">
   <div class="wrap foot-grid">
     <div>

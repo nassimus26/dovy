@@ -485,6 +485,12 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     /// The node `placement` chooses now, or null when none fits.
     pub fun pick(placement: any Placement): Node? = placement.pick(self)
 
+    /// `items` as a distributed collection of `partitions` parts, one per
+    /// live node by default, whose stages run on the nodes `placement`
+    /// picks (29.10).
+    pub fun distributed<T>(items: List<T>, partitions: Int = 0, placement: any Placement = any()): Distributed<T> =
+        distribute(self, items, partitions, placement)
+
     /// What `target` reports of its load, or null when it does not answer.
     pub fun loadOf(target: Node): LoadReport? {
         if target.id == node.id {
