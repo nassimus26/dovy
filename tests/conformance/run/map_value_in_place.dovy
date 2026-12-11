@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replacing the value of a key that is present changes only the value:
+// the key stays where it is, copies of the map made before keep theirs.
+
+class Box(pub var n: Int)
+
+fun counts(words: List<String>): Map<String, Int> {
+    var seen: Map<String, Int> = [:]
+    for w in words {
+        seen[w] = (seen[w] ?? 0) + 1
+    }
+    return seen
+}
+
+fun main() {
+    let words = "the cat and the dog and the bird".split(" ")
+    let seen = counts(words)
+    print(seen)
+
+    // Values that are counted themselves.
+    var names: Map<Int, String> = [:]
+    names[1] = "one"
+    names[2] = "two"
+    let before = names
+    names[1] = "uno" + "!"
+    names[2] = names[2] ?? "" + "?"
+    names[1] = "${names[1] ?? ""}${names.count}"
+    print(names)
+    print(before)
+
+    // Keys and values both counted, replaced many times.
+    var boxes: Map<String, Box> = [:]
+    var i = 0
+    while i < 100 {
+        let key = "k${i % 3}"
+        let old = boxes[key]
+        boxes[key] = Box((old?.n ?? 0) + i)
+        i += 1
+    }
+    print(boxes["k0"]?.n ?? -1)
+    print(boxes["k1"]?.n ?? -1)
+    print(boxes["k2"]?.n ?? -1)
+    print(boxes.count)
+
+    // A list of pairs as a value: nothing shared is changed.
+    var lists: Map<String, List<Int>> = [:]
+    lists["a"] = [1]
+    let kept = lists
+    lists["a"] = [1, 2]
+    print(lists)
+    print(kept)
+
+    // The pairs themselves.
+    var pairs: List<(String, Int)> = [("a", 1)]
+    let shared = pairs
+    pairs.__setSecond(0, 5)
+    print(pairs[0].1)
+    print(shared[0].1)
+}
