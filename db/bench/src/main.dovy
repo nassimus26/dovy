@@ -8,7 +8,9 @@
 // journal, `synchronous = full`). Run it with a release build:
 //
 //     dovy run --release -p dovydb_bench [scale]
+//     dovy run --release -p dovydb_bench cluster [scale]
 //
+// The second runs the cluster benchmarks of cluster.dovy instead.
 // `scale` multiplies the sizes (default 1).
 
 import fs
@@ -150,6 +152,10 @@ internal fun scanSum(db: Database): f64 {
 }
 
 fun main(args: List<String>) {
+    if args.count > 0 and args[0] == "cluster" {
+        clusterBench(if args.count > 1 { args[1].toInt() ?? 1 } else { 1 })
+        return
+    }
     let scale = if args.count > 0 { args[0].toInt() ?? 1 } else { 1 }
     let commits = 2000 * scale
     let rows = 100000 * scale

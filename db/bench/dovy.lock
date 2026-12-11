@@ -5,6 +5,10 @@ name     = "dovydb"
 source   = "path+/home/user/dovy/db/bench/../core"
 
 [[package]]
+name     = "dovydb_cluster"
+source   = "path+/home/user/dovy/db/bench/../cluster"
+
+[[package]]
 name     = "dovydb_documents"
 source   = "path+/home/user/dovy/db/sql/../documents"
 
