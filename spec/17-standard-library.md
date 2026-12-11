@@ -48,7 +48,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `graphql` | GraphQL servers with the schema derived from Dovy types, subscriptions over WebSocket, typed clients checked against a schema; [chapter 24](24-conveniences.md#graphql) |
 | `mail` | SMTP sending, MIME messages |
 | `objectstore` | Objects in S3 and the services that speak its protocol: put, get, list and delete, requests signed with AWS Signature Version 4 |
-| `parquet` | Apache Parquet files read and written in memory: flat schemas and LIST columns of primitives, the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (`parquet.decode<T>`, `parquet.encode`) |
+| `parquet` | Apache Parquet files read and written in memory: columns, groups (structs) and LIST columns of primitives, the dictionary, delta and byte-stream-split encodings, data pages of versions 1 and 2, Snappy, gzip and zstd; rows as values by field name (`parquet.decode<T>`, `parquet.encode`) |
 | `uuid` | UUID versions 4 and 7, parsing and formatting |
 | `i18n` | Message catalogues, plural rules, locale-aware formatting of numbers, dates and money |
 | `template` | Compiled, type-checked text and HTML templates |

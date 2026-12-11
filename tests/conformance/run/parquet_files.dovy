@@ -6,7 +6,8 @@
 // columns and the delta and byte-stream-split encodings; rows written by
 // `encode` come back equal from `decode`, by row group, with Snappy, gzip, zstd
 // or none. List columns (Parquet's LIST) are read and written, with
-// null lists, empty lists and null elements.
+// null lists, empty lists and null elements, and so are groups (structs):
+// a value of several fields, nullable or not, nested.
 
 import parquet
 import parquet.{Compression, Values}
@@ -28,6 +29,14 @@ value Word(id: Int, word: String, w: f64)
 
 value Listed(a: String?, e: List<Int>?)
 
+value Point(x: Int, y: f64?)
+
+value Address(city: String, at: Point?, zip: Int?)
+
+value Person(id: Int, name: String, home: Address?, work: Address)
+
+value Slim(id: Int, home: Address?)
+
 value Basket(id: Int, tags: List<String>, scores: List<Int?>?, weights: List<f64>)
 
 fun main() {
@@ -46,6 +55,7 @@ fun main() {
     print("${words.count} ${words[0]} ${words[19]}")
     roundTrips()
     lists()
+    groups()
     errors()
 }
 
@@ -108,6 +118,29 @@ fun lists() {
         print("lists $c ${back == baskets} ${parquet.info(bytes).orFail("info").fields.map { f -> "${f.name}:${f.repeated}:${f.optional}:${f.elementOptional}" }}")
     }
     print(baskets.take(6).map { b -> "${b.tags} ${b.scores}" }.join(", "))
+}
+
+fun groups() {
+    var people: List<Person> = []
+    var i = 0
+    while i < 300 {
+        let at: Point? = if i % 3 == 0 { null } else { Point(i, if i % 4 == 0 { null } else { f64(i) / 2.0 }) }
+        let home: Address? = if i % 5 == 0 { null } else { Address("c${i % 7}", at, if i % 2 == 0 { null } else { 75000 + i }) }
+        people.add(Person(i, "p$i", home, Address("w${i % 3}", Point(-i, 1.5), null)))
+        i += 1
+    }
+    for c in [Compression.Uncompressed, Compression.Zstd] {
+        let bytes = parquet.encode(people, c, 128)
+        let back: List<Person> = parquet.decode<Person>(bytes).orFail("groups")
+        print("groups $c ${back == people}")
+    }
+    let bytes = parquet.encode(people)
+    print(parquet.info(bytes).orFail("info").fields.map { f -> "${f.name}${f.groups}${if f.optional { "?" } else { "" }}" })
+    print(parquet.decode<Person>(bytes).orFail("people").take(4).map { p -> "${p.home}" }.join(", "))
+    let slim: List<Slim> = parquet.decode<Slim>(bytes).orFail("slim")
+    print("${slim.count} ${slim[1]}")
+    let t = parquet.read(bytes, ["home.at.y"]).orFail("one column")
+    print("${t.columns[0].levels.take(6)} ${t.columns[0].isNullGroup(0, 0)} ${t.columns[0].isNullGroup(3, 1)} ${t.columns[0].isNullGroup(1, 1)}")
 }
 
 fun errors() {

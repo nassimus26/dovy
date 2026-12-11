@@ -21,8 +21,9 @@ internal value Source(path: String, store: StoreAt?, parquet: Bool, shapes: List
 // How a field of `T` is made from a column: `steps` from the outside in
 // (NULLABLE, WRAP into a value of one field whose id is the next of
 // `wraps`, then the kind of the column's value), the names of an enum's
-// variants, and the field's default, encoded, when it has one.
-internal value FieldShape(column: String, id: Int, steps: List<Int>, wraps: List<Int>, variants: List<String>)
+// variants. A value of several fields read from a group of columns
+// (`column` its path) ends in STRUCT, and its `children` shapes follow it.
+internal value FieldShape(column: String, id: Int, steps: List<Int>, wraps: List<Int>, variants: List<String>, children: Int = 0)
 
 const NULLABLE: Int = 1
 const WRAP: Int = 2
@@ -34,8 +35,10 @@ const TEXT: Int = 14
 const BINARY: Int = 15
 const VARIANT: Int = 16
 const LIST: Int = 17
+const STRUCT: Int = 18
 
 class ShapeBuilder {
+    internal var children = 0
     internal var steps = List<Int>()
     internal var wraps = List<Int>()
     internal var variants = List<String>()
@@ -44,21 +47,39 @@ class ShapeBuilder {
 // The shape of `T`, a value whose fields are read from the columns of
 // their names.
 internal fun shapeOf<T>(): List<FieldShape> {
-    var out: List<FieldShape> = []
+    let out = Shapes()
     comptime if T.kind != Value {
         compileError("rows read from Parquet are values, and `${T.name}` is not one")
     } else {
-        comptime for f in T.fields {
-            let b = ShapeBuilder()
-            stepsOf<f.type>(b)
-            comptime if f.annotation<Id>() != null {
-                out.add(FieldShape(f.name, f.annotation<Id>()?.value ?? 0, b.steps, b.wraps, b.variants))
-            } else {
-                out.add(FieldShape(f.name, wireId(f.name), b.steps, b.wraps, b.variants))
-            }
-        }
+        fieldShapes<T>("", out)
     }
-    return out
+    return out.items
+}
+
+class Shapes {
+    internal var items = List<FieldShape>()
+}
+
+// The shapes of `T`'s fields, each followed by those of its group's.
+fun fieldShapes<T>(prefix: String, out: Shapes) {
+    comptime for f in T.fields {
+        let b = ShapeBuilder()
+        stepsOf<f.type>(b)
+        comptime if f.annotation<Id>() != null {
+            out.items.add(FieldShape("$prefix${f.name}", f.annotation<Id>()?.value ?? 0, b.steps, b.wraps, b.variants, b.children))
+        } else {
+            out.items.add(FieldShape("$prefix${f.name}", wireId(f.name), b.steps, b.wraps, b.variants, b.children))
+        }
+        groupShapes<f.type>("$prefix${f.name}.", out)
+    }
+}
+
+fun groupShapes<T>(prefix: String, out: Shapes) {
+    comptime if T.kind == Nullable {
+        groupShapes<T.inner>(prefix, out)
+    } else if T.kind == Value and T.fields.count > 1 {
+        fieldShapes<T>(prefix, out)
+    }
 }
 
 fun stepsOf<T>(b: ShapeBuilder) {
@@ -76,6 +97,9 @@ fun stepsOf<T>(b: ShapeBuilder) {
             }
             b.variants.add(v.name)
         }
+    } else if T.kind == Value and T.fields.count > 1 {
+        b.steps.add(STRUCT)
+        b.children = T.fields.count
     } else if T.kind == Value and T.fields.count == 1 {
         b.steps.add(WRAP)
         comptime for f in T.fields {
@@ -146,6 +170,9 @@ internal fun readSource(s: Source, chunk: Int): Result<List<Bytes>, String> {
     }
     var names: List<String> = []
     for shape in s.shapes {
+        if isGroup(shape) {
+            continue
+        }
         for f in info.fields {
             if f.name == shape.column and not names.contains(f.name) {
                 names.add(f.name)
@@ -158,8 +185,8 @@ internal fun readSource(s: Source, chunk: Int): Result<List<Bytes>, String> {
     }
     var columns: List<Column?> = []
     for shape in s.shapes {
-        let c = table.column(shape.column)
-        if c == null and shape.steps[0] != NULLABLE {
+        let c = if isGroup(shape) { null } else { table.column(shape.column) }
+        if c == null and shape.steps[0] != NULLABLE and not isGroup(shape) {
             return Err("${s.path} has no column `${shape.column}`")
         }
         columns.add(c)
@@ -180,25 +207,92 @@ internal fun readSource(s: Source, chunk: Int): Result<List<Bytes>, String> {
 fun wireRows(s: Source, columns: List<Column?>, from: Int, until: Int): Result<Bytes, String> {
     let out = ByteBuffer()
     putCount(until - from, out)
+    let top = ShapeCursor()
+    var fields = 0
+    while top.at < s.shapes.count {
+        skipShape(s.shapes, top)
+        fields += 1
+    }
     var r = from
     while r < until {
-        putCount(s.shapes.count, out)
-        var k = 0
-        for shape in s.shapes {
-            putCount(shape.id, out)
-            let field = ByteBuffer()
-            let c = columns[k]
-            if c == null {
-                field.add(u8(0))
-            } else {
-                putCell(c, r, shape, 0, 0, false, field)?
-            }
-            putText(field.toBytes(), out)
-            k += 1
+        putCount(fields, out)
+        let cursor = ShapeCursor()
+        while cursor.at < s.shapes.count {
+            putShape(s.shapes, columns, cursor, r, 0, out)?
         }
         r += 1
     }
     return Ok(out.toBytes())
+}
+
+fun isGroup(shape: FieldShape): Bool = shape.steps[shape.steps.count - 1] == STRUCT
+
+class ShapeCursor {
+    internal var at = 0
+}
+
+// Moves past the shape at the cursor and those of its group.
+fun skipShape(shapes: List<FieldShape>, cursor: ShapeCursor) {
+    let shape = shapes[cursor.at]
+    cursor.at += 1
+    if isGroup(shape) {
+        var k = 0
+        while k < shape.children {
+            skipShape(shapes, cursor)
+            k += 1
+        }
+    }
+}
+
+// Writes the field of the shape at the cursor, its id and its value, in
+// row `r`; `depth` is how many groups are around it.
+fun putShape(shapes: List<FieldShape>, columns: List<Column?>, cursor: ShapeCursor, r: Int, depth: Int, out: ByteBuffer): Result<Unit, String> {
+    let at = cursor.at
+    let shape = shapes[at]
+    putCount(shape.id, out)
+    let field = ByteBuffer()
+    if isGroup(shape) {
+        let end = ShapeCursor()
+        end.at = at
+        skipShape(shapes, end)
+        var isNull = true
+        var k = at + 1
+        while k < end.at {
+            let c = columns[k]
+            if c != null {
+                let found: Column = c
+                isNull = found.isNullGroup(r, depth)
+                break
+            }
+            k += 1
+        }
+        if shape.steps[0] == NULLABLE {
+            field.add(if isNull { u8(0) } else { u8(1) })
+        } else if isNull {
+            return Err("row $r of `${shape.column}` is null, and the field is not nullable")
+        }
+        if isNull {
+            cursor.at = end.at
+        } else {
+            cursor.at += 1
+            putCount(shape.children, field)
+            var n = 0
+            while n < shape.children {
+                putShape(shapes, columns, cursor, r, depth + 1, field)?
+                n += 1
+            }
+        }
+    } else {
+        cursor.at += 1
+        let c = columns[at]
+        if c == null {
+            field.add(u8(0))
+        } else {
+            putCell(c, r, shape, 0, 0, false, field)?
+        }
+    }
+    putText(field.toBytes(), out)
+    return Ok(Unit)
 }
 
 // Writes row `r` of a column, or when `element` its value `r` (an element
