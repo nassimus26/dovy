@@ -17,6 +17,18 @@ needs = {"describe": "fun total(", "total": "fun priceWithTax("}
 if name in needs and needs[name] not in prompt:
     sys.exit(f"the prompt for {name} lacks the Dovy of what it uses")
 here = os.path.dirname(os.path.abspath(__file__))
+# FAKE_BREAK names a unit whose first answer does not compile, and
+# FAKE_WRONG one whose first answer computes something else, so the
+# retries of `dovy migrate` are tested.
+again = "Your previous answer for this unit was:" in prompt
+if not again and name == os.environ.get("FAKE_BREAK"):
+    print("internal fun total(prices: List<f64>): f64 = prices.count + \"x\"")
+    sys.exit(0)
+if not again and name == os.environ.get("FAKE_WRONG"):
+    print("internal fun priceWithTax(price: f64, rate: f64 = 0.2): f64 = price * (2.0 + rate)")
+    sys.exit(0)
+if again and "failed" not in prompt:
+    sys.exit("a retry prompt must carry the failure")
 with open(os.path.join(here, "translations", name + ".dovy"), encoding="utf-8") as f:
     code = [l for l in f.read().splitlines() if not l.startswith(("// Copyright", "// SPDX"))]
     print("```dovy")
