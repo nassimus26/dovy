@@ -129,6 +129,19 @@ pub value List<T>() : MutableIndexed<T> {
     /// `list[index] = element`.
     pub mut fun set(index: Int, element: T): Unit = intrinsic()
 
+    /// Element `index & (count - 1)`: for a table whose size is a power
+    /// of two, the element `index` wraps around to. Fails when the list
+    /// is empty, the only way that place is not in the list (`Map`, 28.3).
+    pub fun __masked(index: Int): T = intrinsic()
+
+    /// Stores `element` at `index & (count - 1)`.
+    pub mut fun __setMasked(index: Int, element: T): Unit = intrinsic()
+
+    /// For the slots of a hash table: every live slot of `old` goes to
+    /// the first free slot at or after the place its upper half names,
+    /// wrapping around (`Map`, 28.3).
+    pub mut fun __rehashFrom(old: List<Int>): Unit = intrinsic()
+
     /// For a list of pairs: `list[index] = (list[index].0, second)`,
     /// which leaves the first component where it is (`Map`, 28.3).
     pub mut fun __setSecond<S>(index: Int, second: S): Unit = intrinsic()
@@ -1621,8 +1634,9 @@ pub(read) value Mask<N: Int>() : BitAnd, BitOr, BitXor, BitNot {
 /// linearly. A removed entry leaves a hole that the next rebuild reclaims.
 ///
 /// The fields are the entries' keys, values and liveness, then the index:
-/// per slot, -1 when empty, -2 when its entry was removed, otherwise the
-/// entry's position; its size is 0 or a power of two.
+/// per slot, 0 when empty, 1 when its entry was removed, otherwise a
+/// negative number that holds the entry's position; its size is 0 or a
+/// power of two.
 pub value Map<K: Hash, V>(
     // Each key beside its value, so that a lookup that finds a key finds
     // its value in the same cache line.
@@ -1656,7 +1670,7 @@ pub value Map<K: Hash, V>(
                 out = if first { "$out$entry" } else { "$out, $entry" }
                 first = false
             }
-            i += 1
+            i = (i + 1) & 4611686018427387903
         }
         return "$out]"
     }
@@ -1690,13 +1704,12 @@ pub value Map<K: Hash, V>(
         if (pairs.count + 1) * 4 > slots.count * 3 {
             rebuild()
         }
-        let mask = slots.count - 1
-        let keyHash = key.hash()
-        var i = keyHash & mask
-        while slots[i] >= 0 {
-            i = (i + 1) & mask
+        let liveTag = mapTag(key.hash())
+        var i = mapStart(liveTag)
+        while slots.__masked(i) < 0 {
+            i = (i + 1) & 4611686018427387903
         }
-        slots[i] = mapSlot(keyHash, pairs.count)
+        slots.__setMasked(i, (liveTag << 32) | pairs.count)
         pairs.add((key, value))
         if entryLive.count > 0 {
             entryLive.add(true)
@@ -1709,32 +1722,38 @@ pub value Map<K: Hash, V>(
     /// compiler writes `map[k] = ... map[k] ...` as this call when nothing
     /// else in the expression mentions `map` (chapter 27.4).
     pub mut fun update(key: K, change: (V?) -> V) {
-        if (pairs.count + 1) * 4 > slots.count * 3 {
+        if slots.count == 0 {
             rebuild()
         }
-        let mask = slots.count - 1
-        let keyHash = key.hash()
-        let probeTag = (keyHash >> 32) & 2147483647
-        var i = keyHash & mask
+        let liveTag = mapTag(key.hash())
+        var i = mapStart(liveTag)
         while true {
-            let slotValue = slots[i]
-            if slotValue == -1 {
-                break
-            }
-            if slotValue >= 0 and slotValue >> 32 == probeTag {
+            let slotValue = slots.__masked(i)
+            if slotValue >> 32 == liveTag {
                 let at = slotValue & 4294967295
                 if pairs[at].0 == key {
                     pairs.__setSecond(at, change(pairs[at].1))
                     return
                 }
+            } else if slotValue == 0 {
+                break
             }
-            i = (i + 1) & mask
+            i = (i + 1) & 4611686018427387903
         }
         let value = change(null)
         if key != key {
             fail("NaN cannot be a key of a Map or Set")
         }
-        slots[i] = mapSlot(keyHash, pairs.count)
+        // Room is looked at only when an entry is added: a key that is
+        // found pays nothing for it.
+        if (pairs.count + 1) * 4 > slots.count * 3 {
+            rebuild()
+            i = mapStart(liveTag)
+            while slots.__masked(i) < 0 {
+                i = (i + 1) & 4611686018427387903
+            }
+        }
+        slots.__setMasked(i, (liveTag << 32) | pairs.count)
         pairs.add((key, value))
         if entryLive.count > 0 {
             entryLive.add(true)
@@ -1748,12 +1767,11 @@ pub value Map<K: Hash, V>(
         if at < 0 {
             return null
         }
-        let mask = slots.count - 1
-        var i = key.hash() & mask
-        while slots[i] < 0 or (slots[i] & 4294967295) != at {
-            i = (i + 1) & mask
+        var i = mapStart(mapTag(key.hash()))
+        while slots.__masked(i) >= 0 or (slots.__masked(i) & 4294967295) != at {
+            i = (i + 1) & 4611686018427387903
         }
-        slots[i] = -2
+        slots.__setMasked(i, 1)
         if entryLive.count == 0 {
             entryLive.appendCopies(true, pairs.count)
         }
@@ -1808,38 +1826,36 @@ pub value Map<K: Hash, V>(
         return out
     }
 
-    // The position of the entry for `key`, or -1. A slot holds -1 when
-    // empty, -2 when its entry was removed, and otherwise the entry's
+    // The position of the entry for `key`, or -1. A slot holds 0 when
+    // empty, 1 when its entry was removed, and otherwise the entry's
     // position in its low 32 bits and 31 bits of the key's hash above
-    // them, so that most slots of other keys are passed over without
-    // reading their key.
+    // them under a sign bit, so that most slots of other keys are passed
+    // over without reading their key.
     fun find(key: K): Int {
         if slots.count == 0 {
             return -1
         }
-        let mask = slots.count - 1
-        let keyHash = key.hash()
-        let probeTag = (keyHash >> 32) & 2147483647
-        var i = keyHash & mask
+        let liveTag = mapTag(key.hash())
+        var i = mapStart(liveTag)
         while true {
-            let slotValue = slots[i]
-            if slotValue == -1 {
-                return -1
-            }
-            if slotValue >= 0 and slotValue >> 32 == probeTag {
+            let slotValue = slots.__masked(i)
+            if slotValue >> 32 == liveTag {
                 let at = slotValue & 4294967295
                 if pairs[at].0 == key {
                     return at
                 }
+            } else if slotValue == 0 {
+                return -1
             }
-            i = (i + 1) & mask
+            i = (i + 1) & 4611686018427387903
         }
     }
 
 
     // Drops the removed entries and makes an index with room to grow.
     mut fun rebuild() {
-        if live < pairs.count {
+        let holes = live < pairs.count
+        if holes {
             compact()
         }
         var size = 8
@@ -1847,15 +1863,21 @@ pub value Map<K: Hash, V>(
             size *= 2
         }
         var table: List<Int> = []
-        table.appendCopies(-1, size)
-        let mask = size - 1
-        for e in 0..<pairs.count {
-            let keyHash = pairs[e].0.hash()
-            var i = keyHash & mask
-            while table[i] >= 0 {
-                i = (i + 1) & mask
+        table.appendCopies(0, size)
+        if holes {
+            // The entries moved: each key is hashed again.
+            for e in 0..<pairs.count {
+                let liveTag = mapTag(pairs[e].0.hash())
+                var i = mapStart(liveTag)
+                while table.__masked(i) != 0 {
+                    i = (i + 1) & 4611686018427387903
+                }
+                table.__setMasked(i, (liveTag << 32) | e)
             }
-            table[i] = mapSlot(keyHash, e)
+        } else {
+            // A slot holds where its probing starts: the table grows
+            // without reading a key.
+            table.__rehashFrom(slots)
         }
         slots = table
     }
@@ -1896,9 +1918,20 @@ pub value SetIterator<T>(entries: MapIterator<T, Bool>) : Iterator<T> {
     pub mut fun next(): T? = entries.next()?.0
 }
 
-// What a slot of a `Map` holds for the entry at `at` whose key hashes to
-// `keyHash`.
-fun mapSlot(keyHash: Int, at: Int): Int = (((keyHash >> 32) & 2147483647) << 32) | at
+// The upper half of the slot of a key that hashes to `keyHash`: 31 bits
+// of the hash under a sign bit, which no empty or removed slot has. The
+// slot's lower half is the entry's position, and the 31 bits are also
+// where the key's probing starts, so that a table grows from its slots.
+fun mapTag(keyHash: Int): Int = ((keyHash >> 32) & 2147483647) - 2147483648
+
+// Where the probing of a key with the tag `liveTag` starts, before the
+// table's size masks it: the tag turned by 11 bits, so that its upper
+// bits, the best mixed of the hash, choose the place in any table of up
+// to a million slots, and the lower ones only add to them above that.
+fun mapStart(liveTag: Int): Int {
+    let bits = liveTag & 2147483647
+    return (bits >> 11 | bits << 20) & 2147483647
+}
 
 /// A hash set that keeps insertion order (chapter 28.3).
 pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T> {

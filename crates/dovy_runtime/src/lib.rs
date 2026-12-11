@@ -1205,6 +1205,43 @@ pub unsafe extern "C" fn dovy_rt_order_strs(order: *mut u8, keys: *const u8) {
     }
 }
 
+/// Put every live slot of the hash table `old` (a negative number whose
+/// upper half is where its probing starts) into the first free slot of
+/// `table` at or after that place, wrapping around (`Map`, 28.3).
+///
+/// # Safety
+/// Each is null or a list block of `Int`s; nothing else uses `table`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_rehash(table: *mut u8, old: *const u8) {
+    if table.is_null() || old.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller: a count at 16, then the elements.
+    unsafe {
+        let old = core::slice::from_raw_parts(old.add(32) as *const i64, *(old.add(16) as *const i64) as usize);
+        let table = core::slice::from_raw_parts_mut(table.add(32) as *mut i64, *(table.add(16) as *const i64) as usize);
+        if table.is_empty() {
+            return;
+        }
+        let mask = table.len() - 1;
+        for &slot in old {
+            if slot >= 0 {
+                continue;
+            }
+            let bits = (slot >> 32) as usize & 0x7fff_ffff;
+            let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & mask;
+            // At most once around: a table with no room keeps what fits.
+            for _ in 0..table.len() {
+                if table[i] == 0 {
+                    table[i] = slot;
+                    break;
+                }
+                i = (i + 1) & mask;
+            }
+        }
+    }
+}
+
 /// `s.count`: the number of characters.
 ///
 /// # Safety
