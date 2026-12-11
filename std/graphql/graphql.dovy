@@ -1028,3 +1028,78 @@ pub fun introspect(sdl: String, s: GField, path: String): Result<JsonValue, Grap
     let wanted = argument<String>(s.args, "name", path)?
     return select(schema.types.find { t -> (t.name ?? "") == wanted }, s.fields, path)
 }
+
+// ---------------------------------------------------------------- validation
+
+// The named type under lists and non-null markers.
+internal fun namedOf(t: IType): IType {
+    let inner = t.ofType ?? return t
+    return namedOf(inner)
+}
+
+// Checks the selections `sel` made on the type named `on` against the
+// schema: every field exists, its arguments are declared, leaves have no
+// selection and objects have one.
+internal fun validateOn(types: Map<String, IType>, on: String, sel: List<GField>, path: String, root: Bool): Result<Unit, GraphQLFailure> {
+    let t = types.get(on) ?? return Err(GraphQLFailure("unknown type `$on`", path))
+    for s in sel {
+        var here = t
+        if not s.on.isEmpty and s.on != on {
+            let cond = types.get(s.on) ?? return Err(GraphQLFailure("unknown type `${s.on}`", path))
+            let members = t.possibleTypes ?? []
+            if not (members.any { m -> (m.name ?? "") == s.on }) {
+                return Err(GraphQLFailure("`${s.on}` can never be a `$on`", path))
+            }
+            here = cond
+        }
+        let at = if path.isEmpty { s.alias } else { "$path.${s.alias}" }
+        if s.name == "__typename" {
+            if not s.fields.isEmpty {
+                return Err(GraphQLFailure("`__typename` has no fields to select", at))
+            }
+            continue
+        }
+        if root and (s.name == "__schema" or s.name == "__type") {
+            continue
+        }
+        let hereName = here.name ?? on
+        let fields = here.fields ?? return Err(GraphQLFailure("`$hereName` has no field `${s.name}`; select its members with `... on`", at))
+        let f = fields.find { c -> c.name == s.name } ?? return Err(GraphQLFailure("`$hereName` has no field `${s.name}`", at))
+        for a in s.args {
+            if not (f.args.any { d -> d.name == a.key }) {
+                return Err(GraphQLFailure("`$hereName.${s.name}` has no argument `${a.key}`", at))
+            }
+        }
+        for d in f.args {
+            if d.type.kind == "NON_NULL" and d.defaultValue == null and not has(s.args, d.name) {
+                return Err(GraphQLFailure("`$hereName.${s.name}` needs the argument `${d.name}`", at))
+            }
+        }
+        let named = namedOf(f.type)
+        let kind = named.kind
+        if kind == "OBJECT" or kind == "UNION" {
+            if s.fields.isEmpty {
+                return Err(GraphQLFailure("`$hereName.${s.name}` needs a selection of its fields", at))
+            }
+            validateOn(types, named.name ?? "", s.fields, at, false)?
+        } else if not s.fields.isEmpty {
+            return Err(GraphQLFailure("`$hereName.${s.name}` has no fields to select", at))
+        }
+    }
+    return Ok(Unit)
+}
+
+// Checks a prepared operation against the schema `sdl` before it runs, so
+// a misspelt field or argument is refused with nothing executed.
+pub fun validate(op: GOperation, sdl: String): Result<Unit, GraphQLFailure> {
+    let schema = schemaOf(sdl)
+    var types = Map<String, IType>()
+    for t in schema.types {
+        types.set(t.name ?? "", t)
+    }
+    let root = if op.kind == "mutation" { "Mutation" } else { "Query" }
+    if types.get(root) == null {
+        return Err(GraphQLFailure("this schema has no `${op.kind}` operations", ""))
+    }
+    return validateOn(types, root, op.fields, "", true)
+}
