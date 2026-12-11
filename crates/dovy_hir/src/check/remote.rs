@@ -692,15 +692,20 @@ impl BodyCk<'_> {
             "map" => format!("__part.map({body})"),
             "filter" => format!("__part.filter({body})"),
             "flatMap" => format!("__part.flatMap({body})"),
-            "groupBy" => format!("{bind}.groupPart(__part, {body})"),
+            "groupBy" => format!("{bind}.bucketGroups(__part, {body}, __count)"),
             "keyBy" => format!("{bind}.keyPart(__part, {body})"),
             "sortBy" => format!("__part.sortedBy({body})"),
             _ => format!("{bind}.oneOrNone(__part.reduce({body}))"),
         };
+        // `groupBy` buckets: it takes the number of buckets after the
+        // partition.
+        let (takes, count) = if method == "groupBy" {
+            (n + 2, format!("    let __count = {bind}.decodeArg<Int>(__args[{}])?\n", n + 1))
+        } else {
+            (n + 1, String::new())
+        };
         let source = format!(
-            "fun __remoteTask_{key}(__args: List<Bytes>): Result<Bytes, String> {{\n    if __args.count != {} {{\n        return Err(\"incompatible: the stage takes {} values\")\n    }}\n{decls}    let __part = {bind}.decodeArg<List<{t}>>(__args[{n}])?\n    let __out = {op}\n    return Ok({bind}.encodeArg(__out))\n}}\n",
-            n + 1,
-            n + 1
+            "fun __remoteTask_{key}(__args: List<Bytes>): Result<Bytes, String> {{\n    if __args.count != {takes} {{\n        return Err(\"incompatible: the stage takes {takes} values\")\n    }}\n{decls}    let __part = {bind}.decodeArg<List<{t}>>(__args[{n}])?\n{count}    let __out = {op}\n    return Ok({bind}.encodeArg(__out))\n}}\n"
         );
         // The element type of what the entry point gives.
         let sent_elem = match method {
@@ -715,7 +720,36 @@ impl BodyCk<'_> {
             Some(l) => self.cx.hir.app(l, vec![sent_elem]),
             None => return self.error_expr(range),
         };
-        let Some(entry) = self.task_entry(&key, &source, &sent, list_ty, range) else { return self.error_expr(range) };
+        // `groupBy` gives encoded buckets, and has a second entry point
+        // that merges the buckets of one partition.
+        let (entry_ret, merge) = if method == "groupBy" {
+            let bytes = self.cx.hir.funcs[encode.0 as usize].ret;
+            let Some(l) = self.cx.hir.list else { return self.error_expr(range) };
+            let buckets = self.cx.hir.app(l, vec![bytes]);
+            let merge_key = format!("t{}", self.cx.remote_tasks.len() + 1);
+            let mut k = self.show(block_ret);
+            for name in ["Group", "Keyed", "Joined"] {
+                k = qualify(&k, name, &bind);
+            }
+            let merge_source = format!(
+                "fun __remoteTask_{merge_key}(__args: List<Bytes>): Result<Bytes, String> {{\n    if __args.count != 1 {{\n        return Err(\"incompatible: the merge takes 1 value\")\n    }}\n    let __parts = {bind}.decodeArg<List<Bytes>>(__args[0])?\n    let __out = {bind}.mergeGroups<{k}, {t}>(__parts)?\n    return Ok({bind}.encodeArg(__out))\n}}\n"
+            );
+            (buckets, Some((merge_key, merge_source)))
+        } else {
+            (list_ty, None)
+        };
+        let Some(entry) = self.task_entry(&key, &source, &sent, entry_ret, range) else {
+            return self.error_expr(range);
+        };
+        let merge = match merge {
+            Some((merge_key, merge_source)) => {
+                if self.task_entry(&merge_key, &merge_source, &[], list_ty, range).is_none() {
+                    return self.error_expr(range);
+                }
+                Some(self.alloc(ExprKind::Lit(Lit::Str(merge_key)), Ty::Str, range))
+            }
+            None => None,
+        };
         let Some(list) = self.encoded_captures(encode, sent, range) else { return self.error_expr(range) };
         let key = self.alloc(ExprKind::Lit(Lit::Str(key)), Ty::Str, range);
         let pure = self.alloc(ExprKind::Lit(Lit::Bool(false)), Ty::Bool, range);
@@ -723,7 +757,12 @@ impl BodyCk<'_> {
         let ty = self.ty(call);
         let mut args = vec![(0, recv), (1, key), (2, list), (3, pure)];
         let (func, targs) = match method {
-            "groupBy" => (group, vec![elem, out]),
+            "groupBy" => {
+                if let Some(m) = merge {
+                    args.push((4, m));
+                }
+                (group, vec![elem, out])
+            }
             "keyBy" => (keyed, vec![elem, block_ret]),
             "sortBy" => {
                 args.push((4, given));

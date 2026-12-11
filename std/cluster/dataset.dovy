@@ -7,8 +7,12 @@
 // compiler makes each stage's block an entry point of the build, as it
 // does for remote tasks, so a partition runs through every stage up to
 // the next exchange on one node, and only the values the blocks capture
-// cross machines with the partition. `groupBy` exchanges the partial
-// groups of every partition and starts new partitions from the groups.
+// cross machines with the partition. A job runs in phases split at each
+// `groupBy`: every node buckets the groups of its partitions by key and
+// keeps the buckets, and each partition of the next phase is made on a
+// node that fetches its bucket from every node of the phase before, so
+// the data goes from node to node and only the results come back. A job's
+// buckets are dropped when it ends.
 //
 // When a node is lost, its partitions run again on another node from
 // their inputs, if no stage of the job may park (I/O, waiting, which the
@@ -62,14 +66,25 @@ pub value Joined<K, A, B>(pub key: K, pub left: A, pub right: B) {
 // captured.
 internal value StageRef(task: String, args: List<Bytes>)
 
-// A distributed collection: partitions of encoded elements, and the
-// stages they go through when the job runs. Each operator gives a new
-// one; nothing runs before `collect` or `reduce`, but for `groupBy`,
-// which runs the stages before it to exchange the groups.
+// A step of a job: a stage, or, with `merge`, an exchange whose `stage`
+// buckets a partition and whose `merge` makes a partition of the buckets.
+internal value JobStep(stage: StageRef, merge: List<StageRef>)
+
+// Where a partition of a phase comes from: the encoded partition, or the
+// buckets to fetch and the merge that makes them one partition.
+internal value PartInput(inline: List<Bytes>, fetch: List<BucketAt>, merge: List<StageRef>)
+
+// A bucket kept on a node.
+internal value BucketAt(node: Node, key: String)
+
+// A distributed collection: partitions of encoded elements, and the steps
+// they go through when a job runs. Each operator gives a new one; nothing
+// runs before `collect`, `count` or `reduce` (`sortBy` and `join` run the
+// steps before them).
 pub class Distributed<T>(
     internal on: Cluster,
     internal parts: List<Bytes>,
-    internal stages: List<StageRef>,
+    internal steps: List<JobStep>,
     internal placement: any Placement,
     internal pure: Bool,
     internal failed: JobError?,
@@ -86,8 +101,9 @@ pub class Distributed<T>(
     /// The elements of the list each element gives, on the nodes.
     pub fun flatMap<U>(transform: (T) -> List<U>): Distributed<U> = written("flatMap")
 
-    /// The elements grouped by `key`: each partition groups its own, the
-    /// partial groups are exchanged, and the groups make new partitions.
+    /// The elements grouped by `key`, as many partitions as before, each
+    /// key's group in one: each node buckets its partitions' groups by
+    /// key, and each new partition fetches its bucket from every node.
     pub fun groupBy<K: Hash>(key: (T) -> K): Distributed<Group<K, T>> = written("groupBy")
 
     /// The elements in the order of `key`, equal keys in partition order:
@@ -124,54 +140,17 @@ internal fun distribute<T>(on: Cluster, items: List<T>, partitions: Int, placeme
 
 // A stage of `map`, `filter` or `flatMap`, added to the job.
 pub fun stageRemote<T, U>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool): Distributed<U> {
-    var stages = d.stages
-    stages.add(StageRef(task, args))
-    return Distributed<U>(d.on, d.parts, stages, d.placement, d.pure and pure, d.failed)
+    var steps = d.steps
+    steps.add(JobStep(StageRef(task, args), []))
+    return Distributed<U>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed)
 }
 
-// `groupBy`: the stages so far and the grouping run on the nodes, then the
-// partial groups are merged here, in partition order, and dealt out to as
-// many partitions as before.
-pub fun groupRemote<T, K: Hash>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool): Distributed<Group<K, T>> {
-    let grouped = stageRemote<T, Group<K, T>>(d, task, args, pure)
-    let outs = match runJob(grouped) {
-        Ok(o) -> o
-        Err(e) -> return Distributed<Group<K, T>>(d.on, [], [], d.placement, grouped.pure, e)
-    }
-    var keys: List<K> = []
-    var groups: Map<K, List<T>> = [:]
-    for o in outs {
-        let part = match decodeJob<List<Group<K, T>>>(o) {
-            Ok(p) -> p
-            Err(e) -> return Distributed<Group<K, T>>(d.on, [], [], d.placement, grouped.pure, e)
-        }
-        for g in part {
-            let had = groups[g.key]
-            if had == null {
-                keys.add(g.key)
-                groups[g.key] = g.items
-            } else {
-                var all = had
-                all.addAll(g.items)
-                groups[g.key] = all
-            }
-        }
-    }
-    let n = d.parts.count
-    var dealt: List<List<Group<K, T>>> = []
-    for _ in 0..<n {
-        dealt.add([])
-    }
-    var i = 0
-    for k in keys {
-        dealt[i % n].add(Group<K, T>(k, groups[k] ?? []))
-        i += 1
-    }
-    var parts: List<Bytes> = []
-    for p in dealt {
-        parts.add(encodeArg(p))
-    }
-    return Distributed<Group<K, T>>(d.on, parts, [], d.placement, grouped.pure, null)
+// `groupBy`: an exchange added to the job, bucketing by `task` and merging
+// by `merge`.
+pub fun groupRemote<T, K: Hash>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool, merge: String): Distributed<Group<K, T>> {
+    var steps = d.steps
+    steps.add(JobStep(StageRef(task, args), [StageRef(merge, [])]))
+    return Distributed<Group<K, T>>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed)
 }
 
 // `collect`: every element, partition after partition.
@@ -333,6 +312,58 @@ pub fun groupPart<T, K: Hash>(part: List<T>, key: (T) -> K): List<Group<K, T>> {
     return out
 }
 
+// The groups of a partition dealt into `count` buckets by key, encoded:
+// the map side of `groupBy`. A key's bucket depends only on its encoding,
+// so every node puts it in the same one.
+pub fun bucketGroups<T, K: Hash>(part: List<T>, key: (T) -> K, count: Int): List<Bytes> {
+    var buckets: List<List<Group<K, T>>> = []
+    for _ in 0..<count {
+        buckets.add([])
+    }
+    for g in groupPart(part, key) {
+        buckets[bucketOf(encodeArg(g.key), count)].add(g)
+    }
+    var out: List<Bytes> = []
+    for b in buckets {
+        out.add(encodeArg(b))
+    }
+    return out
+}
+
+// The groups of the buckets of one key range merged, in bucket order: the
+// reduce side of `groupBy`.
+pub fun mergeGroups<K: Hash, T>(parts: List<Bytes>): Result<List<Group<K, T>>, String> {
+    var keys: List<K> = []
+    var groups: Map<K, List<T>> = [:]
+    for p in parts {
+        for g in decodeArg<List<Group<K, T>>>(p)? {
+            let had = groups[g.key]
+            if had == null {
+                keys.add(g.key)
+                groups[g.key] = g.items
+            } else {
+                var all = had
+                all.addAll(g.items)
+                groups[g.key] = all
+            }
+        }
+    }
+    var out: List<Group<K, T>> = []
+    for k in keys {
+        out.add(Group<K, T>(k, groups[k] ?? []))
+    }
+    return Ok(out)
+}
+
+// The bucket of an encoded key among `count`.
+fun bucketOf(key: Bytes, count: Int): Int {
+    var h = 7
+    for i in 0..<key.count {
+        h = (h * 31 + key.readU8(i)) % 1000000007
+    }
+    return h % count
+}
+
 // The value of `x` as a list of zero or one elements: the `reduce` stage
 // on a node.
 pub fun oneOrNone<T>(x: T?): List<T> {
@@ -342,37 +373,123 @@ pub fun oneOrNone<T>(x: T?): List<T> {
     return [x]
 }
 
-// Runs the stages of `d` on every partition at once, each partition on a
-// node `d.placement` picks, and gives each partition's encoded result in
-// order. A partition whose node is lost runs again on another node when
-// every stage is free of effects.
+// Runs the steps of `d`, a phase at a time, and gives each partition's
+// encoded result in order. A job that lost a node runs again from its
+// inputs, on the nodes left, when every stage is free of effects.
 fun runJob<T>(d: Distributed<T>): Result<List<Bytes>, JobError> {
     let failed = d.failed
     if failed != null {
         return Err(failed)
     }
-    if d.stages.isEmpty {
+    if d.steps.isEmpty {
         return Ok(d.parts)
     }
-    let stages = encodeArg(d.stages)
-    var tasks: List<String> = []
-    for st in d.stages {
-        tasks.add(st.task)
+    var tries = 0
+    while true {
+        let job = "${d.on.node.id}/${jobIds.next()}"
+        let used = JobNodes()
+        let r = runPhases(d, job, used)
+        let exchanged = d.steps.any { not it.merge.isEmpty }
+        if exchanged {
+            dropBuckets(d.on, job, used.all())
+        }
+        match r {
+            Ok(outs) -> return Ok(outs)
+            Err(e) -> {
+                if e.kind != JobErrorKind.Lost or not d.pure {
+                    return Err(e)
+                }
+                tries += 1
+                if tries > 3 {
+                    return Err(JobError(JobErrorKind.Unreachable, e.detail))
+                }
+                sleep(Duration(100000000))
+            }
+        }
+    }
+    return Err(JobError(JobErrorKind.Unreachable, "the job"))
+}
+
+// Tells every node of a job to drop its buckets, all at once, waiting a
+// moment at most for each: a node that is gone has dropped them already.
+fun dropBuckets(on: Cluster, job: String, nodes: List<Node>) {
+    let key = encodeArg(job)
+    _ = nodes.parMap { n -> timeout(Duration(200000000)) { sendTask(on, n, "__shuffleDrop", [key]) } }
+}
+
+fun runPhases<T>(d: Distributed<T>, job: String, used: JobNodes): Result<List<Bytes>, JobError> {
+    var inputs: List<PartInput> = []
+    for p in d.parts {
+        inputs.add(PartInput([p], [], []))
+    }
+    var stages: List<StageRef> = []
+    var phase = 0
+    for step in d.steps {
+        if step.merge.isEmpty {
+            stages.add(step.stage)
+            continue
+        }
+        // The partitions of this phase, bucketed and kept where they ran.
+        let count = inputs.count
+        let prefix = "$job/$phase"
+        let args = phaseArgs(inputs, stages, prefix, [encodeArg(step.stage), encodeArg(count)])
+        var nodes: List<Node> = []
+        for r in runTasks(d, "__shuffleMap", args, used)? {
+            nodes.add(decodeJob<Node>(r)?)
+        }
+        var next: List<PartInput> = []
+        for j in 0..<count {
+            var fetch: List<BucketAt> = []
+            for i in 0..<nodes.count {
+                fetch.add(BucketAt(nodes[i], "$prefix/$i/$j"))
+            }
+            next.add(PartInput([], fetch, step.merge))
+        }
+        inputs = next
+        stages = []
+        phase += 1
+    }
+    let args = phaseArgs(inputs, stages, "", [])
+    return runTasks(d, "__pipeline", args, used)
+}
+
+// The arguments of each task of a phase.
+fun phaseArgs(inputs: List<PartInput>, stages: List<StageRef>, prefix: String, extra: List<Bytes>): List<List<Bytes>> {
+    let sent = encodeArg(stages)
+    var out: List<List<Bytes>> = []
+    for i in 0..<inputs.count {
+        var a = [encodeArg(inputs[i]), sent, encodeArg(if prefix == "" { "" } else { "$prefix/$i" })]
+        a.addAll(extra)
+        out.add(a)
+    }
+    return out
+}
+
+// Runs `task` for each partition at once, each on a node the placement
+// picks, and gives the replies; a partition whose node is lost before it
+// read anything kept elsewhere runs again on another node.
+fun runTasks<T>(d: Distributed<T>, task: String, args: List<List<Bytes>>, used: JobNodes): Result<List<Bytes>, JobError> {
+    var nodes: List<Node> = []
+    for _ in args {
+        nodes.add(d.placement.pick(d.on) ?? return Err(JobError(JobErrorKind.Unreachable, "no node fits the placement")))
     }
     var order: List<Int> = []
-    for i in 0..<d.parts.count {
+    for i in 0..<args.count {
         order.add(i)
     }
-    var nodes: List<Node> = []
-    for _ in order {
-        nodes.add(d.placement.pick(d.on) ?? return Err(JobError(JobErrorKind.Unreachable, "no node fits the placement")))
+    var tasks: List<String> = []
+    for step in d.steps {
+        tasks.add(step.stage.task)
+        for m in step.merge {
+            tasks.add(m.task)
+        }
     }
     let on = d.on
     let picked = nodes
-    let parts = d.parts
+    let sent = args
+    let checked = tasks
     let pure = d.pure
-    let sent = tasks
-    let results = order.parMap { i -> runPartition(on, picked[i], sent, stages, parts[i], pure, i) }
+    let results = order.parMap { i -> runPartition(on, picked[i], checked, task, sent[i], pure, i, used) }
     var outs: List<Bytes> = []
     for r in results {
         outs.add(r?)
@@ -380,16 +497,36 @@ fun runJob<T>(d: Distributed<T>): Result<List<Bytes>, JobError> {
     return Ok(outs)
 }
 
-// One partition through the stages, on a node; again on another when the
-// node is lost and the stages may run again.
-fun runPartition(on: Cluster, first: Node, tasks: List<String>, stages: Bytes, part: Bytes, pure: Bool, i: Int): Result<Bytes, JobError> {
+// The nodes a job ran on, whose buckets it drops at the end.
+shared class JobNodes() {
+    var nodes: List<Node> = []
+
+    internal fun add(n: Node) {
+        let id = n.id
+        let known = nodes.any { it.id == id }
+        if not known {
+            nodes.add(n)
+        }
+    }
+
+    internal fun all(): List<Node> = nodes
+}
+
+// One task of a phase on a node; again on another when the node is lost
+// and the stages may run again. A shuffle map gives the node it ran on,
+// whose buckets the next phase fetches.
+fun runPartition(on: Cluster, first: Node, tasks: List<String>, task: String, args: List<Bytes>, pure: Bool, i: Int, used: JobNodes): Result<Bytes, JobError> {
     var tries = 0
     var lostIds: List<String> = []
     var node = first
     while true {
-        match sendPartition(on, node, tasks, stages, part) {
-            Ok(reply) -> return Ok(reply)
+        used.add(node)
+        match sendPartition(on, node, tasks, task, args) {
+            Ok(reply) -> return Ok(if task == "__shuffleMap" { encodeArg(node) } else { reply })
             Err(e) -> {
+                if e.detail.startsWith("lost: ") {
+                    return Err(JobError(JobErrorKind.Lost, e.detail.drop(6)))
+                }
                 let lost = e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut
                 if not lost {
                     let why = if e.kind == RemoteErrorKind.Incompatible { JobErrorKind.Incompatible } else { JobErrorKind.Failed }
@@ -412,12 +549,12 @@ fun runPartition(on: Cluster, first: Node, tasks: List<String>, stages: Bytes, p
     return Err(JobError(JobErrorKind.Unreachable, "partition $i"))
 }
 
-// The stages' builds checked on `node`, then the partition sent there.
-fun sendPartition(on: Cluster, node: Node, tasks: List<String>, stages: Bytes, part: Bytes): Result<Bytes, RemoteError> {
+// The stages' builds checked on `node`, then the task sent there.
+fun sendPartition(on: Cluster, node: Node, tasks: List<String>, task: String, args: List<Bytes>): Result<Bytes, RemoteError> {
     for t in tasks {
         on.agrees(node, "task $t(")?
     }
-    return sendTask(on, node, "__pipeline", [stages, part])
+    return sendTask(on, node, task, args)
 }
 
 fun decodeJob<A>(b: Bytes): Result<A, JobError> = match decodeArg<A>(b) {
@@ -425,18 +562,133 @@ fun decodeJob<A>(b: Bytes): Result<A, JobError> = match decodeArg<A>(b) {
     Err(e) -> Err(JobError(JobErrorKind.Incompatible, e))
 }
 
-// The `__pipeline` task on a node: a partition through each stage in turn,
-// each stage's result the next one's input.
-internal fun runPipeline(args: List<Bytes>): Result<Bytes, String> {
-    if args.count != 2 {
-        return Err("incompatible: a pipeline takes its stages and a partition")
+// Job numbers of this process.
+shared class JobIds() {
+    var n = 0
+
+    internal fun next(): Int {
+        n += 1
+        return n
     }
-    let stages = decodeArg<List<StageRef>>(args[0])?
-    var data = args[1]
+}
+
+lazy let jobIds: JobIds = JobIds()
+
+// The buckets kept on the nodes of this process, by node and key.
+shared class Buckets() {
+    var kept: Map<String, Bytes> = [:]
+
+    internal fun put(key: String, b: Bytes) {
+        kept[key] = b
+    }
+
+    internal fun get(key: String): Bytes? = kept[key]
+
+    internal fun drop(prefix: String) {
+        var keys: List<String> = []
+        for k in kept.keys {
+            if k.startsWith(prefix) {
+                keys.add(k)
+            }
+        }
+        for k in keys {
+            kept.remove(k)
+        }
+    }
+}
+
+lazy let buckets: Buckets = Buckets()
+
+// The node a task runs on.
+fun taskNode(): Result<Cluster, String> = match here() {
+    null -> Err("a distributed task runs on a node")
+    else -> Ok(here() ?? fail("no node"))
+}
+
+// The partition a task starts from: sent with it, or its buckets fetched
+// from the nodes that keep them and merged.
+fun partitionOf(input: PartInput): Result<Bytes, String> {
+    if not input.inline.isEmpty {
+        return Ok(input.inline[0])
+    }
+    let me = taskNode()?
+    var parts: List<Bytes> = []
+    for at in input.fetch {
+        if at.node.id == me.node.id {
+            parts.add(buckets.get("${at.node.id}|${at.key}") ?? return Err("lost: bucket ${at.key} on ${at.node}"))
+        } else {
+            match sendTask(me, at.node, "__shuffleFetch", [encodeArg(at.key)]) {
+                Ok(b) -> parts.add(b)
+                Err(e) -> return Err("lost: bucket ${at.key} on ${at.node}: ${e.message}")
+            }
+        }
+    }
+    var merged = parts
+    for m in input.merge {
+        var a = m.args
+        a.add(encodeArg(merged))
+        let one = runTask(m.task, a)?
+        merged = [one]
+    }
+    return Ok(merged[0])
+}
+
+// A partition through each stage in turn, each stage's result the next
+// one's input.
+fun throughStages(data: Bytes, stages: List<StageRef>): Result<Bytes, String> {
+    var out = data
     for s in stages {
         var a = s.args
-        a.add(data)
-        data = runTask(s.task, a)?
+        a.add(out)
+        out = runTask(s.task, a)?
     }
-    return Ok(data)
+    return Ok(out)
+}
+
+// The `__pipeline` task on a node: a partition through its stages, the
+// result sent back.
+internal fun runPipeline(args: List<Bytes>): Result<Bytes, String> {
+    if args.count != 3 {
+        return Err("incompatible: a pipeline takes a partition, its stages and a key")
+    }
+    let input = decodeArg<PartInput>(args[0])?
+    let stages = decodeArg<List<StageRef>>(args[1])?
+    return throughStages(partitionOf(input)?, stages)
+}
+
+// The `__shuffleMap` task on a node: a partition through its stages, then
+// bucketed, the buckets kept on this node for the next phase.
+internal fun runShuffleMap(args: List<Bytes>): Result<Bytes, String> {
+    if args.count != 5 {
+        return Err("incompatible: a shuffle takes a partition, its stages, a key, a bucketing and a count")
+    }
+    let input = decodeArg<PartInput>(args[0])?
+    let stages = decodeArg<List<StageRef>>(args[1])?
+    let key = decodeArg<String>(args[2])?
+    let bucket = decodeArg<StageRef>(args[3])?
+    let data = throughStages(partitionOf(input)?, stages)?
+    var a = bucket.args
+    a.add(data)
+    a.add(args[4])
+    let split = decodeArg<List<Bytes>>(runTask(bucket.task, a)?)?
+    let me = taskNode()?
+    for j in 0..<split.count {
+        buckets.put("${me.node.id}|$key/$j", split[j])
+    }
+    return Ok(Bytes.empty())
+}
+
+// The `__shuffleFetch` task: a bucket this node keeps.
+internal fun runShuffleFetch(args: List<Bytes>): Result<Bytes, String> {
+    let key = decodeArg<String>(args[0])?
+    let me = taskNode()?
+    return Ok(buckets.get("${me.node.id}|$key") ?? return Err("lost: no bucket $key"))
+}
+
+// The `__shuffleDrop` task: the buckets of a job dropped from this node.
+internal fun runShuffleDrop(args: List<Bytes>): Result<Bytes, String> {
+    let job = decodeArg<String>(args[0])?
+    let me = taskNode()?
+    buckets.drop("${me.node.id}|$job/")
+    return Ok(Bytes.empty())
 }

@@ -6,7 +6,7 @@
 // `flatMap`, `groupBy` and `reduce` are written as on a list, each block an
 // entry point of the build, and `collect` runs the job.
 import cluster
-import cluster.{Idempotent, JobErrorKind, Simulation}
+import cluster.{Cluster, Distributed, Group, Idempotent, JobErrorKind, Simulation}
 
 value Sale(country: String, product: String, amount: Int)
 
@@ -37,23 +37,36 @@ fun main() {
     ]
     let d = a.distributed(sales)
     print(d.partitions)
+    narrow(a, d)
+    exchanges(a, d)
+    placed(d)
+    // A node lost before its partition returns.
+    sim.crash(2)
+    lost(d)
+    sim.close()
+}
 
-    // Narrow stages run together on each partition's node.
+// Narrow stages run together on each partition's node.
+fun narrow(a: Cluster, d: Distributed<Sale>) {
     let fr = "FR"
     let amounts = d.filter { it.country == fr }.map { it.amount * 2 }.collect()
     print(amounts.ok() ?? [])
+    print(d.map { it.amount }.reduce { x, y -> x + y }.ok() ?? -1)
+    print(a.distributed(List<Int>()).reduce { x, y -> x + y }.ok())
+    let repeat = 2
+    print(d.flatMap { s -> [s.product, "$repeat"] }.count().ok() ?? -1)
+}
 
+fun exchanges(a: Cluster, d: Distributed<Sale>) {
     // Groups exchanged between partitions, then summed on the nodes.
     let totals = d.filter { it.country == "FR" }
         .groupBy { it.product }
         .map { g -> "${g.key}=${g.items.sumOf { it.amount }}" }
         .collect()
     print(totals.ok() ?? [])
-
-    print(d.map { it.amount }.reduce { x, y -> x + y }.ok() ?? -1)
-    print(a.distributed(List<Int>()).reduce { x, y -> x + y }.ok())
-    let repeat = 2
-    print(d.flatMap { s -> [s.product, "$repeat"] }.count().ok() ?? -1)
+    let twice = d.groupBy { it.country }.map { g -> Group(g.key, [g.items.count]) }.groupBy { it.items[0] }
+        .map { g -> "${g.key}:${g.items.map { it.key }}" }.collect()
+    print(twice.ok() ?? [])
 
     // Sorted across partitions, ties in partition order.
     print(d.sortBy { it.amount % 5 }.map { it.amount }.collect().ok() ?? [])
@@ -66,10 +79,15 @@ fun main() {
         .map { j -> "${j.key}:${j.left.amount * j.right.price}" }
         .collect()
     print(priced.ok() ?? [])
+}
 
-    // Partitions run on every node.
+fun placed(d: Distributed<Sale>) {
+    // Partitions run on every node, and so do the groups, each fetching
+    // its bucket from the others.
     let places = d.map { s -> hereId() }.collect().ok() ?? []
     print(Set.of(places).count)
+    let grouped = d.groupBy { it.amount % 3 }.map { g -> hereId() }.collect().ok() ?? []
+    print(Set.of(grouped).count)
 
     // A stage that fails fails the job.
     let failing = d.map { s -> if s.amount > 10 { fail("too big: ${s.amount}") } else { s.amount } }
@@ -77,17 +95,12 @@ fun main() {
         Ok(_) -> print("no error?")
         Err(e) -> print("${e.kind == JobErrorKind.Failed} ${e.message.contains("too big")}")
     }
-    // A node lost before its partition returns: the partition runs again
-    // on another node when no stage has an effect; otherwise the job fails.
-    sim.crash(2)
-    let doubled = d.map { it.amount * 2 }.collect()
-    match doubled {
-        Ok(v) -> print(v)
-        Err(e) -> print("doubled: $e")
-    }
-    // A stage that may park only in an `@Idempotent` function runs again
-    // too; the next job, which parks, shows the node was still a member.
-    print(d.map { settle(it.amount) }.collect().ok() ?? [])
+}
+
+// A job whose node was lost fails when a stage may park; otherwise it runs
+// again on the nodes left, a stage parking only in an `@Idempotent`
+// function included, and so does a job that exchanges groups.
+fun lost(d: Distributed<Sale>) {
     let slow = d.map { s ->
         sleep(Duration(1000))
         s.amount
@@ -96,5 +109,12 @@ fun main() {
         Ok(v) -> print("not lost? $v")
         Err(e) -> print(e.kind == JobErrorKind.Lost)
     }
-    sim.close()
+    let doubled = d.map { it.amount * 2 }.collect()
+    match doubled {
+        Ok(v) -> print(v)
+        Err(e) -> print("doubled: $e")
+    }
+    print(d.map { settle(it.amount) }.collect().ok() ?? [])
+    let regrouped = d.groupBy { it.country }.map { g -> "${g.key}${g.items.count}" }.collect()
+    print(regrouped.ok() ?? [])
 }
