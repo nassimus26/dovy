@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// logs: writes SIZE lines of a web server's log into one text, then reads
+// it back as a report does: each line split into fields, the path brought
+// to its route, counts, errors and latencies summed per route in a map,
+// errors counted per host, requests per hour, and the latencies sorted
+// for their median and 99th percentile. It prints the totals, the five
+// busiest routes, the host with most errors and the busiest hour.
+
+const SIZE: Int = 1000
+
+class Route(pub let name: String) {
+    pub var count: Int = 0
+    pub var errors: Int = 0
+    pub var total: Int = 0
+    pub var worst: Int = 0
+}
+
+fun two(n: Int): String = if n < 10 { "0$n" } else { "$n" }
+
+fun log(size: Int): String {
+    let methods = ["GET", "GET", "GET", "POST", "PUT", "DELETE"]
+    let paths = ["/api/users", "/api/orders", "/api/items", "/api/carts", "/static/app.js", "/health"]
+    let text = StringBuilder()
+    var x = 1
+    for i in 0..<size {
+        x = x * 48271 % 2147483647
+        let second = i * 86400 / size
+        let path = paths[x / 120 % 6]
+        let roll = x / 7 % 100
+        let status = if roll < 90 { 200 } else if roll < 94 { 404 } else if roll < 97 { 500 } else { 503 }
+        let micros = 100 + x / 3 % 5000 + (if status >= 500 { 20000 } else { 0 })
+        text.append("2026-12-11T${two(second / 3600)}:${two(second / 60 % 60)}:${two(second % 60)}Z host-${x % 20} ")
+        text.append(methods[x / 20 % 6])
+        text.append(" ")
+        text.append(path)
+        if path.startsWith("/api/") {
+            text.append("/${x / 720 % 100000}")
+        }
+        text.append(" $status $micros\n")
+    }
+    return text.build()
+}
+
+fun main() {
+    let text = log(SIZE)
+    var routes: Map<String, Route> = Map()
+    var hosts: Map<String, Int> = Map()
+    var hours: List<Int> = []
+    for _ in 0..<24 {
+        hours.add(0)
+    }
+    var latencies: List<Int> = []
+    var errors = 0
+    for line in text.split("\n") {
+        if line.isEmpty {
+            continue
+        }
+        let fields = line.split(" ")
+        let parts = fields[3].split("/")
+        let path = if parts.count == 4 { "/${parts[1]}/${parts[2]}/:id" } else { fields[3] }
+        let key = "${fields[2]} $path"
+        let status = fields[4].toInt() ?? 0
+        let micros = fields[5].toInt() ?? 0
+        let known = routes[key]
+        let route = if known != null { known } else { Route(key) }
+        if known == null {
+            routes[key] = route
+        }
+        route.count += 1
+        route.total += micros
+        if micros > route.worst {
+            route.worst = micros
+        }
+        if status >= 500 {
+            route.errors += 1
+            errors += 1
+            hosts[fields[1]] = (hosts[fields[1]] ?? 0) + 1
+        }
+        let hour = fields[0].slice(StrIndex(11), StrIndex(13)).toInt() ?? 0
+        hours[hour] = hours[hour] + 1
+        latencies.add(micros)
+    }
+    let sorted = latencies.sorted()
+    print("${sorted.count} ${routes.count} $errors ${sorted[sorted.count / 2]} ${sorted[sorted.count * 99 / 100]}")
+    let busiest = routes.values.sortedWith { a, b ->
+        if a.count != b.count { b.count - a.count } else if a.name < b.name { -1 } else { 1 }
+    }
+    for r in busiest.take(5) {
+        print("${r.name} ${r.count} ${r.errors} ${r.total / r.count} ${r.worst}")
+    }
+    var worstHost = ""
+    var worstCount = 0
+    for (host, n) in hosts {
+        if n > worstCount or (n == worstCount and host < worstHost) {
+            worstHost = host
+            worstCount = n
+        }
+    }
+    var hour = 0
+    for h in 0..<24 {
+        if hours[h] > hours[hour] {
+            hour = h
+        }
+    }
+    print("$worstHost $worstCount $hour ${hours[hour]}")
+}
