@@ -68,3 +68,16 @@ At the baseline a 64-bit multiply has no vector instruction, so only the `i32` s
 Geometric means: C 1.39x, Rust 1.34x, Go 1.93x, Java 3.02x, JavaScript 4.41x, PHP 18.3x, Python 44.5x. Against the fourth run the programs moved by a few percent either way (pipeline 0.98x to 0.93x of C, spectral norm 0.97x to 0.99x, hash map 1.11x to 1.00x, dispatch 1.05x to 1.07x), within the spread of the runs, which the report gives.
 
 int-sum moved more: 0.301 s became 0.447 s while C went from 0.358 s to 0.321 s (0.84x to 0.72x). The compiler did not change it: the program built by the compiler of the fourth run takes the same time today (0.41 s to 0.49 s over five runs, against 0.39 s to 0.50 s) and runs the same number of instructions (2.813 G in callgrind for both; C: 1.766 G). The machine was restarted between the runs; the loop reads 16 MB a pass, so it is the one program here bound by memory, and its time follows the machine's. The instruction count is the figure to compare across runs for it.
+
+## 2026-12-11, a string program
+
+Not a run of the comparison. Two programs outside the suite were measured to look for weak spots. A permutation program (fannkuch, n = 10) takes 0.19 s against C's 0.24 s. A word-count program (a text of two million words built with `StringBuilder`, `split`, a `Map<String, Int>` of counts, `upper()` on every word) took 1.11 s against 0.19 s for C, which keeps pointers into one buffer and allocates nothing per word.
+
+| change | time |
+|---|---|
+| before | 1.11 s |
+| `upper()` and `lower()` on ASCII text without the Unicode tables (17.4) | 0.55 s |
+| plain counts while the program has one thread (10.4) | 0.43 s |
+| parameters lent on without a reference (10.4) | 0.41 s |
+
+At 300000 words the program runs 452 M instructions, down from 490 M after the first change. What is left is the price of a string per word: one allocation and copy in `split`, one in `upper()`, and about eight count changes per word across the four loops.

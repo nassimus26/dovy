@@ -969,6 +969,13 @@ pub enum RuntimeFn {
     /// `(out: *String, bytes: pointer, count)`: a new string of those
     /// bytes, which the caller checked are UTF-8.
     StrFromBytes,
+    /// `(s: *String, which) -> i64`: 0 when a byte of `s` is not ASCII,
+    /// 1 when all are and upper-casing (`which` 0) or lower-casing it
+    /// changes a letter, 2 when all are and none changes.
+    StrAsciiState,
+    /// `(out: *String, s: *String, which)`: a new string, `s` with its
+    /// ASCII letters upper-cased (`which` 0) or lower-cased.
+    StrAsciiCase,
     /// `(s: *String) -> f64`: the nearest `f64` to a float literal the
     /// caller checked, without `_`.
     StrToFloat,
@@ -1204,6 +1211,8 @@ impl RuntimeFn {
             RuntimeFn::StrFind => "dovy_rt_str_find",
             RuntimeFn::StrToFloat => "dovy_rt_str_to_f64",
             RuntimeFn::StrFromBytes => "dovy_rt_str_from_bytes",
+            RuntimeFn::StrAsciiState => "dovy_rt_str_ascii_state",
+            RuntimeFn::StrAsciiCase => "dovy_rt_str_ascii_case",
             RuntimeFn::CopyBytes => "dovy_rt_copy_bytes",
             RuntimeFn::Alloc => "dovy_rt_alloc",
             RuntimeFn::RemF64 => "dovy_rt_rem_f64",
@@ -1318,6 +1327,8 @@ impl RuntimeFn {
             RuntimeFn::StrFind => (&[Ptr, Ptr, I64], Some(I64)),
             RuntimeFn::StrToFloat => (&[Ptr], Some(F64)),
             RuntimeFn::StrFromBytes => (&[Ptr, Ptr, I64], None),
+            RuntimeFn::StrAsciiState => (&[Ptr, I64], Some(I64)),
+            RuntimeFn::StrAsciiCase => (&[Ptr, Ptr, I64], None),
             RuntimeFn::CopyBytes => (&[Ptr, Ptr, I64], None),
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),

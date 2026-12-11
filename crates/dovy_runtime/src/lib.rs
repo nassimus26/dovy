@@ -234,6 +234,26 @@ fn count_of(h: *mut Header) -> &'static AtomicU64 {
     unsafe { AtomicU64::from_ptr(&raw mut (*h).count) }
 }
 
+/// Set while the program has one thread and no foreign code that could
+/// start another: a count that other threads could reach is then changed
+/// as a plain word (chapter 10.4). Cleared before the first thread starts
+/// and never set again.
+pub(crate) static SOLO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether a block with this count word needs atomic steps now.
+#[inline(always)]
+fn atomic(c: u64) -> bool {
+    c & ATOMIC != 0 && !SOLO.load(Ordering::Relaxed)
+}
+
+/// `dovy_rt_main` for a program made only of Dovy code: until it starts a
+/// thread itself, its counts need no atomic steps.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_main_closed(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
+    SOLO.store(true, Ordering::Relaxed);
+    dovy_rt_main(argc, argv, entry)
+}
+
 /// The count word, read once.
 fn load(h: *mut Header) -> u64 {
     count_of(h).load(Ordering::Relaxed)
@@ -281,7 +301,7 @@ pub unsafe extern "C" fn dovy_rt_retain(block: *mut u8) {
     if c & IMMORTAL != 0 {
         return;
     }
-    if c & ATOMIC != 0 {
+    if atomic(c) {
         if count_of(h).fetch_add(1, Ordering::Relaxed) & STRONG == 0 {
             retained_dying();
         }
@@ -456,7 +476,7 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
     if c & IMMORTAL != 0 {
         return;
     }
-    let last = if c & ATOMIC != 0 {
+    let last = if atomic(c) {
         // The last strong reference turns into a weak one in the same
         // step, so the block stays while its contents are released, even
         // if another thread drops the last weak reference meanwhile.
@@ -515,7 +535,7 @@ pub unsafe extern "C" fn dovy_rt_weak_retain(block: *mut u8) {
     if c & IMMORTAL != 0 {
         return;
     }
-    if c & ATOMIC != 0 {
+    if atomic(c) {
         count_of(h).fetch_add(WEAK_ONE, Ordering::Relaxed);
     } else {
         // SAFETY: only this thread uses the block.
@@ -548,7 +568,7 @@ unsafe fn weak_release(block: *mut u8, pool: Option<*mut pool::Pool>) {
     if c & IMMORTAL != 0 {
         return;
     }
-    let gone = if c & ATOMIC != 0 {
+    let gone = if atomic(c) {
         let old = count_of(h).fetch_sub(WEAK_ONE, Ordering::Release);
         let gone = old & (STRONG | WEAK) == WEAK_ONE;
         if gone {
@@ -1016,6 +1036,46 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
         }
     }
     -1
+}
+
+/// Whether changing the case of `s` needs the Unicode tables: 0 when a
+/// byte is not ASCII, 1 when all are and upper-casing (`which` 0) or
+/// lower-casing changes a letter, 2 when all are and none changes.
+///
+/// # Safety
+/// `s` must point to a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { (*s).bytes() };
+    if !bytes.is_ascii() {
+        return 0;
+    }
+    let changes = match which {
+        0 => bytes.iter().any(u8::is_ascii_lowercase),
+        _ => bytes.iter().any(u8::is_ascii_uppercase),
+    };
+    if changes { 1 } else { 2 }
+}
+
+/// `s`, which is all ASCII, with its letters upper-cased (`which` 0) or
+/// lower-cased, as a new string.
+///
+/// # Safety
+/// `s` must point to a valid string and `out` to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_str_ascii_case(out: *mut Str, s: *const Str, which: i64) {
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { (*s).bytes() };
+    let s = new_str(bytes.len(), |buf| {
+        buf.copy_from_slice(bytes);
+        match which {
+            0 => buf.make_ascii_uppercase(),
+            _ => buf.make_ascii_lowercase(),
+        }
+    });
+    // SAFETY: guaranteed by the caller.
+    unsafe { out.write(s) };
 }
 
 /// A new string of `count` bytes at `bytes`, which are UTF-8.
