@@ -59,6 +59,20 @@ Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time res
 - Encrypted databases ([security.md](security.md)) stay encrypted on every copy: log records travel sealed, and each node unwraps its data keys with its own master key.
 - Simulation tests (crashes, partitions, disk faults, clock drift, replayable from a seed) check these; a failover test kills leaders under load; a balancing test grows a cluster from 3 to 6 nodes and back under load and checks that no commit is lost and data stays even.
 
+## First cluster benchmarks
+
+`dovy run --release db/bench -- cluster 2` runs three nodes in one process over loopback, every range on all three, against one node of the same engine with the same durability (Linux x64 cloud container, 2026-12-11):
+
+| Workload | Size | Cluster of 3 | One node | Ratio |
+|---|---|---|---|---|
+| Commits in one range, from its leader (commits/s) | 1000 | 631 | 5914 | 0.10x |
+| Commits across two ranges, two-phase (commits/s) | 1000 | 123 | | |
+| Commits from 16 fibers (commits/s) | 1000 | 918 | 9507 | 0.09x |
+| Point reads from a node that does not lead (reads/s) | 4000 | 9007 | 206527 | 0.04x |
+| SQL group-by sum, folded on the leaders (queries/s) | 40000 | 10 | 18 | 0.55x |
+
+A commit waits for the leader's and one follower's log syncs and two loopback round trips, so one writer is bound by latency; batching waiting proposals in the Raft service doubled the 16-fiber rate, and applies no longer sync on their own. What is left: pipelining appends instead of one round per ready batch, a read path that answers from the leader's lease without a full call, and parallel folding inside each leader.
+
 ---
 
 This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.
