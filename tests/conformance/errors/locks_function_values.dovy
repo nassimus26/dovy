@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A call through a stored function value may run any lambda of its type
+// (chapter 11.6): a type parameter stands for each type the program
+// gives it, so a parking lambda of another type does not count.
+
+class Hooks<K>(onEvent: ((K) -> Unit)? = null) {
+    pub fun fire(k: K) {
+        let f = onEvent ?? return
+        f(k)
+    }
+}
+
+class Ticks(onTick: (Int) -> Unit) {
+    pub fun fire(n: Int) {
+        onTick(n)
+    }
+}
+
+shared class Counts() {
+    var hooks = Ticks(onTick = { n -> print(n) })
+    // Fine: the parking lambda takes a `String`, and this calls an
+    // `(Int) -> Unit`.
+    pub fun bump() {
+        hooks.fire(1)
+    }
+}
+
+shared class Names() {
+    var hooks = Hooks<String>(onEvent = { s -> sleep(1ms) })
+    // An error: this `Hooks<String>` may run the parking lambda.
+    pub fun add() {
+        hooks.fire("a")
+    }
+}
+
+fun main() {
+    Counts().bump()
+    Names().add()
+}

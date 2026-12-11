@@ -211,7 +211,7 @@ impl BodyCk<'_> {
         self.alloc(ExprKind::Match { scrutinee, arms }, ty, range)
     }
 
-    fn alloc_pat(&mut self, kind: PatKind, ty: Ty, range: TextRange) -> PatId {
+    pub(super) fn alloc_pat(&mut self, kind: PatKind, ty: Ty, range: TextRange) -> PatId {
         let id = PatId(self.body.pats.len() as u32);
         self.body.pats.push(Pat { kind, ty, span: self.span(range) });
         id
