@@ -213,3 +213,85 @@ fn recorded_calls_check_a_translation() {
     assert!(test.status.success() && report.contains("6 passed"), "{report}");
     let _ = std::fs::remove_dir_all(&work);
 }
+
+/// `dovy migrate --from python` translates `tests/porting/migrate/shop.py`
+/// unit by unit, in dependency order, with `fake_model.py` playing the
+/// model; the result compiles, passes the tests recorded from a run of the
+/// original, and prints what it prints. `--dry-run` writes the prompts.
+#[test]
+fn migrating_python_translates_checks_and_compares() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python 3");
+        return;
+    };
+    let dir = repo().join("tests/porting/migrate");
+    let work = std::env::temp_dir().join(format!("dovy-migrate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let dovy = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(args)
+            .current_dir(&dir)
+            .env("DOVY_PYTHON", &python)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap()
+    };
+    let path = |name: &str| work.join(name).to_string_lossy().into_owned();
+    let profile = dovy(&[
+        "migrate",
+        "profile",
+        "--from",
+        "python",
+        "--out",
+        &path("types.json"),
+        "--tests",
+        &path("recorded.dovy"),
+        "shop.py",
+    ]);
+    let stderr = String::from_utf8_lossy(&profile.stderr).into_owned();
+    if stderr.contains("3.12 or newer") {
+        eprintln!("skipped: {stderr}");
+        return;
+    }
+    assert!(profile.status.success(), "{stderr}");
+    let model = format!("\"{}\" -I fake_model.py", python);
+    let run = dovy(&[
+        "migrate",
+        "--from",
+        "python",
+        "shop.py",
+        "--out",
+        &path("out"),
+        "--model-command",
+        &model,
+        "--types",
+        &path("types.json"),
+        "--tests",
+        &path("recorded.dovy"),
+        "--compare",
+    ]);
+    let report = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "{report}");
+    assert!(report.contains("the recorded tests pass; it prints what the original prints"), "{report}");
+    let main = std::fs::read_to_string(work.join("out/src/main.dovy")).unwrap();
+    assert!(main.starts_with("// Translated by `dovy migrate` from shop.py"), "{main}");
+    assert!(main.find("priceWithTax").unwrap() < main.find("fun total").unwrap(), "{main}");
+    let dry = dovy(&[
+        "migrate",
+        "--from",
+        "python",
+        "shop.py",
+        "--out",
+        &path("dry"),
+        "--dry-run",
+        "--types",
+        &path("types.json"),
+    ]);
+    assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
+    let prompts = listed(&work.join("dry/prompts"), |_| true);
+    assert_eq!(prompts, ["001-price_with_tax.txt", "002-total.txt", "003-describe.txt", "004-module.txt"]);
+    let describe = std::fs::read_to_string(work.join("dry/prompts/003-describe.txt")).unwrap();
+    assert!(describe.contains("fun describe(name: String, prices: List<f64>): String"), "{describe}");
+    let _ = std::fs::remove_dir_all(&work);
+}

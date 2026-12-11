@@ -369,3 +369,407 @@ fn write(out: &Path, files: &[(String, String)]) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// `dovy migrate --from python FILES...` (16.2, step 4): translates the
+/// program unit by unit, in dependency order, by a model, and checks the
+/// result.
+#[derive(clap::Args, Default)]
+pub struct MigrateArgs {
+    /// The source language: `python`.
+    #[arg(long)]
+    from: Option<String>,
+    /// The Python files or directories to migrate; the first file's
+    /// module-level code becomes `main`.
+    paths: Vec<PathBuf>,
+    /// The Dovy project to write; the default is `dovy-migrated`.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// The model, as a command that reads a prompt on standard input and
+    /// prints Dovy code, such as a model's command-line client
+    /// (`DOVY_MIGRATE_MODEL` by default).
+    #[arg(long)]
+    model_command: Option<String>,
+    /// The types `dovy migrate profile` recorded (`dovy-profile.json`),
+    /// which guide each unit.
+    #[arg(long)]
+    types: Option<PathBuf>,
+    /// Recorded tests from `dovy migrate profile --tests`, run against the
+    /// translation.
+    #[arg(long)]
+    tests: Option<PathBuf>,
+    /// Write each unit's prompt to `prompts/` and call no model.
+    #[arg(long)]
+    dry_run: bool,
+    /// Also run the first file with Python and the translation with
+    /// `dovy run`, with no input, and require the same output (16.1).
+    #[arg(long)]
+    compare: bool,
+}
+
+/// The units splitter, run by the user's Python.
+const PY_UNITS: &str = include_str!("py_units.py");
+
+/// A unit of translation: a top-level function or class, or a module's
+/// remaining statements.
+struct Unit {
+    file: usize,
+    name: String,
+    kind: String,
+    start: u64,
+    end: u64,
+    source: String,
+    uses: Vec<String>,
+}
+
+pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
+    match args.from.as_deref().map(str::to_lowercase).as_deref() {
+        Some("python" | "py") => {}
+        Some(other) => return Err(format!("`dovy migrate --from {other}` is not written yet; Python is")),
+        None => return Err("say which language to migrate from: `dovy migrate --from python FILES...`".into()),
+    }
+    let files = python_files(&args.paths)?;
+    if files.is_empty() {
+        return Err("no Python files to migrate".into());
+    }
+    let model = match (&args.model_command, args.dry_run) {
+        (Some(m), _) => Some(m.clone()),
+        (None, true) => None,
+        (None, false) => Some(std::env::var("DOVY_MIGRATE_MODEL").map_err(|_| {
+            "give the model with --model-command (a command that reads a prompt on stdin and prints Dovy code) \
+             or DOVY_MIGRATE_MODEL, or write the prompts with --dry-run"
+                .to_string()
+        })?),
+    };
+    let (names, units) = split_units(&files)?;
+    let order = dependency_order(&units);
+    let out = args.out.clone().unwrap_or_else(|| PathBuf::from("dovy-migrated"));
+    let profile = match &args.types {
+        Some(p) => {
+            Some(std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display())).and_then(|t| {
+                serde_json::from_str::<serde_json::Value>(&t).map_err(|e| format!("{}: {e}", p.display()))
+            })?)
+        }
+        None => None,
+    };
+    std::fs::create_dir_all(out.join("src")).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let package = out
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect())
+        .unwrap_or_else(|| "migrated".to_string());
+    std::fs::write(
+        out.join("dovy.toml"),
+        format!("[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2027\"\nmigrated = true\n"),
+    )
+    .map_err(|e| format!("cannot write the manifest: {e}"))?;
+    let guide = PYTHON.iter().find(|(p, _)| p.starts_with("docs/")).map(|(_, t)| *t).unwrap_or("");
+    let mut translated: Vec<Option<String>> = vec![None; units.len()];
+    for (step, &u) in order.iter().enumerate() {
+        let unit = &units[u];
+        let deps: Vec<String> = unit
+            .uses
+            .iter()
+            .filter_map(|n| units.iter().position(|o| &o.name == n))
+            .filter_map(|d| translated[d].clone())
+            .collect();
+        let prompt = prompt(unit, &names[unit.file], u == first_module(&units), guide, profile.as_ref(), &deps);
+        match &model {
+            None => {
+                let dir = out.join("prompts");
+                std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                let name = format!("{:03}-{}.txt", step + 1, unit.name.trim_matches(|c| c == '<' || c == '>'));
+                std::fs::write(dir.join(name), &prompt).map_err(|e| format!("cannot write a prompt: {e}"))?;
+            }
+            Some(command) => {
+                eprintln!("translating {}:{} ({} {})", names[unit.file], unit.start, unit.kind, unit.name);
+                translated[u] = Some(ask_model(command, &prompt)?);
+            }
+        }
+    }
+    if model.is_none() {
+        println!("wrote {} prompts to {}, in dependency order", units.len(), out.join("prompts").display());
+        return Ok(());
+    }
+    for (f, name) in names.iter().enumerate() {
+        // Imports a unit's answer starts with go to the top of the file.
+        let mut imports: Vec<String> = Vec::new();
+        let mut body = String::new();
+        for &u in &order {
+            if units[u].file != f {
+                continue;
+            }
+            let unit = &units[u];
+            body.push_str(&format!("\n// {name}:{}-{}\n", unit.start, unit.end));
+            let mut code = Vec::new();
+            for line in translated[u].as_deref().unwrap_or("").lines() {
+                if line.starts_with("import ") {
+                    if !imports.iter().any(|i| i == line) {
+                        imports.push(line.to_string());
+                    }
+                } else {
+                    code.push(line);
+                }
+            }
+            body.push_str(code.join("\n").trim_matches('\n'));
+            body.push('\n');
+        }
+        let mut text = format!("// Translated by `dovy migrate` from {name}; each part names its original lines.\n");
+        if !imports.is_empty() {
+            text.push('\n');
+            text.push_str(&imports.join("\n"));
+            text.push('\n');
+        }
+        text.push_str(&body);
+        // The first file holds `main`, so it is the package's main file.
+        let file = if f == 0 { "main".to_string() } else { dovy_file_name(name) };
+        let dest = out.join("src").join(format!("{file}.dovy"));
+        std::fs::write(&dest, text).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+    }
+    if let Some(tests) = &args.tests {
+        let text = std::fs::read_to_string(tests).map_err(|e| format!("cannot read {}: {e}", tests.display()))?;
+        std::fs::write(out.join("src").join("recorded_test.dovy"), text)
+            .map_err(|e| format!("cannot write the recorded tests: {e}"))?;
+    }
+    let dovy = std::env::current_exe().map_err(|e| format!("cannot find dovy itself: {e}"))?;
+    let check = std::process::Command::new(&dovy)
+        .arg("check")
+        .current_dir(&out)
+        .status()
+        .map_err(|e| format!("cannot run dovy check: {e}"))?;
+    if !check.success() {
+        return Err(format!("the translation in {} does not compile yet (above)", out.display()));
+    }
+    if args.tests.is_some() {
+        let test = std::process::Command::new(&dovy)
+            .arg("test")
+            .current_dir(&out)
+            .status()
+            .map_err(|e| format!("cannot run dovy test: {e}"))?;
+        if !test.success() {
+            return Err(format!("the translation in {} compiles, but recorded tests fail (above)", out.display()));
+        }
+    }
+    if args.compare {
+        let python = std::process::Command::new(crate::python::interpreter())
+            .arg("-I")
+            .arg(&files[0])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run Python: {e}"))?;
+        let ours = std::process::Command::new(&dovy)
+            .arg("run")
+            .current_dir(&out)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run the translation: {e}"))?;
+        let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
+        if text(&python.stdout) != text(&ours.stdout) || python.status.success() != ours.status.success() {
+            return Err(format!(
+                "the translation's output differs from the original's\n--- {}\n{}--- {}\n{}",
+                files[0].display(),
+                text(&python.stdout),
+                out.display(),
+                text(&ours.stdout)
+            ));
+        }
+    }
+    println!(
+        "migrated {} units from {} file{} to {}{}{}",
+        units.len(),
+        names.len(),
+        if names.len() == 1 { "" } else { "s" },
+        out.display(),
+        if args.tests.is_some() { "; the recorded tests pass" } else { "" },
+        if args.compare { "; it prints what the original prints" } else { "" }
+    );
+    Ok(())
+}
+
+/// The `.py` files among `paths`, directories searched in name order.
+fn python_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut out = Vec::new();
+    for p in paths {
+        if p.is_dir() {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(p)
+                .map_err(|e| format!("cannot read {}: {e}", p.display()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|e| {
+                    let name = e.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    !name.starts_with('.') && !matches!(name, "venv" | "__pycache__" | "node_modules")
+                })
+                .collect();
+            entries.sort();
+            out.extend(python_files(&entries)?);
+        } else if p.extension().is_some_and(|e| e == "py") {
+            out.push(p.clone());
+        } else if !p.exists() {
+            return Err(format!("{} does not exist", p.display()));
+        }
+    }
+    Ok(out)
+}
+
+/// The units of every file, by the Python splitter, and the files' names
+/// as the prompts and source maps give them.
+fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>), String> {
+    let script = std::env::temp_dir().join(format!("dovy-py-units-{}.py", std::process::id()));
+    std::fs::write(&script, PY_UNITS).map_err(|e| format!("cannot write {}: {e}", script.display()))?;
+    let output = std::process::Command::new(crate::python::interpreter()).arg("-I").arg(&script).args(files).output();
+    let _ = std::fs::remove_file(&script);
+    let output = output.map_err(|e| format!("cannot run Python: {e}; install Python 3, or set DOVY_PYTHON"))?;
+    if !output.status.success() {
+        return Err(format!("Python could not read the files: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("the units splitter gave no JSON: {e}"))?;
+    let mut names = Vec::new();
+    let mut units = Vec::new();
+    for (i, f) in json["files"].as_array().into_iter().flatten().enumerate() {
+        let path = f["file"].as_str().unwrap_or("?");
+        names.push(Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string());
+        for u in f["units"].as_array().into_iter().flatten() {
+            units.push(Unit {
+                file: i,
+                name: u["name"].as_str().unwrap_or("?").to_string(),
+                kind: u["kind"].as_str().unwrap_or("?").to_string(),
+                start: u["start"].as_u64().unwrap_or(0),
+                end: u["end"].as_u64().unwrap_or(0),
+                source: u["source"].as_str().unwrap_or("").to_string(),
+                uses: u["uses"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect(),
+            });
+        }
+    }
+    Ok((names, units))
+}
+
+/// The units with each after the units it uses (16.2: dependency order);
+/// units that use each other come in source order.
+fn dependency_order(units: &[Unit]) -> Vec<usize> {
+    fn visit(u: usize, units: &[Unit], state: &mut [u8], out: &mut Vec<usize>) {
+        if state[u] != 0 {
+            return;
+        }
+        state[u] = 1;
+        for name in &units[u].uses {
+            if let Some(d) = units.iter().position(|o| &o.name == name) {
+                visit(d, units, state, out);
+            }
+        }
+        state[u] = 2;
+        out.push(u);
+    }
+    let mut state = vec![0u8; units.len()];
+    let mut out = Vec::new();
+    for u in 0..units.len() {
+        visit(u, units, &mut state, &mut out);
+    }
+    out
+}
+
+/// The first file's module-level unit, which becomes `main`.
+fn first_module(units: &[Unit]) -> usize {
+    units.iter().position(|u| u.file == 0 && u.kind == "module").unwrap_or(usize::MAX)
+}
+
+/// `shop_items.py` as `shop_items`, a name a Dovy file can have, and not
+/// `main`, which the first file takes.
+fn dovy_file_name(python: &str) -> String {
+    let stem = python.strip_suffix(".py").unwrap_or(python);
+    if stem == "main" {
+        return "main_module".to_string();
+    }
+    let name: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
+    // `_test.dovy` files are tests, left out of builds.
+    if name.ends_with("_test") { format!("{name}_") } else { name }
+}
+
+/// The prompt for one unit: what the model must do, the guide, the types
+/// a run saw, the Dovy of what the unit uses, and the Python itself.
+fn prompt(
+    unit: &Unit,
+    file: &str,
+    is_main: bool,
+    guide: &str,
+    profile: Option<&serde_json::Value>,
+    deps: &[String],
+) -> String {
+    let mut p = String::from(
+        "Translate one unit of a Python program into Dovy, keeping its behaviour exactly (spec 16.1).\n\
+         Answer with Dovy code only: no explanations and no Markdown fences.\n\n\
+         Rules:\n\
+         - Follow the guide below, and its section 9: where Python and Dovy differ, use the `compat.py` form unless the operands make them agree.\n\
+         - Mark top-level functions, classes and values `internal`, so the other files of the package can use them.\n\
+         - Name functions and parameters in camelCase, keep class names.\n\
+         - Give every parameter and result a type; use the profiled types below when there are some, and `dyn` only for values whose type changes.\n",
+    );
+    if unit.kind == "module" {
+        if is_main {
+            p.push_str("- This unit is the program's top-level code: put its statements, in order, in `fun main()`.\n");
+        } else {
+            p.push_str("- This unit is a module's top-level code: write its constants as `internal const`, and other statements as an `internal fun init()`.\n");
+        }
+    }
+    p.push_str(&format!("\nUnit: {file}:{}-{} ({} {})\n", unit.start, unit.end, unit.kind, unit.name));
+    if let Some(profile) = profile {
+        let seen: Vec<String> = signatures(profile)
+            .split("\n\n")
+            .filter(|block| {
+                block.lines().next().is_some_and(|l| {
+                    l.starts_with(&format!("// {file}:"))
+                        && (l.contains(&format!(", in {}", unit.name))
+                            || block
+                                .lines()
+                                .nth(1)
+                                .is_some_and(|s| s.starts_with(&format!("fun {}(", camel(&unit.name)))))
+                }) || block.starts_with(&format!("class {}(", unit.name))
+            })
+            .map(String::from)
+            .collect();
+        if !seen.is_empty() {
+            p.push_str("\nTypes seen when the original ran (`dovy migrate profile`):\n");
+            p.push_str(&seen.join("\n\n"));
+            p.push('\n');
+        }
+    }
+    if !deps.is_empty() {
+        p.push_str("\nDovy already written for the units it uses:\n");
+        p.push_str(&deps.join("\n\n"));
+        p.push('\n');
+    }
+    p.push_str("\nPython:\n");
+    p.push_str(&unit.source);
+    p.push_str("\n\nThe guide, Dovy for Python developers:\n\n");
+    p.push_str(guide);
+    p
+}
+
+/// Runs the model command with the prompt on standard input; its output,
+/// without Markdown fences, is the unit's Dovy.
+fn ask_model(command: &str, prompt: &str) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", command])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+    } else {
+        std::process::Command::new("sh")
+            .args(["-c", command])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+    }
+    .map_err(|e| format!("cannot run the model command `{command}`: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(prompt.as_bytes()).map_err(|e| format!("cannot send the prompt to the model: {e}"))?;
+    }
+    let output = child.wait_with_output().map_err(|e| format!("the model command failed: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("the model command `{command}` ended with {}", output.status));
+    }
+    let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    let code: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("```")).collect();
+    Ok(code.join("\n").trim().to_string())
+}

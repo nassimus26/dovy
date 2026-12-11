@@ -1,0 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import compat.py
+
+internal fun describe(name: String, prices: List<f64>): String = "${name}: ${py.format(total(prices), ".2f")}"
