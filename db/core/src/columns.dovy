@@ -373,7 +373,7 @@ internal fun putDatum(out: ByteBuffer, d: Datum) {
 }
 
 internal fun readDatum(r: Reader): Datum {
-    let tag = r.fixed(1)
+    let tag = r.byte()
     if tag == 1 {
         return Datum.I(r.i64())
     }
@@ -391,7 +391,7 @@ internal fun readDatum(r: Reader): Datum {
 
 // Move past one encoded datum without decoding it.
 internal fun skipDatum(r: Reader) {
-    let tag = r.fixed(1)
+    let tag = r.byte()
     if tag == 1 or tag == 2 {
         r.skip(8)
     } else if tag == 3 {
@@ -1168,12 +1168,14 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         for _ in 0..<columns.count {
             slots.add(Datum.Null)
         }
+        // One reader, moved from row to row.
+        let r = Reader(Bytes.empty())
         for (k, v) in kv.kvScan(prefix(part), after(prefix(part)))? {
             if rows and k.count != rowKeyLength {
                 continue
             }
             deltaRows += 1
-            let r = Reader(v)
+            r.reset(v)
             let stored = r.varint()
             var keep = true
             for c in 0..<(last + 1) {
