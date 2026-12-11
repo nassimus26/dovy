@@ -431,6 +431,33 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // Zeros of the same shape and element type.
     pub fun zerosLike(): Tensor<T> = Tensor(repeated(kind.zero, count), dims, rowMajor(dims), 0, kind)
 
+    // Zeros of the same shape with a one at flat position `i`: the seed
+    // that picks one output for `jacobian`.
+    pub fun basis(i: Int): Tensor<T> {
+        var values = repeated(kind.zero, count)
+        values[i] = kind.one
+        return Tensor(values, dims, rowMajor(dims), 0, kind)
+    }
+
+    // `values`, one per element, in this tensor's shape.
+    pub fun withValues(values: List<T>): Tensor<T> = Tensor(values, dims, rowMajor(dims), 0, kind)
+
+    // One tensor per element of this one, all of one shape, stacked into
+    // a tensor of this shape followed by theirs (a Jacobian's rows).
+    pub fun stacked(rows: List<Tensor<T>>): Tensor<T> {
+        var values: List<T> = []
+        var inner: List<Int> = []
+        for r in rows {
+            values.addAll(r.toList())
+            inner = r.shape
+        }
+        var shape = dims
+        for d in inner {
+            shape.add(d)
+        }
+        return Tensor(values, shape, rowMajor(shape), 0, kind)
+    }
+
     // A gradient for a tensor of `shape` that was broadcast to this
     // one's: summed over the axes broadcasting added or stretched.
     pub fun sumTo(shape: List<Int>): Tensor<T> {
