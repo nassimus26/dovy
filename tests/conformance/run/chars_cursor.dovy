@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `s.chars()` is a value: a cursor in the function's own variables, with
+// nothing allocated for it (17.4, 10.4).
+
+fun widths(s: String): String {
+    var sb = StringBuilder()
+    for c in s.chars() {
+        sb.append("${Int(c)} ")
+    }
+    return sb.build()
+}
+
+fun byHand(s: String): Int {
+    var cursor = s.chars()
+    var n = 0
+    while true {
+        let c = cursor.next() ?? break
+        if c != ' ' {
+            n += 1
+        }
+    }
+    // A copy of the cursor starts where the cursor is.
+    var again = s.chars()
+    let first = again.next()
+    let rest = again.toList()
+    return n * 100 + rest.count + (if first == null { 0 } else { 10 })
+}
+
+fun main() {
+    print(widths("añ€😀z"))
+    print(widths(""))
+    print(byHand("a ñ € 😀"))
+    print(byHand(""))
+    print("añ€".chars().toList())
+}

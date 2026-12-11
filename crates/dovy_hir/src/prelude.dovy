@@ -4793,25 +4793,29 @@ fun __normalize(s: String, compose: Bool, compat: Bool): String {
 }
 
 /// `s.chars()`: the characters of a string, in order.
-pub class Chars(text: String) {
-    var at: Int = 0
-
+pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
     pub fun iterator(): Chars = self
 
-    pub fun next(): Char? {
+    pub mut fun next(): Char? {
         if at >= text.byteCount {
             return null
         }
+        let b = text.__byte(at)
+        if b < 0x80 {
+            at += 1
+            return Char(b)
+        }
         let c = __decodeAt(text, at)
-        at += __utf8Width(text.__byte(at))
+        at += __utf8Width(b)
         return Char(c)
     }
 
     /// The rest of them, in a list.
     pub fun toList(): List<Char> {
+        var rest = self
         var out = List<Char>()
         while true {
-            let c = next() ?? break
+            let c = rest.next() ?? break
             out.add(c)
         }
         return out
