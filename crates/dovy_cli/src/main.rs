@@ -1027,12 +1027,11 @@ fn emit_object(
         let object = backend.compile(program, &options).map_err(|e| format!("code generation failed: {e}"))?;
         write(&obj_path, &object)?;
     }
-    // Programs using `crypto` or `tls` get the runtime with AWS-LC, in a
+    // Programs using `crypto` or `net.tls` get the runtime with AWS-LC, in a
     // file of its own: programs built in the same directory may differ.
-    let crypto = unit
-        .files
-        .iter()
-        .any(|f| ["std.crypto", "std.net.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}."))));
+    let crypto = unit.files.iter().any(|f| {
+        ["std.crypto", "std.net.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}.")))
+    });
     let flavour = if crypto { "dovy_runtime_crypto" } else { "dovy_runtime" };
     let runtime =
         unit.out_dir.join(if targets::msvc(target) { format!("{flavour}.lib") } else { format!("lib{flavour}.a") });

@@ -17,11 +17,14 @@ use std::process::Command;
 /// `db-drivers` by path, with `program` as its `src/main.dovy`.
 fn project(program: &str) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
-    let driver = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../db-drivers/mongo").canonicalize().unwrap();
+    let driver =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../db-drivers/mongo").canonicalize().unwrap();
     let path = driver.display().to_string().replace('\\', "/");
     std::fs::write(
         tmp.path().join("dovy.toml"),
-        format!("[package]\nname = \"check\"\nversion = \"0.1.0\"\n\n[dependencies]\nmongo = {{ path = \"{path}\" }}\n"),
+        format!(
+            "[package]\nname = \"check\"\nversion = \"0.1.0\"\n\n[dependencies]\nmongo = {{ path = \"{path}\" }}\n"
+        ),
     )
     .unwrap();
     std::fs::create_dir(tmp.path().join("src")).unwrap();
