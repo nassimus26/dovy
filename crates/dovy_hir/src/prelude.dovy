@@ -3517,6 +3517,13 @@ pub annotation GraphQL on Type
 /// A mutation field of a `@GraphQL` class.
 pub annotation Mutation on Function
 
+/// A computed field of a `@GraphQL` class: a field of the type of its first
+/// parameter (24.5). With `@Batch`, the first parameter is the list of
+/// every parent of one level and the result a map by the parents' key.
+pub annotation Field on Function
+
+pub annotation Batch on Function
+
 /// Databases (24.6): a trait whose class `<Trait>Impl(db)` is generated
 /// over the `sql` package.
 pub annotation Repository on Type

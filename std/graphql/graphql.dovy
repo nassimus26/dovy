@@ -547,14 +547,27 @@ pub fun failureOf(e: any Error, path: String): GraphQLFailure {
     return GraphQLFailure("internal error", path)
 }
 
-// `x` as the response writes it, with only the fields of `sel`.
-pub fun select<T>(x: T, sel: List<GField>, path: String): Result<JsonValue, GraphQLFailure> {
+// Computed fields (`@Field` methods) met while writing a response, run
+// after it level by level so the fields of one level are batched.
+pub class Pending() {
+    pub var items = List<PendingField>()
+    pub var errors = List<GraphQLFailure>()
+}
+
+// One computed field to fill: where in the response, the type it is on,
+// the field as selected, and its parent as JSON.
+pub class PendingField(pub let path: String, pub let on: String, pub let field: GField, pub let parent: JsonValue)
+
+// `x` as the response writes it, with only the fields of `sel`. A field
+// the type does not have is left `null` and added to `pending`, when
+// given, for a computed field to fill.
+pub fun select<T>(x: T, sel: List<GField>, path: String, pending: Pending? = null): Result<JsonValue, GraphQLFailure> {
     comptime if T.kind == Nullable {
         if x == null {
             return Ok(JsonValue.Null)
         }
         let inner: T.inner = x
-        return select(inner, sel, path)
+        return select(inner, sel, path, pending)
     } else if T.kind == Primitive or T.kind == Enum or T.name == "Map" or T.name == "JsonValue" {
         if not sel.isEmpty {
             return Err(GraphQLFailure("a `${T.name}` has no fields to select", path))
@@ -564,7 +577,7 @@ pub fun select<T>(x: T, sel: List<GField>, path: String): Result<JsonValue, Grap
         var items = List<JsonValue>()
         var i = 0
         for item in x {
-            items.add(select(item, sel, "$path.$i")?)
+            items.add(select(item, sel, "$path.$i", pending)?)
             i += 1
         }
         return Ok(JsonValue.Array(items))
@@ -585,19 +598,52 @@ pub fun select<T>(x: T, sel: List<GField>, path: String): Result<JsonValue, Grap
             comptime for f in T.fields {
                 comptime if f.annotation<Skip>() == null {
                     if s.name == f.name {
-                        out.add(JsonMember(s.alias, select(x.get(f), s.fields, "$path.${s.alias}")?))
+                        out.add(JsonMember(s.alias, select(x.get(f), s.fields, "$path.${s.alias}", pending)?))
                         found = true
                     }
                 }
             }
             if not found {
-                return Err(GraphQLFailure("`${T.name}` has no field `${s.name}`", path))
+                let p = pending ?? return Err(GraphQLFailure("`${T.name}` has no field `${s.name}`", path))
+                p.items.add(PendingField("$path.${s.alias}", T.name, s, json.toJson(x)))
+                out.add(JsonMember(s.alias, JsonValue.Null))
             }
         }
         return Ok(JsonValue.Object(out))
     } else {
         compileError("a `${T.name}` cannot be a GraphQL result")
     }
+}
+
+// `data` with the value at `path` (keys and list indexes joined by `.`)
+// replaced by `value`.
+pub fun place(data: List<JsonMember>, path: String, value: JsonValue): List<JsonMember> {
+    return placeIn(data, path.split("."), 0, value)
+}
+
+internal fun placeIn(members: List<JsonMember>, parts: List<String>, at: Int, value: JsonValue): List<JsonMember> {
+    var out = List<JsonMember>()
+    for m in members {
+        if m.key == parts[at] {
+            out.add(JsonMember(m.key, if at + 1 == parts.count { value } else { placeValue(m.value, parts, at + 1, value) }))
+        } else {
+            out.add(m)
+        }
+    }
+    return out
+}
+
+internal fun placeValue(v: JsonValue, parts: List<String>, at: Int, value: JsonValue): JsonValue = match v {
+    JsonValue.Object(ms) -> JsonValue.Object(placeIn(ms, parts, at, value))
+    JsonValue.Array(items) -> {
+        let i = parts[at].toInt() ?? -1
+        var out = List<JsonValue>()
+        for k in 0..<items.count {
+            out.add(if k != i { items[k] } else if at + 1 == parts.count { value } else { placeValue(items[k], parts, at + 1, value) })
+        }
+        JsonValue.Array(out)
+    }
+    else -> v
 }
 
 internal fun pathOf(path: String): JsonValue {
@@ -671,6 +717,24 @@ pub class SchemaBuilder() {
     internal var types = List<String>()
     internal var described = Set<String>()
     internal var roots = List<String>()
+    internal var extraOn = List<String>()
+    internal var extraFields = List<String>()
+
+    // A computed field of the type `on`, as written.
+    pub fun computed(on: String, field: String) {
+        extraOn.add(on)
+        extraFields.add(field)
+    }
+
+    internal fun extrasOf(on: String): List<String> {
+        var out = List<String>()
+        for i in 0..<extraOn.count {
+            if extraOn[i] == on {
+                out.add("  ${extraFields[i]}")
+            }
+        }
+        return out
+    }
 
     internal fun claim(name: String): Bool {
         if described.contains(name) {
@@ -737,6 +801,9 @@ internal fun refOf<T>(b: SchemaBuilder, input: Bool): String {
                 comptime if f.annotation<Skip>() == null {
                     fields.add("  ${f.name}: ${refOf<f.type>(b, input)}")
                 }
+            }
+            if not input {
+                fields.addAll(b.extrasOf(T.name))
             }
             b.types.add("${if input { "input" } else { "type" }} $name {\n${fields.join("\n")}\n}\n")
         }
