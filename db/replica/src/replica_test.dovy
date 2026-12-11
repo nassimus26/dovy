@@ -474,3 +474,87 @@ test "a replica behind the trimmed log, or joining after it, copies the database
         t.nodes[i].close()
     }
 }
+
+internal shared class Down() {
+    var ids = Set<Int>()
+    var stopped = false
+
+    internal fun kill(id: Int) {
+        ids.add(id)
+    }
+
+    internal fun isUp(id: Int): Bool = not ids.contains(id)
+
+    internal fun stop() {
+        stopped = true
+    }
+
+    internal fun isStopped(): Bool = stopped
+}
+
+test "the leader's node lost under load: writers move to the new leader and no acknowledged commit is lost" {
+    let t = trio("loadfail")
+    let down = Down()
+    let acked = Channel<String>(capacity = 100000)
+    let dbs = t.dbs
+    let load = TaskScope()
+    for f in 0..2 {
+        load.spawn {
+            var n = 0
+            while not down.isStopped() {
+                var target: ReplicatedDatabase? = null
+                for d in dbs {
+                    if down.isUp(d.id) and d.isLeader() {
+                        target = d
+                    }
+                }
+                let db = target
+                if db == null {
+                    sleep(Duration(20000000))
+                    continue
+                }
+                let key = "f$f-$n"
+                let done = db.transact<Unit> { x ->
+                    x.put(rk(key), rk("$n"))?
+                    Ok(Unit)
+                }
+                if done.ok() != null {
+                    acked.send(key)
+                }
+                n += 1
+                sleep(Duration(2000000))
+            }
+        }
+    }
+    sleep(Duration(300000000))
+    let first = leaderIn(t)
+    down.kill(first.id)
+    first.close()
+    t.nodes[first.id - 1].close()
+    let rest = t.dbs.filter { it.id != first.id }
+    assert eventually { rest.any({ it.isLeader() }) }
+    sleep(Duration(400000000))
+    down.stop()
+    load.join()
+    load.close()
+    acked.close()
+    var keys = List<String>()
+    while true {
+        keys.add(acked.receive() ?? break)
+    }
+    assert keys.count > 30
+    let next = rest.find { it.isLeader() } ?? fail("no leader")
+    let w = next.begin()
+    w.put(rk("end"), rk("1")).must()
+    let token = w.commit().must()
+    for d in rest {
+        assert d.waitFor(token)
+        for k in keys {
+            assert rv(d, k) == k.split("-")[1]
+        }
+    }
+    for d in rest {
+        d.close()
+        t.nodes[d.id - 1].close()
+    }
+}

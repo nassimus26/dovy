@@ -27,6 +27,18 @@ if not again and name == os.environ.get("FAKE_BREAK"):
 if not again and name == os.environ.get("FAKE_WRONG"):
     print("internal fun priceWithTax(price: f64, rate: f64 = 0.2): f64 = price * (2.0 + rate)")
     sys.exit(0)
+# FAKE_DEPART names units whose first answer compiles and passes but
+# departs from the analyses of 16.3: a value written as a class, a
+# nullable parameter written without `?`.
+departing = {
+    "Item": "internal class Item(pub name: String, pub price: f64)",
+    "label": 'internal fun label(name: String, code: String = ""): String = if code == "" { name } else { "${name} (${code})" }',
+}
+if name in departing and not again and name in os.environ.get("FAKE_DEPART", "").split(","):
+    if "Facts from the analyses" not in prompt:
+        sys.exit(f"the prompt for {name} lacks the analyses' facts")
+    print(departing[name])
+    sys.exit(0)
 if again and "failed" not in prompt:
     sys.exit("a retry prompt must carry the failure")
 with open(os.path.join(here, "translations", name + ".dovy"), encoding="utf-8") as f:
