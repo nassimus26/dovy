@@ -467,6 +467,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
 <meta name="description" content="{description}">
 <link rel="canonical" href="{url}">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, {section_name}, {title}">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="{title} · Dovy {section_name}">
@@ -619,7 +620,10 @@ fn pages(dir: &str) -> Vec<Page> {
 /// The documentation's pages in reading order, under the headings of its
 /// index; a page not listed goes last, under "More".
 const DOC_GROUPS: &[(&str, &[&str])] = &[
-    ("Start here", &["01-getting-started", "08-language-guide", "06-the-dovy-command", "07-standard-library"]),
+    (
+        "Start here",
+        &["01-getting-started", "20-cross-platform", "08-language-guide", "06-the-dovy-command", "07-standard-library"],
+    ),
     (
         "Guides",
         &[
@@ -777,7 +781,7 @@ fn generated() -> Vec<(String, String)> {
         "docs",
         "docs",
         "Documentation",
-        "Everything you need to write Dovy: start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language \
+        "Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language \
          <a href=\"https://github.com/nassimus26/dovy/blob/main/SPEC.md\">specification</a> is on GitHub.",
     );
     for (name, text) in docs {
