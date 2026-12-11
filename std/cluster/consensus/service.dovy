@@ -38,6 +38,7 @@ internal enum ServiceCommand {
     Peers(peers: List<RaftPeer>)
     Cut(ids: List<Int>)
     Open(group: Int, voters: List<Int>)
+    Drop(group: Int)
     Stop
 }
 
@@ -117,6 +118,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     }
                 }
                 ServiceCommand.Cut(ids) -> { cut = ids }
+                ServiceCommand.Drop(group) -> host.close(group)
                 ServiceCommand.Open(group, voters) -> {
                     if host.group(group) == null {
                         let dir = logs
@@ -244,6 +246,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // another, whose state the program already holds.
     pub fun open(group: Int, voters: List<Int>) {
         inbox.send(ServiceCommand.Open(group, voters))
+    }
+
+    // Stop running group `group` on this node, once it is no longer a
+    // member; its log stays where it is.
+    pub fun drop(group: Int) {
+        inbox.send(ServiceCommand.Drop(group))
     }
 
     pub fun setPeers(peers: List<RaftPeer>) {

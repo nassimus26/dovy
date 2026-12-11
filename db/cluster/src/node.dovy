@@ -26,7 +26,7 @@
 //
 // Local keys: `U/<key>` the value (8-byte version, a presence byte, the
 // bytes); `Q/i/<hex key>` a write intent; `Q/r/<hex key>/<txn>` a read
-// intent; `Q/t/<txn>` a transaction's state on its anchor; `Q/a/<range>`
+// intent; `Q/t/<range>/<txn>` a transaction's state on its anchor; `Q/a/<range>`
 // the last entry applied, written with the entry.
 
 import cluster.{Cluster, Node, Request}
@@ -67,8 +67,14 @@ internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<
 internal value SplitEntry(at: Bytes, newId: Int)
 
 // One entry of a range's log: `kind` 1 prepare, 2 decide, 3 one phase,
-// 4 split.
-internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null)
+// 4 split, 5 new replicas.
+internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [])
+
+internal value SnapshotRequest(range: Int)
+
+internal value SnapshotReply(leader: Int, served: Bool, index: Int, keys: List<Bytes>, values: List<Bytes>, error: String = "")
+
+internal value MembersRequest(range: Int, voters: List<Int>)
 
 internal value GetRequest(range: Int, key: Bytes)
 
@@ -197,6 +203,10 @@ pub shared class ClusterDatabase(
             }
         }
         on.handle("dovydb.layout") { r -> node.serveLayout(r) }
+        on.handle("dovydb.snapshot") { r -> node.serveSnapshot(r) }
+        on.handle("dovydb.receive") { r -> node.serveReceive(r) }
+        on.handle("dovydb.members") { r -> node.serveMembers(r) }
+        on.handle("dovydb.drop") { r -> node.serveDrop(r) }
         on.handle("dovydb.get") { r -> node.serveGet(r) }
         on.handle("dovydb.propose") { r -> node.serveProposal(r) }
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
@@ -368,7 +378,7 @@ pub shared class ClusterDatabase(
             return Ok(binary.encode(StatusReply(leader, false, "")))
         }
         let t = local.begin(Isolation.ReadCommitted)
-        let got = t.get("Q/t/${req.txn}".bytes())
+        let got = t.get(stateKey(req.range, req.txn))
         t.rollback()
         let state = match got {
             Ok(v) -> v?.decodeUtf8() ?? ""
@@ -510,6 +520,18 @@ pub shared class ClusterDatabase(
     // two ranges its log recorded, start the new one, and tell the others.
     internal fun afterSplit(range: Int, data: Bytes) {
         let e = binary.decode<RangeEntry>(data).ok() ?? return
+        if e.kind == 5 {
+            let t = local.begin(Isolation.ReadCommitted)
+            let raw = t.get(boundsKey(range)).ok()
+            t.rollback()
+            let def = binary.decode<RangeDef>((raw ?? return) ?? return).ok() ?? return
+            let now = topology.merge(Layout([def]))
+            keepLayout(now)
+            if leads(range) {
+                tell(now)
+            }
+            return
+        }
         let sp = e.split ?? return
         let t = local.begin(Isolation.ReadCommitted)
         let left = t.get(boundsKey(range)).ok()
@@ -522,14 +544,158 @@ pub shared class ClusterDatabase(
         state.setApplied(r.id, 0)
         service.open(r.id, r.replicas)
         if leads(range) {
-            let bytes = binary.encode(now)
-            for p in peers {
-                if p.id != id {
-                    let target = p.node
-                    applier.spawn { _ = on.call(target, "dovydb.layout", bytes, Duration(2000000000)) }
+            tell(now)
+        }
+    }
+
+    // Push layout `l` to every other node.
+    internal fun tell(l: Layout) {
+        let bytes = binary.encode(l)
+        for p in peers {
+            if p.id != id {
+                let target = p.node
+                applier.spawn { _ = on.call(target, "dovydb.layout", bytes, Duration(2000000000)) }
+            }
+        }
+    }
+
+    // --- moves ---
+
+    // Move range `range`'s replica on node `from` to node `to`: `to`
+    // copies the range from its leader and catches up from its log as a
+    // new member, the replicas recorded in the range's log change, then
+    // `from` leaves the group and drops its copy. Run from any node.
+    pub fun move(range: Int, from: Int, to: Int): Result<Bool, DbError> {
+        let def = layout().range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
+        if not def.replicas.contains(from) or def.replicas.contains(to) {
+            return Ok(false)
+        }
+        let target = nodeOf(to) ?? return Err(DbError(DbErrorKind.Schema, "no node $to"))
+        let got = on.call(target, "dovydb.receive", binary.encode(SnapshotRequest(range)), limit)
+        if (got.ok()?.decodeUtf8() ?? "") != "ok" {
+            return Err(DbError(DbErrorKind.Io, "node $to could not copy range $range", "08006"))
+        }
+        var joint = List<Int>()
+        joint.addAll(def.replicas)
+        joint.add(to)
+        changeVoters(range, joint)?
+        let after = def.replicas.filter({ it != from })
+        var next = List<Int>()
+        next.addAll(after)
+        next.add(to)
+        let entry = RangeEntry(5, replicas = next)
+        let bytes = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
+        let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+        if not reply.vote {
+            return Err(DbError(DbErrorKind.Io, "range $range did not record its new replicas: ${reply.error}"))
+        }
+        changeVoters(range, next)?
+        let old = nodeOf(from) ?? return Ok(true)
+        _ = on.call(old, "dovydb.drop", binary.encode(SnapshotRequest(range)), limit)
+        _ = refreshLayout(leaders.get(range))
+        return Ok(true)
+    }
+
+    internal fun changeVoters(range: Int, voters: List<Int>): Result<Unit, DbError> {
+        let started = __wallNanos()
+        while __wallNanos() - started < limit.nanos {
+            let bytes = callLeader(range, "dovydb.members", binary.encode(MembersRequest(range, voters)))?
+            let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            if reply.vote {
+                return Ok(Unit)
+            }
+            // Busy with an earlier change, or a leader that just changed.
+            sleep(Duration(50000000))
+        }
+        return Err(DbError(DbErrorKind.Io, "range $range did not change its members in time", "08006"))
+    }
+
+    // The leader of a range: change its voters, waiting for the change.
+    internal fun serveMembers(r: Request): Result<Bytes, String> {
+        let req = binary.decode<MembersRequest>(r.payload).ok() ?? return Err("not a members request")
+        let leader = service.status(req.range)?.leader ?? 0
+        if leader != id {
+            return Ok(binary.encode(VoteReply(leader, false, false)))
+        }
+        let p = service.changeMembers(req.range, req.voters)
+        return Ok(binary.encode(VoteReply(id, true, p.error == null, p.error ?? "")))
+    }
+
+    // The leader of a range: its keys as of one applied entry.
+    internal fun serveSnapshot(r: Request): Result<Bytes, String> {
+        let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a snapshot request")
+        let leader = service.status(req.range)?.leader ?? 0
+        if leader != id {
+            return Ok(binary.encode(SnapshotReply(leader, false, 0, [], [])))
+        }
+        let t = local.begin(Isolation.RepeatableRead)
+        let reply = snapshotIn(t, req.range)
+        t.rollback()
+        return Ok(binary.encode(match reply {
+            Ok(v) -> v
+            Err(e) -> SnapshotReply(id, true, 0, [], [], e.message)
+        }))
+    }
+
+    internal fun snapshotIn(t: Transaction, range: Int): Result<SnapshotReply, DbError> {
+        let raw = t.get(boundsKey(range))? ?? return Err(DbError(DbErrorKind.Schema, "no bounds for range $range"))
+        let def = binary.decode<RangeDef>(raw).ok() ?? return Err(DbError(DbErrorKind.Schema, "bounds that do not decode"))
+        let applied = t.get(appliedKey(range))? ?? Bytes.empty()
+        var keys = List<Bytes>()
+        var values = List<Bytes>()
+        for span in rangeSpans(def) {
+            for (k, v) in t.scan(span.0, span.1)? {
+                keys.add(k)
+                values.add(v)
+            }
+        }
+        return Ok(SnapshotReply(id, true, if applied.count == 8 { fixed8At(applied, 0) } else { 0 }, keys, values))
+    }
+
+    // A node a range moves to: copy it from its leader, then run its group
+    // as a member that the leader adds.
+    internal fun serveReceive(r: Request): Result<Bytes, String> {
+        let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a receive request")
+        let bytes = callLeader(req.range, "dovydb.snapshot", r.payload).ok() ?? return Ok("no leader".bytes())
+        let snap = binary.decode<SnapshotReply>(bytes).ok() ?? return Ok("a snapshot that does not decode".bytes())
+        if snap.error != "" {
+            return Ok(snap.error.bytes())
+        }
+        let t = local.begin(Isolation.ReadCommitted)
+        for i in 0..<snap.keys.count {
+            if t.put(snap.keys[i], snap.values[i]).ok() == null {
+                t.rollback()
+                return Ok("the copy cannot be written".bytes())
+            }
+        }
+        let mark = ByteBuffer()
+        putFixed8(mark, snap.index)
+        _ = t.put(appliedKey(req.range), mark.toBytes())
+        if t.commit().ok() == null {
+            return Ok("the copy cannot be written".bytes())
+        }
+        state.setApplied(req.range, snap.index)
+        service.open(req.range, [])
+        return Ok("ok".bytes())
+    }
+
+    // A node a range moved away from: stop its group and drop its copy.
+    internal fun serveDrop(r: Request): Result<Bytes, String> {
+        let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a drop request")
+        service.drop(req.range)
+        let t = local.begin(Isolation.ReadCommitted)
+        let raw = t.get(boundsKey(req.range)).ok() ?? null
+        let def = binary.decode<RangeDef>(raw ?? return Ok(Bytes.empty())).ok()
+        if def != null {
+            for span in rangeSpans(def) {
+                for (k, _) in t.scan(span.0, span.1).ok() ?? [] {
+                    _ = t.delete(k)
                 }
             }
         }
+        _ = t.delete(appliedKey(req.range))
+        _ = t.commit()
+        return Ok(Bytes.empty())
     }
 
     internal fun keepLayout(l: Layout) {
@@ -628,6 +794,10 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
         let r = binary.decode<ScanReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served or r.error != "", r.error == MOVED)
     }
+    if name == "dovydb.snapshot" {
+        let r = binary.decode<SnapshotReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served)
+    }
     if name == "dovydb.get" {
         let r = binary.decode<GetReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served, r.error == MOVED)
@@ -719,6 +889,26 @@ internal fun applySplit(t: Transaction, range: Int, sp: SplitEntry, version: Int
 
 internal fun spanKey(range: Int, txn: String): Bytes = "Q/s/$range/$txn".bytes()
 
+internal fun stateKey(range: Int, txn: String): Bytes = "Q/t/$range/$txn".bytes()
+
+// Every local key that belongs to range `def`: its rows, intents, span
+// intents, transaction states and bounds, as (low, high) scans.
+internal fun rangeSpans(def: RangeDef): List<(Bytes, Bytes)> {
+    var out = List<(Bytes, Bytes)>()
+    let end = def.end
+    out.add((dataKey(def.start), if end != null { dataKey(end) } else { upTo("U/".bytes()) }))
+    for prefix in ["Q/i/", "Q/r/"] {
+        out.add(("$prefix${def.start.hex()}".bytes(), if end != null { "$prefix${end.hex()}".bytes() } else { upTo(prefix.bytes()) }))
+    }
+    for prefix in ["Q/s/${def.id}/", "Q/t/${def.id}/"] {
+        out.add((prefix.bytes(), upTo(prefix.bytes())))
+    }
+    for k in [boundsKey(def.id), baseKey(def.id)] {
+        out.add((k, upTo(k)))
+    }
+    return out
+}
+
 internal fun encodeStored(s: Stored): Bytes {
     let out = ByteBuffer()
     putFixed8(out, s.version)
@@ -786,6 +976,12 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
         let sp = e.split ?? return Ok(false)
         return applySplit(t, range, sp, index)
     }
+    if e.kind == 5 {
+        let raw = t.get(boundsKey(range))? ?? return Ok(false)
+        let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
+        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1)))?
+        return Ok(true)
+    }
     if e.kind == 2 {
         let d = e.decide ?? return Ok(false)
         // The vote is the outcome that stands.
@@ -797,13 +993,13 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
     if bounds != null and not fits(binary.decode<RangeDef>(bounds).ok(), p) {
         return Ok(false)
     }
-    if e.kind == 1 and p.anchor and t.get("Q/t/${p.txn}".bytes())? != null {
+    if e.kind == 1 and p.anchor and t.get(stateKey(range, p.txn))? != null {
         // Decided before its prepare arrived: aborted by a resolver.
         return Ok(false)
     }
     if not (valid(t, p)?) {
         if e.kind == 1 and p.anchor {
-            t.put("Q/t/${p.txn}".bytes(), "A".bytes())?
+            t.put(stateKey(range, p.txn), "A".bytes())?
         }
         return Ok(false)
     }
@@ -823,7 +1019,7 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
         t.put(spanKey(range, p.txn), binary.encode(SpanIntent(p.anchorRange, p.wall, p.spans)))?
     }
     if p.anchor {
-        t.put("Q/t/${p.txn}".bytes(), "P".bytes())?
+        t.put(stateKey(range, p.txn), "P".bytes())?
     }
     return Ok(true)
 }
@@ -897,7 +1093,7 @@ internal fun writeIntentOther(t: Transaction, key: Bytes, txn: String): Result<B
 internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int): Result<Bool, DbError> {
     var commit = d.commit
     if d.anchor {
-        let rec = "Q/t/${d.txn}".bytes()
+        let rec = stateKey(range, d.txn)
         let now = (t.get(rec)?)?.decodeUtf8() ?? "P"
         if now == "P" {
             t.put(rec, (if d.commit { "C" } else { "A" }).bytes())?
