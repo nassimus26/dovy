@@ -15,9 +15,11 @@
 // version 1 or 2 and dictionary pages, encoded PLAIN, RLE_DICTIONARY
 // (PLAIN_DICTIONARY), RLE booleans, DELTA_BINARY_PACKED,
 // DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY or BYTE_STREAM_SPLIT, and
-// either uncompressed or compressed with Snappy. Written files have one
-// data page per column of each row group, strings with few distinct
-// values in a dictionary.
+// either uncompressed or compressed with Snappy or gzip. Written files
+// have one data page per column of each row group, strings with few
+// distinct values in a dictionary.
+
+import compress
 
 // A file that cannot be read: not Parquet, cut short, or using something
 // this module does not read.
@@ -93,6 +95,7 @@ pub value Table(pub columns: List<Column>) {
 pub enum Compression {
     Uncompressed
     Snappy
+    Gzip
 }
 
 // The columns of a file and its row groups' sizes.
@@ -993,6 +996,16 @@ fun decompress(body: Bytes, codec: Int, size: Int): Result<Bytes, ParquetError> 
         let out = snappyDecode(body)?
         if out.count != size {
             return Err(ParquetError("a Snappy page gives ${out.count} bytes, not $size"))
+        }
+        return Ok(out)
+    }
+    if codec == 2 {
+        let out = match compress.gunzip(body) {
+            Ok(b) -> b
+            Err(e) -> return Err(ParquetError(e.message))
+        }
+        if out.count != size {
+            return Err(ParquetError("a gzip page gives ${out.count} bytes, not $size"))
         }
         return Ok(out)
     }
