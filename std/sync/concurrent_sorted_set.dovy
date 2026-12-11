@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{ListCursor}
+
+/// A sorted set for many fibers, ordered by the element type's `Ord`: the
+/// skip list of `ConcurrentSortedMap` without values.
+pub shared class ConcurrentSortedSet<T>() : MutableSortedDistinct<T> {
+    /// Built from a literal too (chapter 28.3): `let x: ConcurrentSortedSet<Int> = [1, 2]`.
+    pub static fun of(elements: List<T>): ConcurrentSortedSet<T> {
+        let out = ConcurrentSortedSet<T>()
+        for e in elements {
+            _ = out.add(e)
+        }
+        return out
+    }
+
+    let list: SkipList<T, Bool> = SkipList()
+
+    /// The number of elements.
+    pub get count: Int = list.count
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = list.count == 0
+
+    /// Whether the element is in the collection.
+    pub fun contains(element: T): Bool = list.get(natural(), element) != null
+
+    /// Adds `element`; false when it was already there.
+    pub fun add(element: T): Bool = list.put(natural(), element, true, true) == null
+
+    /// Removes the element or key, telling what was removed.
+    pub fun remove(element: T): Bool = list.remove(natural(), element) != null
+
+    /// The first element, or `null` when empty.
+    pub get first: T? = list.first()?.0
+
+    /// The last element, or `null` when empty.
+    pub get last: T? = list.last()?.0
+
+    /// The largest element or key `<=` the argument.
+    pub fun floor(x: T): T? = list.floor(natural(), x, false)?.0
+
+    /// The smallest element or key `>=` the argument.
+    pub fun ceiling(x: T): T? = list.ceiling(natural(), x, false)?.0
+
+    /// The largest element or key `<` the argument.
+    pub fun lower(x: T): T? = list.floor(natural(), x, true)?.0
+
+    /// The smallest element or key `>` the argument.
+    pub fun higher(x: T): T? = list.ceiling(natural(), x, true)?.0
+
+    /// Removes and returns the smallest element or entry.
+    pub fun pollFirst(): T? = list.pollFirst(natural())?.0
+
+    /// Removes and returns the largest element or entry.
+    pub fun pollLast(): T? = list.pollLast(natural())?.0
+
+    /// Removes every element.
+    pub fun clear() {
+        while list.pollFirst(natural()) != null {}
+    }
+
+    /// The elements at one instant, as a plain collection.
+    pub fun snapshot(): List<T> = list.entries().map { it.0 }
+
+    /// A cursor over the elements as they are now; `for` uses it.
+    pub fun iterator(): ListCursor<T> = ListCursor(snapshot(), 0)
+
+    /// The contents as text.
+    pub fun show(): String = snapshot().show()
+
+    fun natural(): (T, T) -> Int = { a, b -> __compare(a, b) }
+}

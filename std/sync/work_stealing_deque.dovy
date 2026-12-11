@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The ring of a `WorkStealingDeque`: a word per slot, each referring to
+// an element in a `Boxed`.
+internal shared class StealRing(size: Int) : Closeable {
+    internal let words: List<Int> = zeroWords(size)
+
+    /// Releases what the collection still holds; called when the last reference goes.
+    pub fun close() {
+        let at = __address(words)
+        for i in 0..<words.count {
+            __wordRelease(__atomicSwap(at, i, 0))
+        }
+    }
+}
+
+/// The scheduler's kind of queue (Chase and Lev): the owning fiber pushes
+/// and pops at the bottom, other fibers steal from the top. The owner's
+/// push is wait-free (amortized, as the ring doubles when full) and its
+/// pop takes one compare-and-swap only for the last element; a steal is
+/// one compare-and-swap of the top. Thieves read the ring through a word,
+/// so a ring the owner replaced stays alive while they read it.
+pub shared class WorkStealingDeque<T>() : Closeable {
+    // The top, the bottom and the ring.
+    let words: List<Int> = zeroWords(3)
+
+    init {
+        __atomicStore(__address(words), 2, __wordOf(StealRing(16)))
+    }
+
+    /// The number of elements.
+    pub get count: Int {
+        let at = __address(words)
+        let top = __atomicLoad(at, 0)
+        let n = __atomicLoad(at, 1) - top
+        return if n < 0 { 0 } else { n }
+    }
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = count == 0
+
+    /// The owner adds at the bottom.
+    pub fun push(element: T) {
+        let at = __address(words)
+        let bottom = __atomicLoad(at, 1)
+        let top = __atomicLoad(at, 0)
+        var ring = loadRef<StealRing>(words, 2)
+        var size = ring.words.count
+        if bottom - top >= size - 1 {
+            // Full: copy the live elements into a ring twice the size.
+            let bigger = StealRing(size * 2)
+            let from = __address(ring.words)
+            let to = __address(bigger.words)
+            for i in top..<bottom {
+                let w = __atomicLoad(from, i % size)
+                if w != 0 {
+                    __atomicStore(to, i % (size * 2), __wordOf(__wordRef<Boxed<T>>(w)))
+                }
+            }
+            _ = swapRef(words, 2, bigger)
+            ring = bigger
+            size = size * 2
+        }
+        let old = __atomicSwap(__address(ring.words), bottom % size, __wordOf(Boxed(element)))
+        __wordRetire(old)
+        __atomicStore(at, 1, bottom + 1)
+    }
+
+    /// The owner takes from the bottom: the newest element.
+    pub fun pop(): T? {
+        let at = __address(words)
+        let bottom = __atomicLoad(at, 1) - 1
+        __atomicStore(at, 1, bottom)
+        let top = __atomicLoad(at, 0)
+        if top > bottom {
+            __atomicStore(at, 1, top)
+            return null
+        }
+        let ring = loadRef<StealRing>(words, 2)
+        let slot = bottom % ring.words.count
+        if top == bottom {
+            // The last one: thieves may want it too.
+            let won = __atomicCas(at, 0, top, top + 1) == top
+            __atomicStore(at, 1, top + 1)
+            if not won {
+                return null
+            }
+        }
+        let w = __atomicSwap(__address(ring.words), slot, 0)
+        if w == 0 {
+            return null
+        }
+        let box = __wordRef<Boxed<T>>(w)
+        __wordRetire(w)
+        return box.value
+    }
+
+    /// Another fiber takes from the top: the oldest element.
+    pub fun steal(): T? {
+        let at = __address(words)
+        __epochEnter()
+        while true {
+            let top = __atomicLoad(at, 0)
+            let bottom = __atomicLoad(at, 1)
+            if top >= bottom {
+                __epochLeave()
+                return null
+            }
+            let ring = loadRef<StealRing>(words, 2)
+            let ra = __address(ring.words)
+            let slot = top % ring.words.count
+            let w = __atomicLoad(ra, slot)
+            if w == 0 {
+                continue
+            }
+            let box = __wordRef<Boxed<T>>(w)
+            if __atomicCas(at, 0, top, top + 1) == top {
+                // Ours: give up the ring's reference to it, unless the
+                // owner has already put another element in the slot.
+                if __atomicCas(ra, slot, w, 0) == w {
+                    __wordRetire(w)
+                }
+                __epochLeave()
+                return box.value
+            }
+        }
+    }
+
+    /// Releases what the collection still holds; called when the last reference goes.
+    pub fun close() {
+        __wordRelease(__atomicSwap(__address(words), 2, 0))
+    }
+
+    /// The contents as text.
+    pub fun show(): String {
+        var out: List<T> = []
+        let at = __address(words)
+        __epochEnter()
+        let ring = loadRef<StealRing>(words, 2)
+        let ra = __address(ring.words)
+        var i = __atomicLoad(at, 0)
+        let end = __atomicLoad(at, 1)
+        while i < end {
+            let w = __atomicLoad(ra, i % ring.words.count)
+            if w != 0 {
+                out.add(__wordRef<Boxed<T>>(w).value)
+            }
+            i += 1
+        }
+        __epochLeave()
+        return out.show()
+    }
+}

@@ -9,14 +9,14 @@
 // from a `Map`, and taken out of it while they change, so that a change
 // never copies one that only the collection holds.
 
-// Several values for each key, with no key left holding none.
+/// Several values for each key, with no key left holding none.
 pub value MultiMap<K: Hash, V>(
     index: Map<K, Int> = Map(),
     lists: List<List<V>> = [],
     free: List<Int> = [],
     total: Int = 0,
-) {
-    // Built from a literal too (chapter 28.3): `let x: MultiMap<String, Int> = ["a": 1]`.
+) : MutableCollection<(K, V)> {
+    /// Built from a literal too (chapter 28.3): `let x: MultiMap<String, Int> = ["a": 1]`.
     pub static fun of(entries: List<(K, V)>): MultiMap<K, V> {
         var out = MultiMap<K, V>()
         for (k, v) in entries {
@@ -25,24 +25,26 @@ pub value MultiMap<K: Hash, V>(
         return out
     }
 
-    // The number of values, under all keys.
+    /// The number of values, under all keys.
     pub get count: Int = total
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = total == 0
 
-    // The number of keys.
+    /// The number of keys.
     pub get keyCount: Int = index.count
 
-    // `multi[key]`: the values for `key`, in the order they were added;
-    // empty when there are none.
+    /// `multi[key]`: the values for `key`, in the order they were added;
+    /// empty when there are none.
     pub fun get(key: K): List<V> {
         let at = index[key] ?? return []
         return lists[at]
     }
 
+    /// Whether `key` has a value.
     pub fun containsKey(key: K): Bool = index.containsKey(key)
 
-    // Adds `value` under `key`, after the values already there.
+    /// Adds `value` under `key`, after the values already there.
     pub mut fun put(key: K, value: V) {
         let at = slotFor(key)
         var l = lists[at]
@@ -52,7 +54,7 @@ pub value MultiMap<K: Hash, V>(
         total += 1
     }
 
-    // Adds each of `values` under `key`.
+    /// Adds each of `values` under `key`.
     pub mut fun putAll(key: K, values: List<V>) {
         if values.isEmpty {
             return
@@ -65,7 +67,7 @@ pub value MultiMap<K: Hash, V>(
         total += values.count
     }
 
-    // Removes `key` and returns its values, empty when it had none.
+    /// Removes `key` and returns its values, empty when it had none.
     pub mut fun removeAll(key: K): List<V> {
         let at = index.remove(key) ?? return []
         let l = lists[at]
@@ -75,8 +77,8 @@ pub value MultiMap<K: Hash, V>(
         return l
     }
 
-    // Removes the values under `key` that `remove` accepts and returns
-    // how many; the key goes when none is left.
+    /// Removes the values under `key` that `remove` accepts and returns
+    /// how many; the key goes when none is left.
     pub mut fun removeWhere(key: K, remove: (V) -> Bool): Int {
         let at = index[key] ?? return 0
         var l = lists[at]
@@ -93,12 +95,13 @@ pub value MultiMap<K: Hash, V>(
         return before - l.count
     }
 
-    // Replaces the values of `key`; an empty list removes it.
+    /// Replaces the values of `key`; an empty list removes it.
     pub mut fun replaceValues(key: K, values: List<V>) {
         removeAll(key)
         putAll(key, values)
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         index = Map()
         lists = []
@@ -106,10 +109,10 @@ pub value MultiMap<K: Hash, V>(
         total = 0
     }
 
-    // The keys, in the order they were first added.
+    /// The keys, in the order they were first added.
     pub get keys: List<K> = index.keys
 
-    // Every value, key by key.
+    /// Every value, key by key.
     pub get values: List<V> {
         var out: List<V> = []
         out.reserve(total)
@@ -119,7 +122,7 @@ pub value MultiMap<K: Hash, V>(
         return out
     }
 
-    // Each key with its values.
+    /// Each key with its values.
     pub fun asMap(): Map<K, List<V>> {
         var out: Map<K, List<V>> = Map()
         for (k, at) in index {
@@ -128,7 +131,7 @@ pub value MultiMap<K: Hash, V>(
         return out
     }
 
-    // Every `(key, value)` pair, key by key.
+    /// Every `(key, value)` pair, key by key.
     pub get entries: List<(K, V)> {
         var out: List<(K, V)> = []
         out.reserve(total)
@@ -140,10 +143,10 @@ pub value MultiMap<K: Hash, V>(
         return out
     }
 
-    // `for (k, v) in multi` goes over every pair.
+    /// `for (k, v) in multi` goes over every pair.
     pub fun iterator(): ListCursor<(K, V)> = ListCursor(entries, 0)
 
-    // `[a: [1, 2], b: [3]]`.
+    /// `[a: [1, 2], b: [3]]`.
     pub fun show(): String = asMap().show()
 
     // The slot of the list for `key`, made empty when the key is new.
@@ -161,13 +164,13 @@ pub value MultiMap<K: Hash, V>(
     }
 }
 
-// `multi.containsEntry(key, value)`.
+/// `multi.containsEntry(key, value)`.
 pub fun MultiMap<K, V>.containsEntry<K: Hash, V: Eq>(key: K, value: V): Bool = get(key).contains(value)
 
-// A set that counts its elements: `add(x)` twice makes `count(x)` 2. No
-// element is held with a count of zero.
+/// A set that counts its elements: `add(x)` twice makes `count(x)` 2. No
+/// element is held with a count of zero.
 pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
-    // A multiset of the elements of `list`, counted.
+    /// A multiset of the elements of `list`, counted.
     pub static fun of(list: List<T>): MultiSet<T> {
         var s = MultiSet<T>()
         for e in list {
@@ -176,21 +179,23 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
         return s
     }
 
-    // The number of elements, each counted as many times as it is there.
+    /// The number of elements, each counted as many times as it is there.
     pub get size: Int = total
 
-    // The number of distinct elements.
+    /// The number of distinct elements.
     pub get distinctCount: Int = counts.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = total == 0
 
-    // How many times `element` is there; 0 when absent.
+    /// How many times `element` is there; 0 when absent.
     pub fun count(element: T): Int = counts[element] ?? 0
 
+    /// Whether the element is in the collection.
     pub fun contains(element: T): Bool = counts.containsKey(element)
 
-    // Adds `n` more of `element` and returns the count it had before.
-    // Fails when `n` is negative.
+    /// Adds `n` more of `element` and returns the count it had before.
+    /// Fails when `n` is negative.
     pub mut fun add(element: T, n: Int = 1): Int {
         require(n >= 0, "cannot add $n of an element")
         let before = counts[element] ?? 0
@@ -201,7 +206,7 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
         return before
     }
 
-    // Removes up to `n` of `element` and returns the count it had before.
+    /// Removes up to `n` of `element` and returns the count it had before.
     pub mut fun remove(element: T, n: Int = 1): Int {
         require(n >= 0, "cannot remove $n of an element")
         let before = counts[element] ?? return 0
@@ -215,8 +220,8 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
         return before
     }
 
-    // Sets the count of `element`; 0 removes it. Returns the count it had
-    // before.
+    /// Sets the count of `element`; 0 removes it. Returns the count it had
+    /// before.
     pub mut fun setCount(element: T, n: Int): Int {
         require(n >= 0, "a count cannot be negative: $n")
         let before = counts[element] ?? 0
@@ -229,18 +234,19 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
         return before
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         counts = Map()
         total = 0
     }
 
-    // The distinct elements, in the order they were first added.
+    /// The distinct elements, in the order they were first added.
     pub get elements: List<T> = counts.keys
 
-    // Each distinct element with its count.
+    /// Each distinct element with its count.
     pub get entries: List<(T, Int)> = counts.entries
 
-    // Each element as many times as it is there.
+    /// Each element as many times as it is there.
     pub fun toList(): List<T> {
         var out: List<T> = []
         out.reserve(total)
@@ -252,22 +258,22 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
         return out
     }
 
-    // The `n` elements with the highest counts, highest first; elements
-    // with equal counts in insertion order.
+    /// The `n` elements with the highest counts, highest first; elements
+    /// with equal counts in insertion order.
     pub fun mostCommon(n: Int): List<(T, Int)> = counts.entries.sortedWith { a, b -> b.1 - a.1 }.take(n)
 
-    // `for (x, n) in multiset` goes over each distinct element and its
-    // count.
+    /// `for (x, n) in multiset` goes over each distinct element and its
+    /// count.
     pub fun iterator(): ListCursor<(T, Int)> = ListCursor(counts.entries, 0)
 
-    // `[a: 2, b: 1]`.
+    /// `[a: 2, b: 1]`.
     pub fun show(): String = counts.show()
 }
 
-// A map that is also a map from values to keys: each value belongs to one
-// key. `inverse` is the other way round, made in O(1).
-pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K> = Map()) {
-    // Built from a literal too (chapter 28.3): `let x: BiMap<String, Int> = ["a": 1]`.
+/// A map that is also a map from values to keys: each value belongs to one
+/// key. `inverse` is the other way round, made in O(1).
+pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K> = Map()) : MutableKeyed<K, V> {
+    /// Built from a literal too (chapter 28.3): `let x: BiMap<String, Int> = ["a": 1]`.
     pub static fun of(entries: List<(K, V)>): BiMap<K, V> {
         var out = BiMap<K, V>()
         for (k, v) in entries {
@@ -276,28 +282,32 @@ pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K
         return out
     }
 
+    /// The number of elements.
     pub get count: Int = forward.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = forward.isEmpty
 
-    // `bimap[key]`: the value of `key`, or null.
+    /// `bimap[key]`: the value of `key`, or null.
     pub fun get(key: K): V? = forward[key]
 
-    // The key whose value is `value`, or null.
+    /// The key whose value is `value`, or null.
     pub fun getKey(value: V): K? = backward[value]
 
+    /// Whether `key` has a value.
     pub fun containsKey(key: K): Bool = forward.containsKey(key)
 
+    /// Whether some key maps to `value`.
     pub fun containsValue(value: V): Bool = backward.containsKey(value)
 
-    // `bimap[key] = value`. Fails when another key already has `value`;
-    // `forcePut` takes it from that key instead.
+    /// `bimap[key] = value`. Fails when another key already has `value`;
+    /// `forcePut` takes it from that key instead.
     pub mut fun set(key: K, value: V) {
         put(key, value)
     }
 
-    // Gives `key` the value `value` and returns its previous value. Fails
-    // when another key already has `value`.
+    /// Gives `key` the value `value` and returns its previous value. Fails
+    /// when another key already has `value`.
     pub mut fun put(key: K, value: V): V? {
         let owner = backward[value]
         if owner != null and owner != key {
@@ -306,7 +316,7 @@ pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K
         return forcePut(key, value)
     }
 
-    // As `put`, removing `value` from the key that had it first.
+    /// As `put`, removing `value` from the key that had it first.
     pub mut fun forcePut(key: K, value: V): V? {
         let owner = backward.remove(value)
         if owner != null {
@@ -321,54 +331,58 @@ pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K
         return old
     }
 
-    // Puts the pair seen from the inverse side: `inverse.put(value, key)`
-    // done on this map.
+    /// Puts the pair seen from the inverse side: `inverse.put(value, key)`
+    /// done on this map.
     pub mut fun putInverse(value: V, key: K): K? {
         let old = backward[value]
         put(key, value)
         return old
     }
 
-    // Removes `key` and returns its value, or null.
+    /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: K): V? {
         let value = forward.remove(key) ?? return null
         backward.remove(value)
         return value
     }
 
-    // Removes the key that has `value` and returns it, or null.
+    /// Removes the key that has `value` and returns it, or null.
     pub mut fun removeValue(value: V): K? {
         let key = backward.remove(value) ?? return null
         forward.remove(key)
         return key
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         forward = Map()
         backward = Map()
     }
 
-    // The map from values to keys: a snapshot, made in O(1).
+    /// The map from values to keys: a snapshot, made in O(1).
     pub get inverse: BiMap<V, K> = BiMap(backward, forward)
 
+    /// The keys, in the map's order, as a snapshot.
     pub get keys: List<K> = forward.keys
 
+    /// The values, in the map's order, as a snapshot.
     pub get values: List<V> = forward.values
 
+    /// The entries, `(key, value)`, in the map's order, as a snapshot.
     pub get entries: List<(K, V)> = forward.entries
 
-    // The pairs as a plain map.
+    /// The pairs as a plain map.
     pub fun toMap(): Map<K, V> = forward
 
-    // `for (k, v) in bimap` goes over the pairs in insertion order.
+    /// `for (k, v) in bimap` goes over the pairs in insertion order.
     pub fun iterator(): ListCursor<(K, V)> = ListCursor(forward.entries, 0)
 
-    // `[a: 1, b: 2]`.
+    /// `[a: 1, b: 2]`.
     pub fun show(): String = forward.show()
 }
 
-// A map with two keys, a row and a column: `table[r, c]`. `row(r)` and
-// `column(c)` are snapshots made from maps kept for both directions.
+/// A map with two keys, a row and a column: `table[r, c]`. `row(r)` and
+/// `column(c)` are snapshots made from maps kept for both directions.
 pub value Table<R: Hash, C: Hash, V>(
     rowIndex: Map<R, Int> = Map(),
     rowMaps: List<Map<C, V>> = [],
@@ -377,31 +391,35 @@ pub value Table<R: Hash, C: Hash, V>(
     columnMaps: List<Map<R, V>> = [],
     columnFree: List<Int> = [],
     cells: Int = 0,
-) {
-    // The number of cells that have a value.
+) : MutableCollection<(R, C, V)> {
+    /// The number of cells that have a value.
     pub get count: Int = cells
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = cells == 0
 
-    // `table[r, c]`: the value at row `r` and column `c`, or null.
+    /// `table[r, c]`: the value at row `r` and column `c`, or null.
     pub fun get(row: R, column: C): V? {
         let at = rowIndex[row] ?? return null
         return rowMaps[at][column]
     }
 
+    /// Whether the element is in the collection.
     pub fun contains(row: R, column: C): Bool = get(row, column) != null
 
+    /// Whether the table has a cell in `row`.
     pub fun containsRow(row: R): Bool = rowIndex.containsKey(row)
 
+    /// Whether the table has a cell in `column`.
     pub fun containsColumn(column: C): Bool = columnIndex.containsKey(column)
 
-    // `table[r, c] = value`.
+    /// `table[r, c] = value`.
     pub mut fun set(row: R, column: C, value: V) {
         put(row, column, value)
     }
 
-    // Puts `value` at `row` and `column` and returns the value it
-    // replaces, or null.
+    /// Puts `value` at `row` and `column` and returns the value it
+    /// replaces, or null.
     pub mut fun put(row: R, column: C, value: V): V? {
         let r = rowSlot(row)
         var m = rowMaps[r]
@@ -420,7 +438,7 @@ pub value Table<R: Hash, C: Hash, V>(
         return old
     }
 
-    // Removes the value at `row` and `column` and returns it, or null.
+    /// Removes the value at `row` and `column` and returns it, or null.
     pub mut fun remove(row: R, column: C): V? {
         let r = rowIndex[row] ?? return null
         let c = columnIndex[column] ?? return null
@@ -448,7 +466,7 @@ pub value Table<R: Hash, C: Hash, V>(
         return old
     }
 
-    // Removes the whole row `row` and returns it.
+    /// Removes the whole row `row` and returns it.
     pub mut fun removeRow(row: R): Map<C, V> {
         let found = self.row(row)
         for c in found.keys {
@@ -457,7 +475,7 @@ pub value Table<R: Hash, C: Hash, V>(
         return found
     }
 
-    // Removes the whole column `column` and returns it.
+    /// Removes the whole column `column` and returns it.
     pub mut fun removeColumn(column: C): Map<R, V> {
         let found = self.column(column)
         for r in found.keys {
@@ -466,7 +484,7 @@ pub value Table<R: Hash, C: Hash, V>(
         return found
     }
 
-    // Replaces column `column` with `values`, a value for each row.
+    /// Replaces column `column` with `values`, a value for each row.
     pub mut fun setColumn(column: C, values: Map<R, V>) {
         removeColumn(column)
         for (r, v) in values {
@@ -474,7 +492,7 @@ pub value Table<R: Hash, C: Hash, V>(
         }
     }
 
-    // Replaces row `row` with `values`, a value for each column.
+    /// Replaces row `row` with `values`, a value for each column.
     pub mut fun setRow(row: R, values: Map<C, V>) {
         removeRow(row)
         for (c, v) in values {
@@ -482,6 +500,7 @@ pub value Table<R: Hash, C: Hash, V>(
         }
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         rowIndex = Map()
         rowMaps = []
@@ -492,25 +511,25 @@ pub value Table<R: Hash, C: Hash, V>(
         cells = 0
     }
 
-    // Row `row`: each column with its value there. A snapshot.
+    /// Row `row`: each column with its value there. A snapshot.
     pub fun row(row: R): Map<C, V> {
         let at = rowIndex[row] ?? return Map()
         return rowMaps[at]
     }
 
-    // Column `column`: each row with its value there. A snapshot.
+    /// Column `column`: each row with its value there. A snapshot.
     pub fun column(column: C): Map<R, V> {
         let at = columnIndex[column] ?? return Map()
         return columnMaps[at]
     }
 
-    // The rows that have a value, in the order they were first used.
+    /// The rows that have a value, in the order they were first used.
     pub get rowKeys: List<R> = rowIndex.keys
 
-    // The columns that have a value, in the order they were first used.
+    /// The columns that have a value, in the order they were first used.
     pub get columnKeys: List<C> = columnIndex.keys
 
-    // Every cell as `(row, column, value)`, row by row.
+    /// Every cell as `(row, column, value)`, row by row.
     pub get cellList: List<(R, C, V)> {
         var out: List<(R, C, V)> = []
         out.reserve(cells)
@@ -522,10 +541,10 @@ pub value Table<R: Hash, C: Hash, V>(
         return out
     }
 
-    // `for (r, c, v) in table` goes over the cells row by row.
+    /// `for (r, c, v) in table` goes over the cells row by row.
     pub fun iterator(): ListCursor<(R, C, V)> = ListCursor(cellList, 0)
 
-    // `[r1: [c1: 1, c2: 2], r2: [c1: 3]]`.
+    /// `[r1: [c1: 1, c2: 2], r2: [c1: 3]]`.
     pub fun show(): String {
         var out: Map<R, Map<C, V>> = Map()
         for (r, at) in rowIndex {

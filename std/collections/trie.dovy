@@ -1,18 +1,17 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `Trie<V>` (chapter 28.3): a map from `String` keys to values, as a
-// compressed radix tree over the keys' UTF-8 bytes. Lookups cost the
-// key's length whatever the number of keys; iteration is in key order
-// (byte order, which is the order of code points); `withPrefix(p)` gives
-// the keys that start with `p`, and `longestPrefixOf(text)` the longest
-// key that starts `text`.
-//
-// Nodes live in parallel lists: the bytes on the edge from the parent,
-// the children sorted by their first byte, and the position of the
-// node's value, if it has one, in `vals`. A removed value's place is
-// filled with the last value, so the lists never hold a removed one.
-
+/// `Trie<V>` (chapter 28.3): a map from `String` keys to values, as a
+/// compressed radix tree over the keys' UTF-8 bytes. Lookups cost the
+/// key's length whatever the number of keys; iteration is in key order
+/// (byte order, which is the order of code points); `withPrefix(p)` gives
+/// the keys that start with `p`, and `longestPrefixOf(text)` the longest
+/// key that starts `text`.
+///
+/// Nodes live in parallel lists: the bytes on the edge from the parent,
+/// the children sorted by their first byte, and the position of the
+/// node's value, if it has one, in `vals`. A removed value's place is
+/// filled with the last value, so the lists never hold a removed one.
 pub value Trie<V>(
     label: List<String> = [""],
     kids: List<List<Int>> = [[]],
@@ -21,8 +20,8 @@ pub value Trie<V>(
     vals: List<V> = [],
     owner: List<Int> = [],
     free: List<Int> = [],
-) {
-    // A trie of the pairs of `entries`.
+) : MutableKeyed<String, V> {
+    /// A trie of the pairs of `entries`.
     pub static fun of(entries: List<(String, V)>): Trie<V> {
         var t = Trie<V>()
         for (k, v) in entries {
@@ -31,11 +30,13 @@ pub value Trie<V>(
         return t
     }
 
+    /// The number of elements.
     pub get count: Int = vals.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = vals.count == 0
 
-    // `trie[key]`: the value for `key`, or null.
+    /// `trie[key]`: the value for `key`, or null.
     pub fun get(key: String): V? {
         let n = locate(key)
         if n < 0 or valueAt[n] < 0 {
@@ -44,17 +45,18 @@ pub value Trie<V>(
         return vals[valueAt[n]]
     }
 
+    /// Whether `key` has a value.
     pub fun containsKey(key: String): Bool {
         let n = locate(key)
         return n >= 0 and valueAt[n] >= 0
     }
 
-    // `trie[key] = value`.
+    /// `trie[key] = value`.
     pub mut fun set(key: String, value: V) {
         put(key, value)
     }
 
-    // Puts `value` under `key` and returns the value it replaces, or null.
+    /// Puts `value` under `key` and returns the value it replaces, or null.
     pub mut fun put(key: String, value: V): V? {
         var n = 0
         var pos = 0
@@ -96,7 +98,7 @@ pub value Trie<V>(
         return null
     }
 
-    // Removes `key` and returns its value, or null.
+    /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: String): V? {
         let n = locate(key)
         if n < 0 or valueAt[n] < 0 {
@@ -117,6 +119,7 @@ pub value Trie<V>(
         return value
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         label = [""]
         kids = [[]]
@@ -127,7 +130,7 @@ pub value Trie<V>(
         free = []
     }
 
-    // The longest key that `text` starts with, or null.
+    /// The longest key that `text` starts with, or null.
     pub fun longestPrefixOf(text: String): String? {
         var n = 0
         var pos = 0
@@ -151,8 +154,8 @@ pub value Trie<V>(
         return if best < 0 { null } else { text.__slice(0, best) }
     }
 
-    // The keys that start with `prefix`, with their values: a trie of
-    // its own.
+    /// The keys that start with `prefix`, with their values: a trie of
+    /// its own.
     pub fun withPrefix(prefix: String): Trie<V> {
         var out = Trie<V>()
         var n = 0
@@ -184,13 +187,13 @@ pub value Trie<V>(
         return out
     }
 
-    // The keys in order.
+    /// The keys in order.
     pub get keys: List<String> = entries.map { it.0 }
 
-    // The values in the order of their keys.
+    /// The values in the order of their keys.
     pub get values: List<V> = entries.map { it.1 }
 
-    // The entries in key order.
+    /// The entries in key order.
     pub get entries: List<(String, V)> {
         var out: List<(String, V)> = []
         out.reserve(vals.count)
@@ -198,10 +201,10 @@ pub value Trie<V>(
         return out
     }
 
-    // `for (k, v) in trie` goes over the entries in key order.
+    /// `for (k, v) in trie` goes over the entries in key order.
     pub fun iterator(): ListCursor<(String, V)> = ListCursor(entries, 0)
 
-    // `[a: 1, ab: 2]`, in key order; `[:]` when empty.
+    /// `[a: 1, ab: 2]`, in key order; `[:]` when empty.
     pub fun show(): String {
         if vals.count == 0 {
             return "[:]"

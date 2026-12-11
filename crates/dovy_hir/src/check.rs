@@ -143,7 +143,7 @@ fn check_impl(cx: &mut Cx, self_ty: Ty, tr: &TraitRef, m: FuncId, f: FuncId) {
     let own_f = fd.generics.len() - outer;
     let mutates = matches!(fd.kind, FuncKind::Method { mutates: true, .. });
     let member = cx.hir.trait_def(tr.trait_).members.iter().find(|x| x.func == m).unwrap();
-    let (span, name, getter) = (fd.span, member.name.clone(), member.getter);
+    let (span, name, getter, member_mutates) = (fd.span, member.name.clone(), member.getter, member.mutates);
     let want: Vec<(String, Ty)> = mparams.iter().map(|(n, t)| (n.clone(), cx.hir.subst(*t, &s))).collect();
     let errs = [Ty::Error];
     let same = |a: Ty, b: Ty| a == b || errs.contains(&a) || errs.contains(&b);
@@ -151,7 +151,7 @@ fn check_impl(cx: &mut Cx, self_ty: Ty, tr: &TraitRef, m: FuncId, f: FuncId) {
         && want.len() == fparams.len()
         && want.iter().zip(&fparams).all(|((_, w), g)| same(*w, *g))
         && same_inout
-        && same(want_ret, fret);
+        && (same(want_ret, fret) || returns_implementation(cx, want_ret, fret));
     let tname = cx.hir.trait_def(tr.trait_).name.clone();
     if !matches {
         let shown = if getter {
@@ -171,14 +171,28 @@ fn check_impl(cx: &mut Cx, self_ty: Ty, tr: &TraitRef, m: FuncId, f: FuncId) {
             format!("`{name}` does not match its declaration in `{tname}`"),
             Some(format!("for `{}` it is `{shown}`", cx.show(self_ty))),
         );
-    } else if mutates {
+    } else if mutates && !member_mutates {
         cx.error(
             span.file,
             span.range,
             format!("`{name}` changes `self`, and `{tname}` declares it without `mut`"),
-            Some("a trait member that changes `self` is not compiled yet; make this method not change `self`".into()),
+            Some(format!(
+                "code holding a `{tname}` may call it on a `let`: change nothing in it, or declare it `mut fun` in `{tname}`"
+            )),
         );
     }
+}
+
+/// Whether a member declared to return `any Trait` is implemented by a
+/// method returning a type that implements `Trait`: the method's callers
+/// get its own type, and callers through the trait get it boxed (chapter
+/// 5.2), so iterating a concrete collection never boxes its iterator.
+fn returns_implementation(cx: &mut Cx, want: Ty, got: Ty) -> bool {
+    let Some(tr) = cx.hir.dyn_of(want).cloned() else { return false };
+    if cx.hir.dyn_of(got).is_some() {
+        return false;
+    }
+    cx.hir.impl_of(got, tr.trait_).is_some_and(|(_, args)| args == tr.args)
 }
 
 /// Check a body now, if it has not been checked yet: called in order, and
@@ -535,6 +549,9 @@ struct BodyCk<'a> {
     /// The `lazy` parameters of the function: a read runs `Lazy.get`.
     lazy_locals: Vec<LocalId>,
     loops: Vec<Loop>,
+    /// Checking the `next()` a `for` loop calls on its own fresh
+    /// iterator, which nothing else holds.
+    own_iterator: bool,
     lambdas: Vec<LambdaFrame>,
     /// While a lambda argument of a generic call is checked: the type
     /// parameters still unknown, which its parameter or result types may name.
@@ -627,6 +644,7 @@ impl<'a> BodyCk<'a> {
             arg_modes: Vec::new(),
             lazy_locals: Vec::new(),
             loops: Vec::new(),
+            own_iterator: false,
             lambdas: Vec::new(),
             open_inf: None,
             metas: Vec::new(),
@@ -1289,8 +1307,11 @@ impl<'a> BodyCk<'a> {
 
     fn member(&self, name: &str) -> Option<Member> {
         if let Some(t) = self.self_trait {
-            let m = self.cx.hir.trait_def(t).members.iter().find(|m| m.name == name)?;
-            return Some(if m.getter { Member::Getter(m.func) } else { Member::Method(m.func) });
+            // Its own members, then those of the traits it extends, which
+            // are bounds of its `Self`.
+            let self_param = self.cx.hir.trait_def(t).self_param;
+            let (f, getter) = self.bound_member(self_param, name)?;
+            return Some(if getter { Member::Getter(f) } else { Member::Method(f) });
         }
         self.cx.members[self.self_adt?.0 as usize].get(name).copied()
     }
@@ -1298,8 +1319,8 @@ impl<'a> BodyCk<'a> {
     /// The trait arguments with which `ty` implements `trait_`: from the
     /// bounds of a type parameter, or from the type's declaration.
     fn trait_args(&mut self, ty: Ty, trait_: TraitId) -> Option<Vec<Ty>> {
-        if let Some(tr) = self.cx.hir.dyn_of(ty) {
-            return (tr.trait_ == trait_).then(|| tr.args.clone());
+        if let Some(tr) = self.cx.hir.dyn_of(ty).cloned() {
+            return self.cx.hir.with_supers(&tr, None).into_iter().find(|t| t.trait_ == trait_).map(|t| t.args);
         }
         match ty {
             Ty::Param(p) => {
@@ -1328,6 +1349,16 @@ impl<'a> BodyCk<'a> {
         }
         let args: Vec<String> = tr.args.iter().map(|a| self.show(*a)).collect();
         format!("{name}<{}>", args.join(", "))
+    }
+
+    /// Whether `f` is a trait's `mut fun`.
+    fn trait_member_mutates(&self, f: FuncId) -> bool {
+        match self.cx.hir.funcs[f.0 as usize].kind {
+            FuncKind::Trait { trait_, index } => {
+                self.cx.hir.trait_def(trait_).members.get(index).is_some_and(|m| m.mutates)
+            }
+            _ => false,
+        }
     }
 
     /// A member of a type parameter, found through its bounds.
@@ -1454,10 +1485,12 @@ impl<'a> BodyCk<'a> {
     }
 
     /// A member of a trait type.
-    fn dyn_member(&self, ty: Ty, name: &str) -> Option<(FuncId, bool)> {
-        let tr = self.cx.hir.dyn_of(ty)?;
-        let m = self.cx.hir.trait_def(tr.trait_).members.iter().find(|m| m.name == name)?;
-        Some((m.func, m.getter))
+    fn dyn_member(&mut self, ty: Ty, name: &str) -> Option<(FuncId, bool)> {
+        let tr = self.cx.hir.dyn_of(ty)?.clone();
+        self.cx.hir.with_supers(&tr, None).into_iter().find_map(|t| {
+            let m = self.cx.hir.trait_def(t.trait_).members.iter().find(|m| m.name == name)?;
+            Some((m.func, m.getter))
+        })
     }
 
     fn unknown_dyn_member(&mut self, ty: Ty, name: &str, range: TextRange) {
@@ -2504,7 +2537,9 @@ impl<'a> BodyCk<'a> {
         self.scopes.push();
         let it = self.add_local("<iterator>".into(), it_ty, true, false);
         let it_ref = self.alloc(ExprKind::Local(it), it_ty, range);
+        self.own_iterator = true;
         let next = self.method_of(it_ref, "next", range, &[], range, Expect::Infer);
+        self.own_iterator = false;
         let next_ty = self.ty(next);
         let elem = match self.cx.hir.inner(next_ty) {
             Some(t) => t,
@@ -2644,6 +2679,13 @@ impl<'a> BodyCk<'a> {
     fn for_each_of(&mut self, node: &SyntaxNode, name: Option<String>, list: ExprId, parts: &[SyntaxNode]) -> ExprId {
         let lt = self.ty(list);
         let head = node.children().filter(|n| n.kind() != LABEL).nth(1).unwrap();
+        // A type parameter or a trait type with an `iterator()`, such as an
+        // `Iterable<T>` (chapter 28.2).
+        let iterable = match lt {
+            Ty::Param(p) => self.bound_member(p, "iterator").is_some(),
+            t @ Ty::Dyn(_) => self.dyn_member(t, "iterator").is_some(),
+            _ => false,
+        };
         let elem = match self.cx.hir.adt_of(lt) {
             Some((a, args)) if Some(a) == self.cx.hir.list => args[0],
             Some((a, args)) if Some(a) == self.cx.hir.array => {
@@ -2654,6 +2696,7 @@ impl<'a> BodyCk<'a> {
             Some((a, _)) if self.cx.members[a.0 as usize].contains_key("iterator") => {
                 return self.for_iterator(node, name, list, parts);
             }
+            None if iterable => return self.for_iterator(node, name, list, parts),
             _ => {
                 let t = self.show(lt);
                 self.error_help(
@@ -2953,6 +2996,13 @@ impl<'a> BodyCk<'a> {
             .hir
             .adt_of(t)
             .is_some_and(|(a, _)| matches!(self.cx.members[a.0 as usize].get(name), Some(Member::Method(_))));
+        // A type parameter or trait type whose trait has it (`Indexed`, `Keyed`).
+        let has = has
+            || match t {
+                Ty::Param(p) => self.bound_member(p, name).is_some(),
+                Ty::Dyn(_) => self.dyn_member(t, name).is_some(),
+                _ => false,
+            };
         if has {
             return self.method_of(recv, name, range, args, range, expect);
         }
@@ -4836,7 +4886,19 @@ impl<'a> BodyCk<'a> {
                 }
             }
             t @ Ty::Dyn(_) => match self.dyn_member(t, &name) {
-                Some((f, false)) => self.finish_call(f, Some(recv), args, range, expect),
+                Some((f, false)) => {
+                    // A trait object may hold a value shared by its copies:
+                    // changing it in place would change them all.
+                    if self.trait_member_mutates(f) && !self.own_iterator {
+                        let shown = self.show(t);
+                        self.error_help(
+                            name_range,
+                            format!("`{name}` changes its receiver, and a trait object (`{shown}`) is read-only"),
+                            "change it through a generic parameter, `fun f<C: Trait>(c: inout C)`, or through its own type",
+                        );
+                    }
+                    self.finish_call(f, Some(recv), args, range, expect)
+                }
                 Some((_, true)) => {
                     self.error_help(
                         name_range,
@@ -4851,7 +4913,24 @@ impl<'a> BodyCk<'a> {
                 }
             },
             Ty::Param(p) => match self.bound_member(p, &name) {
-                Some((f, false)) => self.finish_call(f, Some(recv), args, range, expect),
+                Some((f, false)) => {
+                    if self.trait_member_mutates(f)
+                        && let Err((msg, help)) = self.assignable(recv)
+                    {
+                        let msg = match self.kind(recv) {
+                            ExprKind::Local(l) if !self.body.locals[l.0 as usize].is_self => {
+                                let n = &self.body.locals[l.0 as usize].name;
+                                format!("`{name}` changes `{n}`, which is not a `var`")
+                            }
+                            _ => format!("`{name}` is a `mut fun`: {msg}"),
+                        };
+                        match help {
+                            Some(h) => self.error_help(name_range, msg, h),
+                            None => self.error(name_range, msg),
+                        }
+                    }
+                    self.finish_call(f, Some(recv), args, range, expect)
+                }
                 Some((_, true)) => {
                     self.error_help(
                         name_range,
@@ -6101,7 +6180,7 @@ impl<'a> BodyCk<'a> {
 
     /// `base.name`, with `base` checked.
     /// `ty` has a member `name` of its own, which wins over any extension.
-    fn has_own_member(&self, ty: Ty, name: &str) -> bool {
+    fn has_own_member(&mut self, ty: Ty, name: &str) -> bool {
         match ty {
             t if self.cx.hir.result_of(t).is_some() && matches!(name, "ok" | "orElse" | "orFail") => true,
             t if let Some((adt, _)) = self.cx.hir.adt_of(t) => self.cx.members[adt.0 as usize].contains_key(name),

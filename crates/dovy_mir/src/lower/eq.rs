@@ -141,6 +141,7 @@ impl<'a> Lower<'a> {
             expr_tys: Vec::new(),
             local_tys: Vec::new(),
             ret_ty: Ty::Unit,
+            ret_dyn: None,
             owner: dovy_hir::FuncId(0),
             targs: Vec::new(),
             params: Vec::new(),

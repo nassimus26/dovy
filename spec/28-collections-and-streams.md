@@ -6,7 +6,7 @@ Everything in this chapter is **Locked**. It defines how the standard collection
 
 ## 28.1 Principles
 
-- **Value semantics everywhere.** Every plain collection is a value with copy-on-write storage; the thread-safe collections of [28.4](#284-thread-safe-collections) are shared objects instead. `let` makes it immutable and `var` makes it mutable, so there is no separate read-only or mutable family of types. Passing a collection to a function or storing it is O(1); a copy happens only when a shared buffer is about to change, and the compiler skips the check when it can prove the buffer is unique. Two types are exceptions, because their elements are stored inline rather than in a shared buffer: copying an `Array<T, N>` copies its `N` elements, and copying a `SmallList<T, N>` copies its inline elements while it has not spilled to the heap. Both are O(N) for a fixed, small `N`, which is the point of them; a function that should not copy one takes it as `inout` or receives a `List`.
+- **Value semantics everywhere.** Every plain collection is a value with copy-on-write storage; the thread-safe collections of [28.4](#284-thread-safe-collections) are shared objects instead. `let` makes it immutable and `var` makes it mutable, so there is no separate read-only or mutable family of types; the read-only and mutable traits of [28.2](#282-traits) say which operations a function needs. Passing a collection to a function or storing it is O(1); a copy happens only when a shared buffer is about to change, and the compiler skips the check when it can prove the buffer is unique. Two types are exceptions, because their elements are stored inline rather than in a shared buffer: copying an `Array<T, N>` copies its `N` elements, and copying a `SmallList<T, N>` copies its inline elements while it has not spilled to the heap. Both are O(N) for a fixed, small `N`, which is the point of them; a function that should not copy one takes it as `inout` or receives a `List`.
 - **Flat storage.** Elements of value types are stored inline. A `List<Point>` is one contiguous buffer of points, with no per-element object and no boxing. Nullable value elements use spare bit patterns where the type has them.
 - **Safe iteration.** A `for` loop iterates the collection as it was when the loop started. Changing the collection inside the loop is allowed and never invalidates the iteration.
 - **Complexity is part of the contract.** The costs in 28.3 are guarantees. An implementation that is slower is a defect, and every method's documentation states its cost.
@@ -14,15 +14,46 @@ Everything in this chapter is **Locked**. It defines how the standard collection
 
 ## 28.2 Traits
 
-| Trait | Provides | Implemented by |
+Every collection implements one tree of traits, declared in the prelude. At each level a read-only trait has the operations that do not change the collection, and its mutable sub-trait adds those that do:
+
+```text
+Iterable<T>
+└─ Collection<T> ──────────────── MutableCollection<T>
+   ├─ Indexed<T> ──────────────── MutableIndexed<T>              lists
+   ├─ Distinct<T> ─────────────── MutableDistinct<T>             sets
+   │  └─ SortedDistinct<T> ────── MutableSortedDistinct<T>
+   ├─ Keyed<K, V> ─────────────── MutableKeyed<K, V>             maps
+   │  └─ SortedKeyed<K, V> ────── MutableSortedKeyed<K, V>
+   │                              └─ ConcurrentKeyed<K, V>       thread-safe maps
+   └─ Queue<T> ────────────────── DoubleEnded<T>                 queues, deques
+```
+
+| Trait | Members | Implemented by |
 |---|---|---|
-| `Iterable<T>` | `iterator()`; every operation of [17.3](17-standard-library.md#173-collections) | Every collection, `Seq`, ranges, strings (by character) |
-| `Collection<T>` | `count`, `isEmpty`, `contains` in the stated cost | Every finite collection |
-| `Indexed<T>` | `[i]`, slices, `indices`, binary search on sorted data | `List`, `Array`, `Deque`, `PersistentList`, `Bytes` |
-| `Keyed<K, V>` | `[k]` returning `V?`, `keys`, `values`, `entries`, `getOrPut` | `Map`, `SortedMap`, `PersistentMap`, `ConcurrentMap`, `ConcurrentSortedMap` |
+| `Iterator<T>` | `mut fun next(): T?` | The cursors of every collection |
+| `Iterable<T>` | `iterator(): any Iterator<T>`; every operation of [17.3](17-standard-library.md#173-collections) | Every collection, `Seq`, ranges, strings (by character) |
+| `Collection<T>` | `count`, `isEmpty`, in O(1) | Every finite collection |
+| `MutableCollection<T>` | `clear()` | Every collection that changes |
+| `Indexed<T>`, `MutableIndexed<T>` | `[i]` (`get`), `first`, `last`; `[i] = x` (`set`), `add`, `removeLast` | `List`, `Deque`, `SmallList`, `PersistentList`, `CopyOnWriteList` |
+| `Distinct<T>`, `MutableDistinct<T>` | `contains`; `add` and `remove`, each returning whether it changed the set | `Set`, `SortedSet`, `BitSet`, `EnumSet`, `IdentitySet`, `PersistentSet`, `ConcurrentSet`, `ConcurrentSortedSet`, `CopyOnWriteSet` |
+| `SortedDistinct<T>`, `MutableSortedDistinct<T>` | `first`, `last`, `floor`, `ceiling`, `lower`, `higher`; `pollFirst`, `pollLast` | `SortedSet`, `ConcurrentSortedSet` |
+| `Keyed<K, V>`, `MutableKeyed<K, V>` | `[k]` returning `V?` (`get`), `containsKey`, `keys`, `values`, elements `(K, V)`; `[k] = v` (`set`), `remove` | `Map`, `SortedMap`, `EnumMap`, `IdentityMap`, `WeakMap`, `BiMap`, `Trie`, `PersistentMap`, `ConcurrentMap`, `ConcurrentSortedMap` |
+| `SortedKeyed<K, V>`, `MutableSortedKeyed<K, V>` | `first`, `last`, `firstKey`, `lastKey`, `floor`, `ceiling`, `lower`, `higher`; `pollFirst`, `pollLast` | `SortedMap`, `ConcurrentSortedMap` |
+| `ConcurrentKeyed<K, V>` | `putIfAbsent`, `getOrPut`, each one atomic step | `ConcurrentMap`, `ConcurrentSortedMap` |
+| `Queue<T>` | `peek`, `offer` (`false` when a bounded or closed queue refuses), `pop`, in the queue's order | `Deque`, `PriorityQueue`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `ConcurrentPriorityQueue` |
+| `DoubleEnded<T>` | `first`, `last`, `addFirst`, `addLast`, `removeFirst`, `removeLast` | `Deque`, `ConcurrentDeque` |
 | `Buildable<T>` | Building from elements, used by `collect(into = ...)` and literals | Every collection |
 
-Functions take the weakest trait they need: `fun total(xs: some Iterable<Money>)` accepts a list, a set, a range or a sequence, with static dispatch and no box ([2.14](02-types.md#214-traits)).
+Rules:
+
+- **No optional members.** Every member of a trait works on every type that implements it; nothing fails with "unsupported operation". A type that cannot do an operation does not implement the trait that has it: `Array<T, N>` cannot grow, so it is `Indexed` but not `MutableIndexed`, and a `RecencyMap` moves an entry when it is read, so it is a `MutableCollection` of entries but not `Keyed`.
+- **Read-only and mutable are traits, not types.** A plain collection is a value: `let` makes it read-only and `var` mutable ([28.1](#281-principles)), so one `List` implements both `Indexed` and `MutableIndexed`. A function that only reads takes the read-only trait; one that changes the caller's collection takes the mutable trait and an `inout` parameter, `fun fill<L: MutableIndexed<Int>>(xs: inout L)`, and the caller writes `fill(&list)`. The thread-safe collections are shared objects and implement the mutable members with plain methods, so they need no `var`.
+- **Sorted and navigable are one trait.** `SortedDistinct` and `SortedKeyed` have both the order and the navigation, since every sorted collection navigates in O(log n); there is no separate `NavigableSet`. Positions (`rank`, `[i]`) are on `SortedMap` and `SortedSet` themselves: a B-tree counts them in O(log n), a skip list cannot.
+- **Thread-safe collections implement the same traits.** Code that only reads takes either family. `ConcurrentKeyed` adds the atomic read-and-change steps that only a thread-safe map can promise; `ConcurrentMap` also has `compute`, `merge` and `replace`.
+- **Weakest trait first.** Functions take the weakest trait they need: `fun total<C: Iterable<Money>>(xs: C)` accepts a list, a set, a range or a sequence, with static dispatch and no box ([2.14](02-types.md#214-traits)). An `any Collection<T>` is for heterogeneous storage; it is read-only ([5.9](05-traits-and-inheritance.md#59-using-a-trait-as-a-type-any)).
+- **Cursors.** `iterator()` returns the collection's own cursor type (`ListIterator<T>`, `MapIterator<K, V>`, ...), which implements `Iterator<T>`; through a trait it is boxed once per loop. A `for` loop over a concrete collection uses no cursor object at all.
+
+**Status:** the tree is in the prelude, with trait inheritance, `mut fun` members and inherited members through bounds and `any` (`run/collection_traits.dovy`, `errors/collection_traits.dovy`). `Table`, `MultiMap`, `RangeSet`, `RangeMap`, `SortedMultiMap` and `RecencyMap` are `MutableCollection`s of their entries; `MultiSet` and `SortedMultiSet`, whose `count(x)` counts one element, and `WorkStealingDeque`, whose ends belong to different fibers, implement none yet. `Buildable` is still to come.
 
 ## 28.3 The collections
 

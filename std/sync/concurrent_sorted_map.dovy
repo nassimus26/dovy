@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{ListCursor, SortedMap}
+
+/// A sorted map for many fibers, ordered by the key type's `Ord`, with
+/// the navigation of `SortedMap`: a lock-free skip list (`skip_list.dovy`),
+/// so every operation is lock-free and reads write nothing.
+pub shared class ConcurrentSortedMap<K, V>() : MutableSortedKeyed<K, V>, ConcurrentKeyed<K, V> {
+    /// Built from a literal too (chapter 28.3): `let x: ConcurrentSortedMap<String, Int> = ["a": 1]`.
+    pub static fun of(entries: List<(K, V)>): ConcurrentSortedMap<K, V> {
+        let out = ConcurrentSortedMap<K, V>()
+        for (k, v) in entries {
+            _ = out.put(k, v)
+        }
+        return out
+    }
+
+    let list: SkipList<K, V> = SkipList()
+
+    /// The number of elements.
+    pub get count: Int = list.count
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = list.count == 0
+
+    /// `c[k]`: the element or value at the given index or key.
+    pub fun get(key: K): V? = list.get(natural(), key)
+
+    /// Whether `key` has a value.
+    pub fun containsKey(key: K): Bool = list.get(natural(), key) != null
+
+    /// `c[k] = v`: sets the element or value at the given index or key.
+    pub fun set(key: K, value: V) {
+        _ = list.put(natural(), key, value, false)
+    }
+
+    /// Puts `value` under `key` and returns the value it replaces, or null.
+    pub fun put(key: K, value: V): V? = list.put(natural(), key, value, false)
+
+    /// Puts `value` only when `key` is absent; returns the value that was
+    /// there, or null when it put it.
+    pub fun putIfAbsent(key: K, value: V): V? = list.put(natural(), key, value, true)
+
+    /// The value for `key`, made with `make` and stored when absent; of two
+    /// fibers making one at once, both get the value stored first.
+    pub fun getOrPut(key: K, make: () -> V): V {
+        let found = list.get(natural(), key)
+        if found != null {
+            return found
+        }
+        let value = make()
+        return list.put(natural(), key, value, true) ?? value
+    }
+
+    /// Removes the element or key, telling what was removed.
+    pub fun remove(key: K): V? = list.remove(natural(), key)?.1
+
+    /// The first element, or `null` when empty.
+    pub get first: (K, V)? = list.first()
+
+    /// The last element, or `null` when empty.
+    pub get last: (K, V)? = list.last()
+
+    /// The smallest key, or `null` when empty.
+    pub get firstKey: K? = list.first()?.0
+
+    /// The largest key, or `null` when empty.
+    pub get lastKey: K? = list.last()?.0
+
+    /// The keys in order, as a snapshot.
+    pub get keys: List<K> = list.entries().map { it.0 }
+
+    /// The values in key order, as a snapshot.
+    pub get values: List<V> = list.entries().map { it.1 }
+
+    /// The largest element or key `<=` the argument.
+    pub fun floor(key: K): (K, V)? = list.floor(natural(), key, false)
+
+    /// The smallest element or key `>=` the argument.
+    pub fun ceiling(key: K): (K, V)? = list.ceiling(natural(), key, false)
+
+    /// The largest element or key `<` the argument.
+    pub fun lower(key: K): (K, V)? = list.floor(natural(), key, true)
+
+    /// The smallest element or key `>` the argument.
+    pub fun higher(key: K): (K, V)? = list.ceiling(natural(), key, true)
+
+    /// Removes the smallest entry and returns it, or null: of two fibers
+    /// polling, each gets a different entry.
+    pub fun pollFirst(): (K, V)? = list.pollFirst(natural())
+
+    /// Removes and returns the largest element or entry.
+    pub fun pollLast(): (K, V)? = list.pollLast(natural())
+
+    /// Removes every element.
+    pub fun clear() {
+        while list.pollFirst(natural()) != null {}
+    }
+
+    /// The entries as a plain sorted map; each entry present for the whole
+    /// call is in it.
+    pub fun snapshot(): SortedMap<K, V> {
+        var out = SortedMap<K, V>()
+        for (k, v) in list.entries() {
+            out[k] = v
+        }
+        return out
+    }
+
+    /// The entries with keys from `start` up to, not including, `end`.
+    pub fun range(start: K, end: K): SortedMap<K, V> {
+        var out = SortedMap<K, V>()
+        for (k, v) in list.entries() {
+            if __compare(k, start) >= 0 and __compare(k, end) < 0 {
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    /// The entries, `(key, value)`, in the map's order, as a snapshot.
+    pub get entries: List<(K, V)> = list.entries()
+
+    /// `for (k, v) in map` goes over a snapshot, in key order.
+    pub fun iterator(): ListCursor<(K, V)> = ListCursor(list.entries(), 0)
+
+    /// The contents as text.
+    pub fun show(): String = snapshot().show()
+
+    fun natural(): (K, K) -> Int = { a, b -> __compare(a, b) }
+}

@@ -142,7 +142,7 @@ import mongo
 
 value Author(name: String, country: String)
 
-@Collection("articles")
+@Document("articles")
 value Article(@Id id: String = "", title: String, tags: List<String>, author: Author, views: Int, published: Bool = true)
 
 @Repository

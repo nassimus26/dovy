@@ -29,15 +29,35 @@
 // intent; `Q/t/<txn>` a transaction's state on its anchor; `Q/a/<range>`
 // the last entry applied, written with the entry.
 
-import cluster
 import cluster.{Cluster, Node, Request}
-import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed, Proposed}
+import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 import binary
 import dovydb.*
 
 pub value ReadMark(pub key: Bytes, pub version: Int)
 
-internal value PrepareEntry(txn: String, anchor: Bool, reads: List<ReadMark>, writes: List<Change>)
+// `anchorRange` is where the decision is recorded; `wall` the
+// coordinator's clock at the prepare, which tells how old an intent is.
+internal value PrepareEntry(txn: String, anchor: Bool, reads: List<ReadMark>, writes: List<Change>, anchorRange: Int = 0, wall: Int = 0, spans: List<SpanMark> = [])
+
+// Keys from `start` to `end` (excluded; null for the range's end) scanned
+// when the range had applied entry `at`: a prepare votes no when a key in
+// it was written after `at`, and its intent keeps writers out of it.
+internal value SpanMark(start: Bytes, end: Bytes?, at: Int) {
+    internal fun holds(key: Bytes): Bool {
+        if compareKeys(key, start) < 0 {
+            return false
+        }
+        let e = end ?? return true
+        return compareKeys(key, e) < 0
+    }
+}
+
+internal value SpanIntent(anchor: Int, wall: Int, spans: List<SpanMark>)
+
+internal value ScanRequest(range: Int, start: Bytes, end: Bytes?)
+
+internal value ScanReply(leader: Int, served: Bool, keys: List<Bytes>, values: List<Bytes>, at: Int, error: String = "")
 
 internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>)
 
@@ -113,6 +133,10 @@ pub shared class ClusterDatabase(
         options: Options = Options(),
         config: RaftConfig = RaftConfig(),
         commitTimeout: Duration = Duration(10000000000),
+        // How old an intent must be before this node, leading its range,
+        // looks up its transaction's outcome on the anchor and settles it:
+        // a coordinator lost between prepare and decision leaves intents.
+        resolveAfter: Duration = Duration(5000000000),
     ): Result<ClusterDatabase, DbError> {
         let db = Database.open(dir, options)?
         let state = RangeState()
@@ -141,6 +165,9 @@ pub shared class ClusterDatabase(
         }
         on.handle("dovydb.get") { r -> node.serveGet(r) }
         on.handle("dovydb.propose") { r -> node.serveProposal(r) }
+        on.handle("dovydb.status") { r -> node.serveStatus(r) }
+        on.handle("dovydb.scan") { r -> node.serveScan(r) }
+        node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter) }
         return Ok(node)
     }
 
@@ -206,6 +233,42 @@ pub shared class ClusterDatabase(
         return Ok(binary.encode(GetReply(id, true, s.present, s.value, s.version)))
     }
 
+    // The present rows of a span of a range this node leads, with the
+    // range's applied index they were read at.
+    internal fun serveScan(r: Request): Result<Bytes, String> {
+        let req = binary.decode<ScanRequest>(r.payload).ok() ?? return Err("not a scan request")
+        let leader = service.status(req.range)?.leader ?? 0
+        if leader != id {
+            return Ok(binary.encode(ScanReply(leader, false, [], [], 0)))
+        }
+        let t = local.begin(Isolation.ReadCommitted)
+        let reply = scanIn(t, req)
+        t.rollback()
+        return Ok(binary.encode(match reply {
+            Ok(v) -> v
+            Err(e) -> ScanReply(id, false, [], [], 0, e.message)
+        }))
+    }
+
+    internal fun scanIn(t: Transaction, req: ScanRequest): Result<ScanReply, DbError> {
+        let raw = t.get(appliedKey(req.range))? ?? Bytes.empty()
+        let at = if raw.count == 8 { fixed8At(raw, 0) } else { 0 }
+        let high = match req.end {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        var keys = List<Bytes>()
+        var values = List<Bytes>()
+        for (k, v) in t.scan(dataKey(req.start), high)? {
+            let s = decodeStored(v)
+            if s.present {
+                keys.add(k.slice(2, k.count))
+                values.add(s.value)
+            }
+        }
+        return Ok(ScanReply(id, true, keys, values, at))
+    }
+
     internal fun serveProposal(r: Request): Result<Bytes, String> {
         let req = binary.decode<ProposeRequest>(r.payload).ok() ?? return Err("not a proposal")
         let status = service.status(req.range) ?? return Ok(binary.encode(VoteReply(0, false, false, "no range ${req.range} here")))
@@ -221,6 +284,116 @@ pub shared class ClusterDatabase(
         }
         state.waitFor(req.range, p.index)
         return Ok(binary.encode(VoteReply(id, true, state.takeVote(req.range, p.index))))
+    }
+
+    internal fun serveStatus(r: Request): Result<Bytes, String> {
+        let req = binary.decode<StatusRequest>(r.payload).ok() ?? return Err("not a status request")
+        let leader = service.status(req.range)?.leader ?? 0
+        if leader != id {
+            return Ok(binary.encode(StatusReply(leader, false, "")))
+        }
+        let t = local.begin(Isolation.ReadCommitted)
+        let got = t.get("Q/t/${req.txn}".bytes())
+        t.rollback()
+        let state = match got {
+            Ok(v) -> v?.decodeUtf8() ?? ""
+            Err(_) -> return Ok(binary.encode(StatusReply(id, false, "")))
+        }
+        return Ok(binary.encode(StatusReply(id, true, state)))
+    }
+
+    // Settle the intents older than `age` in the ranges this node leads:
+    // the outcome is the anchor's; a transaction still pending there is
+    // aborted on the anchor first, so the outcome is decided once.
+    internal fun resolve(age: Duration) {
+        let now = __wallNanos()
+        let t = local.begin(Isolation.ReadCommitted)
+        var stale = Map<String, StaleTxn>()
+        for (k, v) in t.scan("Q/i/".bytes(), upTo("Q/i/".bytes())).ok() ?? [] {
+            let i = binary.decode<Intent>(v).ok() ?? continue
+            if i.anchor == 0 or now - i.wall < age.nanos {
+                continue
+            }
+            let range = layout.rangeOf(i.change.key).id
+            if not leads(range) {
+                continue
+            }
+            var st = stale.remove("$range ${i.txn}") ?? StaleTxn(i.txn, range, i.anchor, [], [])
+            var ws = st.writes
+            ws.add(i.change.key)
+            st = StaleTxn(st.txn, st.range, st.anchor, st.reads, ws)
+            stale["$range ${i.txn}"] = st
+        }
+        for (k, v) in t.scan("Q/r/".bytes(), upTo("Q/r/".bytes())).ok() ?? [] {
+            let ri = binary.decode<ReadIntent>(v).ok() ?? continue
+            if ri.anchor == 0 or now - ri.wall < age.nanos {
+                continue
+            }
+            // Q/r/<hex key>/<txn>
+            let text = k.decodeUtf8() ?? continue
+            let parts = text.split("/")
+            if parts.count < 4 {
+                continue
+            }
+            let key = Bytes.fromHex(parts[2]) ?? continue
+            let txn = parts.drop(3).join("/")
+            let range = layout.rangeOf(key).id
+            if not leads(range) {
+                continue
+            }
+            var st = stale.remove("$range $txn") ?? StaleTxn(txn, range, ri.anchor, [], [])
+            var rs = st.reads
+            rs.add(key)
+            st = StaleTxn(st.txn, st.range, st.anchor, rs, st.writes)
+            stale["$range $txn"] = st
+        }
+        for (k, v) in t.scan("Q/s/".bytes(), upTo("Q/s/".bytes())).ok() ?? [] {
+            let si = binary.decode<SpanIntent>(v).ok() ?? continue
+            if si.anchor == 0 or now - si.wall < age.nanos {
+                continue
+            }
+            // Q/s/<range>/<txn>
+            let text = k.decodeUtf8() ?? continue
+            let parts = text.split("/")
+            if parts.count < 4 {
+                continue
+            }
+            let range = parts[2].toInt() ?? continue
+            let txn = parts.drop(3).join("/")
+            if not leads(range) {
+                continue
+            }
+            let st = stale.remove("$range $txn") ?? StaleTxn(txn, range, si.anchor, [], [])
+            stale["$range $txn"] = st
+        }
+        t.rollback()
+        for (_, st) in stale {
+            let outcome = outcomeOf(st.txn, st.anchor) ?? continue
+            let d = DecideEntry(st.txn, outcome, st.range == st.anchor, st.reads, st.writes)
+            _ = callLeader(st.range, "dovydb.propose", binary.encode(ProposeRequest(st.range, RangeEntry(2, decide = d))))
+        }
+    }
+
+    // The outcome of `txn` on its anchor, deciding an abort there when it
+    // is still pending; null when the anchor cannot be reached.
+    internal fun outcomeOf(txn: String, anchor: Int): Bool? {
+        let state = statusOf(txn, anchor) ?? return null
+        if state == "C" {
+            return true
+        }
+        if state == "A" {
+            return false
+        }
+        let abort = DecideEntry(txn, false, true, [], [])
+        _ = callLeader(anchor, "dovydb.propose", binary.encode(ProposeRequest(anchor, RangeEntry(2, decide = abort)))).ok() ?? return null
+        let after = statusOf(txn, anchor) ?? return null
+        return after == "C"
+    }
+
+    internal fun statusOf(txn: String, anchor: Int): String? {
+        let bytes = callLeader(anchor, "dovydb.status", binary.encode(StatusRequest(anchor, txn))).ok() ?? return null
+        let reply = binary.decode<StatusReply>(bytes).ok() ?? return null
+        return reply.state
     }
 
     // --- called by transactions ---
@@ -262,7 +435,21 @@ pub shared class ClusterDatabase(
 
 internal value Hint(leader: Int, served: Bool)
 
+internal value StatusRequest(range: Int, txn: String)
+
+internal value StatusReply(leader: Int, served: Bool, state: String)
+
+internal value StaleTxn(txn: String, range: Int, anchor: Int, reads: List<Bytes>, writes: List<Bytes>)
+
 internal fun leaderIn(name: String, bytes: Bytes): Hint {
+    if name == "dovydb.status" {
+        let r = binary.decode<StatusReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served)
+    }
+    if name == "dovydb.scan" {
+        let r = binary.decode<ScanReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served or r.error != "")
+    }
     if name == "dovydb.get" {
         let r = binary.decode<GetReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served)
@@ -292,6 +479,8 @@ internal fun readIntentPrefix(key: Bytes): Bytes = "Q/r/${key.hex()}/".bytes()
 
 internal fun appliedKey(range: Int): Bytes = "Q/a/$range".bytes()
 
+internal fun spanKey(range: Int, txn: String): Bytes = "Q/s/$range/$txn".bytes()
+
 internal fun encodeStored(s: Stored): Bytes {
     let out = ByteBuffer()
     putFixed8(out, s.version)
@@ -309,7 +498,10 @@ internal fun decodeStored(raw: Bytes?): Stored {
 }
 
 // A write intent: the transaction and the value it would write.
-internal value Intent(txn: String, change: Change)
+internal value Intent(txn: String, change: Change, anchor: Int = 0, wall: Int = 0)
+
+// What a read intent holds.
+internal value ReadIntent(anchor: Int, wall: Int)
 
 internal fun appliedIn(db: Database, range: Int): Result<Int, DbError> {
     let t = db.begin(Isolation.ReadCommitted)
@@ -323,7 +515,7 @@ internal fun appliedIn(db: Database, range: Int): Result<Int, DbError> {
 internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes): Bool {
     let t = db.begin(Isolation.ReadCommitted)
     let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {
-        Ok(e) -> match applyIn(t, e, index) {
+        Ok(e) -> match applyIn(t, e, range, index) {
             Ok(v) -> v
             Err(err) -> fail("a range cannot apply an agreed entry: ${err.message}")
         }
@@ -346,13 +538,17 @@ internal fun must(r: Result<Unit, DbError>) {
     }
 }
 
-internal fun applyIn(t: Transaction, e: RangeEntry, index: Int): Result<Bool, DbError> {
+internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Result<Bool, DbError> {
     if e.kind == 2 {
         let d = e.decide ?? return Ok(false)
-        decide(t, d, index)?
-        return Ok(true)
+        // The vote is the outcome that stands.
+        return decide(t, d, range, index)
     }
     let p = e.prepare ?? return Ok(false)
+    if e.kind == 1 and p.anchor and t.get("Q/t/${p.txn}".bytes())? != null {
+        // Decided before its prepare arrived: aborted by a resolver.
+        return Ok(false)
+    }
     if not (valid(t, p)?) {
         if e.kind == 1 and p.anchor {
             t.put("Q/t/${p.txn}".bytes(), "A".bytes())?
@@ -366,10 +562,13 @@ internal fun applyIn(t: Transaction, e: RangeEntry, index: Int): Result<Bool, Db
         return Ok(true)
     }
     for m in p.reads {
-        t.put(readIntentPrefix(m.key).add(p.txn.bytes()), Bytes.empty())?
+        t.put(readIntentPrefix(m.key).add(p.txn.bytes()), binary.encode(ReadIntent(p.anchorRange, p.wall)))?
     }
     for w in p.writes {
-        t.put(intentKey(w.key), binary.encode(Intent(p.txn, w)))?
+        t.put(intentKey(w.key), binary.encode(Intent(p.txn, w, p.anchorRange, p.wall)))?
+    }
+    if not p.spans.isEmpty {
+        t.put(spanKey(range, p.txn), binary.encode(SpanIntent(p.anchorRange, p.wall, p.spans)))?
     }
     if p.anchor {
         t.put("Q/t/${p.txn}".bytes(), "P".bytes())?
@@ -388,8 +587,43 @@ internal fun valid(t: Transaction, p: PrepareEntry): Result<Bool, DbError> {
             return Ok(false)
         }
     }
+    for m in p.spans {
+        let high = match m.end {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        for (_, v) in t.scan(dataKey(m.start), high)? {
+            if decodeStored(v).version > m.at {
+                return Ok(false)
+            }
+        }
+        let low = "Q/i/${m.start.hex()}".bytes()
+        let top = match m.end {
+            null -> upTo("Q/i/".bytes())
+            e -> "Q/i/${e.hex()}".bytes()
+        }
+        for (_, v) in t.scan(low, top)? {
+            let i = binary.decode<Intent>(v).ok() ?? return Ok(false)
+            if i.txn != p.txn {
+                return Ok(false)
+            }
+        }
+    }
+    var others = List<SpanMark>()
+    if not p.writes.isEmpty {
+        for (k, v) in t.scan("Q/s/".bytes(), upTo("Q/s/".bytes()))? {
+            if k.decodeUtf8()?.endsWith("/${p.txn}") ?? false {
+                continue
+            }
+            let si = binary.decode<SpanIntent>(v).ok() ?? continue
+            others.addAll(si.spans)
+        }
+    }
     for w in p.writes {
         if writeIntentOther(t, w.key, p.txn)? {
+            return Ok(false)
+        }
+        if others.any({ it.holds(w.key) }) {
             return Ok(false)
         }
         let low = readIntentPrefix(w.key)
@@ -408,15 +642,18 @@ internal fun writeIntentOther(t: Transaction, key: Bytes, txn: String): Result<B
     return Ok(i.txn != txn)
 }
 
-internal fun decide(t: Transaction, d: DecideEntry, index: Int): Result<Unit, DbError> {
+internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int): Result<Bool, DbError> {
+    var commit = d.commit
     if d.anchor {
         let rec = "Q/t/${d.txn}".bytes()
-        let now = t.get(rec)?
-        if now != null and (now.decodeUtf8() ?? "") != "P" {
-            // Decided already: a decision is applied once.
-            return Ok(Unit)
+        let now = (t.get(rec)?)?.decodeUtf8() ?? "P"
+        if now == "P" {
+            t.put(rec, (if d.commit { "C" } else { "A" }).bytes())?
+        } else {
+            // Decided already: the first decision stands, and settles
+            // whatever intents this entry names.
+            commit = now == "C"
         }
-        t.put(rec, (if d.commit { "C" } else { "A" }).bytes())?
     }
     for k in d.writes {
         let raw = t.get(intentKey(k))? ?? continue
@@ -424,7 +661,7 @@ internal fun decide(t: Transaction, d: DecideEntry, index: Int): Result<Unit, Db
         if i.txn != d.txn {
             continue
         }
-        if d.commit {
+        if commit {
             let v = i.change.value
             t.put(dataKey(k), encodeStored(Stored(v != null, v ?? Bytes.empty(), index)))?
         }
@@ -433,7 +670,8 @@ internal fun decide(t: Transaction, d: DecideEntry, index: Int): Result<Unit, Db
     for k in d.reads {
         t.delete(readIntentPrefix(k).add(d.txn.bytes()))?
     }
-    return Ok(Unit)
+    t.delete(spanKey(range, d.txn))?
+    return Ok(commit)
 }
 
 internal fun upTo(b: Bytes): Bytes {

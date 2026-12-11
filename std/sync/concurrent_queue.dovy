@@ -1,0 +1,261 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import collections.{ListCursor}
+
+// A node of the unbounded `ConcurrentQueue`: word 0 refers to the next
+// node, word 1 to the element, in a `Boxed`, until a `pop` takes it.
+internal shared class QueueNode() : Closeable {
+    internal let words: List<Int> = zeroWords(2)
+
+    /// Releases what the collection still holds; called when the last reference goes.
+    pub fun close() {
+        let at = __address(words)
+        __wordRelease(__atomicSwap(at, 0, 0))
+        __wordRelease(__atomicSwap(at, 1, 0))
+    }
+}
+
+/// A first-in, first-out queue for many producers and consumers. With a
+/// `capacity`, `push` returns false when full. It never parks: `pop`
+/// returns null when empty (`Channel` is the queue that waits).
+///
+/// Unbounded, it is a linked list of nodes with a word for its first node
+/// and one for its last (Michael and Scott's queue): `push` links a node
+/// after the last with one compare-and-swap, `pop` moves the first word
+/// on with another, and a fiber that finds the last word behind moves it
+/// on before it goes on, so both are lock-free. With a `capacity`, it is a
+/// ring of slots, each with a sequence number that says whose turn it is
+/// (Vyukov's bounded queue): each end claims a slot with one
+/// compare-and-swap of its position.
+pub shared class ConcurrentQueue<T>(capacity: Int = 0) : Closeable, Queue<T> {
+    /// Built from a literal too (chapter 28.3): `let x: ConcurrentQueue<Int> = [1, 2]`.
+    /// Unbounded, holding `elements` first to last.
+    pub static fun of(elements: List<T>): ConcurrentQueue<T> {
+        let out = ConcurrentQueue<T>()
+        for e in elements {
+            _ = out.push(e)
+        }
+        return out
+    }
+
+    // The ring's slots: at least 2, so that a slot's sequence number
+    // tells a free slot from a full one; `push` checks the capacity.
+    let slots: Int = if capacity == 1 { 2 } else { capacity }
+
+    // Unbounded: the first node (whose element is gone), the last node
+    // and the count. Bounded: the push and pop positions, then a sequence
+    // number and an element for each slot.
+    let words: List<Int> = zeroWords(if capacity > 0 { 2 + 2 * slots } else { 3 })
+
+    init {
+        let at = __address(words)
+        if capacity > 0 {
+            for i in 0..<slots {
+                __atomicStore(at, 2 + 2 * i, i)
+            }
+        } else {
+            let first = QueueNode()
+            __atomicStore(at, 0, __wordOf(first))
+            __atomicStore(at, 1, __wordOf(first))
+        }
+    }
+
+    /// The number of elements.
+    pub get count: Int {
+        let at = __address(words)
+        if capacity > 0 {
+            let popped = __atomicLoad(at, 1)
+            let n = __atomicLoad(at, 0) - popped
+            return if n < 0 { 0 } else { n }
+        }
+        return __atomicLoad(at, 2)
+    }
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = count == 0
+
+    /// Adds `element` at the back; false when the queue is bounded and
+    /// full.
+    pub fun push(element: T): Bool {
+        let at = __address(words)
+        if capacity > 0 {
+            while true {
+                let pos = __atomicLoad(at, 0)
+                let slot = 2 + 2 * (pos % slots)
+                let seq = __atomicLoad(at, slot)
+                if seq == pos {
+                    if pos - __atomicLoad(at, 1) >= capacity {
+                        return false
+                    }
+                    if __atomicCas(at, 0, pos, pos + 1) == pos {
+                        __atomicStore(at, slot + 1, __wordOf(Boxed(element)))
+                        __atomicStore(at, slot, pos + 1)
+                        return true
+                    }
+                } else if seq < pos {
+                    return false
+                }
+            }
+        }
+        let node = QueueNode()
+        __atomicStore(__address(node.words), 1, __wordOf(Boxed(element)))
+        __epochEnter()
+        while true {
+            let last = loadRef<QueueNode>(words, 1)
+            let lastAt = __address(last.words)
+            let next = __atomicLoad(lastAt, 0)
+            if next == 0 {
+                let w = __wordOf(node)
+                if __atomicCas(lastAt, 0, 0, w) == 0 {
+                    _ = casRef(words, 1, last, node)
+                    break
+                }
+                __wordRelease(w)
+            } else {
+                _ = casRef(words, 1, last, __wordRef<QueueNode>(next))
+            }
+        }
+        __epochLeave()
+        _ = __atomicAdd(at, 2, 1)
+        return true
+    }
+
+    /// The queue name of `push`.
+    pub fun offer(element: T): Bool = push(element)
+
+    /// `for x in queue` goes over a snapshot, front to back.
+    pub fun iterator(): ListCursor<T> = ListCursor(snapshot(), 0)
+
+    /// Removes the front element and returns it, or null when empty.
+    pub fun pop(): T? {
+        let at = __address(words)
+        if capacity > 0 {
+            while true {
+                let pos = __atomicLoad(at, 1)
+                let slot = 2 + 2 * (pos % slots)
+                let seq = __atomicLoad(at, slot)
+                if seq == pos + 1 {
+                    if __atomicCas(at, 1, pos, pos + 1) == pos {
+                        let w = __atomicSwap(at, slot + 1, 0)
+                        __atomicStore(at, slot, pos + slots)
+                        return take(w)
+                    }
+                } else if seq < pos + 1 {
+                    return null
+                }
+            }
+        }
+        __epochEnter()
+        while true {
+            let first = loadRef<QueueNode>(words, 0)
+            let next = __atomicLoad(__address(first.words), 0)
+            if next == 0 {
+                __epochLeave()
+                return null
+            }
+            let node = __wordRef<QueueNode>(next)
+            if __atomicLoad(at, 1) == __address(first) {
+                // The last word is behind: move it on first.
+                _ = casRef(words, 1, first, node)
+            } else if casRef(words, 0, first, node) {
+                let w = __atomicSwap(__address(node.words), 1, 0)
+                __epochLeave()
+                _ = __atomicAdd(at, 2, -1)
+                return take(w)
+            }
+        }
+    }
+
+    // The element a word taken from the queue refers to. Released once no
+    // `peek` can be reading it.
+    fun take(w: Int): T {
+        let box = __wordRef<Boxed<T>>(w)
+        __wordRetire(w)
+        return box.value
+    }
+
+    // The element of a word still in the queue, or null.
+    fun look(w: Int): T? {
+        if w == 0 {
+            return null
+        }
+        return __wordRef<Boxed<T>>(w).value
+    }
+
+    /// The front element, or null when empty.
+    pub fun peek(): T? {
+        let at = __address(words)
+        if capacity > 0 {
+            let pos = __atomicLoad(at, 1)
+            __epochEnter()
+            let found = look(__atomicLoad(at, 2 + 2 * (pos % slots) + 1))
+            __epochLeave()
+            return found
+        }
+        __epochEnter()
+        let first = loadRef<QueueNode>(words, 0)
+        let next = __atomicLoad(__address(first.words), 0)
+        var found: T? = null
+        if next != 0 {
+            found = look(__atomicLoad(__address(__wordRef<QueueNode>(next).words), 1))
+        }
+        __epochLeave()
+        return found
+    }
+
+    /// Removes every element.
+    pub fun clear() {
+        while true {
+            pop() ?? break
+        }
+    }
+
+    /// The elements first to last; those pushed or popped meanwhile may or
+    /// may not be there.
+    pub fun snapshot(): List<T> {
+        var out: List<T> = []
+        let at = __address(words)
+        __epochEnter()
+        if capacity > 0 {
+            let end = __atomicLoad(at, 0)
+            var pos = __atomicLoad(at, 1)
+            while pos < end {
+                let x = look(__atomicLoad(at, 2 + 2 * (pos % slots) + 1))
+                if x != null {
+                    out.add(x)
+                }
+                pos += 1
+            }
+        } else {
+            var node = loadRef<QueueNode>(words, 0)
+            while true {
+                let next = __atomicLoad(__address(node.words), 0)
+                if next == 0 {
+                    break
+                }
+                node = __wordRef<QueueNode>(next)
+                let x = look(__atomicLoad(__address(node.words), 1))
+                if x != null {
+                    out.add(x)
+                }
+            }
+        }
+        __epochLeave()
+        return out
+    }
+
+    /// Gives up the elements when the queue goes, first to last, so that a
+    /// long queue is not destroyed node within node.
+    pub fun close() {
+        clear()
+        if capacity == 0 {
+            let at = __address(words)
+            __wordRelease(__atomicSwap(at, 0, 0))
+            __wordRelease(__atomicSwap(at, 1, 0))
+        }
+    }
+
+    /// The contents as text.
+    pub fun show(): String = snapshot().show()
+}

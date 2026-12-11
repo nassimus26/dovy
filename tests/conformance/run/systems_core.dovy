@@ -25,7 +25,7 @@ fun smallLists() {
     print("${small.removeLast()} $small ${small.fitsInline} $spilled ${small == inlineCopy}")
     small.insert(1, 5)
     _ = small.removeAt(0)
-    print("$small ${small.first()} ${small.indexOfFirst { it > 1 }}")
+    print("$small ${small.first} ${small.indexOfFirst { it > 1 }}")
 }
 
 fun main() {
@@ -76,7 +76,7 @@ fun main() {
     print(all)
     let copy = tags
     tags.clear()
-    print("${tags.count} ${copy.count} ${copy.last()}")
+    print("${tags.count} ${copy.count} ${copy.last}")
     let numbers: SmallList<Int, 8> = smallListOf([3, 1, 2])
     print(numbers.toList().sorted())
     smallLists()
