@@ -1,0 +1,689 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compress.brotli` (chapter 17): Brotli streams (RFC 7932) read in
+// memory, with every kind of meta-block, prefix code, context map and
+// block switch, and words of the static dictionary with their
+// transforms. The dictionary is unpacked on the first use.
+//
+//     import compress.brotli
+//     let page = brotli.decode(body)?      // a response with Content-Encoding: br
+
+import compress.{CompressError, unzstd}
+
+// The data of a Brotli stream.
+pub fun decode(data: Bytes): Result<Bytes, CompressError> {
+    let r = In(data)
+    let window = windowBits(r)?
+    let st = State(window)
+    while true {
+        let last = r.bit() == 1
+        if last and r.bit() == 1 {
+            break
+        }
+        match metaBlock(r, st, last) {
+            Ok(_) -> {}
+            Err(e) -> return Err(if r.over { CompressError("a Brotli stream is cut short") } else { e })
+        }
+        if r.over {
+            return Err(CompressError("a Brotli stream is cut short"))
+        }
+        if last {
+            break
+        }
+    }
+    if r.over {
+        return Err(CompressError("a Brotli stream is cut short"))
+    }
+    return Ok(st.out.toBytes())
+}
+
+// Bits read from the lowest of each byte.
+class In(internal data: Bytes) {
+    internal var pos: Int = 0
+    internal var over = false
+
+    internal fun bits(n: Int): Int {
+        var v = 0
+        var got = 0
+        while got < n {
+            let index = pos >> 3
+            let off = pos & 7
+            var take = 8 - off
+            if take > n - got {
+                take = n - got
+            }
+            var b = 0
+            if index < data.count {
+                b = data.readU8(index)
+            } else {
+                over = true
+            }
+            v = v | (((b >> off) & ((1 << take) - 1)) << got)
+            got += take
+            pos += take
+        }
+        return v
+    }
+
+    internal fun bit(): Int = bits(1)
+
+    internal fun peek(n: Int): Int {
+        let at = pos
+        let was = over
+        let v = bits(n)
+        pos = at
+        over = was
+        return v
+    }
+
+    // Moves to the next byte; the bits skipped must be zero.
+    internal fun align(): Result<Unit, CompressError> {
+        let rest = (8 - (pos & 7)) & 7
+        if bits(rest) != 0 {
+            return Err(CompressError("Brotli padding bits are not zero"))
+        }
+        return Ok(Unit)
+    }
+}
+
+fun windowBits(r: In): Result<Int, CompressError> {
+    if r.bit() == 0 {
+        return Ok(16)
+    }
+    let n = r.bits(3)
+    if n != 0 {
+        return Ok(17 + n)
+    }
+    let m = r.bits(3)
+    if m == 1 {
+        return Err(CompressError("large-window Brotli streams are not read"))
+    }
+    return Ok(if m == 0 { 17 } else { 8 + m })
+}
+
+// What carries from one meta-block to the next.
+class State(internal windowBits: Int) {
+    internal let out = ByteBuffer()
+    internal var distances: List<Int> = [4, 11, 15, 16]
+    internal let maxBackward = (1 << windowBits) - 16
+}
+
+// A canonical prefix code, decoded a bit at a time: how many codes of
+// each length, and the symbols by code.
+class Prefix {
+    internal var counts = List<Int>()
+    internal var symbols = List<Int>()
+    internal var single = -1
+
+    internal fun read(r: In): Int {
+        if single >= 0 {
+            return single
+        }
+        var code = 0
+        var first = 0
+        var index = 0
+        var len = 1
+        while len < counts.count {
+            code = code | r.bit()
+            let count = counts[len]
+            if code - first < count {
+                return symbols[index + code - first]
+            }
+            index += count
+            first += count
+            first = first << 1
+            code = code << 1
+            len += 1
+        }
+        r.over = true
+        return 0
+    }
+}
+
+// The prefix code of `lengths` (zero for symbols left out).
+fun prefixOf(lengths: List<Int>): Prefix {
+    let p = Prefix()
+    var max = 0
+    var used = 0
+    var only = 0
+    var s = 0
+    while s < lengths.count {
+        if lengths[s] > max {
+            max = lengths[s]
+        }
+        if lengths[s] > 0 {
+            used += 1
+            only = s
+        }
+        s += 1
+    }
+    var len = 0
+    while len <= max {
+        p.counts.add(0)
+        len += 1
+    }
+    for l in lengths {
+        if l > 0 {
+            p.counts[l] = p.counts[l] + 1
+        }
+    }
+    len = 1
+    while len <= max {
+        s = 0
+        while s < lengths.count {
+            if lengths[s] == len {
+                p.symbols.add(s)
+            }
+            s += 1
+        }
+        len += 1
+    }
+    if used == 1 {
+        p.single = only
+    }
+    return p
+}
+
+fun alphabetBits(size: Int): Int {
+    var b = 0
+    while (1 << b) < size {
+        b += 1
+    }
+    return b
+}
+
+// A prefix code description for an alphabet of `size` symbols.
+fun readPrefix(r: In, size: Int): Result<Prefix, CompressError> {
+    let kind = r.bits(2)
+    if kind == 1 {
+        let n = r.bits(2) + 1
+        let width = alphabetBits(size)
+        var symbols: List<Int> = []
+        var k = 0
+        while k < n {
+            let s = r.bits(width)
+            if s >= size or symbols.contains(s) {
+                return Err(CompressError("a simple Brotli prefix code names symbol $s twice or out of range"))
+            }
+            symbols.add(s)
+            k += 1
+        }
+        var lengths: List<Int> = []
+        k = 0
+        while k < size {
+            lengths.add(0)
+            k += 1
+        }
+        if n == 1 {
+            let p = Prefix()
+            p.single = symbols[0]
+            return Ok(p)
+        } else if n == 2 {
+            lengths[symbols[0]] = 1
+            lengths[symbols[1]] = 1
+        } else if n == 3 {
+            lengths[symbols[0]] = 1
+            lengths[symbols[1]] = 2
+            lengths[symbols[2]] = 2
+        } else if r.bit() == 0 {
+            for s in symbols {
+                lengths[s] = 2
+            }
+        } else {
+            lengths[symbols[0]] = 1
+            lengths[symbols[1]] = 2
+            lengths[symbols[2]] = 3
+            lengths[symbols[3]] = 3
+        }
+        return Ok(prefixOf(lengths))
+    }
+    // A complex code: first the code lengths of the code length code.
+    let order = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    let peekLength = [2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 4]
+    let peekValue = [0, 4, 3, 2, 0, 4, 3, 1, 0, 4, 3, 2, 0, 4, 3, 5]
+    var clens: List<Int> = []
+    var k = 0
+    while k < 18 {
+        clens.add(0)
+        k += 1
+    }
+    var space = 32
+    var nonzero = 0
+    k = kind
+    while k < 18 {
+        let v = r.peek(4)
+        _ = r.bits(peekLength[v])
+        let l = peekValue[v]
+        clens[order[k]] = l
+        if l != 0 {
+            space -= 32 >> l
+            nonzero += 1
+            if space <= 0 {
+                break
+            }
+        }
+        k += 1
+    }
+    if nonzero != 1 and space != 0 {
+        return Err(CompressError("a Brotli code length code does not add up"))
+    }
+    let lengthCode = prefixOf(clens)
+    var lengths: List<Int> = []
+    var previous = 8
+    var repeat = 0
+    var repeatLength = 0
+    var total = 32768
+    while lengths.count < size and total > 0 {
+        let c = lengthCode.read(r)
+        if r.over {
+            return Err(CompressError("a Brotli prefix code is cut short"))
+        }
+        if c < 16 {
+            repeat = 0
+            lengths.add(c)
+            if c != 0 {
+                previous = c
+                total -= 32768 >> c
+            }
+        } else {
+            let extraBits = if c == 16 { 2 } else { 3 }
+            let newLength = if c == 16 { previous } else { 0 }
+            if repeatLength != newLength {
+                repeat = 0
+                repeatLength = newLength
+            }
+            let old = repeat
+            if repeat > 0 {
+                repeat = (repeat - 2) << extraBits
+            }
+            repeat += r.bits(extraBits) + 3
+            let delta = repeat - old
+            if lengths.count + delta > size {
+                return Err(CompressError("a Brotli code length repeats past its alphabet"))
+            }
+            var d = 0
+            while d < delta {
+                lengths.add(repeatLength)
+                d += 1
+            }
+            if repeatLength != 0 {
+                total -= delta * (32768 >> repeatLength)
+            }
+        }
+    }
+    if total != 0 {
+        return Err(CompressError("a Brotli prefix code does not add up"))
+    }
+    while lengths.count < size {
+        lengths.add(0)
+    }
+    return Ok(prefixOf(lengths))
+}
+
+// A count of 1 to 256.
+fun varCount(r: In): Int {
+    if r.bit() == 0 {
+        return 1
+    }
+    let n = r.bits(3)
+    if n == 0 {
+        return 2
+    }
+    return r.bits(n) + (1 << n) + 1
+}
+
+fun blockLength(r: In, code: Prefix): Int {
+    let bases = [1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337, 8433, 16625]
+    let extra = [2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24]
+    let s = code.read(r)
+    if s >= 26 {
+        r.over = true
+        return 1
+    }
+    return bases[s] + r.bits(extra[s])
+}
+
+// The block types of one category (literals, commands or distances).
+class Blocks(internal count: Int) {
+    internal var types: Prefix? = null
+    internal var lengths: Prefix? = null
+    internal var current = 0
+    internal var last = 1
+    internal var left = 1 << 24
+
+    internal fun next(r: In) {
+        if left == 0 {
+            let types = self.types ?? return
+            let s = types.read(r)
+            var t = if s == 0 { last } else if s == 1 { current + 1 } else { s - 2 }
+            if t >= count {
+                t -= count
+            }
+            last = current
+            current = t
+            left = blockLength(r, self.lengths ?? return)
+        }
+        left -= 1
+    }
+}
+
+fun readBlocks(r: In): Result<Blocks, CompressError> {
+    let b = Blocks(varCount(r))
+    if b.count >= 2 {
+        b.types = readPrefix(r, b.count + 2)?
+        let lengths = readPrefix(r, 26)?
+        b.lengths = lengths
+        b.left = blockLength(r, lengths)
+    }
+    return Ok(b)
+}
+
+fun contextMap(r: In, size: Int, trees: Int): Result<List<Int>, CompressError> {
+    var out: List<Int> = []
+    if trees < 2 {
+        var k = 0
+        while k < size {
+            out.add(0)
+            k += 1
+        }
+        return Ok(out)
+    }
+    var rleMax = 0
+    if r.bit() == 1 {
+        rleMax = r.bits(4) + 1
+    }
+    let code = readPrefix(r, trees + rleMax)?
+    while out.count < size {
+        let s = code.read(r)
+        if r.over {
+            return Err(CompressError("a Brotli context map is cut short"))
+        }
+        if s == 0 {
+            out.add(0)
+        } else if s <= rleMax {
+            let run = (1 << s) + r.bits(s)
+            if out.count + run > size {
+                return Err(CompressError("a Brotli context map runs past its end"))
+            }
+            var k = 0
+            while k < run {
+                out.add(0)
+                k += 1
+            }
+        } else {
+            out.add(s - rleMax)
+        }
+    }
+    if r.bit() == 1 {
+        // Inverse move-to-front.
+        var mtf: List<Int> = []
+        var k = 0
+        while k < 256 {
+            mtf.add(k)
+            k += 1
+        }
+        k = 0
+        while k < out.count {
+            let i = out[k]
+            let v = mtf[i]
+            out[k] = v
+            var j = i
+            while j > 0 {
+                mtf[j] = mtf[j - 1]
+                j -= 1
+            }
+            mtf[0] = v
+            k += 1
+        }
+    }
+    return Ok(out)
+}
+
+fun metaBlock(r: In, st: State, last: Bool): Result<Unit, CompressError> {
+    let nibbles = r.bits(2)
+    if nibbles == 3 {
+        if r.bit() != 0 {
+            return Err(CompressError("a Brotli metadata block sets its reserved bit"))
+        }
+        let bytes = r.bits(2)
+        let skip = if bytes == 0 { 0 } else { r.bits(8 * bytes) + 1 }
+        r.align()?
+        r.pos += 8 * skip
+        if r.pos > r.data.count * 8 {
+            r.over = true
+        }
+        return Ok(Unit)
+    }
+    let length = r.bits(4 * (nibbles + 4)) + 1
+    if not last and r.bit() == 1 {
+        r.align()?
+        let at = r.pos >> 3
+        if at + length > r.data.count {
+            return Err(CompressError("an uncompressed Brotli block is cut short"))
+        }
+        st.out.addBytes(r.data.slice(at, at + length))
+        r.pos += 8 * length
+        return Ok(Unit)
+    }
+    let literals = readBlocks(r)?
+    let commands = readBlocks(r)?
+    let dists = readBlocks(r)?
+    let postfix = r.bits(2)
+    let direct = r.bits(4) << postfix
+    var modes: List<Int> = []
+    var k = 0
+    while k < literals.count {
+        modes.add(r.bits(2))
+        k += 1
+    }
+    let literalTrees = varCount(r)
+    let literalMap = contextMap(r, 64 * literals.count, literalTrees)?
+    let distanceTrees = varCount(r)
+    let distanceMap = contextMap(r, 4 * dists.count, distanceTrees)?
+    var literalCodes: List<Prefix> = []
+    k = 0
+    while k < literalTrees {
+        literalCodes.add(readPrefix(r, 256)?)
+        k += 1
+    }
+    var commandCodes: List<Prefix> = []
+    k = 0
+    while k < commands.count {
+        commandCodes.add(readPrefix(r, 704)?)
+        k += 1
+    }
+    var distanceCodes: List<Prefix> = []
+    k = 0
+    while k < distanceTrees {
+        distanceCodes.add(readPrefix(r, 16 + direct + (48 << postfix))?)
+        k += 1
+    }
+    if r.over {
+        return Err(CompressError("a Brotli meta-block header is cut short"))
+    }
+    let lut = contextTable()
+    let insertBase = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594]
+    let insertExtra = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24]
+    let copyBase = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118]
+    let copyExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24]
+    let insertCell = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16]
+    let copyCell = [0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16]
+    let out = st.out
+    let end = out.count + length
+    while out.count < end {
+        commands.next(r)
+        let cmd = commandCodes[commands.current].read(r)
+        if r.over {
+            return Err(CompressError("a Brotli meta-block is cut short"))
+        }
+        let cell = cmd >> 6
+        let insertCode = insertCell[cell] + ((cmd >> 3) & 7)
+        let copyCode = copyCell[cell] + (cmd & 7)
+        let inserts = insertBase[insertCode] + r.bits(insertExtra[insertCode])
+        let copy = copyBase[copyCode] + r.bits(copyExtra[copyCode])
+        var i = 0
+        while i < inserts and out.count < end {
+            literals.next(r)
+            let n = out.count
+            let p1 = if n > 0 { Int(out.get(n - 1)) } else { 0 }
+            let p2 = if n > 1 { Int(out.get(n - 2)) } else { 0 }
+            let mode = modes[literals.current]
+            let context = lut.readU8(mode * 512 + p1) | lut.readU8(mode * 512 + 256 + p2)
+            let tree = literalMap[64 * literals.current + context]
+            out.add(u8(literalCodes[tree].read(r)))
+            i += 1
+        }
+        if r.over {
+            return Err(CompressError("a Brotli meta-block is cut short"))
+        }
+        if out.count >= end {
+            break
+        }
+        var code = 0
+        var distance = st.distances[0]
+        if cell >= 2 {
+            dists.next(r)
+            let context = if copy > 4 { 3 } else { copy - 2 }
+            code = distanceCodes[distanceMap[4 * dists.current + context]].read(r)
+            distance = distanceOf(r, st, code, postfix, direct)?
+        }
+        let reach = if out.count < st.maxBackward { out.count } else { st.maxBackward }
+        if distance > reach {
+            let word = dictionaryWord(distance - reach - 1, copy)?
+            if out.count + word.count > end {
+                return Err(CompressError("a Brotli dictionary word runs past its meta-block"))
+            }
+            out.addBytes(word)
+        } else {
+            if out.count + copy > end {
+                return Err(CompressError("a Brotli copy runs past its meta-block"))
+            }
+            if code != 0 {
+                st.distances = [distance, st.distances[0], st.distances[1], st.distances[2]]
+            }
+            var c = 0
+            let from = out.count - distance
+            while c < copy {
+                out.add(out.get(from + c))
+                c += 1
+            }
+        }
+    }
+    if out.count != end {
+        return Err(CompressError("a Brotli meta-block has more data than its length"))
+    }
+    return Ok(Unit)
+}
+
+fun distanceOf(r: In, st: State, code: Int, postfix: Int, direct: Int): Result<Int, CompressError> {
+    if code < 16 {
+        let d = st.distances
+        let base = if code < 4 { d[code] } else if code < 10 { d[0] } else { d[1] }
+        let deltas = [0, 0, 0, 0, -1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3]
+        let v = base + deltas[code]
+        if v <= 0 {
+            return Err(CompressError("a Brotli distance of $v"))
+        }
+        return Ok(v)
+    }
+    if code < 16 + direct {
+        return Ok(code - 15)
+    }
+    let c = code - direct - 16
+    let bits = 1 + (c >> (postfix + 1))
+    let high = c >> postfix
+    let low = c & ((1 << postfix) - 1)
+    let offset = ((2 + (high & 1)) << bits) - 4
+    return Ok(((offset + r.bits(bits)) << postfix) + low + direct + 1)
+}
+
+// ---------------------------------------------------------------------
+// The static dictionary
+
+lazy let dictionaryValue: Bytes = unzstd(packedDictionary()).ok() ?? fail("compress: the packed Brotli dictionary is broken")
+
+fun dictionary(): Bytes = dictionaryValue
+
+fun sizeBits(): List<Int> = [0, 0, 0, 0, 10, 10, 11, 11, 10, 10, 10, 10, 10, 9, 9, 8, 7, 7, 8, 7, 7, 6, 6, 5, 5]
+
+// The word a distance past the window names: word `id` of `length`
+// bytes and a transform, applied.
+fun dictionaryWord(id: Int, length: Int): Result<Bytes, CompressError> {
+    let bits = sizeBits()
+    if length < 4 or length > 24 {
+        return Err(CompressError("a Brotli dictionary word of $length bytes"))
+    }
+    var offset = 0
+    var l = 4
+    while l < length {
+        offset += l << bits[l]
+        l += 1
+    }
+    let index = id & ((1 << bits[length]) - 1)
+    let transform = id >> bits[length]
+    if transform >= 121 {
+        return Err(CompressError("Brotli transform $transform"))
+    }
+    let dict = dictionary()
+    let start = offset + index * length
+    let word = dict.slice(start, start + length)
+    let data = transformData()
+    let parts = affixes()
+    let kind = data[3 * transform + 1]
+    let w = Word()
+    var k = 0
+    while k < word.count {
+        w.bytes.add(word.readU8(k))
+        k += 1
+    }
+    if kind >= 1 and kind <= 9 {
+        w.bytes = w.bytes.take(if kind > w.bytes.count { 0 } else { w.bytes.count - kind })
+    } else if kind >= 12 and kind <= 20 {
+        w.bytes = w.bytes.drop(kind - 11)
+    } else if kind == 10 {
+        if w.bytes.count > 0 {
+            _ = upper(w, 0)
+        }
+    } else if kind == 11 {
+        var at = 0
+        while at < w.bytes.count {
+            at += upper(w, at)
+        }
+    }
+    let out = ByteBuffer()
+    out.addBytes(parts[data[3 * transform]])
+    for b in w.bytes {
+        out.add(u8(b))
+    }
+    out.addBytes(parts[data[3 * transform + 2]])
+    return Ok(out.toBytes())
+}
+
+class Word {
+    internal var bytes = List<Int>()
+}
+
+// Upper-cases the character at `at` the way RFC 7932 does, and gives how
+// many bytes it took.
+fun upper(w: Word, at: Int): Int {
+    let c = w.bytes[at]
+    if c < 0xC0 {
+        if c >= 97 and c <= 122 {
+            w.bytes[at] = c ^ 32
+        }
+        return 1
+    }
+    if c < 0xE0 {
+        if at + 1 < w.bytes.count {
+            w.bytes[at + 1] = w.bytes[at + 1] ^ 32
+        }
+        return 2
+    }
+    if at + 2 < w.bytes.count {
+        w.bytes[at + 2] = w.bytes[at + 2] ^ 5
+    }
+    return 3
+}
+
+fun contextTable(): Bytes = contextLookup()

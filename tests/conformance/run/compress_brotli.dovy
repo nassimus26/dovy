@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compress.brotli` (17.2): streams written by the reference encoder are
+// read: English text at quality 11, whose words come from the static
+// dictionary with transforms (upper-casing, suffixes), noise stored in
+// uncompressed meta-blocks, and short repeats; broken streams are refused.
+
+import compress
+import compress.brotli
+
+fun main() {
+    let text = brotli.decode(textBr()).orFail("text").decodeUtf8() ?? "?"
+    print(text)
+    let noise = brotli.decode(noiseBr()).orFail("noise")
+    print("${noise.count} ${compress.crc32(noise)}")
+    let rep = brotli.decode(repBr()).orFail("rep")
+    print("${rep.count} ${compress.crc32(rep)} ${(rep.decodeUtf8() ?? "").take(12)}")
+    let t = textBr()
+    for broken in [t.take(t.count - 9), Bytes.fromHex("00") ?? fail("hex"), t.take(20) + Bytes.zeros(6) + t.drop(26)] {
+        match brotli.decode(broken) {
+            Ok(b) -> print("read ${b.count}")
+            Err(e) -> print(e.message)
+        }
+    }
+    print(brotli.decode(Bytes.fromHex("3b") ?? fail("hex")).orFail("empty").count)
+}
+
+fun textBr(): Bytes = Bytes.fromHex([
+    "0229008445826d3366bf89b8e4f291a2454a2aa2b10a0acb2229bb44427b835c1ce9e75d4a4d078d52b785dc3fe66060",
+    "b25ae2b3e8a2bacde7f290053b8625b5f094e89f80013f33c349ef9d3b5036f4217a7baeb7b6634573da8ab35509318f",
+    "b474eeaeb34b446ba8bcd251fe757cf578f65e30959a5b06241548f0bcd076dcb84447f50eebfe971cc92c508f64a8b1",
+    "066e7b00",
+].join("")) ?? fail("not hex")
+
+fun noiseBr(): Bytes = Bytes.fromHex([
+    "8395802291d8cdc310411e7ec27378a661c935187c07e4d5636e9bc3c400b27244b8cd3a97f11ae651070506a68a02f0",
+    "e161af37f86cb9078738c370f07e8d3b583bad38c275f34aed056ad6ea8eeca4192fa1feb9dc4b1ebe55e5b8f9b680ef",
+    "f76c81d4e9ab304d4896f9e17fd8f0816496da087a3ebecc676aaa2c5d8ce1b3c6acbc5f1670a9821bc72985d7645e7d",
+    "bb07780b4eb4d9fb9d979464a52b2b803afb03c5338aebdc8c3b678358f3d8935a75e844a88c9bf5ba0162c8dbd2f4e2",
+    "f0bd83cf2184c78f346df30e7bde5d918d33f081697cd05b6a5800898a9fc99c54759907cd3aa22d8c952edc17cc8dcc",
+    "d9d1ee4108d7f1ac1215de047303c1c1473f441ccc9f2f584a112a284187f32ba845a5b64b74b3527f791d064f62576b",
+    "cb30421b40e6ba82fa35f79b6ed1f903",
+].join("")) ?? fail("not hex")
+
+fun repBr(): Bytes = Bytes.fromHex([
+    "a1680800201d263646a63659ac8809e6ef00",
+].join("")) ?? fail("not hex")
