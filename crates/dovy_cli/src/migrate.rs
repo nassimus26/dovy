@@ -423,6 +423,8 @@ struct Unit {
     end: u64,
     source: String,
     uses: Vec<String>,
+    /// What the analyses of 16.3 found: `check`, `text`, and for some a `name`.
+    facts: Vec<serde_json::Value>,
 }
 
 pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
@@ -536,9 +538,10 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             if test.status.success() {
                 let out = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
                 passed = out.lines().find_map(|l| l.strip_prefix("test result: ok. ")?.split(' ').next()?.parse().ok());
-                break;
+                report = String::new();
+            } else {
+                report = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
             }
-            report = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
             for block in report.split("\n\n").filter(|b| b.starts_with("FAIL test \"")) {
                 let name = block.trim_start_matches("FAIL test \"").split(',').next().unwrap_or("");
                 if let Some(u) = units.iter().position(|o| camel(&o.name) == name) {
@@ -546,6 +549,18 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
                 }
             }
         } else {
+            report = String::new();
+        }
+        // Step 4 of 16.2: a translation that departs from what the analyses
+        // found is wrong too, unless it says why.
+        let mut report = report;
+        for &u in &order {
+            for d in departures(&units[u], translated[u].as_deref().unwrap_or("")) {
+                report.push_str(&format!("{}: {d}\n", units[u].name));
+                failures.push((u, d));
+            }
+        }
+        if failures.is_empty() && report.is_empty() {
             break;
         }
         let failing: Vec<usize> = {
@@ -560,7 +575,13 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
         };
         if retried >= args.retries || failing.is_empty() {
             eprint!("{report}");
-            let what = if check.status.success() { "compiles, but recorded tests fail" } else { "does not compile" };
+            let what = if !check.status.success() {
+                "does not compile"
+            } else if report.contains("departs from the analyses") {
+                "departs from the analyses"
+            } else {
+                "compiles, but recorded tests fail"
+            };
             return Err(format!("the translation in {} {what} (above)", out.display()));
         }
         retried += 1;
@@ -734,6 +755,71 @@ fn located(block: &str, spans: &[(usize, String, usize, usize)]) -> Option<usize
     spans.iter().find(|s| s.1 == file && s.2 <= line && line <= s.3).map(|s| s.0)
 }
 
+/// The facts of 16.3 a unit's Dovy departs from, each with the reason:
+/// a nullable parameter or result written without `?`, a value written as
+/// a class or the reverse, a class that locks written without `shared`.
+/// A `// departs:` comment that names the fact's subject lets it be.
+fn departures(unit: &Unit, code: &str) -> Vec<String> {
+    let justified = |subject: &str| code.lines().any(|l| l.contains("// departs:") && l.contains(subject));
+    let declares = |word: &str, name: &str| {
+        code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|w| w[0] == word && w[1] == name)
+    };
+    let mut out = Vec::new();
+    for fact in &unit.facts {
+        let text = fact["text"].as_str().unwrap_or("");
+        let (subject, kept) = match fact["check"].as_str().unwrap_or("") {
+            "nullable" => {
+                let name = camel(fact["name"].as_str().unwrap_or(""));
+                // Every `name: Type` of the code; one must be nullable.
+                let types: Vec<&str> = code
+                    .match_indices(&format!("{name}:"))
+                    .filter(|(i, _)| !code[..*i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+                    .map(|(i, m)| {
+                        let rest = &code[i + m.len()..];
+                        &rest[..rest.find([',', ')', '=', '\n']).unwrap_or(rest.len())]
+                    })
+                    .collect();
+                (name, types.is_empty() || types.iter().any(|t| t.contains('?')))
+            }
+            "nullable_result" => {
+                let name = camel(&unit.name);
+                let kept = code.find(&format!("fun {name}(")).is_none_or(|at| {
+                    let rest = &code[at..];
+                    // The result type sits between the parameters' `)` and
+                    // the body's `{` or `=`.
+                    let mut depth = 0;
+                    let close = rest.char_indices().find(|&(_, c)| {
+                        match c {
+                            '(' => depth += 1,
+                            ')' => depth -= 1,
+                            _ => {}
+                        }
+                        c == ')' && depth == 0
+                    });
+                    close.is_none_or(|(i, _)| {
+                        let after = &rest[i + 1..];
+                        after[..after.find(['{', '=']).unwrap_or(after.len())].contains('?')
+                    })
+                });
+                (name, kept)
+            }
+            "value" => (unit.name.clone(), declares("value", &unit.name)),
+            "class" => (unit.name.clone(), declares("class", &unit.name) && !declares("value", &unit.name)),
+            "shared" => (unit.name.clone(), code.contains(&format!("shared class {}", unit.name))),
+            _ => continue,
+        };
+        if !kept && !justified(&subject) {
+            out.push(format!(
+                "the translation departs from the analyses: {text} Keep it, or say why in a `// departs:` comment naming `{subject}`."
+            ));
+        }
+    }
+    out
+}
+
 /// The `.py` files among `paths`, directories searched in name order.
 fn python_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
@@ -786,6 +872,7 @@ fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>), String> {
                 end: u["end"].as_u64().unwrap_or(0),
                 source: u["source"].as_str().unwrap_or("").to_string(),
                 uses: u["uses"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect(),
+                facts: u["facts"].as_array().cloned().unwrap_or_default(),
             });
         }
     }
@@ -881,6 +968,12 @@ fn prompt(
             p.push('\n');
         }
     }
+    if !unit.facts.is_empty() {
+        p.push_str("\nFacts from the analyses (16.3), which the translation must keep; to depart from one, say why in a `// departs:` comment naming it:\n");
+        for f in &unit.facts {
+            p.push_str(&format!("- {}\n", f["text"].as_str().unwrap_or("")));
+        }
+    }
     if !deps.is_empty() {
         p.push_str("\nDovy already written for the units it uses:\n");
         p.push_str(&deps.join("\n\n"));
@@ -921,4 +1014,49 @@ fn ask_model(command: &str, prompt: &str) -> Result<String, String> {
     let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
     let code: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("```")).collect();
     Ok(code.join("\n").trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(name: &str, facts: serde_json::Value) -> Unit {
+        Unit {
+            file: 0,
+            name: name.into(),
+            kind: "function".into(),
+            start: 1,
+            end: 1,
+            source: String::new(),
+            uses: Vec::new(),
+            facts: facts.as_array().cloned().unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn departures_from_the_analyses_are_found_unless_justified() {
+        let find = unit(
+            "find_item",
+            serde_json::json!([
+                {"check": "nullable", "name": "default_value", "text": "a"},
+                {"check": "nullable_result", "text": "b"},
+                {"check": "raises", "name": "KeyError", "text": "c"}
+            ]),
+        );
+        let kept = "internal fun findItem(key: String, defaultValue: Int? = null): Int? { null }";
+        assert!(departures(&find, kept).is_empty());
+        let both = "internal fun findItem(key: String, defaultValue: Int = 0): Int { 0 }";
+        assert_eq!(departures(&find, both).len(), 2);
+        let justified = "// departs: `defaultValue` is never None at a call\n\
+                         internal fun findItem(key: String, defaultValue: Int = 0): Int? { null }";
+        assert!(departures(&find, justified).is_empty());
+        let counter = unit("Counter", serde_json::json!([{"check": "shared", "text": "d"}]));
+        assert_eq!(departures(&counter, "internal class Counter(var n: Int)").len(), 1);
+        assert!(departures(&counter, "internal shared class Counter(var n: Int)").is_empty());
+        let point = unit("Point", serde_json::json!([{"check": "value", "text": "e"}]));
+        assert_eq!(departures(&point, "internal class Point(pub x: Int)").len(), 1);
+        let account = unit("Account", serde_json::json!([{"check": "class", "text": "f"}]));
+        assert_eq!(departures(&account, "internal value Account(pub x: Int)").len(), 1);
+        assert!(departures(&account, "internal class Account(var x: Int)").is_empty());
+    }
 }
