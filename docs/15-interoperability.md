@@ -1,31 +1,96 @@
 # Interoperability: Python and C
 
-Dovy works with the code that already exists. C libraries are called directly, with no glue code, and Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program. Dovy code can also be exported to both.
+Dovy works with the code that already exists. C libraries are called directly, with no glue code, and Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program. Dovy code can also be exported to both: as a Python extension module, or as C functions.
+
+This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.
+
+## Choosing a bridge
+
+| You have | Use | Cost per call |
+|---|---|---|
+| A Python library (NumPy, pandas, scikit-learn, an SDK) | `import py "module"` | A Python call: microseconds; data converted or lent |
+| Python code you own and want faster or typed | `dovy migrate --from python`, function by function | None once moved |
+| A C library, or a system API | `import c "header.h"`, or `@Foreign` declarations | A direct call, as from C |
+| Dovy code that Python programs should use | A library with `[lib] type = "python"` and `@Export` | A Python call into native code |
+| Dovy code that C, C++, Rust or Go should call | `@Export("name")` with C types | A direct call |
 
 ## Calling Python
 
-`import py "module" as name` binds a Python module, imported on first use. Values coming from Python have the type `dyn`: members, calls, indexing, operators and keyword arguments go through to Python, and `as` converts lists, tuples, sets and dicts to Dovy collections.
+`import py "module" as name` binds a Python module, imported on first use. Values coming from Python have the type `dyn`: members, calls, indexing, operators and keyword arguments go through to Python, and `as` converts lists, tuples, sets and dicts to Dovy collections. The `python` package gives the interpreter itself: `python.eval`, `python.exec`, `python.module`.
 
 ```kotlin dovy preview
 import py "math"
-import py "json" as js
+import py "json"
+import py "statistics" as stats
+import python
+
+// A Python exception becomes an error that `?` passes on.
+fun root(x: f64): Result<f64> {
+    let r = math.sqrt(x)?
+    return Ok(r as f64)
+}
 
 fun main() {
-    print(math.gcd(48, 18))                      // 6
-    let m: Map<String, dyn> = ["a": 1, "b": [1, 2, 3]]
-    print(js.dumps(m))                           // {"a": 1, "b": [1, 2, 3]}
-    let back = js.loads("{\"x\": [10, 20, 30], \"name\": \"dovy\"}")
-    print(back["name"])                          // dovy
-    let n = back["x"][2] as Int
-    print(n + 1)                                 // 31
+    print(root(16.0))
+    match root(-1.0) {
+        Ok(v) -> print("no error")
+        Err(e) -> print("error: ${e.message}")
+    }
+
+    // Dovy collections go to Python as lists and dicts, and come back with `as`.
+    let samples = [2.5, 3.0, 4.5, 4.0, 6.0]
+    print(stats.mean(samples) as f64)
+    print(stats.median(samples) as f64)
+    let parsed = json.loads("{\"a\": 1.5, \"b\": 2}") as Map<String, f64>
+    print(parsed["b"] ?? 0.0)
+
+    // Keyword arguments, and Python's big integers.
+    print(json.dumps(["b": 1, "a": 2], sort_keys = true))
+    print(math.factorial(25))
+
+    // Python iterators in a `for` loop.
+    var total = 0
+    for k in python.eval("range(5)").orFail("eval").toDyn() {
+        total += k as Int
+    }
+    print(total)
+
+    // Code given as text, and an exception with its Python type.
+    python.exec("def half(n):\n    if n % 2:\n        raise ValueError(f'{n} is odd')\n    return n // 2\n").orFail("exec")
+    let main = python.module("__main__").orFail("main")
+    match main.invoke("half", 7) {
+        Ok(v) -> print(v.toInt())
+        Err(e) -> print(e.message)
+    }
 }
 ```
 
-- A Python exception becomes an error that `?` returns, with Python's type, message and traceback.
+```text
+Ok(4)
+error: ValueError: math domain error
+4
+4
+2
+{"a": 2, "b": 1}
+15511210043330985984000000
+10
+ValueError: 7 is odd
+```
+
+How values cross:
+
+| Dovy | Python | Back with |
+|---|---|---|
+| `Int`, `f64`, `Bool`, `String` | `int`, `float`, `bool`, `str` | `as Int`, `as f64`, ... |
+| `List<T>`, `Map<K, V>`, `Set<T>`, tuples | `list`, `dict`, `set`, `tuple` | `as List<Int>`, `as Map<String, f64>` |
+| `List` of numbers, `Bytes` | Lent without a copy, through the buffer protocol | |
+| A Python object | `dyn`: calls, members, indexing, operators | `.toInt()`, `.show()`, `as` |
+| A Python exception | An error with `type`, `message` and `traceback` | `?`, `match` |
+
+- A Python exception becomes an error that `?` returns, with Python's type, message and traceback. Through a bare `dyn` call with no `?`, it fails the program like any unhandled failure.
 - `for` walks Python iterators and generators, and `use` enters a context manager as `with` does.
-- Typed bindings come from `.pyi` stubs: their functions return `Result` with the stub's types, and their classes become Dovy types.
-- Lists of numbers and `Bytes` are lent to Python without a copy.
-- Fibers take turns on the interpreter, and free-threaded Python builds are called in parallel.
+- Typed bindings come from `.pyi` stubs: their functions return `Result` with the stub's types, their classes become Dovy types with their methods, `tuple[A, B]` becomes a Dovy tuple, and the compiler checks every call.
+- Fibers take turns on the interpreter (it has one lock), so Python calls from many fibers are safe; with a free-threaded Python build, they run in parallel.
 
 ### Python dependencies
 
@@ -54,13 +119,15 @@ pub value Span(start: Int, end: Int)
 pub fun widen(s: Span, by: Int): Span = Span(s.start - by, s.end + by)
 ```
 
+Build it with `dovy build --release`: the result is a `.so`, `.dylib` or `.pyd` that Python imports by name, for each target, Windows included. A Dovy function exported this way runs at native speed with the interpreter lock released, so Python threads calling it run in parallel.
+
 ## Moving Python code to Dovy
 
-`dovy migrate --from python` translates Python files into Dovy, with a language model you choose as an external command, and checks each translation: the types recorded by `dovy migrate profile` while the original's tests run, the facts the analyses find, and the original tests run against the result. Functions that cannot be translated yet stay in Python behind typed stubs. The [guide for Python developers](05-dovy-for-python-developers.md) maps Python's idioms to Dovy's.
+`dovy migrate --from python` translates Python files into Dovy, with a language model you choose as an external command, and checks each translation: the types recorded by `dovy migrate profile` while the original's tests run, the facts the analyses find (which values are shared, which may be `None`, what raises), and the original tests run against the result. Functions that cannot be translated yet stay in Python behind typed stubs, so a program can move one function at a time. `dovy migrate kit` writes the guidance a model needs, and the report compares coverage, run time and memory before and after. The [guide for Python developers](05-dovy-for-python-developers.md) maps Python's idioms to Dovy's.
 
 ## Calling C
 
-A `@Foreign` function is a C function, called directly. Calls are `unsafe`, so a safe wrapper is written once.
+A `@Foreign` function is a C function, called directly. Calls are `unsafe`, so a safe wrapper is written once, and the rest of the program calls the wrapper.
 
 ```kotlin dovy preview
 @Foreign
@@ -121,7 +188,191 @@ true
 true
 ```
 
-C libraries come from the system, vcpkg, Conan or a Git repository (`[c-dependencies]` in `dovy.toml`), for the host and for other targets. Structs by value (`@Layout(C)`), callbacks, function pointers, variadic functions and calls from C threads are supported, and a C call from a fiber runs on its thread's stack. `@Export` also makes Dovy functions callable from C.
+### Structs, function pointers and memory
+
+`@Layout(C)` gives a value type the memory layout of the matching C struct, so it is passed and returned by value as C does, nested structs included. `@Convention(C)` makes a function type callable from C; a Dovy function of that type is a C function pointer. `Ptr<T>` reads and writes C memory, with `offset`, `cast`, `read` and `write`:
+
+```kotlin dovy
+import c "stdlib.h"
+
+@Layout(C)
+value Div(quot: c.Int, rem: c.Int)
+
+@Layout(C)
+value LDiv(quot: c.Long, rem: c.Long)
+
+@Layout(C)
+value Point(x: f64, y: f64)
+
+@Layout(C)
+value Rgb(r: u8, g: u8, b: u8)
+
+@Layout(C)
+value Segment(from: Point, to: Point, width: f32)
+
+@Foreign
+unsafe fun div(a: c.Int, b: c.Int): Div
+
+@Foreign
+unsafe fun ldiv(a: c.Long, b: c.Long): LDiv
+
+fun mirror(p: Point): Point = Point(p.y, p.x)
+
+fun brighter(c: Rgb, by: u8): Rgb = Rgb(c.r + by, c.g + by, c.b + by)
+
+// Larger than two registers: by a copy, and back through a hidden pointer.
+fun longer(s: Segment, k: f64): Segment =
+    Segment(s.from, Point(s.to.x * k, s.to.y * k), s.width * 2.0)
+
+// The struct comes after every argument register is taken.
+fun late(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, p: Point, h: i64): f64 =
+    f64(a + b + c + d + e + f + g + h) + p.x * 100.0 + p.y * 1000.0
+
+fun main() {
+    calls()
+}
+
+fun calls(): Unit = unsafe {
+    let d = div(17, 5)
+    print("div ${d.quot} ${d.rem}")
+    let l = ldiv(1000000000007, 10)
+    print("ldiv ${l.quot} ${l.rem}")
+
+    let m: @Convention(C) (Point) -> Point = mirror
+    let p = m(Point(1.5, -2.0))
+    print("mirror ${p.x} ${p.y}")
+    let b: @Convention(C) (Rgb, u8) -> Rgb = brighter
+    let c = b(Rgb(10, 20, 30), 5)
+    print("brighter ${c.r} ${c.g} ${c.b}")
+    let g: @Convention(C) (Segment, f64) -> Segment = longer
+    let s = g(Segment(Point(0.0, 0.0), Point(1.0, 2.0), 0.5), 3.0)
+    print("longer ${s.to.x} ${s.to.y} ${s.width}")
+    let t: @Convention(C) (i64, i64, i64, i64, i64, i64, i64, Point, i64) -> f64 = late
+    print("late ${t(1, 2, 3, 4, 5, 6, 7, Point(2.0, 3.0), 8)}")
+
+    // Through C memory.
+    let mem = stdlib.calloc(4, 32) ?? return
+    let q = mem.cast<Point>()
+    q.offset(1).write(Point(4.0, 5.0))
+    let back = q.offset(1).read()
+    print("ptr ${back.x} ${back.y} ${q.read().x}")
+    print("sizes ${q.offset(1).address - q.address} ${mem.cast<Rgb>().offset(1).address - mem.address} ${mem.cast<Segment>().offset(1).address - mem.address}")
+    stdlib.free(mem)
+}
+```
+
+```text
+div 3 2
+ldiv 100000000000 7
+mirror -2 1.5
+brighter 15 25 35
+longer 3 6 1
+late 3236
+ptr 4 5 0
+sizes 16 3 40
+```
+
+### Callbacks
+
+A C library that calls back, such as `qsort` with its comparison function, takes a Dovy function directly. The callback may even park (sleep, wait on a channel): the C call runs on its fiber's own stack, so other fibers go on meanwhile. `@Export("name")` gives a Dovy function a C symbol, callable from C code linked into the program:
+
+```kotlin dovy
+import c "stdlib.h"
+
+fun descending(a: Ptr<Unit>?, b: Ptr<Unit>?): c.Int {
+    if a == null or b == null {
+        return 0
+    }
+    let x = unsafe { a.cast<i64>().read() }
+    let y = unsafe { b.cast<i64>().read() }
+    return if x > y { -1 } else if x < y { 1 } else { 0 }
+}
+
+// Parks inside the call from C: the fiber stays on its carrier.
+fun slowAscending(a: Ptr<Unit>?, b: Ptr<Unit>?): c.Int {
+    sleep(1ms)
+    return -descending(a, b)
+}
+
+@Export("dovy_square")
+fun square(x: c.Int): c.Int = x * x
+
+/// `values` in C memory, sorted by `order`, read back.
+fun sorted(values: List<Int>, order: @Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> c.Int): List<Int> = unsafe {
+    let n = values.count
+    let p = stdlib.calloc(u64(n), 8) ?? return []
+    let q = p.cast<i64>()
+    for i in 0..<n {
+        q.offset(i).write(values[i])
+    }
+    stdlib.qsort(p, u64(n), 8, order)
+    var out: List<Int> = []
+    for i in 0..<n {
+        out.add(q.offset(i).read())
+    }
+    stdlib.free(p)
+    out
+}
+
+fun main() {
+    print(sorted([3, 9, 1, 7, 5], descending))
+    print(sorted([3, 9, 1, 7, 5], slowAscending))
+
+    // Four fibers, each inside qsort with a callback that parks.
+    let tasks = [async { sorted([4, 2, 3], slowAscending) }, async { sorted([8, 6, 7], slowAscending) }]
+    let more = [async { sorted([1, 3, 2], slowAscending) }, async { sorted([9, 0, 5], descending) }]
+    for t in tasks {
+        print(await t)
+    }
+    for t in more {
+        print(await t)
+    }
+
+    // A C function's own address, called through the pointer.
+    let f: @Convention(C) (c.Int) -> c.Int = stdlib.abs
+    print(f.address != 0)
+    print(unsafe { f(-5) })
+    // A Dovy function called through its C address.
+    let g: (@Convention(C) (c.Int) -> c.Int)? = square
+    if g != null {
+        print(unsafe { g(12) })
+    }
+}
+```
+
+```text
+[9, 7, 5, 3, 1]
+[1, 3, 5, 7, 9]
+[2, 3, 4]
+[6, 7, 8]
+[1, 2, 3]
+[9, 5, 0]
+true
+5
+144
+```
+
+### C dependencies
+
+```toml
+[c-dependencies]
+sqlite3 = { vcpkg = "sqlite3", version = "3.46", header = "sqlite3.h" }    # built for each target
+zstd    = { conan = "zstd/1.5.6", header = "zstd.h" }
+duckdb  = { git = "github.com/duckdb/duckdb", tag = "v1.1.3", build = "cmake", header = "duckdb.h" }
+png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", dnf = "libpng-devel" } }
+```
+
+C libraries come from the system, vcpkg, Conan or a Git repository, for the host and for other targets, pinned in `dovy.lock`. Variadic functions (`printf`), calls from C threads into Dovy, and inline functions of headers (compiled by clang) are supported.
+
+## Pitfalls
+
+- **`unsafe` stays small.** Wrap each foreign call in a safe function that checks its inputs and turns error codes into `Result`s; keep `unsafe` out of application code, where review can find it with a search.
+- **Ownership across the boundary.** Memory that C allocated is freed by C (`stdlib.free`), and a pointer into a Dovy value is valid only during the call it was passed to. Copy what you keep.
+- **Strings.** `toC()` makes a NUL-terminated copy for the call; C strings that come back must be read before C frees them.
+- **Python errors are values only with `?` or `match`.** A bare `dyn` call that raises fails the program, by design: handle errors where a module may raise.
+- **Python is single-threaded by default.** Heavy work in Python serializes your fibers on its lock; move hot loops to Dovy, or use a free-threaded build.
+- **Versions.** Pin the Python version and the packages in `dovy.toml`; error messages and behaviour change between versions (`math.sqrt(-1.0)` says "math domain error" before 3.14 and "expected a nonnegative input" since).
+- **Shipping.** A release build ships the pinned interpreter and packages next to the executable; test the release build on a machine without Python before you ship.
 
 ---
 

@@ -61,6 +61,9 @@ const MEMORY: i64 = 24;
 const HUGE_PAGES: i64 = 25;
 /// The path of the running executable (`os.executablePath()`).
 const EXE_PATH: i64 = 26;
+/// Whether descriptor `a` is a terminal, and its size as `columns rows`
+/// (`0 0` when the system does not tell it) (`term.size()`).
+const TERMINAL: i64 = 27;
 
 /// Flags added to an operation, in thousands: bytes rather than text, and
 /// direct I/O, whose transfers go through a buffer aligned to
@@ -373,6 +376,8 @@ mod imp {
         fn rmdir(path: *const c_char) -> c_int;
         fn readlink(path: *const c_char, buf: *mut c_char, size: usize) -> isize;
         fn getenv(name: *const c_char) -> *const c_char;
+        fn isatty(fd: c_int) -> c_int;
+        fn ioctl(fd: c_int, request: core::ffi::c_ulong, ...) -> c_int;
         fn strlen(s: *const c_char) -> usize;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         fn _NSGetExecutablePath(buf: *mut c_char, size: *mut u32) -> c_int;
@@ -801,6 +806,28 @@ mod imp {
                         }
                         job.push(&buf[..n as usize]);
                     }
+                }
+                TERMINAL => {
+                    let [fd, _] = numbers::<2>(job.a);
+                    let Ok(fd) = c_int::try_from(fd) else {
+                        job.status = OTHER * 10000;
+                        return;
+                    };
+                    if isatty(fd) != 1 {
+                        job.status = NOT_FOUND * 10000;
+                        return;
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                    const TIOCGWINSZ: core::ffi::c_ulong = 0x5413;
+                    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                    const TIOCGWINSZ: core::ffi::c_ulong = 0x4008_7468;
+                    // rows, columns, then pixels.
+                    let mut size = [0u16; 4];
+                    let (cols, rows) =
+                        if ioctl(fd, TIOCGWINSZ, size.as_mut_ptr()) == 0 { (size[1], size[0]) } else { (0, 0) };
+                    job.push_int(i64::from(cols));
+                    job.push(b" ");
+                    job.push_int(i64::from(rows));
                 }
                 ENV => {
                     let v = getenv(a);

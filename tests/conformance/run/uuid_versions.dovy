@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `uuid` (17.2): random UUIDs carry version 4 and the RFC 9562 variant;
+// version 7 UUIDs carry their millisecond and sort in the order they were
+// made; the usual form, braces and `urn:uuid:` parse, and other text does
+// not.
+
+import uuid.{Uuid}
+import time.{Instant}
+
+fun main() {
+    let a = Uuid.v4()
+    let b = Uuid.v4()
+    print("${a.version} ${a.isStandard} ${a != b} ${a.show().byteCount} ${(Uuid.parse(a.show()) ?? Uuid.nil()) == a}")
+    let before = Instant.now().nanos / 1000000
+    var made: List<Uuid> = []
+    for i in 0..<5000 {
+        made.add(Uuid.v7())
+    }
+    let after = Instant.now().nanos / 1000000
+    let first = made[0]
+    let ms = (first.time ?? Instant(0)).nanos / 1000000
+    print("${first.version} ${first.isStandard} ${ms >= before and ms <= after}")
+    var ordered = true
+    var k = 1
+    while k < made.count {
+        if made[k - 1] >= made[k] {
+            ordered = false
+        }
+        k += 1
+    }
+    print("ordered $ordered, sorted ${made.sorted() == made}")
+
+    let known = Uuid.parse("017F22E2-79B0-7CC3-98C4-DC0C0C07398F") ?? fail("parse")
+    print("$known ${known.version} ${known.time} ${known.bytes().count}")
+    print((Uuid.parse("{017f22e2-79b0-7cc3-98c4-dc0c0c07398f}") ?? Uuid.nil()) == known)
+    print((Uuid.parse("urn:uuid:017f22e2-79b0-7cc3-98c4-dc0c0c07398f") ?? Uuid.nil()) == known)
+    print("${Uuid.nil()} ${Uuid.max()} ${Uuid.nil() < Uuid.max()} ${Uuid.max() > known}")
+    for bad in ["017f22e2-79b0-7cc3-98c4-dc0c0c07398", "017f22e279b07cc398c4dc0c0c07398f", "017f22e2-79b0-7cc3-98c4-dc0c0c07398g", ""] {
+        print(Uuid.parse(bad) == null)
+    }
+}

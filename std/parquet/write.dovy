@@ -1,0 +1,595 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Writing Parquet files: a row group per `rowGroupRows` rows, and in each
+// a dictionary page (for text with few distinct values) and one data page
+// of version 1 per column, values PLAIN or RLE_DICTIONARY, definition
+// levels RLE; a list column as a three-level LIST with repetition levels.
+
+import compress
+
+// The file of a table. Every column must have as many rows as the first.
+pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGroupRows: Int = 65536): Bytes {
+    let rows = table.rowCount
+    for c in table.columns {
+        if c.count != rows {
+            fail("parquet: column `${c.field.name}` has ${c.count} rows, not $rows")
+        }
+    }
+    let per = if rowGroupRows < 1 { 1 } else { rowGroupRows }
+    let codec = match compression {
+        Compression.Uncompressed -> 0
+        Compression.Snappy -> 1
+        Compression.Gzip -> 2
+        Compression.Zstd -> 6
+    }
+    let out = ByteBuffer()
+    out.addText("PAR1")
+    let meta = ThriftOut()
+    meta.i32(1, 1)
+    let nodes = table.columns.map { c -> nodesOf(c.field) }
+    let paths = nodes.map { ns -> ns.map { n -> n.name } }
+    var elements = 1
+    var k = 0
+    while k < paths.count {
+        // The groups this column opens (those the one before is not in),
+        // then the column.
+        elements += paths[k].count - shared(paths, k)
+        k += 1
+    }
+    meta.listHeader(2, elements, 12)
+    meta.element()
+    meta.string(4, "schema")
+    meta.i32(5, childrenOf(paths, 0, 0))
+    meta.end()
+    k = 0
+    for c in table.columns {
+        let f = c.field
+        let path = nodes[k]
+        var d = shared(paths, k)
+        while d < path.count - 1 {
+            let g = path[d]
+            meta.element()
+            meta.i32(3, repetitionOf(g.repetition))
+            meta.string(4, g.name)
+            meta.i32(5, childrenOf(paths, k, d + 1))
+            if g.list or g.map {
+                meta.i32(6, if g.list { 3 } else { 1 })
+                meta.begin(10)
+                meta.begin(if g.list { 3 } else { 2 })
+                meta.end()
+                meta.end()
+            }
+            meta.end()
+            d += 1
+        }
+        k += 1
+        let leaf = path[path.count - 1]
+        meta.element()
+        meta.i32(1, physicalOf(f.kind))
+        if f.kind == ParquetType.FixedBinary {
+            meta.i32(2, f.length)
+        }
+        meta.i32(3, repetitionOf(leaf.repetition))
+        meta.string(4, leaf.name)
+        if f.kind == ParquetType.Text {
+            meta.i32(6, 0)
+            meta.begin(10)
+            meta.begin(1)
+            meta.end()
+            meta.end()
+        }
+        meta.end()
+    }
+    // Where each row starts in the levels of a column with a path.
+    let spans = table.columns.map { c -> spansOf(c) }
+    meta.i64(3, rows)
+    var starts: List<Int> = []
+    var at = 0
+    while at < rows or (rows == 0 and starts.count == 0) {
+        starts.add(at)
+        at += per
+    }
+    meta.listHeader(4, starts.count, 12)
+    for start in starts {
+        let until = if start + per < rows { start + per } else { rows }
+        let n = until - start
+        meta.element()
+        meta.listHeader(1, table.columns.count, 12)
+        var total = 0
+        var j = 0
+        for c in table.columns {
+            let w = chunkOf(c, spans[j], start, until, codec, out)
+            total += w.size
+            meta.element()
+            meta.i64(2, w.first)
+            meta.begin(3)
+            meta.i32(1, physicalOf(c.field.kind))
+            meta.listHeader(2, w.encodings.count, 5)
+            for e in w.encodings {
+                meta.item(e)
+            }
+            meta.listHeader(3, paths[j].count, 8)
+            for part in paths[j] {
+                meta.itemText(part)
+            }
+            j += 1
+            meta.i32(4, codec)
+            meta.i64(5, w.levels)
+            meta.i64(6, w.rawSize)
+            meta.i64(7, w.size)
+            meta.i64(9, w.dataOffset)
+            if w.dictionaryOffset >= 0 {
+                meta.i64(11, w.dictionaryOffset)
+            }
+            meta.end()
+            meta.end()
+        }
+        meta.i64(2, total)
+        meta.i64(3, n)
+        meta.end()
+    }
+    meta.string(6, "dovy")
+    meta.stop()
+    let footer = meta.out.toBytes()
+    out.addBytes(footer)
+    out.addU32(footer.count)
+    out.addText("PAR1")
+    return out.toBytes()
+}
+
+// The schema's elements from the top-level field to the column.
+fun nodesOf(f: Field): List<Node> {
+    if f.path.count > 0 {
+        return f.path
+    }
+    let names = pathOf(f)
+    var out: List<Node> = []
+    if f.repeated {
+        // A three-level LIST: the list, its repeated group, the element.
+        out.add(Node(f.name, if f.optional { Repetition.Optional } else { Repetition.Required }, true, false))
+        out.add(Node("list", Repetition.Repeated))
+        out.add(Node("element", if f.elementOptional { Repetition.Optional } else { Repetition.Required }))
+        return out
+    }
+    var d = 0
+    while d < names.count - 1 {
+        out.add(Node(names[d], if f.groups[d] { Repetition.Optional } else { Repetition.Required }))
+        d += 1
+    }
+    out.add(Node(names[names.count - 1], if f.optional { Repetition.Optional } else { Repetition.Required }))
+    return out
+}
+
+fun repetitionOf(r: Repetition): Int = match r {
+    Repetition.Required -> 0
+    Repetition.Optional -> 1
+    Repetition.Repeated -> 2
+}
+
+// For a column with a path, the entry and the value each row starts at,
+// and after them the counts of both.
+value Spans(entries: List<Int>, values: List<Int>)
+
+fun spansOf(c: Column): Spans {
+    var entries: List<Int> = []
+    var values: List<Int> = []
+    if c.field.path.count == 0 {
+        return Spans(entries, values)
+    }
+    let maxDef = c.field.maxDef
+    var seen = 0
+    var i = 0
+    while i < c.reps.count {
+        if c.reps[i] == 0 {
+            entries.add(i)
+            values.add(seen)
+        }
+        if c.defs[i] == maxDef {
+            seen += 1
+        }
+        i += 1
+    }
+    entries.add(c.reps.count)
+    values.add(seen)
+    return Spans(entries, values)
+}
+
+// The names from the outermost group to the column.
+fun pathOf(f: Field): List<String> {
+    if f.groups.count == 0 {
+        return [f.name]
+    }
+    let parts = f.name.split(".")
+    if parts.count != f.groups.count + 1 {
+        fail("parquet: column `${f.name}` has ${f.groups.count} groups, which its name does not show")
+    }
+    return parts
+}
+
+// How many groups of column `k`'s path it shares with the column before.
+fun shared(paths: List<List<String>>, k: Int): Int {
+    if k == 0 {
+        return 0
+    }
+    let a = paths[k - 1]
+    let b = paths[k]
+    var n = 0
+    while n < a.count - 1 and n < b.count - 1 and a[n] == b[n] {
+        n += 1
+    }
+    return n
+}
+
+// How many children the group of depth `depth` holding column `k` has
+// (the schema's root for depth 0): the distinct names at that depth among
+// the columns from `k` on that share the group.
+fun childrenOf(paths: List<List<String>>, k: Int, depth: Int): Int {
+    var n = 0
+    var j = k
+    while j < paths.count {
+        if j > k and shared(paths, j) < depth {
+            break
+        }
+        if j == k or shared(paths, j) == depth {
+            n += 1
+        }
+        j += 1
+    }
+    return n
+}
+
+value Written(first: Int, dataOffset: Int, dictionaryOffset: Int, size: Int, rawSize: Int, encodings: List<Int>, levels: Int)
+
+fun physicalOf(kind: ParquetType): Int = match kind {
+    ParquetType.Boolean -> 0
+    ParquetType.Int32 -> 1
+    ParquetType.Int64 -> 2
+    ParquetType.Int96 -> 3
+    ParquetType.Float32 -> 4
+    ParquetType.Float64 -> 5
+    ParquetType.Text -> 6
+    ParquetType.Binary -> 6
+    ParquetType.FixedBinary -> 7
+}
+
+// Writes the pages of rows `start` until `until` of a column.
+fun chunkOf(c: Column, spans: Spans, start: Int, until: Int, codec: Int, out: ByteBuffer): Written {
+    let f = c.field
+    var present: List<Int> = []
+    var levels: List<Int> = []
+    var reps: List<Int> = []
+    let listDef = if f.optional { 1 } else { 0 }
+    let maxDef = if f.path.count > 0 { f.maxDef } else if f.repeated { listDef + 1 + (if f.elementOptional { 1 } else { 0 }) } else { f.maxDef }
+    let maxRep = f.maxRep
+    if f.path.count > 0 {
+        var i = spans.entries[start]
+        var v = spans.values[start]
+        while i < spans.entries[until] {
+            reps.add(c.reps[i])
+            levels.add(c.defs[i])
+            if c.defs[i] == maxDef {
+                present.add(v)
+                v += 1
+            }
+            i += 1
+        }
+    }
+    var k = if f.path.count > 0 { until } else { start }
+    while k < until {
+        if f.repeated {
+            if c.isNullRow(k) {
+                if not f.optional {
+                    fail("parquet: column `${f.name}` has null lists, and is not optional")
+                }
+                reps.add(0)
+                levels.add(0)
+            } else if c.offsets[k] == c.offsets[k + 1] {
+                reps.add(0)
+                levels.add(listDef)
+            } else {
+                var i = c.offsets[k]
+                while i < c.offsets[k + 1] {
+                    reps.add(if i == c.offsets[k] { 0 } else { 1 })
+                    if c.isNull(i) {
+                        if not f.elementOptional {
+                            fail("parquet: column `${f.name}` has null elements, and its elements are not optional")
+                        }
+                        levels.add(listDef + 1)
+                    } else {
+                        levels.add(maxDef)
+                        present.add(i)
+                    }
+                    i += 1
+                }
+            }
+        } else {
+            let level = if c.levels.count > 0 { c.levels[k] } else if c.isNull(k) { 0 } else { maxDef }
+            if level == maxDef and c.isNull(k) {
+                fail("parquet: column `${f.name}` has nulls, and is not optional")
+            }
+            levels.add(level)
+            if level == maxDef {
+                present.add(k)
+            }
+        }
+        k += 1
+    }
+    let first = out.count
+    var dictionaryOffset = -1
+    var size = 0
+    var rawSize = 0
+    var encodings: List<Int> = [0, 3]
+    let page = ByteBuffer()
+    if maxRep > 0 {
+        let rl = ByteBuffer()
+        rleRuns(reps, bitWidth(maxRep), rl)
+        page.addU32(rl.count)
+        page.addBytes(rl.toBytes())
+    }
+    if maxDef > 0 {
+        let l = ByteBuffer()
+        rleRuns(levels, bitWidth(maxDef), l)
+        page.addU32(l.count)
+        page.addBytes(l.toBytes())
+    }
+    var encoding = 0
+    var dictionary = false
+    match c.values {
+        Values.Texts(xs) -> {
+            var index = Map<String, Int>()
+            var order: List<String> = []
+            var ids: List<Int> = []
+            for i in present {
+                let s = xs[i]
+                let at = index[s] ?? -1
+                if at < 0 {
+                    index[s] = order.count
+                    ids.add(order.count)
+                    order.add(s)
+                } else {
+                    ids.add(at)
+                }
+            }
+            if present.count >= 4 and order.count * 2 <= present.count {
+                dictionary = true
+                let d = ByteBuffer()
+                for s in order {
+                    let b = s.bytes()
+                    d.addU32(b.count)
+                    d.addBytes(b)
+                }
+                dictionaryOffset = out.count
+                let raw = d.toBytes()
+                let body = compressed(raw, codec)
+                let h = ThriftOut()
+                h.i32(1, 2)
+                h.i32(2, raw.count)
+                h.i32(3, body.count)
+                h.begin(7)
+                h.i32(1, order.count)
+                h.i32(2, 0)
+                h.end()
+                h.stop()
+                let hb = h.out.toBytes()
+                out.addBytes(hb)
+                out.addBytes(body)
+                size += hb.count + body.count
+                rawSize += hb.count + raw.count
+                encoding = 8
+                encodings = [0, 3, 8]
+                var width = 1
+                while (1 << width) < order.count {
+                    width += 1
+                }
+                page.add(u8(width))
+                bitPacked(ids, width, page)
+            } else {
+                for i in present {
+                    let b = xs[i].bytes()
+                    page.addU32(b.count)
+                    page.addBytes(b)
+                }
+            }
+        }
+        Values.Binaries(xs) -> {
+            for i in present {
+                let b = xs[i]
+                if f.kind == ParquetType.Binary {
+                    page.addU32(b.count)
+                } else if b.count != (if f.kind == ParquetType.Int96 { 12 } else { f.length }) {
+                    fail("parquet: a value of `${f.name}` has ${b.count} bytes")
+                }
+                page.addBytes(b)
+            }
+        }
+        Values.Ints(xs) -> {
+            for i in present {
+                if f.kind == ParquetType.Int32 {
+                    page.addU32(xs[i] & 0xFFFFFFFF)
+                } else {
+                    page.addI64(xs[i])
+                }
+            }
+        }
+        Values.Floats(xs) -> {
+            for i in present {
+                if f.kind == ParquetType.Float32 {
+                    page.addU32(__f32Bits(f32(xs[i])))
+                } else {
+                    page.addI64(__f64Bits(xs[i]))
+                }
+            }
+        }
+        Values.Booleans(xs) -> {
+            var byte = 0
+            var bit = 0
+            for i in present {
+                if xs[i] {
+                    byte = byte | (1 << bit)
+                }
+                bit += 1
+                if bit == 8 {
+                    page.add(u8(byte))
+                    byte = 0
+                    bit = 0
+                }
+            }
+            if bit > 0 {
+                page.add(u8(byte))
+            }
+        }
+    }
+    let raw = page.toBytes()
+    let body = compressed(raw, codec)
+    let h = ThriftOut()
+    h.i32(1, 0)
+    h.i32(2, raw.count)
+    h.i32(3, body.count)
+    h.begin(5)
+    h.i32(1, levels.count)
+    h.i32(2, encoding)
+    h.i32(3, 3)
+    h.i32(4, 3)
+    h.end()
+    h.stop()
+    let hb = h.out.toBytes()
+    let dataOffset = out.count
+    out.addBytes(hb)
+    out.addBytes(body)
+    size += hb.count + body.count
+    rawSize += hb.count + raw.count
+    return Written(first, dataOffset, dictionaryOffset, size, rawSize, encodings, levels.count)
+}
+
+fun compressed(raw: Bytes, codec: Int): Bytes = if codec == 1 { snappyEncode(raw) } else if codec == 2 { compress.gzip(raw) } else if codec == 6 { compress.zstd(raw, checksum = false) } else { raw }
+
+// Runs of equal values of the hybrid encoding.
+fun rleRuns(values: List<Int>, width: Int, out: ByteBuffer) {
+    let bytes = (width + 7) / 8
+    var k = 0
+    while k < values.count {
+        var n = 1
+        while k + n < values.count and values[k + n] == values[k] {
+            n += 1
+        }
+        putVarint(n << 1, out)
+        var b = 0
+        while b < bytes {
+            out.add(u8((values[k] >> (8 * b)) & 255))
+            b += 1
+        }
+        k += n
+    }
+}
+
+// One bit-packed run of the hybrid encoding, padded to groups of 8.
+fun bitPacked(values: List<Int>, width: Int, out: ByteBuffer) {
+    if values.count == 0 {
+        return
+    }
+    let groups = (values.count + 7) / 8
+    putVarint((groups << 1) | 1, out)
+    var buffer = 0
+    var bits = 0
+    var k = 0
+    while k < groups * 8 {
+        let v = if k < values.count { values[k] } else { 0 }
+        buffer = buffer | (v << bits)
+        bits += width
+        while bits >= 8 {
+            out.add(u8(buffer & 255))
+            buffer = buffer >> 8
+            bits -= 8
+        }
+        k += 1
+    }
+    if bits > 0 {
+        out.add(u8(buffer & 255))
+    }
+}
+
+fun putVarint(v: Int, out: ByteBuffer) {
+    var x = v
+    while x >= 128 or x < 0 {
+        out.add(u8((x & 127) | 128))
+        x = (x >> 7) & 0x01FFFFFFFFFFFFFF
+    }
+    out.add(u8(x))
+}
+
+// Thrift's compact protocol, written field by field.
+class ThriftOut {
+    internal let out = ByteBuffer()
+    internal var last = 0
+    internal var stack = List<Int>()
+
+    internal fun field(id: Int, kind: Int) {
+        let delta = id - last
+        if delta > 0 and delta <= 15 {
+            out.add(u8((delta << 4) | kind))
+        } else {
+            out.add(u8(kind))
+            putVarint((id << 1) ^ (id >> 63), out)
+        }
+        last = id
+    }
+
+    internal fun i32(id: Int, v: Int) {
+        field(id, 5)
+        putVarint((v << 1) ^ (v >> 63), out)
+    }
+
+    internal fun i64(id: Int, v: Int) {
+        field(id, 6)
+        putVarint((v << 1) ^ (v >> 63), out)
+    }
+
+    internal fun string(id: Int, s: String) {
+        field(id, 8)
+        itemText(s)
+    }
+
+    internal fun listHeader(id: Int, n: Int, kind: Int) {
+        field(id, 9)
+        if n < 15 {
+            out.add(u8((n << 4) | kind))
+        } else {
+            out.add(u8(0xF0 | kind))
+            putVarint(n, out)
+        }
+    }
+
+    // An integer element of a list.
+    internal fun item(v: Int) {
+        putVarint((v << 1) ^ (v >> 63), out)
+    }
+
+    // A string element of a list.
+    internal fun itemText(s: String) {
+        let b = s.bytes()
+        putVarint(b.count, out)
+        out.addBytes(b)
+    }
+
+    // A struct field: its fields follow, then `end`.
+    internal fun begin(id: Int) {
+        field(id, 12)
+        element()
+    }
+
+    // A struct element of a list: its fields follow, then `end`.
+    internal fun element() {
+        stack.add(last)
+        last = 0
+    }
+
+    internal fun end() {
+        out.add(u8(0))
+        last = stack.removeLast() ?? 0
+    }
+
+    internal fun stop() {
+        out.add(u8(0))
+    }
+}

@@ -607,16 +607,18 @@ pub value List<T>() : MutableIndexed<T> {
 
     /// The elements shown and joined with `separator`.
     pub fun join(separator: String = ", "): String {
-        var out = ""
+        // One buffer grown in place: adding to a String copies it, which
+        // made a join of n parts take time in n squared.
+        let out = StringBuilder()
         var i = 0
         while i < count {
             if i > 0 {
-                out = out + separator
+                _ = out.append(separator)
             }
-            out = out + "${get(i)}"
+            _ = out.append("${get(i)}")
             i += 1
         }
-        return out
+        return out.build()
     }
 }
 

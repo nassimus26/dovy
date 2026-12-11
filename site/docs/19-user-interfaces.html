@@ -103,8 +103,20 @@
 <p class="hero-lead">Dovy-UI is the <code>ui</code> package: one toolkit for macOS, Windows, Linux, the web, iOS and Android. It lays out and draws the interface itself on the GPU (Metal, Direct3D 12, Vulkan, WebGPU), so an application looks and behaves the same everywhere, while what users expect from their system stays native: text input, the clipboard, menus, accessibility, dark mode and text size. The <a href="../tutorials/14-user-interfaces.html">Dovy-UI tutorial</a> walks through a first application.</p>
 </header>
 <div class="note"><strong>Under development.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30</a>) and is built in Phase 8 of the roadmap: the desktop and the web first, then iOS and Android. The examples on this page show the toolkit as it is designed; they do not compile yet.</div>
+<p>This guide covers the model (components, state, effects), layout on every device, lists, data loading with fibers, theming and animation, the web, testing and tooling, and the design choices behind them.</p>
+<h2 id="the-principles">The principles</h2>
+<div class="table"><table>
+<tr><th>Principle</th><th>What it means for your code</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td>One toolkit, one look</td><td>An interface is written once and drawn the same on every platform; no per-platform widget differences leak in</td></tr>
+<tr><td>Native where the platform is the product</td><td>Text input methods, clipboard, drag and drop, file dialogs, notifications, the macOS menu bar, <code>Cmd</code> or <code>Ctrl</code> shortcuts, scrolling physics, accessibility and system settings are the system's own</td></tr>
+<tr><td>Responsive by construction</td><td>Layout works from the space a component is given, not from the screen</td></tr>
+<tr><td>Fine-grained reactivity</td><td>A change redraws only what reads the changed state; there is no virtual tree to diff</td></tr>
+<tr><td>Compiled ahead of time</td><td>Components are ordinary Dovy functions; development builds reload changed functions into the running program</td></tr>
+<tr><td>Accessible by default</td><td>Every component carries a role, label, value and actions; a component without a label is a lint warning</td></tr>
+</table></div>
 <h2 id="components-and-state">Components and state</h2>
-<p>A component is a function marked <code>@View</code>. <code>state(start)</code> keeps a value at its place in the interface, and changing it redraws only what reads it: there is no virtual tree to compare.</p>
+<p>A component is a function marked <code>@View</code>. It describes what to show; Dovy-UI calls it again when the state it read changes.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
 
 @View
@@ -118,19 +130,139 @@ fun Counter(start: Int = 0) {
 }
 
 fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
+<div class="table"><table>
+<tr><th>Tool</th><th>Does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>state(v)</code></td><td>A value kept at this place in the tree across calls, read and written through <code>.value</code></td></tr>
+<tr><td><code>derived { ... }</code></td><td>A value computed from other state, recomputed only when they change</td></tr>
+<tr><td>A <code>shared class</code> model or a <code>Signal</code></td><td>Application state outside the tree, observed by any number of components and changed by other fibers</td></tr>
+<tr><td><code>onAppear { }</code>, <code>onChange(of = x) { }</code></td><td>Work when a component appears, or when a value changes</td></tr>
+<tr><td><code>task { }</code></td><td>A fiber tied to the component: cancelled when it leaves the screen</td></tr>
+</table></div>
+<p>A form with validation, derived state and a submit that runs on a fiber:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@View
+fun SignUpForm(api: Accounts) {
+    let email = state("")
+    let password = state("")
+    let sending = state(false)
+    let error = state&lt;String?&gt;(null)
+    let valid = derived { validation.isEmail(email.value) and password.value.charCount() &gt;= 12 }
+
+    Column(gap = 12.dp, padding = 24.dp) {
+        TextField("Email", email, keyboard = Keyboard.Email)
+        SecureField("Password", password, hint = "At least 12 characters")
+        if error.value != null {
+            Text(error.value ?? "", style = Type.body, color = Tokens.error)
+        }
+        Button("Create account", enabled = valid.value and not sending.value) {
+            sending.value = true
+            task {                                    // cancelled if the form closes
+                match api.signUp(email.value, password.value) {
+                    Ok(_) -&gt; navigate(Route.Welcome)
+                    Err(e) -&gt; error.value = e.message
+                }
+                sending.value = false
+            }
+        }
+    }
+}</code></pre></div>
+<h2 id="data-from-other-fibers">Data from other fibers</h2>
+<p>Components run on one fiber pinned to the platform's UI thread. Loading and saving happen on other fibers, which change what the interface shows through a <code>shared class</code> model or a channel. The compiler's shareability checks (<a href="09-concurrency.html">Concurrency</a>) apply: a plain object cannot be reached from another fiber, so a race with the interface does not compile.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">shared class Inbox(client: MailClient) {
+    var messages: List&lt;Message&gt; = []
+    var loading = false
+
+    pub fun refresh() {
+        setLoading(true)
+        let fresh = client.fetch() ?? []         // slow: runs outside the lock
+        replace(fresh)
+    }
+
+    fun setLoading(v: Bool) { loading = v }
+    fun replace(list: List&lt;Message&gt;) {
+        messages = list
+        loading = false
+    }
+}
+
+@View
+fun InboxScreen(inbox: Inbox) {
+    task { inbox.refresh() }                      // starts when the screen appears
+    if inbox.loading {
+        Spinner()
+    }
+    LazyColumn(inbox.messages, key = { it.id }) { m -&gt;
+        MessageRow(m)
+    }
+}</code></pre></div>
+<p><code>LazyColumn</code>, <code>LazyRow</code> and <code>LazyGrid</code> build only the items on screen, keyed by an identity you give, so a list of a million rows scrolls as fast as one of ten.</p>
 <h2 id="layout-on-every-device">Layout on every device</h2>
-<p><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code>, <code>Flow</code>, <code>Scroll</code> and <code>Split</code> lay components out. Lengths are in <code>dp</code>, independent of the screen's density, and text sizes in <code>sp</code>, which follow the user's setting. <code>Adaptive</code> chooses a layout by the space a component is given: <code>Compact</code> (under 600 dp), <code>Medium</code> (600 to 840) or <code>Expanded</code>. The standard components adapt by themselves: navigation becomes a bottom bar, a rail or a drawer, dialogs become sheets on narrow screens, touch targets grow under touch, and right-to-left languages mirror the layout.</p>
+<p><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code> (named areas, fractions, <code>auto</code> tracks), <code>Flow</code> (wrapping), <code>Scroll</code> and <code>Split</code> lay components out, much as flexbox and CSS grid do. Lengths are in <code>dp</code>, independent of the screen's density, and text sizes in <code>sp</code>, which follow the user's setting.</p>
+<p><code>Adaptive</code> chooses a layout by the width class of the space a component is given: <code>Compact</code> (under 600 dp), <code>Medium</code> (600 to 840) or <code>Expanded</code> (840 and over). Because it reads its own space, not the screen, the same component works on a phone, in a side panel or in a split view:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@View
+fun Mail(model: Inbox) = Adaptive { size -&gt;
+    match size.width {
+        SizeClass.Compact  -&gt; Stack { MessageList(model) }        // phone: one pane
+        SizeClass.Medium   -&gt; Row {                               // tablet: a navigation rail
+            NavRail()
+            MessageList(model)
+        }
+        SizeClass.Expanded -&gt; Row {                               // desktop: three panes
+            NavDrawer()
+            MessageList(model)
+            Reader(model)
+        }
+    }
+}</code></pre></div>
+<p>Device facts are state too: orientation, safe areas (notches, the keyboard), the pointer kind (touch, mouse, pen), hover and the window size. The standard components adapt by themselves: navigation becomes a bottom bar, a rail or a drawer; dialogs become sheets on narrow screens; menus become bottom sheets under touch; tables become lists of cards; touch targets grow to 48 dp; right-to-left languages mirror the layout.</p>
+<h2 id="themes-and-animation">Themes and animation</h2>
+<p>A <code>Theme</code> holds colors, a type scale, shapes, spacing and motion as typed tokens; components read tokens, never raw values, so a theme change restyles the whole application. Light, dark and high-contrast variants follow the system unless the application chooses. <code>ui.theme.cupertino</code> and <code>ui.theme.material</code> give platform-flavored themes without changing components.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let brand = Theme.light.copy(
+    colors = Theme.light.colors.copy(primary = Color.hex("#3355FF")),
+    shapes = Shapes(corner = 12.dp),
+)
+
+fun main() = ui.run(Window("Shop", theme = brand) { App() })
+
+@View
+fun Badge(count: Int) {
+    let scale = animate(if count &gt; 0 { 1.0 } else { 0.0 }, Spring.bouncy)   // respects reduced motion
+    Text("$count", modifier = Modifier.scale(scale.value).background(Tokens.primary))
+}</code></pre></div>
 <h2 id="building-for-each-device">Building for each device</h2>
 <div class="table"><table>
-<tr><th>Device</th><th>Target</th><th>Drawing</th></tr>
-<tr><td>---|---|---</td></tr>
-<tr><td>macOS, Windows, Linux</td><td>the native targets</td><td>Metal, Direct3D 12, Vulkan</td></tr>
-<tr><td>The web</td><td><code>--target wasm32-web</code></td><td>WebGPU in a canvas, with an HTML layer for screen readers and search engines</td></tr>
-<tr><td>iOS</td><td>the iOS application target</td><td>Metal</td></tr>
-<tr><td>Android</td><td>the Gradle plugin</td><td>Vulkan</td></tr>
+<tr><th>Device</th><th>Target</th><th>Drawing</th><th>Accessibility</th></tr>
+<tr><td>---|---|---|---</td></tr>
+<tr><td>macOS</td><td>the native targets</td><td>Metal</td><td>NSAccessibility</td></tr>
+<tr><td>Windows</td><td>the native targets</td><td>Direct3D 12</td><td>UI Automation</td></tr>
+<tr><td>Linux</td><td>the native targets</td><td>Vulkan (Wayland, X11 fallback)</td><td>AT-SPI</td></tr>
+<tr><td>The web</td><td><code>--target wasm32-web</code></td><td>WebGPU in a canvas, WebGL 2 fallback</td><td>ARIA through a semantic DOM layer</td></tr>
+<tr><td>iOS</td><td>the iOS application target</td><td>Metal</td><td>UIAccessibility</td></tr>
+<tr><td>Android</td><td>the Gradle plugin</td><td>Vulkan</td><td>Android accessibility</td></tr>
 </table></div>
-<h2 id="concurrency-and-tools">Concurrency and tools</h2>
-<p>Components run on the platform's UI thread; other fibers load data and change what the interface shows through a <code>shared class</code> model or a channel, so a race with the interface is a compile error. <code>task { }</code> in a component starts a fiber that is cancelled when the component leaves the screen. Live reload keeps the application's state, <code>@Preview</code> shows a component at several sizes and themes in the IDE, and <code>ui.test</code> drives components headlessly in <code>dovy test</code>, with golden images and accessibility checks.</p>
+<p>Embedding goes both ways: a Dovy-UI view can sit inside a native application, and a native view, such as a map or a web view, inside a Dovy-UI tree.</p>
+<h3 id="the-web">The web</h3>
+<p>On the web the application compiles to WebAssembly and draws into a canvas with the same renderer as everywhere else. A <strong>semantic DOM layer</strong> of transparent HTML elements mirrors what is on screen, so screen readers, browser find, links and keyboard navigation work, and real <code>&lt;input&gt;</code> elements under focused fields give input methods, autofill and the mobile keyboard. <code>dovy build --target wasm32-web --prerender</code> emits static HTML of the first frame for search engines and fast first paint, which the application then takes over.</p>
+<h2 id="testing-and-tools">Testing and tools</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.test.*
+
+test "the counter cannot go below zero" {
+    let screen = render { Counter(start = 1) }
+    screen.byLabel("−").click()
+    assert screen.byRole(Role.Text).text == "0"
+    assert not screen.byLabel("−").enabled
+    screen.matchesGolden("counter-zero.png")       // same pixels on every platform
+}</code></pre></div>
+<ul>
+<li><strong><code>ui.test</code></strong> drives components headlessly on the CPU rasterizer: find by semantics, click, type, scroll, and wait on the test clock. Golden images are compared per pixel, identically on every platform. Accessibility checks (labels, contrast, target sizes) and layouts at every size class and at 200% text size run with <code>dovy test</code>.</li>
+<li><strong>Live reload</strong> reloads changed component functions into the running application, keeping its state.</li>
+<li><strong>Previews:</strong> a function marked <code>@Preview</code> renders in the IDE at chosen size classes, themes, text sizes and locales, side by side.</li>
+<li><strong>Inspector:</strong> <code>dovy dap</code> shows the component tree, each component's state, layout bounds, redraw counts and the frame timeline.</li>
+</ul>
+<h2 id="performance-targets">Performance targets</h2>
+<p>Gated like the compiler's other performance targets: 120 frames a second while scrolling a long list on a mid-range phone; first frame within 100 ms of start on desktop; a desktop application of moderate size under 15 MB; on the web, the runtime and toolkit under 1.5 MB compressed.</p>
+<h2 id="why-draw-everything-and-why-webassembly-on-the-web">Why draw everything, and why WebAssembly on the web</h2>
+<p>Translating to each platform's own widgets would let their differences leak into every application, and rendering through the browser's DOM would make the web the one platform that looks and measures text differently. Drawing everything with one GPU renderer gives the same layout, text and pixels everywhere, tested once; the costs (a semantic layer for accessibility, prerendering for search engines, a download budget) are paid by the toolkit rather than left to each application. The comparison is in <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md#307-the-web">chapter 30.7 of the specification</a>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -139,10 +271,15 @@ fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#the-principles">The principles</a></li>
 <li><a href="#components-and-state">Components and state</a></li>
+<li><a href="#data-from-other-fibers">Data from other fibers</a></li>
 <li><a href="#layout-on-every-device">Layout on every device</a></li>
+<li><a href="#themes-and-animation">Themes and animation</a></li>
 <li><a href="#building-for-each-device">Building for each device</a></li>
-<li><a href="#concurrency-and-tools">Concurrency and tools</a></li>
+<li><a href="#testing-and-tools">Testing and tools</a></li>
+<li><a href="#performance-targets">Performance targets</a></li>
+<li><a href="#why-draw-everything-and-why-webassembly-on-the-web">Why draw everything, and why WebAssembly on the web</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

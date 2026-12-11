@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compress` (17.2): gzip and zlib data written by Python's zlib (two
+// gzip members, a file name in the header, dynamic Huffman codes) is
+// read and checked; data written by `gzip`, `zlib` and `deflate` comes
+// back whole, repeats coded, noise stored; broken data is refused.
+
+import compress
+
+fun main() {
+    let tea = compress.gunzip(teaGz()).orFail("gunzip")
+    let text = tea.decodeUtf8() ?? ""
+    print("${tea.count} ${compress.crc32(tea)} ${text.take(27)}|${text.takeLast(8).trim()}")
+    print(compress.unzlib(helloZlib()).orFail("unzlib").decodeUtf8() ?? "")
+    print("${compress.crc32("123456789".bytes())} ${compress.adler32("Wikipedia".bytes())}")
+
+    let repeated = "tea cake jam ".repeat(500).bytes()
+    var noise = List<u8>()
+    var x = 12345
+    for i in 0..<70000 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        noise.add(u8((x >> 16) & 255))
+    }
+    let random = Bytes.of(noise)
+    for data in [repeated, random, Bytes.empty(), "a".bytes()] {
+        let g = compress.gzip(data)
+        let z = compress.zlib(data)
+        let d = compress.deflate(data)
+        let same = compress.gunzip(g).orFail("g") == data and compress.unzlib(z).orFail("z") == data and compress.inflate(d).orFail("d") == data
+        print("${data.count} $same ${d.count <= data.count + 5 + 5 * (data.count / 65535)}")
+    }
+    print(compress.deflate(repeated).count < 200)
+
+    let g = compress.gzip(repeated)
+    for broken in [g.take(g.count - 3), g.take(20) + Bytes.zeros(4) + g.drop(24), "PK".bytes(), g.take(g.count - 8) + Bytes.zeros(8)] {
+        match compress.gunzip(broken) {
+            Ok(_) -> print("read?")
+            Err(e) -> print(e.message)
+        }
+    }
+    match compress.unzlib(helloZlib().take(helloZlib().count - 1) + Bytes.zeros(1)) {
+        Ok(_) -> print("read?")
+        Err(e) -> print(e.message)
+    }
+}
+
+// Two gzip members written by Python: the first with the name `tea.txt`.
+fun teaGz(): Bytes = Bytes.fromHex([
+    "1f8b08080000000002ff7465612e747874002bc9485528494d5448cc4b512801b29313b353e19cacc45c6b306354c5a8",
+    "8ac1a70200c6283caabc0200001f8b08000000000002ff5348cc4b5128c94855c84accb506334a5213156082c989d9a9",
+    "0aa32a4655d0554571727e5e6ab1221700599c4ed39c020000",
+].join("")) ?? fail("not hex")
+
+fun helloZlib(): Bytes = Bytes.fromHex([
+    "78dacb48cdc9c957c8c020ab7232930098780a82",
+].join("")) ?? fail("not hex")
