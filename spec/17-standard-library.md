@@ -113,6 +113,8 @@ In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, 
 
 `upper` and `lower` follow the Unicode case mappings, special cases included. Text that is ASCII takes a short way: it is returned as it is when it already has that case, and is mapped eight bytes at a time otherwise, with the same result as the tables give.
 
+`split(separator)` gives the pieces between each separator, each search starting after the last one found, so `"a,,b".split(",")` is `["a", "", "b"]` and a text without the separator is its only piece. It counts the pieces first, makes its list once and puts each piece in it as it is made; a one-byte separator is looked for eight bytes of the text at a time (`run/split_pieces.dovy`).
+
 `toInt`, `toFloat` and `toDecimal` accept exactly one syntax, the one Dovy literals use, and never depend on the locale; parsing text written for people is `i18n.parseNumber(text, locale)`.
 
 `Regex` literals are checked at compile time: `Regex(r"\d{4}-\d{2}")` with an invalid pattern is a build error.

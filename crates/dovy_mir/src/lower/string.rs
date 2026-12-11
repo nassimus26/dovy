@@ -80,6 +80,14 @@ impl FnLower<'_, '_> {
                     args: vec![Operand::Addr(s), Operand::Addr(needle), from],
                 });
             }
+            "String.__count" => {
+                let (s, needle) = (self.string_param(0), self.string_param(1));
+                self.push(Stmt::Call {
+                    dest: Some(ret.expect("a result")),
+                    callee: Callee::Runtime(RuntimeFn::StrCuts),
+                    args: vec![Operand::Addr(s), Operand::Addr(needle)],
+                });
+            }
             "String.__asciiState" => {
                 let s = self.string_param(0);
                 let which = Operand::Copy(self.string_param(1));
