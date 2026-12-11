@@ -1,8 +1,38 @@
 # Concurrency: fibers, threads and shared state
 
-Dovy programs do many things at once with **fibers**: light tasks that cost a few kilobytes, so a program can run hundreds of thousands of them. Fibers run on a pool of operating-system threads, one per core by default, so concurrent code is also parallel code. Blocking calls (reading a file, waiting on a socket, sleeping) park only the fiber, never the thread. There is no `async` colouring of functions: any function can wait.
+Dovy programs do many things at once with **fibers**: light tasks that cost a few kilobytes, so a program can run hundreds of thousands of them. Fibers run on a pool of operating-system threads, one per core by default, so concurrent code is also parallel code. Blocking calls (reading a file, waiting on a socket, sleeping) park only the fiber, never the thread. There is no `async` colouring of functions: any function can wait, and a library never comes in a blocking and a non-blocking version.
 
-The [concurrency](../tutorials/11-concurrency.md) and [multithreading](../tutorials/12-multithreading.md) tutorials introduce these ideas step by step.
+Dovy offers several concurrency models on top of fibers, and they mix freely in one program. This guide explains each of them, when to choose it, what the compiler checks, and how to test concurrent code. Two companion guides go further: [Producers and consumers](21-producer-consumer.md) (queues, backpressure, worker pools, Java's `BlockingQueue` in Dovy) and [Thread-safe collections](22-thread-safe-collections.md) (the `sync` package). The [concurrency](../tutorials/11-concurrency.md) and [multithreading](../tutorials/12-multithreading.md) tutorials introduce the ideas step by step. Every program on this page is part of the compiler's test suite and prints what is shown under it.
+
+## Choosing a model
+
+| You want to | Model | Section |
+|---|---|---|
+| Do a few independent things at once and combine the results | `async` and `await` | [Tasks](#tasks-async-and-await) |
+| Run long-lived background work with an owner that stops it | `TaskScope` | [Structured concurrency](#structured-concurrency-and-task-scopes) |
+| Give up after a time, or take the fastest of several | `timeout`, `race` | [Cancellation](#cancellation-timeouts-and-races) |
+| Use every core on a list of items | `parMap`, `parMap(limit = n)` | [Parallel work](#parallel-work-on-every-core) |
+| Share mutable state between fibers | `shared class` | [Shared classes](#shared-state-shared-classes) |
+| Pass items from producers to consumers | `Channel`, `select` | [Channels](#channels-and-select), [Producers and consumers](21-producer-consumer.md) |
+| Keep state owned by one fiber and talk to it by messages | An actor: a fiber with a mailbox channel | [Actors](#actors-a-fiber-that-owns-its-state) |
+| Let many fibers change one map, queue or counter | The `sync` collections and atomics | [Thread-safe collections](22-thread-safe-collections.md) |
+| Carry a request id or a deadline to everything a request starts | `ContextKey` | [Context values](#context-values) |
+| Process a stream in stages, some concurrent | `Seq` with `buffer`, `mapConcurrent`, `batch` | [Streams](#streams) |
+| Spread work over machines | Remote tasks, remote objects, sharding | [Across machines](#across-machines) |
+
+A good default: plain sequential code, `async` where two waits can overlap, `parMap` for data-parallel work, channels between stages, and a `shared class` for the little state that really is shared.
+
+## Fibers and threads
+
+A fiber is what runs your code. `main` runs on one; `async`, `spawn` and `parMap` start more.
+
+- **Starting a fiber** costs about a microsecond and a stack of 256 KB of reserved address space, of which only the pages it touches use memory.
+- **Carriers.** The runtime runs fibers on a pool of OS threads, one per core. `DOVY_THREADS=n` sets another number; `DOVY_THREADS=1` makes a program single-threaded without changing its code, which is handy to tell a concurrency bug from a logic bug.
+- **Parking.** A fiber that waits (for a timer, a socket, a channel, a lock or a task) parks: its carrier picks up another fiber at once. A blocking system call the runtime knows (files, the console) runs on an I/O thread while the fiber parks.
+- **Work stealing.** An idle carrier takes work from a busy one, so CPU-bound fibers spread over every core.
+- **No function colouring.** A function's type never says whether it waits. A library function that reads a socket is called like any other.
+
+Platform threads (`Thread.start`) are specified for the rare code that must own an OS thread, such as an audio loop; they are not compiled yet, and fibers cover everything else.
 
 ## Tasks: async and await
 
@@ -43,11 +73,129 @@ end of main
 background done
 ```
 
-A failure inside a task reaches whoever awaits it, and a failing scope cancels the tasks it started before it waits for them.
+Rules the compiler checks:
 
-## Threads and parallel work
+- An `async` block may capture only **shareable** values: numbers, strings, values, immutable collections of them, and `shared class` instances. A plain `class` instance belongs to the fiber that made it. This is how a data race becomes a compile error.
+- A `Task` cannot be stored in a field, returned, or captured by another task, so it cannot outlive its block. A local `List<Task<T>>` is fine, as the examples below show.
+- A failure inside a task reaches whoever awaits it, as if the call had failed there. A task that fails and is never awaited ends the program with its failure, so failures are never lost.
 
-The thread pool has one thread per core; the `DOVY_THREADS` environment variable sets another number. The simplest way to use every core is `parMap`, which maps a list on fibers and keeps the order of the results:
+## Structured concurrency and task scopes
+
+Some work has no natural block to wait for it: a background flusher, a timer, a connection handler. A `TaskScope` owns such tasks. `spawn` starts one, `after` and `every` start delayed and periodic ones, `join` waits for all of them, and `close` cancels them and waits until they have stopped. A failing task in a scope is counted and reported on the standard error, and does not stop the others.
+
+```kotlin dovy
+shared class Log {
+    var lines: List<String> = []
+
+    pub fun add(line: String) {
+        lines.add(line)
+    }
+
+    pub fun sorted(): List<String> = lines.sorted()
+}
+
+lazy let requestId = ContextKey<String>()
+
+fun handle(log: Log, n: Int) {
+    sleep(5ms)
+    log.add("${requestId.get() ?? "?"} handled $n")
+}
+
+fun ask(name: String, delay: Duration): String {
+    sleep(delay)
+    return name
+}
+
+fun main() {
+    let log = Log()
+    let scope = TaskScope()
+    for n in 1..3 {
+        requestId.with("req-$n") {
+            scope.spawn { handle(log, n) }
+        }
+    }
+    scope.spawn { require(false, "disk full") }
+    scope.join()
+    print("active ${scope.active}, failed ${scope.failed}: ${scope.lastFailure}")
+    for line in log.sorted() {
+        print(line)
+    }
+
+    let ticks = Log()
+    let timers = TaskScope()
+    timers.every(10ms) { ticks.add("tick") }
+    timers.after(5ms) { ticks.add("once") }
+    sleep(35ms)
+    timers.close()
+    print("ticks >= 3: ${ticks.sorted().filter { it == "tick" }.count >= 3}, once: ${ticks.sorted().contains("once")}")
+
+    let fastest = race({ ask("replica a", 30ms) }, { ask("replica b", 5ms) })
+    print("fastest $fastest")
+}
+```
+
+```text
+active 0, failed 1: disk full
+req-1 handled 1
+req-2 handled 2
+req-3 handled 3
+ticks >= 3: true, once: true
+fastest replica b
+a task of a scope failed: disk full
+```
+
+The failure of the `disk full` task is printed on the standard error, which is why it comes last here. The three handlers each saw their own request id ([context values](#context-values)), even though they ran at the same time.
+
+| `TaskScope` | Does |
+|---|---|
+| `spawn { }` | Starts a task owned by the scope; the context values around the call go with it |
+| `after(d) { }`, `every(d) { }` | Runs once after `d`, or every `d` until the scope closes |
+| `join()` | Waits for every task started so far, cancelling none |
+| `close()` | Cancels every task and waits for them; nothing can start in the scope afterwards |
+| `active`, `failed`, `lastFailure` | How many run, how many failed, and the last failure's message |
+| `within { }` | Runs a block with this scope as `TaskScope.current` |
+| `TaskScope.root`, `TaskScope.current` | The program's scope, closed when `main` returns; the innermost `within` scope |
+
+A service object that starts background work takes its scope as a constructor parameter, so whoever creates it decides when that work stops.
+
+## Cancellation, timeouts and races
+
+Cancellation is cooperative and automatic. A cancelled fiber stops at its next cancellation point: a `sleep`, an `await`, a channel operation, a `select`, a `waitUntil`, or `checkCancelled()` in a long computation. It unwinds like a failure, so `use` blocks close their resources. Cancelling a scope cancels its tasks, and theirs, down the tree, and waits for them.
+
+`timeout(limit) { }` runs a block and gives `null` if the time ran out:
+
+```kotlin dovy
+fun slow(label: String, steps: Int): String {
+    for i in 1..steps {
+        sleep(10ms)
+    }
+    return "$label finished"
+}
+
+fun main() {
+    print(timeout(200ms) { slow("quick", 2) } ?? "quick timed out")
+    print(timeout(30ms) { slow("long", 50) } ?? "long timed out")
+    let r = timeout(20ms) {
+        let t = async { slow("child", 100) }
+        await t
+    }
+    print(r ?? "child cancelled")
+}
+```
+
+```text
+quick finished
+long timed out
+child cancelled
+```
+
+`race(a, b)` and `raceAll(list)` run their bodies at once and give the first result; the others are cancelled. A body that fails does not win, and the race fails only if every body fails. It is how to ask two replicas and take the faster answer, as in the scope example above.
+
+Waiting for an object's lock is not a cancellation point: the wait is short, and the lock is always released by the method that holds it.
+
+## Parallel work on every core
+
+`parMap` maps a list on fibers and keeps the order of the results. Without a limit it starts one fiber per element; `parMap(limit = n)` runs at most `n` at once, which is a worker pool in one line.
 
 ```kotlin dovy
 fun countPrimes(from: Int, to: Int): Int {
@@ -81,11 +229,249 @@ fun main() {
 7837
 ```
 
-The lambda given to `parMap` is a `shared` function: the compiler checks that it captures only what can safely cross threads.
+The lambda given to `parMap` is a `shared` function: the compiler checks that it captures only what can safely cross threads, and no `var`. To accumulate across elements, return values and combine them afterwards (as `fold` does above), or use a `Counter` or a `shared class`.
+
+CPU-bound work scales with cores: measure it in a release build (`dovy build --release`), and compare with `DOVY_THREADS=1`. I/O-bound work scales with the number of fibers, which is why `parMap(limit = n)` is the usual way to call a remote service with at most `n` requests in flight.
+
+## Shared state: shared classes
+
+A `shared class` is the one kind of mutable object that several fibers may use at once. It is a monitor: each method that reads or writes a `var` field holds the object's lock for the call, so its fields are never seen half-changed. Its fields must be shareable themselves.
+
+```kotlin dovy
+shared class Tally {
+    var count = 0
+    var longest = ""
+
+    pub fun add(word: String) {
+        count += 1
+        if word.byteCount > longest.byteCount {
+            longest = word
+        }
+    }
+
+    pub get total: Int = count
+    pub get best: String = longest
+}
+
+fun main() {
+    let words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+    let tally = Tally()
+    let out = Channel<String>(capacity = 16)
+    var tasks = List<Task<Int>>()
+    for t in 0..7 {
+        tasks.add(async {
+            var mine = 0
+            for i in 0..1999 {
+                let w = words[(i + t) % words.count]
+                let copy = w + "!"
+                tally.add(copy)
+                mine += copy.byteCount
+            }
+            out.send("task done")
+            mine
+        })
+    }
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    out.close()
+    var done = 0
+    for _ in out {
+        done += 1
+    }
+    print(done)
+    print(sum)
+    print(tally.total)
+    print(tally.best)
+}
+```
+
+```text
+8
+95998
+16000
+epsilon!
+```
+
+How the lock behaves:
+
+- **Immutable fields need no lock.** A method that reads no `var` field takes none, and a `shared class` with no `var` field has no lock at all: the cheapest way to share read-only data.
+- **The lock belongs to the fiber.** It is re-entrant for the fiber that holds it, a fiber waiting for it parks (it does not hold a thread), and a failure inside a method releases it.
+- **Fields outside methods.** Reading or writing a `var` field from outside holds the lock for that one access, and `counter.n += 1` holds it for the whole read-modify-write.
+- **Each call is atomic, a sequence of calls is not.** `if c.value < 10 { c.increment() }` can exceed 10 when two fibers run it. Write one method that checks and acts.
+
+### What the compiler proves about locks
+
+Monitors have two classic failures: waiting for something slow while holding the lock, which stalls every other caller, and taking two locks in opposite orders, which deadlocks. Dovy compiles the whole program, so it rejects both at compile time.
+
+**No parking under a lock.** A method that holds its object's lock may not call anything that can park: I/O, `sleep`, `await`, a channel, a remote call. The compiler follows the calls, through closures and traits:
+
+```kotlin dovy preview
+shared class Cache {
+    var entries: Map<String, String> = [:]
+
+    pub fun get(key: String): String {
+        let hit = entries[key]
+        if hit != null {
+            return hit
+        }
+        sleep(10ms)                 // stands for a slow fetch
+        entries[key] = "v"
+        return "v"
+    }
+}
+```
+
+```text
+error: `Cache.get` holds the lock of `Cache` and `sleep` may park
+ --> cache.dovy:9:9
+  |
+9 |         sleep(10ms)
+  |         ^^^^^^^^^^^
+  |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+```
+
+The fix is to do the slow work outside the lock and keep the locked part short. A shared class whose methods read no `var` of their own takes no lock, so it can wait freely and call a small locked object to store the result:
+
+```kotlin dovy
+// The slow work runs outside any lock; only the short reads and writes lock.
+shared class Entries {
+    var map: Map<String, String> = [:]
+
+    pub fun find(key: String): String? = map[key]
+
+    pub fun store(key: String, value: String) {
+        map[key] = value
+    }
+}
+
+shared class Cache {
+    let entries = Entries()
+
+    // Reads no `var` of Cache, so it takes no lock of its own.
+    pub fun get(key: String): String {
+        let hit = entries.find(key)
+        if hit != null {
+            return hit
+        }
+        let page = fetch(key)
+        entries.store(key, page)
+        return page
+    }
+}
+
+fun fetch(key: String): String {
+    sleep(10ms)
+    return "page for $key"
+}
+
+fun main() {
+    let cache = Cache()
+    let pages = ["/a", "/b", "/a", "/a"].parMap { cache.get(it) }
+    print(pages)
+    print(cache.get("/b"))
+}
+```
+
+```text
+[page for /a, page for /b, page for /a, page for /a]
+page for /b
+```
+
+A method that must wait under its lock, for a reason the author has weighed, is marked `@ParksLocked`.
+
+**No lock-order cycles.** While one object's lock is held, calling a method that takes another object's lock adds an edge between their classes. A cycle in that graph is a compile error, with both call paths:
+
+```text
+error: lock-order cycle: `Account` → `Ledger` → `Account`
+  --> ledger.dovy:30:9
+   |
+30 |         l.audit()
+   |         ^^^^^^^^^
+   |
+help: Account.apply holds Account and calls Ledger.audit
+Ledger.post holds Ledger and calls Account.apply
+take the locks in one order everywhere, or together with `locked(a, b) { ... }`
+```
+
+Two objects of the **same** class are a cycle with themselves (`a.transferTo(b)` takes `a`, then `b`, while another fiber takes `b`, then `a`). `locked(a, b) { }` takes both locks together, in a fixed order by identity, so no two fibers can take them in opposite orders:
+
+```kotlin dovy
+shared class Account(var balance: Int) {
+    pub get amount: Int = balance
+
+    pub fun deposit(n: Int) {
+        balance += n
+    }
+
+    pub fun withdraw(n: Int) {
+        require(balance >= n, "not enough money")
+        balance -= n
+    }
+}
+
+// Both locks, taken in one fixed order: two opposite transfers never deadlock.
+fun transfer(from: Account, to: Account, n: Int) {
+    locked(from, to) {
+        from.withdraw(n)
+        to.deposit(n)
+    }
+}
+
+fun main() {
+    let a = Account(1000)
+    let b = Account(1000)
+    let t1 = async {
+        for i in 0..<500 {
+            transfer(a, b, 1)
+        }
+    }
+    let t2 = async {
+        for i in 0..<500 {
+            transfer(b, a, 2)
+        }
+    }
+    await t1
+    await t2
+    print("${a.amount} ${b.amount} ${a.amount + b.amount}")
+    let r = catchFailure { transfer(a, b, 1_000_000) }
+    match r {
+        Ok(_) -> print("transferred")
+        Err(f) -> print("failed: ${f.message}")
+    }
+}
+```
+
+```text
+1500 500 2000
+failed: not enough money
+```
+
+### Waiting for a condition
+
+Inside a `shared class`, `waitUntil { condition }` releases the lock, parks, and returns with the lock held once the condition is true. The runtime re-checks waiting conditions whenever a method of the object returns, so there is no `notify` to forget and no lost wake-up. A bounded blocking queue is a few lines; [Producers and consumers](21-producer-consumer.md#the-blocking-queue-written-by-hand) has the complete program.
+
+```kotlin dovy preview
+shared class Gate {
+    var open = false
+
+    pub fun pass() {
+        waitUntil { open }      // parks until another fiber opens the gate
+    }
+
+    pub fun openUp() {
+        open = true
+    }
+}
+```
+
+What remains possible at run time is waiting on your own logic: a channel nobody sends on, a task that awaits its own awaiter. When every fiber of the program waits, Dovy stops it with `failure: deadlock: every fiber is waiting, and nothing can wake one` and exit status 70, rather than hanging.
 
 ## Channels and select
 
-A `Channel<T>` carries values between fibers. With a capacity it buffers; without one, a send waits until a receiver takes the value. `close()` ends it, and `receive()` then gives `null`.
+A `Channel<T>` carries values between fibers. With a capacity it buffers and makes producers wait when full (backpressure); without one, a send waits until a receiver takes the value (a rendezvous). `close()` ends it, and `receive()` then gives `null` once the remaining items are taken.
 
 ```kotlin dovy
 shared class Counter {
@@ -153,7 +539,7 @@ ping was received
 taken 7
 ```
 
-A channel can also be read with `for item in channel { }`. `select` waits on several channels at once, and an `after` arm gives up after a time:
+A channel can also be read with `for item in channel { }`, which stops when the channel is closed and drained. `select` waits on several channels at once and takes the first arm that is ready (the first written, when several are, so the order is a priority). An `after` arm gives up after a time, and without `after`, a `select` whose channels are all closed gives `null`:
 
 ```kotlin dovy
 fun main() {
@@ -208,121 +594,155 @@ idle
 late 42
 ```
 
-## Shared state: shared classes
+Queues, worker pools, backpressure, the Java mapping and the pitfalls of channels have their own guide: [Producers and consumers](21-producer-consumer.md).
 
-A `shared class` is the one kind of mutable object that several fibers may use at once. Each method runs under the object's lock, so its fields are never seen half-changed, and `waitUntil { condition }` waits inside a method until another fiber makes the condition true. The compiler rejects sharing anything else between threads, so a data race cannot compile.
+## Actors: a fiber that owns its state
+
+An actor is a fiber that owns some state and changes it only in answer to messages. Nothing else can reach the state, so it needs no lock, and the messages are handled one at a time, in order. In Dovy an actor is a function looping over a mailbox channel, and its messages are an `enum`; a message that needs an answer carries a reply channel of capacity 1.
 
 ```kotlin dovy
-shared class Tally {
-    var count = 0
-    var longest = ""
+enum Command {
+    Deposit(amount: Int)
+    Withdraw(amount: Int, reply: Channel<Bool>)
+    Balance(reply: Channel<Int>)
+}
 
-    pub fun add(word: String) {
-        count += 1
-        if word.byteCount > longest.byteCount {
-            longest = word
+// The actor: one fiber owns `balance`; others talk to it through its mailbox.
+fun account(mailbox: Channel<Command>): Int {
+    var balance = 0
+    for cmd in mailbox {
+        match cmd {
+            Deposit(amount) -> {
+                balance += amount
+            }
+            Withdraw(amount, reply) -> {
+                let ok = balance >= amount
+                if ok {
+                    balance -= amount
+                }
+                reply.send(ok)
+            }
+            Balance(reply) -> reply.send(balance)
         }
     }
-
-    pub get total: Int = count
-    pub get best: String = longest
+    return balance
 }
 
 fun main() {
-    let words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
-    let tally = Tally()
-    let out = Channel<String>(capacity = 16)
-    var tasks = List<Task<Int>>()
-    for t in 0..7 {
-        tasks.add(async {
-            var mine = 0
-            for i in 0..1999 {
-                let w = words[(i + t) % words.count]
-                let copy = w + "!"
-                tally.add(copy)
-                mine += copy.byteCount
-            }
-            out.send("task done")
-            mine
-        })
+    let mailbox = Channel<Command>(capacity = 64)
+    let actor = async { account(mailbox) }
+    let clients = [1, 2, 3, 4].parMap { c ->
+        for i in 0..<25 {
+            mailbox.send(Deposit(c))
+        }
+        let reply = Channel<Bool>(capacity = 1)
+        mailbox.send(Withdraw(c * 10, reply))
+        reply.receive() ?? false
     }
-    var sum = 0
-    for t in tasks {
-        sum += await t
-    }
-    out.close()
-    var done = 0
-    for _ in out {
-        done += 1
-    }
-    print(done)
-    print(sum)
-    print(tally.total)
-    print(tally.best)
+    let refused = Channel<Bool>(capacity = 1)
+    mailbox.send(Withdraw(1000, refused))
+    print("big withdrawal ${refused.receive() ?? false}")
+    let ask = Channel<Int>(capacity = 1)
+    mailbox.send(Balance(ask))
+    print("withdrawals $clients balance ${ask.receive() ?? -1}")
+    mailbox.close()
+    print("final ${await actor}")
 }
 ```
 
 ```text
-8
-95998
-16000
-epsilon!
+big withdrawal false
+withdrawals [true, true, true, true] balance 150
+final 150
 ```
 
-A program where every fiber waits on another is a deadlock; Dovy detects it and stops with exit status 70, rather than hanging.
+Choose an actor over a `shared class` when the state is changed by long sequences of steps that should not hold a lock, when the order of requests matters, or when the actor should do I/O between messages (a connection, a file it owns). Choose a `shared class` when callers need an answer at once and the operations are short: a method call is cheaper than two channel hops. Closing the mailbox stops the actor once it has handled what is queued.
 
-## Lock-free collections and atomics
+## Context values
 
-For hot shared data, the `sync` package has collections that many fibers change at once without a lock around them: `ConcurrentMap`, `ConcurrentSet`, `ConcurrentQueue`, `ConcurrentDeque`, `ConcurrentPriorityQueue`, `ConcurrentSortedMap` and `ConcurrentSortedSet`, `CopyOnWriteList` and `CopyOnWriteSet`, a single-producer `SpscQueue`, a `WorkStealingDeque`, and the counters `Counter` and `Atomic<T>`.
-
-```kotlin dovy preview
-import sync.*
-
-let map = ConcurrentMap<String, Int>()
-let counter = Counter()
-let total = Atomic<Int>(0)
-// From any number of fibers at once:
-map.merge("k3", 1) { a, b -> a + b }
-counter.increment()
-total.add(5)
-```
-
-## Cancellation and timeouts
-
-`timeout(limit) { }` runs a block and gives `null` if the time runs out. The block is cancelled at its next waiting point (a sleep, an await, a channel, a lock's condition) or at `checkCancelled()` in a long computation, and cancelling a scope cancels the tasks it started.
-
-```kotlin dovy
-fun slow(label: String, steps: Int): String {
-    for i in 1..steps {
-        sleep(10ms)
-    }
-    return "$label finished"
-}
-
-fun main() {
-    print(timeout(200ms) { slow("quick", 2) } ?? "quick timed out")
-    print(timeout(30ms) { slow("long", 50) } ?? "long timed out")
-    let r = timeout(20ms) {
-        let t = async { slow("child", 100) }
-        await t
-    }
-    print(r ?? "child cancelled")
-}
-```
-
-```text
-quick finished
-long timed out
-child cancelled
-```
+A `ContextKey<T>` carries a value to everything a block calls and to every task it starts, without passing it as a parameter: a request id, a user, a locale, a deadline. `key.with(value) { }` sets it for the block, and `key.get()` reads it (`null` outside any `with`). The scope example above gives each handler its own request id this way. A key is declared once, usually as a top-level `lazy let`. Context values are also how a request id travels with remote calls in a cluster.
 
 ## Streams
 
-A `Seq<T>` is a pull stream: lines of a file, chunks of a socket, rows of a query, or values you produce. Its stages (`map`, `filter`, `batch`, `buffer`, `mapConcurrent`, `merge`, `timeout`) are fused into one loop, and the concurrent ones run on fibers. `Broadcast` sends each value to every subscriber, and `Signal` holds a value whose changes can be read as a sequence.
+A `Seq<T>` is a pull stream: lines of a file, chunks of a socket, rows of a query, or values you produce. Its stages (`map`, `filter`, `batch`, `buffer`, `mapConcurrent`, `mapUnordered`, `merge`, `timeout`) are fused into one loop, and the concurrent ones run on fibers. Each stage is pulled by the next, so backpressure runs through the whole chain. [Producers and consumers](21-producer-consumer.md#pipelines-with-streams) has a complete pipeline.
+
+`Broadcast` sends each value to every subscriber, and `Signal` holds a value whose changes can be read as a sequence.
+
+## Resilience
+
+The `resilience` package wraps calls to things that fail or slow down: `retry` with backoff, `withTimeout`, a circuit `Breaker`, a rate limiter, and a bulkhead that caps how many calls run at once. They are built on the same fibers and cancellation, so a timeout really stops the call it wraps. See [Application services](11-application-services.md).
+
+## Testing concurrent code
+
+- **Print totals, not interleavings.** A test that prints the order in which fibers ran is flaky by construction. Print sums, counts and sorted results, as every example on this page does.
+- **Make the schedule reproducible.** `deterministic(seed) { }` runs a block and every task it starts on one simulated carrier with a virtual clock: fibers run in a fixed order, and the clock jumps to the next timer whenever no fiber can run, so `sleep(1h)` takes no real time. With `explore = true`, the seed picks which ready fiber runs next, so different seeds try different interleavings and one seed replays one exactly.
+- **Search for races.** `dovy test --race` runs each test under many seeds; a failure prints the seed, and `dovy test --schedule <seed>` replays it.
+- **Detect leaks of work.** A scope's `active` count and `failed` count make good assertions at the end of a test.
+
+```kotlin dovy
+shared class Order {
+    var events: List<String> = []
+
+    pub fun add(e: String) {
+        events.add(e)
+    }
+
+    pub get all: List<String> = events
+}
+
+fun run(seed: Int): List<String> = deterministic(seed) {
+    let log = Order()
+    let a = async {
+        for i in 0..<3 {
+            log.add("a$i")
+            sleep(1ms)
+        }
+    }
+    let b = async {
+        for i in 0..<3 {
+            log.add("b$i")
+            sleep(1ms)
+        }
+    }
+    await a
+    await b
+    log.all
+}
+
+fun main() {
+    print(run(7) == run(7))
+    print(run(7))
+}
+```
+
+```text
+true
+[a0, b0, b1, a1, a2, b2]
+```
 
 ## Across machines
 
-The same model reaches across a cluster: remote tasks, remote objects and sharded state, with a deterministic simulator to test them. See [Distributed systems](16-distributed-systems.md).
+The same model reaches across a cluster: `on.run(node) { }` runs a task on another node, remote objects are `shared class` instances called over the network, channels cross nodes with credit-based backpressure, `Sharded<K, T>` spreads state by key, and a deterministic simulator tests it all, network failures included. See [Distributed systems](16-distributed-systems.md).
+
+## Coming next
+
+The specification also describes primitives that are not compiled yet: `Lock`, `Mutex<T>`, `RwLock<T>`, `Condition`, `Semaphore`, `Once`, `Latch`, `Barrier` and `Promise` in `sync`, platform threads (`Thread.start`), supervisors that restart failing tasks, `list.parallel()` for data-parallel pipelines, and `blocking { }` for calls that hold their thread. Until they land, a `shared class` with `waitUntil` covers locks, conditions, latches and semaphores, `parMap(limit = n)` covers bounded parallelism, and a `TaskScope` covers supervision by hand.
+
+## Java and Go in Dovy
+
+| Java | Go | Dovy |
+|---|---|---|
+| `new Thread(r).start()`, virtual threads | `go f()` | `async { }`, `scope.spawn { }` |
+| `Future.get()` | Reading a result channel | `await task` |
+| `ExecutorService` with `n` threads | `n` goroutines on a channel | `parMap(limit = n)`, or `n` fibers on a `Channel` |
+| `synchronized` methods | `sync.Mutex` around fields | `shared class` |
+| `wait`/`notifyAll` | `sync.Cond` | `waitUntil { }` |
+| `BlockingQueue` | Buffered channel | `Channel<T>(capacity = n)` |
+| `SynchronousQueue` | Unbuffered channel | `Channel<T>()` |
+| `CompletableFuture.anyOf` | `select` on result channels | `race`, `raceAll`, `select` |
+| `Thread.interrupt()` | `context.Context` cancellation | Scope cancellation, `timeout` |
+| `ThreadLocal`, `ScopedValue` | `context.Context` values | `ContextKey<T>` |
+| `ConcurrentHashMap`, `AtomicLong`, `LongAdder` | `sync.Map`, `atomic.Int64` | `ConcurrentMap`, `Atomic<Int>`, `Counter` |
 
 ---
 

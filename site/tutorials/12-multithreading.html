@@ -164,9 +164,49 @@ counted again with a shared class: 17984</div></div>
 <li>Values, strings and lists are copied or shared read-only between tasks, so reading them from many threads is always safe.</li>
 <li>A <code>shared class</code> is the type for state that tasks change together. Each method runs with the object to itself, so <code>report</code> can update two fields without anyone seeing half an update.</li>
 <li><code>waitUntil { condition }</code> inside a method of a shared class waits until another task's call makes the condition true.</li>
+<li>The compiler also refuses a method that waits (for I/O, a sleep or a channel) while holding its object's lock, and two classes whose methods take each other's locks in opposite orders, so the two classic lock bugs do not compile. The <a href="../docs/09-concurrency.html#what-the-compiler-proves-about-locks">concurrency guide</a> shows both errors.</li>
 <li>An ordinary <code>class</code> cannot be captured by a task at all: the compiler refuses, instead of letting a race in.</li>
 </ul>
 <p>A program in which every task waits for another stops with a deadlock message instead of hanging.</p>
+<h2 id="thread-safe-collections">Thread-safe collections</h2>
+<p>A <code>shared class</code> locks the whole object for each call. When many fibers update <strong>different</strong> entries of one collection, the <code>sync</code> package does better: its collections let them work at the same time, without a lock around the collection. Here every page is counted on its own fiber, and all of them write one map:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentMap, Counter}
+
+fun main() {
+    let pages = [
+        "fibers park instead of blocking threads",
+        "channels carry values between fibers",
+        "shared classes guard their fields with a lock",
+        "fibers and channels and shared classes",
+    ]
+    let words = ConcurrentMap&lt;String, Int&gt;()
+    let total = Counter()
+    // Every page on its own fiber, all writing the same map.
+    _ = pages.parMap { page -&gt;
+        for w in page.split(" ") {
+            _ = words.merge(w, 1) { a, b -&gt; a + b }
+            total.increment()
+        }
+        0
+    }
+    print("${total.sum()} words, ${words.count} different")
+    let common = words.snapshot().entries.filter { it.1 &gt; 1 }.sortedBy { it.0 }
+    for (w, n) in common {
+        print("$w: $n")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+25 words, 19 different
+and: 2
+channels: 2
+classes: 2
+fibers: 3
+shared: 2</div></div>
+<ul>
+<li><code>merge(key, 1) { a, b -&gt; a + b }</code> stores 1 for a new word and adds to an existing one, in one atomic step. Reading with <code>get</code> and then writing with <code>set</code> would lose counts when two fibers meet on the same word.</li>
+<li><code>Counter</code> is a total that many fibers add to. Each core adds to its own stripe, so adding never waits.</li>
+<li><code>snapshot()</code> gives a plain <code>Map</code> to sort and print: the iteration order of a concurrent map is unspecified.</li>
+</ul>
+<p>The <code>sync</code> package also has sorted maps and sets, copy-on-write lists for listeners, lock-free queues, <code>Atomic&lt;T&gt;</code> and <code>SeqLock&lt;T&gt;</code>. The <a href="../docs/22-thread-safe-collections.html">Thread-safe collections</a> guide describes each one, its guarantees and its costs.</p>
 <h2 id="speed">Speed</h2>
 <p><code>dovy build --release</code> compiles with LLVM at full optimization, with vector instructions where the loops allow them. For numeric code, <code>Simd&lt;f32, auto&gt;</code> gives explicit vector types that fit the processor, and <code>sync</code> offers lock-free counters and queues for the hot paths.</p>
 <p>Previous: <a href="11-concurrency.html">Concurrency</a> · Next: <a href="13-artificial-intelligence.html">Artificial intelligence</a>.</p>
@@ -180,6 +220,7 @@ counted again with a shared class: 17984</div></div>
 <ul>
 <li><a href="#splitting-the-work">Splitting the work</a></li>
 <li><a href="#shared-state-without-data-races">Shared state without data races</a></li>
+<li><a href="#thread-safe-collections">Thread-safe collections</a></li>
 <li><a href="#speed">Speed</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
