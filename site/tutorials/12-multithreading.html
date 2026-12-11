@@ -169,8 +169,6 @@ counted again with a shared class: 17984</div></div>
 <p>A program in which every task waits for another stops with a deadlock message instead of hanging.</p>
 <h2 id="speed">Speed</h2>
 <p><code>dovy build --release</code> compiles with LLVM at full optimization, with vector instructions where the loops allow them. For numeric code, <code>Simd&lt;f32, auto&gt;</code> gives explicit vector types that fit the processor, and <code>sync</code> offers lock-free counters and queues for the hot paths.</p>
-<h2 id="try-it">Try it</h2>
-<p>Time the prime count with <code>DOVY_THREADS=1</code> and without it, in a release build (<code>dovy build --release primes.dovy</code> then <code>time ./primes</code>).</p>
 <p>Previous: <a href="11-concurrency.html">Concurrency</a> · Next: <a href="13-artificial-intelligence.html">Artificial intelligence</a>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -183,7 +181,6 @@ counted again with a shared class: 17984</div></div>
 <li><a href="#splitting-the-work">Splitting the work</a></li>
 <li><a href="#shared-state-without-data-races">Shared state without data races</a></li>
 <li><a href="#speed">Speed</a></li>
-<li><a href="#try-it">Try it</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

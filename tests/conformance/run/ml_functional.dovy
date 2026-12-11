@@ -9,6 +9,7 @@
 
 import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
 import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
+import math.diff.{jvp}
 import ml.{conv2d, maxPool2d, Conv2d, ReLU, MaxPool2d, Flatten, Parameter, Adam}
 import tensor.{Tensor, tensor, randn}
 
@@ -74,6 +75,16 @@ fun main() {
     let q = net.parameters()
     let (cnnValue, cg) = valueAndGrad(cnn)(images, q[0].value, q[1].value, q[2].value, q[3].value, oneHot([2, 0], 3))
     print("cnn ${near(cnnValue, ceNet.value)} ${same(cg.1, q[0].grad)} ${same(cg.2, q[1].grad)} ${same(cg.3, q[2].grad)} ${same(cg.4, q[3].grad)}")
+    // Forward mode through the functions: the derivative along random
+    // directions for the weights, none for the inputs and targets.
+    let fx: Tensor<f32> = randn([4, 2], seed = 40)
+    let fy = oneHot([0, 1, 1, 0], 2)
+    let (w1, b1, w2, b2): (Tensor<f32>, Tensor<f32>, Tensor<f32>, Tensor<f32>) = (randn([8, 2], seed = 41), randn([8], seed = 42), randn([2, 8], seed = 43), randn([2], seed = 44))
+    let (t1, t2, t3, t4): (Tensor<f32>, Tensor<f32>, Tensor<f32>, Tensor<f32>) = (randn([8, 2], seed = 45), randn([8], seed = 46), randn([2, 8], seed = 47), randn([2], seed = 48))
+    let (fv, ft) = jvp(classify)(fx, w1, b1, w2, b2, fy, fx.zerosLike(), t1, t2, t3, t4, fy.zerosLike())
+    let (_, fg) = valueAndGrad(classify)(fx, w1, b1, w2, b2, fy)
+    let dot = (fg.1 * t1).sum().item() + (fg.2 * t2).sum().item() + (fg.3 * t3).sum().item() + (fg.4 * t4).sum().item()
+    print("jvp ${near(fv, classify(fx, w1, b1, w2, b2, fy))} ${near(ft, dot)}")
     train()
     trainAdam()
 }

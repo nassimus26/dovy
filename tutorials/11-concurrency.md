@@ -79,10 +79,6 @@ A `Channel<T>` carries values from one fiber to another. `send` waits while the 
 - `select` waits on several channels at once and takes the first that has a value; `after 20ms` is the arm taken when nothing arrives in time.
 - Durations are written with their unit: `50ms`, `2s`, `1min`, `10h`.
 
-## Try it
-
-Fetch ten prices with `parMap(limit = 3)` and print how long it took (`sleep` 50 ms in each), then the same with `limit = 10`.
-
 Previous: [Dependencies](10-dependencies.md) · Next: [Multithreading](12-multithreading.md).
 
 ---

@@ -89,10 +89,6 @@ A program in which every task waits for another stops with a deadlock message in
 
 `dovy build --release` compiles with LLVM at full optimization, with vector instructions where the loops allow them. For numeric code, `Simd<f32, auto>` gives explicit vector types that fit the processor, and `sync` offers lock-free counters and queues for the hot paths.
 
-## Try it
-
-Time the prime count with `DOVY_THREADS=1` and without it, in a release build (`dovy build --release primes.dovy` then `time ./primes`).
-
 Previous: [Concurrency](11-concurrency.md) · Next: [Artificial intelligence](13-artificial-intelligence.md).
 
 ---

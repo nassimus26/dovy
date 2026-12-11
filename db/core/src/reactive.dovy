@@ -1,0 +1,262 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The reactive API (db/docs/reactive.md): what changes in a database
+// pushed to its readers as it commits, built on the change feed.
+//
+// - `Database.watchKeys(low, high)`: the commits that write keys in
+//   [low, high), with only those writes.
+// - `Table.watch(db)`: the rows a table's commits insert, change and
+//   delete, decoded (sealed columns opened).
+// - `Table.live(db, ranges)`: a live query. Its first event is the rows
+//   that match at one snapshot, with that snapshot's commit token; then
+//   each commit after it gives the rows that came into the result, changed
+//   in it, or left it. Applying the events in order to the snapshot gives
+//   exactly the result the query would give at that commit.
+//
+// Every one is read with `next()` or as a `Seq` (`events()`), which pulls:
+// a reader that does not ask does not get, and one that falls behind is
+// caught up from the log without losing or repeating a commit. Each takes
+// a commit token (`since`), so a reader that stops can go on later from
+// the last token it handled.
+
+// A row a commit wrote: its new values, or null when it was deleted.
+pub value RowChange(pub commit: Int, pub id: Int, pub row: List<Datum>?)
+
+// What a live query gives.
+pub enum LiveEvent {
+    // The rows that match at the snapshot `token`; the first event.
+    Snapshot(List<Row>, Int),
+    // A row came into the result at commit `token`.
+    Added(Row, Int),
+    // A row of the result changed at commit `token` and still matches.
+    Changed(Row, Int),
+    // The row `id` left the result (deleted, or no longer matching).
+    Removed(Int, Int)
+}
+
+// The commit token of the newest commit, as a new snapshot sees it.
+internal fun currentToken(db: Database): Int {
+    let t = db.begin(Isolation.ReadCommitted)
+    let token = t.snapshot
+    t.rollback()
+    return token
+}
+
+// The commits that write keys in [low, high), each with only those writes.
+pub class KeyWatch(internal feed: ChangeFeed, internal low: Bytes, internal high: Bytes) : Closeable {
+    pub get token: Int = feed.token
+
+    pub fun next(): Result<ChangeEvent, DbError>? {
+        while true {
+            let r = feed.next() ?? return null
+            let e = match r {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            let kept = e.writes.filter { it.key.compare(low) >= 0 and it.key.compare(high) < 0 }
+            if not kept.isEmpty {
+                return Ok(ChangeEvent(e.commit, e.wall, kept))
+            }
+        }
+        return null
+    }
+
+    pub fun events(): Seq<ChangeEvent, DbError> = Seq<ChangeEvent, DbError>.pulling({ -> pullOf(next()) })
+
+    pub fun close() {
+        feed.close()
+    }
+}
+
+internal fun pullOf<T>(r: Result<T, DbError>?): Result<T?, DbError> {
+    let got = r ?? return Ok(null)
+    return match got {
+        Ok(v) -> Ok(v)
+        Err(e) -> Err(e)
+    }
+}
+
+// The rows a table's commits write, in commit order and, within a commit,
+// in key order.
+pub class TableWatch(internal table: Table, internal db: Database, internal feed: ChangeFeed) : Closeable {
+    internal var queue = List<RowChange>()
+    internal var at = 0
+
+    pub get token: Int = feed.token
+
+    pub fun next(): Result<RowChange, DbError>? {
+        while at >= queue.count {
+            let r = feed.next() ?? return null
+            let e = match r {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            queue = match table.rowChanges(db, e) {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            at = 0
+        }
+        let c = queue[at]
+        at += 1
+        return Ok(c)
+    }
+
+    pub fun events(): Seq<RowChange, DbError> = Seq<RowChange, DbError>.pulling({ -> pullOf(next()) })
+
+    pub fun close() {
+        feed.close()
+    }
+}
+
+// A live query over one table: the rows whose columns fall in all of
+// `ranges`, with the columns of `select` (all when null).
+pub class LiveQuery(internal watch: TableWatch, internal ranges: List<Range>, internal select: List<Int>?, internal first: List<Row>, internal start: Int) : Closeable {
+    internal var ids = Set<Int>()
+    internal var started = false
+
+    pub get token: Int = if started { watch.token } else { start }
+
+    internal fun project(id: Int, values: List<Datum>): Row {
+        let cols = select ?? return Row(id, values)
+        return Row(id, cols.map { values[it] })
+    }
+
+    pub fun next(): Result<LiveEvent, DbError>? {
+        if not started {
+            started = true
+            for r in first {
+                ids.add(r.id)
+            }
+            return Ok(LiveEvent.Snapshot(first.map { project(it.id, it.values) }, start))
+        }
+        while true {
+            let r = watch.next() ?? return null
+            let c = match r {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            let had = ids.contains(c.id)
+            let values = c.row
+            if values == null {
+                if had {
+                    ids.remove(c.id)
+                    return Ok(LiveEvent.Removed(c.id, c.commit))
+                }
+                continue
+            }
+            let matches = ranges.all { inRange(values[it.column], it) }
+            if matches {
+                if had {
+                    return Ok(LiveEvent.Changed(project(c.id, values), c.commit))
+                }
+                ids.add(c.id)
+                return Ok(LiveEvent.Added(project(c.id, values), c.commit))
+            }
+            if had {
+                ids.remove(c.id)
+                return Ok(LiveEvent.Removed(c.id, c.commit))
+            }
+        }
+        return null
+    }
+
+    pub fun events(): Seq<LiveEvent, DbError> = Seq<LiveEvent, DbError>.pulling({ -> pullOf(next()) })
+
+    pub fun close() {
+        watch.close()
+    }
+}
+
+// The commits after `since` (now when null) that write keys in
+// [low, high).
+pub fun Database.watchKeys(low: Bytes, high: Bytes, since: Int? = null, capacity: Int = 1024): Result<KeyWatch, DbError> {
+    let from = since ?? currentToken(self)
+    return Ok(KeyWatch(changes(from, capacity)?, low, high))
+}
+
+// The rows this table's commits after `since` (now when null) write.
+pub fun Table.watch(db: Database, since: Int? = null, capacity: Int = 1024): Result<TableWatch, DbError> {
+    let from = since ?? currentToken(db)
+    return Ok(TableWatch(self, db, db.changes(from, capacity)?))
+}
+
+// A live query: the rows in all of `ranges` now, then how that result
+// changes with each commit.
+pub fun Table.live(db: Database, select: List<Int>? = null, ranges: List<Range> = [], capacity: Int = 1024): Result<LiveQuery, DbError> {
+    let t = db.begin(Isolation.RepeatableRead)
+    let scanned = scan(t, null, ranges)
+    let token = t.snapshot
+    t.rollback()
+    let (rows, _) = scanned?
+    let w = watch(db, token, capacity)?
+    return Ok(LiveQuery(w, ranges, select, rows, token))
+}
+
+// The rows commit `e` wrote in this table.
+internal fun Table.rowChanges(db: Database, e: ChangeEvent): Result<List<RowChange>, DbError> {
+    let base = prefix("")
+    let mine = e.writes.filter { it.key.startsWith(base) }
+    var out = List<RowChange>()
+    if mine.isEmpty {
+        return Ok(out)
+    }
+    // Sealed values are opened, and deletion marks of column chunks
+    // read, through a transaction of their own.
+    let t = db.begin(Isolation.ReadCommitted)
+    let made = rowChangesIn(t, e.commit, base, mine, &out)
+    t.rollback()
+    made?
+    return Ok(out)
+}
+
+internal fun Table.rowChangesIn(kv: any Kv, commit: Int, base: Bytes, mine: List<Change>, out: inout List<RowChange>): Result<Unit, DbError> {
+    if storage == Storage.Rows {
+        for c in mine {
+            if c.key.count != base.count + 8 {
+                continue
+            }
+            let id = fixedAt(c.key, c.key.count - 8, 8)
+            let v = c.value
+            if v == null {
+                out.add(RowChange(commit, id, null))
+            } else {
+                out.add(RowChange(commit, id, openRow(kv, decodeRow(v), null)?))
+            }
+        }
+        return Ok(Unit)
+    }
+    // A column table: rows are inserted in the delta (`d/`) and deleted
+    // there or by a mark (`x/`) on a sealed chunk. A commit that writes
+    // chunk metadata (`m/`) is moving delta rows into chunks: its delta
+    // deletions are not deletions of rows.
+    let delta = prefix("d/")
+    let marks = prefix("x/")
+    let moving = mine.any { it.key.startsWith(prefix("m/")) }
+    for c in mine {
+        if c.key.startsWith(delta) and c.key.count == delta.count + 8 {
+            let id = fixedAt(c.key, c.key.count - 8, 8)
+            let v = c.value
+            if v == null {
+                if not moving {
+                    out.add(RowChange(commit, id, null))
+                }
+            } else {
+                out.add(RowChange(commit, id, openRow(kv, decodeRow(v), null)?))
+            }
+            continue
+        }
+        if c.key.startsWith(marks) and c.key.count == marks.count + 12 and c.value != null {
+            let chunk = fixedAt(c.key, marks.count, 8)
+            let place = fixedAt(c.key, marks.count + 8, 4)
+            let m = kv.kvGet(keyOf("m/", chunk))? ?? continue
+            let meta = ChunkMeta.decode(m)
+            let ids = decodeInts(kv.kvGet(columnKey(chunk, -1))? ?? Bytes.empty(), meta.rows)
+            if place < ids.count {
+                out.add(RowChange(commit, ids[place], null))
+            }
+        }
+    }
+    return Ok(Unit)
+}
