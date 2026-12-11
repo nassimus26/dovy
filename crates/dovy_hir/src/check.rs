@@ -4091,8 +4091,12 @@ impl<'a> BodyCk<'a> {
                             ),
                             "compare identity with `===`, or compare contents with `@Data` or `@Derive(Eq, Hash)` on the class",
                         );
-                    } else if Some(id) == self.cx.hir.map || Some(id) == self.cx.hir.set {
-                        self.not_yet(range, "`==` on maps and sets");
+                    } else if (Some(id) == self.cx.hir.map || Some(id) == self.cx.hir.set) && {
+                        let args = self.cx.hir.adt_of(ty).map(|(_, a)| a.to_vec()).unwrap_or_default();
+                        args.into_iter().all(|t| self.cx.hir.derives_eq(t))
+                    } {
+                        // Maps and sets of different types.
+                        self.not_yet(range, "`==` on maps and sets of different types");
                     } else {
                         let name = self.show(ty);
                         self.error_help(
