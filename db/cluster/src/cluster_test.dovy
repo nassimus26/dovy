@@ -352,3 +352,38 @@ test "a range that grows past the row limit splits by itself" {
         n.close()
     }
 }
+
+test "a range moves to another node with its rows, and the node it left drops them" {
+    let r = ring("move1")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        for k in ["apple", "banana", "hat", "kiwi"] {
+            t.put(ck(k), ck("v-$k"))
+        }
+        Ok(Unit)
+    }.must()
+    // Range 1 (keys below g) is on nodes 1 and 2; move it from 1 to 3.
+    assert r.dbs[1].move(1, 1, 3).must()
+    assert soon { r.dbs.all({ (it.layout().range(1)?.replicas ?? []) == [2, 3] }) }
+    for db in r.dbs {
+        assert cv(db, "apple") == "v-apple" and cv(db, "banana") == "v-banana"
+    }
+    _ = db0.transact<Unit> { t ->
+        t.put(ck("apple"), ck("moved"))
+        t.put(ck("hat"), ck("moved"))
+        Ok(Unit)
+    }.must()
+    assert cv(r.dbs[2], "apple") == "moved"
+    // Node 1 no longer keeps range 1's rows.
+    let local = db0.local.begin(Isolation.ReadCommitted)
+    assert (local.get(dataKey(ck("apple"))).ok() ?? null) == null
+    local.rollback()
+    // Its leader can move too: it steps down once the group leaves it.
+    let leader = r.dbs.find({ it.leads(2) }) ?? fail("no leader of range 2")
+    let def = leader.layout().range(2) ?? fail("no range 2")
+    let other = [1, 2, 3].find({ not def.replicas.contains(it) }) ?? fail("no other node")
+    assert r.dbs[0].move(2, leader.id, other).must()
+    assert soon { cv(r.dbs[0], "hat") == "moved" }
+    assert soon { r.dbs.any({ it.leads(2) and it.id != leader.id }) }
+    stop(r)
+}
