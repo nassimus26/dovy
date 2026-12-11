@@ -39,7 +39,7 @@ type Todo {
   author: User!
   tags: [String!]!
   owner: User
-  shout(times: Int!): String!
+  shout(times: Int! = 1): String!
 }
 
 input NewTodoInput {
@@ -47,5 +47,7 @@ input NewTodoInput {
   tags: [String!]!
 }
 
+{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"name":"Int","kind":"SCALAR"},{"name":"Float","kind":"SCALAR"},{"name":"String","kind":"SCALAR"},{"name":"Boolean","kind":"SCALAR"},{"name":"ID","kind":"SCALAR"},{"name":"Query","kind":"OBJECT"},{"name":"Mutation","kind":"OBJECT"},{"name":"User","kind":"OBJECT"},{"name":"State","kind":"ENUM"},{"name":"Todo","kind":"OBJECT"},{"name":"NewTodoInput","kind":"INPUT_OBJECT"}]}}}
+{"data":{"__type":{"name":"Todo","fields":[{"name":"id","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"Int"}}},{"name":"title","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String"}}},{"name":"state","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"ENUM","name":"State"}}},{"name":"author","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"OBJECT","name":"User"}}},{"name":"tags","args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null}}},{"name":"owner","args":[],"type":{"kind":"OBJECT","name":"User","ofType":null}},{"name":"shout","args":[{"name":"times","defaultValue":"1"}],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String"}}}]}}}
 {"data":{"todo":{"title":"tea"}}}
 {"data":{"todos":[{"id":1},{"id":2},{"id":3}]}}

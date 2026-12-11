@@ -119,7 +119,7 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
         return Err("it has no `@Query` method; a schema has at least one query field".into());
     }
     let text = format!(
-        "pub fun __gql_field(kind: String, s: {gql}.GField, path: String, pending: {gql}.Pending): Result<{json}.JsonValue, {gql}.GraphQLFailure> {{\n{}    if s.name == \"__typename\" {{\n        return Ok({json}.JsonValue.Str(if kind == \"mutation\" {{ \"Mutation\" }} else {{ \"Query\" }}))\n    }}\n    return Err({gql}.GraphQLFailure(\"`${{kind}}` has no field `${{s.name}}`\", path))\n}}\n",
+        "pub fun __gql_field(kind: String, s: {gql}.GField, path: String, pending: {gql}.Pending): Result<{json}.JsonValue, {gql}.GraphQLFailure> {{\n{}    if kind == \"query\" and (s.name == \"__schema\" or s.name == \"__type\") {{\n        return {gql}.introspect(graphqlSchema(), s, path)\n    }}\n    if s.name == \"__typename\" {{\n        return Ok({json}.JsonValue.Str(if kind == \"mutation\" {{ \"Mutation\" }} else {{ \"Query\" }}))\n    }}\n    return Err({gql}.GraphQLFailure(\"`${{kind}}` has no field `${{s.name}}`\", path))\n}}\n",
         dispatch.concat()
     );
     crate::derive::add_member(cx, id, file, at, "__gql_field", &text, false);
@@ -197,7 +197,8 @@ fn computed_field(
         reads.push(format!(
             "        let {local}: {ty} = match {value} {{\n            Ok(v) -> v\n            Err(e) -> {{\n                pending.errors.add(e)\n                return data\n            }}\n        }}\n"
         ));
-        sdl_args.push(format!("{}: ${{{gql}.inputRef<{ty}>(b)}}", p.name));
+        let shown = default.as_ref().map(|d| format!(" = {}", d.replace('"', "\\\""))).unwrap_or_default();
+        sdl_args.push(format!("{}: ${{{gql}.inputRef<{ty}>(b)}}{shown}", p.name));
         args.push(local);
     }
     let extra = if args.is_empty() { String::new() } else { format!(", {}", args.join(", ")) };
