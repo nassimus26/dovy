@@ -458,6 +458,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // element, so large inputs do not overflow.
     pub fun softmax(along: Int = -1): Tensor<T> {
         let a = axis(along)
+        if isContiguous and not half() and dims[a] > 0 {
+            return softmaxContiguous(a)
+        }
         let e = (self - max(a, keep = true)).exp()
         return e / e.sum(a, keep = true)
     }
@@ -666,6 +669,51 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             shape.removeAt(a)
         }
         return Tensor(out, shape, rowMajor(shape), 0, kind)
+    }
+
+    // `softmax` of a contiguous tensor in one pass per row of the axis,
+    // with the same operations in the same order as the general path:
+    // the largest element subtracted, `exp`, the row's sum, the division.
+    fun softmaxContiguous(a: Int): Tensor<T> {
+        let n = dims[a]
+        var outer = 1
+        for d in 0..<a {
+            outer *= dims[d]
+        }
+        var inner = 1
+        for d in a + 1..<dims.count {
+            inner *= dims[d]
+        }
+        let k = kind
+        var out: List<T> = []
+        out.reserve(count)
+        for _ in 0..<count {
+            out.add(k.zero)
+        }
+        for o in 0..<outer {
+            let block = o * n * inner
+            for j in 0..<inner {
+                var best = data[start + block + j]
+                for i in 1..<n {
+                    let x = data[start + block + i * inner + j]
+                    if x > best {
+                        best = x
+                    }
+                }
+                var total = k.zero
+                for i in 0..<n {
+                    let at = block + i * inner + j
+                    let e = k.fromFloat(expOf(k.toFloat(data[start + at] - best)))
+                    out[at] = e
+                    total = if i == 0 { e } else { total + e }
+                }
+                for i in 0..<n {
+                    let at = block + i * inner + j
+                    out[at] = out[at] / total
+                }
+            }
+        }
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
     }
 
     // `self op other` for the four arithmetic operators, on lanes when

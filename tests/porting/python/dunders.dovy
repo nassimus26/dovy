@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// dunders.py translated: a property with a validating setter becomes a
+// `pub(read) var` changed through a method returning `Result` (the
+// `ValueError` it raised); `__eq__`, `__lt__` and `__hash__` over a tuple
+// of fields become a value deriving `Ord` (values compare and hash by
+// their fields in order); `__str__` becomes a `text` property;
+// `__add__` and `__mul__` become the `Add` and `Mul` traits, and
+// `__bool__` a `Bool` property the conditions name.
+
+import compat.py
+
+class Temperature(pub(read) var celsius: f64) {
+    init {
+        require(celsius >= -273.15, "below absolute zero: ${py.str(celsius)}")
+    }
+
+    pub fun setCelsius(value: f64): Result<Unit, py.PyError> {
+        if value < -273.15 {
+            return Err(py.PyError("ValueError", "below absolute zero: ${py.str(value)}"))
+        }
+        celsius = value
+        return Ok(())
+    }
+
+    pub get fahrenheit: f64 = celsius * 9.0 / 5.0 + 32.0
+}
+
+@Derive(Ord)
+value Version(major: Int, minor: Int) {
+    pub get text: String = "${major}.${minor}"
+}
+
+value Money(cents: Int) : Add, Mul<Int, Money> {
+    pub fun add(other: Money): Money = Money(cents + other.cents)
+
+    pub fun mul(times: Int): Money = Money(cents * times)
+
+    pub get isNonZero: Bool = cents != 0
+
+    pub get text: String = "\$${py.floorDiv(cents, 100)}.${py.zfill("${py.mod(cents, 100)}", 2)}"
+}
+
+fun main() {
+    let t = Temperature(25.0)
+    print(py.str(t.fahrenheit))
+    t.setCelsius(100.0).orFail("100 °C is above absolute zero")
+    print(py.str(t.fahrenheit))
+    match t.setCelsius(-300.0) {
+        Ok(_) -> {}
+        Err(e) -> print("rejected: ${e.detail}")
+    }
+    print(py.str(t.celsius))
+    let versions = [Version(1, 10), Version(1, 2), Version(0, 9), Version(1, 2)]
+    print(py.repr(versions.sorted().map { it.text }))
+    let distinct: Set<Version> = Set.of(versions)
+    let newest = versions.maxBy { it } ?? Version(0, 0)
+    print("${distinct.count} ${newest.text} ${py.repr(Version(1, 2) == Version(1, 2))}")
+    let names: Map<Version, String> = [Version(1, 2): "stable", Version(2, 0): "next"]
+    print("${names[Version(1, 2)] ?? ""} ${py.repr(names.containsKey(Version(3, 0)))}")
+    var total = Money(0)
+    for m in [Money(250), Money(199)] {
+        total = total + m
+    }
+    total = total * 3
+    print("${total.text} ${py.repr(Money(0).isNonZero)} ${py.repr(total.isNonZero)}")
+    if not Money(0).isNonZero {
+        print("nothing owed")
+    }
+}
