@@ -369,6 +369,9 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // The remote tasks running here that their callers cancelled.
     let cancelledTasks: ConcurrentMap<String, Bool> = ConcurrentMap()
     let home: NodeHome = NodeHome()
+    // What this node learnt of other builds: by node and entry, "" when
+    // the two agree, else why not.
+    let verdicts: ConcurrentMap<String, String> = ConcurrentMap()
     let peers: ConcurrentMap<String, Peer> = ConcurrentMap()
     let scope: TaskScope = TaskScope()
     let state: NodeState = NodeState()
@@ -478,6 +481,24 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             Ok(_) -> true
             Err(_) -> false
         }
+    }
+
+    // Checks once per node and entry point that `target` runs a build that
+    // agrees with this one on `entry` (29.8), so that a call between builds
+    // that disagree is refused as `Incompatible` before anything is sent.
+    internal fun agrees(target: Node, entry: String): Result<Unit, RemoteError> {
+        if target.id == node.id {
+            return Ok(())
+        }
+        let key = "${target.id} $entry"
+        let known = verdicts[key]
+        if known != null {
+            return if known == "" { Ok(()) } else { Err(RemoteError(RemoteErrorKind.Incompatible, target, known)) }
+        }
+        let theirs = call(target, "cluster.manifest", Bytes.empty(), config.probeTimeout)?
+        let why = disagreement(theirs.decodeUtf8() ?? "", entry)
+        verdicts[key] = why
+        return if why == "" { Ok(()) } else { Err(RemoteError(RemoteErrorKind.Incompatible, target, why)) }
     }
 
     // Gives this node a simulated disk, which its own work uses.
@@ -750,6 +771,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             Ok(table())
         }
         handle("cluster.task") { r -> runLeased(self, r) }
+        handle("cluster.manifest") { r -> Ok(buildManifest().bytes()) }
         handle("cluster.load") { r -> Ok(binary.encode(state.running())) }
         handle("cluster.cancelTask") { r ->
             cancelledTasks[r.payload.decodeUtf8() ?? ""] = true
@@ -834,6 +856,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         // and they keep each other alive.
         handlers.clear()
         cancelledTasks.clear()
+        verdicts.clear()
         peers.clear()
         members.clear()
     }
