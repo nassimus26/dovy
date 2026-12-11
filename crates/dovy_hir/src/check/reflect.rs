@@ -12,7 +12,7 @@ use super::{BodyCk, Expect, child, ensure_body};
 use crate::collect::{Item, RetState, Vis};
 use crate::comptime::{Interp, V};
 use crate::reflect::{EXPANSION_LIMIT, Expansion, NESTING_LIMIT, Site};
-use crate::{AdtId, AdtKind, ExprId, ExprKind, FuncDef, FuncId, Lit, Stmt, TraitRef, Ty};
+use crate::{AdtId, AdtKind, ExprId, ExprKind, FuncDef, FuncId, Lit, PatKind, Stmt, TraitRef, Ty};
 
 /// Something that exists only while the compiler checks the program.
 #[derive(Debug, Clone, Copy)]
@@ -23,6 +23,9 @@ pub(super) enum Meta {
     Field { owner: Ty, adt: AdtId, index: usize },
     /// A variant of the enum `owner`, from `T.variants`.
     Variant { owner: Ty, adt: AdtId, index: usize },
+    /// A field of the variant `variant` of the enum `owner`, from
+    /// `variant.fields`.
+    VariantField { owner: Ty, adt: AdtId, variant: usize, index: usize },
 }
 
 impl BodyCk<'_> {
@@ -76,6 +79,9 @@ impl BodyCk<'_> {
                     (Meta::Field { owner, adt, index }, "type") => {
                         Some(Meta::Type(self.reflected_field_ty(owner, adt, index)))
                     }
+                    (Meta::VariantField { owner, adt, variant, index }, "type") => {
+                        Some(Meta::Type(self.variant_field_ty(owner, adt, variant, index)))
+                    }
                     _ => None,
                 }
             }
@@ -90,6 +96,12 @@ impl BodyCk<'_> {
         }
         let (adt, args) = self.cx.hir.adt_of(t)?;
         (Some(adt) == self.cx.hir.list).then(|| args.first().copied()).flatten()
+    }
+
+    fn variant_field_ty(&mut self, owner: Ty, adt: AdtId, variant: usize, index: usize) -> Ty {
+        let ty = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].ty;
+        let s = self.cx.hir.adt_subst(owner);
+        self.cx.hir.subst(ty, &s)
     }
 
     fn reflected_field_ty(&mut self, owner: Ty, adt: AdtId, index: usize) -> Ty {
@@ -158,6 +170,7 @@ impl BodyCk<'_> {
             Meta::Type(t) => crate::Annotated::Adt(self.cx.hir.adt_of(t)?.0),
             Meta::Field { adt, index, .. } => crate::Annotated::Field(adt, index),
             Meta::Variant { adt, index, .. } => crate::Annotated::Variant(adt, index),
+            Meta::VariantField { .. } => return None,
         };
         let range = call.text_range();
         let name = child(call, TYPE_ARGS)
@@ -241,7 +254,12 @@ impl BodyCk<'_> {
         }
         let base = node.children().next()?;
         let name = child(node, NAME_REF)?.text().to_string();
-        let Meta::Type(t) = self.meta_of(&base)? else { return None };
+        let meta = self.meta_of(&base)?;
+        if let (Meta::Variant { owner, adt, index }, "fields") = (meta, name.as_str()) {
+            let n = self.cx.hir.adts[adt.0 as usize].variants[index].fields.len();
+            return Some((0..n).map(|i| Meta::VariantField { owner, adt, variant: index, index: i }).collect());
+        }
+        let Meta::Type(t) = meta else { return None };
         match name.as_str() {
             "fields" => Some(self.reflected_fields(t)),
             "variants" => {
@@ -338,11 +356,23 @@ impl BodyCk<'_> {
                 }
                 self.alloc(ExprKind::Variant { adt, variant: index, fields: Vec::new() }, owner, range)
             }
+            (Meta::VariantField { adt, variant, index, .. }, "name") => {
+                let n = self.cx.hir.adts[adt.0 as usize].variants[variant].fields[index].name.clone();
+                self.alloc(ExprKind::Lit(Lit::Str(n)), Ty::Str, range)
+            }
             (Meta::Variant { .. }, _) => {
                 self.error_help(
                     name_node.text_range(),
                     format!("a variant has no `{name}` at compile time"),
-                    "a variant gives `name`, `hasFields` and, without fields, `value`",
+                    "a variant gives `name`, `hasFields`, `fields` and, without fields, `value`",
+                );
+                self.error_expr(range)
+            }
+            (Meta::VariantField { .. }, _) => {
+                self.error_help(
+                    name_node.text_range(),
+                    format!("a field of a variant has no `{name}` at compile time"),
+                    "a field of a variant gives `name` and `type`",
                 );
                 self.error_expr(range)
             }
@@ -452,10 +482,19 @@ impl BodyCk<'_> {
                 }
             });
         }
-        if !matches!(name.as_str(), "get" | "set") {
+        if !matches!(name.as_str(), "get" | "set" | "isVariant") {
             return None;
         }
         let first = args.first().and_then(|a| a.expr())?;
+        match self.meta_of(&first) {
+            Some(Meta::Variant { owner, adt, index }) if name == "isVariant" => {
+                return Some(self.reflect_is_variant(&base, owner, adt, index, range));
+            }
+            Some(Meta::VariantField { owner, adt, variant, index }) if name == "get" => {
+                return Some(self.reflect_variant_field(&base, owner, adt, variant, index, range));
+            }
+            _ => {}
+        }
         let Some(Meta::Field { owner, adt, index }) = self.meta_of(&first) else { return None };
         if name == "set" {
             self.not_yet(name_node.text_range(), "reflection's `set`");
@@ -482,6 +521,109 @@ impl BodyCk<'_> {
         Some(self.alloc(ExprKind::Field { base: recv, index }, ty, range))
     }
 
+    /// The receiver of a reflective call on an enum value, checked to be
+    /// of the enum the variant was listed from.
+    fn enum_receiver(&mut self, base: &SyntaxNode, owner: Ty) -> Option<ExprId> {
+        let recv = self.expr(base, Expect::Hint(owner));
+        let rt = self.ty(recv);
+        if rt == Ty::Error {
+            return None;
+        }
+        if rt != owner {
+            let (o, r) = (self.show(owner), self.show(rt));
+            self.error_help(
+                self.range(recv),
+                format!("this variant belongs to `{o}`, and this is {}", super::a(&format!("`{r}`"))),
+                "ask about a variant of the type it was listed from",
+            );
+            return None;
+        }
+        Some(recv)
+    }
+
+    /// `x.isVariant(v)`: whether the enum value `x` is the variant `v`.
+    fn reflect_is_variant(
+        &mut self,
+        base: &SyntaxNode,
+        owner: Ty,
+        adt: AdtId,
+        variant: usize,
+        range: TextRange,
+    ) -> ExprId {
+        let Some(recv) = self.enum_receiver(base, owner) else { return self.error_expr(range) };
+        let pat = self.alloc_pat(PatKind::Variant { adt, variant, fields: Vec::new() }, owner, range);
+        self.alloc(ExprKind::Matches { value: recv, pat }, Ty::Bool, range)
+    }
+
+    /// `x.get(field)` for a field of a variant: the field of `x`, which
+    /// must be that variant (ask first with `x.isVariant(v)`); it fails
+    /// otherwise.
+    fn reflect_variant_field(
+        &mut self,
+        base: &SyntaxNode,
+        owner: Ty,
+        adt: AdtId,
+        variant: usize,
+        index: usize,
+        range: TextRange,
+    ) -> ExprId {
+        let Some(recv) = self.enum_receiver(base, owner) else { return self.error_expr(range) };
+        let ty = self.variant_field_ty(owner, adt, variant, index);
+        let local = self.temp(ty);
+        let bind = self.alloc_pat(PatKind::Bind(local), ty, range);
+        let pat = self.alloc_pat(PatKind::Variant { adt, variant, fields: vec![(index, bind)] }, owner, range);
+        let read = self.alloc(ExprKind::Local(local), ty, range);
+        let mut arms = vec![crate::Arm { pat: Some(pat), guard: None, body: read }];
+        if self.cx.hir.adts[adt.0 as usize].variants.len() > 1 {
+            let vname = self.cx.hir.adts[adt.0 as usize].variants[variant].name.clone();
+            let msg =
+                self.alloc(ExprKind::Lit(Lit::Str(format!("the value is not the variant `{vname}`"))), Ty::Str, range);
+            let fail = self.alloc(ExprKind::Builtin(crate::Builtin::Fail, vec![msg]), Ty::Never, range);
+            let wild = self.alloc_pat(PatKind::Wild, owner, range);
+            arms.push(crate::Arm { pat: Some(wild), guard: None, body: fail });
+        }
+        self.alloc(ExprKind::Match { scrutinee: Some(recv), arms }, ty, range)
+    }
+
+    /// `v.construct { field -> value }` for a variant `v`: the variant
+    /// with each field given the value of the block, unrolled like
+    /// `comptime for`.
+    fn reflect_construct_variant(
+        &mut self,
+        owner: Ty,
+        adt: AdtId,
+        variant: usize,
+        lambda: &SyntaxNode,
+        range: TextRange,
+    ) -> ExprId {
+        let written: Vec<SyntaxNode> = child(lambda, LAMBDA_PARAMS)
+            .map(|ps| ps.children().filter(|n| n.kind() == LAMBDA_PARAM).collect())
+            .unwrap_or_default();
+        let var = match written.as_slice() {
+            [p] => p.text().to_string(),
+            _ => {
+                self.error_help(
+                    lambda.text_range(),
+                    "the block of `construct` names the field it gives a value for",
+                    "write `variant.construct { field -> value }`",
+                );
+                return self.error_expr(range);
+            }
+        };
+        let n = self.cx.hir.adts[adt.0 as usize].variants[variant].fields.len();
+        let mut fields = Vec::new();
+        for index in 0..n {
+            let ty = self.variant_field_ty(owner, adt, variant, index);
+            self.metas.push((var.clone(), Meta::VariantField { owner, adt, variant, index }));
+            self.cx.meta_types.push((var.clone(), ty, true));
+            let e = self.block(lambda, Expect::Ty(ty));
+            self.cx.meta_types.pop();
+            self.metas.pop();
+            fields.push((index, e));
+        }
+        self.alloc(ExprKind::Variant { adt, variant, fields }, owner, range)
+    }
+
     /// `T.construct(args...)`, a typed call of `T`'s constructor, and
     /// `T.construct { field -> value }`, which gives each parameter of the
     /// constructor the value of the block for its field: the block is
@@ -502,7 +644,20 @@ impl BodyCk<'_> {
             return None;
         }
         let base = callee.children().next()?;
-        let Meta::Type(t) = self.meta_of(&base)? else { return None };
+        let meta = self.meta_of(&base)?;
+        if let Meta::Variant { owner, adt, index } = meta {
+            self.explicit_targs = None;
+            let Some(lambda) = trailing.filter(|_| args.is_empty()) else {
+                self.error_help(
+                    range,
+                    "a variant is built from a block for each field",
+                    "write `variant.construct { field -> value }`",
+                );
+                return Some(self.error_expr(range));
+            };
+            return Some(self.reflect_construct_variant(owner, adt, index, lambda, range));
+        }
+        let Meta::Type(t) = meta else { return None };
         self.explicit_targs = None;
         let Some((adt, targs)) = self.cx.hir.adt_of(t).map(|(a, x)| (a, x.to_vec())) else {
             let shown = self.show(t);
@@ -633,6 +788,9 @@ impl BodyCk<'_> {
                 Meta::Field { owner, adt, index } => (name.clone(), self.reflected_field_ty(owner, adt, index), true),
                 // A variant names no type.
                 Meta::Variant { .. } => (name.clone(), Ty::Error, true),
+                Meta::VariantField { owner, adt, variant, index } => {
+                    (name.clone(), self.variant_field_ty(owner, adt, variant, index), true)
+                }
             };
             self.cx.meta_types.push(named);
             let e = self.block(body, Expect::Discard);

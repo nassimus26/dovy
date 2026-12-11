@@ -24,7 +24,7 @@
 //! A lambda counts as running where it is written, holding the locks held
 //! there; one passed to a method holding a lock runs under that lock too.
 //! A function value called from anywhere but a parameter may be any lambda
-//! with that many parameters.
+//! of a type it may hold ([`Shapes`]).
 //!
 //! In an incremental check (chapter 21.3) the pass is three queries, each
 //! with early cut-off:
@@ -47,7 +47,8 @@ use std::hash::Hash;
 
 use crate::incremental::{self, Incr};
 use crate::{
-    AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, LocalId, Span, Stmt, Ty,
+    AdtId, AdtKind, Body, Builtin, Diagnostic, ExprId, ExprKind, FuncId, FuncKind, Hir, LocalId, ParamId, Span, Stmt,
+    Ty,
 };
 
 /// Why a node may park or take a lock: the first step of the path.
@@ -85,8 +86,9 @@ pub(crate) struct Facts {
     calls: Vec<(Vec<FuncId>, Recv)>,
     /// Lambdas that run as part of this node.
     inline: Vec<Node>,
-    /// Calls through function values that are not parameters, by arity.
-    value_calls: Vec<usize>,
+    /// Calls through function values that are not parameters, by the
+    /// function type called.
+    value_calls: Vec<Ty>,
     /// Locks taken right here: an unlocked access to a `var` field of
     /// another shared object, or `locked(a, b)`.
     takes: Vec<AdtId>,
@@ -95,8 +97,9 @@ pub(crate) struct Facts {
 struct Pass<'a> {
     hir: &'a Hir,
     facts: BTreeMap<Node, Facts>,
-    /// Every lambda, with its arity, for calls through function values.
-    lambdas: Vec<(Node, usize)>,
+    /// Every lambda, with its function type, for calls through function
+    /// values.
+    lambdas: Vec<(Node, Ty)>,
     /// `strict`: may park other than by `waitUntil` on its own object;
     /// `any`: may park at all.
     strict: HashMap<Node, Why>,
@@ -107,6 +110,10 @@ struct Pass<'a> {
     locked_fn: Option<FuncId>,
     /// [`param_like`] of the body being collected.
     params: BTreeSet<LocalId>,
+    /// The types each type parameter is given somewhere in the program,
+    /// for telling which lambdas a function value of a generic type may be.
+    insts: Vec<(ParamId, Ty)>,
+    shapes: Shapes,
 }
 
 /// The query `effects(fn)`: the facts of one body and of its lambdas.
@@ -116,7 +123,9 @@ pub(crate) struct Collected {
     /// call may reach.
     key: u64,
     nodes: Vec<(Node, Facts)>,
-    lambdas: Vec<(Node, usize)>,
+    lambdas: Vec<(Node, Ty)>,
+    /// The type arguments the body gives to type parameters.
+    insts: Vec<(ParamId, Ty)>,
     /// The walk of the body, once made.
     walk: Option<Walked>,
 }
@@ -155,6 +164,8 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) {
         takes: HashMap::new(),
         locked_fn: locked_fn.map(|i| FuncId(i as u32)),
         params: BTreeSet::new(),
+        insts: Vec::new(),
+        shapes: Shapes::default(),
     };
     // What a call may reach besides its callee: the implementations of
     // every trait member.
@@ -174,22 +185,48 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) {
                 incr.stats.effects += 1;
                 let outer = std::mem::take(&mut pass.facts);
                 let lambdas = pass.lambdas.len();
+                let insts = pass.insts.len();
                 let mut facts = Facts::default();
                 pass.params = param_like(body);
                 pass.collect(id, body, root, &mut facts);
+                for e in &body.exprs {
+                    pass.note_insts(e.ty);
+                }
                 let mut nodes: Vec<(Node, Facts)> = std::mem::replace(&mut pass.facts, outer).into_iter().collect();
                 nodes.push((Node::Func(id), facts));
                 let lambdas = pass.lambdas.split_off(lambdas);
-                Collected { key, nodes, lambdas, walk: None }
+                let mut insts = pass.insts.split_off(insts);
+                insts.sort();
+                insts.dedup();
+                Collected { key, nodes, lambdas, insts, walk: None }
             }
         };
         pass.facts.extend(c.nodes.iter().cloned());
         pass.lambdas.extend(c.lambdas.iter().copied());
+        pass.insts.extend(c.insts.iter().copied());
         if incr.enabled {
             collected.insert(id, c);
         }
     }
-    let facts = incremental::hash(&(&pass.facts, &pass.lambdas));
+    for a in &hir.adts {
+        for f in &a.fields {
+            pass.note_insts(f.ty);
+        }
+    }
+    for a in &hir.adts {
+        for i in &a.impls {
+            let t = &hir.traits[i.trait_ref.trait_.0 as usize];
+            for (p, ty) in t.generics.iter().zip(&i.trait_ref.args) {
+                pass.insts.push((*p, *ty));
+            }
+        }
+    }
+    pass.shapes = Shapes::new(&pass.insts);
+    // A trait's `Self` stands for every type implementing it.
+    for t in &hir.traits {
+        pass.shapes.values.insert(t.self_param, None);
+    }
+    let facts = incremental::hash(&(&pass.facts, &pass.lambdas, &pass.shapes.values));
     match incr.prior_solved.take().filter(|s| s.facts == facts) {
         Some(s) => {
             pass.strict = s.strict.clone();
@@ -335,28 +372,61 @@ impl Pass<'_> {
         }
     }
 
+    /// Records the type arguments `ty` gives to the parameters of generic
+    /// types, inside it too.
+    fn note_insts(&mut self, ty: Ty) {
+        match ty {
+            Ty::Nullable(_) => {
+                if let Some(t) = self.hir.inner(ty) {
+                    self.note_insts(t);
+                }
+            }
+            Ty::Fn(_) => {
+                if let Some((ps, r)) = self.hir.fn_of(ty) {
+                    let ps = ps.to_vec();
+                    for p in ps {
+                        self.note_insts(p);
+                    }
+                    self.note_insts(r);
+                }
+            }
+            Ty::App(_) => {
+                if let Some((a, args)) = self.hir.adt_of(ty) {
+                    let args = args.to_vec();
+                    for (p, t) in self.hir.adts[a.0 as usize].generics.iter().zip(&args) {
+                        self.insts.push((*p, *t));
+                    }
+                    for t in args {
+                        self.note_insts(t);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The facts of `e` and everything under it, into `facts`; lambdas get
     /// nodes of their own.
     fn collect(&mut self, func: FuncId, body: &Body, e: ExprId, facts: &mut Facts) {
         match &body.expr(e).kind {
-            ExprKind::Lambda { params, body: inner, .. } => {
+            ExprKind::Lambda { body: inner, .. } => {
                 let node = Node::Lambda(func, e);
                 let mut own = Facts::default();
                 self.collect(func, body, *inner, &mut own);
                 self.facts.insert(node, own);
-                self.lambdas.push((node, params.len()));
+                self.lambdas.push((node, body.expr(e).ty));
                 facts.inline.push(node);
                 return;
             }
             ExprKind::Async(lambda) => {
                 // The new fiber runs the lambda; the block that started it
                 // waits for it at its end.
-                if let ExprKind::Lambda { body: inner, params, .. } = &body.expr(*lambda).kind {
+                if let ExprKind::Lambda { body: inner, .. } = &body.expr(*lambda).kind {
                     let node = Node::Lambda(func, *lambda);
                     let mut own = Facts::default();
                     self.collect(func, body, *inner, &mut own);
                     self.facts.insert(node, own);
-                    self.lambdas.push((node, params.len()));
+                    self.lambdas.push((node, body.expr(*lambda).ty));
                 }
                 facts.parks.get_or_insert(Why::Here("waiting for the task it starts".into()));
                 return;
@@ -367,7 +437,7 @@ impl Pass<'_> {
             ExprKind::Builtin(Builtin::WaitUntil, _) => {
                 facts.self_wait = true;
             }
-            ExprKind::Call { func: f, receiver, args, defaults, .. } => {
+            ExprKind::Call { func: f, receiver, args, defaults, targs } => {
                 let name = &self.hir.funcs[f.0 as usize].name;
                 let prelude = self.hir.funcs[f.0 as usize].span.file == self.hir.prelude_file;
                 if prelude && matches!(name.as_str(), "sleep" | "__sleepFor" | "readLine" | "__fs") {
@@ -380,6 +450,10 @@ impl Pass<'_> {
                         }
                     }
                 }
+                let generics = &self.hir.funcs[f.0 as usize].generics;
+                for (p, t) in generics.iter().zip(targs) {
+                    self.insts.push((*p, *t));
+                }
                 let recv = self.recv(body, *receiver);
                 facts.calls.push((self.targets(*f), recv));
                 for i in defaults {
@@ -388,10 +462,10 @@ impl Pass<'_> {
                     }
                 }
             }
-            ExprKind::CallValue { callee, args } => {
+            ExprKind::CallValue { callee, .. } => {
                 let param = matches!(body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
                 if !param {
-                    facts.value_calls.push(args.len());
+                    facts.value_calls.push(body.expr(*callee).ty);
                 }
             }
             ExprKind::Field { base, index } => {
@@ -415,8 +489,8 @@ impl Pass<'_> {
         let nodes: Vec<Node> = self.facts.keys().copied().collect();
         loop {
             let mut changed = false;
-            let lambda_parks: BTreeMap<usize, Node> =
-                self.lambdas.iter().filter(|(n, _)| self.any.contains_key(n)).map(|(n, arity)| (*arity, *n)).collect();
+            let lambda_parks: Vec<(Ty, Node)> =
+                self.lambdas.iter().filter(|(n, _)| self.any.contains_key(n)).map(|(n, t)| (*t, *n)).collect();
             for &n in &nodes {
                 let f = &self.facts[&n];
                 if !self.strict.contains_key(&n) {
@@ -434,9 +508,10 @@ impl Pass<'_> {
                             why = Some(Why::Via(*l));
                         }
                     }
-                    for arity in &f.value_calls {
+                    for called in &f.value_calls {
                         if why.is_none()
-                            && let Some(l) = lambda_parks.get(arity)
+                            && let Some((_, l)) =
+                                lambda_parks.iter().find(|(t, _)| self.shapes.may_be(self.hir, *called, *t, 0))
                         {
                             why = Some(Why::Via(*l));
                         }
@@ -723,11 +798,13 @@ impl Walk<'_, '_> {
                     return;
                 }
             }
-            ExprKind::CallValue { callee, args } => {
+            ExprKind::CallValue { callee, .. } => {
                 let param = matches!(self.body.expr(*callee).kind, ExprKind::Local(l) if self.params.contains(&l));
+                let called = self.body.expr(*callee).ty;
                 if !param
-                    && let Some((n, _)) =
-                        self.pass.lambdas.iter().find(|(n, a)| *a == args.len() && self.pass.any.contains_key(n))
+                    && let Some((n, _)) = self.pass.lambdas.iter().find(|(n, t)| {
+                        self.pass.shapes.may_be(self.hir(), called, *t, 0) && self.pass.any.contains_key(n)
+                    })
                 {
                     let path = self.pass.park_path(*n, false);
                     self.park(held, span, "a function value".into(), Some(path));
@@ -936,5 +1013,74 @@ fn cycles(hir: &Hir, edges: &[Edge], diags: &mut Vec<Diagnostic>) {
             message: format!("lock-order cycle: {}", names.join(" → ")),
             help: Some(format!("{}\n{both}", lines.join("\n"))),
         });
+    }
+}
+
+/// The types each type parameter is given in the program. A parameter
+/// given too many, or the `Self` of a trait, may be anything.
+#[derive(Default)]
+struct Shapes {
+    values: BTreeMap<ParamId, Option<Vec<Ty>>>,
+}
+
+impl Shapes {
+    const MANY: usize = 32;
+
+    fn new(insts: &[(ParamId, Ty)]) -> Shapes {
+        let mut values: BTreeMap<ParamId, Option<Vec<Ty>>> = BTreeMap::new();
+        for (p, t) in insts {
+            let e = values.entry(*p).or_insert_with(|| Some(Vec::new()));
+            if let Some(v) = e {
+                if !v.contains(t) {
+                    v.push(*t);
+                }
+                if v.len() > Self::MANY {
+                    *e = None;
+                }
+            }
+        }
+        Shapes { values }
+    }
+
+    /// Whether a function value of type `called` may be a lambda of type
+    /// `lambda`: the same shape, where a type parameter of a generic body
+    /// stands for each type the program gives it.
+    fn may_be(&self, hir: &Hir, called: Ty, lambda: Ty, depth: u32) -> bool {
+        if called == lambda {
+            return true;
+        }
+        match (called, lambda) {
+            (Ty::Param(p), _) => {
+                if depth > 6 {
+                    return true;
+                }
+                // A parameter given no type is in code that never runs.
+                match self.values.get(&p) {
+                    Some(Some(vs)) => vs.iter().any(|v| *v != called && self.may_be(hir, *v, lambda, depth + 1)),
+                    Some(None) => true,
+                    None => false,
+                }
+            }
+            (Ty::Error | Ty::Never | Ty::Dyn(_), _) | (_, Ty::Param(_) | Ty::Error | Ty::Never | Ty::Dyn(_)) => true,
+            (Ty::Nullable(_), Ty::Nullable(_)) => match (hir.inner(called), hir.inner(lambda)) {
+                (Some(a), Some(b)) => self.may_be(hir, a, b, depth),
+                _ => true,
+            },
+            (Ty::Fn(_), Ty::Fn(_)) => match (hir.fn_of(called), hir.fn_of(lambda)) {
+                (Some((pa, ra)), Some((pb, rb))) => {
+                    pa.len() == pb.len()
+                        && pa.iter().zip(pb).all(|(a, b)| self.may_be(hir, *a, *b, depth))
+                        && self.may_be(hir, ra, rb, depth)
+                }
+                _ => true,
+            },
+            (Ty::Adt(_) | Ty::App(_), Ty::Adt(_) | Ty::App(_)) => match (hir.adt_of(called), hir.adt_of(lambda)) {
+                (Some((a, xs)), Some((b, ys))) => {
+                    a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| self.may_be(hir, *x, *y, depth))
+                }
+                _ => true,
+            },
+            _ => false,
+        }
     }
 }
