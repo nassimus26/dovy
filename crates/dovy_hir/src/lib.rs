@@ -360,6 +360,10 @@ pub struct Hir {
     /// The remote tasks the compiler made, `on.run(node) { ... }`
     /// (chapter 29.4), for the cluster manifest (29.8).
     pub remote_tasks: Vec<RemoteTask>,
+    /// The stages of distributed collections (29.10): the function whose
+    /// body makes the stage, the `Bool` literal saying whether the stage is
+    /// free of effects, and the stage's entry point, whose effects decide it.
+    pub distributed_stages: Vec<(FuncId, ExprId, FuncId)>,
     /// The classes other nodes can call once published (chapter 29.5),
     /// with the methods a `Remote` reaches, for the cluster manifest.
     pub remote_classes: Vec<(AdtId, Vec<(String, FuncId)>)>,
@@ -1759,7 +1763,17 @@ pub(crate) fn check_parses(
     }
     // The proofs about object locks need every body checked (chapter 11.6).
     if diags.is_empty() {
-        effects::check(&cx.hir, &mut cx.incr, &mut diags);
+        let parks = effects::check(&cx.hir, &mut cx.incr, &mut diags);
+        // A distributed stage whose entry point may not park has no
+        // effect outside its result, so a lost partition may run again.
+        for (f, lit, entry) in cx.hir.distributed_stages.clone() {
+            if let Some(body) = cx.hir.funcs[f.0 as usize].body.as_mut()
+                && let Some(e) = body.exprs.get_mut(lit.0 as usize)
+                && let ExprKind::Lit(Lit::Bool(b)) = &mut e.kind
+            {
+                *b = !parks.contains(&entry);
+            }
+        }
     }
     diags.sort_by_key(|d| (d.file, d.range.start()));
     let unused = packages::unused_imports(&cx);
