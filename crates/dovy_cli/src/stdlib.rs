@@ -60,6 +60,7 @@ const FILES: &[(&str, &str, &str)] = &[
         include_str!("../../../std/cluster/consensus/replicated.dovy"),
     ),
     ("cluster.consensus", "cluster/consensus/lease.dovy", include_str!("../../../std/cluster/consensus/lease.dovy")),
+    ("cluster.consensus", "cluster/consensus/shards.dovy", include_str!("../../../std/cluster/consensus/shards.dovy")),
     ("encoding.der", "encoding/der.dovy", include_str!("../../../std/encoding/der.dovy")),
     ("config", "config/config.dovy", include_str!("../../../std/config/config.dovy")),
     ("csv", "csv/csv.dovy", include_str!("../../../std/csv/csv.dovy")),

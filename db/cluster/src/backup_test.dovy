@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cluster backups: one consistent point across ranges, under load. (A
+// plain scan of every range under the same load sees totals other than
+// 800: the fences are what make the point consistent.)
+
+import fs
+
+internal fun sumOfBackup(b: ClusterBackup, accounts: List<String>): Int {
+    var total = 0
+    for i in 0..<b.keys.count {
+        if accounts.contains(b.keys[i].decodeUtf8() ?? "") {
+            total += cnum(b.values[i])
+        }
+    }
+    return total
+}
+
+test "backups taken during transfers across ranges each keep the total" {
+    let r = ring("backup")
+    let accounts = ["ant", "bee", "hen", "jay", "owl", "pig", "yak", "zoo"]
+    let first = r.dbs[0]
+    _ = first.transact<Unit> { t ->
+        for a in accounts {
+            t.put(ck(a), ck("100"))
+        }
+        Ok(Unit)
+    }.must()
+    let scope = TaskScope()
+    for f in 0..3 {
+        let db = r.dbs[f % 3]
+        scope.spawn {
+            var n = 0
+            while n < 30 {
+                let from = accounts[(f + n) % 8]
+                let to = accounts[(f * 3 + n + 1) % 8]
+                if from != to {
+                    _ = db.transact<Unit> { t ->
+                        let a = cnum(t.get(ck(from))?)
+                        let b = cnum(t.get(ck(to))?)
+                        t.put(ck(from), ck("${a - 1}"))
+                        t.put(ck(to), ck("${b + 1}"))
+                        Ok(Unit)
+                    }.must()
+                }
+                n += 1
+            }
+        }
+    }
+    var taken = 0
+    while taken < 20 {
+        let b = r.dbs[taken % 3].backup().must()
+        assert b.count == 8
+        assert sumOfBackup(b, accounts) == 800
+        taken += 1
+        sleep(Duration(3000000))
+    }
+    scope.join()
+    scope.close()
+    assert soon { totalOf(r.dbs[1], accounts) == 800 }
+    stop(r)
+}
+
+test "a cluster backup written to a file restores the rows it held" {
+    let r = ring("restore")
+    let first = r.dbs[0]
+    _ = first.transact<Unit> { t ->
+        t.put(ck("apple"), ck("1"))
+        t.put(ck("hat"), ck("2"))
+        t.put(ck("orange"), ck("3"))
+        t.put(ck("zebra"), ck("4"))
+        Ok(Unit)
+    }.must()
+    let dir = ".dovy-build/cluster-backup-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let path = "$dir/cluster.backup"
+    writeClusterBackup(r.dbs[1].backup().must(), path).must()
+    let third = r.dbs[2]
+    _ = third.transact<Unit> { t ->
+        t.delete(ck("hat"))
+        t.put(ck("apple"), ck("changed"))
+        t.put(ck("kiwi"), ck("new"))
+        Ok(Unit)
+    }.must()
+    let b = readClusterBackup(path).must()
+    assert b.count == 4
+    assert r.dbs[0].restore(b, batch = 2).must() == 4
+    for d in r.dbs {
+        assert cv(d, "apple") == "1" and cv(d, "hat") == "2" and cv(d, "kiwi") == "-" and cv(d, "zebra") == "4"
+    }
+    // A damaged file is refused.
+    let data = fs.readBytes(path).ok() ?? fail("read")
+    var bytes = data.toList()
+    bytes[bytes.count - 1] = u8((Int(bytes[bytes.count - 1]) + 1) % 256)
+    _ = fs.writeBytes(path, Bytes.of(bytes))
+    match readClusterBackup(path) {
+        Ok(_) -> fail("a damaged backup was read")
+        Err(e) -> {
+            assert e.sqlState == "XX001"
+        }
+    }
+    stop(r)
+}

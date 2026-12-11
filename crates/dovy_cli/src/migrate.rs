@@ -101,6 +101,14 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("pairs/closures.py", include_str!("../../../tests/porting/python/closures.py")),
     ("pairs/dunders.dovy", include_str!("../../../tests/porting/python/dunders.dovy")),
     ("pairs/dunders.py", include_str!("../../../tests/porting/python/dunders.py")),
+    ("pairs/protocols.dovy", include_str!("../../../tests/porting/python/protocols.dovy")),
+    ("pairs/protocols.py", include_str!("../../../tests/porting/python/protocols.py")),
+    ("pairs/tasks.dovy", include_str!("../../../tests/porting/python/tasks.dovy")),
+    ("pairs/tasks.py", include_str!("../../../tests/porting/python/tasks.py")),
+    ("pairs/jsondata.dovy", include_str!("../../../tests/porting/python/jsondata.dovy")),
+    ("pairs/jsondata.py", include_str!("../../../tests/porting/python/jsondata.py")),
+    ("pairs/generics.dovy", include_str!("../../../tests/porting/python/generics.dovy")),
+    ("pairs/generics.py", include_str!("../../../tests/porting/python/generics.py")),
     ("pairs/errors.dovy", include_str!("../../../tests/porting/python/errors.dovy")),
     ("pairs/errors.py", include_str!("../../../tests/porting/python/errors.py")),
     ("pairs/formatting.dovy", include_str!("../../../tests/porting/python/formatting.dovy")),
@@ -578,6 +586,8 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
     let mut retried = 0;
     let mut second: Vec<usize> = Vec::new();
     let mut passed: Option<usize> = None;
+    // The line coverage of the translation by the recorded tests.
+    let mut covered: Option<String> = None;
     let mut bridged: Vec<usize> = Vec::new();
     // Steps 5 and 6: a unit that does not compile, or whose recorded tests
     // fail, is translated again with the failure in hand, up to
@@ -601,7 +611,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             }
         } else if args.tests.is_some() {
             let test = std::process::Command::new(&dovy)
-                .arg("test")
+                .args(["test", "--coverage"])
                 .current_dir(&out)
                 .env("NO_COLOR", "1")
                 .output()
@@ -609,6 +619,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             if test.status.success() {
                 let out = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
                 passed = out.lines().find_map(|l| l.strip_prefix("test result: ok. ")?.split(' ').next()?.parse().ok());
+                covered = out.lines().find_map(|l| l.strip_prefix("coverage: ")).map(str::to_string);
                 report = String::new();
             } else {
                 report = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
@@ -774,6 +785,9 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             (false, _) => "none given (dovy migrate profile --tests)".to_string(),
         },
     ));
+    if let Some(c) = &covered {
+        report.push_str(&row("Translation covered", format!("{c}, by the recorded tests")));
+    }
     report.push_str(&row(
         "Same output",
         if args.compare { "yes, run without input".to_string() } else { "not compared (--compare)".to_string() },

@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// jsondata.py translated: frozen dataclasses are values that `json`
+// writes and reads by their fields (`asdict` and `dumps` are one
+// `json.encode`, `Item(**i)` and the checks of each field are one
+// `json.decode`); a missing key or a value of the wrong type comes back
+// as a `DecodeError` with its path, from which the messages the Python
+// built are rebuilt; a `Map` field has no `==`, so the round trip is
+// compared through its text; a document of any shape is a `JsonValue`.
+
+import compat.py
+import json
+import json.{DecodeError, JsonValue}
+
+value Item(pub name: String, pub price: f64, pub qty: Int = 1)
+
+value Cart(pub owner: String, pub items: List<Item>, pub coupon: String? = null, pub tags: Map<String, Int> = Map())
+
+fun text(v: JsonValue?): String = match v ?? JsonValue.Null {
+    JsonValue.Str(s) -> s
+    else -> ""
+}
+
+// The Python's messages, from where the decoder stopped.
+fun explain(doc: String, e: DecodeError): String {
+    let field = e.path.split(".").last ?? ""
+    if e.reason == "missing" {
+        return "missing ${field}"
+    }
+    let index = py.int(e.path.split("[").last?.split("]")?.first ?? "").ok() ?? 0
+    let tree = json.parse(doc).ok() ?? JsonValue.Null
+    return "${field} of ${text(tree.get("items")?.at(index)?.get("name"))} is not a number"
+}
+
+fun loadCart(doc: String): Result<Cart, String> = match json.decode<Cart>(doc) {
+    Ok(c) -> Ok(c)
+    Err(e) -> Err(explain(doc, e))
+}
+
+fun shown(r: Result<Cart, String>): String = match r {
+    Ok(c) -> c.owner
+    Err(m) -> m
+}
+
+fun main() {
+    let cart = Cart("ada", [Item("pen", 1.5, 2), Item("ink", 3.25)], tags = ["rush": 1])
+    let written = json.encode(cart)
+    print(written)
+    let back = loadCart(written).ok() ?? Cart("", [])
+    print("${py.repr(json.encode(back) == written)} ${back.items[1].qty} ${back.coupon ?? "None"}")
+    print(shown(loadCart("{\"items\": []}")))
+    print(shown(loadCart("{\"owner\": \"x\", \"items\": [{\"name\": \"y\", \"price\": \"cheap\"}]}")))
+    let doc = json.parse("{\"a\": [1, 2.5, \"x\"], \"b\": {\"c\": null}, \"d\": true}").ok() ?? JsonValue.Null
+    let d = match doc.get("d") ?? JsonValue.Null {
+        JsonValue.Bool(b) -> b
+        else -> false
+    }
+    let members = match doc {
+        JsonValue.Object(m) -> m.count
+        else -> 0
+    }
+    let cNull = doc.get("b")?.get("c")?.isNull ?? false
+    print("${text(doc.get("a")?.at(2))} ${py.repr(cNull)} ${py.repr(d)} ${members}")
+}

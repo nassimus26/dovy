@@ -33,6 +33,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     internal var crashAfter = 0
     // Savepoints: the writes and keys as they were.
     internal var marks = List<(Map<String, Change>, List<String>)>()
+    // Run once every range voted yes and before any decision: a frozen
+    // read (cluster backups) reads while its span intents hold writers off.
+    internal var whilePrepared: (() -> Result<Unit, DbError>)? = null
 
     // The value of `key`, null when it has none.
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
@@ -351,9 +354,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         if ranges.isEmpty {
             return Ok(Unit)
         }
-        if ranges.count == 1 {
+        if ranges.count == 1 and whilePrepared == null {
             let id = ranges[0]
-            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [], spans = spans[id] ?? [])
+            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [], wall = __wallNanos(), spans = spans[id] ?? [])
             let v = vote(id, RangeEntry(3, prepare = p))?
             return if v { Ok(Unit) } else { Err(conflict()) }
         }
@@ -393,6 +396,15 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
                 break
             }
         }
+        if yes and whilePrepared != null {
+            match runWhilePrepared() {
+                Ok(_) -> {}
+                Err(e) -> {
+                    yes = false
+                    failure = e
+                }
+            }
+        }
         if crashAfter == 1 {
             return Err(DbError(DbErrorKind.Io, "lost after the prepares (test)", "08006"))
         }
@@ -403,8 +415,14 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         decisionOrder.addAll(prepared.filter({ it != anchor }))
         for id in decisionOrder {
-            let d = DecideEntry(txn, yes, id == anchor, keysOf(rangeReads[id] ?? []), changedKeys(rangeWrites[id] ?? []))
-            match vote(id, RangeEntry(2, decide = d)) {
+            let d = DecideEntry(txn, yes, id == anchor, keysOf(rangeReads[id] ?? []), changedKeys(rangeWrites[id] ?? []), wall)
+            var answer = vote(id, RangeEntry(2, decide = d))
+            if id == anchor and answer.ok() == null {
+                // The anchor's leader could not tell (it changed, or no
+                // longer holds the range): the outcome is in its record.
+                answer = recorded(anchor) ?? answer
+            }
+            match answer {
                 Ok(stands) -> {
                     if id == anchor and stands != yes {
                         // A resolver aborted it on the anchor first.
@@ -428,6 +446,28 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             return Ok(Unit)
         }
         return Err(failure ?? conflict())
+    }
+
+    // The outcome the anchor recorded for this transaction, asked for a
+    // while; null while it is not known.
+    internal fun recorded(anchor: Int): Result<Bool, DbError>? {
+        let start = __monotonicNanos()
+        while __monotonicNanos() - start < 5000000000 {
+            let state = node.statusOf(txn, anchor) ?? ""
+            if state == "C" {
+                return Ok(true)
+            }
+            if state == "A" {
+                return Ok(false)
+            }
+            sleep(Duration(20000000))
+        }
+        return null
+    }
+
+    internal fun runWhilePrepared(): Result<Unit, DbError> {
+        let f = whilePrepared ?? return Ok(Unit)
+        return f()
     }
 
     internal fun vote(range: Int, entry: RangeEntry): Result<Bool, DbError> {

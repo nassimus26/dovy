@@ -8,6 +8,7 @@ mod cbom;
 mod cbuild;
 mod cimport;
 mod clib;
+mod coverage;
 mod dap;
 mod db;
 mod deps;

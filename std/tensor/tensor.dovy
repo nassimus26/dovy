@@ -906,7 +906,48 @@ fun gemm<T: Add + Sub + Mul + Div>(
     n: Int,
 ) {
     let full = n - n % LANES
-    for i in 0..<m {
+    // Blocks of 4 rows by one vector of columns, summed in registers over
+    // all of `k` and stored once: each element still adds its products in
+    // the order of `p`, from zero, so the results are the same as below.
+    let rows4 = m - m % 4
+    var i0 = 0
+    while i0 < rows4 {
+        let a0 = ao + i0 * k
+        var j = 0
+        while j < full {
+            var c0: Simd<T, 8> = Simd.load(c, co + i0 * n + j)
+            var c1: Simd<T, 8> = Simd.load(c, co + (i0 + 1) * n + j)
+            var c2: Simd<T, 8> = Simd.load(c, co + (i0 + 2) * n + j)
+            var c3: Simd<T, 8> = Simd.load(c, co + (i0 + 3) * n + j)
+            for p in 0..<k {
+                let bv: Simd<T, 8> = Simd.load(b, bo + p * n + j)
+                let s0: Simd<T, 8> = Simd.splat(a[a0 + p])
+                let s1: Simd<T, 8> = Simd.splat(a[a0 + k + p])
+                let s2: Simd<T, 8> = Simd.splat(a[a0 + 2 * k + p])
+                let s3: Simd<T, 8> = Simd.splat(a[a0 + 3 * k + p])
+                c0 = c0 + bv * s0
+                c1 = c1 + bv * s1
+                c2 = c2 + bv * s2
+                c3 = c3 + bv * s3
+            }
+            c.store(co + i0 * n + j, c0)
+            c.store(co + (i0 + 1) * n + j, c1)
+            c.store(co + (i0 + 2) * n + j, c2)
+            c.store(co + (i0 + 3) * n + j, c3)
+            j += LANES
+        }
+        for r in i0..<i0 + 4 {
+            let row = co + r * n
+            for p in 0..<k {
+                let x = a[ao + r * k + p]
+                for jj in full..<n {
+                    c[row + jj] = c[row + jj] + x * b[bo + p * n + jj]
+                }
+            }
+        }
+        i0 += 4
+    }
+    for i in rows4..<m {
         let row = co + i * n
         for p in 0..<k {
             let x = a[ao + i * k + p]

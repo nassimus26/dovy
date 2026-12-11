@@ -291,7 +291,7 @@ pub fun spawnRemote(on: Cluster, node: Node, task: String, args: List<Bytes>): U
         match sendTask(on, node, task, args) {
             Ok(_) -> {}
             Err(e) -> if not e.detail.startsWith("cancelled") {
-                fail("a remote task on ${node} failed: ${e.message}")
+                fail(if e.trace == "" { "a remote task on ${node} failed: ${e.message}" } else { "a remote task on ${node} failed: ${e.message}\nremote trace:\n${e.trace}" })
             }
         }
     }
@@ -329,7 +329,7 @@ internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
         let caught = catchFailure { runTask(msg.task, msg.args) }
         let outcome = match caught {
             Ok(x) -> x
-            Err(f) -> Err(f.message)
+            Err(f) -> Err(failureText(f.message, f.trace))
         }
         done.send(outcome)
     }
@@ -352,4 +352,70 @@ internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
         }
     }
     return Err("cancelled")
+}
+
+/// Holds the calls of a published object while it moves to another node
+/// (29.5): `freeze` lets the running calls finish and holds new ones,
+/// `thaw` lets them go on, and `close` turns them away as `Gone`, for the
+/// object now lives elsewhere.
+pub shared class ObjectGate() {
+    var running = 0
+    var frozen = false
+    var gone = false
+
+    // Waits while the object is frozen; false once it is gone.
+    @ParksLocked
+    internal fun enter(): Bool {
+        waitUntil { not frozen }
+        if gone {
+            return false
+        }
+        running += 1
+        return true
+    }
+
+    internal fun leave() {
+        running -= 1
+    }
+
+    /// Holds new calls, and waits until the running ones are done.
+    @ParksLocked
+    pub fun freeze() {
+        frozen = true
+        waitUntil { running == 0 }
+    }
+
+    /// Lets held and new calls run again.
+    pub fun thaw() {
+        frozen = false
+    }
+
+    /// Turns held and new calls away.
+    pub fun close() {
+        gone = true
+        frozen = false
+    }
+}
+
+// One call through a gate, counted out however it ends.
+internal class GateTicket(gate: ObjectGate) : Closeable {
+    pub fun close() {
+        gate.leave()
+    }
+}
+
+/// `publish`, with every call going through `gate`.
+pub fun publishGated<T: Published>(on: Cluster, name: String, obj: T, gate: ObjectGate): Unit {
+    on.handle("obj:$name") { r -> callGated(obj, gate, name, r) }
+}
+
+fun callGated<T: Published>(obj: T, gate: ObjectGate, name: String, r: Request): Result<Bytes, String> {
+    if not gate.enter() {
+        return Err("gone:obj:$name")
+    }
+    use ticket = GateTicket(gate)
+    return match binary.decode<RemoteCallMsg>(r.payload) {
+        Ok(m) -> obj.__remoteCall(m.method, m.args)
+        Err(e) -> Err("incompatible: ${e.reason}")
+    }
 }
