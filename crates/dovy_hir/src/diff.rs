@@ -261,7 +261,7 @@ impl Writer<'_> {
                 self.locals.insert(name, r);
                 Ok(None)
             }
-            FOR_STMT => {
+            FOR_STMT | WHILE_STMT => {
                 self.repeat(st)?;
                 Ok(None)
             }
@@ -288,25 +288,32 @@ impl Writer<'_> {
     fn repeat(&mut self, st: &SyntaxNode) -> Result<(), Fail> {
         use SyntaxKind::*;
         let at = st.text_range();
-        if self.frame.is_some() || self.depth > 0 {
-            return Err((
-                at,
-                "a loop inside a loop or a branch of a @Differentiable function is not differentiated yet".into(),
-            ));
+        if self.depth > 0 {
+            return Err((at, "a loop inside a branch of a @Differentiable function is not differentiated yet".into()));
         }
         let kids: Vec<SyntaxNode> = st.children().collect();
-        let (Some(pat), Some(body)) = (kids.first(), kids.last().filter(|b| b.kind() == BLOCK)) else {
-            return Err((at, "a `for` without a pattern and a body".into()));
+        let whiles = st.kind() == WHILE_STMT;
+        let Some(body) = kids.last().filter(|b| b.kind() == BLOCK) else {
+            return Err((at, "a loop without a body".into()));
         };
-        let Some(iter) = kids.get(1).filter(|_| kids.len() == 3) else {
-            return Err((at, "a `for` without a sequence".into()));
+        // `for`: the pattern and the sequence. `while`: the condition,
+        // worked out once the `var`s it reads are known.
+        let (index, iter) = if whiles {
+            if kids.len() != 2 {
+                return Err((at, "a `while` without a condition".into()));
+            }
+            (None, String::new())
+        } else {
+            let (Some(pat), Some(iter)) = (kids.first(), kids.get(1).filter(|_| kids.len() == 3)) else {
+                return Err((at, "a `for` without a pattern and a sequence".into()));
+            };
+            let index = match pat.kind() {
+                BIND_PAT => Some(pat.text().to_string().trim().to_string()),
+                WILDCARD_PAT => None,
+                _ => return Err((pat.text_range(), "a loop of a @Differentiable function goes over numbers".into())),
+            };
+            (index, self.condition(iter)?)
         };
-        let index = match pat.kind() {
-            BIND_PAT => Some(pat.text().to_string().trim().to_string()),
-            WILDCARD_PAT => None,
-            _ => return Err((pat.text_range(), "a loop of a @Differentiable function goes over numbers".into())),
-        };
-        let iter = self.condition(iter)?;
         // The `var`s the body changes, in order.
         let mut carried: Vec<String> = Vec::new();
         for a in body.descendants().filter(|n| n.kind() == ASSIGN_STMT) {
@@ -320,7 +327,9 @@ impl Writer<'_> {
         let saved_locals = self.locals.clone();
         let outer_forward = std::mem::take(&mut self.forward);
         let outer_backward = std::mem::take(&mut self.backward);
-        self.frame = Some(Frame::default());
+        // Inside another loop, this loop's lists are kept for each of
+        // that loop's iterations.
+        let outer_frame = self.frame.replace(Frame::default());
         let mut slots = Vec::new();
         let mut inits = Vec::new();
         if let Some(i) = &index {
@@ -329,6 +338,25 @@ impl Writer<'_> {
                 f.lists.push((format!("__li{k}"), "Int".into()));
             }
             self.locals.insert(i.clone(), Operand { text: i.clone(), var: false, tensor: false });
+        }
+        if whiles {
+            // Counts the iterations, for the pullback.
+            self.forward.push(format!("__li{k}.add(0)"));
+            if let Some(f) = &mut self.frame {
+                f.lists.push((format!("__li{k}"), "Int".into()));
+            }
+        }
+        // A `while`'s condition reads the `var`s as they are before each
+        // iteration.
+        let mut cond = String::new();
+        if whiles {
+            let saved = self.locals.clone();
+            for (n, name) in carried.iter().enumerate() {
+                let tensor = self.locals[name].tensor;
+                self.locals.insert(name.clone(), Operand::var(format!("__v{k}_{n}"), tensor));
+            }
+            cond = self.condition(&kids[0])?;
+            self.locals = saved;
         }
         for (n, name) in carried.iter().enumerate() {
             let init = self.locals[name].clone();
@@ -352,7 +380,7 @@ impl Writer<'_> {
             self.forward.push(format!("{} = {}", slots[n].0, o.text()));
             finals.push(o);
         }
-        let frame = self.frame.take().unwrap_or_default();
+        let frame = std::mem::replace(&mut self.frame, outer_frame).unwrap_or_default();
         let body_forward = std::mem::replace(&mut self.forward, outer_forward);
         let body_backward = std::mem::replace(&mut self.backward, outer_backward);
         self.locals = saved_locals;
@@ -364,7 +392,17 @@ impl Writer<'_> {
             self.forward.push(format!("var {list}: List<{ty}> = []"));
         }
         let index_pat = index.clone().unwrap_or_else(|| "_".into());
-        self.forward.push(format!("for {index_pat} in {iter} {{\n{}\n}}", body_forward.join("\n")));
+        let head = if whiles { format!("while {cond}") } else { format!("for {index_pat} in {iter}") };
+        self.forward.push(format!("{head} {{\n{}\n}}", body_forward.join("\n")));
+        if self.frame.is_some() {
+            for (list, ty) in &frame.lists {
+                self.record(list, format!("List<{ty}>"), None);
+            }
+            for (n, (v, _)) in slots.iter().enumerate() {
+                let ty = self.ty(inits[n].tensor);
+                self.record(v, ty, Some(inits[n].tensor));
+            }
+        }
         // The pullback's loop.
         let j = format!("__j{k}");
         let count = frame.lists.first().map(|(l, _)| l.clone());
@@ -396,7 +434,9 @@ impl Writer<'_> {
         // Written reversed: the loop's pullback, then the initial values'.
         for (n, (v, _)) in slots.iter().enumerate() {
             self.add(&inits[n].clone(), Self::adj(v));
-            self.vars.push((v.clone(), inits[n].tensor));
+            if self.frame.is_none() {
+                self.vars.push((v.clone(), inits[n].tensor));
+            }
             self.locals.insert(carried[n].clone(), Operand::var(v.clone(), inits[n].tensor));
         }
         self.backward.push(back.join("\n"));
@@ -725,17 +765,26 @@ impl Writer<'_> {
         if matches!(name, "sum" | "mean") && !args.is_empty() || matches!(name, "softmax" | "max" | "min") {
             return self.along(&a, name, args, at);
         }
+        if matches!(name, "reshaped" | "transposed" | "slice") {
+            return self.layout(&a, name, args, at);
+        }
         if !args.is_empty() {
             return Err((at, format!("`.{name}()` with arguments is not differentiated yet")));
         }
         let ta = a.text().to_string();
+        if name == "contiguous" {
+            let r = self.temp(format!("{ta}.contiguous()"), true, at)?;
+            let dr = Self::adj(&r.text);
+            self.add(&a, dr);
+            return Ok(r);
+        }
         let scalar = name == "item";
         if !matches!(name, "sum" | "mean" | "item" | "relu" | "exp" | "log" | "tanh" | "sqrt" | "neg") {
             return Err((
                 at,
                 format!(
                     "`.{name}()` is not differentiated (sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, \
-                     neg and matmul are)"
+                     neg, matmul, reshaped, transposed, slice and contiguous are)"
                 ),
             ));
         }
@@ -752,6 +801,48 @@ impl Writer<'_> {
             "sqrt" => self.add(&a, format!("{dr} / ({tr} + {tr})")),
             _ => self.sub(&a, dr),
         }
+        Ok(r)
+    }
+
+    /// Methods that move elements without changing them: `reshaped`,
+    /// `transposed` and `slice`. Their arguments are constants, or values
+    /// the forward pass computed; the adjoint is moved back the other way.
+    fn layout(&mut self, a: &Operand, name: &str, args: &[SyntaxNode], at: TextRange) -> Result<Operand, Fail> {
+        let mut values = Vec::new();
+        for arg in args {
+            if arg.children().any(|c| c.kind() == SyntaxKind::NAME) {
+                return Err((arg.text_range(), format!("`.{name}()` takes its arguments by position here")));
+            }
+            let Some(value) = arg.children().last() else { return Err((at, "an empty argument".into())) };
+            values.push(self.condition(&value)?);
+        }
+        let ta = a.text().to_string();
+        let wanted = match name {
+            "reshaped" => 1,
+            "slice" => 3,
+            _ => values.len().min(2),
+        };
+        if values.len() != wanted || (name == "transposed" && values.len() == 1) {
+            return Err((
+                at,
+                format!("`.{name}()` needs {} arguments here", if name == "transposed" { 2 } else { wanted }),
+            ));
+        }
+        let (forward, back) = match name {
+            "reshaped" => (format!("{ta}.reshaped({})", values[0]), format!("{{d}}.reshaped({ta}.shape)")),
+            "transposed" if values.is_empty() => (format!("{ta}.transposed()"), "{d}.transposed()".to_string()),
+            "transposed" => (
+                format!("{ta}.transposed({}, {})", values[0], values[1]),
+                format!("{{d}}.transposed({}, {})", values[0], values[1]),
+            ),
+            _ => (
+                format!("{ta}.slice({}, {}, {})", values[0], values[1], values[2]),
+                format!("{{d}}.placedIn({ta}.shape, {}, {})", values[0], values[1]),
+            ),
+        };
+        let r = self.temp(forward, true, at)?;
+        let dr = Self::adj(&r.text);
+        self.add(a, back.replace("{d}", &dr));
         Ok(r)
     }
 

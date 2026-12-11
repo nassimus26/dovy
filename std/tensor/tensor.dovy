@@ -274,6 +274,33 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return Tensor(data, d, steps, start + from * steps[a], kind)
     }
 
+    // The gradient of `slice(along, from, ...)` for an input of `shape`:
+    // this tensor where the slice was, and zeros around it.
+    pub fun placedIn(shape: List<Int>, along: Int, from: Int): Tensor<T> {
+        let a = if along < 0 { along + shape.count } else { along }
+        let c = contiguous().toList()
+        var out = repeated(kind.zero, product(shape))
+        let span = dims[a]
+        var outer = 1
+        for i in 0..<a {
+            outer *= shape[i]
+        }
+        var inner = 1
+        for i in a + 1..<shape.count {
+            inner *= shape[i]
+        }
+        for o in 0..<outer {
+            for k in 0..<span {
+                let to = (o * shape[a] + from + k) * inner
+                let at = (o * span + k) * inner
+                for i in 0..<inner {
+                    out[to + i] = c[at + i]
+                }
+            }
+        }
+        return Tensor(out, shape, rowMajor(shape), 0, kind)
+    }
+
     // Row `i` of the first axis, with one dimension less. A view.
     pub fun row(i: Int): Tensor<T> {
         if rank == 0 or i < 0 or i >= dims[0] {
