@@ -674,6 +674,7 @@ impl<'a> BodyCk<'a> {
         }
         let diags_before = ck.cx.diags.len();
 
+        let lazy_init = matches!(source, Source::Lazy { .. });
         match source {
             Source::Fun { node, .. } => ck.fun_body(&node),
             Source::Script { node, stmts, .. } => ck.script_body(&node, &stmts),
@@ -707,6 +708,7 @@ impl<'a> BodyCk<'a> {
                         Some(t) => ck.expr(&expr, Expect::Ty(t)),
                         None => ck.expr(&expr, Expect::Infer),
                     };
+                    let root = if lazy_init { ck.travelling_key(root, &expr, func) } else { root };
                     ck.finish_inferred(root);
                     ck.body.root = Some(root);
                 }
