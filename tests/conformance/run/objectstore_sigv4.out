@@ -4,3 +4,5 @@ backups/db1/tables/12-34.sst
 a%20b/%C3%BCn%C3%AFcode
 20150830T123600Z
 false
+object store: `https://example.com/a` is not an s3:// URL
+object store: `s3:///key` names no bucket
