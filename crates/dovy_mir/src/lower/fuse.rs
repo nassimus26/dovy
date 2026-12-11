@@ -101,10 +101,11 @@ impl FnLower<'_, '_> {
         }
         // Counting what the stages leave builds no list, whatever the
         // elements are.
-        if matches!(end, End::Len | End::Count(_))
-            && let Some(v) = self.counted(e, source, &stages, end)
-        {
-            return Some(v);
+        if matches!(end, End::Len | End::Count(_)) {
+            let inner_first: Vec<Stage> = stages.iter().rev().copied().collect();
+            if let Some(v) = self.counted(e, source, &inner_first, end) {
+                return Some(v);
+            }
         }
         if matches!(end, End::Len) {
             return None;
@@ -126,7 +127,12 @@ impl FnLower<'_, '_> {
             })
             .collect();
         if !lambdas.iter().all(|&f| self.pure_lambda(f)) {
-            return None;
+            // Lambdas that call the quiet methods of `String` (see
+            // `counted`) still build their list in one loop.
+            return match end {
+                End::Collect => self.counted(e, source, &stages, end),
+                _ => None,
+            };
         }
         // The parts that can fail: with two or more, which failure ends
         // the chain depends on the order.
@@ -158,7 +164,12 @@ impl FnLower<'_, '_> {
             tys.push(self.ty(*body));
         }
         if !tys.into_iter().all(|t| plain(self, t)) {
-            return None;
+            // A list of strings or other references is built in one loop
+            // too, each element kept only if it goes into the list.
+            return match end {
+                End::Collect => self.counted(e, source, &stages, end),
+                _ => None,
+            };
         }
         for &f in &lambdas {
             self.give_lambda_locals(f);
@@ -340,12 +351,16 @@ impl FnLower<'_, '_> {
     /// `countWhere`, as one loop that builds no list, for elements of any
     /// type: strings and other references included (chapter 28.5).
     ///
-    /// `stages` are outermost first. Each lambda only computes or calls
+    /// `stages` are innermost first. Each lambda only computes or calls
     /// the string methods that neither change anything nor fail, and at
     /// most one part can fail, so one loop does what the stages do one
     /// after the other. What a `map` gives is held until its element is
     /// done, then released: each holder is zero outside an element's turn,
     /// so a failure in the loop releases exactly what is held.
+    ///
+    /// A chain that ends in `map` or `filter` builds its list the same
+    /// way: what the last `map` gave moves into the list, and an element
+    /// that only passed filters gets a reference of the list's own.
     fn counted(&mut self, e: ExprId, source: ExprId, stages: &[Stage], end: End) -> Option<Val> {
         let last = match end {
             End::Count(f) => Some(f),
@@ -387,7 +402,7 @@ impl FnLower<'_, '_> {
         let n = self.list_len(Operand::Copy(Place::local(block, MTy::Ptr)));
         // What each `map` gives, innermost first.
         let mut holders: Vec<(Place, Ty)> = Vec::new();
-        for s in stages.iter().rev() {
+        for s in stages {
             if let Stage::Map(f) = s {
                 let ty = self.ty(self.lambda_body(*f));
                 let m = self.l.mty(ty)?;
@@ -400,6 +415,18 @@ impl FnLower<'_, '_> {
         let acc = self.temp(MTy::I64);
         let zero = self.int(0, MTy::I64);
         self.assign(acc, Rvalue::Use(zero));
+        // The list a collecting chain builds, with room for every element.
+        let out = match end {
+            End::Collect => {
+                let slot = self.temp(MTy::Ptr);
+                let null = self.int(0, MTy::Ptr);
+                self.assign(slot, Rvalue::Use(null));
+                self.reserve_op(Operand::Addr(slot), self.ty(e), n);
+                self.own(Val::Op(Operand::Copy(slot)), self.ty(e));
+                Some(slot)
+            }
+            _ => None,
+        };
         let i = self.temp(MTy::I64);
         let zero = self.int(0, MTy::I64);
         self.assign(i, Rvalue::Use(zero));
@@ -412,7 +439,9 @@ impl FnLower<'_, '_> {
         self.poll();
         let mut current = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), Operand::Copy(i), elem)?;
         let mut held = holders.iter();
-        let tests = stages.iter().rev().copied().chain(last.map(Stage::Filter));
+        // The type of `current`, and whether a holder owns it.
+        let (mut current_ty, mut owned) = (elem, false);
+        let tests = stages.iter().copied().chain(last.map(Stage::Filter));
         for stage in tests {
             self.open_temps();
             match stage {
@@ -423,6 +452,7 @@ impl FnLower<'_, '_> {
                     self.store(t, v);
                     self.close_temps();
                     current = t;
+                    (current_ty, owned) = (ty, true);
                 }
                 Stage::Filter(f) => {
                     let keep = self.lend(f, current);
@@ -435,9 +465,33 @@ impl FnLower<'_, '_> {
                 }
             }
         }
-        // At most the list's length: it cannot leave `Int`.
-        let one = self.int(1, MTy::I64);
-        self.assign(acc, Rvalue::Bin(BinOp::AddWrap, num, Operand::Copy(acc), one, site));
+        match out {
+            Some(slot) => {
+                let block = self.ptr_local(Operand::Copy(slot));
+                let len = Place { base: crate::Base::Deref(block), offset: crate::LIST_LEN, ty: MTy::I64 };
+                let at = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
+                if let Some(place) = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), at, current_ty) {
+                    if owned {
+                        // Moved: the holder has nothing left to release.
+                        self.store(place, super::rc::at(current));
+                        self.zero(current);
+                    } else {
+                        // Read once, so that the reference counted is the
+                        // one stored.
+                        let t = self.temp(current.ty);
+                        self.store(t, super::rc::at(current));
+                        self.retain(super::rc::at(t), current_ty);
+                        self.store(place, super::rc::at(t));
+                    }
+                }
+                self.bump_len(len, at, 1);
+            }
+            None => {
+                // At most the list's length: it cannot leave `Int`.
+                let one = self.int(1, MTy::I64);
+                self.assign(acc, Rvalue::Bin(BinOp::AddWrap, num, Operand::Copy(acc), one, site));
+            }
+        }
         self.term_to(Terminator::Goto(next), next);
         for (t, ty) in holders {
             if self.l.managed(ty) {
@@ -448,8 +502,7 @@ impl FnLower<'_, '_> {
         let one = self.int(1, MTy::I64);
         self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
         self.term_to(Terminator::Goto(head), exit);
-        let _ = e;
-        Some(Val::Op(Operand::Copy(acc)))
+        Some(Val::Op(Operand::Copy(out.unwrap_or(acc))))
     }
 
     /// The body of the lambda `f` written here, its one parameter reading
