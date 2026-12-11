@@ -315,3 +315,40 @@ test "a split waits while a transaction holds intents in the part that moves" {
     assert soon { (r.dbs[1].split(2, ck("k")).ok() ?? null) != null }
     stop(r)
 }
+
+test "a range that grows past the row limit splits by itself" {
+    let a = cluster.join(ClusterConfig(name = "grow-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "grow-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "grow-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread([], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        let dir = ".dovy-build/cluster-test-grow-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1), splitAbove = 40, splitEvery = Duration(100000000)).must())
+    }
+    assert soon { dbs.any({ it.leads(1) }) }
+    let db0 = dbs[0]
+    for batch in 0..<4 {
+        _ = db0.transact<Unit> { t ->
+            for i in 0..<25 {
+                t.put(ck("k${100 + batch * 25 + i}"), ck("v"))
+            }
+            Ok(Unit)
+        }.must()
+    }
+    // 100 rows: split into ranges of at most 40.
+    assert soon { dbs.all({ it.layout().ranges.count >= 3 }) }
+    // A scan that meets a split while the layout settles runs again.
+    assert soon { (dbs[2].begin().scan(Bytes.empty()).ok()?.count ?? 0) == 100 }
+    for db in dbs {
+        db.close()
+    }
+    for n in nodes {
+        n.close()
+    }
+}
