@@ -973,8 +973,19 @@ pub shared class ClusterDatabase(
                 continue
             }
             let def = layout().range(range) ?? continue
-            let at = busySplitKey(def, keys) ?? continue
-            _ = split(range, at)
+            // A hot key's two cuts: the second lies in the range the
+            // first one made.
+            var target = range
+            for at in busySplitKeys(def, keys) {
+                var made: Int? = null
+                match split(target, at) {
+                    Ok(v) -> {
+                        made = v
+                    }
+                    Err(_) -> {}
+                }
+                target = made ?? break
+            }
         }
     }
 

@@ -959,3 +959,61 @@ test "the records of decided transactions are forgotten after keepRecords, on ev
     assert cv(r.dbs[1], "zebra9") == "2"
     stop(r)
 }
+
+test "a range busy on one key gives that key a range of its own" {
+    let a = cluster.join(ClusterConfig(name = "hot-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "hot-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "hot-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread([], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        let dir = ".dovy-build/cluster-test-hot-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1), splitEvery = Duration(300000000), splitLoad = 40).must())
+    }
+    assert soon { dbs.any({ it.leads(1) }) }
+    let first = dbs[0]
+    _ = first.transact<Unit> { t ->
+        for n in 0..<20 {
+            t.put(ck("k${n + 10}"), ck("v$n"))
+        }
+        Ok(Unit)
+    }.must()
+    // Nearly every read names k15; a middle key would be k15 too, and a
+    // split there would leave it as busy as before.
+    let hot = ck("k15")
+    var n = 0
+    let started = __wallNanos()
+    while dbs[1].layout().ranges.count < 3 and __wallNanos() - started < 15000000000 {
+        let key = if n % 10 == 9 { "k${n % 20 + 10}" } else { "k15" }
+        let t = dbs[1].begin()
+        let got = t.get(ck(key))
+        t.rollback()
+        match got {
+            Ok(_) -> {}
+            Err(e) -> {
+                assert e.sqlState == "40001"
+            }
+        }
+        n += 1
+    }
+    let l = dbs[1].layout()
+    assert l.ranges.count >= 3
+    let own = l.rangeOf(hot)
+    assert compareKeys(own.start, hot) == 0
+    let after = ByteBuffer()
+    after.addBytes(hot)
+    after.add(u8(0))
+    assert own.holds(hot) and not own.holds(after.toBytes()) and not own.holds(ck("k14"))
+    for k in 0..<20 {
+        assert soon { cv(dbs[2], "k${k + 10}") == "v$k" }
+    }
+    for i in 0..2 {
+        dbs[i].close()
+        nodes[i].close()
+    }
+}

@@ -23,7 +23,7 @@ let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?
 - **The first layout matters only once.** After the first start, each node reads its ranges from its own logs, and the layout others learn comes from the ranges' agreed entries (splits, moves, replica changes), newest generation first.
 - **A node with no ranges is a gateway.** It takes transactions and SQL sessions and sends each read and each commit to the ranges' leaders.
 
-`start` also takes the knobs for log compaction (`keepEntries`, `compactEvery`), for automatic splits (`splitAbove` rows, `splitLoad` requests a second, looked at every `splitEvery`), for intent resolution (`resolveAfter`) and for the time a commit waits for a majority (`commitTimeout`).
+`start` also takes the knobs for log compaction (`keepEntries`, `compactEvery`), for automatic splits (`splitAbove` rows, `splitLoad` requests a second, looked at every `splitEvery`); a busy range is split at the middle of the keys its leader was asked for, or, when more than half of them name one key, just before and just after that key, so the hot key has a range of its own that `rebalance(by: Balance.Load)` can move, for intent resolution (`resolveAfter`) and for the time a commit waits for a majority (`commitTimeout`).
 
 ## Transactions and SQL
 
