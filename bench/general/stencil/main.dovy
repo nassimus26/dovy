@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// stencil: twenty passes of a five-point average over a SIZE by SIZE grid
+// of f64 kept as a list of rows, written into a second grid, the two
+// swapped after each pass; then the sum of the grid and its middle cell.
+// Reads and writes through two indices, the shape of code that keeps a
+// table as a list of lists.
+
+const SIZE: Int = 20
+
+fun main() {
+    let n = SIZE
+    var grid: List<List<f64>> = []
+    var next: List<List<f64>> = []
+    for i in 0..<n {
+        var row: List<f64> = []
+        var blank: List<f64> = []
+        for j in 0..<n {
+            row.add(f64((i * 31 + j * 17) % 10))
+            blank.add(0.0)
+        }
+        grid.add(row)
+        next.add(blank)
+    }
+    for step in 0..<20 {
+        for i in 1..<n - 1 {
+            for j in 1..<n - 1 {
+                next[i][j] = (grid[i - 1][j] + grid[i + 1][j] + grid[i][j - 1] + grid[i][j + 1] + grid[i][j]) * 0.2
+            }
+        }
+        let t = grid
+        grid = next
+        next = t
+    }
+    var sum = 0.0
+    for row in grid {
+        for v in row {
+            sum += v
+        }
+    }
+    print(sum)
+    print(grid[n / 2][n / 2])
+}

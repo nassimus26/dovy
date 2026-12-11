@@ -1,0 +1,163 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A list that is an element of a list is changed where it is (4.3).
+
+class Board(pub var cells: List<List<Int>>)
+
+value Layers(pub names: List<List<String>>)
+
+fun total(rows: List<List<Int>>): Int {
+    var sum = 0
+    for i in 0..<rows.count {
+        for j in 0..<rows[i].count {
+            sum += rows[i][j]
+        }
+    }
+    return sum
+}
+
+fun shared() {
+    var grid: List<List<Int>> = [[1, 2, 3], [4, 5, 6]]
+    let before = grid
+    let first = grid[0]
+    grid[0][1] = 20
+    grid[1].add(7)
+    print("${grid[0][1]} ${grid[1].count} ${total(grid)}")
+    // The lists that shared the blocks keep what they had.
+    print("${before[0][1]} ${before[1].count} ${first[1]} ${total(before)}")
+}
+
+fun neighbours() {
+    // Lists of neighbours, grown one by one.
+    var next: List<List<Int>> = []
+    for i in 0..<5 {
+        next.add([])
+    }
+    for i in 0..<20 {
+        next[i % 5].add(i)
+        next[(i * 3) % 5].add(-i)
+    }
+    print("${next[0].count} ${next[4].count} ${total(next)} ${next[2][3]}")
+    next[1].removeLast()
+    next[2].clear()
+    print("${next[1].count} ${next[2].count}")
+}
+
+fun deep() {
+    // Three deep, with elements that hold references.
+    var cube: List<List<List<String>>> = [[["a", "b"], ["c"]], [["d"]]]
+    let kept = cube[0]
+    cube[0][1].add("e")
+    cube[0][0][1] = "B"
+    cube[1][0][0] = cube[0][0][0] + cube[0][1][1]
+    print("${cube[0][0][1]} ${cube[0][1].count} ${cube[1][0][0]} ${kept[0][1]} ${kept[1].count}")
+}
+
+fun fields() {
+    // Through a field of an object and of a value.
+    let board = Board([[0, 0], [0, 0]])
+    let seen = board.cells
+    board.cells[1][0] = 9
+    board.cells[0].add(4)
+    print("${board.cells[1][0]} ${board.cells[0].count} ${seen[1][0]} ${seen[0].count}")
+    var layers = Layers([["x"], []])
+    layers.names[1].add("y")
+    layers.names[0][0] = "z"
+    print("${layers.names[0][0]} ${layers.names[1][0]}")
+}
+
+fun order() {
+    // The arguments come first, then the element is found.
+    var rows: List<List<Int>> = [[1], [2]]
+    rows[0].add(rows[1][0] + rows[0][0])
+    rows[1][0] = rows[0].count
+    print("${rows[0][1]} ${rows[1][0]}")
+    let outside = catchFailure { rows[2][0] = 1 }
+    print(outside.ok() == null)
+    let inside = catchFailure { rows[1][5] = 1 }
+    print(inside.ok() == null)
+    print("${rows[0].count} ${rows[1].count} ${total(rows)}")
+}
+
+fun relax(a: List<List<Int>>, from: List<List<Int>>, rows: Int, step: Int): List<List<Int>> {
+    var b = from
+    for i in 1..<rows {
+        for j in 1..<5 {
+            b[i][j] = (a[i - 1][j] + a[i + 1][j] + a[i][j - 1] + a[i][j + 1] + b[i][j]) / 2 + step
+        }
+    }
+    return b
+}
+
+fun loops() {
+    // In loops, with rows that other lists share.
+    var a: List<List<Int>> = []
+    for i in 0..<4 {
+        var row: List<Int> = []
+        for j in 0..<6 {
+            row.add(i * j)
+        }
+        a.add(row)
+    }
+    var b = a
+    for step in 0..<3 {
+        for i in 1..<3 {
+            for j in 1..<5 {
+                b[i][j] = (a[i - 1][j] + a[i + 1][j] + a[i][j - 1] + a[i][j + 1] + b[i][j]) / 2 + step
+            }
+        }
+        let t = a
+        a = b
+        b = t
+    }
+    print("${total(a)} ${total(b)} ${a[2][3]} ${b[1][4]}")
+    let c = relax(a, b, 3, 1)
+    print("${total(c)} ${total(a)} ${total(b)} ${c[2][4]}")
+    // A row past the end fails as written, and a column past it too.
+    let rows = catchFailure { relax(a, b, 4, 1).count }
+    print(rows.ok() == null)
+    var short = a
+    short[2] = [1, 2, 3]
+    let columns = catchFailure { relax(short, b, 3, 1).count }
+    print(columns.ok() == null)
+    // No turn to run: nothing is read.
+    print(total(relax(a, b, 1, 1)) == total(b))
+}
+
+fun running() {
+    var same: List<List<Int>> = [[1, 2, 3, 4, 5, 6]]
+    for j in 1..<6 {
+        same[0][j] = same[0][j - 1] + same[0][j]
+    }
+    print(same[0][5])
+
+}
+
+fun table(n: Int): List<List<Int>> {
+    var t: List<List<Int>> = []
+    for i in 0..<n {
+        t.add([])
+        for j in 0..<n {
+            t[i].add(i * j)
+        }
+    }
+    t[1][1] = 100
+    return t
+}
+
+fun atCompileTime() {
+    let t = comptime { table(3) }
+    print("${t[1][1]} ${t[2][2]} ${t[2].count}")
+}
+
+fun main() {
+    shared()
+    neighbours()
+    deep()
+    fields()
+    order()
+    loops()
+    running()
+    atCompileTime()
+}

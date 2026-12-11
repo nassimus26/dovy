@@ -183,6 +183,163 @@ impl FnLower<'_, '_> {
         Some(at(t))
     }
 
+    /// Whether `e` only reads variables and computes: evaluating it runs
+    /// no other code, so nothing a caller has read changes meanwhile.
+    fn quiet_index(&self, e: ExprId) -> bool {
+        match &self.body.expr(e).kind {
+            hir::ExprKind::Lit(_) | hir::ExprKind::Local(_) => true,
+            hir::ExprKind::Unary(_, a) => self.quiet_index(*a),
+            hir::ExprKind::Cast { value, .. } => self.quiet_index(*value),
+            hir::ExprKind::Binary(_, a, b) => self.quiet_index(*a) && self.quiet_index(*b),
+            _ => false,
+        }
+    }
+
+    /// The parts of `e` when it is `r.get(i)` on a list, by the member
+    /// the compiler writes itself.
+    fn list_get(&self, e: ExprId) -> Option<(ExprId, ExprId)> {
+        let hir::ExprKind::Call { func, receiver: Some(r), ref args, ref defaults, .. } = self.body.expr(e).kind else {
+            return None;
+        };
+        let def = self.l.hir.func(func);
+        let on_list = matches!(def.kind, hir::FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
+        let plain = on_list && defaults.is_empty() && args.len() == 1 && def.name.rsplit('.').next() == Some("get");
+        let ours = def.body.as_ref().is_some_and(|b| b.root.is_some_and(|root| super::is_intrinsic(b, root)));
+        (plain && ours).then(|| (r, args[0].1))
+    }
+
+    /// Whether `e` is a row of rows, `rows[i]` with `rows` a variable, a
+    /// field of one or such a row itself, and an index that only
+    /// computes: a list read only to read one of its own elements next.
+    fn row(&self, e: ExprId) -> bool {
+        let Some((r, idx)) = self.list_get(e) else { return false };
+        let Some(elem) = self.l.list_elem(self.ty(r)) else { return false };
+        if self.l.list_elem(elem).is_none() || !self.quiet_index(idx) {
+            return false;
+        }
+        self.row(r) || self.row_holder(r)
+    }
+
+    fn row_holder(&self, e: ExprId) -> bool {
+        match self.body.expr(e).kind {
+            hir::ExprKind::Local(_) => true,
+            hir::ExprKind::Field { base, .. } => self.row_holder(base),
+            _ => false,
+        }
+    }
+
+    /// Whether `e` is `rows[i][j]`, an element of a row of
+    /// [`Self::row`], with an index that only computes.
+    pub(super) fn row_element(&self, e: ExprId) -> bool {
+        self.list_get(e).is_some_and(|(r, idx)| self.row(r) && self.quiet_index(idx))
+    }
+
+    /// The row whose count `e` reads, when it is `rows[i].count`.
+    pub(super) fn row_count(&self, e: ExprId) -> Option<ExprId> {
+        let hir::ExprKind::Call { func, receiver: Some(r), ref args, .. } = self.body.expr(e).kind else {
+            return None;
+        };
+        let def = self.l.hir.func(func);
+        let on_list = matches!(def.kind, hir::FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
+        let ours = def.body.as_ref().is_some_and(|b| b.root.is_some_and(|root| super::is_intrinsic(b, root)));
+        (on_list && ours && args.is_empty() && def.name.rsplit('.').next() == Some("count") && self.row(r)).then_some(r)
+    }
+
+    /// `rows[i].count`: the row is lent for the reading.
+    pub(super) fn count_in_row(&mut self, r: ExprId) -> Option<Val> {
+        let row = self.lend_row(r)?;
+        let n = self.list_len(row);
+        Some(Val::Op(n))
+    }
+
+    /// The row `e` of [`Self::row`], checked and lent: nothing runs
+    /// between this reading and the reading of its element, so the row
+    /// needs no reference of its own (chapter 10.4).
+    pub(super) fn lend_row(&mut self, e: ExprId) -> Option<Operand> {
+        let (r, idx) = self.list_get(e)?;
+        let elem = self.l.list_elem(self.ty(r))?;
+        let list = if self.row(r) {
+            self.lend_row(r)?
+        } else {
+            let list = self.expr(r);
+            self.op(list, MTy::Ptr)
+        };
+        let index = self.expr(idx);
+        let index = self.op(index, MTy::I64);
+        self.check_index(list, index);
+        let place = self.elem_place(list, index, elem)?;
+        let t = self.temp(MTy::Ptr);
+        self.store(t, at(place));
+        Some(Operand::Copy(t))
+    }
+
+    /// `rows[i][j]` of [`Self::row_element`]: the row is lent, and the
+    /// element is read as any element is.
+    pub(super) fn get_in_row(&mut self, e: ExprId) -> Option<Val> {
+        let (r, idx) = self.list_get(e)?;
+        let elem = self.l.list_elem(self.ty(r))?;
+        let row = self.lend_row(r)?;
+        let index = self.expr(idx);
+        let index = self.op(index, MTy::I64);
+        self.check_index(row, index);
+        let Some(place) = self.elem_place(row, index, elem) else { return Some(Val::None) };
+        // Read once into a temporary, which owns what it counts.
+        let t = self.temp(place.ty);
+        self.store(t, at(place));
+        if self.l.managed(elem) {
+            self.retain(at(t), elem);
+        }
+        Some(self.own(at(t), elem))
+    }
+
+    /// The path to `e` when it is a list that is an element of a list,
+    /// `rows[i]` or deeper, from a variable or a field: the lists from
+    /// the outermost in, each with its index. A `mut fun` called on it
+    /// changes the element where it is (chapter 4.3).
+    pub(super) fn element_path(&self, e: ExprId) -> Option<Vec<(ExprId, ExprId)>> {
+        let mut path = Vec::new();
+        let mut at = e;
+        while let Some((r, idx)) = self.list_get(at) {
+            self.l.list_elem(self.ty(at))?;
+            path.push((r, idx));
+            at = r;
+        }
+        let rooted = matches!(self.body.expr(at).kind, hir::ExprKind::Local(_) | hir::ExprKind::Field { .. });
+        if path.is_empty() || !rooted {
+            return None;
+        }
+        path.reverse();
+        Some(path)
+    }
+
+    /// The indices of `path`, evaluated in order, each kept in a
+    /// temporary.
+    pub(super) fn path_indices(&mut self, path: &[(ExprId, ExprId)]) -> Vec<Operand> {
+        path.iter()
+            .map(|&(_, idx)| {
+                let v = self.expr(idx);
+                let v = self.op(v, MTy::I64);
+                self.compute(MTy::I64, Rvalue::Use(v))
+            })
+            .collect()
+    }
+
+    /// The address of the element `path` leads to, for a callee that
+    /// changes it: each list on the way is checked and made its block's
+    /// only user, as a write to it does. Nothing else may run between
+    /// this and the call.
+    pub(super) fn path_slot(&mut self, path: &[(ExprId, ExprId)], indices: &[Operand]) -> Option<Operand> {
+        let mut p = self.place(path[0].0)?;
+        for (&(list, _), &index) in path.iter().zip(indices) {
+            let lt = self.ty(list);
+            let elem = self.l.list_elem(lt)?;
+            self.check_index(Operand::Copy(p), index);
+            self.reserve(Operand::Addr(p), lt, 0);
+            p = self.elem_place(Operand::Copy(p), index, elem)?;
+        }
+        Some(Operand::Addr(p))
+    }
+
     /// The body of a `List` member declared `= intrinsic()`.
     pub(super) fn intrinsic(&mut self, name: &str) {
         let (self_index, _) =
@@ -264,6 +421,14 @@ impl FnLower<'_, '_> {
                     let value = at(param(self, 1));
                     self.replace(place, value, elem);
                 }
+                Val::None
+            }
+            // `strings.__sortStrings()`: the strings change places in the
+            // list's own block, so no count changes (10.4).
+            "__sortStrings" => {
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::SortStrs), args: vec![p] });
                 Val::None
             }
             // `pairs.__setSecond(i, v)`: the second component of a pair
@@ -503,7 +668,7 @@ impl FnLower<'_, '_> {
 
     /// Make the list at the address `slot` unique, with room for `extra`
     /// more elements.
-    fn reserve(&mut self, slot: Operand, lt: Ty, extra: i64) {
+    pub(super) fn reserve(&mut self, slot: Operand, lt: Ty, extra: i64) {
         let extra = self.int(extra, MTy::Ptr);
         self.reserve_op(slot, lt, extra);
     }

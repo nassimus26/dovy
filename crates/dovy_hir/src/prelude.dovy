@@ -133,6 +133,10 @@ pub value List<T>() : MutableIndexed<T> {
     /// which leaves the first component where it is (`Map`, 28.3).
     pub mut fun __setSecond<S>(index: Int, second: S): Unit = intrinsic()
 
+    /// For a list of strings: sorts it by the strings' bytes, where it
+    /// is (`sorted`, 10.4).
+    pub mut fun __sortStrings(): Unit = intrinsic()
+
     /// Adds at the end, in amortized constant time.
     pub mut fun add(element: T): Unit = intrinsic()
 
@@ -536,6 +540,12 @@ pub value List<T>() : MutableIndexed<T> {
 fun __mergeSortOrd<T: Ord>(list: List<T>): List<T> {
     if __sameType<T, Int>() and list.count >= 256 {
         return __as<List<Int>, List<T>>(__radixSort(__as<List<T>, List<Int>>(list)))
+    }
+    // Strings change places in the list's block: no string is counted.
+    if __sameType<T, String>() {
+        var strings = __as<List<T>, List<String>>(list)
+        strings.__sortStrings()
+        return __as<List<String>, List<T>>(strings)
     }
     let n = list.count
     var src = list
