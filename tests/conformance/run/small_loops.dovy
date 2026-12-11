@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A counting loop whose integers are made of its variable, of variables
+// it does not change and of literals is tested once before it runs: when
+// those are small enough for no operation to leave `Int`, it runs without
+// overflow checks (chapter 27.4). Otherwise it runs as written, and fails
+// where the program says.
+
+fun weight(i: Int, j: Int): f64 = f64((i + j) * (i + j + 1) / 2 + i + 1)
+
+fun half(x: Int): Int = x / 2
+
+fun scale(x: f64, k: Int): f64 = x * f64(k * k - half(k))
+
+// The loop the compiler writes twice.
+fun weighed(v: List<f64>, i: Int): f64 {
+    var sum = 0.0
+    var j = 0
+    while j < v.count {
+        sum += weight(i, j) * v[j]
+        j += 1
+    }
+    return sum
+}
+
+// The same sum by a loop it leaves alone.
+fun weighedPlain(v: List<f64>, i: Int): f64 {
+    var sum = 0.0
+    for j in 0..<v.count {
+        sum += weight(i, j) * v[j]
+    }
+    return sum
+}
+
+// Its own variables, a literal end, a start that is not zero.
+fun squares(from: Int, step: Int): f64 {
+    var sum = 0.0
+    var last = 0.0
+    var j = from
+    while j < 1000 {
+        let k = j * step - 7
+        let x = scale(1.5, k) + f64(k % 9)
+        sum += x
+        last = x - f64(j * j * j)
+        j += 1
+    }
+    return sum + last
+}
+
+fun squaresPlain(from: Int, step: Int): f64 {
+    var sum = 0.0
+    var last = 0.0
+    for j in from..<1000 {
+        let k = j * step - 7
+        let x = scale(1.5, k) + f64(k % 9)
+        sum += x
+        last = x - f64(j * j * j)
+    }
+    return sum + last
+}
+
+fun show(r: Result<f64, Failure>): String = match r {
+    Ok(v) -> "$v"
+    Err(_) -> "failed"
+}
+
+fun lists(): String {
+    var v: List<f64> = []
+    for k in 0..<300 {
+        v.add(1.0 / f64(k + 1))
+    }
+    var same = 0
+    // Small, at the edge of small, far too big, and big enough to fail.
+    let starts = [0, 7, 12345, 536870911, 536870912, 2147483647, 2147483648, 1099511627776, 3037000499,
+        3037000500, 4611686018427387904, -3, -4611686018427387904]
+    var out = ""
+    for i in starts {
+        let a = catchFailure { weighed(v, i) }
+        let b = catchFailure { weighedPlain(v, i) }
+        if show(a) == show(b) { same += 1 }
+        if a.ok() == null { out += " $i fails" }
+    }
+    let none: List<f64> = []
+    return "lists: $same of ${starts.count} the same,$out, empty ${weighed(none, 5)}"
+}
+
+fun counts(): String {
+    var same = 0
+    var out = ""
+    let cases = [(0, 1), (990, 3), (5, 1000), (-50, 2), (1000, 1), (2000, 1), (0, 3037000500), (3, 9223372036854775807),
+        (-2000000, 0), (0, -1048576), (0, 2097152)]
+    for c in cases {
+        let a = catchFailure { squares(c.0, c.1) }
+        let b = catchFailure { squaresPlain(c.0, c.1) }
+        if show(a) == show(b) { same += 1 }
+        if a.ok() == null { out += " (${c.0}, ${c.1}) fails" }
+    }
+    return "counts: $same of ${cases.count} the same,$out"
+}
+
+fun main() {
+    print(lists())
+    print(counts())
+    print(weighed([1.0, 0.5, 0.25], 2))
+    print(squares(995, 2))
+}
