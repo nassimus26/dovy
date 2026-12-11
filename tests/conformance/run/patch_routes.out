@@ -1,0 +1,11 @@
+200 {"id":1,"title":"write the docs","done":true,"note":null}
+200 {"id":1,"title":"ship it","done":true,"note":null}
+422 $.title: length must be at least 1
+422 operation 0: the test of `/done` failed
+404 not found
+ship it
+[application/merge-patch+json, application/json-patch+json, application/json]
+true
+true none true
+refused: $.id: the key of a row cannot be patched
+refused: no row

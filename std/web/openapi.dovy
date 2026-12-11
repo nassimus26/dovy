@@ -99,11 +99,54 @@ pub fun openApiParameter<T>(doc: OpenApi, name: String, at: String, required: Bo
     JsonMember("schema", schemaOf<T>(doc)),
 ])
 
-// A request body of JSON.
-pub fun openApiBody<T>(doc: OpenApi): JsonValue = JsonValue.Object([
-    JsonMember("required", JsonValue.Bool(true)),
-    JsonMember("content", JsonValue.Object([JsonMember("application/json", JsonValue.Object([JsonMember("schema", schemaOf<T>(doc))]))])),
-])
+// A request body of JSON. A `Partial<T>` takes a merge patch of `T`
+// (RFC 7396: any of its fields, `null` removing one) or a JSON Patch
+// (RFC 6902), each under its own media type.
+pub fun openApiBody<T>(doc: OpenApi): JsonValue {
+    comptime if T.name == "Partial" {
+        comptime for a in T.typeArgs {
+            let target = schemaOf<a>(doc)
+            let merge = JsonValue.Object([
+                JsonMember("type", JsonValue.Str("object")),
+                JsonMember("description", JsonValue.Str("A JSON Merge Patch (RFC 7396) of ${a.name}: the fields sent replace those of the target, null removes one.")),
+                JsonMember("allOf", JsonValue.Array([target])),
+            ])
+            let ops = JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("items", patchOperation(doc))])
+            return JsonValue.Object([
+                JsonMember("required", JsonValue.Bool(true)),
+                JsonMember("content", JsonValue.Object([
+                    JsonMember("application/merge-patch+json", JsonValue.Object([JsonMember("schema", merge)])),
+                    JsonMember("application/json-patch+json", JsonValue.Object([JsonMember("schema", ops)])),
+                    JsonMember("application/json", JsonValue.Object([JsonMember("schema", JsonValue.Object([JsonMember("oneOf", JsonValue.Array([merge, ops]))]))])),
+                ])),
+            ])
+        }
+    }
+    return JsonValue.Object([
+        JsonMember("required", JsonValue.Bool(true)),
+        JsonMember("content", JsonValue.Object([JsonMember("application/json", JsonValue.Object([JsonMember("schema", schemaOf<T>(doc))]))])),
+    ])
+}
+
+// One operation of a JSON Patch (RFC 6902), defined once.
+fun patchOperation(doc: OpenApi): JsonValue {
+    let ref = JsonValue.Object([JsonMember("\$ref", JsonValue.Str("#/components/schemas/JsonPatchOperation"))])
+    if not doc.claim("JsonPatchOperation") {
+        return ref
+    }
+    let ops = ["add", "remove", "replace", "move", "copy", "test"].map { JsonValue.Str(it) }
+    doc.define("JsonPatchOperation", JsonValue.Object([
+        JsonMember("type", JsonValue.Str("object")),
+        JsonMember("properties", JsonValue.Object([
+            JsonMember("op", JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("enum", JsonValue.Array(ops))])),
+            JsonMember("path", JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("format", JsonValue.Str("json-pointer"))])),
+            JsonMember("from", JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("format", JsonValue.Str("json-pointer"))])),
+            JsonMember("value", JsonValue.Object([])),
+        ])),
+        JsonMember("required", JsonValue.Array([JsonValue.Str("op"), JsonValue.Str("path")])),
+    ]))
+    return ref
+}
 
 // A response with status `status`, and a body of a `T` in JSON or as text.
 pub fun openApiResponseOf<T>(doc: OpenApi, status: String, description: String): JsonMember {

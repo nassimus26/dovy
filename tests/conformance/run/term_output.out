@@ -1,0 +1,41 @@
+false true false
+ESC[1;31malertESC[0m
+ESC[4;38;2;255;128;0;104mxESC[0m
+plain alert 5 6 1
+┌────────┬───────┬───────┐
+│ item   │ count │ note  │
+├────────┼───────┼───────┤
+│ tea    │     3 │  hot  │
+│ cake   │    12 │ sweet │
+│ 日本茶 │     1 │       │
+└────────┴───────┴───────┘
+
++--------+----+-------+
+| tea    | 3  | hot   |
+| cake   | 12 | sweet |
+| 日本茶 | 1  |       |
++--------+----+-------+
+
+item    count  note
+------  -----  -----
+tea     3      hot
+cake    12     sweet
+日本茶  1
+
+copying ░░░░░░░░░░   0% 0/40
+copying █░░░░░░░░░  10% 4/40
+copying ██░░░░░░░░  20% 8/40
+copying ███░░░░░░░  30% 12/40
+copying ████░░░░░░  40% 16/40
+copying █████░░░░░  50% 20/40
+copying ██████░░░░  60% 24/40
+copying ███████░░░  70% 28/40
+copying ████████░░  80% 32/40
+copying █████████░  90% 36/40
+copying ██████████ 100% 40/40
+copying ███░░░░░░░  37% 15/40
+Name? Ann
+City? [Paris] Paris
+Sure? [y/N] true
+Again? [Y/n] true
+More? ended

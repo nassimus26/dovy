@@ -1,23 +1,103 @@
 # Performance
 
-Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This page is about making your own programs fast. The [benchmarks](https://dovy.cc/#benchmarks) show the measured results.
+Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This guide is about making your own programs fast: how to measure, what the compiler does for you, what it tells you, the costs to know, and the traps to avoid. The [benchmarks](https://dovy.cc/#benchmarks) show the measured results.
 
-## Dev and release builds
+The timings on this page were measured on a 4-core cloud container, with release builds; the programs themselves are part of the compiler's test suite and print what is shown.
+
+## Measure first, and measure release builds
 
 | Build | Command | Backend | For |
 |---|---|---|---|
-| Dev | `dovy build`, `dovy run` | Cranelift | Fast compiles, full debug information |
+| Dev | `dovy build`, `dovy run` | Cranelift | Fast compiles, full debug information, extra checks |
 | Release | `dovy build --release` | LLVM | Speed: inlining, vectorization, link-time optimization |
 
-Always measure release builds: `dovy build --release app.dovy -o app` then `time ./app`.
+A dev build can be ten times slower than a release build, so never time one. Build once, then time the binary, so the compile time is not counted:
 
-## Tools for speed
+```text
+dovy build --release app.dovy -o app
+time ./app < typical-input.txt
+```
+
+Run it a few times and take the best: the first run pays for a cold disk cache. Compare against `DOVY_THREADS=1` to see how much parallelism helps, and measure with the input sizes production sees, since a quadratic algorithm hides behind small inputs.
+
+## What the optimizer did: `--explain`
+
+`--explain` writes, by source line, what the optimizer did and what it left: calls inlined, loops vectorized, and the checks, reference-count operations and allocations left inside loops, each with the reason.
+
+```kotlin dovy preview
+fun saxpy(a: f32, x: List<f32>, y: List<f32>): List<f32> {
+    var out = y
+    for i in 0..<x.count {
+        out[i] = a * x[i] + out[i]
+    }
+    return out
+}
+
+fun sumSquares(xs: List<Int>): Int {
+    var sum = 0
+    for x in xs {
+        sum += x * x
+    }
+    return sum
+}
+
+fun main() {
+    var x: List<f32> = []
+    var n: List<Int> = []
+    for i in 0..<1024 {
+        x.add(f32(i))
+        n.add(i)
+    }
+    print(saxpy(2.0, x, x)[10])
+    print(sumSquares(n))
+}
+```
+
+```text
+dovy build --release --explain saxpy.dovy -o saxpy
+What the optimizer did to `f2`, by source line (chapter 27.3).
+5 calls inlined, 3 loops or blocks vectorized.
+Left in loops: 5 checks, 0 reference-count operations, 2 allocations.
+
+f2.dovy:4  in saxpy
+    left in a loop: index check
+f2.dovy:11  in sumSquares
+    left in a loop: overflow check
+f2.dovy:12  in sumSquares
+    left in a loop: overflow check
+f2.dovy:21  in main
+    inlined `List.add<f32>` into `main`
+    left in a loop: list growth, which may allocate (in `List.add<f32>`)
+    left in a loop: overflow check (in `List.add<f32>`)
+f2.dovy:22  in main
+    inlined `List.add<Int>` into `main`
+    left in a loop: list growth, which may allocate (in `List.add<Int>`)
+    left in a loop: overflow check (in `List.add<Int>`)
+f2.dovy:24  in main
+    inlined `saxpy` into `main`
+    inlined `List.get<f32>` into `main`
+f2.dovy:25  in main
+    inlined `sumSquares` into `main`
+(no source line)  in main
+    vectorized: vectorized loop (vectorization width: 4, interleaved count: 1)
+    vectorized: vectorized loop (vectorization width: 4, interleaved count: 2)
+    vectorized: vectorized loop (vectorization width: 2, interleaved count: 2)
+```
+
+Reading it:
+
+- **Vectorized** loops process 2 to 8 elements per instruction. The `saxpy` loop and the integer sum of squares were vectorized.
+- **Left in a loop: overflow check** is the price of integer overflow failing instead of wrapping. In sums, the compiler checks a block of elements at once, so the loop still vectorizes; in other loops it costs a compare and a branch.
+- **Left in a loop: index check** means the compiler could not prove `out[i]` is in range. Loops over `0..<x.count` where only `x` is indexed are proven; here `out` is another list, so its index stays checked.
+- **List growth, which may allocate** in a building loop is expected; it is amortized, each list doubling when full.
+- A floating-point sum (`sum += a[i] * b[i]` over `f64`) is **not** vectorized: floats must be added in the order written, or the result changes. Use `Simd<f64, N>` lanes ([AI and numbers](13-ai-and-numbers.md)) when you accept a different rounding.
+
+## The other build options
 
 | Option | What it does |
 |---|---|
 | `--cpu native` | Uses every instruction of this machine; `x86-64-v3`, `armv9`, `apple-m1` and others name a baseline for the machines you ship to |
 | `--pgo record`, then `--pgo <dir>` | Profile-guided optimization: build a program that records a profile as it runs, then build with that profile |
-| `--explain` | Writes, line by line, what the optimizer did (inlining, vectorization, unrolling) and why it did not |
 | `--size-report` | Lists what the binary contains, by package and function, and what made each part reachable |
 | `--timings` | Says how long each phase of the build took |
 
@@ -27,18 +107,131 @@ dovy build --release --pgo record app.dovy      # the program writes its profile
 dovy build --release --pgo app.pgo app.dovy
 ```
 
+PGO helps most where the hot paths depend on the data (parsers, interpreters, routers), by laying out and inlining for the paths the profile saw. `--cpu native` helps numeric loops most, by letting them use AVX2 or AVX-512; do not use it for binaries you ship to other machines.
+
+## Costs to know
+
+| Operation | Cost |
+|---|---|
+| A `value` (struct) | Inline: no allocation, copied by value. Building a list of 10,000 small values and summing a field took 1 to 2 ms here, against 8 to 13 ms for the same with `class` instances, which are each allocated and counted |
+| `List`, `Map`, `Set` passed or assigned | Free until one side changes it (copy on write); then one copy |
+| A class instance | One allocation and a reference count; counts are removed where ownership does not change |
+| `s += x` on a `String` | **Copies the whole string**: see the trap below |
+| A function call | Usually inlined in release builds; a call through `any Trait` is an indirect call |
+| A fiber (`async`) | About a microsecond to start; parking and waking a few microseconds |
+| A `Channel` send or receive that does not wait | About 20 ns; 65 ns per item between two fibers ([Producers and consumers](21-producer-consumer.md#performance)) |
+| An object lock (`shared class` method) | An uncontended atomic operation; contended, a park |
+| Integer overflow and index checks | A compare and a branch each, often hoisted or vectorized away |
+
+## Trap: building strings with `+=`
+
+Strings are immutable values, and `s += x` makes a new string with a copy of `s`. In a loop, that copies the growing string on every step: time grows with the square of the length. Appending 200,000 short parts took **32 seconds** with `+=`, and **8 milliseconds** with a `StringBuilder`, which grows one buffer in place. Use a builder, or collect the parts in a list and `join` them once:
+
+```kotlin dovy
+value Row(id: Int, name: String, total: Int)
+
+// Builds a CSV report in one buffer: each append adds to the end, so the
+// whole report costs one pass, however many rows it has.
+fun report(rows: List<Row>): String {
+    let out = StringBuilder()
+    _ = out.append("id,name,total\n")
+    for r in rows {
+        _ = out.append("${r.id},${r.name},${r.total}\n")
+    }
+    return out.build()
+}
+
+fun main() {
+    var rows: List<Row> = []
+    for i in 1..50000 {
+        rows.add(Row(i, "customer$i", i * 3 % 1000))
+    }
+    let csv = report(rows)
+    print("${csv.byteCount} bytes")
+    print(csv.split("\n").take(3))
+    // A list of parts and one join is the other linear way.
+    let names = rows.take(5).map { it.name }
+    print(names.join(";"))
+}
+```
+
+```text
+1172302 bytes
+[id,name,total, 1,customer1,3, 2,customer2,6]
+customer1;customer2;customer3;customer4;customer5
+```
+
+A few `+=` on short strings are fine; the trap is a loop whose string keeps growing. An in-place append for strings that only one variable holds is on the compiler's list, after which `+=` in a loop will be linear too.
+
+## Using every core
+
+`parMap` spreads independent work over the cores. Counting the primes below 4,000,000 in 64 chunks with `parMap` took 0.30 s on 4 cores, against 1.09 s with `DOVY_THREADS=1`: 3.7 times faster. The rules that make parallelism pay:
+
+- **Chunks big enough to outweigh starting a fiber**: at least tens of microseconds of work each. Split a million small items into a few hundred chunks, not a million tasks.
+- **More chunks than cores**, so a core that finishes early takes another chunk (the scheduler steals work).
+- **No shared hot spot.** Workers that all update one `shared class` serialize on its lock; return results and combine them, or use a `Counter` ([Thread-safe collections](22-thread-safe-collections.md)).
+- **I/O-bound work scales with fibers, not cores**: `parMap(limit = 50)` for 50 requests in flight.
+
 ## Writing fast code
 
-- **Values are cheap.** A `value` lives inline, with no allocation; `List`, `Map` and `Set` copy on write, so passing them costs nothing until one side changes them.
-- **Reference counting is mostly removed.** The compiler cancels counts that do not change ownership, and moves values instead of copying them. A loop over a list borrows its elements.
-- **Loops vectorize.** Plain loops over lists of numbers compile to SIMD instructions; `--explain` shows which did. For control, `Simd<T, N>` is portable SIMD on every target ([AI and numbers](13-ai-and-numbers.md)).
-- **Pipelines fuse.** `xs.filter { }.map { }.sum()` runs as one loop, without lists in between.
-- **Parallelism is one call away.** `parMap` uses every core, and fibers make waiting free ([Concurrency](09-concurrency.md)).
-- **No pauses.** There is no garbage collector, so latency does not jump when memory fills.
+- **Prefer values for data.** `value` types live inline in lists and on the stack. Use a `class` when the object has an identity or is shared and changed in place.
+- **Let pipelines fuse.** `xs.filter { }.map { }.sum()` runs as one loop, without lists in between, when its lambdas only compute; `--explain` shows chains that did not fuse.
+- **Index steadily.** A loop `for i in 0..<xs.count` that reads `xs[i]` has its index check removed; one that indexes several lists by `i` or `i + k` is checked once before the loop.
+- **Reserve when you know the size.** A list that grows to a known size can be built with `map` over another list of that size, or with `StringBuilder(capacity = n)` for text, which allocates once.
+- **Avoid needless conversions.** Formatting numbers and parsing text cost hundreds of instructions; keep data in its typed form until the edge of the program.
+- **Use the right collection.** A `Map` lookup is O(1); a `List.indexOf` is O(n). A `SortedMap` gives ordered iteration and range queries in O(log n).
+- **No pauses.** There is no garbage collector, so latency does not jump when memory fills; a long chain of objects released at once is freed by the thread that releases it, so drop huge structures off the request path if their size matters.
 
 ## Memory
 
-`DOVY_CHECK_LEAKS=1` makes a program report anything still allocated at exit. Memory budgets (`memory.Budget`) cap what a part of a program may hold, such as a cache or a query, and refuse to grow past it. The [memory model](02-memory-model.md) explains how memory is managed.
+`DOVY_CHECK_LEAKS=1` makes a program report anything still allocated at exit, and the cycle collector frees cycles of class instances that are no longer reachable. A memory **budget** caps what a part of a program may hold (a cache, a query, the uploads in progress) and refuses to grow past it, so a burst of large requests is refused instead of exhausting the machine. Budgets nest: a child refuses when either it or its parent would exceed its limit.
+
+```kotlin dovy
+import memory.{Budget}
+
+// Each upload may hold at most 1 MB while it is processed, and all of them
+// together at most 2 MB: a burst of large uploads is refused, not run out of memory.
+fun handle(all: Budget, name: String, size: Int): String {
+    let upload = all.child(1_000_000, name)
+    use lease = upload.reserve(size).ok() ?? return "$name: refused ($size bytes)"
+    return "$name: accepted, ${all.usedBytes} bytes in use"
+}
+
+fun main() {
+    let uploads = Budget(2_000_000, "uploads")
+    print(handle(uploads, "a.csv", 400_000))
+    print(handle(uploads, "b.csv", 1_500_000))
+    // Two uploads in progress hold 1.8 MB between them.
+    let first = uploads.reserve(900_000).ok() ?? fail("reserve")
+    let second = uploads.reserve(900_000).ok() ?? fail("reserve")
+    print(handle(uploads, "c.csv", 400_000))
+    first.close()
+    second.close()
+    print(handle(uploads, "c.csv", 400_000))
+    print(uploads)
+    print("refusals ${uploads.refusals}")
+}
+```
+
+```text
+a.csv: accepted, 400000 bytes in use
+b.csv: refused (1500000 bytes)
+c.csv: refused (400000 bytes)
+c.csv: accepted, 400000 bytes in use
+uploads: 0 of 2000000 bytes (peak 1800000)
+refusals 1
+```
+
+`memory.stats()` reports what the allocator holds, by size class, and what each budget uses. The [memory model](02-memory-model.md) explains reference counting, copy on write, weak references and the cycle collector.
+
+## A checklist before you optimize
+
+1. Profile a release build with realistic input; find the one loop that matters.
+2. Read `--explain` for that loop: vectorized? checks left? allocations left?
+3. Look for quadratic patterns: `+=` on strings, `indexOf` or `contains` on lists inside loops, `insert(0, x)`.
+4. Turn classes that are only data into values.
+5. Split independent work with `parMap`, in chunks.
+6. Only then try `--cpu`, PGO, `Simd`, or a lower-level rewrite.
 
 ---
 

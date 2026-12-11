@@ -1,0 +1,46 @@
+[Typed(id=0, double_col=0, string_col=0, bool_col=true, missing=null), Typed(id=1, double_col=10.1, string_col=1, bool_col=false, missing=null)]
+[a: Text?, b: Int32, c: Float64, d: Boolean, e: [Int32]?]
+a Texts(items=[abc, abc, abc, , abc]) [false, false, false, true, false]
+b Ints(items=[1, 2, 3, 4, 5]) []
+c Floats(items=[2, 3, 4, 5, 2]) []
+d Booleans(items=[true, true, true, false, true]) []
+e Ints(items=[1, 2, 3, 1, 2, 3, 1, 2]) [] [0, 3, 3, 3, 6, 8] [false, true, true, false, false]
+abc [1, 2, 3], abc null, abc null, - [1, 2, 3], abc [1, 2]
+-50 - blue 0 0, -49 item-001 red 0.25 -1, -46 item-002 blue 0.5 -2, -41 item-003 red 0.75 -3, -34 - blue 1 -4, -25 item-005 red 1.25 -5, -14 item-006 blue 1.5 -6, -1 item-007 red 1.75 -7, 14 - blue 2 -8, 31 item-009 red 2.25 -9, 50 item-010 blue 2.5 -10, 71 item-011 red 2.75 -11, 94 - blue 3 -12, 119 item-013 red 3.25 -13, 146 item-014 blue 3.5 -14, 175 item-015 red 3.75 -15, 206 - blue 4 -16, 239 item-017 red 4.25 -17, 274 item-018 blue 4.5 -18, 311 item-019 red 4.75 -19
+20 Word(id=0, word=scone, w=0) Word(id=19, word=cake, w=2.375)
+Uncompressed true [300, 300, 300, 100] 400 300 900
+Snappy true [300, 300, 300, 100] 400 300 900
+Gzip true [300, 300, 300, 100] 400 300 900
+Zstd true [300, 300, 300, 100] 400 300 900
+[amount: Int64, country: Text] 1000
+[FR, DE, DE, FR]
+13458 true true
+lists Uncompressed true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
+lists Snappy true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
+lists Gzip true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
+lists Zstd true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
+[] null, [red] [-7], [red, tag2] [-7, -5], [red, tag3, red] null, [] [null, -3, 1, 5], [red] []
+nested Uncompressed true
+nested Snappy true
+nested Zstd true
+[id:0:0, lines.list.element.sku:1:1, lines.list.element.qty:1:1, lines.list.element.tags.list.element:2:2, grid.list.element.list.element:2:2, maybe.list.element.list.element:5:2, byName.key_value.key:1:1, byName.key_value.value.list.element:2:2, info.notes.list.element:2:1, info.attrs.key_value.key:3:1, info.attrs.key_value.value:3:1, info.at.x:2:0, info.at.y:3:0]
+Order(id=4, lines=[Item(sku=s40, qty=4, tags=[])], grid=[[4], [], [1, 2, 3]], maybe=[[a, null], null, []], byName=[:], info=Info(notes=[note4], attrs=null, at=Point(x=4, y=0.5)))
+[2, 1, 2, 2, 2, 0, 2, 1, 2, 2, 2, 0, 2, 1, 2, 2, 2, 0, 2, 1, 2, 2, 2] [0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2] Ints(items=[0, 1, 2, 3, 2, 1, 2, 3, 4, 1, 2, 3, 6, 1, 2, 3])
+Small(id=1, lines=[Line(sku=a, qty=2, tags=[x, y]), Line(sku=b, qty=1, tags=[])], grid=[[1, 2], [], [3]], byName=[k: [7, 8], e: []])
+Small(id=2, lines=[], grid=[], byName=[:])
+Small(id=3, lines=null, grid=[[null, 4]], byName=null)
+parquet: a value of `lines` is null, and the field is not nullable
+groups Uncompressed true
+groups Zstd true
+[id[], name[], home.city[true], home.at.x[true, true], home.at.y[true, true]?, home.zip[true]?, work.city[false], work.at.x[false, true], work.at.y[false, true]?, work.zip[false]?]
+null, Address(city=c1, at=Point(x=1, y=0.5), zip=75001), Address(city=c2, at=Point(x=2, y=1), zip=null), Address(city=c3, at=null, zip=75003)
+300 Slim(id=1, home=Address(city=c1, at=Point(x=1, y=0.5), zip=75001))
+[0, 3, 3, 1, 2, 0] true true false
+[id:0:0, counts.key_value.key:1:1, counts.key_value.value:1:1, prices.key_value.key:2:1, prices.key_value.value:3:1]
+maps true
+[:] null, [s0: 0] [0: 0.25], [s0: 0, s1: 2] [0: 0.5, 1: 0.75], [s0: 0, s1: 3, s2: 6] null, [:] [0: null, 1: 1.25, 2: 1.5, 3: 1.75]
+parquet: not a Parquet file
+parquet: no column `nope`
+parquet: no row group 5: the file has 1
+parquet: no column `tag`
+parquet: the file has no schema

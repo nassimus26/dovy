@@ -1,0 +1,416 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `term` (chapter 17): what a program shows on a terminal: colours and
+// styles, tables, progress bars, prompts, and the terminal's size.
+//
+//     print(term.paint("done", Style(fg = Color.Green, bold = true)))
+//     print(term.table([["tea", "3"], ["cake", "12"]], header = ["item", "count"]))
+//     let bar = Progress(total = files.count, label = "copying")
+//     bar.update(done)                        // redrawn in place on a terminal
+//
+// Colours are written only when they are wanted: standard output is a
+// terminal, `NO_COLOR` is not set and `TERM` is not `dumb`, unless
+// `FORCE_COLOR` is set. Widths count East Asian wide characters as two
+// columns and escape sequences as none.
+
+/// A standard stream of the process.
+pub enum Stream {
+    In
+    Out
+    Err
+}
+
+/// A terminal's size in character cells.
+pub value Size(pub columns: Int, pub rows: Int)
+
+/// Whether `stream` is a terminal.
+pub fun isTerminal(stream: Stream = Stream.Out): Bool {
+    _ = __fs(27, "${fdOf(stream)}", "")
+    return __fsStatus() == 0
+}
+
+/// The size of the terminal `stream` is, or null when it is not one or
+/// the system does not tell; `COLUMNS` and `LINES` fill in what it does
+/// not.
+pub fun size(stream: Stream = Stream.Out): Size? {
+    let text = __fs(27, "${fdOf(stream)}", "")
+    if __fsStatus() != 0 {
+        return null
+    }
+    let parts = text.split(" ")
+    var columns = if parts.count == 2 { parts[0].toInt() ?? 0 } else { 0 }
+    var rows = if parts.count == 2 { parts[1].toInt() ?? 0 } else { 0 }
+    if columns <= 0 {
+        columns = envInt("COLUMNS")
+    }
+    if rows <= 0 {
+        rows = envInt("LINES")
+    }
+    return if columns > 0 and rows > 0 { Size(columns, rows) } else { null }
+}
+
+fun fdOf(stream: Stream): Int = match stream {
+    Stream.In -> 0
+    Stream.Out -> 1
+    Stream.Err -> 2
+}
+
+fun env(name: String): String? {
+    let v = __fs(21, name, "")
+    return if __fsStatus() == 0 { v } else { null }
+}
+
+// Writes `text` to standard output without a line's end.
+fun put(text: String) {
+    _ = __fs(13, "1", text)
+}
+
+fun envInt(name: String): Int = (env(name) ?? "").toInt() ?? 0
+
+/// Whether colours and styles should be written to standard output.
+pub fun colorsWanted(): Bool {
+    if env("FORCE_COLOR") != null {
+        return true
+    }
+    if env("NO_COLOR") != null or (env("TERM") ?? "") == "dumb" {
+        return false
+    }
+    return isTerminal(Stream.Out)
+}
+
+// ---------------------------------------------------------------------
+// Styles
+
+/// The colours of the terminal's palette, and any colour by its red,
+/// green and blue on terminals of 24-bit colour.
+pub enum Color {
+    Black
+    Red
+    Green
+    Yellow
+    Blue
+    Magenta
+    Cyan
+    White
+    BrightBlack
+    BrightRed
+    BrightGreen
+    BrightYellow
+    BrightBlue
+    BrightMagenta
+    BrightCyan
+    BrightWhite
+    Rgb(r: Int, g: Int, b: Int)
+}
+
+/// How text looks: its colours and attributes.
+pub value Style(
+    pub fg: Color? = null,
+    pub bg: Color? = null,
+    pub bold: Bool = false,
+    pub dim: Bool = false,
+    pub italic: Bool = false,
+    pub underline: Bool = false,
+    pub inverse: Bool = false,
+    pub strike: Bool = false,
+)
+
+/// `text` in `style`, as escape sequences of ECMA-48; plain `text` when
+/// `enabled` is false.
+pub fun paint(text: String, style: Style, enabled: Bool = colorsWanted()): String {
+    if not enabled {
+        return text
+    }
+    var codes: List<String> = []
+    if style.bold {
+        codes.add("1")
+    }
+    if style.dim {
+        codes.add("2")
+    }
+    if style.italic {
+        codes.add("3")
+    }
+    if style.underline {
+        codes.add("4")
+    }
+    if style.inverse {
+        codes.add("7")
+    }
+    if style.strike {
+        codes.add("9")
+    }
+    let fg = style.fg
+    if fg != null {
+        codes.add(colorCode(fg, 30))
+    }
+    let bg = style.bg
+    if bg != null {
+        codes.add(colorCode(bg, 40))
+    }
+    if codes.isEmpty {
+        return text
+    }
+    return "\u{1b}[${codes.join(";")}m$text\u{1b}[0m"
+}
+
+fun colorCode(c: Color, base: Int): String = match c {
+    Color.Rgb(r, g, b) -> "${base + 8};2;$r;$g;$b"
+    else -> {
+        let i = paletteIndex(c)
+        if i < 8 { "${base + i}" } else { "${base + 60 + i - 8}" }
+    }
+}
+
+fun paletteIndex(c: Color): Int = match c {
+    Color.Black -> 0
+    Color.Red -> 1
+    Color.Green -> 2
+    Color.Yellow -> 3
+    Color.Blue -> 4
+    Color.Magenta -> 5
+    Color.Cyan -> 6
+    Color.White -> 7
+    Color.BrightBlack -> 8
+    Color.BrightRed -> 9
+    Color.BrightGreen -> 10
+    Color.BrightYellow -> 11
+    Color.BrightBlue -> 12
+    Color.BrightMagenta -> 13
+    Color.BrightCyan -> 14
+    Color.BrightWhite -> 15
+    Color.Rgb(_, _, _) -> 7
+}
+
+/// `text` in bold, when colours are wanted.
+pub fun bold(text: String): String = paint(text, Style(bold = true))
+
+/// `text` in `color`, when colours are wanted.
+pub fun colored(text: String, color: Color): String = paint(text, Style(fg = color))
+
+/// `text` without its escape sequences.
+pub fun strip(text: String): String {
+    let out = StringBuilder()
+    var escape = 0
+    for c in text.chars() {
+        if escape == 0 {
+            if c == '\u{1b}' {
+                escape = 1
+            } else {
+                out.appendChar(c)
+            }
+        } else if escape == 1 {
+            escape = if c == '[' { 2 } else { 0 }
+        } else if (c >= '@' and c <= '~') {
+            escape = 0
+        }
+    }
+    return out.build()
+}
+
+/// How many columns `text` takes on a terminal: escape sequences none,
+/// combining marks none, East Asian wide characters and emoji two.
+pub fun width(text: String): Int {
+    var w = 0
+    for c in strip(text).chars() {
+        w += charWidth(Int(c))
+    }
+    return w
+}
+
+fun charWidth(c: Int): Int {
+    if c < 32 or (c >= 0x7F and c < 0xA0) {
+        return 0
+    }
+    if (c >= 0x0300 and c <= 0x036F) or (c >= 0x200B and c <= 0x200F) or (c >= 0xFE00 and c <= 0xFE0F) or (c >= 0x1AB0 and c <= 0x1AFF) or (c >= 0x20D0 and c <= 0x20FF) {
+        return 0
+    }
+    if (c >= 0x1100 and c <= 0x115F) or (c >= 0x2E80 and c <= 0xA4CF and c != 0x303F) or (c >= 0xAC00 and c <= 0xD7A3) or (c >= 0xF900 and c <= 0xFAFF) or (c >= 0xFE30 and c <= 0xFE4F) or (c >= 0xFF00 and c <= 0xFF60) or (c >= 0xFFE0 and c <= 0xFFE6) or (c >= 0x1F300 and c <= 0x1F64F) or (c >= 0x1F900 and c <= 0x1F9FF) or (c >= 0x20000 and c <= 0x3FFFD) {
+        return 2
+    }
+    return 1
+}
+
+// ---------------------------------------------------------------------
+// Tables
+
+/// How a column's cells are placed.
+pub enum Align {
+    Left
+    Right
+    Center
+}
+
+/// The lines around and between cells.
+pub enum Border {
+    // Box-drawing lines.
+    Line
+    // `+`, `-` and `|`.
+    Ascii
+    // Columns apart by two spaces, a rule under the header.
+    None
+}
+
+/// The rows as a table, columns as wide as their widest cell, with
+/// `header` on top when given, and `align` per column (left by default).
+pub fun table(rows: List<List<String>>, header: List<String>? = null, border: Border = Border.Line, align: List<Align> = []): String {
+    var all: List<List<String>> = []
+    let h = header
+    if h != null {
+        all.add(h)
+    }
+    all.addAll(rows)
+    var widths: List<Int> = []
+    for r in all {
+        var k = 0
+        for cell in r {
+            let w = width(cell)
+            if k >= widths.count {
+                widths.add(w)
+            } else if w > widths[k] {
+                widths[k] = w
+            }
+            k += 1
+        }
+    }
+    let lines = match border {
+        Border.Line -> ["┌", "┬", "┐", "├", "┼", "┤", "└", "┴", "┘", "─", "│"]
+        Border.Ascii -> ["+", "+", "+", "+", "+", "+", "+", "+", "+", "-", "|"]
+        Border.None -> ["", "", "", "", "", "", "", "", "", "-", ""]
+    }
+    let out = StringBuilder()
+    let boxed = border != Border.None
+    if boxed {
+        rule(out, widths, lines[0], lines[1], lines[2], lines[9])
+    }
+    var r = 0
+    for row in all {
+        let line = StringBuilder()
+        line.append(lines[10])
+        var k = 0
+        while k < widths.count {
+            let cell = if k < row.count { row[k] } else { "" }
+            let a = if k < align.count { align[k] } else { Align.Left }
+            if boxed {
+                line.append(" ")
+            } else if k > 0 {
+                line.append("  ")
+            }
+            line.append(placed(cell, widths[k], a, true))
+            if boxed {
+                line.append(" ").append(lines[10])
+            }
+            k += 1
+        }
+        out.append(if boxed { line.build() } else { line.build().trimEnd() }).append("\n")
+        if r == 0 and h != null {
+            if boxed {
+                rule(out, widths, lines[3], lines[4], lines[5], lines[9])
+            } else {
+                var parts: List<String> = []
+                for w in widths {
+                    parts.add("-".repeat(w))
+                }
+                out.append(parts.join("  ")).append("\n")
+            }
+        }
+        r += 1
+    }
+    if boxed {
+        rule(out, widths, lines[6], lines[7], lines[8], lines[9])
+    }
+    return out.build()
+}
+
+fun rule(out: StringBuilder, widths: List<Int>, left: String, middle: String, right: String, line: String) {
+    out.append(left)
+    var k = 0
+    for w in widths {
+        if k > 0 {
+            out.append(middle)
+        }
+        out.append(line.repeat(w + 2))
+        k += 1
+    }
+    out.append(right).append("\n")
+}
+
+fun placed(cell: String, w: Int, a: Align, padRight: Bool): String {
+    let gap = w - width(cell)
+    return match a {
+        Align.Left -> if padRight { cell + " ".repeat(gap) } else { cell }
+        Align.Right -> " ".repeat(gap) + cell
+        Align.Center -> " ".repeat(gap / 2) + cell + (if padRight { " ".repeat(gap - gap / 2) } else { "" })
+    }
+}
+
+// ---------------------------------------------------------------------
+// Progress and prompts
+
+/// A progress bar of `total` steps: `render` gives its line, and `update`
+/// redraws it in place on a terminal (on anything else, it writes a line
+/// at each tenth).
+pub class Progress(pub total: Int, pub label: String = "", pub barWidth: Int = 30) {
+    var shownTenth = -1
+    var finished = false
+
+    /// The line for `done` steps: label, bar, percentage and count.
+    pub fun render(done: Int): String {
+        let d = if done < 0 { 0 } else if done > total { total } else { done }
+        let filled = if total <= 0 { barWidth } else { d * barWidth / total }
+        let percent = if total <= 0 { 100 } else { d * 100 / total }
+        let bar = "█".repeat(filled) + "░".repeat(barWidth - filled)
+        let pad = if percent < 10 { "  " } else if percent < 100 { " " } else { "" }
+        return "${if label == "" { "" } else { "$label " }}$bar $pad$percent% $d/$total"
+    }
+
+    /// Shows `done` steps.
+    pub fun update(done: Int) {
+        if finished {
+            return
+        }
+        if isTerminal(Stream.Out) {
+            put("\r${render(done)}")
+            if done >= total {
+                put("\n")
+                finished = true
+            }
+            return
+        }
+        let tenth = if total <= 0 { 10 } else { done * 10 / total }
+        if tenth > shownTenth {
+            shownTenth = tenth
+            print(render(done))
+        }
+        if done >= total {
+            finished = true
+        }
+    }
+}
+
+/// Asks `question` and gives the line typed, or `default` when it is
+/// empty; null when the input has ended.
+pub fun prompt(question: String, default: String? = null): String? {
+    let shown = if default == null { "$question " } else { "$question [$default] " }
+    put(shown)
+    let line = readLine() ?? return default
+    let text = line.trim()
+    return if text == "" and default != null { default } else { text }
+}
+
+/// Asks a yes-or-no `question`; an empty answer or the end of the input
+/// gives `default`.
+pub fun confirm(question: String, default: Bool = false): Bool {
+    let shown = if default { "$question [Y/n] " } else { "$question [y/N] " }
+    put(shown)
+    let line = readLine() ?? return default
+    let t = line.trim().lower()
+    if t == "y" or t == "yes" {
+        return true
+    }
+    if t == "n" or t == "no" {
+        return false
+    }
+    return default
+}

@@ -628,6 +628,8 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
         "Guides",
         &[
             "09-concurrency",
+            "21-producer-consumer",
+            "22-thread-safe-collections",
             "10-web-services",
             "11-application-services",
             "12-data-and-repositories",

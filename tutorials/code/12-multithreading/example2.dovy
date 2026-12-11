@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Multithreading" (tutorials/12-multithreading.md), licensed like the documentation (LICENSE-DOCS).
+
+import sync.{ConcurrentMap, Counter}
+
+fun main() {
+    let pages = [
+        "fibers park instead of blocking threads",
+        "channels carry values between fibers",
+        "shared classes guard their fields with a lock",
+        "fibers and channels and shared classes",
+    ]
+    let words = ConcurrentMap<String, Int>()
+    let total = Counter()
+    // Every page on its own fiber, all writing the same map.
+    _ = pages.parMap { page ->
+        for w in page.split(" ") {
+            _ = words.merge(w, 1) { a, b -> a + b }
+            total.increment()
+        }
+        0
+    }
+    print("${total.sum()} words, ${words.count} different")
+    let common = words.snapshot().entries.filter { it.1 > 1 }.sortedBy { it.0 }
+    for (w, n) in common {
+        print("$w: $n")
+    }
+}

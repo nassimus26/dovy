@@ -11,7 +11,7 @@
 // with branches inside, nested, and `while` loops; a small network trained with the gradients.
 
 import math.diff
-import math.diff.{grad, valueAndGrad, vjp, jacobian}
+import math.diff.{grad, valueAndGrad, vjp, jacobian, jvp}
 import tensor.{Tensor, tensor, matrix, vector, randn}
 import ml.{Sequential, Linear, Tanh, mse}
 
@@ -260,9 +260,44 @@ fun main() {
     let jc = jacobian(curve)(0.4, 0)
     let fc = (curve(0.4 + h, 0) - curve(0.4 - h, 0)) / (2.0 * h)
     print("$rowsMatch ${allClose(jc, fc)} ${jacobian(square)(3.0)}")
+    forwardMode(x, w, b, u, h0, rw, jx)
     trainXor()
     let (aq, ak) = grad(attend)(x, w.t)
     print("${allClose(aq, numeric({ t -> attend(t, w.t) }, x))} ${allClose(ak, numeric({ t -> attend(x, t) }, w.t))}")
+}
+
+// Forward mode: each function's derivative along a direction, in one
+// pass, against central differences along the same direction.
+fun forwardMode(x: Tensor<f64>, w: Tensor<f64>, b: Tensor<f64>, u: Tensor<f64>, h0: Tensor<f64>, rw: Tensor<f64>, jx: Tensor<f64>) {
+    let (lv, lt) = jvp(loss)(0.5, -1.0, 0.3, 0.7)
+    print("jvp ${close(lv, loss(0.5, -1.0))} ${close(lt, along({ a, c -> loss(a, c) }, 0.5, -1.0, 0.3, 0.7))}")
+    let (_, st) = jvp(smooth)(0.7, 2.5, -1.0, 0.5)
+    let (_, pt) = jvp(piecewise)(2.0, 1.5, 1.0, 1.0)
+    let (_, qt) = jvp(piecewise)(-3.0, 2.0, 0.5, -1.0)
+    let (_, et) = jvp(series)(1.3, 0.4, 1.0, 2.0)
+    let (_, gt) = jvp(grid)(0.8, 1.1, 0.3, -0.4)
+    let (_, ht) = jvp(halve)(5.0, 0.6, 1.0, 0.1)
+    print("${close(st, along({ a, c -> smooth(a, c) }, 0.7, 2.5, -1.0, 0.5))} ${close(pt, along({ a, c -> piecewise(a, c) }, 2.0, 1.5, 1.0, 1.0))} ${close(qt, along({ a, c -> piecewise(a, c) }, -3.0, 2.0, 0.5, -1.0))}")
+    print("${close(et, along({ a, c -> series(a, c) }, 1.3, 0.4, 1.0, 2.0))} ${close(gt, along({ a, c -> grid(a, c) }, 0.8, 1.1, 0.3, -0.4))} ${close(ht, along({ a, c -> halve(a, c) }, 5.0, 0.6, 1.0, 0.1))}")
+    let e = 0.000001
+    let (tx, tw, tb, tu): (Tensor<f64>, Tensor<f64>, Tensor<f64>, Tensor<f64>) = (randn([4, 2], seed = 31), randn([2, 3], seed = 32), randn([3], seed = 33), randn([1, 3], seed = 34))
+    let (mv, mt) = jvp(mlp)(x, w, b, u, tx, tw, tb, tu)
+    let mf = (mlp(x + tx * e, w + tw * e, b + tb * e, u + tu * e) - mlp(x - tx * e, w - tw * e, b - tb * e, u - tu * e)) / (2.0 * e)
+    print("${close(mv, mlp(x, w, b, u))} ${close(mt, mf)}")
+    let th: Tensor<f64> = randn([2, 3], seed = 35)
+    let (_, rt) = jvp(recurrent)(h0, rw, b, th, rw.zerosLike(), tb)
+    let rf = (recurrent(h0 + th * e, rw, b + tb * e) - recurrent(h0 - th * e, rw, b - tb * e)) / (2.0 * e)
+    let (_, wt) = jvp(rows)(x.reshaped([2, 4]).slice(1, 0, 3), rw, th, rw)
+    let wf = (rows(x.reshaped([2, 4]).slice(1, 0, 3) + th * e, rw + rw * e) - rows(x.reshaped([2, 4]).slice(1, 0, 3) - th * e, rw - rw * e)) / (2.0 * e)
+    let tj: Tensor<f64> = randn([2, 3], seed = 36)
+    let (sv, svt) = jvp(squash)(jx, tj)
+    let sf = (squash(jx + tj * e) - squash(jx - tj * e)) / (2.0 * e)
+    print("${close(rt, rf)} ${close(wt, wf)} ${allClose(sv, squash(jx))} ${allClose(svt, sf)}")
+}
+
+fun along(f: (f64, f64) -> f64, x: f64, y: f64, tx: f64, ty: f64): f64 {
+    let e = 0.000001
+    return (f(x + tx * e, y + ty * e) - f(x - tx * e, y - ty * e)) / (2.0 * e)
 }
 
 // The gradient of `f` at `x` by central differences, element by element.

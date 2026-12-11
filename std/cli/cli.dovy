@@ -1,0 +1,397 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `cli` (chapter 17): command-line arguments read into a value or class,
+// each field an option named after it in kebab case.
+//
+//     @Derive(Args)
+//     @Help("Copies files.")
+//     value Options(
+//         @Positional @Help("what to copy") pub from: String,
+//         @Positional pub to: String,
+//         @Short('v') pub verbose: Bool = false,
+//         pub level: Int = 3,                       // --level 5, --level=5
+//         pub tags: List<String> = [],              // --tags a --tags b
+//     )
+//
+//     fun main(args: List<String>): Result<Unit> {
+//         let options = cli.parse<Options>(args)?
+//
+// A `Bool` field is a flag (`--verbose`, `--no-verbose`, `-v`, short
+// flags joined as `-vq`); a list takes the option each time it is given,
+// or, positional, every argument left; a nullable field or one with a
+// default may be left out, others are required. Options take their value
+// after `=` or as the next argument; `--` ends the options. `-h` and
+// `--help` give a `CliError` of kind `Help` whose message is the help.
+
+/// A field's one-letter name, as `-v`.
+pub annotation Short(letter: Char) on Field
+
+/// What a field or the whole command is for, shown in the help.
+pub annotation Help(text: String) on Field, Type
+
+/// A field read from the arguments that are not options, in the order of
+/// the positional fields.
+pub annotation Positional on Field
+
+pub enum CliErrorKind {
+    // The arguments asked for the help, which is the error's message.
+    Help
+    // An option that is not known, a value that does not fit, a missing
+    // argument...
+    Usage
+}
+
+/// Arguments that do not fit the type, or a request for the help.
+pub value CliError(pub kind: CliErrorKind, pub detail: String) : Error {
+    pub get message: String = if kind == CliErrorKind.Help { detail } else { "$detail (see --help)" }
+}
+
+const FLAG: Int = 0
+const VALUE: Int = 1
+const MANY: Int = 2
+
+// What the arguments may hold for one field.
+value Spec(name: String, short: String, kind: Int, positional: Bool, required: Bool, help: String, shape: String)
+
+/// The fields of `T` read from `args`, the program's arguments without
+/// its name.
+pub fun parse<T>(args: List<String>, program: String = "program"): Result<T, CliError> {
+    let specs = specsOf<T>()
+    let given = read(args, specs, program, helpOf<T>())?
+    return Ok(T.construct { f ->
+        let name = optionName(f.annotation<Name>()?.name ?? f.name)
+        let texts = given[name] ?? []
+        if texts.isEmpty {
+            comptime if f.hasDefault {
+                f.default
+            } else {
+                comptime if f.type.kind == Nullable {
+                    null
+                } else {
+                    comptime if f.type.name == "List" {
+                        []
+                    } else {
+                        return Err(CliError(CliErrorKind.Usage, "${describe(specs, name)} is required"))
+                    }
+                }
+            }
+        } else {
+            valueOf<f.type>(texts, describe(specs, name))?
+        }
+    })
+}
+
+/// The help of `T`'s arguments: usage, the command's `@Help`, then the
+/// arguments and options with theirs.
+pub fun help<T>(program: String = "program"): String = helpText(program, specsOf<T>(), helpOf<T>())
+
+fun helpOf<T>(): String {
+    comptime if T.annotation<Help>() != null {
+        return T.annotation<Help>()?.text ?? ""
+    } else {
+        return ""
+    }
+}
+
+fun specsOf<T>(): List<Spec> {
+    var out: List<Spec> = []
+    comptime for f in T.fields {
+        let name = optionName(f.annotation<Name>()?.name ?? f.name)
+        let short = if f.annotation<Short>() != null { "${f.annotation<Short>()?.letter ?? ' '}" } else { "" }
+        var required = true
+        comptime if f.hasDefault or f.type.kind == Nullable or f.type.name == "List" {
+            required = false
+        }
+        out.add(Spec(name, short, kindOf<f.type>(), f.annotation<Positional>() != null, required, f.annotation<Help>()?.text ?? "", shapeOf<f.type>()))
+    }
+    return out
+}
+
+fun kindOf<T>(): Int {
+    comptime if T.kind == Nullable {
+        return kindOf<T.inner>()
+    } else if T.name == "Bool" {
+        return FLAG
+    } else if T.name == "List" {
+        return MANY
+    } else {
+        return VALUE
+    }
+}
+
+// How a value is shown in the help: `<int>`, `<a|b>`...
+fun shapeOf<T>(): String {
+    comptime if T.kind == Nullable {
+        return shapeOf<T.inner>()
+    } else if T.kind == Enum {
+        var names: List<String> = []
+        comptime for v in T.variants {
+            names.add(optionName(v.name))
+        }
+        return "<${names.join("|")}>"
+    } else if T.name == "List" {
+        return "<value>..."
+    } else if T.name == "Int" or T.name == "i32" or T.name == "i64" {
+        return "<int>"
+    } else if T.name == "f64" or T.name == "f32" {
+        return "<number>"
+    } else if T.name == "Duration" {
+        return "<duration>"
+    } else {
+        return "<${T.name.lower()}>"
+    }
+}
+
+// `maxSize` as `max-size`.
+fun optionName(name: String): String {
+    let out = StringBuilder()
+    var first = true
+    for c in name.chars() {
+        if c >= 'A' and c <= 'Z' {
+            if not first {
+                out.appendChar('-')
+            }
+            out.appendChar(c.lower())
+        } else {
+            out.appendChar(c)
+        }
+        first = false
+    }
+    return out.build()
+}
+
+fun describe(specs: List<Spec>, name: String): String {
+    for s in specs {
+        if s.name == name {
+            return if s.positional { "argument <$name>" } else { "option --$name" }
+        }
+    }
+    return name
+}
+
+// The texts given for each field, by name.
+fun read(args: List<String>, specs: List<Spec>, program: String, about: String): Result<Map<String, List<String>>, CliError> {
+    var out = Map<String, List<String>>()
+    var loose: List<String> = []
+    var i = 0
+    var ended = false
+    while i < args.count {
+        let a = args[i]
+        i += 1
+        if ended or a == "-" or not a.startsWith("-") {
+            loose.add(a)
+        } else if a == "--" {
+            ended = true
+        } else if a == "--help" or a == "-h" {
+            return Err(CliError(CliErrorKind.Help, helpText(program, specs, about)))
+        } else if a.startsWith("--") {
+            let body = a.drop(2)
+            let parts = body.split("=")
+            let key = parts[0]
+            let inline: String? = if parts.count > 1 { body.drop(key.charCount() + 1) } else { null }
+            var spec = named(specs, key)
+            var text = inline
+            if spec == null and key.startsWith("no-") {
+                let negated = named(specs, key.drop(3))
+                if negated != null and negated.kind == FLAG and inline == null {
+                    spec = negated
+                    text = "false"
+                }
+            }
+            let s = spec ?? return Err(CliError(CliErrorKind.Usage, "unknown option --$key"))
+            if s.kind == FLAG {
+                out = added(out, s.name, text ?? "true")
+            } else {
+                if text == null {
+                    if i >= args.count {
+                        return Err(CliError(CliErrorKind.Usage, "option --${s.name} needs a value ${s.shape}"))
+                    }
+                    text = args[i]
+                    i += 1
+                }
+                out = added(out, s.name, text ?? "")
+            }
+        } else {
+            let letters = a.drop(1)
+            var k = 0
+            let cs = letters.chars().toList()
+            while k < cs.count {
+                let letter = "${cs[k]}"
+                var found: Spec? = null
+                for s in specs {
+                    if s.short == letter and not s.positional {
+                        found = s
+                    }
+                }
+                let s = found ?? return Err(CliError(CliErrorKind.Usage, "unknown option -$letter"))
+                if s.kind == FLAG {
+                    out = added(out, s.name, "true")
+                    k += 1
+                } else {
+                    var text = letters.drop(k + 1)
+                    if text == "" {
+                        if i >= args.count {
+                            return Err(CliError(CliErrorKind.Usage, "option -$letter needs a value ${s.shape}"))
+                        }
+                        text = args[i]
+                        i += 1
+                    }
+                    out = added(out, s.name, text)
+                    k = cs.count
+                }
+            }
+        }
+    }
+    var at = 0
+    for s in specs {
+        if s.positional {
+            if s.kind == MANY {
+                while at < loose.count {
+                    out = added(out, s.name, loose[at])
+                    at += 1
+                }
+            } else if at < loose.count {
+                out = added(out, s.name, loose[at])
+                at += 1
+            }
+        }
+    }
+    if at < loose.count {
+        return Err(CliError(CliErrorKind.Usage, "unexpected argument `${loose[at]}`"))
+    }
+    return Ok(out)
+}
+
+fun named(specs: List<Spec>, name: String): Spec? {
+    for s in specs {
+        if s.name == name and not s.positional {
+            return s
+        }
+    }
+    return null
+}
+
+fun added(m: Map<String, List<String>>, key: String, text: String): Map<String, List<String>> {
+    var out = m
+    var list = out[key] ?? []
+    list.add(text)
+    out[key] = list
+    return out
+}
+
+fun valueOf<T>(texts: List<String>, what: String): Result<T, CliError> {
+    comptime if T.kind == Nullable {
+        let inner: T.inner = valueOf(texts, what)?
+        return Ok(inner)
+    } else if T.name == "List" {
+        var out: T = []
+        for t in texts {
+            out.add(one(t, what)?)
+        }
+        return Ok(out)
+    } else {
+        return one(texts[texts.count - 1], what)
+    }
+}
+
+fun one<T>(text: String, what: String): Result<T, CliError> {
+    comptime if T.kind == Enum {
+        comptime for v in T.variants {
+            comptime if not v.hasFields {
+                if text == optionName(v.name) or text == v.name {
+                    return Ok(v.value)
+                }
+            }
+        }
+        return Err(CliError(CliErrorKind.Usage, "$what takes ${shapeOf<T>()}, not `$text`"))
+    } else if T.name == "String" {
+        return Ok(text)
+    } else if T.name == "Bool" {
+        if text == "true" {
+            return Ok(true)
+        }
+        if text == "false" {
+            return Ok(false)
+        }
+        return Err(CliError(CliErrorKind.Usage, "$what is `true` or `false`, not `$text`"))
+    } else if T.name == "Int" {
+        return Ok(text.toInt() ?? return Err(CliError(CliErrorKind.Usage, "$what takes a whole number, not `$text`")))
+    } else if T.name == "i32" {
+        let v = text.toInt() ?? return Err(CliError(CliErrorKind.Usage, "$what takes a whole number, not `$text`"))
+        return Ok(i32(v))
+    } else if T.name == "f64" {
+        return Ok(text.toFloat() ?? return Err(CliError(CliErrorKind.Usage, "$what takes a number, not `$text`")))
+    } else if T.name == "Char" {
+        let cs = text.chars().toList()
+        if cs.count != 1 {
+            return Err(CliError(CliErrorKind.Usage, "$what takes one character, not `$text`"))
+        }
+        return Ok(cs[0])
+    } else {
+        compileError("a command-line argument does not hold a `${T.name}`")
+    }
+}
+
+fun helpText(program: String, specs: List<Spec>, about: String): String {
+    let out = StringBuilder()
+    out.append("Usage: $program")
+    var options = false
+    for s in specs {
+        if not s.positional {
+            options = true
+        }
+    }
+    if options {
+        out.append(" [options]")
+    }
+    for s in specs {
+        if s.positional {
+            let shown = if s.kind == MANY { "<${s.name}>..." } else { "<${s.name}>" }
+            out.append(if s.required { " $shown" } else { " [$shown]" })
+        }
+    }
+    out.append("\n")
+    if about != "" {
+        out.append("\n$about\n")
+    }
+    var rows: List<(String, String)> = []
+    for s in specs {
+        if s.positional {
+            rows.add(("  <${s.name}>", s.help))
+        }
+    }
+    if not rows.isEmpty {
+        out.append("\nArguments:\n")
+        table(rows, out)
+    }
+    rows = []
+    for s in specs {
+        if not s.positional {
+            let short = if s.short == "" { "    " } else { "-${s.short}, " }
+            let value = if s.kind == FLAG { "" } else { " ${s.shape}" }
+            let note = if s.required { if s.help == "" { "(required)" } else { "${s.help} (required)" } } else { s.help }
+            rows.add(("  $short--${s.name}$value", note))
+        }
+    }
+    rows.add(("  -h, --help", "Shows this help"))
+    out.append("\nOptions:\n")
+    table(rows, out)
+    return out.build()
+}
+
+fun table(rows: List<(String, String)>, out: StringBuilder) {
+    var width = 0
+    for (left, _) in rows {
+        if left.charCount() > width {
+            width = left.charCount()
+        }
+    }
+    for (left, right) in rows {
+        if right == "" {
+            out.append("$left\n")
+        } else {
+            out.append("$left${" ".repeat(width - left.charCount() + 2)}$right\n")
+        }
+    }
+}

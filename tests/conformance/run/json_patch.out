@@ -1,0 +1,32 @@
+{"a":"c"}
+{"a":"b","b":"c"}
+{}
+{"b":"c"}
+{"a":"c"}
+{"a":{"b":"d"}}
+{"a":[1]}
+["c","d"]
+{"e":null,"a":1}
+{"a":{"bb":{}}}
+{"foo":"bar","baz":"qux"}
+{"foo":["bar","qux","baz"]}
+{"foo":"bar"}
+{"foo":["bar","baz"]}
+{"baz":"boo","foo":"bar"}
+{"foo":{"bar":"baz"},"qux":{"corge":"grault","thud":"fred"}}
+{"foo":["all","cows","eat","grass"]}
+{"baz":"qux","foo":["a",2,"c"]}
+error: operation 0: the test of `/baz` failed
+{"foo":"bar","child":{"grandchild":{}}}
+error: operation 0: `/baz` does not exist
+{"foo":["bar",["abc","def"]]}
+{"/":9,"~1":10,"c":9}
+error: operation 1: `/nope` does not exist
+error: operation 0: `/foo/01` is not an index of the array
+[done, note]
+{"id":7,"title":"write the docs","done":true,"tags":["docs"],"note":"by Friday"}
+true [tags, note]
+{"id":7,"title":"write the docs","done":false,"tags":["docs","urgent"],"note":null}
+refused: $.title: length must be at least 1
+refused: $.done: expected a boolean, found a string
+{"id":7,"title":"write the docs","done":false,"tags":[],"note":null}

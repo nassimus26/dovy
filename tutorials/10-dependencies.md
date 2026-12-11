@@ -105,10 +105,6 @@ numpy = ">=2.0"
 
 Python packages are installed into a private environment of the project and shipped next to the executable by release builds. System C libraries are never installed for you: `dovy` prints the `brew` or `apt` command to run.
 
-## Try it
-
-Give `greetings` a second function and a test, run `dovy test` inside it, then use the function from `app`.
-
 Previous: [Projects, packages and tests](09-projects-packages-and-tests.md) · Next: [Concurrency](11-concurrency.md).
 
 ---

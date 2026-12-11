@@ -539,6 +539,10 @@ struct BodyCk<'a> {
     extra_arg: Option<SyntaxNode>,
     /// The scope of the `scope.spawn(on = placement) { ... }` being checked.
     placed_scope: Option<ExprId>,
+    /// Calls of distributed `map`, `filter` and `flatMap` made in this
+    /// body, by the call the checker made for each: what a stage written
+    /// on one of them needs to run both in one pass over a partition.
+    fusable: std::collections::HashMap<ExprId, remote::Fusable>,
     /// The lambda about to be checked is the block of `seq { ... }`.
     seq_block: bool,
     /// `m[k] = ... m[k] ...` checked as `m.update(k) { ... }`: the value
@@ -649,6 +653,7 @@ impl<'a> BodyCk<'a> {
             type_targs: None,
             extra_arg: None,
             placed_scope: None,
+            fusable: std::collections::HashMap::new(),
             seq_block: false,
             update_rhs: None,
             update_subst: None,

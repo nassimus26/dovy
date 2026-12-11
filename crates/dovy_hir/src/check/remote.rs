@@ -710,24 +710,78 @@ impl BodyCk<'_> {
             return self.error_expr(range);
         }
         let key = format!("t{}", self.cx.remote_tasks.len());
-        let t = self.show(elem);
-        // The values the stages make (`Group`, `Keyed`, `Joined`) are written
-        // through the package where this file does not import them by name.
-        let mut t = t;
-        for name in ["Group", "Keyed", "Joined"] {
-            let named = self.cx.pkgs.imports[self.file]
-                .iter()
-                .any(|i| matches!(i.kind, crate::packages::ImportKind::Name) && i.bind == name);
-            if !named {
-                t = qualify(&t, name, &bind);
+        let elem_here = elem;
+        // A `map`, `filter` or `flatMap` on another one runs with it in one
+        // pass over the partition: one entry point for both, taking the
+        // captured values of each, so the partition is not encoded and
+        // decoded between them.
+        let mut recv = recv;
+        let mut elem = elem;
+        let mut sent = sent;
+        let mut decls = decls;
+        let mut chain = String::new();
+        let mut ops = Vec::new();
+        let fusing = matches!(method, "map" | "filter" | "flatMap");
+        if fusing {
+            let mut inner = recv;
+            while let ExprKind::Lift(e) | ExprKind::Upcast(e) = self.kind(inner) {
+                inner = *e;
+            }
+            if let Some(f) = self.fusable.get(&inner).cloned() {
+                let clash = sent.iter().any(|(c, _)| {
+                    let name = &self.body.locals[c.0 as usize].name;
+                    f.sent.iter().any(|(d, _)| d != c && &self.body.locals[d.0 as usize].name == name)
+                });
+                if !clash {
+                    let mut all = f.sent.clone();
+                    for x in &sent {
+                        if !all.iter().any(|(d, _)| d == &x.0) {
+                            all.push(*x);
+                        }
+                    }
+                    decls = String::new();
+                    for (i, (c, ty)) in all.iter().enumerate() {
+                        let t = self.show(*ty);
+                        let name = self.body.locals[c.0 as usize].name.clone();
+                        decls.push_str(&format!("    let {name}: {t} = {bind}.decodeArg<{t}>(__args[{i}])?\n"));
+                    }
+                    sent = all;
+                    recv = f.recv;
+                    elem = f.elem;
+                    ops = f.ops.clone();
+                    for op in &f.ops {
+                        chain.push_str(op);
+                    }
+                }
             }
         }
         let n = sent.len();
         let body = text.text();
+        let step = match method {
+            "map" => format!(".map({body})"),
+            "filter" => format!(".filter({body})"),
+            "flatMap" => format!(".flatMap({body})"),
+            _ => String::new(),
+        };
+        if fusing {
+            ops.push(step.clone());
+        }
+        // The values the stages make (`Group`, `Keyed`, `Joined`) are written
+        // through the package where this file does not import them by name.
+        let t = {
+            let mut t = self.show(elem);
+            for name in ["Group", "Keyed", "Joined"] {
+                let named = self.cx.pkgs.imports[self.file]
+                    .iter()
+                    .any(|i| matches!(i.kind, crate::packages::ImportKind::Name) && i.bind == name);
+                if !named {
+                    t = qualify(&t, name, &bind);
+                }
+            }
+            t
+        };
         let op = match method {
-            "map" => format!("__part.map({body})"),
-            "filter" => format!("__part.filter({body})"),
-            "flatMap" => format!("__part.flatMap({body})"),
+            "map" | "filter" | "flatMap" => format!("__part{chain}{step}"),
             "groupBy" => format!("{bind}.bucketGroups(__part, {body}, __count)"),
             "keyBy" => format!("{bind}.keyPart(__part, {body})"),
             _ => format!("{bind}.oneOrNone(__part.reduce({body}))"),
@@ -759,7 +813,7 @@ impl BodyCk<'_> {
         };
         // The element type of what the entry point gives.
         let sent_elem = match method {
-            "reduce" | "sortBy" | "filter" => elem,
+            "reduce" | "sortBy" | "filter" => elem_here,
             "keyBy" => match self.cluster_adt("Keyed") {
                 Some(k) => self.cx.hir.app(k, vec![block_ret, elem]),
                 None => return self.error_expr(range),
@@ -799,6 +853,7 @@ impl BodyCk<'_> {
             }
             None => None,
         };
+        let sent_all = sent.clone();
         let Some(list) = self.encoded_captures(encode, sent, range) else { return self.error_expr(range) };
         let key = self.alloc(ExprKind::Lit(Lit::Str(key)), Ty::Str, range);
         let pure = self.alloc(ExprKind::Lit(Lit::Bool(false)), Ty::Bool, range);
@@ -825,8 +880,24 @@ impl BodyCk<'_> {
             Some(None) => return self.error_expr(range),
             None => ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs },
         };
-        self.alloc(kind, ty, range)
+        let made = self.alloc(kind, ty, range);
+        if fusing {
+            self.fusable.insert(made, Fusable { recv, elem, ops, sent: sent_all });
+        }
+        made
     }
+}
+
+/// A distributed `map`, `filter` or `flatMap` call as the checker made it:
+/// the collection it works on (before any stage fused into it), that
+/// collection's element type, the steps applied to a partition in order,
+/// and the values they capture.
+#[derive(Clone)]
+pub(super) struct Fusable {
+    recv: ExprId,
+    elem: Ty,
+    ops: Vec<String>,
+    sent: Vec<(LocalId, Ty)>,
 }
 
 /// `text` with each type named `name` written `bind.name`.

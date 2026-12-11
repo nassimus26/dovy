@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Live SQL queries (db/docs/reactive.md): `Session.live(sql)` takes a
+// `select` of one table whose filter the scan can decide exactly, and
+// gives its result now and then each change of it as commits come.
+
+import dovydb.*
+
+// A live query from SQL: the names of its columns, and its events.
+pub class LiveSql(pub columns: List<String>, pub query: LiveQuery) : Closeable {
+    pub fun next(): Result<LiveEvent, DbError>? = query.next()
+
+    pub fun events(): Seq<LiveEvent, DbError> = query.events()
+
+    pub fun close() {
+        query.close()
+    }
+}
+
+internal fun notLive(why: String): SqlError = SqlError("a live query $why", "0A000")
+
+// `select <columns or *> from <table> [where <conjunction of column = v,
+// <=, >=, between, in>]` as a live query; a `since` token is not taken: it starts now.
+pub fun Session.live(sql: String, params: List<Datum> = [], capacity: Int = 1024): Result<LiveSql, SqlError> {
+    let database = db.oneDatabase() ?? return Err(notLive("needs one database, not a cluster"))
+    let s = parseSelect(sql)?
+    let from = s.from ?? return Err(notLive("reads one table"))
+    if not s.joins.isEmpty or s.fromArgs != null {
+        return Err(notLive("reads one table, without joins"))
+    }
+    if s.distinct or not s.groupBy.isEmpty or s.having != null or not s.orderBy.isEmpty or s.limit != null or s.offset != null or s.lock != null {
+        return Err(notLive("has no distinct, group by, having, order by, limit, offset or locking clause"))
+    }
+    let t = db.beginTxn(Isolation.ReadCommitted)
+    let found = tableNamed(t, from)
+    t.txnRollback()
+    let tbl = found?
+    let alias = if s.alias == "" { from } else { s.alias }
+    var select = List<Int>()
+    var names = List<String>()
+    for item in s.items {
+        let e = item.expr
+        if e == null or item.star != null {
+            for (i, c) in tbl.columns.indexed() {
+                select.add(i)
+                names.add(c.name)
+            }
+            continue
+        }
+        let c = columnOf(e, tbl, alias) ?? return Err(notLive("selects columns, not expressions"))
+        select.add(c)
+        names.add(if item.alias != "" { item.alias } else { tbl.columns[c].name })
+    }
+    let ranges = exactRanges(s.filter, tbl, alias, params) ?? return Err(notLive("filters by a conjunction of column = value, <=, >=, between and in"))
+    let q = lift(tbl.live(database, select, ranges, capacity))?
+    return Ok(LiveSql(names, q))
+}
