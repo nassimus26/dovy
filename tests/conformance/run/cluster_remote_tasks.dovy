@@ -5,7 +5,8 @@
 // `node` and gives back its value as a `Result`. What the block captures
 // is copied there; the block reads the node's own state, here its disk;
 // a failure in it comes back as `Failed`, and a lost node as `NodeLost`;
-// a task stops once the node that started it is lost.
+// a task stops when its caller stops waiting, and once the node that
+// started it is lost.
 import cluster
 import cluster.{MemberState, RemoteErrorKind, Simulation}
 import fs
@@ -48,6 +49,25 @@ fun main() {
         Ok(_) -> print("ran?")
         Err(e) -> print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
     }
+    // A caller that stops waiting cancels the task where it runs.
+    let stopped = timeout(Duration(300000000)) {
+        a.run(b.node) {
+            var i = 0
+            while i < 400 {
+                fs.writeText("count", "$i").ok() ?? fail("count")
+                sleep(Duration(50000000))
+                i += 1
+            }
+            i
+        }
+    }
+    print(stopped == null)
+    sleep(Duration(800000000))
+    let before = sim.run(1) { fs.readText("count").ok() ?? "" }
+    sleep(Duration(500000000))
+    let after = sim.run(1) { fs.readText("count").ok() ?? "" }
+    print("${before != ""} ${before == after}")
+
     // A task holds a lease from the node that started it: once that node
     // is lost, the task is cancelled on the node it runs on.
     let long = async {
