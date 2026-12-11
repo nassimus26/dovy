@@ -102,6 +102,7 @@
 <h1>Native cross-platform: write it once, run everywhere</h1>
 <p class="hero-lead">Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every platform.</p>
 </header>
+<p>This guide covers the targets, building for another platform, what the language and standard library keep the same everywhere, the few things that do differ and how to handle them, shipping, and testing on several platforms. The program below is part of the compiler's test suite, which runs on six targets on every change, and prints the same thing on each.</p>
 <h2 id="targets">Targets</h2>
 <p><code>dovy targets</code> lists the targets and what each still needs on your machine.</p>
 <div class="table"><table>
@@ -118,18 +119,92 @@
 <h2 id="building-for-another-platform">Building for another platform</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release                          # for this machine
 dovy build --release --target linux-arm64     # for an arm64 Linux server
-dovy build --release --target windows-x64     # for Windows</code></pre></div>
-<p>Cross-compiling needs the runtime of the target in your <code>dovy</code> and, for C libraries, the target's system files. <code>dovy targets</code> says what is missing and how to get it. A <code>dovy</code> built from source carries the runtime of the machine it was built on; build it with <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu</code> (and other targets) to carry theirs too.</p>
+dovy build --release --target windows-x64     # for Windows
+dovy targets                                  # what each target still needs here</code></pre></div>
+<p>Cross-compiling needs the runtime of the target in your <code>dovy</code> and, for C libraries, the target's system files. <code>dovy targets</code> says what is missing and how to get it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">target              status
+macos-arm64         this dovy does not carry its runtime
+linux-x64           ready (this machine)
+linux-arm64         this dovy does not carry its runtime
+windows-x64         this dovy does not carry its runtime
+...</code></pre></div>
+<p>A <code>dovy</code> built from source carries the runtime of the machine it was built on; build it with <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu</code> (and other targets) to carry theirs too.</p>
 <h2 id="the-same-program-everywhere">The same program everywhere</h2>
+<p>The program below touches the places where programs usually differ between systems: paths, files and line endings, integer sizes, floating-point results, text encoding and time zones. It prints the same output on macOS, Linux and Windows, on x64 and arm64:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
+import time.{Instant, TimeZone}
+
+fun main() {
+    // Paths: `fs.join` uses the right separator for the system.
+    let dir = "dovy-portable"
+    _ = fs.createDir(dir)
+    let file = fs.join(dir, "notes.txt")
+    _ = fs.writeText(file, "first\nsecond\nthird\n")
+    print(fs.readLines(file).ok() ?? [])
+    _ = fs.remove(file)
+    _ = fs.removeDir(dir)
+
+    // Integers have fixed sizes: the same overflow on every processor.
+    let big: i32 = 2_000_000_000
+    let sum = catchFailure { big + big }
+    print(sum.ok() == null)
+
+    // Floats follow IEEE 754 exactly: the same digits everywhere.
+    print(0.1 + 0.2)
+    print(1.0 / 3.0)
+
+    // Text is UTF-8 everywhere.
+    let word = "Grüße, 世界"
+    print("${word.byteCount} bytes, ${word.charCount()} characters")
+
+    // The time-zone database is built into the program.
+    let launch = Instant.parse("2026-07-01T12:00:00Z") ?? return
+    print(launch.inZone(TimeZone("Asia/Tokyo")))
+    print(launch.atZone("America/Sao_Paulo"))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[first, second, third]
+true
+0.30000000000000004
+0.3333333333333333
+15 bytes, 9 characters
+2026-07-01T21:00:00+09:00[Asia/Tokyo]
+2026-07-01T09:00:00-03:00[America/Sao_Paulo]</div></div>
+<div class="table"><table>
+<tr><th>Area</th><th>What Dovy keeps the same</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td>Integers</td><td>Fixed sizes (<code>Int</code> is 64 bits, <code>i32</code> is 32, everywhere); overflow fails on every target, in every build</td></tr>
+<tr><td>Floats</td><td>IEEE 754, with the same rounding; printing gives the shortest text that reads back to the same number</td></tr>
+<tr><td>Text</td><td>UTF-8 everywhere; <code>byteCount</code> and <code>charCount()</code> mean the same thing on every system</td></tr>
+<tr><td>Time</td><td>The time-zone database is built into the program, so the same instant shows the same local time everywhere, whatever the system's database says</td></tr>
+<tr><td>Paths</td><td><code>fs.join</code> uses the system's separator; <code>fs.readLines</code> accepts <code>\n</code> and <code>\r\n</code></td></tr>
+<tr><td>Sockets</td><td>One API over epoll, kqueue and Winsock</td></tr>
+<tr><td>Threads and fibers</td><td>The same scheduler on every system; <code>DOVY_THREADS</code> works everywhere</td></tr>
+<tr><td>Dependencies</td><td>C libraries, Python wheels and the Python interpreter are resolved and locked per target</td></tr>
+<tr><td>Interfaces</td><td>Dovy-UI draws the same interface on desktop, web and mobile, when it lands (<a href="19-user-interfaces.html">User interfaces</a>)</td></tr>
+</table></div>
+<h2 id="what-still-differs-and-how-to-handle-it">What still differs, and how to handle it</h2>
 <ul>
-<li><strong>Numbers</strong>: integers have fixed sizes and fail on overflow on every target, and floats follow IEEE 754 exactly, so results do not change with the processor.</li>
-<li><strong>Text and time</strong>: strings are UTF-8 everywhere, and the time-zone database is built into the program instead of read from the system.</li>
-<li><strong>Files, sockets and threads</strong>: the standard library hides each system's differences (paths, line endings, sockets on Windows) behind one API.</li>
-<li><strong>Dependencies</strong>: C libraries, Python wheels and the Python interpreter itself are resolved and locked per target, so a cross-compiled program carries the right ones.</li>
-<li><strong>One interface</strong>: Dovy-UI draws the same interface on desktop, web and mobile, natively on each, when it lands (<a href="19-user-interfaces.html">User interfaces</a>).</li>
+<li><strong>The file system.</strong> Windows paths are case-insensitive and some names are reserved (<code>CON</code>, <code>NUL</code>); macOS is case-insensitive by default too. Do not rely on two names that differ only by case.</li>
+<li><strong>Environment and processes.</strong> <code>os.env("HOME")</code> exists on Unix, not on Windows. Read settings through <code>config.load</code>, which reads files, environment and arguments the same way everywhere.</li>
+<li><strong>Line endings in files you write.</strong> <code>fs.writeText</code> writes what you give it; write <code>\n</code> unless a Windows tool reading the file insists on <code>\r\n</code>.</li>
+<li><strong>Shell commands.</strong> A command started with the <code>os</code> process API is the system's own; prefer the standard library over shelling out (<code>fs.walk</code>, not <code>find</code>).</li>
+<li><strong>Code that must differ by platform</strong>, such as a C library that exists on one system only, goes in its own package with a <code>[c-dependencies]</code> entry limited to the targets that have it (<code>targets = ["linux-x64"]</code>).</li>
 </ul>
 <h2 id="one-file-to-ship">One file to ship</h2>
-<p>A build is one executable that starts in milliseconds. Release builds can also carry their bill of materials, and Python interop ships its interpreter and packages next to the program, so the machine that runs it needs nothing installed.</p>
+<p>A build is one executable that starts in milliseconds and needs nothing installed: no runtime, no virtual machine, and, for programs that use Python, the pinned interpreter and packages shipped next to it. Release builds carry their bill of materials, and can be signed (<a href="17-security.html">Security</a>). The fully static <code>linux-*-musl</code> targets run on any Linux distribution, which makes container images as small as the program.</p>
+<h2 id="testing-on-several-platforms">Testing on several platforms</h2>
+<p>Build and test on each platform you ship to: the language keeps behaviour the same, but your program's dependencies and the systems' file systems can still differ. A CI matrix is the usual way:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: dovy test
+      - run: dovy build --release</code></pre></div>
+<p>Cross-compiled Linux arm64 binaries can be tested on an x64 machine under <code>qemu-user</code>, which is how Dovy's own cross-target tests run.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -141,7 +216,9 @@ dovy build --release --target windows-x64     # for Windows</code></pre></div>
 <li><a href="#targets">Targets</a></li>
 <li><a href="#building-for-another-platform">Building for another platform</a></li>
 <li><a href="#the-same-program-everywhere">The same program everywhere</a></li>
+<li><a href="#what-still-differs-and-how-to-handle-it">What still differs, and how to handle it</a></li>
 <li><a href="#one-file-to-ship">One file to ship</a></li>
+<li><a href="#testing-on-several-platforms">Testing on several platforms</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
