@@ -79,6 +79,82 @@ A `Channel<T>` carries values from one fiber to another. `send` waits while the 
 - `select` waits on several channels at once and takes the first that has a value; `after 20ms` is the arm taken when nothing arrives in time.
 - Durations are written with their unit: `50ms`, `2s`, `1min`, `10h`.
 
+## Producers and consumers
+
+The pipeline above is the start of the most common concurrent shape: **producers** make work, **consumers** handle it, and a channel between them lets each go at its own speed. This is what Java programs build with a `BlockingQueue`. Here a waiter takes orders and three cooks prepare them:
+
+```kotlin dovy
+// A kitchen: one waiter takes orders, three cooks prepare them.
+value Order(table: Int, dish: String)
+value Plate(cook: Int, table: Int, dish: String)
+
+fun cook(id: Int, orders: Channel<Order>, plates: Channel<Plate>): Int {
+    var cooked = 0
+    for order in orders {                 // until the waiter closes the channel
+        sleep(Duration(order.dish.byteCount * 1000000))
+        plates.send(Plate(id, order.table, order.dish))
+        cooked += 1
+    }
+    return cooked
+}
+
+fun main() {
+    let orders = Channel<Order>(capacity = 2)     // the pass holds two tickets
+    let plates = Channel<Plate>(capacity = 8)
+    let dishes = ["soup", "steak", "salad", "pasta", "fish", "pie", "risotto"]
+
+    let waiter = async {
+        for (i, dish) in dishes.indexed() {
+            orders.send(Order(i % 3 + 1, dish))  // waits while the pass is full
+        }
+        orders.close()
+    }
+    let kitchen = async {
+        var cooks: List<Task<Int>> = []
+        for id in 1..3 {
+            cooks.add(async { cook(id, orders, plates) })
+        }
+        var total = 0
+        for c in cooks {
+            total += await c
+        }
+        plates.close()                            // every cook has gone home
+        total
+    }
+
+    var served: List<String> = []
+    for plate in plates {
+        served.add("table ${plate.table}: ${plate.dish}")
+    }
+    await waiter
+    print("cooked ${await kitchen} dishes")
+    for line in served.sorted() {
+        print(line)
+    }
+}
+```
+
+```text
+cooked 7 dishes
+table 1: pasta
+table 1: risotto
+table 1: soup
+table 2: fish
+table 2: steak
+table 3: pie
+table 3: salad
+```
+
+What to notice:
+
+- **Backpressure.** The `orders` channel holds two tickets. When the cooks are busy and two tickets wait, the waiter's `send` parks until a cook takes one, so work never piles up faster than it is done.
+- **Fan-out.** Three cooks read the same channel. Each order goes to exactly one cook, whichever is free first.
+- **Closing tells consumers to stop.** The waiter closes `orders` after the last order; each cook's `for` loop ends once the channel is drained. The `kitchen` task closes `plates` once every cook has returned, which ends the main loop. Forget a `close()` and the consumers wait forever: Dovy stops such a program with a deadlock message rather than hanging.
+- **No shared counters.** Each cook returns how many dishes it cooked, and the kitchen adds them up. Results that travel back through `await` and channels need no lock.
+- **Print sorted results.** Which cook takes which order depends on timing; the sorted list does not.
+
+`trySend` and `tryReceive` never wait, and `timeout(20ms) { orders.send(o) }` waits at most 20 ms. The [Producers and consumers](../docs/21-producer-consumer.md) guide covers worker pools, timeouts, lock-free queues and the pitfalls in depth.
+
 Previous: [Dependencies](10-dependencies.md) · Next: [Multithreading](12-multithreading.md).
 
 ---

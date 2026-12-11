@@ -22,6 +22,8 @@
 <url><loc>https://dovy.cc/docs/06-the-dovy-command.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/07-standard-library.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/09-concurrency.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/docs/21-producer-consumer.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/docs/22-thread-safe-collections.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/10-web-services.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/11-application-services.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/12-data-and-repositories.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>

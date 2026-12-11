@@ -1,0 +1,593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Producers and consumers · Dovy documentation</title>
+<meta name="description" content="A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed. This is the most common shape of concurrent code: a web handler that queues e-mails for a sender, a crawler whose fetchers feed parsers, a log pipeline that batches writes. In Java it is built o…">
+<link rel="canonical" href="https://dovy.cc/docs/21-producer-consumer.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Producers and consumers">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Producers and consumers · Dovy documentation">
+<meta property="og:description" content="A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed. This is the most common shape of concurrent code: a web handler that queues e-mails for a sender, a crawler whose fetchers feed parsers, a log pipeline that batches writes. In Java it is built o…">
+<meta property="og:url" content="https://dovy.cc/docs/21-producer-consumer.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Producers and consumers",
+  "description": "A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed. This is the most common shape of concurrent code: a web handler that queues e-mails for a sender, a crawler whose fetchers feed parsers, a log pipeline that batches writes. In Java it is built o…",
+  "url": "https://dovy.cc/docs/21-producer-consumer.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Producers and consumers", "item": "https://dovy.cc/docs/21-producer-consumer.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="21-producer-consumer.html" aria-current="page">Producers and consumers</a></li>
+<li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Producers and consumers</h1>
+<p class="hero-lead">A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed. This is the most common shape of concurrent code: a web handler that queues e-mails for a sender, a crawler whose fetchers feed parsers, a log pipeline that batches writes. In Java it is built on <code>BlockingQueue</code>; in Dovy it is built on <code>Channel&lt;T&gt;</code>, with the lock-free queues of the <code>sync</code> package for producers that must never wait.</p>
+</header>
+<p>This page explains the concepts, gives the API of each queue, maps Java's types to Dovy's, and walks through complete programs: backpressure, several producers and consumers, a worker pool, timeouts, stream pipelines and lock-free hand-off. Every program on this page is part of the compiler's test suite and prints what is shown under it. The <a href="09-concurrency.html">concurrency guide</a> covers fibers, tasks and shared classes, which this page builds on.</p>
+<h2 id="the-concepts">The concepts</h2>
+<ul>
+<li><strong>Queue.</strong> The place where produced items wait for a consumer. In Dovy a producer and a consumer are fibers, so waiting costs a parked fiber of a few kilobytes, never an OS thread.</li>
+<li><strong>Bounded or unbounded.</strong> A bounded queue holds at most <code>capacity</code> items. When it is full, a producer waits: this is <strong>backpressure</strong>, and it is what keeps a fast producer from filling memory faster than consumers drain it. An unbounded queue never makes a producer wait, so memory is the only limit.</li>
+<li><strong>Blocking or non-blocking.</strong> A blocking queue parks a consumer until an item arrives and a producer until there is room. A non-blocking queue answers at once: <code>pop</code> gives <code>null</code> when empty, and a bounded <code>push</code> gives <code>false</code> when full.</li>
+<li><strong>Closing.</strong> A producer that has finished says so by closing the channel. Consumers then receive what is left and stop: there is no "poison pill" item to invent, and no count to agree on.</li>
+<li><strong>Fan-out and fan-in.</strong> Several consumers reading one channel share its items (each item goes to exactly one of them). Several producers writing one channel merge their items into it.</li>
+<li><strong>Rendezvous.</strong> A channel of capacity 0 holds nothing: each <code>send</code> waits until a consumer takes the item, as Java's <code>SynchronousQueue</code> does.</li>
+</ul>
+<h2 id="choosing-a-queue">Choosing a queue</h2>
+<div class="table"><table>
+<tr><th>You need</th><th>Use</th><th>Waits?</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td>Producers and consumers that wait for each other, with backpressure</td><td><code>Channel&lt;T&gt;(capacity = n)</code></td><td>Yes: <code>send</code> parks when full, <code>receive</code> parks when empty</td></tr>
+<tr><td>A hand-over where the producer knows the item was taken</td><td><code>Channel&lt;T&gt;()</code> (capacity 0)</td><td>Yes: each <code>send</code> waits for a <code>receive</code></td></tr>
+<tr><td>Producers that must never wait, many producers and consumers</td><td><code>ConcurrentQueue&lt;T&gt;()</code> (unbounded) or <code>ConcurrentQueue&lt;T&gt;(capacity = n)</code> (drops when full)</td><td>No</td></tr>
+<tr><td>One producer and one consumer, fastest possible</td><td><code>SpscQueue&lt;T&gt;(capacity = n)</code></td><td>No</td></tr>
+<tr><td>Work items ordered by priority</td><td><code>ConcurrentPriorityQueue&lt;T&gt;</code></td><td>No</td></tr>
+<tr><td>Taking from both ends, or undo stacks</td><td><code>ConcurrentDeque&lt;T&gt;</code></td><td>No</td></tr>
+<tr><td>Fork-join work: an owner that pushes and pops, thieves that steal</td><td><code>WorkStealingDeque&lt;T&gt;</code></td><td>No</td></tr>
+<tr><td>A pipeline of stages with concurrency per stage</td><td><code>Seq&lt;T&gt;</code> with <code>buffer</code>, <code>mapConcurrent</code>, <code>batch</code></td><td>Pull-based: each stage waits for the next to ask</td></tr>
+<tr><td>A worker pool over a list you already have</td><td><code>list.parMap(limit = n) { }</code></td><td>Yes, for the results</td></tr>
+</table></div>
+<p>The rule of thumb: start with a bounded <code>Channel</code>. Reach for a <code>sync</code> queue only when a producer must never park (for example, a request handler recording metrics) and you have a plan for a full or empty queue.</p>
+<h2 id="javas-types-in-dovy">Java's types in Dovy</h2>
+<div class="table"><table>
+<tr><th>Java</th><th>Dovy</th><th>Notes</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>ArrayBlockingQueue&lt;E&gt;(n)</code></td><td><code>Channel&lt;T&gt;(capacity = n)</code></td><td>Bounded, FIFO, blocking</td></tr>
+<tr><td><code>LinkedBlockingQueue&lt;E&gt;(n)</code></td><td><code>Channel&lt;T&gt;(capacity = n)</code></td><td>Same thing in Dovy; the storage is a ring</td></tr>
+<tr><td><code>LinkedBlockingQueue&lt;E&gt;()</code> (unbounded)</td><td><code>Channel&lt;T&gt;(capacity = n)</code> with a large <code>n</code>, or a <code>ConcurrentQueue&lt;T&gt;</code> with a consumer that polls</td><td>A channel always has a bound: choose it, since unbounded queues are how services run out of memory</td></tr>
+<tr><td><code>SynchronousQueue&lt;E&gt;</code></td><td><code>Channel&lt;T&gt;()</code></td><td>Rendezvous: capacity 0</td></tr>
+<tr><td><code>LinkedTransferQueue.transfer(e)</code></td><td><code>send</code> on a <code>Channel&lt;T&gt;()</code></td><td>Returns once a consumer took the item</td></tr>
+<tr><td><code>put(e)</code> / <code>take()</code></td><td><code>send(x)</code> / <code>receive()</code></td><td><code>receive</code> gives <code>null</code> once closed and drained</td></tr>
+<tr><td><code>offer(e)</code> / <code>poll()</code></td><td><code>trySend(x)</code> / <code>tryReceive()</code></td><td>Never wait</td></tr>
+<tr><td><code>offer(e, t, unit)</code> / <code>poll(t, unit)</code></td><td><code>timeout(t) { ch.send(x) }</code> / <code>timeout(t) { ch.receive() }</code></td><td><code>null</code> when the time ran out</td></tr>
+<tr><td>A poison-pill item</td><td><code>close()</code></td><td>Consumers drain what is left, then stop</td></tr>
+<tr><td><code>drainTo(list)</code></td><td>A loop on <code>tryReceive()</code> until it gives <code>null</code>, or a <code>for</code> loop after <code>close()</code></td><td></td></tr>
+<tr><td><code>ConcurrentLinkedQueue&lt;E&gt;</code></td><td><code>ConcurrentQueue&lt;T&gt;()</code></td><td>Lock-free, unbounded</td></tr>
+<tr><td><code>ConcurrentLinkedDeque&lt;E&gt;</code></td><td><code>ConcurrentDeque&lt;T&gt;</code></td><td>Lock-free</td></tr>
+<tr><td><code>PriorityBlockingQueue&lt;E&gt;</code></td><td><code>ConcurrentPriorityQueue&lt;T&gt;</code></td><td>Non-blocking: <code>pop</code> gives <code>null</code> when empty</td></tr>
+<tr><td><code>DelayQueue&lt;E&gt;</code></td><td><code>scope.after(delay) { }</code> per item, or a <code>ConcurrentPriorityQueue</code> keyed by due time</td><td></td></tr>
+<tr><td><code>Executors.newFixedThreadPool(n)</code></td><td><code>n</code> worker fibers reading one <code>Channel</code>, or <code>list.parMap(limit = n)</code></td><td>See "A pool of workers"</td></tr>
+<tr><td><code>ExecutorService.submit</code> / <code>Future.get</code></td><td><code>async { }</code> / <code>await</code></td><td></td></tr>
+<tr><td><code>CountDownLatch(n)</code></td><td>Await the <code>n</code> tasks, or <code>TaskScope.join()</code></td><td></td></tr>
+<tr><td><code>ForkJoinPool</code></td><td>The scheduler itself: fibers are spread over cores by work stealing (<code>WorkStealingDeque</code>)</td><td></td></tr>
+<tr><td><code>BlockingQueue</code> with several consumer threads</td><td>Several fibers in <code>for item in channel</code></td><td>Each item goes to one consumer</td></tr>
+</table></div>
+<h2 id="the-channelt-api">The <code>Channel&lt;T&gt;</code> API</h2>
+<p><code>Channel&lt;T&gt;</code> is in the prelude: no import. <code>T</code> must be shareable (values, strings, numbers, collections of them, or <code>shared class</code> instances), because items cross fibers.</p>
+<div class="table"><table>
+<tr><th>Operation</th><th>Gives</th><th>Behaviour</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>Channel&lt;T&gt;(capacity = n)</code></td><td>A bounded channel of <code>n</code> slots; <code>Channel&lt;T&gt;()</code> is a rendezvous</td></tr>
+<tr><td><code>send(x)</code></td><td>Parks while the channel is full; fails with "send on a closed channel" after <code>close()</code></td></tr>
+<tr><td><code>receive()</code></td><td><code>T?</code></td><td>Parks while the channel is empty; <code>null</code> once it is closed and drained</td></tr>
+<tr><td><code>trySend(x)</code></td><td><code>Bool</code></td><td><code>true</code> if the item went in, <code>false</code> if full or closed; never parks</td></tr>
+<tr><td><code>tryReceive()</code></td><td><code>T?</code></td><td>An item if one is waiting, else <code>null</code>; never parks</td></tr>
+<tr><td><code>close()</code></td><td>No more sends; items already in the channel can still be received; parked receivers wake up</td></tr>
+<tr><td><code>isDrained</code></td><td><code>Bool</code></td><td>Closed and empty</td></tr>
+<tr><td><code>for item in channel { }</code></td><td>Receives until the channel is closed and drained</td></tr>
+<tr><td><code>select { x from a -&gt; ...; after 5s -&gt; ... }</code></td><td>the arm's value</td><td>Waits on several channels at once; see the <a href="09-concurrency.html#channels-and-select">concurrency guide</a></td></tr>
+</table></div>
+<p>All of them are cancellation points except the <code>try</code> forms: a <code>timeout</code> or a closing scope around a parked <code>send</code> or <code>receive</code> ends it.</p>
+<h2 id="backpressure-with-a-bounded-channel">Backpressure with a bounded channel</h2>
+<p>The producer below can run at most three items ahead of the consumer. Its fourth <code>send</code> parks until the consumer takes one, so the queue never holds more than three items, however slow the consumer is.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// One producer, one consumer, a buffer of 3: the producer runs ahead of
+// the consumer by at most 3 items, then waits (backpressure).
+shared class Log {
+    var lines: List&lt;String&gt; = []
+
+    pub fun add(line: String) {
+        lines.add(line)
+    }
+
+    pub get all: List&lt;String&gt; = lines
+}
+
+fun main() {
+    let queue = Channel&lt;Int&gt;(capacity = 3)
+    let log = Log()
+    let producer = async {
+        for i in 1..6 {
+            queue.send(i)                 // parks while 3 items wait
+            log.add("produced $i")
+        }
+        queue.close()                     // no more items: the consumer's loop ends
+    }
+    sleep(20ms)                           // the producer fills the buffer, then waits
+    log.add("consumer starts")
+    var total = 0
+    for item in queue {                   // receives until closed and drained
+        total += item
+        sleep(1ms)
+    }
+    await producer
+    for line in log.all.take(4) {
+        print(line)
+    }
+    print("total $total")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+produced 1
+produced 2
+produced 3
+consumer starts
+total 21</div></div>
+<p>The log shows the producer stopped after three items: the consumer had not started yet, so the producer parked on its fourth <code>send</code>. The capacity is how far producers may run ahead; it bounds both memory and latency (an item waits behind at most <code>capacity</code> others).</p>
+<h2 id="several-producers-several-consumers">Several producers, several consumers</h2>
+<p>Each item goes to exactly one consumer, and consumers that are free take the next item, so slow items do not hold the others up. The channel must be closed once, after the <strong>last</strong> producer has finished: here one task starts the producers, awaits them and then closes. Each consumer's <code>for</code> loop ends when the channel is closed and drained, and returns its own totals, so no shared state is needed.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// Three producers and four consumers share one bounded channel. A
+// coordinator task closes the channel once every producer has finished;
+// each consumer stops when the channel is closed and drained.
+value Order(id: Int, amount: Int)
+
+fun produce(orders: Channel&lt;Order&gt;, from: Int, count: Int) {
+    for i in 0..&lt;count {
+        orders.send(Order(from + i, (from + i) % 7 + 1))
+    }
+}
+
+fun consume(orders: Channel&lt;Order&gt;): (Int, Int) {
+    var handled = 0
+    var sum = 0
+    for o in orders {
+        handled += 1
+        sum += o.amount
+    }
+    return (handled, sum)
+}
+
+fun main() {
+    let orders = Channel&lt;Order&gt;(capacity = 16)
+    // The producers run inside one task, which closes the channel when
+    // the last of them has finished: a block waits for its own tasks.
+    let producing = async {
+        let a = async { produce(orders, 0, 100) }
+        let b = async { produce(orders, 1000, 100) }
+        let c = async { produce(orders, 2000, 100) }
+        await a
+        await b
+        await c
+        orders.close()
+    }
+    var consumers: List&lt;Task&lt;(Int, Int)&gt;&gt; = []
+    for _ in 0..&lt;4 {
+        consumers.add(async { consume(orders) })
+    }
+    var handled = 0
+    var sum = 0
+    for c in consumers {
+        let (n, s) = await c
+        handled += n
+        sum += s
+    }
+    await producing
+    print("handled $handled orders, amount $sum")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+handled 300 orders, amount 1200</div></div>
+<p>The producers are started inside one <code>async</code> block because a <code>Task</code> cannot be stored outside the block that started it or captured by another task: the block that starts the producers is the one that knows when they are all done.</p>
+<h2 id="a-pool-of-workers">A pool of workers</h2>
+<p>The Dovy equivalent of <code>Executors.newFixedThreadPool(4)</code> is four fibers reading one jobs channel. Results come back on a second channel with the index of their job, so the caller can put them back in order. A job that fails sends an error instead of stopping its worker, and the results channel is closed when every worker has stopped.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// A fixed pool of 4 workers, like Java's Executors.newFixedThreadPool(4):
+// jobs go in on one channel, results come back on another with the job's
+// index, so the caller can put them back in order. A job that fails sends
+// an error instead of stopping its worker.
+value Job(index: Int, text: String)
+value Done(index: Int, result: Result&lt;Int, String&gt;)
+
+fun work(job: Job): Result&lt;Int, String&gt; {
+    if job.text.isEmpty {
+        return Err("job ${job.index}: empty text")
+    }
+    sleep(2ms)
+    return Ok(job.text.byteCount)
+}
+
+fun main() {
+    let texts = ["fibers", "channels", "", "select", "shared", "classes", "atomics"]
+    let jobs = Channel&lt;Job&gt;(capacity = 4)
+    let results = Channel&lt;Done&gt;(capacity = 4)
+    let pool = async {
+        var workers: List&lt;Task&lt;Unit&gt;&gt; = []
+        for _ in 0..&lt;4 {
+            workers.add(async {
+                for job in jobs {
+                    results.send(Done(job.index, work(job)))
+                }
+            })
+        }
+        for w in workers {
+            await w
+        }
+        results.close()                     // every worker has stopped
+    }
+    let feeder = async {
+        for (i, t) in texts.indexed() {
+            jobs.send(Job(i, t))
+        }
+        jobs.close()                        // the workers stop once it drains
+    }
+    var byIndex: Map&lt;Int, Result&lt;Int, String&gt;&gt; = [:]
+    for d in results {
+        byIndex[d.index] = d.result
+    }
+    await feeder
+    await pool
+    for i in 0..&lt;texts.count {
+        match byIndex[i] ?? Err("missing") {
+            Ok(n) -&gt; print("${texts[i]}: $n bytes")
+            Err(e) -&gt; print("failed: $e")
+        }
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+fibers: 6 bytes
+channels: 8 bytes
+failed: job 2: empty text
+select: 6 bytes
+shared: 6 bytes
+classes: 7 bytes
+atomics: 7 bytes</div></div>
+<p>Shutdown follows the data: closing <code>jobs</code> ends each worker's loop once the queue is drained, and the pool task closes <code>results</code> when the last worker has returned, which ends the caller's loop. Nothing is cancelled and nothing is lost.</p>
+<p>When the work is a list you already have, <code>parMap</code> is the same pool in one line, with the results in order:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let sizes = texts.parMap(limit = 4) { work(Job(0, it)) }</code></pre></div>
+<h2 id="waiting-not-waiting-and-waiting-for-a-while">Waiting, not waiting, and waiting for a while</h2>
+<p>Java's <code>BlockingQueue</code> has four ways to put and take: wait, give up at once, wait at most some time, and fail. Dovy has the first three on every channel; the fourth is a <code>trySend</code> whose <code>false</code> you turn into a failure.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// The four ways to put and take, as in Java's BlockingQueue:
+// wait (send/receive), give up at once (trySend/tryReceive), and wait at
+// most some time (timeout around send or receive).
+fun main() {
+    let q = Channel&lt;String&gt;(capacity = 2)
+    print(q.trySend("a"))                         // offer: true, there was room
+    print(q.trySend("b"))
+    print(q.trySend("c"))                         // full: false, nothing waits
+    let sent = timeout(20ms) { q.send("d") }      // offer(e, 20, ms): gives up after 20 ms
+    print(sent == null)
+    print(q.receive() ?? "none")                  // take: "a"
+    print(q.tryReceive() ?? "none")               // poll: "b"
+    print(q.tryReceive() ?? "empty")              // poll on an empty queue: null at once
+    let got = timeout(20ms) { q.receive() }       // poll(20, ms): null after 20 ms
+    print(got == null)
+
+    // A rendezvous channel (capacity 0, like a SynchronousQueue): each
+    // send waits until a receiver has taken the item.
+    let hand = Channel&lt;Int&gt;()
+    let giver = async {
+        hand.send(42)
+        "handed over"
+    }
+    print(hand.receive() ?? 0)
+    print(await giver)
+
+    // After close: sending fails, receiving drains what is left, then null.
+    let last = Channel&lt;Int&gt;(capacity = 4)
+    last.send(1)
+    last.send(2)
+    last.close()
+    print(last.trySend(3))
+    print("${last.receive() ?? 0} ${last.receive() ?? 0} ${last.receive() == null}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+true
+false
+true
+a
+b
+empty
+true
+42
+handed over
+false
+1 2 true</div></div>
+<h2 id="pitfall-forgetting-to-close">Pitfall: forgetting to close</h2>
+<p>A consumer that reads with <code>for item in queue</code> stops only when the queue is closed. If no producer closes it, the consumer waits forever. Dovy does not hang: when every fiber is waiting and nothing can wake one, the program stops with exit status 70.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let queue = Channel&lt;Int&gt;(capacity = 8)
+    let producer = async {
+        for i in 1..3 {
+            queue.send(i)
+        }
+        // Forgot queue.close()
+    }
+    var total = 0
+    for item in queue {
+        total += item
+    }
+    await producer
+    print(total)
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">failure: deadlock: every fiber is waiting, and nothing can wake one</code></pre></div>
+<p>The rules that avoid it:</p>
+<ul>
+<li>Exactly one place closes a channel: the producer when there is one, or the task that awaits all producers when there are several.</li>
+<li>Close after the last <code>send</code>, also on the failure path. A producer that may fail is best written as a task whose caller closes the channel after <code>await</code>, which runs whether or not the task failed.</li>
+<li>A consumer that must stop early, before the channel is closed, is cancelled through its scope or a <code>timeout</code>, not by waiting for an item.</li>
+</ul>
+<h2 id="pitfall-deadlocks-and-rendezvous">Pitfall: deadlocks and rendezvous</h2>
+<ul>
+<li><strong>Sending to yourself.</strong> A fiber that sends on a full channel (or on a rendezvous channel) and only later receives from it waits for itself. Use a capacity large enough for what one fiber sends before it receives, or receive in another task.</li>
+<li><strong>Two channels in opposite directions.</strong> A requester that sends a request and waits for a reply, while the responder is blocked sending a reply to an earlier request nobody reads, is a cycle. Give each reply its own channel with <code>capacity = 1</code> (see the actor example in the <a href="09-concurrency.html#actors-a-fiber-that-owns-its-state">concurrency guide</a>), or read replies in their own task.</li>
+<li><strong>Waiting for a task that waits for you.</strong> Awaiting a consumer before closing its channel deadlocks: close first, then await.</li>
+</ul>
+<p>When every fiber of the program waits, all of these end with the same message and exit status 70. A cycle among some fibers while others still run is not detected yet: the fibers in it wait until a <code>timeout</code> or their scope cancels them, which is one more reason to put a <code>timeout</code> around waits a user is waiting on.</p>
+<h2 id="pitfall-unbounded-memory">Pitfall: unbounded memory</h2>
+<p>A queue without a bound converts a slow consumer into a memory leak. Dovy's channel always has a bound, so the choice is explicit:</p>
+<ul>
+<li>Size the capacity for the burst you expect, not for the worst case. A full channel that makes producers wait is the system telling the caller to slow down; pass that on (an HTTP handler can answer 503 instead of queueing more).</li>
+<li>When producers must never wait, use a bounded <code>ConcurrentQueue</code> and decide what a full queue means: drop and count (below), drop the oldest, or sample.</li>
+<li>Do not hide a bounded channel behind an unbounded buffer, such as a <code>List</code> a producer appends to while the consumer is busy: the memory risk comes back.</li>
+</ul>
+<h2 id="producers-that-never-wait-lock-free-queues">Producers that never wait: lock-free queues</h2>
+<p>A request handler that records an event should not park because the event writer is slow. The <code>sync</code> queues never park: a bounded <code>ConcurrentQueue</code> returns <code>false</code> when it is full, so the producer can drop the event and count it, and <code>pop</code> returns <code>null</code> at once when there is nothing to take, so a flusher can drain in batches.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentQueue, Counter}
+
+// Producers that must never wait: request handlers record events in a
+// lock-free queue and go on. A bounded queue drops what does not fit and
+// counts the drops; a flusher drains in batches.
+value Event(source: Int, n: Int)
+
+fun main() {
+    let events = ConcurrentQueue&lt;Event&gt;(capacity = 1024)
+    let dropped = Counter()
+    let handlers = async {
+        for s in 0..&lt;8 {
+            async {
+                for n in 0..&lt;200 {
+                    if not events.push(Event(s, n)) {   // full: never parks, returns false
+                        dropped.increment()
+                    }
+                }
+            }
+        }
+    }
+    await handlers
+    var flushed = 0
+    var batches = 0
+    while not events.isEmpty {
+        var batch: List&lt;Event&gt; = []
+        while batch.count &lt; 500 {
+            let e = events.pop() ?? break             // empty: null at once
+            batch.add(e)
+        }
+        flushed += batch.count
+        batches += 1
+    }
+    print("flushed $flushed in $batches batches, dropped ${dropped.sum()}")
+    print(flushed + dropped.sum())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+flushed 1024 in 3 batches, dropped 576
+1600</div></div>
+<p>The total is always 1,600: every event was either flushed or counted as dropped. How many are dropped depends on timing, so the program prints the sum, not the split, as tests should.</p>
+<div class="table"><table>
+<tr><th>Queue</th><th>Producers and consumers</th><th>Bound</th><th>When full</th><th>When empty</th><th>Progress</th></tr>
+<tr><td>---|---|---|---|---|---</td></tr>
+<tr><td><code>ConcurrentQueue&lt;T&gt;()</code></td><td>Many and many</td><td>None</td><td>Never full</td><td><code>pop</code> gives <code>null</code></td><td>Lock-free</td></tr>
+<tr><td><code>ConcurrentQueue&lt;T&gt;(capacity = n)</code></td><td>Many and many</td><td><code>n</code></td><td><code>push</code> gives <code>false</code></td><td><code>pop</code> gives <code>null</code></td><td>Lock-free</td></tr>
+<tr><td><code>SpscQueue&lt;T&gt;(capacity = n)</code></td><td>One and one</td><td><code>n</code></td><td><code>push</code> gives <code>false</code></td><td><code>pop</code> gives <code>null</code></td><td>Wait-free</td></tr>
+<tr><td><code>ConcurrentDeque&lt;T&gt;</code></td><td>Many at both ends</td><td>None</td><td>Never full</td><td><code>removeFirst</code>, <code>removeLast</code> give <code>null</code></td><td>Lock-free</td></tr>
+<tr><td><code>WorkStealingDeque&lt;T&gt;</code></td><td>One owner, many thieves</td><td>None</td><td>Never full</td><td><code>pop</code>, <code>steal</code> give <code>null</code></td><td>Owner <code>push</code> wait-free, others lock-free</td></tr>
+<tr><td><code>ConcurrentPriorityQueue&lt;T&gt;</code></td><td>Many and many</td><td>None</td><td>Never full</td><td><code>pop</code> gives <code>null</code></td><td>Lock-free</td></tr>
+</table></div>
+<p>A consumer of a non-blocking queue must decide what to do when it is empty. Spinning on <code>pop</code> burns a core; sleep between empty polls, drain on a timer (<code>scope.every(100ms) { }</code>), or use a <code>Channel</code> for the wake-up and a queue for the data. The <a href="22-thread-safe-collections.html">thread-safe collections guide</a> describes each type in full.</p>
+<h2 id="the-blocking-queue-written-by-hand">The blocking queue, written by hand</h2>
+<p><code>Channel</code> is a blocking queue with the waiting built in. The same thing can be written with a <code>shared class</code>, whose methods hold the object's lock, and <code>waitUntil</code>, which releases the lock while it waits for a condition. It is a good way to see what a channel does, and the pattern to use when a queue needs a rule a channel does not have (a queue that merges duplicate items, or takes items in priority order and blocks).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// A blocking queue written by hand with a shared class: what Channel does for you.
+shared class BoundedQueue(limit: Int) {
+    var items: List&lt;String&gt; = []
+    var closed = false
+
+    pub fun put(item: String) {
+        waitUntil { items.count &lt; limit }
+        items.add(item)
+    }
+
+    // null once the queue is closed and empty.
+    pub fun take(): String? {
+        waitUntil { items.count &gt; 0 or closed }
+        if items.isEmpty {
+            return null
+        }
+        return items.removeAt(0)
+    }
+
+    pub fun close() {
+        closed = true
+    }
+}
+
+fun main() {
+    let queue = BoundedQueue(2)
+    let consumer = async {
+        var got: List&lt;String&gt; = []
+        while true {
+            let item = queue.take() ?? break
+            got.add(item)
+        }
+        got
+    }
+    for w in ["a", "b", "c", "d", "e"] {
+        queue.put(w)
+    }
+    queue.close()
+    print(await consumer)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[a, b, c, d, e]</div></div>
+<p>There is no <code>notify</code> to forget: the runtime re-checks the waiting conditions whenever a method of the object returns.</p>
+<h2 id="pipelines-with-streams">Pipelines with streams</h2>
+<p>When the work is a chain of stages, a <code>Seq&lt;T&gt;</code> expresses the whole pipeline. <code>buffer(n)</code> lets the producer run up to <code>n</code> items ahead in a task of its own, <code>mapConcurrent(k)</code> runs <code>k</code> calls at once and keeps the order, and <code>batch(size, wait)</code> groups items for a bulk write, flushing a smaller batch after <code>wait</code>. Every stage is pulled by the next one, so backpressure runs through the whole chain without a channel in sight, and closing the sequence cancels the stages' tasks.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun enrich(id: Int): String {
+    sleep(10ms)
+    return "order-$id"
+}
+
+fun main() {
+    // Producer: emits as fast as the pipeline pulls; `buffer` lets it run ahead by 8.
+    let orders = Seq&lt;Int&gt;.produce {
+        for id in 1..10 {
+            it.emit(id)
+        }
+    }
+    let batches = orders
+        .buffer(8)
+        .mapConcurrent(4) { enrich(it) }
+        .batch(4, 100ms)
+        .toList()
+    for b in batches {
+        print("save $b")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+save [order-1, order-2, order-3, order-4]
+save [order-5, order-6, order-7, order-8]
+save [order-9, order-10]</div></div>
+<p><code>mapUnordered(k)</code> gives results as they finish instead of in order, <code>merge</code> reads two sources as they produce, and <code>timeout(d)</code> ends a sequence that waits too long.</p>
+<h2 id="performance">Performance</h2>
+<ul>
+<li><strong>A channel operation costs a lock and, when it has to wait, a park.</strong> In a release build on a 4-core container, a <code>send</code> or <code>receive</code> that does not wait takes about 20 ns, and handing items from a producer fiber to a consumer fiber through a channel of capacity 64 about 65 ns per item, parks included. Batching (sending a <code>List</code> of items, or <code>batch</code> in a pipeline) amortizes this when items are tiny.</li>
+<li><strong>Capacity is a latency and memory budget, not a speed setting.</strong> Throughput depends on producers and consumers being busy; a capacity of a few times the number of consumers is usually enough to keep them busy. A much larger buffer only stores more work in flight.</li>
+<li><strong>Count consumers by the resource they use.</strong> For CPU-bound work, about one consumer per core (the thread pool size, set by <code>DOVY_THREADS</code>). For I/O-bound work, as many as the remote side tolerates: fibers are cheap, connections are not.</li>
+<li><strong>Lock-free queues win under contention, not alone.</strong> A <code>ConcurrentQueue</code> never parks, which helps producers on hot paths, but a consumer that polls an empty queue wastes CPU. Prefer a <code>Channel</code> when consumers would otherwise poll.</li>
+<li><strong><code>SpscQueue</code> is the fastest queue</strong> when there really is one producer and one consumer (two fibers in a pipeline, a thread feeding an audio callback).</li>
+<li><strong>Do not share a lock with the queue.</strong> Producers that also update a shared counter under a <code>shared class</code> lock serialize on that lock, not on the queue. Use a <code>Counter</code>, which is striped per core.</li>
+<li><strong>Measure in a release build.</strong> <code>dovy build --release app.dovy -o app</code> and time the real workload. A channel whose consumers are almost always parked has more consumers than it needs; one whose producers are almost always parked needs more consumers or faster ones.</li>
+</ul>
+<h2 id="checklist">Checklist</h2>
+<p>1. Bounded <code>Channel</code> by default; a capacity sized for bursts. 2. One owner closes each channel, after the last send, on every path. 3. Consumers loop with <code>for item in channel</code>, so they stop by themselves. 4. Results come back on their own channel, closed when the last worker stops. 5. A <code>timeout</code> around any wait that a user is waiting on. 6. Lock-free queues only where a producer must not wait, with a plan for full and empty. 7. Tests that print totals, not interleavings, or that run under <code>deterministic(seed) { }</code> (<a href="09-concurrency.html#testing-concurrent-code">testing concurrent code</a>).</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="09-concurrency.html"><small>Previous</small>Concurrency: fibers, threads and shared state</a><a class="next" href="22-thread-safe-collections.html"><small>Next</small>Thread-safe collections</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#the-concepts">The concepts</a></li>
+<li><a href="#choosing-a-queue">Choosing a queue</a></li>
+<li><a href="#javas-types-in-dovy">Java's types in Dovy</a></li>
+<li><a href="#the-channelt-api">The <code>Channel&lt;T&gt;</code> API</a></li>
+<li><a href="#backpressure-with-a-bounded-channel">Backpressure with a bounded channel</a></li>
+<li><a href="#several-producers-several-consumers">Several producers, several consumers</a></li>
+<li><a href="#a-pool-of-workers">A pool of workers</a></li>
+<li><a href="#waiting-not-waiting-and-waiting-for-a-while">Waiting, not waiting, and waiting for a while</a></li>
+<li><a href="#pitfall-forgetting-to-close">Pitfall: forgetting to close</a></li>
+<li><a href="#pitfall-deadlocks-and-rendezvous">Pitfall: deadlocks and rendezvous</a></li>
+<li><a href="#pitfall-unbounded-memory">Pitfall: unbounded memory</a></li>
+<li><a href="#producers-that-never-wait-lock-free-queues">Producers that never wait: lock-free queues</a></li>
+<li><a href="#the-blocking-queue-written-by-hand">The blocking queue, written by hand</a></li>
+<li><a href="#pipelines-with-streams">Pipelines with streams</a></li>
+<li><a href="#performance">Performance</a></li>
+<li><a href="#checklist">Checklist</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
