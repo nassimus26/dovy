@@ -497,12 +497,22 @@ pub value List<T>() : MutableIndexed<T> {
             }
             return
         }
-        sortWith { a, b -> __compare(a, b) }
+        let sorted = __mergeSortCompare(self, 1)
+        var i = 0
+        while i < sorted.count {
+            set(i, sorted[i])
+            i += 1
+        }
     }
 
     /// Sorts in place from the largest to the smallest, stable.
     pub mut fun sortDescending() {
-        sortWith { a, b -> __compare(b, a) }
+        let sorted = __mergeSortCompare(self, -1)
+        var i = 0
+        while i < sorted.count {
+            set(i, sorted[i])
+            i += 1
+        }
     }
 
     /// Sorts in place by a key, stable.
@@ -603,6 +613,82 @@ pub value List<T>() : MutableIndexed<T> {
         }
         return out
     }
+}
+
+// `__mergeSortOrd` for `List.sort()`, whose elements have no `Ord` bound:
+// compared by `__compare`, called directly rather than through a closure,
+// so a list of strings sorts with no closure call per comparison (and the
+// MIR verifier proves it). Descending when `sign` is -1. Stable.
+fun __mergeSortCompare<T>(list: List<T>, sign: Int): List<T> {
+    let n = list.count
+    var src = list
+    if n < 2 {
+        return src
+    }
+    let run = 16
+    var lo = 0
+    while lo < n {
+        let hi = if lo + run < n { lo + run } else { n }
+        var i = lo + 1
+        while i < hi {
+            let item = src[i]
+            var j = i - 1
+            while j >= lo and __compare(src[j], item) * sign > 0 {
+                src[j + 1] = src[j]
+                j -= 1
+            }
+            src[j + 1] = item
+            i += 1
+        }
+        lo = hi
+    }
+    var dst = src
+    var width = run
+    while width < n {
+        var start = 0
+        while start < n {
+            let mid = if start + width < n { start + width } else { n }
+            let end = if start + 2 * width < n { start + 2 * width } else { n }
+            var a = start
+            var b = mid
+            var k = start
+            // Already in order across the seam: one copy, no comparisons.
+            if mid < end and __compare(src[mid - 1], src[mid]) * sign <= 0 {
+                while k < end {
+                    dst[k] = src[k]
+                    k += 1
+                }
+                start = end
+                continue
+            }
+            while a < mid and b < end {
+                if __compare(src[b], src[a]) * sign < 0 {
+                    dst[k] = src[b]
+                    b += 1
+                } else {
+                    dst[k] = src[a]
+                    a += 1
+                }
+                k += 1
+            }
+            while a < mid {
+                dst[k] = src[a]
+                a += 1
+                k += 1
+            }
+            while b < end {
+                dst[k] = src[b]
+                b += 1
+                k += 1
+            }
+            start = end
+        }
+        let t = src
+        src = dst
+        dst = t
+        width *= 2
+    }
+    return src
 }
 
 // `__mergeSort` for an order known at compile time: elements are compared
