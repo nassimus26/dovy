@@ -1,0 +1,342 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sharded objects that move (29.5): `consensus.sharded<K, T>(on, name,
+// restore) { key -> T(key) }` gives one object per key, as
+// `cluster.sharded` does, but which node owns a key is agreed in a
+// replicated placement table, with an ownership epoch that grows with
+// each move, and `move(key, to)` carries the object to another node:
+//
+// 1. the old home holds new calls to the object and lets the running
+//    ones finish (`ObjectGate.freeze`);
+// 2. it takes the object's snapshot (`Movable.snapshot`) and sends it to
+//    the new home, which rebuilds the object with `restore`;
+// 3. the table commits the new owner at the next epoch, only if the old
+//    home still owns the key at the epoch the move started from;
+// 4. the old home turns its held calls away as `Gone`, and `at(key)`
+//    leads to the new home. Until step 3 commits, the old home owns the
+//    key and resumes; after it, the old home never serves the key again.
+//
+// A key whose owner is lost gets a new owner in the table and a fresh
+// object there: without a durable state, what the lost node held is gone,
+// as it is without moves.
+
+import cluster
+import cluster.{Cluster, Node, ObjectGate, Published, Remote, RemoteError, RemoteErrorKind}
+import encoding.binary
+
+/// A sharded object that can move: its state as bytes, which the
+/// `restore` given to `consensus.sharded` turns back into the object.
+pub trait Movable {
+    fun snapshot(): Bytes
+}
+
+// Who owns a key, and since which move.
+internal value Owner(node: String, epoch: Int)
+
+internal value OwnerTable(owners: Map<String, Owner>)
+
+internal enum OwnerCommand {
+    Claim(key: String, node: String),
+    Move(key: String, from: String, to: String, epoch: Int),
+}
+
+internal fun applyOwner(t: OwnerTable, c: OwnerCommand): OwnerTable = match c {
+    OwnerCommand.Claim(key, node) -> claimed(t, key, node)
+    OwnerCommand.Move(key, from, to, epoch) -> moved(t, key, from, to, epoch)
+}
+
+fun claimed(t: OwnerTable, key: String, node: String): OwnerTable {
+    if t.owners.containsKey(key) {
+        return t
+    }
+    var o = t.owners
+    o[key] = Owner(node, 1)
+    return OwnerTable(o)
+}
+
+fun moved(t: OwnerTable, key: String, from: String, to: String, epoch: Int): OwnerTable {
+    let cur = t.owners[key] ?? return t
+    if cur.node != from or cur.epoch != epoch {
+        return t
+    }
+    var o = t.owners
+    o[key] = Owner(to, epoch + 1)
+    return OwnerTable(o)
+}
+
+// What a node asks a key's owner: to make the object, to move it, to
+// take it, or to drop a copy a move left behind.
+internal value ShardAsk(key: Bytes, epoch: Int)
+internal value ShardMove(key: Bytes, to: String)
+internal value ShardTake(key: Bytes, epoch: Int, state: Bytes)
+
+// An object this node holds, the epoch it was made or taken at, and the
+// gate its calls go through.
+internal value Home<T>(obj: T, epoch: Int, gate: ObjectGate)
+
+// The objects this node holds, by object name. An object is published as
+// soon as it is placed, so that no caller hears of it before it serves.
+internal shared class Homes<T>(on: Cluster, publish: shared (String, T, ObjectGate) -> Unit) {
+    var homes: Map<String, Home<T>> = Map()
+
+    // The object held at `epoch`, made by `make` and published if this
+    // node holds none at that epoch. Publishing only stores a handler; the
+    // effects pass sees the gate's waits behind it.
+    @ParksLocked
+    internal fun place(object: String, epoch: Int, make: () -> T): Home<T> {
+        let have = homes[object]
+        if have != null and have.epoch == epoch {
+            return have
+        }
+        if have != null {
+            // A copy of an earlier epoch: its calls are turned away.
+            have.gate.close()
+        }
+        let home = Home<T>(make(), epoch, ObjectGate())
+        homes[object] = home
+        publish(object, home.obj, home.gate)
+        return home
+    }
+
+    internal fun get(object: String): Home<T>? = homes[object]
+
+    // Stops serving `object` from this node if it is held at `epoch`.
+    internal fun drop(object: String, epoch: Int) {
+        let have = homes[object] ?? return
+        if have.epoch != epoch {
+            return
+        }
+        have.gate.close()
+        cluster.unpublish(on, object)
+        _ = homes.remove(object)
+    }
+}
+
+/// The sharded objects `name`, as this node reaches them.
+pub shared class MovableShards<K, T>(
+    pub on: Cluster,
+    pub name: String,
+    table: Replicated<OwnerTable, OwnerCommand>,
+    keyBytes: shared (K) -> Bytes,
+) {
+    /// The object for `key`, made on first use on the owner the table
+    /// agrees on; a key whose owner was lost gets a new one.
+    pub fun at(key: K): Result<Remote<T>, RemoteError> {
+        let kb = keyBytes(key)
+        var tries = 0
+        var last = RemoteError(RemoteErrorKind.Unreachable, null, name)
+        while tries < 4 {
+            tries += 1
+            let (node, epoch) = ownerAt(kb)?
+            match on.call(node, "mshard:$name", binary.encode(ShardAsk(kb, epoch))) {
+                Ok(_) -> return Ok(Remote<T>(on, node, objectName(name, kb)))
+                Err(e) -> {
+                    // Moved since the table was read: once more, at the
+                    // new home.
+                    if not e.detail.startsWith("moved") {
+                        return Err(e)
+                    }
+                    last = e
+                }
+            }
+        }
+        return Err(last)
+    }
+
+    /// The node that owns `key` now, as the table says; null if none yet.
+    pub fun owner(key: K): Node? {
+        let k = keyBytes(key).hex()
+        let entry = table.read({ it.owners[k] }).ok() ?? return null
+        let id = entry?.node ?? return null
+        return on.nodes().find { it.id == id }
+    }
+
+    /// The number of moves `key` has gone through, as the table says.
+    pub fun moves(key: K): Int {
+        let k = keyBytes(key).hex()
+        let entry = table.read({ it.owners[k] }).ok() ?? return 0
+        return (entry?.epoch ?? 1) - 1
+    }
+
+    /// Moves the object for `key` to `to`, by the steps above. Calls that
+    /// reach the old home while it moves wait, then fail with `Gone`;
+    /// `at(key)` then leads to `to`.
+    pub fun move(key: K, to: Node): Result<Unit, RemoteError> {
+        let kb = keyBytes(key)
+        let (node, _) = ownerAt(kb)?
+        if node.id == to.id {
+            return Ok(Unit)
+        }
+        _ = on.call(node, "mshard:$name:move", binary.encode(ShardMove(kb, to.id)))?
+        return Ok(Unit)
+    }
+
+    // The owner of a key and its epoch, claiming the key or replacing a
+    // lost owner as needed.
+    fun ownerAt(kb: Bytes): Result<(Node, Int), RemoteError> {
+        let k = kb.hex()
+        var tries = 0
+        while tries < 5 {
+            tries += 1
+            let entry = table.read({ it.owners[k] })?
+            let pick = rendezvous(on.nodes(), kb) ?? return Err(RemoteError(RemoteErrorKind.Unreachable, null, name))
+            if entry == null {
+                table.apply(OwnerCommand.Claim(k, pick.id))?
+            } else {
+                let live = on.nodes().find { it.id == entry.node }
+                if live != null {
+                    return Ok((live, entry.epoch))
+                }
+                table.apply(OwnerCommand.Move(k, entry.node, pick.id, entry.epoch))?
+            }
+        }
+        return Err(RemoteError(RemoteErrorKind.Unreachable, null, name))
+    }
+}
+
+// The name an object of a movable shard is published under.
+fun objectName(name: String, kb: Bytes): String = "mshard:$name/${kb.hex()}"
+
+// The node rendezvous hashing gives a key among `nodes`.
+fun rendezvous(nodes: List<Node>, kb: Bytes): Node? {
+    var best: Node? = null
+    var top = -1
+    for n in nodes {
+        var h = 2166136261
+        for b in n.id.bytes().add(kb) {
+            h = ((h ^ Int(b)) * 16777619) % 4294967296
+        }
+        if h > top {
+            best = n
+            top = h
+        }
+    }
+    return best
+}
+
+// The owner of key `k` in the table, as a refusal text on failure.
+fun ownerEntry(table: Replicated<OwnerTable, OwnerCommand>, k: String): Result<Owner?, String> =
+    match table.read({ it.owners[k] }) {
+        Ok(o) -> Ok(o)
+        Err(e) -> Err(e.message)
+    }
+
+// Makes the object of a key this node owns at the asked epoch.
+fun serveAsk<K, T: Published + Movable>(
+    on: Cluster,
+    name: String,
+    table: Replicated<OwnerTable, OwnerCommand>,
+    homes: Homes<T>,
+    payload: Bytes,
+    make: shared (K) -> T,
+): Result<Bytes, String> {
+    let ask = binary.decode<ShardAsk>(payload).ok() ?? return Err("incompatible: a shard ask")
+    let key = binary.decode<K>(ask.key).ok() ?? return Err("incompatible: a shard key")
+    let object = objectName(name, ask.key)
+    let held = homes.get(object)
+    if held != null and held.epoch == ask.epoch {
+        return Ok(Bytes.empty())
+    }
+    let own = ownerEntry(table, ask.key.hex())? ?? return Err("moved: no owner")
+    if own.node != on.node.id or own.epoch != ask.epoch {
+        return Err("moved: owned by ${own.node} at ${own.epoch}")
+    }
+    _ = homes.place(object, own.epoch, { make(key) })
+    return Ok(Bytes.empty())
+}
+
+// Moves the object of a key this node owns to another node.
+fun moveOut<T: Published + Movable>(
+    on: Cluster,
+    name: String,
+    table: Replicated<OwnerTable, OwnerCommand>,
+    homes: Homes<T>,
+    payload: Bytes,
+): Result<Bytes, String> {
+    let m = binary.decode<ShardMove>(payload).ok() ?? return Err("incompatible: a shard move")
+    let k = m.key.hex()
+    let own = ownerEntry(table, k)? ?? return Err("moved: no owner")
+    if own.node != on.node.id {
+        return Err("moved: owned by ${own.node}")
+    }
+    let to = on.nodes().find { it.id == m.to } ?? return Err("no live node ${m.to}")
+    let object = objectName(name, m.key)
+    let held = homes.get(object)
+    if held == null or held.epoch != own.epoch {
+        // Never made here: only the table changes.
+        return committed(table, k, on.node.id, m.to, own.epoch)
+    }
+    let h = held
+    h.gate.freeze()
+    let state = h.obj.snapshot()
+    match on.call(to, "mshard:$name:take", binary.encode(ShardTake(m.key, own.epoch + 1, state))) {
+        Ok(_) -> {}
+        Err(e) -> {
+            h.gate.thaw()
+            return Err("the new home did not take it: ${e.message}")
+        }
+    }
+    let done = committed(table, k, on.node.id, m.to, own.epoch)
+    if done.ok() != null {
+        homes.drop(object, own.epoch)
+    } else {
+        h.gate.thaw()
+        _ = on.call(to, "mshard:$name:drop", binary.encode(ShardAsk(m.key, own.epoch + 1)))
+    }
+    return done
+}
+
+// Applies the move of key `k` and reads back whether it was agreed.
+fun committed(table: Replicated<OwnerTable, OwnerCommand>, k: String, from: String, to: String, epoch: Int): Result<Bytes, String> {
+    let applied = table.apply(OwnerCommand.Move(k, from, to, epoch))
+    let after = ownerEntry(table, k)? ?? return Err("the move was not agreed")
+    if after.node == to and after.epoch == epoch + 1 {
+        return Ok(Bytes.empty())
+    }
+    return match applied {
+        Ok(_) -> Err("the move was not agreed: owned by ${after.node} at ${after.epoch}")
+        Err(e) -> Err(e.message)
+    }
+}
+
+// Rebuilds a moved object on its new home from its snapshot.
+fun takeIn<K, T: Published + Movable>(
+    name: String,
+    homes: Homes<T>,
+    payload: Bytes,
+    restore: shared (K, Bytes) -> T,
+): Result<Bytes, String> {
+    let t = binary.decode<ShardTake>(payload).ok() ?? return Err("incompatible: a shard take")
+    let key = binary.decode<K>(t.key).ok() ?? return Err("incompatible: a shard key")
+    _ = homes.place(objectName(name, t.key), t.epoch, { restore(key, t.state) })
+    return Ok(Bytes.empty())
+}
+
+/// Declares the movable sharded objects `name` on `on`, the same way on
+/// every node that uses them: `make` builds the object for a key on its
+/// owner at first use, and `restore` rebuilds a moved one from its
+/// snapshot. The placement table is replicated on `replicas` nodes.
+pub fun sharded<K, T: Published + Movable>(
+    on: Cluster,
+    name: String,
+    restore: shared (K, Bytes) -> T,
+    replicas: Int = 3,
+    make: shared (K) -> T,
+): Result<MovableShards<K, T>, RemoteError> {
+    let table = replicated<OwnerTable, OwnerCommand>(on, "shards:$name", OwnerTable(Map()), replicas = replicas) { t, c -> applyOwner(t, c) }?
+    let homes = Homes<T>(on, { object, obj, gate -> cluster.publishGated(on, object, obj, gate) })
+    on.handle("mshard:$name") { r -> serveAsk<K, T>(on, name, table, homes, r.payload, make) }
+    on.handle("mshard:$name:move") { r -> moveOut<T>(on, name, table, homes, r.payload) }
+    on.handle("mshard:$name:take") { r -> takeIn<K, T>(name, homes, r.payload, restore) }
+    on.handle("mshard:$name:drop") { r ->
+        match binary.decode<ShardAsk>(r.payload) {
+            Ok(a) -> {
+                homes.drop(objectName(name, a.key), a.epoch)
+                Ok(Bytes.empty())
+            }
+            Err(e) -> Err("incompatible: ${e.reason}")
+        }
+    }
+    return Ok(MovableShards<K, T>(on, name, table, { k -> binary.encode(k) }))
+}
