@@ -26,6 +26,9 @@ groups Zstd true
 null, Address(city=c1, at=Point(x=1, y=0.5), zip=75001), Address(city=c2, at=Point(x=2, y=1), zip=null), Address(city=c3, at=null, zip=75003)
 300 Slim(id=1, home=Address(city=c1, at=Point(x=1, y=0.5), zip=75001))
 [0, 3, 3, 1, 2, 0] true true false
+[id:false, counts.key:true, counts.value:true, prices.key:true, prices.value:true]
+maps true
+[:] null, [s0: 0] [0: 0.25], [s0: 0, s1: 2] [0: 0.5, 1: 0.75], [s0: 0, s1: 3, s2: 6] null, [:] [0: null, 1: 1.25, 2: 1.5, 3: 1.75]
 parquet: not a Parquet file
 parquet: no column `nope`
 parquet: no row group 5: the file has 1
