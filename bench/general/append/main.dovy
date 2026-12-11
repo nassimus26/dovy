@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// append: one text grown piece by piece with `+=`, SIZE pieces of a
+// letter, a number and a comma each. It prints the text's length in bytes
+// and the number of sevens in it.
+
+const SIZE: Int = 1000
+
+fun main() {
+    var text = ""
+    for i in 0..<SIZE {
+        text += "x$i,"
+    }
+    var sevens = 0
+    for c in text.chars() {
+        if c == '7' {
+            sevens += 1
+        }
+    }
+    print("${text.byteCount} $sevens")
+}
