@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `xs[i]` on a list parameter is lent where it is read, with no reference
+// of its own (chapter 10.4); what keeps the value counts it. Lists of the
+// function's own still hand over a counted element.
+
+class Bag(pub var items: List<String>)
+
+fun pick(xs: List<String>, i: Int): String = xs[i]
+
+fun last(n: Int): String {
+    let made = ["a$n", "b$n", "c$n"]
+    return made[2]
+}
+
+fun inner(n: Int): String {
+    let s = {
+        let made = ["x$n", "y$n"]
+        made[1]
+    }
+    return s
+}
+
+fun main() {
+    let names = ["ka${1}", "to${2}", "mi${3}"]
+    let text = StringBuilder()
+    for i in 0..<6 {
+        text.append(names[i % 3])
+    }
+    print(text.build())
+    print(pick(names, 1))
+    print(last(7))
+    print(inner(8))
+    var kept: List<String> = []
+    kept.add(names[0])
+    let again = names[0]
+    var copy = names
+    copy.add("extra")
+    copy[0] = "changed"
+    print(names[0] == again)
+    print(names)
+    print(copy)
+    print(kept)
+    let bag = Bag(names)
+    bag.items = ["gone"]
+    print(names[2].upper())
+    let nested = [["p${1}", "q"], ["r${2}"]]
+    let row = nested[0]
+    print(row[0] + nested[1][0])
+    var seen: Map<String, Int> = Map()
+    for i in 0..<5 {
+        seen[names[i % 3]] = (seen[names[i % 3]] ?? 0) + 1
+    }
+    print(seen)
+    print(catchFailure { pick(names, 5).byteCount }.ok() ?? -1)
+    print(joined(names, Bag(names)))
+}
+
+fun joined(xs: List<String>, extra: Bag): String {
+    let out = StringBuilder()
+    for i in 0..<xs.count {
+        out.append(xs[i])
+        extra.items = [xs[i]]
+    }
+    out.append(extra.items[0])
+    return out.build()
+}
