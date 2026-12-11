@@ -290,13 +290,16 @@ def main():
                 merge_into(u, describe(local[name]))
         if wants_examples(code, e):
             try:
-                args = [literal(local[name]) for name, _ in e["params"]]
+                # The argument objects themselves too: what the caller sees
+                # of them after the call, even if the parameter is rebound.
+                objs = [local[name] for name, _ in e["params"]]
+                args = [literal(o) for o in objs]
                 # A method's receiver also by field, to see what it changes.
                 before = record_fields(local["self"]) if "." in code.co_qualname else None
                 before = None if before is None else [(n, literal(x)) for n, x in before]
             except (NoLiteral, KeyError, RecursionError):
-                args, before = None, None
-            pending.append((code, args, before))
+                args, before, objs = None, None, None
+            pending.append((code, args, before, objs))
         return None
 
     def on_return(code, offset, value):
@@ -308,7 +311,7 @@ def main():
         if not e["generator"]:
             merge_into(e["returns"], describe(value))
         if pending and pending[-1][0] is code:
-            _, args, before = pending.pop()
+            _, args, before, objs = pending.pop()
             if args is not None and wants_examples(code, e):
                 try:
                     # `==` compares maps, but not yet maps inside lists,
@@ -319,6 +322,12 @@ def main():
                         obj = sys._getframe(1).f_locals.get("self")
                         after = [(n, literal(x)) for n, x in record_fields(obj) or []]
                         example["changed"] = [[n, x] for (n, x), (_, old) in zip(after, before) if x != old]
+                    # Arguments the call changed in place (not the receiver),
+                    # by position: the translation takes them `inout`.
+                    first = 1 if before is not None else 0
+                    changed = [[i, literal(o)] for i, o in enumerate(objs) if i >= first and literal(o) != args[i]]
+                    if changed:
+                        example["inout"] = changed
                     if example not in e["examples"]:
                         e["examples"].append(example)
                 except (NoLiteral, RecursionError):

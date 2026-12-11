@@ -95,6 +95,16 @@ def function_facts(node, caught):
         if (isinstance(d, ast.Constant) and d.value is None) or tested:
             why = "defaults to None" if isinstance(d, ast.Constant) and d.value is None else "is tested against None"
             facts.append({"check": "nullable", "name": a.arg, "text": f"`{a.arg}` {why}: its type is nullable (`T?`)."})
+    for a in args:
+        if a.arg in ("self", "cls"):
+            continue
+        line = changed_in_place(node, a.arg)
+        if line:
+            facts.append({
+                "check": "inout",
+                "name": a.arg,
+                "text": f"`{a.arg}` is changed in place (line {line}) and the caller sees the change: make it an `inout` parameter, passed with `&`.",
+            })
     returns = [n for n in ast.walk(node) if isinstance(n, ast.Return)]
     gives_none = any(r.value is None or (isinstance(r.value, ast.Constant) and r.value.value is None) for r in returns)
     gives_value = any(r.value is not None and not (isinstance(r.value, ast.Constant) and r.value.value is None) for r in returns)
@@ -112,6 +122,36 @@ def function_facts(node, caught):
                 text = f"It raises `{name}` (line {n.lineno}), which nothing catches: that is a failure, `fail(\"{name}: ...\")`."
             facts.append({"check": "raises", "name": name, "text": text})
     return facts
+
+
+MUTATORS = {
+    "append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse",
+    "update", "setdefault", "popitem", "add", "discard", "difference_update",
+    "intersection_update", "symmetric_difference_update",
+}
+
+
+def changed_in_place(node, name):
+    """The first line where a function changes the object its parameter
+    `name` holds (a mutating method, an item assigned or deleted, `+=`),
+    or None; a parameter the function rebinds first is its own."""
+    def is_name(n):
+        return isinstance(n, ast.Name) and n.id == name
+
+    for n in ast.walk(node):
+        if isinstance(n, (ast.Assign, ast.AnnAssign)) and any(is_name(t) for t in (n.targets if isinstance(n, ast.Assign) else [n.target])):
+            return None
+    lines = []
+    for n in ast.walk(node):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and is_name(n.func.value) and n.func.attr in MUTATORS:
+            lines.append(n.lineno)
+        targets = n.targets if isinstance(n, (ast.Assign, ast.Delete)) else [n.target] if isinstance(n, ast.AugAssign) else []
+        for t in targets:
+            if isinstance(t, ast.Subscript) and is_name(t.value):
+                lines.append(n.lineno)
+            elif isinstance(n, ast.AugAssign) and is_name(t) and isinstance(n.value, (ast.List, ast.ListComp, ast.Dict, ast.Set)):
+                lines.append(n.lineno)
+    return min(lines) if lines else None
 
 
 def units_of(path):
