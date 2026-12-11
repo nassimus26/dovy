@@ -73,7 +73,7 @@ impl Infer {
                 {
                     let pairs: Vec<(Ty, Ty)> = pargs.iter().copied().zip(aargs.iter().copied()).collect();
                     for (p, a) in pairs {
-                        self.unify(hir, p, a);
+                        self.unify_arg(hir, p, a);
                     }
                 }
             }
@@ -102,6 +102,21 @@ impl Infer {
             }
             _ => {}
         }
+    }
+
+    /// Like `unify`, for a type argument: type arguments are invariant, so
+    /// `Never` there is the argument itself (`Seq<Int, Never>` gives
+    /// `E = Never`), not a value that fits any type.
+    fn unify_arg(&mut self, hir: &Hir, pattern: Ty, actual: Ty) {
+        if matches!(actual, Ty::Never)
+            && let Ty::Param(p) = pattern
+            && let Some(i) = self.vars.iter().position(|v| *v == p)
+            && self.sols[i].is_none()
+        {
+            self.sols[i] = Some(actual);
+            return;
+        }
+        self.unify(hir, pattern, actual);
     }
 
     /// The first parameter left unsolved.
