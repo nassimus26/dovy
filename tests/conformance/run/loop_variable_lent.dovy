@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The variable of a loop over a list is passed to calls without a
+// reference of its own (chapter 10.4): the loop holds the block it reads,
+// even when the body replaces the list.
+
+fun main() {
+    var words = "b a c a b a".split(" ")
+    var counts: Map<String, Int> = Map()
+    var seen: Set<String> = Set()
+    var copy: List<String> = []
+    for w in words {
+        counts[w] = (counts[w] ?? 0) + 1
+        seen.add(w)
+        copy.add(w)
+        // The list changes under the loop: the loop keeps its own block.
+        words = ["x"]
+        words.add(w)
+    }
+    print(counts)
+    print(seen.count)
+    print(copy)
+    print(words)
+    var lists: List<List<String>> = [["p", "q"], ["r"]]
+    var flat: List<String> = []
+    for l in lists {
+        lists = []
+        for s in l {
+            flat.add(s.upper())
+            flat.add(s)
+        }
+    }
+    print(flat)
+}

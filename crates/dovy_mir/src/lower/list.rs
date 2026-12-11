@@ -84,6 +84,7 @@ impl FnLower<'_, '_> {
             self.state_elem_range(list, place);
             let lty = self.func.locals[l.0 as usize];
             self.store(Place::local(l, lty), at(place));
+            self.lent.push(var);
         }
         self.loop_body(latch, exit, body);
         self.term_to(Terminator::Goto(latch), latch);
