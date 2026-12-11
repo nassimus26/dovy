@@ -114,7 +114,6 @@ internal fun simulatedBank(seed: Int): String {
     }
 }
 
-@Serial
 test "a simulated cluster keeps the total through transfers, a backup and a move, and replays from its seed" {
     let one = simulatedBank(21)
     assert one.contains("transfers done")
@@ -235,7 +234,6 @@ internal fun simulatedChaos(seed: Int): String {
     }
 }
 
-@Serial
 test "a simulated cluster keeps every acknowledged transfer through a partition, a crash and a restart" {
     let one = simulatedChaos(3)
     assert one.contains("acknowledged")

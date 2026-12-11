@@ -1962,7 +1962,9 @@ unsafe fn acquire_locked(m: *mut Monitor, me: *mut Fiber, depth: usize) {
                 // context key's values): its carrier waits on this thread
                 // instead of running other fibers of the simulation, so
                 // the simulation's order and clock do not depend on when
-                // the other thread lets go. Past a few milliseconds it
+                // the other thread lets go. The holder's thread may be
+                // descheduled on a busy machine, so past a few microseconds
+                // the carrier yields its thread to it; past two seconds it
                 // parks as usual rather than hold the carrier forever.
                 let now = sys::now();
                 if outside_since == 0 {
@@ -1970,8 +1972,12 @@ unsafe fn acquire_locked(m: *mut Monitor, me: *mut Fiber, depth: usize) {
                 }
                 if now - outside_since < OUTSIDE_WAIT_NANOS {
                     unlock();
-                    for _ in 0..64 {
-                        core::hint::spin_loop();
+                    if now - outside_since < OUTSIDE_SPIN_NANOS {
+                        for _ in 0..64 {
+                            core::hint::spin_loop();
+                        }
+                    } else {
+                        sys::yield_thread();
                     }
                     lock();
                     continue;
@@ -1994,7 +2000,10 @@ unsafe fn acquire_locked(m: *mut Monitor, me: *mut Fiber, depth: usize) {
 
 /// How long a fiber of a simulation waits on its own carrier for a lock
 /// held outside the simulation before it parks, in nanoseconds.
-const OUTSIDE_WAIT_NANOS: u64 = 5_000_000;
+const OUTSIDE_WAIT_NANOS: u64 = 2_000_000_000;
+
+/// How long it spins before it yields its thread instead.
+const OUTSIDE_SPIN_NANOS: u64 = 20_000;
 
 /// Whether `me` runs in a simulation and the fiber holding `m` is running
 /// on another carrier now. The holder is only compared with what each
