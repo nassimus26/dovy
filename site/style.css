@@ -92,7 +92,15 @@ section { padding: 80px 0; }
 .links { display: flex; gap: 22px; align-items: center; font-size: .95rem; }
 .links a { color: var(--ink); }
 .links .gh { padding: 6px 14px; border: 1px solid var(--line); border-radius: 999px; }
-@media (max-width: 760px) { .links a:not(.gh) { display: none; } }
+/* Small screens: the brand on its own row, then every link in one row
+   that scrolls sideways, so no section is out of reach. */
+@media (max-width: 760px) {
+  .nav { flex-wrap: wrap; height: auto; padding-top: 10px; }
+  .links { width: 100%; gap: 16px; overflow-x: auto; white-space: nowrap; padding: 10px 0 12px;
+           scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .links::-webkit-scrollbar { display: none; }
+  .links > * { flex: 0 0 auto; }
+}
 
 /* Hero */
 .hero { padding: 72px 0 88px; background:
