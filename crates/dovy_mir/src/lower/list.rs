@@ -179,6 +179,12 @@ impl FnLower<'_, '_> {
     /// lent, with no reference of its own (chapter 10.4).
     pub(super) fn get_in_place(&mut self, e: ExprId) -> Option<Val> {
         let (r, idx) = self.fixed_element(e)?;
+        self.lend_element(r, idx)
+    }
+
+    /// Element `idx` of the list `r`, checked and read where it is, with
+    /// no reference of its own: for a reader that the list outlives.
+    pub(super) fn lend_element(&mut self, r: ExprId, idx: ExprId) -> Option<Val> {
         let elem = self.l.list_elem(self.ty(r))?;
         let list = self.expr(r);
         let list = self.op(list, MTy::Ptr);
@@ -195,7 +201,7 @@ impl FnLower<'_, '_> {
 
     /// Whether `e` only reads variables and computes: evaluating it runs
     /// no other code, so nothing a caller has read changes meanwhile.
-    fn quiet_index(&self, e: ExprId) -> bool {
+    pub(super) fn quiet_index(&self, e: ExprId) -> bool {
         match &self.body.expr(e).kind {
             hir::ExprKind::Lit(_) | hir::ExprKind::Local(_) => true,
             hir::ExprKind::Unary(_, a) => self.quiet_index(*a),
@@ -207,7 +213,7 @@ impl FnLower<'_, '_> {
 
     /// The parts of `e` when it is `r.get(i)` on a list, by the member
     /// the compiler writes itself.
-    fn list_get(&self, e: ExprId) -> Option<(ExprId, ExprId)> {
+    pub(super) fn list_get(&self, e: ExprId) -> Option<(ExprId, ExprId)> {
         let hir::ExprKind::Call { func, receiver: Some(r), ref args, ref defaults, .. } = self.body.expr(e).kind else {
             return None;
         };
