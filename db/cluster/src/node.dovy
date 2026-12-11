@@ -186,11 +186,11 @@ shared class PeerList(first: List<RaftPeer>) {
     // The voting nodes ranges may be placed on: not learners, not leaving.
     internal fun placeable(): List<Int> = list.filter({ not it.learner and not leaving.contains(it.id) }).map({ it.id })
 
+    // A node joins, or comes back at a new address after a restart.
     internal fun add(p: RaftPeer): List<RaftPeer> {
         leaving.remove(p.id)
-        if not list.any({ it.id == p.id }) {
-            list.add(p)
-        }
+        list = list.filter({ it.id != p.id })
+        list.add(p)
         return list
     }
 
@@ -853,7 +853,8 @@ pub shared class ClusterDatabase(
 
     // --- moves ---
 
-    // Make node `peer` known to this node, so ranges can move to it. Each
+    // Make node `peer` known to this node, so ranges can move to it, or
+    // give a node that restarted at a new address its new address. Each
     // node of the cluster is told.
     pub fun addNode(peer: RaftPeer) {
         service.setPeers(known.add(peer))

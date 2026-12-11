@@ -122,9 +122,10 @@ test "a simulated cluster keeps the total through transfers, a backup and a move
 }
 
 
-// Partitions and a crash inside a deterministic run: every range on all
-// three nodes, transfers from two of them while the third is cut off,
-// joins again, and then crashes for good.
+// Partitions, a crash and a restart inside a deterministic run: every
+// range on all three nodes, transfers from two of them while the third is
+// cut off, joins again, crashes with its unsynced writes torn, and comes
+// back at a new address from what its disk kept.
 internal fun simulatedChaos(seed: Int): String {
     return deterministic<String>(seed = seed, explore = true) {
         let start = __monotonicNanos()
@@ -160,7 +161,7 @@ internal fun simulatedChaos(seed: Int): String {
             let db = dbs[f]
             scope.spawn {
                 var n = 0
-                while n < 15 {
+                while n < 40 {
                     let from = accounts[(f + n) % 8]
                     let to = accounts[(f * 3 + n + 1) % 8]
                     if from != to {
@@ -188,9 +189,20 @@ internal fun simulatedChaos(seed: Int): String {
         sleep(Duration(200000000))
         sim.crash(2)
         dbs[2].close()
+        sleep(Duration(200000000))
+        let back = sim.restart(2).ok() ?? fail("restart")
+        assert soon { back.nodes().count == 3 }
+        let again = RaftPeer(3, back.node)
+        dbs[0].addNode(again)
+        dbs[1].addNode(again)
+        let now = [peers[0], peers[1], again]
+        dbs[2] = sim.run(2) { ClusterDatabase.start("/cluster", back, 3, now, layout, config = RaftConfig(seed = 3), resolveAfter = Duration(1000000000)).must() }
         scope.join()
         scope.close()
         assert soon { totalOf(dbs[1], accounts) == 800 }
+        // The restarted node holds every range again, caught up.
+        let third = dbs[2]
+        assert soon { accounts.all({ (third.localValue(ck(it))?.decodeUtf8() ?? "") == cv(dbs[1], it) }) }
         done.close()
         var expected = Map<String, Int>()
         for a in accounts {
@@ -215,15 +227,16 @@ internal fun simulatedChaos(seed: Int): String {
             }
         }
         log.add("$acked acknowledged, $unknown unknown, done at ${(__monotonicNanos() - start) / 1000}us")
-        dbs[0].close()
-        dbs[1].close()
+        for d in dbs {
+            d.close()
+        }
         sim.close()
         log.join(", ")
     }
 }
 
 @Serial
-test "a simulated cluster keeps every acknowledged transfer through a partition and a crash" {
+test "a simulated cluster keeps every acknowledged transfer through a partition, a crash and a restart" {
     let one = simulatedChaos(3)
     assert one.contains("acknowledged")
     assert simulatedChaos(3) == one
