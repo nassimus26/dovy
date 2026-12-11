@@ -6,10 +6,10 @@
 // ALPN, two streams at once, one of them carrying 200 KB each way, and
 // the close.
 
-import tls.{TlsConfig, TlsServerConfig, TrustStore, Certificate}
+import net.tls.{TlsConfig, TlsServerConfig, TrustStore, Certificate}
 import crypto.{SigningKey, SignatureAlgorithm}
-import quic.{QuicServer, QuicConnection}
-import quic
+import net.quic.{QuicServer, QuicConnection}
+import net.quic
 
 fun hex(text: String): Bytes = Bytes.fromHex(text) ?? Bytes.empty()
 

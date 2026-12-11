@@ -9,16 +9,16 @@ This holds at two levels: when you build this repository, and when your own proj
 | Module | Directory | What it is | Built by |
 |---|---|---|---|
 | `core` | `crates/`, `std/` | The `dovy` tool: compiler, runtime, package manager, language server, and the standard library compiled into it | Cargo |
+| `db-drivers` | `db-drivers/` | The drivers of other vendors' databases: `db-drivers/postgres` (PostgreSQL), `db-drivers/mysql` (MySQL and MariaDB), `db-drivers/mongo` (MongoDB, with its document repositories in `mongo.docs`), `db-drivers/sqlite` (SQLite, through the system's library). The standard library keeps the vendor-neutral APIs they implement: `sql` and `data` | `dovy` |
 | `db` | `db/` | Dovy-DB ([design](first-projects/01-sharded-database.md), [docs](../db/docs/README.md)): `db/core` (storage engine, transactions, locks, catalog), `db/sql` (the relational model), `db/server` (the PostgreSQL server, with TLS and passwords), `db/documents` (the document model), `db/vectors` (vector search), `db/geo` (geospatial search), `db/graph` (graphs), `db/timeseries` (time series), `db/s3` (backups in S3 and compatible object stores) | `dovy` |
 | `ui` | `ui/` | Dovy-UI ([chapter 30](../spec/30-user-interfaces.md)), Phase 8 | `dovy` |
 | `ai` | `ai/` | Dovy-AI, Phase 5 | `dovy` |
-| `drivers` | `packages/sql-*`, `packages/mongodb*` | Database drivers that are packages rather than part of the standard library | `dovy` |
 | `kafka` | `packages/kafka*` | The Kafka client | `dovy` |
 | `keystores` | `packages/keystore-*` | Key stores (Java key stores) | `dovy` |
 
 `core` is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's [`dovy.toml`](../dovy.toml) as a [workspace](../spec/12-modules-and-packages.md) with one group per module. The `dovy` tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as `ui/` before Phase 8, is a module with no packages, and building it does nothing.
 
-**The rule between modules.** `core` depends on no other module. Every other module depends on `core` and on the modules it declares, through `path` dependencies in its packages' `dovy.toml`, never by reaching into another module's files. Today `db` depends on `core` only; `ai` may depend on `db`. A test (`modules_depend_only_on_what_they_declare` in `crates/dovy_cli/tests/build.rs`) fails when a package depends on a module it has not declared, so a module never grows a hidden dependency that would force someone to build more than they asked for.
+**The rule between modules.** `core` depends on no other module. Every other module depends on `core` and on the modules it declares, through `path` dependencies in its packages' `dovy.toml`, never by reaching into another module's files. Today `db-drivers` depends on `core` only; `db` may depend on `db-drivers` (its server's tests speak to it with the PostgreSQL driver); `ai` may depend on `db`. A test (`modules_depend_only_on_what_they_declare` in `crates/dovy_cli/tests/build.rs`) fails when a package depends on a module it has not declared, so a module never grows a hidden dependency that would force someone to build more than they asked for.
 
 ## 2. Building
 
@@ -61,6 +61,13 @@ A module is a set of packages, so a project uses one by depending on the package
 # Dovy-DB embedded in the program: the engine and the relational model.
 dovydb     = { git = "github.com/nassimus26/dovy", dir = "db/core", version = "0.1" }
 dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "db/sql", version = "0.1" }
+```
+
+A program that talks to another vendor's database depends on its driver the same way, and keeps writing against `sql`:
+
+```toml
+[dependencies]
+postgres = { git = "github.com/nassimus26/dovy", dir = "db-drivers/postgres", version = "0.1" }
 ```
 
 Versions of a package in a subdirectory are tags such as `db/core/v0.1.0`; until the first ones are published, depend on a commit or on a local checkout (`{ path = "../dovy/db/core" }`).

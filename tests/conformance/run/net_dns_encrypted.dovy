@@ -8,7 +8,7 @@
 
 import net.{TcpListener}
 import net.dns.{Resolver, RecordType, DnsError}
-import tls.{TlsStream, TlsServerConfig, TlsConfig, TrustStore}
+import net.tls.{TlsStream, TlsServerConfig, TlsConfig, TrustStore}
 import http.{Server, Router, Response}
 import crypto.{SigningKey, SignatureAlgorithm}
 

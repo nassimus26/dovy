@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The MongoDB driver (chapters 17 and 24.6), written in Dovy over the
-// wire protocol: commands as OP_MSG with BSON documents, over TCP or TLS;
+// The MongoDB driver (chapter 24.6), a package of the `db-drivers`
+// group, written in Dovy over the wire protocol: commands as OP_MSG with BSON documents, over TCP or TLS;
 // SCRAM-SHA-256; collections with inserts, finds through cursors,
 // updates, deletes, counts and the aggregation pipeline; sessions with
 // transactions; change streams; and a pool of connections shared by
@@ -13,7 +13,7 @@
 import crypto
 import crypto.{Hash}
 import net.{TcpStream}
-import tls.{TlsStream, TlsConfig}
+import net.tls.{TlsStream, TlsConfig}
 
 pub value Config(
     pub host: String = "127.0.0.1",

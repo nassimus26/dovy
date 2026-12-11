@@ -1081,7 +1081,7 @@ fn module_selected(name: &str) -> bool {
 /// The modules each module may depend on besides `core`
 /// (docs/03-building-by-module.md). A module not listed depends on `core`
 /// only.
-const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("ai", &["db"])];
+const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["db-drivers"]), ("ai", &["db"])];
 
 /// The module a path of this repository is in: its first directory, or
 /// `packages` for the packaged drivers and clients.
@@ -1114,7 +1114,7 @@ fn modules_depend_only_on_what_they_declare() {
                     continue;
                 }
                 let text = std::fs::read_to_string(&p).unwrap_or_default();
-                for module in ["db", "ui", "ai", "packages"] {
+                for module in ["db-drivers", "db", "ui", "ai", "packages"] {
                     for needle in [format!("../../../{module}/"), format!("../../{module}/"), format!("\"../{module}/")]
                     {
                         assert!(

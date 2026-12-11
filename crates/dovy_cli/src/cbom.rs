@@ -121,7 +121,7 @@ fn reached(program: &dovy_mir::Program, packages: &[String]) -> Reached {
         let func = &program.functions[f.0 as usize];
         let Some(package) = packages.get(func.loc.file as usize) else { continue };
         let crypto = package == "std.crypto" || package.starts_with("std.crypto.");
-        let tls = package == "std.tls" || package.starts_with("std.tls.");
+        let tls = package == "std.net.tls" || package.starts_with("std.net.tls.");
         if !crypto && !tls {
             continue;
         }

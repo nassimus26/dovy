@@ -147,7 +147,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.8 Shapes in types *(research)* | none |
 | 14.9 GPU kernels and automatic differentiation | none |
 | 15.1 Overview | none |
-| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, run/sqlite_driver.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy |
+| 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy |
 | 15.3 Python | none |
 | 15.4 Rust | none |
 | 15.5 Java | none |
@@ -247,7 +247,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 24.3 Configuration | run/config.dovy |
 | 24.4 Dependency injection | run/inject.dovy, run/inject_profiles.dovy, errors/inject.dovy, errors/inject_profiles.dovy |
 | 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, errors/controllers.dovy |
-| 24.6 Databases | run/mongo_bson.dovy, run/mysql_wire.dovy, run/object_mapping.dovy, run/paging.dovy, run/postgres_wire.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/sqlite_driver.dovy, run/transactional.dovy, errors/document_repositories.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
+| 24.6 Databases | run/object_mapping.dovy, run/paging.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
 | 24.8 Observability | run/observability.dovy, run/otel_export.dovy, run/wrapping.dovy |
 | 24.9 Events | run/events.dovy, run/events_on.dovy |

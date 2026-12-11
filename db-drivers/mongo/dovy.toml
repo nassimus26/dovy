@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The MongoDB driver (chapter 24.6): BSON, OP_MSG over TCP and TLS,
+# SCRAM-SHA-256, sessions, transactions and change streams; its `docs`
+# package holds the document repositories (`@Document` types and
+# `docs.DocumentRepository`).
+[package]
+name = "mongo"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+

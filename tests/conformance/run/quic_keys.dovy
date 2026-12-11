@@ -3,8 +3,8 @@
 
 // QUIC's key schedule and header protection (chapter 17.8), against RFC 9001's
 // Appendix A vectors.
-import tls
-import tls.{QuicKeys}
+import net.tls
+import net.tls.{QuicKeys}
 import crypto
 import crypto.{Aead, Hash}
 

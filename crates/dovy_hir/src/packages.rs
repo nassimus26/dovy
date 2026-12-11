@@ -177,6 +177,17 @@ impl Packages {
             return Some(p);
         }
         let (first, rest) = path.split_once('.').map_or((path, None), |(a, b)| (a, Some(b)));
+        // The project's root package, by the project's name.
+        if !scope.name.is_empty() && first == scope.name {
+            let name = match (rest, scope.prefix.is_empty()) {
+                (None, _) => scope.prefix.clone(),
+                (Some(r), true) => r.to_string(),
+                (Some(r), false) => format!("{}.{r}", scope.prefix),
+            };
+            if let Some(p) = self.find(&name).filter(|p| self.scope_of(*p) == Some(me)) {
+                return Some(p);
+            }
+        }
         let (_, global) = scope.deps.iter().find(|(k, _)| k == first)?;
         let name = match rest {
             Some(r) => format!("{global}.{r}"),

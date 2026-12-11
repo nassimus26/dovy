@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The PostgreSQL driver (chapter 24.6): the frontend/backend protocol over
+# TCP and TLS, SCRAM-SHA-256, a pool shared by fibers, LISTEN/NOTIFY.
+# A `sql.Driver`: programs written against `sql` switch to it by
+# depending on this package.
+[package]
+name = "postgres"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+

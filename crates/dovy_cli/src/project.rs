@@ -305,6 +305,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         scopes.push(dovy_hir::ProjectScope {
             prefix: p.name.clone(),
             deps,
+            name: package_name(&p.manifest.name),
             migrated: p.manifest.migrated,
             python_module: i == 0 && p.manifest.lib_type.as_deref() == Some("python"),
         });
