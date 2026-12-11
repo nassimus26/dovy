@@ -747,6 +747,7 @@ pub(crate) fn remote_calls(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
         let Some((_, at)) = name_of(&a.node) else { continue };
         let body = a.node.children().find(|n| n.kind() == BODY);
         let mut arms = String::new();
+        let mut reached = Vec::new();
         for fun in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == FUN_DECL) {
             let Some(name) = fun.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string()) else { continue };
             let Ok(f) = remote_method(cx, a.id, &name) else { continue };
@@ -778,6 +779,7 @@ pub(crate) fn remote_calls(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
                 lines.push_str(&format!("            Ok({bind}.encodeArg({call}))\n"));
             }
             arms.push_str(&format!("        \"{name}\" -> {{\n{lines}        }}\n"));
+            reached.push((name.clone(), f));
         }
         let text = format!(
             "pub fun __remoteCall(name: String, args: List<Bytes>): Result<Bytes, String> = match name {{\n{arms}        else -> Err(\"gone:$name\")\n    }}\n"
@@ -786,5 +788,6 @@ pub(crate) fn remote_calls(cx: &mut Cx, adts: &[crate::collect::AdtSyntax]) {
         cx.hir.adts[a.id.0 as usize]
             .impls
             .push(crate::Impl { trait_ref: crate::TraitRef { trait_: tr, args: Vec::new() }, funcs: vec![f] });
+        cx.hir.remote_classes.push((a.id, reached));
     }
 }
