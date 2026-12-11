@@ -439,6 +439,48 @@ impl FnLower<'_, '_> {
                 }
                 Val::None
             }
+            // `xs.__masked(i)` and `xs.__setMasked(i, v)`: element
+            // `i & (count - 1)`, which lies in the list whenever the list
+            // is not empty, so only emptiness is tested (`Map`, 28.3).
+            "__masked" | "__setMasked" => {
+                let set = name.ends_with("__setMasked");
+                let p = current(self);
+                let len = self.list_len(p);
+                let site = self.l.program.add_data(Vec::new());
+                let num = Num::Int { bits: 64, signed: true };
+                let zero = self.int(0, MTy::I64);
+                let some = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, len, zero, site));
+                let (good, bad) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: some, then: good, els: bad }, bad);
+                let here = self.site_here();
+                self.term_to(Terminator::Trap { kind: TrapKind::IndexOutOfRange, site: here }, good);
+                let one = self.int(1, MTy::I64);
+                let mask = self.compute(MTy::I64, Rvalue::Bin(BinOp::SubWrap, num, len, one, site));
+                let i = Operand::Copy(param(self, 0));
+                let index = self.compute(MTy::I64, Rvalue::Bin(BinOp::And, num, i, mask, site));
+                if set {
+                    self.reserve(slot, lt, 0);
+                }
+                let p = current(self);
+                match self.elem_place(p, index, elem) {
+                    Some(place) if set => {
+                        let value = at(param(self, 1));
+                        self.replace(place, value, elem);
+                        Val::None
+                    }
+                    Some(place) => self.take(at(place), elem),
+                    None => Val::None,
+                }
+            }
+            // `table.__rehashFrom(old)`: the live slots of a smaller hash
+            // table, each put where its probing starts or after (28.3).
+            "__rehashFrom" => {
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let old = Operand::Copy(param(self, 0));
+                self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rehash), args: vec![p, old] });
+                Val::None
+            }
             // `strings.__sortStrings()`: the strings change places in the
             // list's own block, so no count changes (10.4).
             "__sortStrings" => {
