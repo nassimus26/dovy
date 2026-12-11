@@ -458,6 +458,15 @@ impl<'h> Interp<'h> {
                         IntTy::I64,
                     )
                 }
+                "__splitInto" => {
+                    if let (Some(V::Str(text)), Some(V::Str(separator))) = (&arg1, &arg2)
+                        && !separator.is_empty()
+                    {
+                        let pieces = text.split(&**separator).map(|piece| V::Str(piece.into()));
+                        Rc::make_mut(list).extend(pieces);
+                    }
+                    V::Unit
+                }
                 "__sortStrings" => {
                     Rc::make_mut(list).sort_by(|a, b| match (a, b) {
                         (V::Str(x), V::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
@@ -566,6 +575,11 @@ impl<'h> Interp<'h> {
                     s.as_bytes()[from..].windows(needle.len()).position(|w| w == needle.as_bytes()).map(|k| k + from)
                 };
                 V::Int(found.map_or(-1, |k| k as i128), IntTy::I64)
+            }
+            "String.__count" => {
+                let (s, needle) = (text(args.first()).unwrap_or_default(), text(args.get(1)).unwrap_or_default());
+                let n = if needle.is_empty() { 0 } else { s.matches(&*needle).count() };
+                V::Int(n as i128, IntTy::I64)
             }
             "String.__asciiState" => {
                 let s = text(args.first()).unwrap_or_default();

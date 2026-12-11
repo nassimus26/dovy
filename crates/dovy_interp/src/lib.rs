@@ -1332,6 +1332,27 @@ impl<'p> Machine<'p> {
                 }
                 None
             }
+            R::StrCuts => {
+                let (hay, needle) = (self.str_bytes(arg(0)?)?, self.str_bytes(arg(1)?)?);
+                Some(pieces(&hay, &needle).len() as u64 - 1)
+            }
+            R::SplitInto => {
+                let block = arg(0)?;
+                let (hay, needle) = (self.str_bytes(arg(1)?)?, self.str_bytes(arg(2)?)?);
+                if block != 0 {
+                    let mut n = self.load(block + 16, MTy::I64)?;
+                    let room = self.load(block + 24, MTy::I64)?;
+                    for (a, b) in pieces(&hay, &needle) {
+                        if n >= room {
+                            return fault("split into a list without room".to_string());
+                        }
+                        self.new_str(block + 32 + 16 * n, &hay[a..b])?;
+                        n += 1;
+                    }
+                    self.store(block + 16, MTy::I64, n)?;
+                }
+                None
+            }
             R::OrderStrs => {
                 let (order, keys) = (arg(0)?, arg(1)?);
                 if order != 0 && keys != 0 {
@@ -2346,4 +2367,22 @@ thread_local! {
     /// The files a program opened with `fs.File`, by the number it holds.
     static OPEN_FILES: std::cell::RefCell<(std::collections::HashMap<i64, std::fs::File>, i64)> =
         std::cell::RefCell::new((std::collections::HashMap::new(), 2));
+}
+
+/// Where the pieces of `hay` between each `needle` start and end, as
+/// `split` cuts them; the whole text when the needle is empty.
+fn pieces(hay: &[u8], needle: &[u8]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut done, mut i) = (0, 0);
+    while !needle.is_empty() && i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()] == *needle {
+            out.push((done, i));
+            i += needle.len();
+            done = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push((done, hay.len()));
+    out
 }
