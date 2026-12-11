@@ -102,6 +102,12 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         operations.concat()
     );
     crate::derive::add_member(cx, id, file, at, "openApi", &doc, false);
+    // The same operations added to any document, for `dovy doc --openapi`,
+    // which gathers every controller's into one.
+    if cx.hir.adts[id.0 as usize].generics.is_empty() {
+        let into = format!("pub fun __openApi(doc: {web}.OpenApi) {{\n{}}}\n", operations.concat());
+        crate::derive::add_member(cx, id, file, at, "__openApi", &into, true);
+    }
     let mut body = format!("pub fun router(): {web}.Router {{\n    return {web}.Router()");
     for (method, pattern, name) in &routes {
         body.push_str(&format!(

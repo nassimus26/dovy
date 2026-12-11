@@ -21,11 +21,21 @@ pub class OpenApi(pub title: String, pub version: String = "1.0.0") {
     internal var paths = List<PathItem>()
     internal var schemas = List<JsonMember>()
     internal var described = Set<String>()
+    internal var ids = Set<String>()
 
     // Add an operation: `method` on `path`, with its parameters, request
     // body, and responses.
+    // An `id` taken by another operation gets a number, as ids are unique
+    // in a document.
     pub fun operation(method: String, path: String, id: String, parameters: List<JsonValue>, body: JsonValue?, responses: List<JsonMember>) {
-        var op = [JsonMember("operationId", JsonValue.Str(id))]
+        var unique = id
+        var n = 2
+        while ids.contains(unique) {
+            unique = "$id$n"
+            n += 1
+        }
+        ids.add(unique)
+        var op = [JsonMember("operationId", JsonValue.Str(unique))]
         if not parameters.isEmpty {
             op.add(JsonMember("parameters", JsonValue.Array(parameters)))
         }

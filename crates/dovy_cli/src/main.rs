@@ -13,6 +13,7 @@ mod dap;
 mod db;
 mod deps;
 mod diag;
+mod doc;
 mod fmt;
 mod link;
 mod lsp;
@@ -86,6 +87,9 @@ enum Command {
     Fmt(fmt::FmtArgs),
     /// Run the project's tests (chapter 19).
     Test(test::TestArgs),
+    /// Write documentation; `--openapi` writes the OpenAPI document of the
+    /// project's controllers (chapter 24.5).
+    Doc(doc::DocArgs),
     /// Serve the Debug Adapter Protocol on standard input and output, for editors.
     Dap,
     /// Serve the Language Server Protocol on standard input and output, for editors.
@@ -333,6 +337,7 @@ fn command(cli: Cli) -> ExitCode {
         }
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),
+        Command::Doc(args) => doc::run(&args, cli.offline),
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
         Command::Lsp { stdio: _ } => {
             lsp::run().map(|clean| if clean { ExitCode::SUCCESS } else { ExitCode::from(1) }).map_err(Failure::from)
