@@ -2615,6 +2615,37 @@ pub fun __clockWallNanos(): Int = match __testClock.get() {
     c -> c.wallBase + c.now
 }
 
+/// Runs `body` as a deterministic simulation (19.9): on a carrier of its
+/// own, with every task it starts, on a virtual clock. `sleep`, `timeout`,
+/// `Instant.now()` and every timer read that clock, which jumps to the
+/// next deadline whenever no fiber of the simulation can run, so hours
+/// pass at once and timers fire in order. With `explore`, the next fiber
+/// to run is picked by `seed` instead of in order, so different seeds try
+/// different interleavings and the same seed replays one exactly. The run
+/// is reproducible as long as the code reaches the outside world only
+/// through simulated parts (`cluster.simulate`, `fs.SimDisk`).
+pub fun deterministic<R>(seed: Int = 1, explore: Bool = false, body: () -> R): R {
+    var moved = 0
+    unsafe {
+        moved = Int(__simEnter(seed, if explore { 1 } else { 0 }))
+    }
+    if moved == 3 {
+        // A thread's own fiber stays on its thread: a task moves instead.
+        let t = async { deterministic(seed, explore, body) }
+        return await t
+    }
+    var out = List<R>()
+    let failure = runCaught { out.add(body()) }
+    if moved == 1 {
+        unsafe {
+            __simLeave()
+        }
+    }
+    let f = failure ?? return out[0]
+    raise(f)
+    return out[0]
+}
+
 /// A clock that moves only when a test moves it (19.7). Inside `run { }`,
 /// and in every task started there, `sleep`, `timeout`, `Instant.now()`
 /// and the clock of `cache`, `schedule`, `resilience`, `metrics` and
@@ -3001,6 +3032,11 @@ pub unsafe fun __pinLeave(): Unit = intrinsic()
 /// `__dedicatedLeave` moves it back.
 pub unsafe fun __dedicatedEnter(): u8 = intrinsic()
 pub unsafe fun __dedicatedLeave(): Unit = intrinsic()
+/// Move the fiber onto a carrier of its own running a deterministic
+/// simulation (chapter 19.9): virtual clock, seeded order with `shuffle`;
+/// 1 when it moved, and then `__simLeave` moves it back.
+pub unsafe fun __simEnter(seed: Int, shuffle: Int): u8 = intrinsic()
+pub unsafe fun __simLeave(): Unit = intrinsic()
 /// Give back the count `__bufferHold` took.
 pub unsafe fun __bufferRelease(data: Ptr<u8>?): Unit = intrinsic()
 fun __cRelease(mark: Int): Unit = intrinsic()
