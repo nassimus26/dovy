@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan }
 
 internal value Call(
     internal op: Op,
@@ -29,6 +29,8 @@ internal value Call(
     internal feed: Channel<ChangeEvent>? = null,
     // A commit or apply made durable by a later sync rather than its own.
     internal lazy: Bool = false,
+    // A table scan run in the engine (`Op.TableScan`).
+    internal tableScan: TableScanCall? = null,
     internal reply: Channel<Answer>
 )
 
@@ -40,8 +42,14 @@ internal value Answer(
     internal flag: Bool = false,
     internal point: BackupPoint? = null,
     internal changes: List<Change> = [],
-    internal events: List<ChangeEvent> = []
+    internal events: List<ChangeEvent> = [],
+    internal scanned: List<Row> = [],
+    internal stats: ScanStats? = null
 )
+
+// The table, columns and ranges of a scan run in the engine, where the
+// rows stream from the tables into the scan without lists between them.
+internal value TableScanCall(internal table: Table, internal select: List<Int>?, internal ranges: List<Range>)
 
 // Hands out transaction ids, which also order transactions by age.
 shared class Counter() {
@@ -407,6 +415,13 @@ internal fun serve(db: Db, calls: Channel<Call>) {
                 Ok(v) -> Answer(value = v)
                 Err(e) -> Answer(error = e)
             }
+            Op.TableScan -> {
+                let req = call.tableScan ?? fail("a table scan call without its scan")
+                match req.table.scan(t, req.select, req.ranges) {
+                    Ok((rows, stats)) -> Answer(scanned = rows, stats = stats)
+                    Err(e) -> Answer(error = e)
+                }
+            }
             Op.Scan -> match t.scan(call.key, call.high) {
                 Ok(rows) -> Answer(rows = rows)
                 Err(e) -> Answer(error = e)
@@ -655,6 +670,17 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub fun kvDelete(key: Bytes): Result<Unit, DbError> = delete(key)
 
     pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
+
+    // A table scan runs in the engine in one call, which streams the rows
+    // from the tables into it.
+    pub override fun kvTableScan(table: Table, select: List<Int>?, ranges: List<Range>): Result<(List<Row>, ScanStats), DbError>? {
+        let a = db.ask(Call(Op.TableScan, id, isolation, tableScan = TableScanCall(table, select, ranges), reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok((a.scanned, a.stats ?? ScanStats(0, 0, 0)))
+    }
 
     // Drop the writes and release the locks; nothing when it has ended.
     pub fun rollback() {

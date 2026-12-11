@@ -102,6 +102,13 @@ internal value Slot(internal value: Bytes?)
 
 const NEWEST: Int = 9223372036854775807
 
+// Where `Db.scanEach` is: the key whose versions it is reading, and
+// whether one of them was given already.
+internal class EachState {
+    internal var key = Bytes.empty()
+    internal var decided = false
+}
+
 internal fun memtableOrder(): SortedMap<IKey, Slot> = SortedMap(order = { a, b -> compareIKeys(a, b) })
 
 pub class Db(internal dir: String, internal options: Options, internal var wal: Wal) {
@@ -467,6 +474,37 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         return Ok(best?.value)
+    }
+
+    // Each key in `low..<high` with its value as of `ts`, in order, given to
+    // `visit` without building a list, when one table holds the range and
+    // the memtable none of it (as after a flush or a compaction); false,
+    // having visited nothing, when the caller must merge with `scan`.
+    internal fun scanEach(low: Bytes, high: Bytes?, ts: Int, visit: (Bytes, Bytes) -> Bool): Result<Bool, DbError> {
+        let start = IKey(low, NEWEST)
+        let part = if high != null { memtable.range(start, IKey(high, NEWEST)) } else { memtable.tailMap(start) }
+        if part.count > 0 or tables.count != 1 {
+            return Ok(false)
+        }
+        let state = EachState()
+        let r = tables[0].each(low, high) { e ->
+            if state.key.count == 0 or compareBytes(state.key, e.ikey.key) != 0 {
+                state.key = e.ikey.key
+                state.decided = false
+            }
+            if state.decided or e.ikey.ts > ts {
+                true
+            } else {
+                state.decided = true
+                let v = e.value
+                if v == null { true } else { visit(e.ikey.key, v) }
+            }
+        }
+        match r {
+            Ok(_) -> {}
+            Err(e) -> return Err(failed(e))
+        }
+        return Ok(true)
     }
 
     // The keys in `low..<high` with their values, as of `ts`: the memtable
@@ -1075,6 +1113,27 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
         return false
     }
 
+    // Each key in `low..<high` with its value, in order, given to `visit`
+    // until it gives false: without building lists when this transaction
+    // wrote nothing and nothing is sealed.
+    pub fun scanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> {
+        if writes.count == 0 and db.objectKeys.entries.isEmpty {
+            if isolation == Isolation.Serializable {
+                scans.add((low, high))
+            }
+            if db.scanEach(low, high, snapshot(), visit)? {
+                return Ok(Unit)
+            }
+            scans.removeLast()
+        }
+        for (k, v) in scan(low, high)? {
+            if not visit(k, v) {
+                break
+            }
+        }
+        return Ok(Unit)
+    }
+
     // A savepoint: the writes so far.
     pub fun savepoint(): Savepoint = Savepoint(writes, reads.count, scans.count)
 
@@ -1129,6 +1188,7 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
     }
 
     pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
+    pub override fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> = scanEach(low, high, visit)
 
     // Drop the writes.
     pub fun rollback() {

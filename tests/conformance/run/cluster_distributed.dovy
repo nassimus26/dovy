@@ -111,6 +111,13 @@ fun placed(d: Distributed<Sale>) {
         Ok(_) -> print("no error?")
         Err(e) -> print("${e.kind == JobErrorKind.Failed} ${e.message.contains("too big")}")
     }
+    // Phases run at once, each fetching a bucket as soon as it is made; a
+    // stage that fails before an exchange fails the job with its own error.
+    let early = failing.groupBy { it % 2 }.map { g -> g.items.count }
+    match early.collect() {
+        Ok(_) -> print("no error?")
+        Err(e) -> print("${e.kind == JobErrorKind.Failed} ${e.message.contains("too big")}")
+    }
 }
 
 // A job whose node was lost fails when a stage may park; otherwise it runs

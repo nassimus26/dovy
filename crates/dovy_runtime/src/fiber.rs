@@ -1503,6 +1503,9 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
             (*sim).fibers -= 1;
         }
         if !(*f).waiter.is_null() {
+            // No longer parked: a cancellation before it runs again must
+            // not make it ready a second time, nor touch this fiber.
+            (*(*f).waiter).parked = Park::None;
             make_ready((*f).waiter);
             (*f).waiter = null_mut();
         }
