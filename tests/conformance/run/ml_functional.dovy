@@ -9,7 +9,7 @@
 
 import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
 import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
-import ml.{conv2d, maxPool2d, Conv2d, ReLU, MaxPool2d, Flatten}
+import ml.{conv2d, maxPool2d, Conv2d, ReLU, MaxPool2d, Flatten, Parameter, Adam}
 import tensor.{Tensor, tensor, randn}
 
 @Differentiable
@@ -75,6 +75,23 @@ fun main() {
     let (cnnValue, cg) = valueAndGrad(cnn)(images, q[0].value, q[1].value, q[2].value, q[3].value, oneHot([2, 0], 3))
     print("cnn ${near(cnnValue, ceNet.value)} ${same(cg.1, q[0].grad)} ${same(cg.2, q[1].grad)} ${same(cg.3, q[2].grad)} ${same(cg.4, q[3].grad)}")
     train()
+    trainAdam()
+}
+
+// The same network, its values held in `Parameter`s and stepped by Adam
+// with the compiled gradients.
+fun trainAdam() {
+    let x: Tensor<f32> = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+    let y = oneHot([0, 1, 1, 0], 2)
+    let p = [Parameter(randn([8, 2], seed = 21)), Parameter(randn([8], seed = 22)), Parameter(randn([2, 8], seed = 23)), Parameter(randn([2], seed = 24))]
+    let adam = Adam(p, rate = f32(0.05))
+    var losses: List<f32> = []
+    for _ in 0..<200 {
+        let (l, d) = valueAndGrad(classify)(x, p[0].value, p[1].value, p[2].value, p[3].value, y)
+        losses.add(l)
+        adam.stepWith([d.1, d.2, d.3, d.4])
+    }
+    print("adam ${losses[0] > f32(0.5)} ${losses[losses.count - 1] < f32(0.05)}")
 }
 
 // Four points of two classes each side of a line, learned by a network

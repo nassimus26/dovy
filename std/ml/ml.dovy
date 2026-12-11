@@ -469,6 +469,13 @@ pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), moment
             p.zeroGrad()
         }
     }
+
+    // A step with gradients computed elsewhere, one per parameter in
+    // order: those `grad` gives for functions of the parameters' values.
+    pub fun stepWith(grads: List<Tensor<f32>>) {
+        setGrads(parameters, grads)
+        step()
+    }
 }
 
 // Adam (Kingma and Ba), with bias correction. A `weightDecay` above 0
@@ -504,6 +511,25 @@ pub class Adam(
             p.value = p.value - m.zip(v, { a, b -> a / (b.sqrt() + epsilon) }) * rate
             p.zeroGrad()
         }
+    }
+
+    // A step with gradients computed elsewhere, one per parameter in
+    // order: those `grad` gives for functions of the parameters' values.
+    pub fun stepWith(grads: List<Tensor<f32>>) {
+        setGrads(parameters, grads)
+        step()
+    }
+}
+
+fun setGrads(parameters: List<Parameter>, grads: List<Tensor<f32>>) {
+    if grads.count != parameters.count {
+        fail("${grads.count} gradients for ${parameters.count} parameters")
+    }
+    for (i, p) in parameters.indexed() {
+        if grads[i].shape != p.value.shape {
+            fail("gradient ${i} has shape ${grads[i].shape}, its parameter ${p.value.shape}")
+        }
+        p.grad = grads[i]
     }
 }
 

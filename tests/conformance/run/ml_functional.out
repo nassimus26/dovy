@@ -6,3 +6,4 @@ crossEntropy true true
 attention true true true
 cnn true true true true true
 trained true true
+adam true true
