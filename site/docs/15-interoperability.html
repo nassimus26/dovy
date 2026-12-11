@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interoperability: Python and C · Dovy documentation</title>
+<meta name="description" content="Dovy works with the code that already exists. C libraries are called directly, with no glue code, and Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program. Dovy code can also be exported to both.">
+<link rel="canonical" href="https://dovy.cc/docs/15-interoperability.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Interoperability: Python and C · Dovy documentation">
+<meta property="og:description" content="Dovy works with the code that already exists. C libraries are called directly, with no glue code, and Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program. Dovy code can also be exported to both.">
+<meta property="og:url" content="https://dovy.cc/docs/15-interoperability.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Interoperability: Python and C",
+  "description": "Dovy works with the code that already exists. C libraries are called directly, with no glue code, and Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program. Dovy code can also be exported to both.",
+  "url": "https://dovy.cc/docs/15-interoperability.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Interoperability: Python and C", "item": "https://dovy.cc/docs/15-interoperability.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Interoperability: Python and C</h1>
+<p>Dovy works with the code that already exists. C libraries are called directly, with no glue code, and Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program. Dovy code can also be exported to both.</p>
+<h2 id="calling-python">Calling Python</h2>
+<p><code>import py "module" as name</code> binds a Python module, imported on first use. Values coming from Python have the type <code>dyn</code>: members, calls, indexing, operators and keyword arguments go through to Python, and <code>as</code> converts lists, tuples, sets and dicts to Dovy collections.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "math"
+import py "json" as js
+
+fun main() {
+    print(math.gcd(48, 18))                      // 6
+    let m: Map&lt;String, dyn&gt; = ["a": 1, "b": [1, 2, 3]]
+    print(js.dumps(m))                           // {"a": 1, "b": [1, 2, 3]}
+    let back = js.loads("{\"x\": [10, 20, 30], \"name\": \"dovy\"}")
+    print(back["name"])                          // dovy
+    let n = back["x"][2] as Int
+    print(n + 1)                                 // 31
+}</code></pre></div>
+<ul>
+<li>A Python exception becomes an error that <code>?</code> returns, with Python's type, message and traceback.</li>
+<li><code>for</code> walks Python iterators and generators, and <code>use</code> enters a context manager as <code>with</code> does.</li>
+<li>Typed bindings come from <code>.pyi</code> stubs: their functions return <code>Result</code> with the stub's types, and their classes become Dovy types.</li>
+<li>Lists of numbers and <code>Bytes</code> are lent to Python without a copy.</li>
+<li>Fibers take turns on the interpreter, and free-threaded Python builds are called in parallel.</li>
+</ul>
+<h3 id="python-dependencies">Python dependencies</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[python]
+version = "3.13"               # a pinned interpreter that dovy downloads; "system" uses the installed one
+
+[python-dependencies]
+numpy = "&gt;=2.0"</code></pre></div>
+<p>Packages are installed into a private environment of the project, pinned with their hashes in <code>dovy.lock</code>, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed.</p>
+<h2 id="writing-python-modules-in-dovy">Writing Python modules in Dovy</h2>
+<p>A library with <code>[lib] type = "python"</code> builds a Python extension module. <code>@Export</code> makes a function, with its default and keyword arguments, or a value type, visible to Python; errors and failures are raised as exceptions, and the interpreter lock is released while the Dovy code runs.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Export
+pub fun tokenize(text: String): List&lt;String&gt; = text.split(" ")
+
+@Export
+pub value Span(start: Int, end: Int)
+
+@Export
+pub fun widen(s: Span, by: Int): Span = Span(s.start - by, s.end + by)</code></pre></div>
+<h2 id="moving-python-code-to-dovy">Moving Python code to Dovy</h2>
+<p><code>dovy migrate --from python</code> translates Python files into Dovy, with a language model you choose as an external command, and checks each translation: the types recorded by <code>dovy migrate profile</code> while the original's tests run, the facts the analyses find, and the original tests run against the result. Functions that cannot be translated yet stay in Python behind typed stubs. The <a href="05-dovy-for-python-developers.html">guide for Python developers</a> maps Python's idioms to Dovy's.</p>
+<h2 id="calling-c">Calling C</h2>
+<p>A <code>@Foreign</code> function is a C function, called directly. Calls are <code>unsafe</code>, so a safe wrapper is written once.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Foreign
+unsafe fun strlen(s: c.Str): c.Size
+
+// A safe wrapper, written once.
+fun length(s: String): Int = unsafe { i64(strlen(s.toC())) }</code></pre></div>
+<p><code>import c "header.h"</code> goes further: clang reads the header, and its functions, enum constants, simple macros and structs become a package of bindings. Here <code>c_import.h</code> is a small header of the program's own, beside system headers:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import c "c_import.h" as local
+import c "stdio.h"
+import c "ctype.h"
+import c "string.h"
+
+fun main() {
+    // Macros that are plain literals, with their C types.
+    print(local.GREETING)
+    print(local.ANSWER + 1)
+    print(local.MASK)
+    print(local.RATIO * 2.0)
+    print(local.NEGATIVE)
+    // Enum constants count on from the last value given.
+    print("${local.SHADE_LIGHT} ${local.SHADE_DARK} ${local.SHADE_DARKER}")
+
+    unsafe {
+        print(local.strlen("four".toC()))
+        print(local.abs(-12))
+        let p = local.calloc(4, 8)
+        print(p != null)
+        local.free(p)
+
+        // `FILE` is a struct that C only points to.
+        let file: Ptr&lt;stdio.FILE&gt;? = stdio.fopen("c_import.h".toC(), "r".toC())
+        if file != null {
+            stdio.fgetc(file)
+            print(ctype.toupper(stdio.fgetc(file)))
+            stdio.fclose(file)
+        }
+        print(string.strcmp("a".toC(), "b".toC()) &lt; 0)
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+hi from C
+43
+240
+5
+-3
+0 10 11
+4
+12
+true
+42
+true</div></div>
+<p>C libraries come from the system, vcpkg, Conan or a Git repository (<code>[c-dependencies]</code> in <code>dovy.toml</code>), for the host and for other targets. Structs by value (<code>@Layout(C)</code>), callbacks, function pointers, variadic functions and calls from C threads are supported, and a C call from a fiber runs on its thread's stack. <code>@Export</code> also makes Dovy functions callable from C.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a href="14-testing.html">← Testing</a><a href="index.html">All</a><a href="16-distributed-systems.html">Distributed systems →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

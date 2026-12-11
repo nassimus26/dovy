@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Language guide · Dovy documentation</title>
+<meta name="description" content="This guide is a compact tour of the whole language, for readers who already program. Every program on this page is run against the compiler by the documentation's tests. The tutorials teach the same things step by step, and the specification gives the exact rules.">
+<link rel="canonical" href="https://dovy.cc/docs/08-language-guide.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Language guide · Dovy documentation">
+<meta property="og:description" content="This guide is a compact tour of the whole language, for readers who already program. Every program on this page is run against the compiler by the documentation's tests. The tutorials teach the same things step by step, and the specification gives the exact rules.">
+<meta property="og:url" content="https://dovy.cc/docs/08-language-guide.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Language guide",
+  "description": "This guide is a compact tour of the whole language, for readers who already program. Every program on this page is run against the compiler by the documentation's tests. The tutorials teach the same things step by step, and the specification gives the exact rules.",
+  "url": "https://dovy.cc/docs/08-language-guide.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Language guide", "item": "https://dovy.cc/docs/08-language-guide.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Language guide</h1>
+<p>This guide is a compact tour of the whole language, for readers who already program. Every program on this page is run against the compiler by the documentation's tests. The <a href="../tutorials/index.html">tutorials</a> teach the same things step by step, and the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> gives the exact rules.</p>
+<h2 id="values-variables-and-types">Values, variables and types</h2>
+<p><code>let</code> names a value that does not change and <code>var</code> a variable. Types are inferred, and written after a colon when you want them.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let name = "Ada"
+    var visits = 1
+    visits += 1
+    let ratio: f64 = 2.0 / 3.0
+    let big: Int = 9_000_000_000
+    let small = i8(100)
+    print("$name visited $visits times, ratio ${ratio &gt; 0.6}, $big, $small")
+    print("${name.byteCount} bytes, upper ${name.upper()}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ada visited 2 times, ratio true, 9000000000, 100
+3 bytes, upper ADA</div></div>
+<ul>
+<li>Integers are <code>Int</code> (64 bits), <code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>; floats are <code>f64</code>, <code>f32</code>, <code>f16</code> and <code>bf16</code>.</li>
+<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.</li>
+<li><code>String</code> is UTF-8; <code>"$x"</code> and <code>"${expr}"</code> interpolate.</li>
+</ul>
+<h2 id="functions">Functions</h2>
+<p>Functions take named and default arguments, and a function of one expression is written with <code>=</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64 = 1.0): f64 = width * height
+
+fun greet(name: String, greeting: String = "Hello"): String {
+    return "$greeting, $name"
+}
+
+fun main() {
+    print(area(3.0))
+    print(area(2.0, height = 5.0))
+    print(greet("Bob", greeting = "Hi"))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+3
+10
+Hi, Bob</div></div>
+<p><code>if</code> and <code>match</code> are expressions, <code>for</code> walks ranges and collections, and <code>while</code> loops.</p>
+<h2 id="classes-values-and-enums">Classes, values and enums</h2>
+<p>A <code>value</code> is copied like a number and compared by its fields. A <code>class</code> is shared by reference. An <code>enum</code> lists cases, which can carry data, and <code>match</code> must cover every case.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(pub x: Int, pub y: Int)
+
+class Counter(pub var count: Int = 0) {
+    pub fun bump() {
+        count += 1
+    }
+}
+
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+fun area(s: Shape): f64 = match s {
+    Circle(r) -&gt; 3.0 * r * r
+    Rect(w, h) -&gt; w * h
+}
+
+fun main() {
+    let a = Point(1, 2)
+    print(a == Point(1, 2))
+    let c = Counter()
+    let same = c
+    same.bump()
+    print(c.count)
+    print(area(Shape.Rect(2.0, 3.0)) + area(Shape.Circle(1.0)))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+1
+9</div></div>
+<p>Fields are private unless marked <code>pub</code>; <code>internal</code> makes a member visible to its whole package. Classes can be <code>open</code> and extended, override members and call <code>super</code>.</p>
+<h2 id="nullable-types-and-errors">Nullable types and errors</h2>
+<p><code>T?</code> may be <code>null</code>. <code>?.</code> reads through it and <code>??</code> gives a fallback. Errors are values of <code>Result&lt;T, E&gt;</code>, and <code>?</code> returns the error to the caller.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value BadPort(text: String) : Error {
+    get message = "not a port: $text"
+}
+
+fun parsePort(text: String): Result&lt;Int, BadPort&gt; {
+    let n = text.toInt() ?? return Err(BadPort(text))
+    if n &lt; 1 or n &gt; 65535 {
+        return Err(BadPort(text))
+    }
+    return Ok(n)
+}
+
+fun config(): Result&lt;Int, BadPort&gt; {
+    let port = parsePort("8080")?
+    return Ok(port + 1)
+}
+
+fun main() {
+    let nick: String? = null
+    print(nick?.upper() ?? "no nickname")
+    print(config())
+    print(parsePort("http"))
+    print(parsePort("99999").ok() ?? 80)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+no nickname
+Ok(8081)
+Err(BadPort(text=http))
+80</div></div>
+<p>A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. <code>catchFailure</code> catches one at a boundary, such as a request handler.</p>
+<h2 id="traits-and-generics">Traits and generics</h2>
+<p>A trait declares what a type can do. Generic functions and types are compiled once per type they are used with, so they cost nothing at run time. <code>any Trait</code> is a value of any type that implements it.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
+    fun area(): f64
+    fun describe(): String = "a shape of area ${area()}"
+}
+
+value Square(side: f64) : Shape {
+    pub fun area(): f64 = side * side
+}
+
+value Circle(r: f64) : Shape {
+    pub fun area(): f64 = 3.0 * r * r
+}
+
+fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): f64 = shapes.fold(0.0) { best, s -&gt; if s.area() &gt; best { s.area() } else { best } }
+
+fun main() {
+    let mixed: List&lt;any Shape&gt; = [Square(2.0), Circle(1.0)]
+    for s in mixed {
+        print(s.describe())
+    }
+    print(largest([Square(1.0), Square(3.0)]))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+a shape of area 4
+a shape of area 3
+9</div></div>
+<h2 id="closures-and-collections">Closures and collections</h2>
+<p>Lambdas are written in braces, and a lambda that is the last argument goes after the call. <code>it</code> names a single parameter.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let prices = [12, 5, 30, 8]
+    let cheap = prices.filter { it &lt; 10 }
+    let doubled = prices.map { p -&gt; p * 2 }
+    print("$cheap $doubled ${prices.fold(0) { a, b -&gt; a + b }}")
+    let stock = ["apples": 3, "pears": 0]
+    for (fruit, n) in stock {
+        print("$fruit: $n")
+    }
+    print(stock["kiwis"] ?? 0)
+    var seen = Set&lt;String&gt;()
+    seen.add("a")
+    seen.add("a")
+    print(seen.count)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[5, 8] [24, 10, 60, 16] 55
+apples: 3
+pears: 0
+0
+1</div></div>
+<p><code>List</code>, <code>Map</code> (in insertion order) and <code>Set</code> are values: copying one is cheap, and a change makes a private copy only when it is shared. The <a href="04-collections.html">collections guide</a> lists the others.</p>
+<h2 id="tuples-extensions-and-operators">Tuples, extensions and operators</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value V(a: f64, b: f64) : Add {
+    pub fun add(other: V): V = V(a + other.a, b + other.b)
+}
+
+fun divmod(a: Int, b: Int): (Int, Int) = (a / b, a % b)
+
+fun String.shout(): String = self + "!"
+
+fun main() {
+    let (q, r) = divmod(17, 5)
+    print("$q $r")
+    print("hi".shout())
+    print(V(1.0, 2.0) + V(3.0, 4.0))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+3 2
+hi!
+V(a=4, b=6)</div></div>
+<ul>
+<li><strong>Extensions</strong> add functions and properties to any type, including built-in ones; <code>extend T : Trait { }</code> implements a trait for a type you did not write.</li>
+<li><strong>Operators</strong> come from traits: <code>Add</code>, <code>Mul</code> and the others, and one type can implement <code>Mul&lt;f64, V&gt;</code> beside <code>Mul</code> to take another right operand.</li>
+</ul>
+<h2 id="compile-time-code">Compile-time code</h2>
+<p><code>const</code> values and <code>comptime</code> blocks run in the compiler, and generic functions can look at their types' fields with <code>comptime for</code>. That is how JSON, validation and the database mapping are generated, with no run-time reflection.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Customer(pub id: Int, pub name: String)
+
+fun fieldNames&lt;T&gt;(): String {
+    var out = "${T.name}:"
+    comptime for f in T.fields {
+        out = out + " " + f.name
+    }
+    out
+}
+
+fun fib(n: Int): Int = if n &lt; 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+const FIB = fib(20)
+
+fun main() {
+    print(fieldNames&lt;Customer&gt;())
+    print(FIB)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Customer: id name
+6765</div></div>
+<p>Annotations such as <code>@Data</code>, <code>@Builder</code> and your own <code>annotation</code> declarations attach information that compile-time code reads.</p>
+<h2 id="memory">Memory</h2>
+<p>There is no garbage collector to pause the program, and no borrow checker. Values are reference counted, the compiler removes most of the counting, and a cycle collector reclaims cycles. <code>weak var</code> breaks a cycle by design. The <a href="02-memory-model.html">memory model</a> explains the details.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a href="01-getting-started.html">← Getting started</a><a href="index.html">All</a><a href="06-the-dovy-command.html">The dovy command →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

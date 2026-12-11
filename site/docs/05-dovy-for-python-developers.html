@@ -6,6 +6,7 @@
 <title>Dovy for Python developers · Dovy documentation</title>
 <meta name="description" content="This guide is for people who write Python and want to read or write Dovy. It is also part of the porting kit (spec 16.12) that dovy migrate kit --from python writes for a model translating Python code, so every example here compiles with the dovy on main (the snippets are parts of programs: a sta…">
 <link rel="canonical" href="https://dovy.cc/docs/05-dovy-for-python-developers.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Dovy for Python developers · Dovy documentation">
@@ -180,7 +181,10 @@ dovy migrate profile --from python app.py --tests recorded.dovy
 dovy migrate --from python app.py --out app-dovy --model-command "my-model-cli" \
     --types dovy-profile.json --tests recorded.dovy --compare</code></pre></div>
 <p>The result compiles, passes the recorded tests and prints what the original prints, or <code>dovy migrate</code> says which check failed. <code>--dry-run</code> writes the prompts instead, and <code>dovy migrate kit --from python</code> writes this guide, the specification, <code>compat.py</code> and the porting pairs for tools that drive a model themselves.</p>
-<nav class="pager"><a href="04-collections.html">← Collections</a><a href="index.html">All</a><a href="06-the-dovy-command.html">The dovy command →</a></nav>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a href="02-memory-model.html">← Memory without a garbage collector</a><a href="index.html">All</a><a href="03-building-by-module.html">Building by module →</a></nav>
 </main>
 <footer class="foot">
   <div class="wrap foot-grid">

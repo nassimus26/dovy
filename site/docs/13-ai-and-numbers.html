@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI and numerical computing · Dovy documentation</title>
+<meta name="description" content="Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime. The AI tutorial walks through a first model. Every complete program on this page is part of the compiler's test suite.">
+<link rel="canonical" href="https://dovy.cc/docs/13-ai-and-numbers.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="AI and numerical computing · Dovy documentation">
+<meta property="og:description" content="Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime. The AI tutorial walks through a first model. Every complete program on this page is part of the compiler's test suite.">
+<meta property="og:url" content="https://dovy.cc/docs/13-ai-and-numbers.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "AI and numerical computing",
+  "description": "Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime. The AI tutorial walks through a first model. Every complete program on this page is part of the compiler's test suite.",
+  "url": "https://dovy.cc/docs/13-ai-and-numbers.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "AI and numerical computing", "item": "https://dovy.cc/docs/13-ai-and-numbers.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>AI and numerical computing</h1>
+<div class="note"><strong>Under development.</strong> Dovy-AI is being built now (Phase 5 of the roadmap). What this page shows works and is tested today: CPU tensors, SIMD, compiled automatic differentiation, the <code>ml</code> package and data-parallel training. GPU kernels (<code>@Kernel</code> for CUDA, ROCm, Metal, Vulkan and WebGPU) and more layers are coming.</div>
+<p>Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime. The <a href="../tutorials/13-artificial-intelligence.html">AI tutorial</a> walks through a first model. Every complete program on this page is part of the compiler's test suite.</p>
+<h2 id="tensors">Tensors</h2>
+<p><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>. Arithmetic broadcasts like NumPy's, <code>@</code> is the matrix product, views such as <code>.t</code>, <code>slice</code> and <code>row</code> copy nothing, and reductions work on the whole tensor or along an axis. <code>.npy</code> files load and save with <code>loadNpy</code>, <code>openNpy</code> (row by row) and <code>saveNpy</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, matrix, vector, tensor, ones, randn, arange, eye}
+
+fun main() {
+    // f32, sizes past the lanes, with a ragged tail.
+    let a: Tensor&lt;f32&gt; = arange(30)
+    let m = a.reshaped([3, 10])
+    let w: Tensor&lt;f32&gt; = ones([10, 11])
+    let p = m @ w
+    print(p.shape)
+    print(p.row(2))
+    print(p.sum().item())
+    // Broadcasting a row and a column.
+    let col: Tensor&lt;f64&gt; = tensor([1.0, 2.0, 3.0], [3, 1])
+    let row: Tensor&lt;f64&gt; = vector([10.0, 20.0])
+    print(col + row)
+    // Views: a transpose times itself, a slice.
+    let x: Tensor&lt;f64&gt; = randn([4, 3], seed = 7)
+    let g = x.t @ x
+    print(g.shape)
+    print((g - g.t).max().item() &lt; 1e-12)
+    print(m.slice(1, 2, 5))
+    // Int tensors, argmax, mean along an axis.
+    let n: Tensor&lt;Int&gt; = matrix([[3, 9, 1], [7, 2, 8]])
+    print(n.argmax(1))
+    print(n.max(0))
+    let e: Tensor&lt;f64&gt; = eye(3)
+    let v3: Tensor&lt;f64&gt; = vector([1.0, 2.0, 3.0])
+    print(e @ v3)
+    print(vector([1.0, 2.0]) @ vector([3.0, 4.0]))
+    let s: Tensor&lt;f64&gt; = matrix([[1.0, 2.0, 3.0]]).softmax().sum(1)
+    print(s)
+    print(-n)
+    print(n.relu())
+    // Batched matrix products broadcast the leading dimension.
+    let eight: Tensor&lt;f64&gt; = arange(8)
+    let stack = eight.reshaped([2, 2, 2])
+    let i2: Tensor&lt;f64&gt; = eye(2)
+    print(stack @ i2)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[3, 11]
+Tensor[11]([245, 245, 245, 245, 245, 245, 245, 245, 245, 245, 245])
+4785
+Tensor[3, 2]([[11, 21], [12, 22], [13, 23]])
+[3, 3]
+true
+Tensor[3, 3]([[2, 3, 4], [12, 13, 14], [22, 23, 24]])
+Tensor[2]([1, 2])
+Tensor[3]([7, 9, 8])
+Tensor[3]([1, 2, 3])
+11
+Tensor[1]([0.9999999999999999])
+Tensor[2, 3]([[-3, -9, -1], [-7, -2, -8]])
+Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
+Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
+<h2 id="neural-networks-the-ml-package">Neural networks: the ml package</h2>
+<p><code>ml</code> has layers (<code>Linear</code>, <code>Conv2d</code>, pooling, <code>BatchNorm2d</code>, <code>LayerNorm</code>, <code>Embedding</code>, <code>MultiHeadAttention</code>, positional embeddings, <code>Residual</code>, <code>Dropout</code>, activations), losses (<code>mse</code>, <code>crossEntropy</code>), optimizers (<code>SGD</code> with momentum, <code>Adam</code>), mixed precision with a loss scaler, and data loaders over files.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, tensor}
+import ml.{Sequential, Linear, Tanh, ReLU, Adam, SGD, mse, crossEntropy}
+
+fun main() {
+    let x: Tensor&lt;f32&gt; = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+    let y: Tensor&lt;f32&gt; = tensor([f32(0), f32(1), f32(1), f32(0)], [4, 1])
+    let net = Sequential([Linear(2, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+    let adam = Adam(net.parameters(), rate = f32(0.05))
+    var first = f32(0)
+    var last = f32(0)
+    for epoch in 0..&lt;500 {
+        let loss = mse(net.forward(x), y)
+        if epoch == 0 {
+            first = loss.value
+        }
+        last = loss.value
+        net.backward(loss.grad)
+        adam.step()
+    }
+    print(first &gt; f32(0.1))
+    print(last &lt; f32(0.001))
+    print(net.forward(x).map({ v -&gt; if v &gt; f32(0.5) { f32(1) } else { f32(0) } }).toList())
+
+    // Two classes, cross-entropy on the logits.
+    let classifier = Sequential([Linear(2, 16, seed = 3), ReLU(), Linear(16, 2, seed = 4)])
+    let sgd = SGD(classifier.parameters(), rate = f32(0.1), momentum = f32(0.9))
+    let labels = [0, 1, 1, 0]
+    var end = f32(0)
+    for epoch in 0..&lt;300 {
+        let loss = crossEntropy(classifier.forward(x), labels)
+        end = loss.value
+        classifier.backward(loss.grad)
+        sgd.step()
+    }
+    print(end &lt; f32(0.05))
+    print(classifier.forward(x).argmax(1).toList())
+    print(net.parameters().count)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+true
+[0, 1, 1, 0]
+true
+[0, 1, 1, 0]
+4</div></div>
+<p>Weights saved by PyTorch load into a Dovy model with <code>ml.loadTorch(model, "model.safetensors")</code>, which maps PyTorch's parameter names to the layers'.</p>
+<h2 id="gradients-the-compiler-writes">Gradients the compiler writes</h2>
+<p><code>@Differentiable</code> asks the compiler to write the reverse-mode derivative of a function, as Dovy code generated at compile time. <code>grad(f)</code> gives the gradient with respect to each parameter, <code>valueAndGrad(f)</code> the value too, and <code>vjp(f)</code> the pullback for tensor results. Derivatives run through <code>if</code> expressions, <code>var</code>s and <code>for</code> loops, and through tensor operations: broadcasting, matrix products, reductions, <code>softmax</code> and activations.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff
+import math.diff.{grad, valueAndGrad}
+
+@Differentiable
+fun square(x: f64): f64 = x * x
+
+@Differentiable
+fun loss(w: f64, b: f64): f64 {
+    let pred = w * 3.0 + b
+    let err = pred - 2
+    return square(err) + diff.exp(w) / 2
+}
+
+fun main() {
+    let (dw, db) = grad(loss)(0.5, 1.0)
+    print("${dw &gt; 3.82 and dw &lt; 3.83} $db")
+    let (value, _) = valueAndGrad(loss)(0.5, 1.0)
+    print(value &gt; 1.07 and value &lt; 1.08)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true 1
+true</div></div>
+<h2 id="parallel-and-distributed-training">Parallel and distributed training</h2>
+<p><code>dataParallel</code> splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The <code>ml.distributed</code> package does the same across the nodes of a cluster.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
+
+fun net(): any Layer = Sequential([Linear(3, 8, seed = 1), ReLU(), Linear(8, 1, seed = 2)])
+
+dataParallel({ -&gt; net() }, { p, t -&gt; mse(p, t) }, workers = 4) { dp -&gt;
+    let opt = SGD(dp.model.parameters(), rate = f32(0.1))
+    for step in 0..&lt;20 {
+        for p in dp.model.parameters() {
+            p.zeroGrad()
+        }
+        let loss = dp.step(x, y)
+        opt.step()
+    }
+}</code></pre></div>
+<h2 id="simd">SIMD</h2>
+<p><code>Simd&lt;T, N&gt;</code> works on N lanes at once, with masks for the tail of a list, fused multiply-add and reductions; it compiles to the vector instructions of the target. Plain loops over lists are also vectorized by the optimizer, and <code>dovy build --release --explain</code> says which loops were.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun dot(a: List&lt;f32&gt;, b: List&lt;f32&gt;): f32 {
+    var acc: Simd&lt;f32, 8&gt; = Simd.splat(0.0)
+    var i = 0
+    while i &lt; a.count {
+        let x: Simd&lt;f32, 8&gt; = Simd.loadPartial(a, i)
+        let y: Simd&lt;f32, 8&gt; = Simd.loadPartial(b, i)
+        acc = x.fma(y, acc)
+        i += 8
+    }
+    return acc.sum()
+}
+
+fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
+    let low: Simd&lt;f32, 4&gt; = Simd.splat(lo)
+    let high: Simd&lt;f32, 4&gt; = Simd.splat(hi)
+    var i = 0
+    while i &lt; xs.count {
+        let v: Simd&lt;f32, 4&gt; = Simd.loadPartial(xs, i)
+        xs.storePartial(i, v.max(low).min(high))
+        i += 4
+    }
+}
+
+fun main() {
+    let a: Simd&lt;Int, 4&gt; = Simd.of([1, 2, 3, 4])
+    let b: Simd&lt;Int, 4&gt; = Simd.splat(10)
+    print(a + b)
+    print(a * b - a)
+    print(-a)
+    print("${a.sum()} ${a.product()} ${a.reduceMin()} ${a.reduceMax()} ${a.get(2)}")
+    let m = a.gt(Simd.splat(2))
+    print("$m ${m.any()} ${m.all()} ${m.trueCount()}")
+    print(m.select(a, b))
+    print(m &amp; Mask.firstN(3))
+    print(~m)
+    var xs: List&lt;f32&gt; = [1.0, -5.0, 3.0, 9.0, 0.5, 7.0]
+    clampAll(&amp;xs, 0.0, 4.0)
+    print(xs)
+    print(dot([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]))
+    let h: Simd&lt;f16, 2&gt; = Simd.of([f16(1.5), f16(2.0)])
+    print((h * h).abs())
+    print(a == Simd.of([1, 2, 3, 4]))
+    var out: List&lt;Int&gt; = [0, 0, 0, 0, 0]
+    out.store(1, a)
+    print(out)
+    let c: Simd&lt;Int, 4&gt; = Simd.load(out, 2)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+&lt;11, 12, 13, 14&gt;
+&lt;9, 18, 27, 36&gt;
+&lt;-1, -2, -3, -4&gt;
+10 24 1 4 3
+&lt;false, false, true, true&gt; true false 2
+&lt;10, 10, 3, 4&gt;
+&lt;false, false, true, false&gt;
+&lt;true, true, false, false&gt;
+[1, 0, 3, 4, 0.5, 4]
+32
+&lt;2.25, 4&gt;
+true
+[0, 1, 2, 3, 4]</div></div>
+<h2 id="exact-numbers">Exact numbers</h2>
+<p><code>math</code> has <code>BigInt</code> for integers of any size and <code>Decimal</code> for exact decimal arithmetic (sums and products are exact, quotients carry 34 digits, with rounding modes), the types money and number theory need.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{Decimal, Rounding}
+
+let a = Decimal.parse("19.99") ?? return
+print(a + (Decimal.parse("0.01") ?? return))     // 20
+print(Decimal.of(1) / Decimal.of(3))             // 0.3333333333333333333333333333333333</code></pre></div>
+<h2 id="python-libraries">Python libraries</h2>
+<p>When a model or library only exists in Python, Dovy calls it directly with a pinned interpreter: see <a href="15-interoperability.html">Interoperability</a>. <code>dovy migrate --from python</code> translates Python code into Dovy.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a href="12-data-and-repositories.html">← Data: repositories, SQL and Dovy-DB</a><a href="index.html">All</a><a href="14-testing.html">Testing →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
