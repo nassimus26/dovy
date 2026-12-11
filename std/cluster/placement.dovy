@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Placements (chapter 29.2, 29.4): where remote work or an object goes.
+// `cluster.any`, `cluster.least(load)`, `cluster.owner(key)` and
+// `cluster.on(node)` are the built-in choices, each optionally limited to
+// the nodes with a label; any type implementing `Placement` is one too.
+// `on.pick(placement)` gives the node, which `on.run(node) { }` and
+// `on.spawn(node) { }` take, and `cluster.here()` is the node a remote
+// task or entry point runs on, for code that must reach its own node.
+
+import encoding.binary
+import memory
+
+/// What `least` weighs nodes by.
+pub enum Load {
+    /// The remote tasks running on the node.
+    Tasks,
+    /// The memory the node's allocator holds.
+    Memory,
+}
+
+/// What a node reports of its load, when asked.
+pub value LoadReport(pub tasks: Int, pub memoryBytes: Int) {
+    pub fun weight(load: Load): Int = match load {
+        Load.Tasks -> tasks
+        Load.Memory -> memoryBytes
+    }
+}
+
+/// A rule choosing a node among the live members `on` knows.
+pub trait Placement {
+    /// The chosen node, or null when no live node fits.
+    fun pick(on: Cluster): Node?
+}
+
+/// Any live node, in turn: successive picks go round the members.
+pub fun any(label: String? = null): AnyNode = AnyNode(label)
+
+/// The live node with the lowest `load`; ties go to the first by id.
+pub fun least(load: Load = Load.Tasks, label: String? = null): LeastLoaded = LeastLoaded(load, label)
+
+/// The node that owns `key` by rendezvous hashing over the live members,
+/// as sharded objects are placed: every node that sees the same members
+/// picks the same one.
+pub fun owner(key: String, label: String? = null): KeyOwner = KeyOwner(key, label)
+
+/// One given node, while it is a live member.
+pub fun on(node: Node): OnNode = OnNode(node)
+
+pub shared class AnyNode(label: String?) : Placement {
+    var turn = 0
+
+    pub fun pick(on: Cluster): Node? {
+        let live = on.nodes(label)
+        if live.isEmpty {
+            return null
+        }
+        let n = live[turn % live.count]
+        turn += 1
+        return n
+    }
+}
+
+pub value LeastLoaded(load: Load, label: String?) : Placement {
+    pub fun pick(on: Cluster): Node? {
+        var best: Node? = null
+        var lowest = 0
+        for n in on.nodes(label) {
+            let report = on.loadOf(n) ?? continue
+            let w = report.weight(load)
+            if best == null or w < lowest {
+                best = n
+                lowest = w
+            }
+        }
+        return best
+    }
+}
+
+pub value KeyOwner(key: String, label: String?) : Placement {
+    pub fun pick(on: Cluster): Node? = ownerAmong(on.nodes(label), key)
+}
+
+pub value OnNode(node: Node) : Placement {
+    pub fun pick(on: Cluster): Node? {
+        let live = on.nodes().any { it.id == node.id }
+        return if live { node } else { null }
+    }
+}
+
+// The node rendezvous hashing gives `key` among `nodes`: the highest score
+// of the key with each node's id.
+internal fun ownerAmong(nodes: List<Node>, key: String): Node? {
+    var best: Node? = null
+    var top = -1
+    for n in nodes {
+        let s = fnv32("$key|${n.id}")
+        if s > top {
+            best = n
+            top = s
+        }
+    }
+    return best
+}
+
+// FNV-1a, 32 bits, kept below 2^32 so it never overflows.
+internal fun fnv32(text: String): Int {
+    var h = 2166136261
+    for b in text.bytes() {
+        h = ((h ^ Int(b)) * 16777619) % 4294967296
+    }
+    return h
+}
+
+// The load this node reports.
+internal fun localLoad(on: Cluster): LoadReport {
+    let s = memory.stats()
+    return LoadReport(on.remoteTasks(), s.chunkBytes)
+}
+
+/// The node the calling code runs on, inside a remote task, a remote
+/// object's method or an entry point; null elsewhere.
+pub fun here(): Cluster? = currentNode.get()
+
+lazy let currentNode: ContextKey<Cluster> = ContextKey<Cluster>()
