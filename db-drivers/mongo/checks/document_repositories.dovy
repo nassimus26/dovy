@@ -6,8 +6,8 @@
 // parameter of the wrong type, a result that does not fit the verb, and
 // a type stored in a table.
 
-import docs
-import docs.{DocumentRepository}
+import mongo.docs
+import mongo.docs.{DocumentRepository}
 import mongo
 
 value Author(name: String, country: String)

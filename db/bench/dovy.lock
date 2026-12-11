@@ -11,3 +11,7 @@ source   = "path+/home/user/dovy/db/sql/../documents"
 [[package]]
 name     = "dovydb_sql"
 source   = "path+/home/user/dovy/db/bench/../sql"
+
+[[package]]
+name     = "sqlite"
+source   = "path+/home/user/dovy/db/bench/../../db-drivers/sqlite"

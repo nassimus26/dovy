@@ -31,7 +31,7 @@
 
 import cluster.{Cluster, Node, Request}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
-import binary
+import encoding.binary
 import crypto
 import dovydb.*
 

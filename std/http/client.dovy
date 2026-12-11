@@ -8,7 +8,7 @@
 // the fiber that made it; a fiber that wants its own pool makes its own.
 
 import net.{TcpStream}
-import tls.{TlsStream, TlsConfig}
+import net.tls.{TlsStream, TlsConfig}
 
 // A request to send: its method, URL, body and headers.
 pub value ClientRequest(pub method: String, pub url: String, pub body: Bytes = Bytes.empty(), pub headers: Headers = Headers())

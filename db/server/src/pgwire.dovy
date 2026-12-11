@@ -21,7 +21,7 @@
 import dovydb.*
 import dovydb_sql.*
 import net.{TcpListener, TcpStream}
-import tls.{TlsStream, TlsServerConfig}
+import net.tls.{TlsStream, TlsServerConfig}
 import crypto
 import crypto.{Hash}
 

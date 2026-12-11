@@ -13,3 +13,8 @@ license = "MIT OR Apache-2.0"
 dovydb = { path = "../core" }
 dovydb_sql = { path = "../sql" }
 dovydb_documents = { path = "../documents" }
+
+# The PostgreSQL driver of `db-drivers`, which the server's tests talk to
+# it with.
+[dev-dependencies]
+postgres = { path = "../../db-drivers/postgres" }

@@ -1,30 +1,30 @@
 error: `byAuthor`: its filter names `author.nmae`, which the document has not; did you mean `author.name`?
-  --> document_queries.dovy:27:9
+  --> src/document_queries.dovy:27:9
    |
 27 |     fun byAuthor(name: String): Result<List<Article>>
    |         ^^^^^^^^
 error: `greater`: its filter uses `$greater` on `views`, which is not a MongoDB query operator
-  --> document_queries.dovy:30:9
+  --> src/document_queries.dovy:30:9
    |
 30 |     fun greater(views: Int): Result<List<Article>>
    |         ^^^^^^^
 error: `wrongType`: its filter compares `views` (`Int`) with `:views` (`String`)
-  --> document_queries.dovy:33:9
+  --> src/document_queries.dovy:33:9
    |
 33 |     fun wrongType(views: String): Result<List<Article>>
    |         ^^^^^^^^^
 error: `unknownParameter`: its filter uses `:title`, which is not a parameter (its parameters: `name`)
-  --> document_queries.dovy:36:9
+  --> src/document_queries.dovy:36:9
    |
 36 |     fun unknownParameter(name: String): Result<List<Article>>
    |         ^^^^^^^^^^^^^^^^
 error: `notJson`: its filter is not JSON at byte 19: a value expected
-  --> document_queries.dovy:39:9
+  --> src/document_queries.dovy:39:9
    |
 39 |     fun notJson(title: String): Result<List<Article>>
    |         ^^^^^^^
 error: `wrongResult`: an `@Query` filter gives `Result<List<Article>>`, `Result<Article?>`, `Result<Article>`, `Result<Int>` (a count) or `Result<Bool>`, not `Result<String>`
-  --> document_queries.dovy:42:9
+  --> src/document_queries.dovy:42:9
    |
 42 |     fun wrongResult(title: String): Result<String>
    |         ^^^^^^^^^^^

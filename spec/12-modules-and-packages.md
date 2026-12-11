@@ -41,7 +41,7 @@ pub import orders.Order                   // import and re-export
 ```
 
 - Imports go at the top of a file and apply to that file only.
-- A project's own packages are named by their path under `src/`. A dependency is named as in `dovy.toml`. A dependency may not have the same name as a top-level directory of the project.
+- A project's own packages are named by their path under `src/`; its root package, by the project's name (`[package] name`), so a sub-package can import it: `import mongo` in `mongo/src/docs/`. A dependency is named as in `dovy.toml`. A dependency may not have the same name as a top-level directory of the project.
 - An imported package name can qualify its members: `pg.connect(...)`.
 - An unused import is a warning. The formatter sorts imports.
 - The standard prelude is imported everywhere: primitives, `String`, `List`, `Map`, `Set`, `Result`, `Error`, `print`, `require`, `fail` and the core traits. A name imported explicitly hides the prelude's name in that file, annotations included: after `import myorm.Repository`, `@Repository` is `myorm`'s. A package's own declaration hides the prelude's name in that package the same way, so a name the prelude gains later never breaks a program that already declares it (only the built-in names, the primitives, `print`, `require` and `fail`, cannot be declared).

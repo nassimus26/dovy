@@ -78,14 +78,6 @@ const FILES: &[(&str, &str, &str)] = &[
     ("otel", "otel/otel.dovy", include_str!("../../../std/otel/otel.dovy")),
     ("trace", "trace/trace.dovy", include_str!("../../../std/trace/trace.dovy")),
     ("data", "data/data.dovy", include_str!("../../../std/data/data.dovy")),
-    ("docs", "docs/docs.dovy", include_str!("../../../std/docs/docs.dovy")),
-    ("mongo", "mongo/mongo.dovy", include_str!("../../../std/mongo/mongo.dovy")),
-    ("mongo", "mongo/bson.dovy", include_str!("../../../std/mongo/bson.dovy")),
-    ("mysql", "mysql/mysql.dovy", include_str!("../../../std/mysql/mysql.dovy")),
-    ("mysql", "mysql/wire.dovy", include_str!("../../../std/mysql/wire.dovy")),
-    ("postgres", "postgres/postgres.dovy", include_str!("../../../std/postgres/postgres.dovy")),
-    ("postgres", "postgres/scram.dovy", include_str!("../../../std/postgres/scram.dovy")),
-    ("postgres", "postgres/wire.dovy", include_str!("../../../std/postgres/wire.dovy")),
     ("ml", "ml/ml.dovy", include_str!("../../../std/ml/ml.dovy")),
     ("ml", "ml/conv.dovy", include_str!("../../../std/ml/conv.dovy")),
     ("ml", "ml/attention.dovy", include_str!("../../../std/ml/attention.dovy")),
@@ -93,7 +85,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("resilience", "resilience/resilience.dovy", include_str!("../../../std/resilience/resilience.dovy")),
     ("schedule", "schedule/cron.dovy", include_str!("../../../std/schedule/cron.dovy")),
     ("schedule", "schedule/scheduler.dovy", include_str!("../../../std/schedule/scheduler.dovy")),
-    ("binary", "binary/binary.dovy", include_str!("../../../std/binary/binary.dovy")),
+    ("encoding.binary", "encoding/binary.dovy", include_str!("../../../std/encoding/binary.dovy")),
     ("cluster", "cluster/cluster.dovy", include_str!("../../../std/cluster/cluster.dovy")),
     ("sync", "sync/atomic.dovy", include_str!("../../../std/sync/atomic.dovy")),
     ("sync", "sync/concurrent_map.dovy", include_str!("../../../std/sync/concurrent_map.dovy")),
@@ -110,11 +102,10 @@ const FILES: &[(&str, &str, &str)] = &[
     ("sync", "sync/skip_list.dovy", include_str!("../../../std/sync/skip_list.dovy")),
     ("tensor", "tensor/tensor.dovy", include_str!("../../../std/tensor/tensor.dovy")),
     ("tensor", "tensor/npy.dovy", include_str!("../../../std/tensor/npy.dovy")),
-    ("tls", "tls/x509.dovy", include_str!("../../../std/tls/x509.dovy")),
-    ("tls", "tls/tls.dovy", include_str!("../../../std/tls/tls.dovy")),
-    ("tls", "tls/quic_handshake.dovy", include_str!("../../../std/tls/quic_handshake.dovy")),
-    ("quic", "quic/quic.dovy", include_str!("../../../std/quic/quic.dovy")),
-    ("sqlite", "sqlite/sqlite.dovy", include_str!("../../../std/sqlite/sqlite.dovy")),
+    ("net.tls", "net/tls/x509.dovy", include_str!("../../../std/net/tls/x509.dovy")),
+    ("net.tls", "net/tls/tls.dovy", include_str!("../../../std/net/tls/tls.dovy")),
+    ("net.tls", "net/tls/quic_handshake.dovy", include_str!("../../../std/net/tls/quic_handshake.dovy")),
+    ("net.quic", "net/quic/quic.dovy", include_str!("../../../std/net/quic/quic.dovy")),
     ("sql", "sql/sql.dovy", include_str!("../../../std/sql/sql.dovy")),
     ("sql", "sql/memory.dovy", include_str!("../../../std/sql/memory.dovy")),
     ("toml", "toml/toml.dovy", include_str!("../../../std/toml/toml.dovy")),
@@ -134,25 +125,39 @@ pub(crate) fn modules() -> BTreeSet<&'static str> {
     FILES.iter().map(|(p, _, _)| p.split('.').next().unwrap_or(p)).collect()
 }
 
-/// The first segment of each package `text` imports: `time` for
-/// `import time.{Date}`.
+/// The path of each import in `text`: `time` for `import time.{Date}`,
+/// `net.tls` for `import net.tls.{TlsConfig}`, `orders.Order` for
+/// `import orders.Order`.
 fn imported(text: &str) -> Vec<&str> {
     text.lines()
         .filter_map(|l| {
             let l = l.trim_start();
             let l = l.strip_prefix("pub ").map_or(l, str::trim_start);
             let rest = l.strip_prefix("import ")?.trim_start();
-            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.')).unwrap_or(rest.len());
             // `import py "module"` needs the `python` package (chapter 15.3).
             if &rest[..end] == "py" && rest[end..].trim_start().starts_with('"') {
                 return Some("python");
             }
-            Some(&rest[..end])
+            Some(rest[..end].trim_end_matches('.'))
         })
         .collect()
 }
 
-/// Add to `unit` the standard library's packages its files import.
+/// The standard library package an import path names, or whose
+/// declaration it names: the longest package that is the path or starts
+/// it (`net.tls` for `net.tls.TlsConfig`).
+fn package_of(path: &str) -> Option<&'static str> {
+    FILES
+        .iter()
+        .map(|(p, _, _)| *p)
+        .filter(|p| path == *p || path.strip_prefix(p).is_some_and(|r| r.starts_with('.')))
+        .max_by_key(|p| p.len())
+}
+
+/// Add to `unit` the standard library's packages its files import. Only
+/// the packages imported are compiled, and those they import: importing
+/// `net` does not compile `net.tls`.
 pub fn add(unit: &mut Unit) {
     // A package of the program's own, or a dependency, of a module's
     // name hides that module.
@@ -161,19 +166,22 @@ pub fn add(unit: &mut Unit) {
             || unit.scopes.iter().any(|s| s.deps.iter().any(|(d, _)| d == m))
     };
     let all: BTreeSet<&str> = modules().into_iter().filter(|m| !mine(m)).collect();
+    let visible = |path: &&str| all.contains(path.split('.').next().unwrap_or(path));
     let mut wanted: BTreeSet<&str> = BTreeSet::new();
     let mut queue: Vec<&str> =
-        unit.files.iter().flat_map(|f| imported(&f.text)).filter_map(|m| all.get(m).copied()).collect();
-    while let Some(m) = queue.pop() {
-        if !wanted.insert(m) {
+        unit.files.iter().flat_map(|f| imported(&f.text)).filter(visible).filter_map(package_of).collect();
+    while let Some(p) = queue.pop() {
+        if !wanted.insert(p) {
             continue;
         }
         for (pkg, _, text) in FILES {
-            if pkg.split('.').next() == Some(m) {
-                queue.extend(imported(text).into_iter().filter(|m| all.contains(m)));
+            if *pkg == p {
+                queue.extend(imported(text).into_iter().filter(visible).filter_map(package_of));
             }
         }
     }
+    let wanted_packages = wanted.clone();
+    let wanted: BTreeSet<&str> = wanted.iter().map(|p| p.split('.').next().unwrap_or(p)).collect();
     if wanted.is_empty() {
         return;
     }
@@ -200,7 +208,7 @@ pub fn add(unit: &mut Unit) {
     let std_scope = unit.scopes.len();
     unit.scopes.push(dovy_hir::ProjectScope { prefix: "std".into(), deps, ..Default::default() });
     for (pkg, path, text) in FILES {
-        if !pkg.split('.').next().is_some_and(|m| wanted.contains(m)) {
+        if !wanted_packages.contains(pkg) {
             continue;
         }
         unit.files.push(File {

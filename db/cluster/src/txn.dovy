@@ -17,7 +17,7 @@
 // intents that make any later conflicting prepare vote no until the
 // decision, so committed transactions are ordered by their prepares.
 
-import binary
+import encoding.binary
 import dovydb.*
 
 pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : StoreTxn {

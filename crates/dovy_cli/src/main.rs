@@ -910,9 +910,8 @@ fn release_paths(unit: &mut project::Unit) {
     }
 }
 
-/// The libraries to link: the unit's C libraries, the Python interpreter
-/// when the program uses it (chapter 15.3), and SQLite for the `sqlite`
-/// package.
+/// The libraries to link: the unit's C libraries and the Python
+/// interpreter when the program uses it (chapter 15.3).
 fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
     let mut libs = unit.c_libs.link.clone();
     // An extension module is loaded by Python, which has the interpreter.
@@ -921,10 +920,6 @@ fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
             Some(p) => libs.extend(python::pinned_link_flags(p)),
             None => libs.extend(python::link_flags()?),
         }
-    }
-    // The `sqlite` package calls the system's SQLite (24.6).
-    if unit.files.iter().any(|f| f.package == "std.sqlite" || f.package.ends_with(".std.sqlite")) {
-        libs.push("-lsqlite3".to_string());
     }
     Ok(libs)
 }
@@ -1044,7 +1039,7 @@ fn emit_object(
     let crypto = unit
         .files
         .iter()
-        .any(|f| ["std.crypto", "std.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}."))));
+        .any(|f| ["std.crypto", "std.net.tls"].iter().any(|p| f.package == *p || f.package.starts_with(&format!("{p}."))));
     let flavour = if crypto { "dovy_runtime_crypto" } else { "dovy_runtime" };
     let runtime =
         unit.out_dir.join(if targets::msvc(target) { format!("{flavour}.lib") } else { format!("lib{flavour}.a") });

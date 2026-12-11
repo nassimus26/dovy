@@ -7,7 +7,7 @@
 
 import crypto
 import crypto.legacy
-import tls.{TlsStream, TlsConfig}
+import net.tls.{TlsStream, TlsConfig}
 import net.{TcpStream}
 
 // A message: text or binary.

@@ -15,8 +15,8 @@
 // updates started by this side and the server's anti-amplification
 // limit.
 
-import tls
-import tls.{QuicHandshake, QuicKeys, TlsConfig, TlsServerConfig}
+import net.tls
+import net.tls.{QuicHandshake, QuicKeys, TlsConfig, TlsServerConfig}
 import crypto
 import crypto.{Aead, AeadKey}
 import crypto.x509 as described
