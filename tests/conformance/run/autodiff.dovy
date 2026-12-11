@@ -11,7 +11,7 @@
 // with branches inside, nested, and `while` loops; a small network trained with the gradients.
 
 import math.diff
-import math.diff.{grad, valueAndGrad, vjp}
+import math.diff.{grad, valueAndGrad, vjp, jacobian}
 import tensor.{Tensor, tensor, matrix, vector, randn}
 import ml.{Sequential, Linear, Tanh, mse}
 
@@ -163,6 +163,13 @@ fun powered(x: f64, n: Int): f64 {
     return total
 }
 
+// Jacobians: every partial derivative of a tensor-valued function.
+@Differentiable
+fun squash(x: Tensor<f64>): Tensor<f64> = (x @ x.t).tanh()
+
+@Differentiable
+fun curve(t: f64, n: Int): Tensor<f64> = (vector([1.0, 2.0, 3.0]) * t).tanh() * t
+
 // A network of two layers and its mean squared error, as `ml` computes it.
 @Differentiable
 fun xorLoss(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>): f32 {
@@ -243,6 +250,16 @@ fun main() {
     print("${allClose(qx, numeric({ t -> rows(t, rw) }, rx))} ${allClose(qw, numeric({ t -> rows(rx, t) }, rw))}")
     let px = grad(powered)(0.3, 4)
     print("${close(px, (powered(0.3 + h, 4) - powered(0.3 - h, 4)) / (2.0 * h))} ${close(grad(softplus)(2.0), 1.0 / (1.0 + diff.exp(-2.0)))}")
+    let jx: Tensor<f64> = randn([2, 3], seed = 8)
+    let j = jacobian(squash)(jx)
+    var rowsMatch = j.shape == [2, 2, 2, 3]
+    for o in 0..<4 {
+        let row = j.reshaped([4, 6]).row(o).reshaped([2, 3])
+        rowsMatch = rowsMatch and allClose(row, numeric({ t -> squash(t).toList()[o] }, jx))
+    }
+    let jc = jacobian(curve)(0.4, 0)
+    let fc = (curve(0.4 + h, 0) - curve(0.4 - h, 0)) / (2.0 * h)
+    print("$rowsMatch ${allClose(jc, fc)} ${jacobian(square)(3.0)}")
     trainXor()
     let (aq, ak) = grad(attend)(x, w.t)
     print("${allClose(aq, numeric({ t -> attend(t, w.t) }, x))} ${allClose(ak, numeric({ t -> attend(x, t) }, w.t))}")

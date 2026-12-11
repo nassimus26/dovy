@@ -7,7 +7,9 @@
 // the value and a pullback, which maps the result's cotangent to the
 // parameters' and can be called again without running `f` again;
 // `grad(f)` gives the gradient (one `f64`, or a tuple for several
-// parameters) and `valueAndGrad(f)` both. The elementary functions below
+// parameters) and `valueAndGrad(f)` both; `jacobian(f)`, for a function
+// of one differentiable parameter, gives every partial derivative, of
+// the result's shape followed by the parameter's. The elementary functions below
 // are the ones a differentiable body may call, beside other
 // `@Differentiable` functions and `+ - * /`.
 
@@ -32,3 +34,5 @@ pub fun grad<F>(f: F): F = fail("`grad` takes the name of a @Differentiable func
 pub fun valueAndGrad<F>(f: F): F = fail("`valueAndGrad` takes the name of a @Differentiable function")
 
 pub fun vjp<F>(f: F): F = fail("`vjp` takes the name of a @Differentiable function")
+
+pub fun jacobian<F>(f: F): F = fail("`jacobian` takes the name of a @Differentiable function")

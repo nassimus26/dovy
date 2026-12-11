@@ -955,6 +955,10 @@ impl Writer<'_> {
             // pass computed.
             if sig.is_some_and(|s| s.params.get(i).is_some_and(Ty::constant)) {
                 ops.push(Operand { text: format!("({})", self.condition(a)?), var: false, tensor: false });
+            } else if sig.is_none() && a.kind() == LIST_EXPR {
+                // A list given to another function (`vector([1.0, 2.0])`)
+                // is a constant.
+                ops.push(Operand { text: format!("({})", self.condition(a)?), var: false, tensor: false });
             } else {
                 ops.push(self.expr(a)?);
             }
@@ -1172,12 +1176,31 @@ fn derivatives(
         writeln!(out, "        ({grads})").unwrap();
     }
     writeln!(out, "    }})\n}}").unwrap();
-    gradients(&mut out, vis, &name, &sig, &args, &ret, &grads_ty);
+    gradients(&mut out, vis, &name, &sig, &args, &ret, &tys);
     Ok(out)
 }
 
-/// `f__grad` and `f__valueAndGrad` over `f__vjp`, for a scalar result.
-fn gradients(out: &mut String, vis: &str, name: &str, sig: &str, args: &str, ret: &Ty, grads_ty: &str) {
+/// `f__grad` and `f__valueAndGrad` over `f__vjp`, for a scalar result,
+/// and `f__jacobian` for a function of one differentiable parameter.
+fn gradients(out: &mut String, vis: &str, name: &str, sig: &str, args: &str, ret: &Ty, tys: &[Ty]) {
+    let grads_ty = &grads_type(tys);
+    let diff: Vec<&Ty> = tys.iter().filter(|t| !t.constant()).collect();
+    if let [x] = diff.as_slice() {
+        // One pullback per element of the result, seeded by the basis.
+        let elem = &ret.elem;
+        let jac = if ret.tensor || x.tensor { format!("Tensor<{elem}>") } else { elem.clone() };
+        writeln!(out, "\n{vis} fun {name}__jacobian({sig}): {jac} {{").unwrap();
+        writeln!(out, "    let (__y, __pb) = {name}__vjp({args})").unwrap();
+        if !ret.tensor {
+            writeln!(out, "    return __pb(1.0)\n}}").unwrap();
+        } else {
+            let row = if x.tensor { format!("Tensor<{elem}>") } else { elem.clone() };
+            writeln!(out, "    var __rows: List<{row}> = []").unwrap();
+            writeln!(out, "    for __i in 0..<__y.count {{\n        __rows.add(__pb(__y.basis(__i)))\n    }}").unwrap();
+            let build = if x.tensor { "stacked" } else { "withValues" };
+            writeln!(out, "    return __y.{build}(__rows)\n}}").unwrap();
+        }
+    }
     if ret.tensor {
         return;
     }
@@ -1220,7 +1243,7 @@ fn supplied(of: &str, g: &SyntaxNode, files: &[dovy_syntax::Parse]) -> Result<St
     let ret_ty = ret.text();
     let mut out = String::new();
     writeln!(out, "\n{vis} fun {of}__vjp({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}) = {g_name}({args})").unwrap();
-    gradients(&mut out, vis, of, &sig, &args, &ret, &grads_ty);
+    gradients(&mut out, vis, of, &sig, &args, &ret, &only);
     Ok(out)
 }
 
@@ -1238,7 +1261,9 @@ fn call_sites(
         let Some(callee) = call.children().next() else { continue };
         let path = callee.text().to_string();
         let which = path.rsplit('.').next().unwrap_or("").trim();
-        if !matches!(which, "grad" | "valueAndGrad" | "vjp") || !matches!(callee.kind(), PATH_EXPR | FIELD_EXPR) {
+        if !matches!(which, "grad" | "valueAndGrad" | "vjp" | "jacobian")
+            || !matches!(callee.kind(), PATH_EXPR | FIELD_EXPR)
+        {
             continue;
         }
         let args: Vec<SyntaxNode> = call
@@ -1250,7 +1275,14 @@ fn call_sites(
         let name = arg.text().to_string().trim().to_string();
         let last = name.rsplit('.').next().unwrap_or(&name);
         let Some(sig) = sigs.get(&name).or_else(|| sigs.get(last)) else { continue };
-        if sig.ret.tensor && which != "vjp" {
+        if which == "jacobian" && sig.params.iter().filter(|t| !t.constant()).count() != 1 {
+            errors.push((
+                call.text_range(),
+                format!("`jacobian` takes a function of one differentiable parameter; `{name}` has several"),
+            ));
+            continue;
+        }
+        if sig.ret.tensor && matches!(which, "grad" | "valueAndGrad") {
             errors.push((
                 call.text_range(),
                 format!("`{which}` needs a scalar result; `{name}` returns a tensor: use `vjp({name})` with a seed"),
