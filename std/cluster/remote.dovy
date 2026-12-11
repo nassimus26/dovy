@@ -96,3 +96,31 @@ pub fun lookupOn<T>(on: Cluster, node: Node, name: String): Result<Remote<T>, Re
     }
     return Ok(Remote<T>(on, node, name))
 }
+
+// Runs remote task `task` on `node` with its captured values, parking
+// until its value comes back. `on.run(node) { ... }` comes here.
+pub fun runRemote<R>(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<R, RemoteError> {
+    let reply = on.call(node, "cluster.task", binary.encode(RemoteCallMsg(task, args)))?
+    return match binary.decode<R>(reply) {
+        Ok(r) -> Ok(r)
+        Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, node, e.reason))
+    }
+}
+
+// `runRemote` for a task whose value is nothing.
+pub fun runRemoteUnit(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<Unit, RemoteError> {
+    _ = on.call(node, "cluster.task", binary.encode(RemoteCallMsg(task, args)))?
+    return Ok(())
+}
+
+// Runs the remote task the payload names on this node: the compiler adds
+// an arm for each `on.run(node) { ... }` of the build.
+internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = match id {
+    else -> Err("gone:$id")
+}
+
+// A remote task as it arrives: its key and captured values.
+internal fun runTaskMessage(payload: Bytes): Result<Bytes, String> = match binary.decode<RemoteCallMsg>(payload) {
+    Ok(m) -> runTask(m.method, m.args)
+    Err(e) -> Err("incompatible: ${e.reason}")
+}

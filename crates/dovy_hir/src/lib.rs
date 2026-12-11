@@ -1712,6 +1712,7 @@ pub(crate) fn check_parses(
     let mut cx = collect::collect_with(all, layout, tys);
     cx.incr = incr;
     check::check_bodies(&mut cx);
+    check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
     annotations::must_use(&cx.hir, &mut diags);
     if cx.hir.entry.is_none() && !layout.library && diags.is_empty() {
