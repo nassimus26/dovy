@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// regex: builds a text of SIZE pseudo-random pieces (addresses, dates,
+// phone numbers, plain words), then finds every address, every date with
+// its three groups, and every number after one of three words. Prints the
+// length of the text, the number of addresses and their total length, the
+// sum of the days, the number of word matches and the digits they hold.
+
+const SIZE: Int = 1000
+
+fun main() {
+    let text = StringBuilder()
+    var x = 1
+    for i in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        let k = x % 7
+        if k == 0 {
+            text.append("user${x % 1000}@mail${x % 50}.example.com ")
+        } else if k == 1 {
+            text.append("2026-12-${10 + x % 20} ")
+        } else if k == 2 {
+            text.append("call +33 6 ${1000 + x % 9000} now ")
+        } else {
+            text.append("lorem ipsum dolor ${x % 100000} sit amet ")
+        }
+    }
+    let all = text.build()
+    var mails = 0
+    var mailBytes = 0
+    for m in Regex("[a-z0-9]+@[a-z0-9]+\\.[a-z.]+").findAll(all) {
+        mails += 1
+        mailBytes += m.value.byteCount
+    }
+    var days = 0
+    for m in Regex("([0-9]{4})-([0-9]{2})-([0-9]{2})").findAll(all) {
+        days += (m.group(3) ?? "0").toInt() ?? 0
+    }
+    var words = 0
+    var digits = 0
+    for m in Regex("(lorem|dolor|amet) ([0-9]+)").findAll(all) {
+        words += 1
+        digits += (m.group(2) ?? "").byteCount
+    }
+    print("${all.byteCount} $mails $mailBytes $days $words $digits")
+}

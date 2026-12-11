@@ -161,6 +161,18 @@ start = "cold"
 precision = { float = "none", relative = 0.0 }
 
 [[bench]]
+name = "regex"
+suite = "general"
+dir = "general/regex"
+size = 1000000
+quick_size = 1000
+compare_size = 200000
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
 name = "fannkuch"
 suite = "general"
 dir = "general/fannkuch"
