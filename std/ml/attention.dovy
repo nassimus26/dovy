@@ -20,6 +20,7 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
     var v: Tensor<f32> = zeros([0])
     var weights: Tensor<f32> = zeros([0])
     var shape: List<Int> = []
+    var precision: Precision = Precision.F32
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         if x.rank != 3 or x.shape[2] != size {
@@ -32,22 +33,22 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
         q = split(query.forward(x))
         k = split(key.forward(x))
         v = split(value.forward(x))
-        var scores = (q @ k.transposed(-2, -1)) * scale()
+        var scores = product(q, k.transposed(-2, -1), precision) * scale()
         if causal {
             scores = scores + mask(shape[1])
         }
         weights = scores.softmax(-1)
-        return output.forward(merge(weights @ v))
+        return output.forward(merge(product(weights, v, precision)))
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
         let dcontext = split(output.backward(grad))
-        let dweights = dcontext @ v.transposed(-2, -1)
-        let dv = weights.transposed(-2, -1) @ dcontext
+        let dweights = product(dcontext, v.transposed(-2, -1), precision)
+        let dv = product(weights.transposed(-2, -1), dcontext, precision)
         // The softmax's adjoint, row by row: p * (d - sum(d * p)).
         let dscores = weights * (dweights - (dweights * weights).sum(-1, keep = true)) * scale()
-        let dq = dscores @ k
-        let dk = dscores.transposed(-2, -1) @ q
+        let dq = product(dscores, k, precision)
+        let dk = product(dscores.transposed(-2, -1), q, precision)
         return query.backward(merge(dq)) + key.backward(merge(dk)) + value.backward(merge(dv))
     }
 
@@ -59,6 +60,13 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
             }
         }
         return out
+    }
+
+    pub override fun autocast(precision: Precision) {
+        self.precision = precision
+        for layer in [query, key, value, output] {
+            layer.autocast(precision)
+        }
     }
 
     fun scale(): f32 = f32(1.0 / f64(size / heads).sqrt())
