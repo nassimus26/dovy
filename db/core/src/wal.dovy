@@ -7,9 +7,15 @@
 // one is short or fails its checksum, the mark of a write the crash tore.
 // Each time the database opens it starts a new segment, so a torn tail is
 // never written over.
+//
+// With direct I/O (`Options.directLog`) the log goes around the page
+// cache: every write covers whole 4096-byte blocks, so the last block is
+// written again, padded with zeros, by each record that ends in it.
+// Recovery stops at a record of length 0, and zeros after the last record
+// are padding, not a torn write.
 
 import fs
-import fs.{File, IoError}
+import fs.{File, IoError, DIRECT_ALIGNMENT}
 
 // One change of a commit: a key's new value, or its deletion.
 pub value Change(pub key: Bytes, pub value: Bytes?)
@@ -76,6 +82,12 @@ internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
     while at + 8 <= data.count {
         let length = fixedAt(data, at, 4)
         let sum = fixedAt(data, at + 4, 4)
+        if length == 0 and sum == 0 {
+            if zerosFrom(data, at) {
+                return Ok(SegmentScan(out, at, at, offsets))
+            }
+            break
+        }
         if at + 8 + length > data.count {
             break
         }
@@ -90,6 +102,17 @@ internal fun scanSegment(path: String): Result<SegmentScan, IoError> {
     return Ok(SegmentScan(out, at, data.count, offsets))
 }
 
+// Whether every byte of `data` from `at` on is zero: the padding a direct
+// log leaves after its last record.
+internal fun zerosFrom(data: Bytes, at: Int): Bool {
+    for i in at..<data.count {
+        if data[i] != u8(0) {
+            return false
+        }
+    }
+    return true
+}
+
 // Cut a segment back to its first `whole` bytes, so that a torn tail is
 // gone before later segments are written: a segment that is not the last
 // and does not end on a whole record is then damage, never a torn write.
@@ -101,15 +124,27 @@ internal fun cutSegment(path: String, whole: Int): Result<Unit, IoError> {
     return Ok(Unit)
 }
 
-// The segment being written.
+// The segment being written. A direct segment keeps the bytes of its last
+// partial block in `tail`, to write them again with the next record.
 internal class Wal(internal file: File, internal number: Int, internal ring: Keyring? = null, internal var size: Int = 0) {
     // The data keys this segment's records were sealed with.
     internal var keysUsed = List<Int>()
+    internal var tail = Bytes.empty()
 
-    internal static fun create(dir: String, number: Int, ring: Keyring? = null): Result<Wal, IoError> {
-        let file = File.update(segmentName(dir, number))?
+    // A new segment; with `direct` it is written around the page cache
+    // where the file system allows that, and buffered where it does not.
+    internal static fun create(dir: String, number: Int, ring: Keyring? = null, direct: Bool = false): Result<Wal, IoError> {
+        let path = segmentName(dir, number)
+        var file: File? = null
+        if direct {
+            match File.update(path, direct = true) {
+                Ok(f) -> { file = f }
+                Err(_) -> {}
+            }
+        }
+        let opened = file ?? File.update(path)?
         fs.syncDir(dir)?
-        return Ok(Wal(file, number, ring))
+        return Ok(Wal(opened, number, ring))
     }
 
     // Write a record, and unless `sync` is false wait until it is on
@@ -128,11 +163,34 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
         putFixed(out, crc32c(record), 4)
         out.addBytes(record)
         let bytes = out.toBytes()
-        file.writeBytesAt(size, bytes)?
+        if file.direct {
+            writeDirect(bytes)?
+        } else {
+            file.writeBytesAt(size, bytes)?
+        }
         if sync {
             file.syncData()?
         }
         size += bytes.count
+        return Ok(Unit)
+    }
+
+    // Write `bytes` at `size` as whole blocks: the kept tail, the record,
+    // then zeros to the end of the last block.
+    internal fun writeDirect(bytes: Bytes): Result<Unit, IoError> {
+        let start = size - tail.count
+        let buffer = ByteBuffer()
+        buffer.addBytes(tail)
+        buffer.addBytes(bytes)
+        let end = buffer.count
+        let whole = (end + DIRECT_ALIGNMENT - 1) / DIRECT_ALIGNMENT * DIRECT_ALIGNMENT
+        if whole > end {
+            buffer.addBytes(Bytes.zeros(whole - end))
+        }
+        let block = buffer.toBytes()
+        file.writeBytesAt(start, block)?
+        let kept = end / DIRECT_ALIGNMENT * DIRECT_ALIGNMENT
+        tail = block.slice(kept, end)
         return Ok(Unit)
     }
 

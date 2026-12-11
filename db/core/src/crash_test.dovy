@@ -305,3 +305,67 @@ test "opening and closing without writing leaves one log segment, not one per op
     assert logs <= 2 or fail("$logs log segments")
     again.close()
 }
+
+test "a log written with direct I/O pads whole blocks, and a crash at any record keeps every whole commit" {
+    let dir = crashDir("direct")
+    let options = Options(memtableBytes = 1500, maxTables = 3, directLog = true)
+    let db = crashOpen(dir, options)
+    let rng = CrashRng(20261211)
+    let commits = crashWorkload(db, rng, 300, "d")
+    let direct = db.wal.file.direct
+    // The database is never closed: this is the crash.
+    let log = crashNewestSegment(dir)
+    let bytes = fs.readBytes(log).ok() ?? fail("cannot read $log")
+    let scan = scanSegment(log).ok() ?? fail("cannot read $log")
+    assert scan.whole == scan.size
+    if direct {
+        assert bytes.count % fs.DIRECT_ALIGNMENT == 0
+        assert scan.whole <= bytes.count
+    }
+    let base = commits.count - scan.records.count
+    assert base > 0 and scan.records.count > 0
+    var ends = [0]
+    var at = 0
+    for r in scan.records {
+        at += 8 + r.count
+        ends.add(at)
+    }
+    for seed in 0..<12 {
+        let copy = "$dir-crash-$seed"
+        crashCopy(dir, copy)
+        // A crash leaves whole records, then the padding of the block
+        // the last one ended in, and maybe a torn half of the next.
+        let keep = if seed == 0 { 0 } else { rng.next(ends.count) }
+        let cut = ends[keep]
+        let torn = ByteBuffer()
+        torn.addBytes(bytes.slice(0, cut))
+        let blockEnd = (cut + fs.DIRECT_ALIGNMENT - 1) / fs.DIRECT_ALIGNMENT * fs.DIRECT_ALIGNMENT
+        if seed % 2 == 1 and keep + 1 < ends.count {
+            let half = (ends[keep + 1] - cut) / 2
+            torn.addBytes(bytes.slice(cut, cut + half))
+        }
+        if torn.count < blockEnd {
+            torn.addBytes(Bytes.zeros(blockEnd - torn.count))
+        }
+        let path = "$copy/${log.__slice(dir.byteCount + 1, log.byteCount)}"
+        assert fs.writeBytes(path, torn.toBytes()).ok() != null
+        let recovered = crashOpen(copy, options)
+        assert crashState(recovered) == crashModel(commits, base + keep) or fail("seed $seed: cut at $cut, expected ${base + keep} commits")
+        var after = List<CrashCommit>()
+        for i in 0..<(base + keep) {
+            after.add(commits[i])
+        }
+        for c in crashWorkload(recovered, rng, 5, "w$seed-") {
+            after.add(c)
+        }
+        let again = crashOpen(copy, options)
+        assert crashState(again) == crashModel(after, after.count)
+        again.close()
+        recovered.close()
+    }
+    // Padding in a segment that later ones follow is not damage.
+    db.close()
+    let reopened = crashOpen(dir, options)
+    assert crashState(reopened) == crashModel(commits, commits.count)
+    reopened.close()
+}
