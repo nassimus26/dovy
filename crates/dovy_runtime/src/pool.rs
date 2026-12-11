@@ -338,6 +338,19 @@ pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
     }
 }
 
+/// How many bytes the block `p` holds, which is at least what was asked
+/// of `alloc` for it.
+///
+/// # Safety
+/// `p` came from `alloc` and is not freed.
+pub(crate) unsafe fn room(p: *mut u8) -> usize {
+    match class_of(p) {
+        Some(class) => class * STEP,
+        // SAFETY: a block not carved from a chunk came from `malloc`.
+        None => unsafe { sys::usable_size(p) },
+    }
+}
+
 /// Resize a block that `alloc` made, keeping its first `size` bytes or
 /// all of it; null if there is no memory.
 ///
