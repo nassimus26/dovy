@@ -220,6 +220,10 @@ mod imp {
     const CLOCK_MONOTONIC: c_int = 6;
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     const CLOCK_MONOTONIC: c_int = 1;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const CLOCK_PROCESS_CPUTIME_ID: c_int = 12;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    const CLOCK_PROCESS_CPUTIME_ID: c_int = 2;
 
     /// Memory for a stack of `size` bytes (a multiple of the page size),
     /// whose lowest page faults when touched; null when there is none.
@@ -246,6 +250,14 @@ mod imp {
         let mut ts = Timespec { sec: 0, nsec: 0 };
         // SAFETY: `ts` is writable.
         unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) };
+        ts.sec as u64 * 1_000_000_000 + ts.nsec as u64
+    }
+
+    /// Nanoseconds of processor time the process has used, on every thread.
+    pub fn cpu_time() -> u64 {
+        let mut ts = Timespec { sec: 0, nsec: 0 };
+        // SAFETY: `ts` is writable.
+        unsafe { clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &mut ts) };
         ts.sec as u64 * 1_000_000_000 + ts.nsec as u64
     }
 
@@ -585,6 +597,8 @@ mod imp {
         fn QueryPerformanceCounter(count: *mut i64) -> i32;
         fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
         fn GetSystemTimePreciseAsFileTime(time: *mut u64);
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessTimes(process: *mut c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
     }
 
     const MEM_COMMIT_RESERVE: u32 = 0x3000;
@@ -621,6 +635,15 @@ mod imp {
             QueryPerformanceFrequency(&mut f);
         }
         (c as u128 * 1_000_000_000 / f.max(1) as u128) as u64
+    }
+
+    /// Nanoseconds of processor time the process has used, on every thread.
+    pub fn cpu_time() -> u64 {
+        let (mut created, mut exited, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+        // SAFETY: all four are writable; the pseudo handle needs no closing.
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) };
+        // 100-nanosecond intervals.
+        (kernel + user).saturating_mul(100)
     }
 
     /// Nanoseconds since 1970-01-01 UTC on the system's clock.

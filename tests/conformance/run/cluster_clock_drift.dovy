@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Clock drift per node in a simulated cluster (chapter 29.11) and
+// placement by processor use (29.4): each node's clock runs at its own
+// rate within `Faults.drift`, drawn from the seed, which its clock reads
+// and sleeps follow; `cluster.least(Load.Cpu)` weighs nodes by the
+// processor time their process used lately.
+import cluster
+import cluster.{Faults, Load, Simulation}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+// How long the node at `index` thinks a sleep of one second of its own
+// clock took, and how long it took on the true clock, in milliseconds.
+fun second(sim: Simulation, index: Int): (Int, Int) {
+    let trueStart = __wallNanos()
+    let (start, end) = sim.run(index, {
+        let s = __monotonicNanos()
+        sleep(Duration(1000000000))
+        (s, __monotonicNanos())
+    })
+    return ((end - start) / 1000000, (__wallNanos() - trueStart) / 1000000)
+}
+
+fun main() {
+    deterministic(7) {
+        let sim = cluster.simulate(nodes = 3, faults = Faults(drift = 20000, seed = 5)).ok() ?? fail("start")
+        var tries = 0
+        while not converged(sim, 3) and tries < 400 {
+            sleep(Duration(50000000))
+            tries += 1
+        }
+        print(converged(sim, 3))
+        let drifts = [0, 1, 2].map { sim.drift(it) }
+        print(drifts.all { it >= -20000 and it <= 20000 })
+        print(Set.of(drifts).count > 1)
+        print(drifts == [0, 1, 2].map { sim.drift(it) })
+        for i in 0..<3 {
+            let (own, real) = second(sim, i)
+            // A fast clock counts its second in less true time.
+            let expected = 1000 - drifts[i] / 1000
+            print("node $i: one second on its clock: ${own >= 999 and own <= 1000}, true time as its drift says: ${real >= expected - 1 and real <= expected + 1}")
+        }
+        // The cluster still works on drifting clocks.
+        let a = sim.at(0) ?? fail("a")
+        let b = sim.at(1) ?? fail("b")
+        let r = a.run(b.node) { 6 * 7 }
+        print(r.ok() ?? -1)
+        sim.close()
+    }
+
+    // Placement by processor use: the process kept busy reports it.
+    let sim = cluster.simulate(nodes = 2).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 2) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    _ = a.loadOf(a.node)
+    var x = 0
+    for i in 0..<3000000 {
+        x = (x * 31 + i) % 1000003
+    }
+    sleep(Duration(150000000))
+    let report = a.loadOf(a.node) ?? fail("load")
+    print("busy: ${report.cpuPermille > 0} ${x >= 0}")
+    print(a.pick(cluster.least(Load.Cpu)) != null)
+    sim.close()
+}

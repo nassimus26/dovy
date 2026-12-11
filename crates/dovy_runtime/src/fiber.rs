@@ -1665,6 +1665,12 @@ pub extern "C" fn dovy_rt_now() -> i64 {
     sys::now() as i64
 }
 
+/// Nanoseconds of processor time the process has used, on every thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_cpu_now() -> i64 {
+    sys::cpu_time() as i64
+}
+
 /// Nanoseconds since 1970-01-01 UTC on the system's clock (chapter 17.6).
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_wall_now() -> i64 {
