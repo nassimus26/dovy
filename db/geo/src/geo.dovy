@@ -269,8 +269,9 @@ pub fun insidePolygon(p: GeoPoint, ring: List<GeoPoint>): Bool {
 pub shared class Places() : DataModel {
     pub get model: String = "geo index"
 
-    // Not encryptable: a place's cell id is part of its key, so sealing
-    // the values would still leave each place's area readable.
+    // Encrypted, its values are sealed, its keys hold a token of each id
+    // and only a coarse cell (`createGeoIndex(encrypted = true)`).
+    pub override fun dataPrefixes(physical: String): List<String> = ["G/$physical/"]
 
     pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
         let low = "G/$physical/".bytes()
@@ -283,9 +284,21 @@ pub shared class Places() : DataModel {
 
 internal fun geoError(detail: String, state: String): DbError = DbError(DbErrorKind.Schema, detail, state)
 
-pub fun createGeoIndex(catalog: Catalog, kv: any Kv, name: String): Result<GeoIndex, DbError> {
-    let entry = catalog.create(kv, name, "geo index", Bytes.empty())?
-    return Ok(GeoIndex(entry.name, entry.physical))
+// Create the geo index `name`. With `encrypted`, each place's point and
+// payload are sealed, its id is kept in keys only as a token, and keys
+// name only a coarse cell: `precision` bits per axis (10 is about 20 km of
+// latitude), which is all an encrypted index tells of where places are.
+pub fun createGeoIndex(catalog: Catalog, kv: any Kv, name: String, encrypted: Bool = false, precision: Int = 10): Result<GeoIndex, DbError> {
+    if encrypted and (precision < 1 or precision > BITS) {
+        return Err(geoError("precision must be within [1, $BITS] bits", "22023"))
+    }
+    let definition = if encrypted { "precision $precision".bytes() } else { Bytes.empty() }
+    let entry = catalog.create(kv, name, "geo index", definition, encrypted)?
+    if not encrypted {
+        return Ok(GeoIndex(entry.name, entry.physical))
+    }
+    createFieldKey(kv, entry.physical, "id")?
+    return Ok(GeoIndex(entry.name, entry.physical, fieldKey(kv, entry.physical, "id")?, 2 * (BITS - precision)))
 }
 
 pub fun geoIndex(catalog: Catalog, kv: any Kv, name: String): Result<GeoIndex, DbError> {
@@ -293,7 +306,12 @@ pub fun geoIndex(catalog: Catalog, kv: any Kv, name: String): Result<GeoIndex, D
     if entry.model != "geo index" {
         return Err(geoError("\"$name\" is not a geo index", "42809"))
     }
-    return Ok(GeoIndex(entry.name, entry.physical))
+    let text = entry.definition.decodeUtf8() ?? ""
+    if not entry.encrypted or not text.startsWith("precision ") {
+        return Ok(GeoIndex(entry.name, entry.physical))
+    }
+    let precision = text.drop(10).toInt() ?? BITS
+    return Ok(GeoIndex(entry.name, entry.physical, fieldKey(kv, entry.physical, "id")?, 2 * (BITS - precision)))
 }
 
 internal fun encodePlace(p: GeoPoint, payload: Bytes): Bytes {
@@ -311,10 +329,22 @@ internal fun decodePlace(raw: Bytes): (GeoPoint, Bytes) =
 pub value GeoScan(pub ranges: Int, pub keysRead: Int)
 
 // A geo index.
-pub value GeoIndex(pub name: String, pub physical: String) {
+pub value GeoIndex(pub name: String, pub physical: String, internal blind: FieldKey? = null, internal dropped: Int = 0) {
+    // The cell a key names: with the low `dropped` bits cleared when the
+    // index is encrypted.
+    internal fun keyCell(cell: Int): Int = if dropped == 0 { cell } else { (cell >> dropped) << dropped }
+
     internal fun cellKey(cell: Int): Bytes = "G/$physical/c/".bytes().add(beKey(cell))
 
-    internal fun placeKey(id: String): Bytes = "G/$physical/o/$id".bytes()
+    // How an id appears in keys: as it is, or as a token.
+    internal fun idPart(id: String): String {
+        let k = blind ?? return id
+        return k.token(id.bytes(), "geo $physical".bytes()).hex()
+    }
+
+    internal fun placeKey(id: String): Bytes = "G/$physical/o/${idPart(id)}".bytes()
+
+    internal fun entryKey(cell: Int, id: String): Bytes = cellKey(keyCell(cell)).add("/${idPart(id)}".bytes())
 
     // Put `id` at `point`, moving it when it was elsewhere.
     pub fun put(kv: any Kv, id: String, point: GeoPoint, payload: Bytes = Bytes.empty()): Result<Unit, DbError> {
@@ -325,7 +355,7 @@ pub value GeoIndex(pub name: String, pub physical: String) {
             return Err(geoError("an id is a non-empty string", "22023"))
         }
         _ = remove(kv, id)?
-        kv.kvPut(cellKey(cellOf(point)).add("/$id".bytes()), id.bytes())?
+        kv.kvPut(entryKey(cellOf(point), id), id.bytes())?
         kv.kvPut(placeKey(id), encodePlace(point, payload))?
         return Ok(Unit)
     }
@@ -338,7 +368,7 @@ pub value GeoIndex(pub name: String, pub physical: String) {
     pub fun remove(kv: any Kv, id: String): Result<Bool, DbError> {
         let raw = kv.kvGet(placeKey(id))? ?? return Ok(false)
         let (p, _) = decodePlace(raw)
-        kv.kvDelete(cellKey(cellOf(p)).add("/$id".bytes()))?
+        kv.kvDelete(entryKey(cellOf(p), id))?
         kv.kvDelete(placeKey(id))?
         return Ok(true)
     }
@@ -350,13 +380,29 @@ pub value GeoIndex(pub name: String, pub physical: String) {
 
     // The points in the cells covering `box`, each once, and what was read.
     internal fun candidates(kv: any Kv, box: GeoBox): Result<(List<GeoHit>, GeoScan), DbError> {
-        let ranges = coverBox(box)
+        var ranges = coverBox(box)
+        if dropped > 0 {
+            // Coarse cells: each range widened to the cells it touches,
+            // once each.
+            var wide = List<(Int, Int)>()
+            for (low, high) in ranges {
+                let r = (keyCell(low), keyCell(high - 1) + (1 << dropped))
+                if not wide.contains(r) {
+                    wide.add(r)
+                }
+            }
+            ranges = wide
+        }
         var out = List<GeoHit>()
         var keys = 0
+        var seen = Set<String>()
         for (low, high) in ranges {
             for (_, v) in kv.kvScan(cellKey(low), cellKey(high))? {
                 keys += 1
                 let id = v.decodeUtf8() ?? ""
+                if dropped > 0 and not seen.add(id) {
+                    continue
+                }
                 let raw = kv.kvGet(placeKey(id))? ?? continue
                 let (p, payload) = decodePlace(raw)
                 out.add(GeoHit(id, p, 0.0, payload))
