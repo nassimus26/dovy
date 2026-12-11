@@ -85,3 +85,25 @@ themeButton.addEventListener("click", () => {
   showTheme();
 });
 showTheme();
+
+// ------------------------------------------------------------ docs pages
+
+// The left menu starts closed on narrow screens; the "On this page" list
+// marks the heading being read.
+{
+  const menu = document.querySelector(".side-menu");
+  if (menu && window.matchMedia("(max-width: 860px)").matches) menu.open = false;
+  const links = [...document.querySelectorAll(".onpage li a")];
+  const heads = links.map((a) => document.getElementById(decodeURIComponent(a.hash.slice(1)))).filter(Boolean);
+  if (heads.length && "IntersectionObserver" in window) {
+    const mark = (id) => links.forEach((a) => a.classList.toggle("active", a.hash === "#" + id));
+    const seen = new Set();
+    const watch = new IntersectionObserver((entries) => {
+      for (const e of entries) e.isIntersecting ? seen.add(e.target.id) : seen.delete(e.target.id);
+      const first = heads.find((h) => seen.has(h.id));
+      if (first) mark(first.id);
+    }, { rootMargin: "-70px 0px -60% 0px" });
+    heads.forEach((h) => watch.observe(h));
+    mark(heads[0].id);
+  }
+}

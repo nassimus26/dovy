@@ -45,7 +45,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its share of the work, in the units of the first estimates (Phase 0: 1, Phase 1: 12, Phase 2: 8.7, Phase 3: 0.8, Phase 4: 16.5, Phase 5: 15.3, Phase 6: 5, Phase 7: 11.7, Phase 8: 12, Phase 9: 10; 93 in all; Phase 3 was split out of Phase 2 with the weight of its steps, and Phase 5 out of the old Phases 6 and 7 with the weight of its items). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. The Done column gives the share of each step that is on `main` with its conformance tests passing, so the figures never run ahead of the code, and a phase's percentage is the average of its steps' Done, weighted by their Weight.
 
-**Overall: about 44%** (40.8 of 93 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 25% (23.7 of 93).
+**Overall: about 44%** (40.9 of 93 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 25% (23.7 of 93).
 
 ### Phase 0. Foundation: 100%
 
@@ -158,7 +158,7 @@ Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). It follows W
 | ⬜ | Themes, the standard design system and its components, animation; live reload, `@Preview`, `ui.test` with golden images and accessibility checks, the inspector; the frame-rate, start-up and size targets met | 0% | 14% |
 | ⬜ | Second stage, mobile: the iOS and Android application targets and shells, the Gradle plugin for Android Studio (18.5), touch, safe areas and the keyboard | 0% | 14% |
 
-### Phase 9. Stable release: every platform: 0%
+### Phase 9. Stable release: every platform: 1%
 
 | | Item | Done | Weight |
 |---|---|---|---|
@@ -167,7 +167,7 @@ Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). It follows W
 | ⬜ | C++ bindings, and mobile library targets for Dovy code called from Swift, Kotlin and Java | 0% | 17% |
 | ⬜ | Complete conformance suite | 0% | 17% |
 | ⬜ | Documentation and the long-term-support release | 0% | 21% |
-| ⬜ | Distributed pipelines, sharded tensors and training across machines, and the cluster performance targets (29.10, 29.13) | 0% | 8% |
+| 🔄 | Distributed pipelines, sharded tensors and training across machines, and the cluster performance targets (29.10, 29.13). Done: distributed collections (`on.distributed(items)`) with `map`, `filter`, `flatMap`, `groupBy`, `sortBy`, `keyBy` and `join`, `reduce`, `collect` and `count`, each stage's block an entry point of the build, a partition run through its stages on one node, groups exchanged between partitions, and lost partitions run again on another node when the effects pass finds no stage that may park, or only in functions marked `@Idempotent`, the job failing with `JobErrorKind.Lost` otherwise. Left: exchanges streamed between nodes, outer joins, sources with locality, `Mesh`, sharded tensors and collectives, the performance targets | 15% | 8% |
 
 ## Phase 1 in order
 

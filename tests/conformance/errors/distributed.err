@@ -1,0 +1,29 @@
+error: a remote task cannot capture `counter`: its type cannot cross machines
+  --> distributed.dovy:15:19
+   |
+15 |     let a = d.map { it + counter.n }
+   |                   ^^^^^^^^^^^^^^^^^^
+   |
+help: a remote task copies what it captures to the other node: capture values of the types of 29.3
+error: a remote task cannot capture `total`, a `var`
+  --> distributed.dovy:17:22
+   |
+17 |     let b = d.filter { it > total }
+   |                      ^^^^^^^^^^^^^^
+   |
+help: the task gets a copy, which the `var` would not follow: `let copy = total` first
+error: a distributed collection cannot send `Counter` values: they cannot cross machines
+  --> distributed.dovy:18:19
+   |
+18 |     let c = d.map { Counter(it) }
+   |                   ^^^^^^^^^^^^^^^
+   |
+help: work on values of the types of 29.3
+error: the work of a distributed `map` is written at the call
+  --> distributed.dovy:20:15
+   |
+20 |     let e = d.map(f)
+   |               ^^^
+   |
+help: give it as a trailing block: `.map { ... }`
+error: could not compile `distributed`: 4 errors

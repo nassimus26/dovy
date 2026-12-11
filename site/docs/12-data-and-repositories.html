@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data: repositories, SQL and Dovy-DB · Dovy documentation</title>
+<meta name="description" content="Dovy talks to databases through the sql package and repositories that the compiler writes from your types. The same code runs on PostgreSQL, MySQL, SQLite, the in-memory database used by tests, and Dovy-DB, the database written in Dovy. Every complete program on this page is part of the compiler'…">
+<link rel="canonical" href="https://dovy.cc/docs/12-data-and-repositories.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Data: repositories, SQL and Dovy-DB">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Data: repositories, SQL and Dovy-DB · Dovy documentation">
+<meta property="og:description" content="Dovy talks to databases through the sql package and repositories that the compiler writes from your types. The same code runs on PostgreSQL, MySQL, SQLite, the in-memory database used by tests, and Dovy-DB, the database written in Dovy. Every complete program on this page is part of the compiler'…">
+<meta property="og:url" content="https://dovy.cc/docs/12-data-and-repositories.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Data: repositories, SQL and Dovy-DB",
+  "description": "Dovy talks to databases through the sql package and repositories that the compiler writes from your types. The same code runs on PostgreSQL, MySQL, SQLite, the in-memory database used by tests, and Dovy-DB, the database written in Dovy. Every complete program on this page is part of the compiler'…",
+  "url": "https://dovy.cc/docs/12-data-and-repositories.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Data: repositories, SQL and Dovy-DB", "item": "https://dovy.cc/docs/12-data-and-repositories.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html" aria-current="page">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Data: repositories, SQL and Dovy-DB</h1>
+<p class="hero-lead">Dovy talks to databases through the <code>sql</code> package and repositories that the compiler writes from your types. The same code runs on PostgreSQL, MySQL, SQLite, the in-memory database used by tests, and Dovy-DB, the database written in Dovy. Every complete program on this page is part of the compiler's test suite.</p>
+</header>
+<h2 id="connecting">Connecting</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
+import postgres
+
+let db = postgres.connect(postgres.Config(host = "localhost", database = "shop", user = "app", password = secret))?
+let local = sqlite.open("shop.db")?          // with `import sqlite`
+let test = sql.memory()                 // in memory, for tests</code></pre></div>
+<p>The drivers live in <code>db-drivers/</code> (<code>postgres</code>, <code>mysql</code>, <code>sqlite</code>, <code>mongo</code>) and are added as dependencies, so a program carries only the ones it uses. A <code>Database</code> holds a pool of connections and is safe to use from many fibers.</p>
+<h2 id="repositories">Repositories</h2>
+<p>A <code>@Repository</code> trait that extends <code>Crud&lt;T, K&gt;</code> gets a generated class with <code>insert</code>, <code>find</code>, <code>get</code>, <code>all</code>, <code>update</code>, <code>save</code>, <code>delete</code> and <code>count</code>. <code>@Query</code> methods run the SQL they carry, with <code>?</code> or <code>:name</code> parameters checked against the method's parameters. Other methods are derived from their names, as in <code>findTop2ByPriorityOrderByIdDesc</code>, <code>countByDone</code> or <code>existsByTitleStartingWith</code>, and the compiler rejects a name that does not match the type's fields.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
+import sql.{Crud, Migration}
+
+enum Priority {
+    Low
+    High
+}
+
+@Table("todos")
+value Todo(@Id(generated = true) pub id: Int, pub title: String, pub done: Bool = false, pub priority: Priority = Priority.Low, pub due: String? = null)
+
+value TodoTitle(pub id: Int, pub title: String)
+
+@Repository
+trait TodoRepo : Crud&lt;Todo, Int&gt; {
+    @Query("select * from todos where done = ? order by id desc limit ?")
+    fun byStatus(done: Bool, limit: Int): Result&lt;List&lt;Todo&gt;&gt;
+
+    @Query("update todos set done = true where id = :id")
+    fun complete(id: Int): Result&lt;Unit&gt;
+
+    fun findByTitle(title: String): Result&lt;Todo?&gt;
+    fun getByTitle(title: String): Result&lt;Todo&gt;
+    fun findByDoneFalseOrderByTitleDesc(): Result&lt;List&lt;Todo&gt;&gt;
+    fun findByTitleContainingIgnoreCase(part: String): Result&lt;List&lt;TodoTitle&gt;&gt;
+    fun findTop2ByPriorityOrderByIdDesc(priority: Priority): Result&lt;List&lt;Todo&gt;&gt;
+    fun findFirstByDoneTrueOrderById(): Result&lt;Todo?&gt;
+    fun findByIdBetweenAndDueIsNull(lo: Int, hi: Int): Result&lt;List&lt;Todo&gt;&gt;
+    fun findByIdIn(ids: List&lt;Int&gt;): Result&lt;List&lt;Todo&gt;&gt;
+    fun countByDone(done: Bool): Result&lt;Int&gt;
+    fun existsByTitleStartingWith(prefix: String): Result&lt;Bool&gt;
+    fun deleteByDoneTrue(): Result&lt;Int&gt;
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table todos (id integer primary key, title text not null, done boolean not null default false, priority text not null, due text)")])?
+    let repo: any TodoRepo = TodoRepoImpl(db)
+    let a = repo.insert(Todo(0, "Buy milk"))?
+    print(a)
+    repo.insertAll([Todo(0, "Write 100% of the spec", priority = Priority.High), Todo(0, "walk", due = "today"), Todo(0, "Call mum", true)])?
+    print(repo.count()?)
+    print(repo.find(2)?)
+    print(repo.find(9)?)
+    print(repo.get(9))
+    print((repo.all()?).map { it.title })
+    repo.update(Todo(3, "Walk the dog", due = "today"))?
+    print(repo.update(Todo(30, "nobody")))
+    print(repo.save(Todo(0, "saved new"))?)
+    repo.complete(1)?
+    print((repo.byStatus(true, 5)?).map { it.id })
+    print(repo.findByTitle("walk")?)
+    print((repo.findByTitle("Walk the dog")?)?.id)
+    print(repo.getByTitle("nope"))
+    print((repo.findByDoneFalseOrderByTitleDesc()?).map { it.title })
+    print(repo.findByTitleContainingIgnoreCase("100%")?)
+    print((repo.findByTitleContainingIgnoreCase("L")?).map { it.id })
+    print((repo.findTop2ByPriorityOrderByIdDesc(Priority.Low)?).map { it.id })
+    print((repo.findFirstByDoneTrueOrderById()?)?.title)
+    print((repo.findByIdBetweenAndDueIsNull(2, 4)?).map { it.id })
+    print((repo.findByIdIn([1, 3, 7])?).map { it.id })
+    print(repo.countByDone(true)?)
+    print(repo.existsByTitleStartingWith("Wal")?)
+    print(repo.existsByTitleStartingWith("wal_")?)
+    print(repo.deleteByDoneTrue()?)
+    print(repo.delete(2)?)
+    print(repo.delete(2)?)
+    print(repo.exists(3)?)
+    print(repo.deleteAll([3, 5])?)
+    print(repo.count()?)
+    return Ok(())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Todo(id=1, title=Buy milk, done=false, priority=Low, due=null)
+4
+Todo(id=2, title=Write 100% of the spec, done=false, priority=High, due=null)
+null
+Err(no row)
+[Buy milk, Write 100% of the spec, walk, Call mum]
+Err(no row of `todos` has the key 30)
+Todo(id=5, title=saved new, done=false, priority=Low, due=null)
+[4, 1]
+null
+3
+Err(no row)
+[saved new, Write 100% of the spec, Walk the dog]
+[TodoTitle(id=2, title=Write 100% of the spec)]
+[1, 3, 4]
+[5, 4]
+Buy milk
+[2, 4]
+[1, 3]
+2
+true
+false
+2
+true
+false
+true
+2
+0</div></div>
+<p><code>dovy db queries</code> lists every repository method with the SQL it runs.</p>
+<h2 id="typed-queries">Typed queries</h2>
+<p><code>query()</code> builds a query from lambdas that are never run: the compiler reads each one and writes its SQL, fields becoming columns and outside values becoming parameters. A typo in a field is a compile error, not a run-time SQL error.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let city = "London"
+let limit = 100
+let q = customers.query()
+    .filter { it.address.city == city and it.credit &gt; limit - 10 * 2 }
+    .orderBy { it.name }
+print(q.text())
+// select id, name, addressStreet, addressCity, vip, credit, nickname from customers
+//   where (((customers.addressCity = ?) and (customers.credit &gt; ?))) order by customers.name
+print((q.list()?).map { it.name })</code></pre></div>
+<p>Relations are declared on fields: <code>@HasMany(by = "customerId") orders: Rel&lt;List&lt;Order&gt;&gt;</code>, <code>@HasOne</code>, <code>@BelongsTo</code>, <code>@ManyToMany</code> and <code>@Embedded</code>. Which relations a query loads is tracked by the type checker, so reading a relation that was not loaded is a compile error.</p>
+<h2 id="transactions">Transactions</h2>
+<p><code>@Transactional</code> on a method commits when it returns <code>Ok</code> and rolls back on <code>Err</code>. A transactional method called inside another joins it; <code>Propagation.Nested</code> makes a savepoint, <code>readOnly = true</code> refuses writes, and <code>Propagation.Mandatory</code> requires a transaction around it.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
+import sql.{Migration, DbError, DbErrorKind}
+
+class Bank(db: sql.Database) {
+    @Transactional
+    pub fun transfer(from: Int, to: Int, amount: Int): Result&lt;Unit&gt; {
+        db.execute("update accounts set balance = balance - ? where id = ?", [sql.toValue(amount), sql.toValue(from)])?
+        let left = sql.number(db, "select balance from accounts where id = ?", [sql.toValue(from)])?
+        if left &lt; 0 {
+            return Err(DbError(DbErrorKind.Constraint, "not enough money"))
+        }
+        db.execute("update accounts set balance = balance + ? where id = ?", [sql.toValue(amount), sql.toValue(to)])?
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun both(a: Int, b: Int): Result&lt;Unit&gt; {
+        transfer(1, 2, a)?
+        let r = bonus(b)
+        print("bonus: $r")
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.Nested)
+    pub fun bonus(n: Int): Result&lt;Unit&gt; {
+        db.execute("update accounts set balance = balance + ? where id = 2", [sql.toValue(n)])?
+        if n &gt; 100 {
+            return Err(DbError(DbErrorKind.Constraint, "bonus too big"))
+        }
+        return Ok(())
+    }
+
+    @Transactional(readOnly = true)
+    pub fun sneaky(): Result&lt;Unit&gt; {
+        db.execute("update accounts set balance = 0", [])?
+        return Ok(())
+    }
+
+    @Transactional(propagation = Propagation.Mandatory)
+    pub fun inside(): Result&lt;Int&gt; = Ok(1)
+
+    pub fun balances(): Result&lt;List&lt;Int&gt;&gt; {
+        var out: List&lt;Int&gt; = []
+        for i in [1, 2] {
+            out.add(sql.number(db, "select balance from accounts where id = ?", [sql.toValue(i)])?)
+        }
+        return Ok(out)
+    }
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table accounts (id integer primary key, balance integer); insert into accounts (id, balance) values (1, 100), (2, 0)")])?
+    let bank = Bank(db)
+    print(bank.transfer(1, 2, 30))
+    print(bank.balances()?)
+    print(bank.transfer(1, 2, 500))
+    print(bank.balances()?)
+    print(bank.both(10, 500))
+    print(bank.balances()?)
+    print(bank.both(10, 5))
+    print(bank.balances()?)
+    print(bank.sneaky())
+    print(bank.inside())
+    print(db.inTransaction)
+    return Ok(())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(())
+[70, 30]
+Err(not enough money)
+[70, 30]
+bonus: Err(bonus too big)
+Ok(())
+[60, 40]
+bonus: Ok(())
+Ok(())
+[50, 55]
+Err(a write in a read-only transaction: update accounts set balance = 0)
+Err(a `Mandatory` transactional method was called outside a transaction)
+false</div></div>
+<h2 id="migrations">Migrations</h2>
+<p>Schema changes are SQL files under <code>migrations/</code>, applied in order and recorded in a ledger.</p>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy db new add_orders</code></td><td>Creates the next file, <code>migrations/NNNN_add_orders.sql</code></td></tr>
+<tr><td><code>dovy db migrate</code></td><td>Checks the migrations and applies the pending ones</td></tr>
+<tr><td><code>dovy db status</code></td><td>Shows each migration, applied or pending, and the schema they build</td></tr>
+<tr><td><code>dovy db diff</code></td><td>Writes the next migration, for what the mapped types have that the migrations do not</td></tr>
+<tr><td><code>dovy db queries</code></td><td>Lists every repository method with the SQL it runs</td></tr>
+</table></div>
+<p>In a program, <code>db.apply(migrations)</code> applies them at startup.</p>
+<h2 id="dovy-db">Dovy-DB</h2>
+<p>Dovy-DB is a database written in Dovy. One core holds the data models as modules compiled in only when used: relational tables (row and columnar), documents and key-value, vectors, geospatial, graphs and time series, all under one transaction model with serializable isolation. It runs embedded in a program or as a server that speaks the PostgreSQL protocol, so <code>psql</code> and every PostgreSQL driver can use it. It has hot and incremental backups with point-in-time recovery, encryption per database, table or field, and Raft-replicated ranges across a cluster.</p>
+<p>Its own documentation is in <a href="https://github.com/nassimus26/dovy/blob/main/db/docs/README.md">db/docs</a>: getting started, data models, transactions, storage format, replication, clusters and operations.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="11-application-services.html"><small>Previous</small>Application services</a><a class="next" href="13-ai-and-numbers.html"><small>Next</small>AI and numerical computing</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#connecting">Connecting</a></li>
+<li><a href="#repositories">Repositories</a></li>
+<li><a href="#typed-queries">Typed queries</a></li>
+<li><a href="#transactions">Transactions</a></li>
+<li><a href="#migrations">Migrations</a></li>
+<li><a href="#dovy-db">Dovy-DB</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

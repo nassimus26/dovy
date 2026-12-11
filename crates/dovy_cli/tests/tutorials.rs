@@ -161,6 +161,19 @@ fn href(target: &str, dir: &str) -> String {
         }
     }
     let joined = parts.join("/");
+    // Pages of the site link to each other on the site.
+    for section in ["tutorials", "docs"] {
+        if let Some(rest) = joined.strip_prefix(&format!("{section}/"))
+            && !rest.contains('/')
+        {
+            if rest == "README.md" || rest.is_empty() {
+                return format!("../{section}/index.html{anchor}");
+            }
+            if let Some(stem) = rest.strip_suffix(".md") {
+                return format!("../{section}/{stem}.html{anchor}");
+            }
+        }
+    }
     let kind = if Path::new(&repo().join(&joined)).is_dir() { "tree" } else { "blob" };
     format!("{}{joined}{anchor}", GITHUB.replace("/blob/", &format!("/{kind}/")))
 }
@@ -410,7 +423,38 @@ struct Seo<'a> {
     level: Option<&'a str>,
 }
 
-fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> String {
+/// What a page shows around its content: the hero's lead, the section's
+/// navigation on the left, and the page's own headings on the right.
+struct Frame<'a> {
+    lead: &'a str,
+    side: &'a str,
+    toc: &'a str,
+}
+
+/// The page's `h2` headings, as the "On this page" list.
+fn on_this_page(body: &str) -> String {
+    let mut items = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find("<h2 id=\"") {
+        let after = &rest[at + 8..];
+        let Some(q) = after.find('"') else { break };
+        let id = &after[..q];
+        let Some(gt) = after.find('>') else { break };
+        let Some(end) = after.find("</h2>") else { break };
+        let text = &after[gt + 1..end];
+        items.push_str(&format!("<li><a href=\"#{id}\">{text}</a></li>\n"));
+        rest = &after[end..];
+    }
+    if items.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<nav class=\"onpage\" aria-label=\"On this page\">\n<p>On this page</p>\n<ul>\n{items}</ul>\n\
+         <a class=\"top-link\" href=\"#\">↑ Back to the top</a>\n</nav>\n"
+    )
+}
+
+fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame: &Frame) -> String {
     let (tut, doc) =
         if section == "tutorials" { (" aria-current=\"page\"", "") } else { ("", " aria-current=\"page\"") };
     format!(
@@ -422,6 +466,8 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> St
 <title>{title} · Dovy {section_name}</title>
 <meta name="description" content="{description}">
 <link rel="canonical" href="{url}">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, {section_name}, {title}">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="{title} · Dovy {section_name}">
@@ -456,9 +502,23 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> St
     </div>
   </nav>
 </header>
-<main class="doc wrap">
+<div class="docs-shell">
+<aside class="side" aria-label="{section_name}">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html"{doc}>Docs</a><a href="../tutorials/index.html"{tut}>Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>{section_title}</summary>
+{side}</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">{section_title}</a></p>
 <h1>{title}</h1>
-{content}{pager}</main>
+{lead}</header>
+{content}<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+{pager}</main>
+{toc}</div>
 <footer class="foot">
   <div class="wrap foot-grid">
     <div>
@@ -478,6 +538,10 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> St
 "#,
         title = esc(title),
         section_name = if section == "tutorials" { "tutorials" } else { "documentation" },
+        section_title = if section == "tutorials" { "Tutorials" } else { "Documentation" },
+        lead = frame.lead,
+        side = frame.side,
+        toc = frame.toc,
         description = attr(seo.description),
         url = format!("{SITE}{}", seo.path),
         site = SITE,
@@ -539,45 +603,148 @@ fn pages(dir: &str) -> Vec<Page> {
                     _ => None,
                 })
                 .unwrap_or_default();
+            let mut rest = blocks.clone();
+            if let Some(at) = rest.iter().position(|b| matches!(b, Block::Para(_))) {
+                rest.remove(at);
+            }
             Page {
                 file: f.file_stem().unwrap().to_string_lossy().to_string(),
                 title: title(&blocks),
                 lead,
-                body: render(&blocks, dir),
+                body: render(&rest, dir),
             }
         })
         .collect()
 }
 
+/// The documentation's pages in reading order, under the headings of its
+/// index; a page not listed goes last, under "More".
+const DOC_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Start here",
+        &["01-getting-started", "20-cross-platform", "08-language-guide", "06-the-dovy-command", "07-standard-library"],
+    ),
+    (
+        "Guides",
+        &[
+            "09-concurrency",
+            "10-web-services",
+            "11-application-services",
+            "12-data-and-repositories",
+            "13-ai-and-numbers",
+            "14-testing",
+            "15-interoperability",
+            "16-distributed-systems",
+            "17-security",
+            "18-performance",
+            "19-user-interfaces",
+        ],
+    ),
+    ("In depth", &["04-collections", "02-memory-model", "05-dovy-for-python-developers", "03-building-by-module"]),
+];
+
+fn group_of(file: &str) -> (usize, usize) {
+    for (g, (_, files)) in DOC_GROUPS.iter().enumerate() {
+        if let Some(i) = files.iter().position(|f| *f == file) {
+            return (g, i);
+        }
+    }
+    (DOC_GROUPS.len(), 0)
+}
+
+/// The level a tutorial's lead names: "**Level N · Beginner.**".
+fn level_of(lead: &str) -> Option<&'static str> {
+    ["Beginner", "Intermediate", "Advanced"].into_iter().find(|l| lead.contains(&format!("· {l}.")))
+}
+
+/// The section's pages under their headings: the documentation's groups,
+/// or the tutorials' levels.
+fn grouped<'a>(section: &str, pages: &'a [Page]) -> Vec<(String, Vec<&'a Page>)> {
+    let mut out: Vec<(String, Vec<&Page>)> = Vec::new();
+    for p in pages {
+        let name = if section == "docs" {
+            DOC_GROUPS.get(group_of(&p.file).0).map_or("More", |(n, _)| n).to_string()
+        } else {
+            level_of(&p.lead).unwrap_or("More").to_string()
+        };
+        match out.last_mut() {
+            Some((n, list)) if *n == name => list.push(p),
+            _ => out.push((name, vec![p])),
+        }
+    }
+    out
+}
+
+fn sidebar(groups: &[(String, Vec<&Page>)], current: Option<&str>) -> String {
+    let mut out = String::new();
+    let overview = if current.is_none() { " aria-current=\"page\"" } else { "" };
+    out.push_str(&format!("<a class=\"side-home\" href=\"index.html\"{overview}>Overview</a>\n"));
+    for (name, list) in groups {
+        out.push_str(&format!("<p class=\"side-group\">{}</p>\n<ul>\n", esc(name)));
+        for p in list {
+            let here = if current == Some(p.file.as_str()) { " aria-current=\"page\"" } else { "" };
+            out.push_str(&format!("<li><a href=\"{}.html\"{here}>{}</a></li>\n", p.file, esc(&p.title)));
+        }
+        out.push_str("</ul>\n");
+    }
+    out
+}
+
 fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, String)> {
-    let pages = pages(dir);
+    let mut pages = pages(dir);
+    if section == "docs" {
+        pages.sort_by_key(|p| (group_of(&p.file), p.file.clone()));
+    }
+    let groups = grouped(section, &pages);
     let served = if section == "tutorials" { "tutorials" } else { "docs" };
     let mut out = Vec::new();
-    let mut list = String::from("<ol class=\"toc\">\n");
     for (i, p) in pages.iter().enumerate() {
         let mut pager = String::from("<nav class=\"pager\">");
-        if i > 0 {
-            let prev = &pages[i - 1];
-            pager.push_str(&format!("<a href=\"{}.html\">← {}</a>", prev.file, esc(&prev.title)));
+        match i.checked_sub(1).and_then(|k| pages.get(k)) {
+            Some(prev) => pager.push_str(&format!(
+                "<a class=\"prev\" href=\"{}.html\"><small>Previous</small>{}</a>",
+                prev.file,
+                esc(&prev.title)
+            )),
+            None => pager.push_str("<span></span>"),
         }
-        pager.push_str("<a href=\"index.html\">All</a>");
         if let Some(next) = pages.get(i + 1) {
-            pager.push_str(&format!("<a href=\"{}.html\">{} →</a>", next.file, esc(&next.title)));
+            pager.push_str(&format!(
+                "<a class=\"next\" href=\"{}.html\"><small>Next</small>{}</a>",
+                next.file,
+                esc(&next.title)
+            ));
         }
         pager.push_str("</nav>\n");
         let path = format!("{served}/{}.html", p.file);
         let description = plain(&p.lead);
-        let level = ["Beginner", "Intermediate", "Advanced"].into_iter().find(|l| p.lead.contains(&format!("· {l}.")));
+        let level = level_of(&p.lead);
         let seo = Seo { path: &path, description: &description, kind: "TechArticle", level };
-        out.push((format!("{}.html", p.file), page(section, &p.title, &p.body, &pager, &seo)));
-        list.push_str(&format!(
-            "<li><a href=\"{}.html\">{}</a><span>{}</span></li>\n",
-            p.file,
-            esc(&p.title),
-            inline(&p.lead, dir)
-        ));
+        let lead = format!("<p class=\"hero-lead\">{}</p>\n", inline(&p.lead, dir));
+        let side = sidebar(&groups, Some(&p.file));
+        let toc = on_this_page(&p.body);
+        let frame = Frame { lead: &lead, side: &side, toc: &toc };
+        out.push((format!("{}.html", p.file), page(section, &p.title, &p.body, &pager, &seo, &frame)));
     }
-    list.push_str("</ol>\n");
+    // The index: a card per page, under the section's headings.
+    let mut cards = String::new();
+    for (name, list) in &groups {
+        cards.push_str(&format!("<h2 id=\"{}\">{}</h2>\n<div class=\"cards\">\n", slug(name), esc(name)));
+        for p in list {
+            let lead = plain(&p.lead);
+            let short = match lead.find(". ") {
+                Some(at) if at < 200 => lead[..=at].to_string(),
+                _ => lead.chars().take(200).collect(),
+            };
+            cards.push_str(&format!(
+                "<a class=\"card\" href=\"{}.html\"><strong>{}</strong><span>{}</span></a>\n",
+                p.file,
+                esc(&p.title),
+                esc(&short)
+            ));
+        }
+        cards.push_str("</div>\n");
+    }
     let path = format!("{served}/index.html");
     let mut description = String::new();
     let mut in_tag = false;
@@ -590,10 +757,11 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
         }
     }
     let seo = Seo { path: &path, description: &description, kind: "CollectionPage", level: None };
-    out.push((
-        "index.html".to_string(),
-        page(section, heading, &format!("<p class=\"lead\">{intro}</p>\n{list}"), "", &seo),
-    ));
+    let lead = format!("<p class=\"hero-lead\">{intro}</p>\n");
+    let side = sidebar(&groups, None);
+    let toc = on_this_page(&cards);
+    let frame = Frame { lead: &lead, side: &side, toc: &toc };
+    out.push(("index.html".to_string(), page(section, heading, &cards, "", &seo, &frame)));
     out
 }
 
@@ -613,7 +781,7 @@ fn generated() -> Vec<(String, String)> {
         "docs",
         "docs",
         "Documentation",
-        "Guides and references for working with Dovy today. The full language \
+        "Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language \
          <a href=\"https://github.com/nassimus26/dovy/blob/main/SPEC.md\">specification</a> is on GitHub.",
     );
     for (name, text) in docs {
@@ -739,6 +907,25 @@ fn keep_code(stem: &str, title: &str, mut code: Vec<(String, String)>) {
     );
 }
 
+/// A conformance program (tests/conformance/run) whose code, without its
+/// header comments, is the example: the suite already runs it, so its
+/// expected output is the one to show.
+fn conformance_output(body: &str) -> Option<String> {
+    let dir = repo().join("tests/conformance/run");
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.extension().is_none_or(|x| x != "dovy") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let code: Vec<&str> = text.lines().skip_while(|l| l.starts_with("//") || l.trim().is_empty()).collect();
+        if code.join("\n").trim() == body.trim() {
+            return std::fs::read_to_string(path.with_extension("out")).ok();
+        }
+    }
+    None
+}
+
 fn run_tutorial(file: &Path) {
     let md = std::fs::read_to_string(file).unwrap();
     let blocks = parse(&md);
@@ -764,6 +951,15 @@ fn run_tutorial(file: &Path) {
             let want = body.split_once('\n').map(|(_, r)| r).unwrap_or("");
             assert_eq!(lines(&got), lines(want), "{}: `{project}$ {cmd}`", file.display());
             examples += 1;
+        } else if standalone(lang, body)
+            && let Some(out) = conformance_output(body)
+        {
+            if let Some(Block::Code { lang: l, body: want }) = blocks.get(i + 1)
+                && l == "text"
+            {
+                assert_eq!(lines(&out), lines(want), "{}: the conformance example at block {i}", file.display());
+            }
+            examples += 1;
         } else if standalone(lang, body) {
             let src = work.path().join(format!("example{i}.dovy"));
             std::fs::write(&src, body).unwrap();
@@ -780,14 +976,15 @@ fn run_tutorial(file: &Path) {
     // A page about what is not compiled yet shows its examples as
     // previews (`kotlin dovy preview`), which are not run.
     let previews = blocks.iter().any(|b| matches!(b, Block::Code { lang, .. } if lang == "kotlin dovy preview"));
-    assert!(examples > 0 || previews, "{} has no example that runs", file.display());
+    let tutorial = file.parent().is_some_and(|d| d.ends_with("tutorials"));
+    assert!(examples > 0 || previews || !tutorial, "{} has no example that runs", file.display());
     for p in &projects {
         let mut files = Vec::new();
         files_under(&work.path().join(p), work.path(), &mut files);
         code.extend(files);
     }
     let stem = file.file_stem().unwrap().to_string_lossy().to_string();
-    if !code.is_empty() {
+    if !code.is_empty() && file.parent().is_some_and(|d| d.ends_with("tutorials")) {
         keep_code(&stem, &title(&blocks), code);
     }
 }
@@ -829,4 +1026,26 @@ fn the_home_page_service_runs_as_shown() {
     let got = dovy(&dir, &["run", "todo.dovy"]);
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(lines(&got), lines(&shown));
+}
+
+/// The guides of the documentation (docs/08 onwards) show only examples
+/// that run: conformance programs, or programs run here.
+#[test]
+fn every_guide_example_runs_as_shown() {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(repo().join("docs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            p.extension().is_some_and(|e| e == "md") && name.as_str() >= "08"
+        })
+        .collect();
+    files.sort();
+    let only = std::env::var("DOVY_TUTORIAL_ONLY").ok();
+    for f in &files {
+        if only.as_deref().is_some_and(|o| !f.to_string_lossy().contains(o)) {
+            continue;
+        }
+        run_tutorial(f);
+    }
 }

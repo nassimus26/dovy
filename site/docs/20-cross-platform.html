@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Native cross-platform: write it once, run everywhere · Dovy documentation</title>
+<meta name="description" content="Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every pl…">
+<link rel="canonical" href="https://dovy.cc/docs/20-cross-platform.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Native cross-platform: write it once, run everywhere">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Native cross-platform: write it once, run everywhere · Dovy documentation">
+<meta property="og:description" content="Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every pl…">
+<meta property="og:url" content="https://dovy.cc/docs/20-cross-platform.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Native cross-platform: write it once, run everywhere",
+  "description": "Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every pl…",
+  "url": "https://dovy.cc/docs/20-cross-platform.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Native cross-platform: write it once, run everywhere", "item": "https://dovy.cc/docs/20-cross-platform.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="20-cross-platform.html" aria-current="page">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Native cross-platform: write it once, run everywhere</h1>
+<p class="hero-lead">Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor. There is no virtual machine, no interpreter and no runtime to install. Each build is real machine code in one file, and the same program behaves the same way on every platform.</p>
+</header>
+<h2 id="targets">Targets</h2>
+<p><code>dovy targets</code> lists the targets and what each still needs on your machine.</p>
+<div class="table"><table>
+<tr><th>Target</th><th>Platform</th><th>Status</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>macos-arm64</code>, <code>macos-x64</code></td><td>macOS on Apple silicon and Intel</td><td>✅ Built and tested on every change</td></tr>
+<tr><td><code>linux-x64</code>, <code>linux-arm64</code></td><td>Linux, linked against glibc</td><td>✅ Built and tested on every change</td></tr>
+<tr><td><code>linux-x64-musl</code>, <code>linux-arm64-musl</code></td><td>Linux, fully static</td><td>✅</td></tr>
+<tr><td><code>windows-x64</code>, <code>windows-arm64</code></td><td>Windows, with MSVC</td><td>✅ Built and tested on every change</td></tr>
+<tr><td><code>wasm32-wasi</code>, <code>wasm32-web</code></td><td>WebAssembly for WASI runtimes and the browser</td><td>🎯 Next</td></tr>
+<tr><td>iOS, Android</td><td>Mobile, with Dovy-UI</td><td>🎯 Planned</td></tr>
+<tr><td>Embedded</td><td>Boards and small devices (<code>embedded</code> and <code>freestanding</code> profiles)</td><td>🎯 Planned</td></tr>
+</table></div>
+<h2 id="building-for-another-platform">Building for another platform</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release                          # for this machine
+dovy build --release --target linux-arm64     # for an arm64 Linux server
+dovy build --release --target windows-x64     # for Windows</code></pre></div>
+<p>Cross-compiling needs the runtime of the target in your <code>dovy</code> and, for C libraries, the target's system files. <code>dovy targets</code> says what is missing and how to get it. A <code>dovy</code> built from source carries the runtime of the machine it was built on; build it with <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu</code> (and other targets) to carry theirs too.</p>
+<h2 id="the-same-program-everywhere">The same program everywhere</h2>
+<ul>
+<li><strong>Numbers</strong>: integers have fixed sizes and fail on overflow on every target, and floats follow IEEE 754 exactly, so results do not change with the processor.</li>
+<li><strong>Text and time</strong>: strings are UTF-8 everywhere, and the time-zone database is built into the program instead of read from the system.</li>
+<li><strong>Files, sockets and threads</strong>: the standard library hides each system's differences (paths, line endings, sockets on Windows) behind one API.</li>
+<li><strong>Dependencies</strong>: C libraries, Python wheels and the Python interpreter itself are resolved and locked per target, so a cross-compiled program carries the right ones.</li>
+<li><strong>One interface</strong>: Dovy-UI draws the same interface on desktop, web and mobile, natively on each, when it lands (<a href="19-user-interfaces.html">User interfaces</a>).</li>
+</ul>
+<h2 id="one-file-to-ship">One file to ship</h2>
+<p>A build is one executable that starts in milliseconds. Release builds can also carry their bill of materials, and Python interop ships its interpreter and packages next to the program, so the machine that runs it needs nothing installed.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="01-getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="08-language-guide.html"><small>Next</small>Language guide</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#targets">Targets</a></li>
+<li><a href="#building-for-another-platform">Building for another platform</a></li>
+<li><a href="#the-same-program-everywhere">The same program everywhere</a></li>
+<li><a href="#one-file-to-ship">One file to ship</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

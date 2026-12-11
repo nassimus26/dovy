@@ -3,18 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dovy: write it like Python, run it faster than C, ship it as one file</title>
-<meta name="description" content="Dovy is a statically typed, compiled language for AI, numeric work and web services: concise as a script, native speed, safe without ceremony, one binary for every target.">
-<meta property="og:title" content="Dovy programming language">
-<meta property="og:description" content="Write it like Python or Kotlin. Run it faster than C. Ship it as one file.">
+<title>Dovy: a native cross-platform language. Write it once, run everywhere, faster than C</title>
+<meta name="description" content="Dovy is a native cross-platform programming language: write it once, run everywhere. One codebase compiles to native executables for macOS, Windows and Linux on x64 and arm64, with WebAssembly, iOS and Android next. Concise as Python, faster than C, for AI, mathematics and web services.">
+<meta property="og:title" content="Dovy: native cross-platform. Write it once, run everywhere">
+<meta property="og:description" content="A native cross-platform language: write it once, run everywhere. Write it like Python or Kotlin, run it faster than C, ship it as one file.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:url" content="https://dovy.cc/">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="Dovy programming language">
+<meta name="twitter:title" content="Dovy: native cross-platform. Write it once, run everywhere">
 <meta name="twitter:description" content="Write it like Python or Kotlin. Run it faster than C. Ship it as one file.">
-<meta name="keywords" content="Dovy, programming language, compiled language, AI, machine learning, systems programming, web services, concurrency, native code, Python alternative">
+<meta name="keywords" content="Dovy, native cross-platform, cross-platform programming language, write once run everywhere, native executables, macOS, Windows, Linux, arm64, WebAssembly, iOS, Android, programming language, compiled language, AI, machine learning, systems programming, web services, concurrency, native code, Python alternative">
 <link rel="canonical" href="https://dovy.cc/">
 <link rel="sitemap" type="application/xml" href="sitemap.xml">
 <script type="application/ld+json">
@@ -29,7 +29,7 @@
     "@type": "ComputerLanguage",
     "name": "Dovy",
     "url": "https://dovy.cc/",
-    "description": "A statically typed, compiled language for AI, numeric work and web services: concise as a script, native speed, safe without ceremony, one binary for every target.",
+    "description": "A native cross-platform, statically typed, compiled language: write it once, run everywhere. Native executables for macOS, Windows and Linux on x64 and arm64, for AI, numeric work and web services.",
     "author": {"@type": "Person", "name": "Nassim MOUALEK"},
     "sameAs": ["https://github.com/nassimus26/dovy"]
   }, {
@@ -65,6 +65,7 @@
     <div class="links">
       <a href="docs/index.html">Documentation</a>
       <a href="tutorials/index.html">Tutorials</a>
+      <a href="#cross-platform">Cross-platform</a>
       <a href="#language">Language</a>
       <a href="#benchmarks">Benchmarks</a>
       <a href="#status">Status</a>
@@ -79,10 +80,11 @@
   <section class="hero">
     <div class="wrap hero-grid">
       <div>
-        <p class="eyebrow">A compiled language for AI, mathematics and the web</p>
+        <p class="eyebrow">Native cross-platform · AI, mathematics and the web</p>
         <h1><span class="line">Write it like Python or Kotlin.</span> <span class="line">Run it faster than C.</span> <span class="line grad">Ship it as one file.</span></h1>
-        <p class="punch"><span class="q">Readable or fast?</span> Stop choosing: Dovy gives you <span class="grad">both</span>.</p>
-        <p class="lead">Dovy is statically typed and compiled ahead of time to machine code. Types are inferred, there is no garbage collector pausing your program, no borrow checker to fight, and every change to the compiler is benchmarked against C.</p>
+        <p class="punch"><span class="grad">Write it once, run everywhere.</span> Natively.</p>
+        <p class="platforms" aria-label="Native targets"><span>macOS</span><span>Windows</span><span>Linux</span><span>x64 · arm64</span><span class="soon">WebAssembly</span><span class="soon">iOS</span><span class="soon">Android</span></p>
+        <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, no borrow checker to fight, and every change to the compiler is benchmarked against C.</p>
         <div class="cta">
           <a class="btn primary" href="#start">Get started</a>
           <a class="btn" href="#benchmarks">See the benchmarks</a>
@@ -115,6 +117,22 @@ fun main() {
 1 of 2 shapes are big
 total area: 9.14159</div>
       </div>
+    </div>
+  </section>
+
+  <section id="cross-platform">
+    <div class="wrap">
+      <h2>Native cross-platform: write it once, run everywhere</h2>
+      <p class="section-lead">One codebase, one language, one toolchain. <code>dovy build --target</code> turns the same program into a native executable for each platform: real machine code, not a virtual machine, an interpreter or a web view.</p>
+      <div class="cards three">
+        <article class="card"><div class="card-head"><h3>Desktop and servers</h3><span class="pill done">Works today</span></div><p>macOS, Windows and Linux, on x64 and arm64, plus static Linux (musl) builds. All six native targets are built and tested on every change.</p></article>
+        <article class="card"><div class="card-head"><h3>One file to ship</h3><span class="pill done">Works today</span></div><p>Each build is one executable that starts in milliseconds and needs nothing installed next to it. Cross-compile from your machine with <code>--target</code>.</p></article>
+        <article class="card"><div class="card-head"><h3>Same behaviour everywhere</h3><span class="pill done">Works today</span></div><p>Integers, floats, strings, files, sockets, threads and time zones behave the same on every platform, so a test that passes on your laptop passes on the server.</p></article>
+        <article class="card"><div class="card-head"><h3>The web</h3><span class="pill plan">Next</span></div><p>WebAssembly for the browser and for WASI runtimes, from the same code.</p></article>
+        <article class="card"><div class="card-head"><h3>Mobile</h3><span class="pill plan">Planned</span></div><p>iOS and Android, with Dovy-UI drawing one interface natively on every device.</p></article>
+        <article class="card"><div class="card-head"><h3>Embedded</h3><span class="pill plan">Planned</span></div><p>Embedded and freestanding profiles for boards and small devices.</p></article>
+      </div>
+      <p class="fine"><a href="docs/20-cross-platform.html">Read the cross-platform guide</a></p>
     </div>
   </section>
 
@@ -302,7 +320,7 @@ dovy run                      # Hello, Dovy</code></pre>
     <div>
       <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>. Programs you write in Dovy are yours.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

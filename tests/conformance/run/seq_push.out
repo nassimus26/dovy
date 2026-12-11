@@ -14,3 +14,10 @@ cat!
 Ok(cat!)
 Ok(dan)
 Ok(null)
+2 x1
+10 x5
+Ok(10)
+Ok(14)
+a derived Signal changes with its inputs, not by set or update
+Ok(x7)
+Ok(y7)

@@ -6,6 +6,8 @@
 <title>Artificial intelligence · Dovy tutorials</title>
 <meta name="description" content="Level 13 · Advanced. Tensors, gradients the compiler writes, and training a network.">
 <link rel="canonical" href="https://dovy.cc/tutorials/13-artificial-intelligence.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, tutorials, Artificial intelligence">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Artificial intelligence · Dovy tutorials">
@@ -56,9 +58,43 @@
     </div>
   </nav>
 </header>
-<main class="doc wrap">
+<div class="docs-shell">
+<aside class="side" aria-label="tutorials">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html" aria-current="page">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Tutorials</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Beginner</p>
+<ul>
+<li><a href="01-hello-dovy.html">Hello, Dovy</a></li>
+<li><a href="02-values-and-types.html">Values and types</a></li>
+<li><a href="03-functions-and-control-flow.html">Functions and control flow</a></li>
+<li><a href="04-collections.html">Collections</a></li>
+</ul>
+<p class="side-group">Intermediate</p>
+<ul>
+<li><a href="05-your-own-types.html">Your own types</a></li>
+<li><a href="06-traits-and-generics.html">Traits and generics</a></li>
+<li><a href="07-errors-and-resources.html">Errors and resources</a></li>
+<li><a href="08-closures-and-pipelines.html">Closures and pipelines</a></li>
+<li><a href="09-projects-packages-and-tests.html">Projects, packages and tests</a></li>
+<li><a href="10-dependencies.html">Dependencies</a></li>
+</ul>
+<p class="side-group">Advanced</p>
+<ul>
+<li><a href="11-concurrency.html">Concurrency</a></li>
+<li><a href="12-multithreading.html">Multithreading</a></li>
+<li><a href="13-artificial-intelligence.html" aria-current="page">Artificial intelligence</a></li>
+<li><a href="14-user-interfaces.html">User interfaces with Dovy-UI</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Tutorials</a></p>
 <h1>Artificial intelligence</h1>
-<p class="lead"><strong>Level 13 · Advanced.</strong> Tensors, gradients the compiler writes, and training a network.</p>
+<p class="hero-lead"><strong>Level 13 · Advanced.</strong> Tensors, gradients the compiler writes, and training a network.</p>
+</header>
 <div class="note"><strong>Under development.</strong> Dovy-AI, the AI half of Dovy, is being built now (Phase 5 of the roadmap). Tensors on the CPU, compiled automatic differentiation and the <code>ml</code> package work today and run below; GPU kernels, more layers and the benchmarks against PyTorch are coming. This page grows with them.</div>
 <p>Dovy's AI stack is written in Dovy and compiled ahead of time: no Python runtime, no framework to install. Tensors, gradients and training loops are ordinary Dovy code.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, tensor, matrix}
@@ -118,8 +154,22 @@ slope true, intercept true, loss true
 <h2 id="coming-next">Coming next</h2>
 <p>GPU kernels with <code>@Kernel</code> for CUDA and Metal, more layers written as differentiable functions, and the reference models trained against PyTorch, with the results published, losses included. The <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a> tracks it.</p>
 <p>Previous: <a href="12-multithreading.html">Multithreading</a> · Next: <a href="14-user-interfaces.html">User interfaces with Dovy-UI</a>.</p>
-<nav class="pager"><a href="12-multithreading.html">← Multithreading</a><a href="index.html">All</a><a href="14-user-interfaces.html">User interfaces with Dovy-UI →</a></nav>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="12-multithreading.html"><small>Previous</small>Multithreading</a><a class="next" href="14-user-interfaces.html"><small>Next</small>User interfaces with Dovy-UI</a></nav>
 </main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#tensors">Tensors</a></li>
+<li><a href="#gradients-the-compiler-writes">Gradients the compiler writes</a></li>
+<li><a href="#the-ml-package">The <code>ml</code> package</a></li>
+<li><a href="#coming-next">Coming next</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
 <footer class="foot">
   <div class="wrap foot-grid">
     <div>
