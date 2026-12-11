@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// strings.py translated: `split()` with no separator is `py.split`, which
+// drops empty parts as Python does, while `split(",")` is Dovy's own;
+// `repr` and printing a list go through `py.repr`.
+
+import compat.py
+
+fun main() {
+    let line = "  name = Ada Lovelace ; born=1815  "
+    let parts = line.split(";")[0].split("=")
+    let (key, value) = (parts[0], parts[1])
+    print("${py.repr(key.trim())} ${py.repr(value.trim())}")
+    let words = py.split("the quick  brown\tfox")
+    print("${words.count} ${words.join("-")}")
+    let flags = [words.contains("fox"), "the quick fox".contains("quick"), "the quick".startsWith("the")]
+    print(flags.map { py.repr(it) }.join(" "))
+    print(words.map { it.take(1).upper() + it.drop(1) }.join(" "))
+    print(py.repr("a,b,,c".split(",")))
+    print("${["1", "2", "3"].join("x")} ${"ab".repeat(3)}")
+    print("${"left".padEnd(8)}|${"right".padStart(8)}|")
+    print("${py.repr("it's")} ${py.repr("say \"hi\"")}")
+}

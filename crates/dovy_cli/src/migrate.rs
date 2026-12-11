@@ -64,8 +64,12 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("pairs/classes.py", include_str!("../../../tests/porting/python/classes.py")),
     ("pairs/collections.dovy", include_str!("../../../tests/porting/python/collections.dovy")),
     ("pairs/collections.py", include_str!("../../../tests/porting/python/collections.py")),
+    ("pairs/errors.dovy", include_str!("../../../tests/porting/python/errors.dovy")),
+    ("pairs/errors.py", include_str!("../../../tests/porting/python/errors.py")),
     ("pairs/numbers.dovy", include_str!("../../../tests/porting/python/numbers.dovy")),
     ("pairs/numbers.py", include_str!("../../../tests/porting/python/numbers.py")),
+    ("pairs/strings.dovy", include_str!("../../../tests/porting/python/strings.dovy")),
+    ("pairs/strings.py", include_str!("../../../tests/porting/python/strings.py")),
 ];
 
 /// The kit's own index, which tells a model how to use the rest.
