@@ -430,3 +430,37 @@ test "group by and distinct treat equal numbers as one key, at scale" {
     assert q(s, "select count(*) from g") == ["3005"]
     assert q(s, "select count(*) from g group by k having count(*) > 1 order by k").count == 2
 }
+
+test "aggregates folded by the store give what grouping the rows gives" {
+    let db = open("folded")
+    let s = Session(db)
+    ok(s, "create table m (k int, tag text, v int, f float, flag bool)")
+    ok(s, "create table c (k int, tag text, v int, f float, flag bool) with (storage = columns)")
+    for i in 0..<200 {
+        let tag = if i % 7 == 0 { "null" } else { "'t${i % 3}'" }
+        let v = if i % 5 == 0 { "null" } else { "${i * 3 - 250}" }
+        let row = "(${i % 4}, $tag, $v, ${i}.25, ${i % 2 == 0})"
+        ok(s, "insert into m values $row")
+        ok(s, "insert into c values $row")
+    }
+    assert q(s, "select count(*), count(v), min(k), max(k) from c") == ["200|160|0|3"]
+    assert q(s, "select k, count(*) from m where v >= 0 group by k order by k").count == 4
+    let queries = [
+        "select count(*), count(tag), count(v), sum(v), avg(v), min(v), max(v), sum(f), min(tag), max(tag) from TBL",
+        "select k, count(*), sum(v), avg(f), min(flag), max(tag) from TBL group by k order by k",
+        "select tag, k, sum(v) + 1, count(*) * 2 from TBL group by tag, k order by tag, k",
+        "select k, sum(v) from TBL where v >= 0 group by k having sum(v) > 1000 order by sum(v) desc",
+        "select tag, count(*) from TBL where k = 2 and v <= 100 group by tag order by 2, tag",
+        "select sum(v), count(*) from TBL where v between 400 and 300",
+        "select k from TBL where f >= 50.0 group by k order by k",
+    ]
+    for table in ["m", "c"] {
+        for query in queries {
+            let sql = query.replace("TBL", table)
+            // `and 1 = 1` keeps the store from folding the query.
+            let unfolded = if sql.contains(" where ") { sql.replace(" where ", " where 1 = 1 and ") } else { sql.replace(" from $table", " from $table where 1 = 1") }
+            assert q(s, sql) == q(s, unfolded)
+        }
+    }
+    db.close()
+}

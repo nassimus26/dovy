@@ -195,3 +195,42 @@ test "a filtered query over a table split across ranges runs on the ranges' lead
     assert codes.countWhere({ it == "ok" }) == 1
     stop(r)
 }
+
+test "aggregates over a table split across ranges are folded on the ranges' leaders" {
+    let r = ring("folded")
+    let a = Session(r.dbs[0])
+    ok(a, "create table sales (shop int, item text, qty int)")
+    var i = 0
+    while i < 150 {
+        let qty = if i % 9 == 0 { "null" } else { "${i % 13}" }
+        ok(a, "insert into sales values (${i % 5}, 'i${i % 4}', $qty)")
+        i += 1
+    }
+    let keys = r.dbs[0].begin().scan("R/sales/".bytes(), "R/sales0".bytes()).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(keys[50].key).id, keys[50].key).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(keys[100].key).id, keys[100].key).must()
+    let b = Session(r.dbs[1])
+    assert q(b, "select count(*), count(qty) from sales") == ["150|133"]
+    for sql in [
+        "select shop, count(*), sum(qty), avg(qty), min(item), max(qty) from sales group by shop order by shop",
+        "select item, shop, sum(qty) from sales where qty >= 3 group by item, shop having count(*) > 2 order by item, shop",
+        "select max(qty), min(qty) from sales where shop = 4",
+    ] {
+        // `and 1 = 1` keeps the query from being folded on the leaders.
+        let unfolded = if sql.contains(" where ") { sql.replace(" where ", " where 1 = 1 and ") } else { sql.replace(" from sales", " from sales where 1 = 1") }
+        let want = q(b, unfolded)
+        assert want.count > 0 and not want[0].startsWith("error")
+        assert q(b, sql) == want
+    }
+    // Folded reads are serializable: two blocks that each count a span
+    // and write into it cannot both commit.
+    ok(a, "begin")
+    ok(b, "begin")
+    assert q(a, "select count(*) from sales where shop = 0") == ["30"]
+    assert q(b, "select count(*) from sales where shop = 0") == ["30"]
+    ok(a, "insert into sales values (0, 'x', 1)")
+    ok(b, "insert into sales values (0, 'y', 1)")
+    let codes = [code(a, "commit"), code(b, "commit")]
+    assert codes.countWhere({ it == "ok" }) == 1
+    stop(r)
+}

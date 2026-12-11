@@ -113,6 +113,158 @@ pub trait Kv {
     fun kvTableScan(table: Table, select: List<Int>?, ranges: List<Range>): Result<(List<Row>, ScanStats), DbError>? {
         return null
     }
+
+    // The groups of `query` over the rows of `table` that pass `ranges`,
+    // folded where the rows are, when the store can (a cluster folds on
+    // each range's leader and merges the partial groups); null folds them
+    // here over a scan.
+    fun kvTableAggregate(table: Table, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError>? {
+        return null
+    }
+}
+
+
+// ------------------------------------------------------------ aggregates
+
+// What an aggregate folds: rows (`count(*)`), or the values of a column
+// that are not null.
+pub enum AggKind {
+    CountAll
+    Count
+    Sum
+    Min
+    Max
+}
+
+pub value AggSpec(pub kind: AggKind, pub column: Int = 0)
+
+// Groups by the values of `groupBy` (one group of every row when empty),
+// with the aggregates `specs` of each.
+pub value AggQuery(pub groupBy: List<Int>, pub specs: List<AggSpec>)
+
+// The partial state of one aggregate, which merges with another's: rows
+// or values counted, the sum as integers while every value is one, and
+// the least or greatest value.
+pub value AggState(pub count: Int = 0, pub isum: Int = 0, pub fsum: f64 = 0.0, pub ints: Bool = true, pub best: Datum = Datum.Null) {
+    // The value counted, summed, or the best, as SQL shows it: a sum of
+    // no values is null.
+    pub fun result(kind: AggKind): Datum = match kind {
+        AggKind.CountAll -> Datum.I(count)
+        AggKind.Count -> Datum.I(count)
+        AggKind.Sum -> if count == 0 { Datum.Null } else if ints { Datum.I(isum) } else { Datum.F(fsum) }
+        else -> best
+    }
+
+    // The average of the values summed; null with none.
+    pub fun average(): Datum = if count == 0 { Datum.Null } else { Datum.F(fsum / f64(count)) }
+}
+
+pub value AggGroup(pub key: List<Datum>, pub states: List<AggState>)
+
+internal fun groupKey(key: List<Datum>): String {
+    var out = ""
+    for d in key {
+        out = out + match d {
+            Datum.Null -> "n|"
+            Datum.I(v) -> "i$v|"
+            Datum.F(v) -> if v == 0.0 { "f0|" } else { "f$v|" }
+            Datum.S(v) -> "s${v.byteCount}:$v|"
+            Datum.B(v) -> if v { "t|" } else { "f|" }
+        }
+    }
+    return out
+}
+
+internal fun foldValue(kind: AggKind, state: AggState, v: Datum): AggState {
+    if kind == AggKind.CountAll {
+        return AggState(state.count + 1)
+    }
+    if v.isNull {
+        return state
+    }
+    return match kind {
+        AggKind.Sum -> match v {
+            Datum.I(i) -> AggState(state.count + 1, state.isum + i, state.fsum + f64(i), state.ints)
+            Datum.F(f) -> AggState(state.count + 1, state.isum, state.fsum + f, false)
+            else -> state
+        }
+        AggKind.Min -> AggState(state.count + 1, best = if state.best.isNull or compareDatums(v, state.best) < 0 { v } else { state.best })
+        AggKind.Max -> AggState(state.count + 1, best = if state.best.isNull or compareDatums(v, state.best) > 0 { v } else { state.best })
+        else -> AggState(state.count + 1)
+    }
+}
+
+internal fun mergeStates(kind: AggKind, a: AggState, b: AggState): AggState {
+    if b.count == 0 {
+        return a
+    }
+    if a.count == 0 {
+        return b
+    }
+    return match kind {
+        AggKind.Sum -> AggState(a.count + b.count, a.isum + b.isum, a.fsum + b.fsum, a.ints and b.ints)
+        AggKind.Min -> AggState(a.count + b.count, best = if compareDatums(b.best, a.best) < 0 { b.best } else { a.best })
+        AggKind.Max -> AggState(a.count + b.count, best = if compareDatums(b.best, a.best) > 0 { b.best } else { a.best })
+        else -> AggState(a.count + b.count)
+    }
+}
+
+// Groups of one aggregate query, in the order their keys first came.
+pub class AggFolder(pub query: AggQuery) {
+    internal var keys = List<List<Datum>>()
+    internal var states = List<List<AggState>>()
+    internal var index = Map<String, Int>()
+
+    internal fun slot(key: List<Datum>): Int {
+        let k = groupKey(key)
+        let at = index[k]
+        if at != null {
+            return at
+        }
+        let n = keys.count
+        index[k] = n
+        keys.add(key)
+        var fresh = List<AggState>()
+        for _ in query.specs {
+            fresh.add(AggState())
+        }
+        states.add(fresh)
+        return n
+    }
+
+    // Fold a row whose value for column c is `value(c)`.
+    pub fun add(value: (Int) -> Datum) {
+        var key = List<Datum>()
+        for c in query.groupBy {
+            key.add(value(c))
+        }
+        let at = slot(key)
+        var row = states[at]
+        states[at] = []
+        for (i, spec) in query.specs.indexed() {
+            row[i] = foldValue(spec.kind, row[i], if spec.kind == AggKind.CountAll { Datum.Null } else { value(spec.column) })
+        }
+        states[at] = row
+    }
+
+    // Merge a partial group folded elsewhere.
+    pub fun merge(group: AggGroup) {
+        let at = slot(group.key)
+        var row = states[at]
+        states[at] = []
+        for (i, spec) in query.specs.indexed() {
+            row[i] = mergeStates(spec.kind, row[i], group.states[i])
+        }
+        states[at] = row
+    }
+
+    pub fun groups(): List<AggGroup> {
+        var out = List<AggGroup>()
+        for i in 0..<keys.count {
+            out.add(AggGroup(keys[i], states[i]))
+        }
+        return out
+    }
 }
 
 pub const ID_STRIDE: Int = 4096
@@ -656,6 +808,31 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
 
     internal fun columnKey(chunk: Int, column: Int): Bytes =
         prefix("c/").add(beKey(chunk)).add(beKey(column + 1, 2))
+
+    // The groups of `query` over the rows visible to `kv` that are within
+    // every range of `ranges`, in the order their keys first come.
+    pub fun aggregate(kv: any Kv, query: AggQuery, ranges: List<Range> = []): Result<List<AggGroup>, DbError> {
+        let pushed = kv.kvTableAggregate(self, query, ranges)
+        if pushed != null {
+            return pushed
+        }
+        var needed = List<Int>()
+        for c in 0..<columns.count {
+            if query.groupBy.contains(c) or query.specs.any({ it.kind != AggKind.CountAll and it.column == c }) {
+                needed.add(c)
+            }
+        }
+        var at = Map<Int, Int>()
+        for (j, c) in needed.indexed() {
+            at[c] = j
+        }
+        let (rows, _) = scan(kv, needed, ranges)?
+        let folder = AggFolder(query)
+        for r in rows {
+            folder.add({ c -> r.values[at[c] ?? 0] })
+        }
+        return Ok(folder.groups())
+    }
 
     // The rows visible to `kv` whose values are within every range of
     // `ranges`, with only the columns `select` names (all when null), in

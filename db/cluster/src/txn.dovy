@@ -168,6 +168,46 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // in, at once, and only the rows that pass `ranges` come back. With
     // writes of its own to the table, it runs here instead.
     override fun kvTableScan(table: Table, select: List<Int>?, ranges: List<Range>): Result<(List<Row>, ScanStats), DbError>? {
+        let got = onLeaders(table, select, ranges, null) ?? return null
+        let replies = match got {
+            Ok(r) -> r
+            Err(e) -> return Err(e)
+        }
+        var rows = List<Row>()
+        var read = 0
+        var skipped = 0
+        var delta = 0
+        for reply in replies {
+            rows.addAll(reply.rows)
+            read += reply.stats.chunksRead
+            skipped += reply.stats.chunksSkipped
+            delta += reply.stats.deltaRows
+        }
+        return Ok((rows, ScanStats(read, skipped, delta)))
+    }
+
+    // An aggregate is folded on each range's leader as it scans, and the
+    // partial groups are merged here, in range order.
+    override fun kvTableAggregate(table: Table, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError>? {
+        let got = onLeaders(table, null, ranges, query) ?? return null
+        let replies = match got {
+            Ok(r) -> r
+            Err(e) -> return Err(e)
+        }
+        let folder = AggFolder(query)
+        for reply in replies {
+            for g in reply.groups {
+                folder.merge(g)
+            }
+        }
+        return Ok(folder.groups())
+    }
+
+    // Ask the leader of every range `table`'s keys are in to scan its
+    // part, or fold it by `aggregate`; the replies in range order. Each
+    // range's whole span is marked read. Null when this transaction wrote
+    // to the table, so the scan must see its own writes.
+    internal fun onLeaders(table: Table, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery?): Result<List<TableScanReply>, DbError>? {
         let prefix = "${if table.storage == Storage.Rows { "R" } else { "C" }}/${table.name}/".bytes()
         let end = after(prefix)
         for (_, w) in writes {
@@ -178,7 +218,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         var asks = List<TableScanRequest>()
         for r in node.layout().ranges {
             if overlaps(r, prefix, end) {
-                asks.add(TableScanRequest(r.id, if compareKeys(prefix, r.start) > 0 { prefix } else { r.start }, upper(end, r.end), table.name, table.columns, table.storage, select, ranges))
+                asks.add(TableScanRequest(r.id, if compareKeys(prefix, r.start) > 0 { prefix } else { r.start }, upper(end, r.end), table.name, table.columns, table.storage, select, ranges, aggregate))
             }
         }
         let answers = Channel<ScanPart>(capacity = asks.count + 1)
@@ -211,10 +251,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         if f != null {
             return Err(f)
         }
-        var rows = List<Row>()
-        var read = 0
-        var skipped = 0
-        var delta = 0
+        var replies = List<TableScanReply>()
         for i in 0..<asks.count {
             let ask = asks[i]
             let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
@@ -226,12 +263,9 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
             var marks = spans.remove(ask.range) ?? []
             marks.add(SpanMark(ask.start, ask.end, reply.at))
             spans[ask.range] = marks
-            rows.addAll(reply.rows)
-            read += reply.stats.chunksRead
-            skipped += reply.stats.chunksSkipped
-            delta += reply.stats.deltaRows
+            replies.add(reply)
         }
-        return Ok((rows, ScanStats(read, skipped, delta)))
+        return Ok(replies)
     }
 
     // As a `StoreTxn`, it runs SQL sessions. Every transaction across
