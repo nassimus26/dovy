@@ -608,7 +608,9 @@ impl<'p> Module<'p> {
                  \x20 %cap = load i64, ptr %cp, align 8\n\
                  \x20 %x = ptrtoint ptr %extra to i64\n\
                  \x20 %need = add nuw i64 %len, %x\n\
-                 \x20 %fits = icmp ule i64 %need, %cap\n\
+                 \x20 %room = icmp ule i64 %need, %cap\n\
+                 \x20 %none = icmp eq i64 %x, 0\n\
+                 \x20 %fits = or i1 %room, %none\n\
                  \x20 %ok = and i1 %unique, %fits\n\
                  \x20 br i1 %ok, label %done, label %slow, !prof !{}\n\
                  done:\n\

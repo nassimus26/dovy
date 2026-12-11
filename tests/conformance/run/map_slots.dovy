@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A map's index: a slot names where its key's probing starts, so the
+// index grows from its own slots, and probing starts from the best mixed
+// bits of the hash, which keeps keys with a common stride apart (28.3).
+
+fun churn() {
+    var m: Map<Int, Int> = Map()
+    var x = 7
+    var sum = 0
+    for step in 0..<40000 {
+        x = x * 48271 % 2147483647
+        let k = (x % 5000) * 4096
+        let op = x / 5000 % 10
+        if op < 4 {
+            m[k] = step
+        } else if op < 6 {
+            let r = m.remove(k)
+            if r != null {
+                sum = (sum + r) % 1000000007
+            }
+        } else if op < 8 {
+            m[k] = (m[k] ?? 0) + 3
+        } else {
+            let g = m[k]
+            if g != null {
+                sum = (sum * 31 + g) % 1000000007
+            }
+        }
+        if step % 8000 == 0 {
+            var order = 0
+            for (key, value) in m {
+                order = (order * 7 + key + value) % 1000000007
+            }
+            print("${m.count} ${order}")
+        }
+    }
+    var s: Set<String> = Set()
+    for i in 0..<3000 {
+        s.add("k${i % 700}")
+        if i % 3 == 0 {
+            s.remove("k${i % 500}")
+        }
+    }
+    print("${m.count} ${sum} ${s.count} ${s.contains("k699")} ${s.contains("k3")}")
+}
+
+fun grown() {
+    // Growth with no removal never reads a key again; after a removal
+    // the entries move and each key is hashed again.
+    var m: Map<String, Int> = Map()
+    for i in 0..<5000 {
+        m["key$i"] = i
+    }
+    var total = 0
+    for i in 0..<5000 {
+        total += m["key$i"] ?? -1000000
+    }
+    for i in 0..<4000 {
+        m.remove("key$i")
+    }
+    for i in 0..<300 {
+        m["again$i"] = i
+    }
+    let keys = m.keys
+    print("$total ${m.count} ${keys[0]} ${keys[999]} ${keys[1000]} ${m["key4999"]} ${m["key0"]} ${m["again299"]}")
+}
+
+fun masked() {
+    var table: List<Int> = [10, 11, 12, 13]
+    table.__setMasked(6, 99)
+    print("${table.__masked(5)} ${table.__masked(-2)} ${table.__masked(4)}")
+}
+
+fun main() {
+    churn()
+    grown()
+    masked()
+}
