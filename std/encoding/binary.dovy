@@ -276,3 +276,210 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
         compileError("a `${T.name}` cannot cross machines")
     }
 }
+
+// The wire format of chapter 29.3, for values that cross machines between
+// builds that may differ: as above, except that the fields of a `value`
+// and of an enum variant are tagged, and an enum's variant is named by an
+// id rather than its place. Each field is its id, its length and its own
+// encoding, so a reader skips the fields it does not know and gives the
+// fields it misses their declared default; a field missing without one
+// makes the value unreadable, as does a variant the reader does not know.
+// An id is the field's or variant's `@Id`, else a number derived from its
+// name, so a field keeps its id when the fields around it change.
+
+/// Fixes the wire id of a field (29.8), so that it can be renamed without
+/// changing its id. Ids are never reused.
+pub annotation Id(value: Int) on Field
+
+// The bytes of `x` in the wire format.
+pub fun encodeWire<T>(x: T): Bytes {
+    let out = ByteBuffer()
+    putWire(x, out)
+    return out.toBytes()
+}
+
+// The value of type `T` that `data` holds in the wire format, all of it.
+pub fun decodeWire<T>(data: Bytes): Result<T, BinaryError> {
+    let r = BinaryReader(data)
+    let out: T = takeWire(r)?
+    if r.at != data.count {
+        return Err(BinaryError("${data.count - r.at} bytes left after the value"))
+    }
+    return Ok(out)
+}
+
+// The id of a name, the same on every build: 28 bits of its FNV-1a hash,
+// above the range left to `@Id`.
+pub fun wireId(name: String): Int {
+    var h = 2166136261
+    for b in name.bytes() {
+        h = ((h ^ Int(b)) * 16777619) % 4294967296
+    }
+    return (h % 268435456) + 1048576
+}
+
+fun putField<F>(id: Int, x: F, out: ByteBuffer) {
+    putCount(id, out)
+    putText(encodeWire(x), out)
+}
+
+fun putWire<T>(x: T, out: ByteBuffer) {
+    comptime if T.kind == Nullable {
+        if x == null {
+            out.add(u8(0))
+        } else {
+            out.add(u8(1))
+            let inner: T.inner = x
+            putWire(inner, out)
+        }
+    } else if T.kind == Primitive {
+        put(x, out)
+    } else if T.name == "Bytes" or T.name == "Duration" {
+        put(x, out)
+    } else if T.name == "List" {
+        putCount(x.count, out)
+        for item in x {
+            putWire(item, out)
+        }
+    } else if T.name == "Set" {
+        putCount(x.count, out)
+        for item in x.elements {
+            putWire(item, out)
+        }
+    } else if T.name == "Map" {
+        putCount(x.count, out)
+        for (key, value) in x.entries {
+            putWire(key, out)
+            putWire(value, out)
+        }
+    } else if T.kind == Enum {
+        comptime for v in T.variants {
+            if x.isVariant(v) {
+                putCount(wireId(v.name), out)
+                putCount(v.fields.count, out)
+                comptime for f in v.fields {
+                    comptime if f.type.kind == Class {
+                        compileError("`${T.name}` cannot cross machines: field `${f.name}` of `${v.name}` is a `${f.type.name}`, a class")
+                    } else {
+                        putField(wireId(f.name), x.get(f), out)
+                    }
+                }
+            }
+        }
+    } else if T.kind == Tuple {
+        comptime for f in T.fields {
+            putWire(x.get(f), out)
+        }
+    } else if T.kind == Value {
+        putCount(T.fields.count, out)
+        comptime for f in T.fields {
+            comptime if f.type.kind == Class {
+                compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
+            } else if f.annotation<Id>() != null {
+                putField(f.annotation<Id>()?.value ?? 0, x.get(f), out)
+            } else {
+                putField(wireId(f.name), x.get(f), out)
+            }
+        }
+    } else {
+        put(x, out)
+    }
+}
+
+// The tagged fields of a value or variant, by id.
+fun takeFields(r: BinaryReader): Result<Map<Int, Bytes>, BinaryError> {
+    let n = r.size()?
+    var fields = Map<Int, Bytes>()
+    var k = 0
+    while k < n {
+        let id = r.count()?
+        fields[id] = r.bytes(r.size()?)?
+        k += 1
+    }
+    return Ok(fields)
+}
+
+fun takeWire<T>(r: BinaryReader): Result<T, BinaryError> {
+    comptime if T.kind == Nullable {
+        if r.byte()? == 0 {
+            return Ok(null)
+        }
+        let inner: T.inner = takeWire(r)?
+        return Ok(inner)
+    } else if T.kind == Primitive {
+        return take(r)
+    } else if T.name == "Bytes" or T.name == "Duration" {
+        return take(r)
+    } else if T.name == "List" {
+        let n = r.size()?
+        var out: T = []
+        var k = 0
+        while k < n {
+            out.add(takeWire(r)?)
+            k += 1
+        }
+        return Ok(out)
+    } else if T.name == "Set" {
+        let n = r.size()?
+        var out: T = Set()
+        var k = 0
+        while k < n {
+            out.add(takeWire(r)?)
+            k += 1
+        }
+        return Ok(out)
+    } else if T.name == "Map" {
+        let n = r.size()?
+        var out: T = Map()
+        var k = 0
+        while k < n {
+            out.set(takeWire(r)?, takeWire(r)?)
+            k += 1
+        }
+        return Ok(out)
+    } else if T.kind == Enum {
+        let id = r.count()?
+        let fields = takeFields(r)?
+        comptime for v in T.variants {
+            if id == wireId(v.name) {
+                comptime if v.hasFields {
+                    comptime for f in v.fields {
+                        if not fields.containsKey(wireId(f.name)) {
+                            return Err(BinaryError("`${v.name}` comes without its field `${f.name}`"))
+                        }
+                    }
+                    return Ok(v.construct { f -> decodeWire(fields[wireId(f.name)] ?? Bytes.empty())? })
+                } else {
+                    return Ok(v.value)
+                }
+            }
+        }
+        return Err(BinaryError("variant $id of `${T.name}` is not known to this build"))
+    } else if T.kind == Tuple {
+        return Ok(T.construct { f -> takeWire(r)? })
+    } else if T.kind == Value {
+        let fields = takeFields(r)?
+        comptime for f in T.fields {
+            comptime if not f.hasDefault {
+                if not fields.containsKey(fieldId(f.name, f.annotation<Id>()?.value)) {
+                    return Err(BinaryError("a `${T.name}` comes without its field `${f.name}`"))
+                }
+            }
+        }
+        return Ok(T.construct { f ->
+            comptime if f.hasDefault {
+                match fields[fieldId(f.name, f.annotation<Id>()?.value)] {
+                    null -> f.default
+                    raw -> decodeWire(raw)?
+                }
+            } else {
+                decodeWire(fields[fieldId(f.name, f.annotation<Id>()?.value)] ?? Bytes.empty())?
+            }
+        })
+    } else {
+        return take(r)
+    }
+}
+
+// A field's id: its `@Id`, else the one its name gives.
+fun fieldId(name: String, fixed: Int?): Int = fixed ?? wireId(name)
