@@ -6,7 +6,8 @@
 // offsets), several frames in a row with a skippable frame between them;
 // broken frames are refused. Frames written by `zstd` come back equal,
 // smaller for repetitive data, and the hello frame matches the reference
-// library's bytes.
+// library's bytes. Written frames end with a content checksum (XXH64,
+// checked against the reference xxHash), which reading checks.
 
 import compress
 
@@ -45,7 +46,19 @@ fun written(tea: Bytes) {
         let back = compress.unzstd(z).orFail("back")
         print("${d.count} ${z.count < d.count / 2} ${back == d}")
     }
-    print(compress.zstd("hello hello hello hello hello".bytes()).hex())
+    let hello = "hello hello hello hello hello".bytes()
+    print(compress.zstd(hello, checksum = false).hex())
+    let summed = compress.zstd(hello)
+    print(summed.hex())
+    var bad = summed.toList()
+    bad[bad.count - 1] = u8(bad[bad.count - 1] ^ 1)
+    match compress.unzstd(Bytes.of(bad)) {
+        Ok(_) -> print("a wrong checksum was accepted")
+        Err(e) -> print(e.message)
+    }
+    for s in ["", "a", "abc", "hello hello hello hello hello", "The quick brown fox jumps over the lazy dog, again and again and again."] {
+        print("${compress.xxh64(s.bytes())} ${compress.xxh64(s.bytes(), seed = 0xFFFFFFFFFFFFFFF0)}")
+    }
 }
 
 // 3,851 bytes of words, written at level 19.
