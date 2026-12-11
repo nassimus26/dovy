@@ -492,3 +492,65 @@ test "a span of keys keeps its own replication factor" {
     assert cv(r.dbs[2], "R/audit/1") == "v"
     stop(r)
 }
+
+test "a replica cut off while the log is compacted catches up from a snapshot of the range" {
+    let a = cluster.join(ClusterConfig(name = "compact-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "compact-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "compact-c", seeds = [seed])).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread([], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        let dir = ".dovy-build/cluster-test-compact-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1), keepEntries = 5, compactEvery = Duration(50000000)).must())
+    }
+    assert soon { dbs.any({ it.leads(1) }) }
+    // Cut off a node that does not lead.
+    var lag = 0
+    for i in 0..2 {
+        if not dbs[i].leads(1) {
+            lag = i
+        }
+    }
+    var others = List<Int>()
+    for i in 0..2 {
+        if i != lag {
+            others.add(i)
+        }
+    }
+    let lagging = dbs[lag]
+    lagging.partition([others[0] + 1, others[1] + 1])
+    dbs[others[0]].partition([lag + 1])
+    dbs[others[1]].partition([lag + 1])
+    let before = lagging.applied(1)
+    let writer = dbs[others[0]]
+    for n in 0..<40 {
+        _ = writer.transact<Unit> { t ->
+            t.put(ck("k$n"), ck("v$n"))
+            Ok(Unit)
+        }.must()
+    }
+    assert lagging.localValue(ck("k39")) == null
+    // Let the others trim their logs past what the cut-off node has.
+    sleep(Duration(300000000))
+    lagging.partition([])
+    dbs[others[0]].partition([])
+    dbs[others[1]].partition([])
+    assert soon { (lagging.localValue(ck("k39"))?.decodeUtf8() ?? "") == "v39" }
+    assert (lagging.localValue(ck("k0"))?.decodeUtf8() ?? "") == "v0"
+    assert lagging.applied(1) > before
+    // It goes on applying new entries after the snapshot.
+    _ = writer.transact<Unit> { t ->
+        t.put(ck("after"), ck("yes"))
+        Ok(Unit)
+    }.must()
+    assert soon { (lagging.localValue(ck("after"))?.decodeUtf8() ?? "") == "yes" }
+    for i in 0..2 {
+        dbs[i].close()
+        nodes[i].close()
+    }
+}

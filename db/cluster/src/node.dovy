@@ -216,6 +216,11 @@ pub shared class ClusterDatabase(
         // splits by size.
         splitAbove: Int = 0,
         splitEvery: Duration = Duration(10000000000),
+        // Each range's log keeps `keepEntries` applied entries, trimmed
+        // every `compactEvery`; a replica that falls further behind copies
+        // the range from its leader.
+        keepEntries: Int = 10000,
+        compactEvery: Duration = Duration(30000000000),
     ): Result<ClusterDatabase, DbError> {
         let db = Database.open(dir, options)?
         let state = RangeState()
@@ -242,6 +247,18 @@ pub shared class ClusterDatabase(
         }
         node.applier.spawn {
             for c in feed {
+                if c.snapshot {
+                    // The leader compacted the entries this node lacks:
+                    // copy the range from it instead.
+                    var tries = 0
+                    while c.index > state.appliedOf(c.group) and tries < 100 {
+                        if node.copyFromLeader(c.group) != "" {
+                            sleep(Duration(50000000))
+                        }
+                        tries += 1
+                    }
+                    continue
+                }
                 if c.index > state.appliedOf(c.group) {
                     let vote = applyRangeEntry(db, c.group, c.index, c.data)
                     if vote {
@@ -262,6 +279,7 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
         on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter) }
+        node.applier.every(compactEvery) { node.compactLogs(keepEntries) }
         if splitAbove > 0 {
             node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
         }
@@ -332,6 +350,17 @@ pub shared class ClusterDatabase(
 
     // The index of the last entry of `range` this node applied.
     pub fun applied(range: Int): Int = state.appliedOf(range)
+
+    // This node's own copy of `key`, whatever its role; for tests.
+    internal fun localValue(key: Bytes): Bytes? {
+        let t = local.begin(Isolation.ReadCommitted)
+        let got = t.get(dataKey(key))
+        t.rollback()
+        let raw = got.ok() ?? return null
+        let stored = raw ?? return null
+        let s = decodeStored(stored)
+        return if s.present { s.value } else { null }
+    }
 
     // Fault injection for tests: cut this node off from `ids`.
     pub fun partition(ids: List<Int>) {
@@ -872,27 +901,57 @@ pub shared class ClusterDatabase(
     // as a member that the leader adds.
     internal fun serveReceive(r: Request): Result<Bytes, String> {
         let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a receive request")
-        let bytes = callLeader(req.range, "dovydb.snapshot", r.payload).ok() ?? return Ok("no leader".bytes())
-        let snap = binary.decode<SnapshotReply>(bytes).ok() ?? return Ok("a snapshot that does not decode".bytes())
+        let problem = copyFromLeader(req.range)
+        if problem != "" {
+            return Ok(problem.bytes())
+        }
+        service.open(req.range, [])
+        return Ok("ok".bytes())
+    }
+
+    // Replace this node's copy of range `range` by its leader's, as of
+    // one applied entry, which becomes this node's; "" when done, else why.
+    internal fun copyFromLeader(range: Int): String {
+        let bytes = callLeader(range, "dovydb.snapshot", binary.encode(SnapshotRequest(range))).ok() ?? return "no leader"
+        let snap = binary.decode<SnapshotReply>(bytes).ok() ?? return "a snapshot that does not decode"
         if snap.error != "" {
-            return Ok(snap.error.bytes())
+            return snap.error
         }
         let t = local.begin(Isolation.ReadCommitted)
+        // What this node held of the range goes first.
+        let raw = t.get(boundsKey(range)).ok() ?? null
+        let def = if raw != null { binary.decode<RangeDef>(raw).ok() } else { null }
+        if def != null {
+            for span in rangeSpans(def) {
+                for (k, _) in t.scan(span.0, span.1).ok() ?? [] {
+                    _ = t.delete(k)
+                }
+            }
+        }
         for i in 0..<snap.keys.count {
             if t.put(snap.keys[i], snap.values[i]).ok() == null {
                 t.rollback()
-                return Ok("the copy cannot be written".bytes())
+                return "the copy cannot be written"
             }
         }
         let mark = ByteBuffer()
         putFixed8(mark, snap.index)
-        _ = t.put(appliedKey(req.range), mark.toBytes())
+        _ = t.put(appliedKey(range), mark.toBytes())
         if t.commit().ok() == null {
-            return Ok("the copy cannot be written".bytes())
+            return "the copy cannot be written"
         }
-        state.setApplied(req.range, snap.index)
-        service.open(req.range, [])
-        return Ok("ok".bytes())
+        state.setApplied(range, snap.index)
+        return ""
+    }
+
+    // Keep at most `keep` applied entries in each local range's log.
+    internal fun compactLogs(keep: Int) {
+        for r in layout().rangesOf(id) {
+            let a = state.appliedOf(r.id)
+            if a > keep {
+                service.compact(r.id, a - keep)
+            }
+        }
     }
 
     // A node a range moved away from: stop its group and drop its copy.
