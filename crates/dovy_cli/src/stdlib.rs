@@ -83,6 +83,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("net.dns", "net/dns.dovy", include_str!("../../../std/net/dns.dovy")),
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
+    ("uuid", "uuid/uuid.dovy", include_str!("../../../std/uuid/uuid.dovy")),
     ("parquet", "parquet/parquet.dovy", include_str!("../../../std/parquet/parquet.dovy")),
     ("parquet", "parquet/snappy.dovy", include_str!("../../../std/parquet/snappy.dovy")),
     ("parquet", "parquet/write.dovy", include_str!("../../../std/parquet/write.dovy")),

@@ -1,0 +1,150 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `uuid` (chapter 17): UUIDs of RFC 9562, made at random (version 4) or
+// ordered by time (version 7), parsed and written in their usual form.
+//
+//     let id = Uuid.v7()                  // sorts by creation time
+//     let same = Uuid.parse(id.show())    // Uuid?
+
+import crypto
+import time.{Instant}
+
+/// A UUID: 128 bits, `high` the first 64 of them and `low` the rest.
+/// UUIDs compare as their bytes do, so version 7 ones sort by time.
+pub value Uuid(pub high: Int, pub low: Int) : Ord {
+    /// A random UUID (version 4): 122 bits from the system's secure
+    /// random source.
+    pub static fun v4(): Uuid = stamped(crypto.random(16), 4)
+
+    /// A UUID ordered by time (version 7): the Unix time in milliseconds,
+    /// then random bits. Those made by this program in the same
+    /// millisecond count up, so they sort in the order they were made.
+    pub static fun v7(): Uuid {
+        let ms = Instant.now().nanos / 1000000
+        let (at, count) = v7Clock.next(ms, crypto.random(2).readU16(0) & 0x3FF)
+        let r = crypto.random(10)
+        let out = ByteBuffer()
+        var k = 5
+        while k >= 0 {
+            out.add(u8((at >> (8 * k)) & 255))
+            k -= 1
+        }
+        out.add(u8(0x70 | ((count >> 8) & 15)))
+        out.add(u8(count & 255))
+        out.add(u8(0x80 | (r.readU8(0) & 0x3F)))
+        out.addBytes(r.slice(1, 8))
+        return fromBytes(out.toBytes()) ?? fail("16 bytes")
+    }
+
+    /// The UUID of all zeros.
+    pub static fun nil(): Uuid = Uuid(0, 0)
+
+    /// The UUID of all ones.
+    pub static fun max(): Uuid = Uuid(-1, -1)
+
+    /// The UUID written as 32 hexadecimal digits, in groups of 8, 4, 4, 4
+    /// and 12 separated by `-`, in either case, optionally in braces or
+    /// after `urn:uuid:`; null for anything else.
+    pub static fun parse(text: String): Uuid? {
+        var t = text
+        if t.startsWith("urn:uuid:") or t.startsWith("URN:UUID:") {
+            t = t.drop(9)
+        } else if t.startsWith("{") and t.endsWith("}") {
+            t = t.drop(1).take(t.charCount() - 2)
+        }
+        if t.byteCount != 36 {
+            return null
+        }
+        let digits = StringBuilder()
+        var k = 0
+        for c in t.chars() {
+            if k == 8 or k == 13 or k == 18 or k == 23 {
+                if c != '-' {
+                    return null
+                }
+            } else {
+                digits.appendChar(c)
+            }
+            k += 1
+        }
+        return fromBytes(Bytes.fromHex(digits.build()) ?? return null)
+    }
+
+    /// The UUID of 16 bytes, most significant first; null for another
+    /// count.
+    pub static fun fromBytes(b: Bytes): Uuid? {
+        if b.count != 16 {
+            return null
+        }
+        return Uuid(b.readI64(0, bigEndian = true), b.readI64(8, bigEndian = true))
+    }
+
+    /// The 16 bytes, most significant first.
+    pub fun bytes(): Bytes {
+        let out = ByteBuffer()
+        out.addI64(high, bigEndian = true)
+        out.addI64(low, bigEndian = true)
+        return out.toBytes()
+    }
+
+    /// The version: 4 for random UUIDs, 7 for those ordered by time...
+    pub get version: Int = (high >> 12) & 15
+
+    /// Whether the variant bits are those of RFC 9562 (`10`).
+    pub get isStandard: Bool = ((low >> 62) & 3) == 2
+
+    /// When a version 7 UUID was made, to the millisecond; null for other
+    /// versions.
+    pub get time: Instant? = if version == 7 { Instant(((high >> 16) & 0xFFFFFFFFFFFF) * 1000000) } else { null }
+
+    /// The usual form: lower-case digits in groups of 8, 4, 4, 4 and 12.
+    pub fun show(): String {
+        let hex = bytes().hex()
+        return "${hex.take(8)}-${hex.drop(8).take(4)}-${hex.drop(12).take(4)}-${hex.drop(16).take(4)}-${hex.drop(20)}"
+    }
+
+    override fun compare(other: Uuid): Int {
+        let a = unsigned(high, other.high)
+        return if a != 0 { a } else { unsigned(low, other.low) }
+    }
+}
+
+// Compares two Ints as unsigned 64-bit numbers.
+fun unsigned(a: Int, b: Int): Int {
+    let x = a ^ (1 << 63)
+    let y = b ^ (1 << 63)
+    return if x < y { -1 } else if x > y { 1 } else { 0 }
+}
+
+fun stamped(r: Bytes, version: Int): Uuid {
+    let out = ByteBuffer()
+    out.addBytes(r)
+    out.set(6, u8((r.readU8(6) & 15) | (version << 4)))
+    out.set(8, u8((r.readU8(8) & 0x3F) | 0x80))
+    return Uuid.fromBytes(out.toBytes()) ?? fail("16 bytes")
+}
+
+lazy let v7Clock: V7Clock = V7Clock()
+
+// The last millisecond a version 7 UUID was made in and its count, so
+// that those of one millisecond count up; when the 12 bits of the count
+// run out, the next ones take the next millisecond.
+shared class V7Clock {
+    var last = -1
+    var count = 0
+
+    internal fun next(ms: Int, start: Int): (Int, Int) {
+        if ms > last {
+            last = ms
+            count = start
+        } else {
+            count += 1
+            if count > 0xFFF {
+                last += 1
+                count = 0
+            }
+        }
+        return (last, count)
+    }
+}
