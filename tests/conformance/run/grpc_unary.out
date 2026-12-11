@@ -1,5 +1,8 @@
 placed-1 Placed [OrderLine(sku=tea, quantity=2)]
 gRPC status 3: an order needs lines — at least one
+[ana-1 Unspecified, ana-2 Shipped]
+collected [OrderLine(sku=tea, quantity=1), OrderLine(sku=milk, quantity=3)]
+[10, 20, 30]
 Err(GrpcStatus(code=12, details=HTTP status 404))
 200 application/grpc-web+proto 46
 grpc-status:0

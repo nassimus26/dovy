@@ -3,7 +3,7 @@
 
 // gRPC (chapter 24.5): a service from `import proto` served over HTTP/2 in
 // the clear, and called through its generated client, with an error
-// status and a deadline.
+// status, a deadline and streaming calls.
 
 import grpc
 import http
@@ -16,6 +16,20 @@ shared class Shop() : shop.Shop {
             return Err(grpc.GrpcStatus(grpc.INVALID_ARGUMENT, "an order needs lines — at least one"))
         }
         return Ok(shop.Order(id = "placed-${request.lines.count}", status = shop.OrderStatus.Placed, lines = request.lines))
+    }
+
+    fun watch(request: shop.Customer): Result<List<shop.Order>> =
+        Ok([shop.Order(id = "${request.name}-1"), shop.Order(id = "${request.name}-2", status = shop.OrderStatus.Shipped)])
+
+    fun collect(requests: List<shop.OrderLine>): Result<shop.Order> =
+        Ok(shop.Order(id = "collected", lines = requests))
+
+    fun echo(requests: List<shop.Test1>): Result<List<shop.Test1>> {
+        var out = List<shop.Test1>()
+        for r in requests {
+            out.add(shop.Test1(a = r.a * 10))
+        }
+        return Ok(out)
     }
 }
 
@@ -31,6 +45,19 @@ fun main(): Result<Unit, HttpError> {
     match client.place(shop.Order()) {
         Ok(o) -> print("unexpected $o")
         Err(e) -> print(e.message)
+    }
+    // Streams, as whole lists: server, client and both ways.
+    match client.watch(shop.Customer(name = "ana")) {
+        Ok(orders) -> print(orders.map { o -> "${o.id} ${o.status}" })
+        Err(e) -> print("failed: ${e.message}")
+    }
+    match client.collect([shop.OrderLine("tea", 1), shop.OrderLine("milk", 3)]) {
+        Ok(o) -> print("${o.id} ${o.lines}")
+        Err(e) -> print("failed: ${e.message}")
+    }
+    match client.echo([shop.Test1(a = 1), shop.Test1(a = 2), shop.Test1(a = 3)]) {
+        Ok(xs) -> print(xs.map { x -> x.a })
+        Err(e) -> print("failed: ${e.message}")
     }
     let missing = grpc.call("http://127.0.0.1:${server.port}", "/shop.v1.Shop/Nope", Bytes.empty())
     print(missing)

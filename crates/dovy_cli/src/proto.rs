@@ -1033,24 +1033,64 @@ fn generate(files: &[ProtoFile], target: &str) -> Result<String, String> {
                     Kind::Message(t) => t,
                     Kind::Enum(..) => return Err(format!("`{}` returns an enum", r.name)),
                 };
-                if r.input_stream || r.output_stream {
-                    methods.push_str(&format!("    // `rpc {}` streams, which is not compiled yet.\n", r.name));
-                    continue;
-                }
                 let path = format!("/{}/{}", s.full, r.name);
                 let fname = field_name(&r.name);
-                client.push_str(&format!(
-                    "    pub fun {fname}(request: {input}): Result<{output}> {{\n        let out = grpc.callOn(connection, target, \"{path}\", request.encode(), metadata, timeout)?\n        return Ok({output}.decode(out)?)\n    }}\n"
-                ));
-                routes.push_str(&format!(
-                    "\n        .route(\"POST\", \"{path}\") {{ request -> grpc.answer(request) {{ body -> Ok((service.{fname}({input}.decode(body)?)?).encode()) }} }}"
-                ));
-                let (param, ret) = (input, format!("Result<{output}>"));
+                let (ins, outs) = (r.input_stream, r.output_stream);
+                let param = if ins { format!("requests: List<{input}>") } else { format!("request: {input}") };
+                let ret = if outs { format!("Result<List<{output}>>") } else { format!("Result<{output}>") };
+                if !ins && !outs {
+                    client.push_str(&format!(
+                        "    pub fun {fname}(request: {input}): Result<{output}> {{\n        let out = grpc.callOn(connection, target, \"{path}\", request.encode(), metadata, timeout)?\n        return Ok({output}.decode(out)?)\n    }}\n"
+                    ));
+                    routes.push_str(&format!(
+                        "\n        .route(\"POST\", \"{path}\") {{ request -> grpc.answer(request) {{ body -> Ok((service.{fname}({input}.decode(body)?)?).encode()) }} }}"
+                    ));
+                } else {
+                    // Streams are whole lists until the language has `Seq`.
+                    let sent = if ins {
+                        "        var sent = List<Bytes>()\n        for r in requests {\n            sent.add(r.encode())\n        }\n".to_string()
+                    } else {
+                        "        let sent = [request.encode()]\n".to_string()
+                    };
+                    let back = if outs {
+                        "        return Ok(got)\n".to_string()
+                    } else {
+                        format!(
+                            "        if got.count != 1 {{\n            return Err(grpc.GrpcStatus(grpc.INTERNAL, \"${{got.count}} response messages to `{}`\"))\n        }}\n        return Ok(got[0])\n",
+                            r.name
+                        )
+                    };
+                    client.push_str(&format!(
+                        "    pub fun {fname}({param}): {ret} {{\n{sent}        let out = grpc.callAllOn(connection, target, \"{path}\", sent, metadata, timeout)?\n        var got = List<{output}>()\n        for b in out {{\n            got.add({output}.decode(b)?)\n        }}\n{back}    }}\n"
+                    ));
+                    let arg = if ins {
+                        format!(
+                            "var ins = List<{input}>()\n            for b in bodies {{\n                ins.add({input}.decode(b)?)\n            }}\n            "
+                        )
+                    } else {
+                        format!("let ins = {input}.decode(bodies[0])?\n            ")
+                    };
+                    let reply = if outs {
+                        format!(
+                            "var outs = List<Bytes>()\n            for o in service.{fname}(ins)? {{\n                outs.add(o.encode())\n            }}\n            Ok(outs)"
+                        )
+                    } else {
+                        format!("Ok([(service.{fname}(ins)?).encode()])")
+                    };
+                    routes.push_str(&format!(
+                        "\n        .route(\"POST\", \"{path}\") {{ request -> grpc.answerAll(request, {}) {{ bodies ->\n            {arg}{reply}\n        }} }}",
+                        !ins
+                    ));
+                }
+                let kind = match (ins, outs) {
+                    (false, false) => "",
+                    (false, true) => ", streaming its responses (a whole list until `Seq`)",
+                    (true, false) => ", streaming its requests (a whole list until `Seq`)",
+                    (true, true) => ", streaming both ways (whole lists until `Seq`)",
+                };
                 methods.push_str(&format!(
-                    "    // `rpc {}` of `{}`.\n    fun {}(request: {param}): {ret}\n",
-                    r.name,
-                    s.full,
-                    field_name(&r.name)
+                    "    // `rpc {}` of `{}`{kind}.\n    fun {fname}({param}): {ret}\n",
+                    r.name, s.full
                 ));
             }
             g.out.push_str(&format!("// The service `{}`.\npub trait {tname} {{\n{methods}}}\n\n", s.full));
