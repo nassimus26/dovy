@@ -12,7 +12,7 @@
 // - a nullable as a byte (0 for null) and the value;
 // - `List` and `Set` as a count and the items, `Map` as a count and the
 //   key and value of each entry, in their order;
-// - an enum as the index of its variant;
+// - an enum as the index of its variant, then that variant's fields;
 // - a `value` as its fields in the order they are declared.
 //
 // Only data crosses machines: a class instance has an identity that a copy
@@ -105,14 +105,17 @@ fun put<T>(x: T, out: ByteBuffer) {
     } else if T.kind == Enum {
         var index = 0
         comptime for v in T.variants {
-            comptime if v.hasFields {
-                compileError("`${T.name}` cannot cross machines: the variant `${v.name}` has fields, which are not sent yet")
-            } else {
-                if x == v.value {
-                    putCount(index, out)
+            if x.isVariant(v) {
+                putCount(index, out)
+                comptime for f in v.fields {
+                    comptime if f.type.kind == Class {
+                        compileError("`${T.name}` cannot cross machines: field `${f.name}` of `${v.name}` is a `${f.type.name}`, a class")
+                    } else {
+                        put(x.get(f), out)
+                    }
                 }
-                index += 1
             }
+            index += 1
         }
     } else if T.kind == Value or T.kind == Tuple {
         comptime for f in T.fields {
@@ -257,12 +260,14 @@ fun take<T>(r: BinaryReader): Result<T, BinaryError> {
         let index = r.count()?
         var k = 0
         comptime for v in T.variants {
-            comptime if not v.hasFields {
-                if index == k {
+            if index == k {
+                comptime if v.hasFields {
+                    return Ok(v.construct { f -> take(r)? })
+                } else {
                     return Ok(v.value)
                 }
-                k += 1
             }
+            k += 1
         }
         return Err(BinaryError("$index is not a variant of `${T.name}`"))
     } else if T.kind == Value or T.kind == Tuple {

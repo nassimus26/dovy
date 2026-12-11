@@ -1,0 +1,8 @@
+error: `Names.add` holds the lock of `Names` and `Hooks.fire` may park (Hooks.fire → `sleep`)
+  --> locks_function_values.dovy:34:9
+   |
+34 |         hooks.fire("a")
+   |         ^^^^^^^^^^^^^^^
+   |
+help: do the slow work outside the lock and call a short locked method to store the result; or mark the method `@ParksLocked` if waiting under the lock is intended
+error: could not compile `locks_function_values`: 1 error

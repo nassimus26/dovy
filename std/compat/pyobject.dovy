@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compat.py` objects (16.4): Python classes whose bases have state or
+// override each other, kept with Python's semantics, for migrated code
+// that delegation (5.4) cannot express: multiple inheritance with the C3
+// method resolution order, `super()` that follows it, attributes on
+// instances and classes, and `isinstance`. `dovy migrate --refine` turns
+// a class into a Dovy class with traits once its bases have no state.
+
+// A Python class: its name, its bases in declaration order, its methods
+// and its class attributes.
+pub class PyClass(pub name: String, pub bases: List<PyClass> = []) {
+    var methods: Map<String, (PyObject, List<dyn>) -> dyn> = [:]
+    var attributes: Map<String, dyn> = [:]
+    var order: List<PyClass> = []
+
+    // Defines (or replaces) a method.
+    pub fun def(method: String, body: (PyObject, List<dyn>) -> dyn): PyClass {
+        methods[method] = body
+        return self
+    }
+
+    // Sets a class attribute.
+    pub fun setAttribute(attribute: String, value: dyn): PyClass {
+        attributes[attribute] = value
+        return self
+    }
+
+    // The method resolution order: this class, then its bases merged by
+    // C3, as `type.__mro__`. Fails, as Python does, when the bases' orders
+    // cannot be merged.
+    pub fun mro(): List<PyClass> {
+        if order.count == 0 {
+            order = linearize(self)
+        }
+        return order
+    }
+
+    // The names in `mro()`.
+    pub fun mroNames(): List<String> = mro().map { it.name }
+
+    // The index in the MRO of the first class from `from` that defines
+    // `name`, or -1.
+    internal fun find(name: String, from: Int): Int {
+        let classes = mro()
+        var i = from
+        while i < classes.count {
+            if classes[i].methods.containsKey(name) {
+                return i
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    internal fun body(name: String): (PyObject, List<dyn>) -> dyn = methods[name] ?? fail("no method ${name}")
+
+    internal fun classAttribute(name: String): dyn? {
+        for c in mro() {
+            let v = c.attributes[name]
+            if v != null {
+                return v
+            }
+        }
+        return null
+    }
+
+    // An instance, with `__init__` called on `args` when a class of the
+    // MRO defines it.
+    pub fun new(args: List<dyn> = []): PyObject {
+        let o = PyObject(self)
+        if find("__init__", 0) >= 0 {
+            let _ = o.call("__init__", args)
+        }
+        return o
+    }
+
+    // `issubclass(self, other)`.
+    pub fun isSubclass(other: PyClass): Bool = mro().any { it === other }
+}
+
+// An instance of a `PyClass`, with its own attributes.
+pub class PyObject(pub type: PyClass) {
+    var fields: Map<String, dyn> = [:]
+
+    // `self.name`: the instance's attribute, else the class's.
+    pub fun get(name: String): dyn {
+        let own = fields[name]
+        if own != null {
+            return own
+        }
+        return type.classAttribute(name) ?? fail("AttributeError: '${type.name}' object has no attribute '${name}'")
+    }
+
+    // `self.name = value`.
+    pub fun set(name: String, value: dyn) {
+        fields[name] = value
+    }
+
+    // Whether the instance or its class has `name`, as `hasattr`.
+    pub fun has(name: String): Bool = fields.containsKey(name) or type.classAttribute(name) != null
+
+    // `self.name(*args)`, resolved along the MRO.
+    pub fun call(name: String, args: List<dyn> = []): dyn {
+        let at = type.find(name, 0)
+        if at < 0 {
+            fail("AttributeError: '${type.name}' object has no attribute '${name}'")
+        }
+        let f = type.mro()[at].body(name)
+        return f(self, args)
+    }
+
+    // `super(within, self).name(*args)`: the method after `within` in this
+    // instance's MRO, which is what Python's zero-argument `super()` in a
+    // method of `within` finds.
+    pub fun callSuper(within: PyClass, name: String, args: List<dyn> = []): dyn {
+        let classes = type.mro()
+        var at = 0
+        while at < classes.count and not (classes[at] === within) {
+            at += 1
+        }
+        let found = type.find(name, at + 1)
+        if found < 0 {
+            fail("AttributeError: 'super' object has no attribute '${name}'")
+        }
+        let f = classes[found].body(name)
+        return f(self, args)
+    }
+
+    // `isinstance(self, c)`.
+    pub fun isInstance(c: PyClass): Bool = type.isSubclass(c)
+}
+
+// C3: `c`, then the merge of its bases' orders and the list of its bases.
+fun linearize(c: PyClass): List<PyClass> {
+    var sequences: List<List<PyClass>> = []
+    for b in c.bases {
+        sequences.add(b.mro())
+    }
+    sequences.add(c.bases)
+    var out: List<PyClass> = [c]
+    while true {
+        var remaining: List<List<PyClass>> = []
+        for s in sequences {
+            if s.count > 0 {
+                remaining.add(s)
+            }
+        }
+        if remaining.count == 0 {
+            return out
+        }
+        // The first head that is in no sequence's tail.
+        var chosen = -1
+        for (i, s) in remaining.indexed() {
+            let head = s[0]
+            var inTail = false
+            for t in remaining {
+                for k in 1..<t.count {
+                    if t[k] === head {
+                        inTail = true
+                    }
+                }
+            }
+            if not inTail {
+                chosen = i
+                break
+            }
+        }
+        if chosen < 0 {
+            fail("TypeError: Cannot create a consistent method resolution order (MRO) for bases of ${c.name}")
+        }
+        let next = remaining[chosen][0]
+        out.add(next)
+        var trimmed: List<List<PyClass>> = []
+        for s in remaining {
+            trimmed.add(if s[0] === next { s.drop(1) } else { s })
+        }
+        sequences = trimmed
+    }
+    return out
+}
