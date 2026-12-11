@@ -60,24 +60,57 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // wrote, inserted or deleted a key in it since.
     pub fun scan(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> {
         var out = List<KeyValue>()
+        // Every range is asked at once, each at its leader.
+        var asks = List<ScanRequest>()
         for r in node.layout().ranges {
-            if not overlaps(r, start, end) {
-                continue
+            if overlaps(r, start, end) {
+                asks.add(ScanRequest(r.id, if compareKeys(start, r.start) > 0 { start } else { r.start }, upper(end, r.end)))
             }
-            let from = if compareKeys(start, r.start) > 0 { start } else { r.start }
-            let to = upper(end, r.end)
-            let bytes = node.callLeader(r.id, "dovydb.scan", binary.encode(ScanRequest(r.id, from, to)))?
+        }
+        let answers = Channel<ScanPart>(capacity = asks.count + 1)
+        let scope = TaskScope()
+        let cluster = node
+        for i in 0..<asks.count {
+            let ask = asks[i]
+            scope.spawn {
+                answers.send(match cluster.callLeader(ask.range, "dovydb.scan", binary.encode(ask)) {
+                    Ok(bytes) -> ScanPart(i, bytes, null)
+                    Err(e) -> ScanPart(i, Bytes.empty(), e)
+                })
+            }
+        }
+        var parts = List<Bytes?>()
+        for _ in 0..<asks.count {
+            parts.add(null)
+        }
+        var failure: DbError? = null
+        for _ in 0..<asks.count {
+            let part = answers.receive() ?? break
+            if part.error != null {
+                failure = part.error
+            }
+            parts[part.index] = part.bytes
+        }
+        scope.join()
+        scope.close()
+        let f = failure
+        if f != null {
+            return Err(f)
+        }
+        for i in 0..<asks.count {
+            let ask = asks[i]
+            let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
             let reply = binary.decode<ScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
             if reply.error != "" {
                 return Err(DbError(DbErrorKind.Io, reply.error))
             }
-            var marks = spans.remove(r.id) ?? []
-            marks.add(SpanMark(from, to, reply.at))
-            spans[r.id] = marks
-            for i in 0..<reply.keys.count {
-                let k = reply.keys[i].hex()
+            var marks = spans.remove(ask.range) ?? []
+            marks.add(SpanMark(ask.start, ask.end, reply.at))
+            spans[ask.range] = marks
+            for j in 0..<reply.keys.count {
+                let k = reply.keys[j].hex()
                 if not writes.containsKey(k) {
-                    out.add(KeyValue(reply.keys[i], reply.values[i]))
+                    out.add(KeyValue(reply.keys[j], reply.values[j]))
                 }
             }
         }
@@ -318,3 +351,6 @@ internal fun upper(a: Bytes?, b: Bytes?): Bytes? {
     let y = b ?? return x
     return if compareKeys(x, y) < 0 { x } else { y }
 }
+
+// One range's answer to a scan asked of every range at once.
+internal value ScanPart(index: Int, bytes: Bytes, error: DbError?)
