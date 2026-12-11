@@ -385,6 +385,22 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // Whether this node serves `name`.
     internal fun serves(name: String): Bool = handlers[name] != null
 
+    // Whether the work `from` asked for must stop: its node was declared
+    // lost, so the lease it ran under is over (29.4), or this node stops.
+    internal fun leaseOver(from: Node): Bool {
+        if state.isClosed() {
+            return true
+        }
+        if from.id == node.id {
+            return false
+        }
+        let m = members[from.id] ?? return false
+        return m.state == MemberState.Lost
+    }
+
+    // How often a running remote task checks its lease.
+    internal fun leaseCheck(): Duration = config.probeInterval
+
     // The time to wait for a quick question to a member.
     internal fun probeLimit(): Duration = config.probeTimeout
 
@@ -607,7 +623,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             merge(r.payload)
             Ok(table())
         }
-        handle("cluster.task") { r -> runTaskMessage(r.payload) }
+        handle("cluster.task") { r -> runLeased(self, r) }
         handle("cluster.has") { r -> Ok((if serves(r.payload.decodeUtf8() ?? "") { "yes" } else { "no" }).bytes()) }
         handle("cluster.pingReq") { r -> Ok(pingFor(r.payload.decodeUtf8() ?? "")) }
         handle("cluster.leave") { r ->
