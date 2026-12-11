@@ -26,7 +26,7 @@
 //
 // Local keys: `U/<key>` the value (8-byte version, a presence byte, the
 // bytes); `Q/i/<hex key>` a write intent; `Q/r/<hex key>/<txn>` a read
-// intent; `Q/t/<range>/<txn>` a transaction's state on its anchor; `Q/a/<range>`
+// intent; `Q/t/<range>/<txn>` a transaction's record on each range it used; `Q/a/<range>`
 // the last entry applied, written with the entry.
 
 import cluster.{Cluster, Node, Request}
@@ -66,7 +66,7 @@ internal value TableScanReply(leader: Int, served: Bool, rows: List<Row>, stats:
 
 internal value ScanReply(leader: Int, served: Bool, keys: List<Bytes>, values: List<Bytes>, at: Int, error: String = "")
 
-internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>)
+internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>, wall: Int = 0)
 
 // A range's rows as a `Kv`, read-only: the values its log applied, the
 // keys from `start` to `end` only.
@@ -103,8 +103,9 @@ internal class RangeView(internal t: Transaction, internal start: Bytes, interna
 internal value SplitEntry(at: Bytes, newId: Int)
 
 // One entry of a range's log: `kind` 1 prepare, 2 decide, 3 one phase,
-// 4 split, 5 new replicas.
-internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [])
+// 4 split, 5 new replicas, 6 forget the records of transactions decided
+// before wall time `before`.
+internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [], before: Int = 0)
 
 internal value SnapshotRequest(range: Int)
 
@@ -240,6 +241,13 @@ pub shared class ClusterDatabase(
         // looks up its transaction's outcome on the anchor and settles it:
         // a coordinator lost between prepare and decision leaves intents.
         resolveAfter: Duration = Duration(5000000000),
+        // Each range keeps a record of every transaction it saw, so a
+        // proposal sent again gets the first one's outcome and resolvers
+        // learn outcomes from anchors; records of decided transactions
+        // older than `keepRecords` are forgotten, looked at every
+        // `pruneEvery`. An intent must be settled within `keepRecords`.
+        keepRecords: Duration = Duration(3600000000000),
+        pruneEvery: Duration = Duration(60000000000),
         // A range this node leads that holds more than `splitAbove` rows is
         // split at its middle row, looked at every `splitEvery`; 0 never
         // splits by size.
@@ -346,8 +354,9 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
         on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
         on.handle("dovydb.stats") { r -> node.serveStats(r) }
-        node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter) }
+        node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter, keepRecords) }
         node.applier.every(compactEvery) { node.compactLogs(keepEntries) }
+        node.applier.every(pruneEvery) { node.pruneRecords(keepRecords) }
         if splitAbove > 0 {
             node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
         }
@@ -606,7 +615,7 @@ pub shared class ClusterDatabase(
         let got = t.get(stateKey(req.range, req.txn))
         t.rollback()
         let state = match got {
-            Ok(v) -> v?.decodeUtf8() ?? ""
+            Ok(v) -> stateIn(v) ?? ""
             Err(_) -> return Ok(binary.encode(StatusReply(id, false, "")))
         }
         return Ok(binary.encode(StatusReply(id, true, state)))
@@ -628,7 +637,7 @@ pub shared class ClusterDatabase(
         if state != "C" and state != "A" {
             return false
         }
-        let d = DecideEntry(i.txn, state == "C", range == i.anchor, [], [key])
+        let d = DecideEntry(i.txn, state == "C", range == i.anchor, [], [key], __wallNanos())
         _ = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, RangeEntry(2, decide = d)))).ok() ?? return false
         return true
     }
@@ -659,13 +668,15 @@ pub shared class ClusterDatabase(
     // Settle the intents older than `age` in the ranges this node leads:
     // the outcome is the anchor's; a transaction still pending there is
     // aborted on the anchor first, so the outcome is decided once.
-    internal fun resolve(age: Duration) {
+    internal fun resolve(age: Duration, keep: Duration = Duration(3600000000000)) {
         let now = __wallNanos()
         let t = local.begin(Isolation.ReadCommitted)
         var stale = Map<String, StaleTxn>()
         for (k, v) in t.scan("Q/i/".bytes(), upTo("Q/i/".bytes())).ok() ?? [] {
             let i = binary.decode<Intent>(v).ok() ?? continue
-            if i.anchor == 0 or now - i.wall < age.nanos {
+            // Older than the records kept, its outcome may be forgotten:
+            // left as it is rather than guessed.
+            if i.anchor == 0 or now - i.wall < age.nanos or now - i.wall > keep.nanos {
                 continue
             }
             let range = layout().rangeOf(i.change.key).id
@@ -680,7 +691,7 @@ pub shared class ClusterDatabase(
         }
         for (k, v) in t.scan("Q/r/".bytes(), upTo("Q/r/".bytes())).ok() ?? [] {
             let ri = binary.decode<ReadIntent>(v).ok() ?? continue
-            if ri.anchor == 0 or now - ri.wall < age.nanos {
+            if ri.anchor == 0 or now - ri.wall < age.nanos or now - ri.wall > keep.nanos {
                 continue
             }
             // Q/r/<hex key>/<txn>
@@ -703,7 +714,7 @@ pub shared class ClusterDatabase(
         }
         for (k, v) in t.scan("Q/s/".bytes(), upTo("Q/s/".bytes())).ok() ?? [] {
             let si = binary.decode<SpanIntent>(v).ok() ?? continue
-            if si.anchor == 0 or now - si.wall < age.nanos {
+            if si.anchor == 0 or now - si.wall < age.nanos or now - si.wall > keep.nanos {
                 continue
             }
             // Q/s/<range>/<txn>
@@ -723,8 +734,20 @@ pub shared class ClusterDatabase(
         t.rollback()
         for (_, st) in stale {
             let outcome = outcomeOf(st.txn, st.anchor) ?? continue
-            let d = DecideEntry(st.txn, outcome, st.range == st.anchor, st.reads, st.writes)
+            let d = DecideEntry(st.txn, outcome, st.range == st.anchor, st.reads, st.writes, __wallNanos())
             _ = callLeader(st.range, "dovydb.propose", binary.encode(ProposeRequest(st.range, RangeEntry(2, decide = d))))
+        }
+    }
+
+    // Have each range this node leads forget the records of transactions
+    // decided more than `keep` ago, through its log so every replica
+    // forgets the same ones.
+    internal fun pruneRecords(keep: Duration) {
+        let before = __wallNanos() - keep.nanos
+        for r in layout().rangesOf(id) {
+            if leads(r.id) {
+                _ = callLeader(r.id, "dovydb.propose", binary.encode(ProposeRequest(r.id, RangeEntry(6, before = before))))
+            }
         }
     }
 
@@ -738,7 +761,7 @@ pub shared class ClusterDatabase(
         if state == "A" {
             return false
         }
-        let abort = DecideEntry(txn, false, true, [], [])
+        let abort = DecideEntry(txn, false, true, [], [], __wallNanos())
         _ = callLeader(anchor, "dovydb.propose", binary.encode(ProposeRequest(anchor, RangeEntry(2, decide = abort)))).ok() ?? return null
         let after = statusOf(txn, anchor) ?? return null
         return after == "C"
@@ -1486,6 +1509,17 @@ internal fun spanKey(range: Int, txn: String): Bytes = "Q/s/$range/$txn".bytes()
 
 internal fun stateKey(range: Int, txn: String): Bytes = "Q/t/$range/$txn".bytes()
 
+// A transaction's record on a range: its state, P prepared, C committed or
+// A aborted, then the wall time its coordinator gave it.
+internal fun record(state: String, wall: Int): Bytes = "$state$wall".bytes()
+
+internal fun stateIn(raw: Bytes?): String? {
+    let b = raw ?? return null
+    return b.take(1).decodeUtf8()
+}
+
+internal fun wallIn(raw: Bytes): Int = raw.drop(1).decodeUtf8()?.toInt() ?? 0
+
 // Every local key that belongs to range `def`: its rows, intents, span
 // intents, transaction states and bounds, as (low, high) scans.
 internal fun rangeSpans(def: RangeDef): List<(Bytes, Bytes)> {
@@ -1630,6 +1664,16 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
         let sp = e.split ?? return Ok(false)
         return applySplit(t, range, sp, index)
     }
+    if e.kind == 6 {
+        // Forget decided transactions' records older than `before`.
+        let prefix = "Q/t/$range/".bytes()
+        for (k, v) in t.scan(prefix, upTo(prefix))? {
+            if (stateIn(v) ?? "P") != "P" and wallIn(v) < e.before {
+                t.delete(k)?
+            }
+        }
+        return Ok(true)
+    }
     if e.kind == 5 {
         let raw = t.get(boundsKey(range))? ?? return Ok(false)
         let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
@@ -1650,7 +1694,7 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
     // A proposal sent again after its answer was lost is a second entry
     // of the same transaction: it gets the first one's outcome, from the
     // range's record of the transaction, and changes nothing.
-    let seen = (t.get(stateKey(range, p.txn))?)?.decodeUtf8()
+    let seen = stateIn(t.get(stateKey(range, p.txn))?)
     if seen != null {
         // A prepare: still prepared ("P") or decided already, perhaps
         // aborted by a resolver before it arrived. A one-phase commit:
@@ -1658,14 +1702,14 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
         return Ok(seen == (if e.kind == 3 { "C" } else { "P" }))
     }
     if not (valid(t, p)?) {
-        t.put(stateKey(range, p.txn), "A".bytes())?
+        t.put(stateKey(range, p.txn), record("A", p.wall))?
         return Ok(false)
     }
     if e.kind == 3 {
         for w in p.writes {
             t.put(dataKey(w.key), encodeStored(Stored(w.value != null, w.value ?? Bytes.empty(), index)))?
         }
-        t.put(stateKey(range, p.txn), "C".bytes())?
+        t.put(stateKey(range, p.txn), record("C", p.wall))?
         return Ok(true)
     }
     for m in p.reads {
@@ -1677,7 +1721,7 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int): Res
     if not p.spans.isEmpty {
         t.put(spanKey(range, p.txn), binary.encode(SpanIntent(p.anchorRange, p.wall, p.spans)))?
     }
-    t.put(stateKey(range, p.txn), "P".bytes())?
+    t.put(stateKey(range, p.txn), record("P", p.wall))?
     return Ok(true)
 }
 
@@ -1754,11 +1798,12 @@ internal fun writeIntentOther(t: Transaction, key: Bytes, txn: String): Result<B
 internal fun decide(t: Transaction, d: DecideEntry, range: Int, index: Int): Result<Bool, DbError> {
     var commit = d.commit
     let rec = stateKey(range, d.txn)
-    let now = (t.get(rec)?)?.decodeUtf8() ?? "P"
+    let raw = t.get(rec)?
+    let now = stateIn(raw) ?? "P"
     if now == "P" {
         // Recorded on every range, so a prepare of this transaction that
         // arrives late changes nothing.
-        t.put(rec, (if d.commit { "C" } else { "A" }).bytes())?
+        t.put(rec, record(if d.commit { "C" } else { "A" }, if raw != null { wallIn(raw) } else { d.wall }))?
     } else if d.anchor {
         // Decided already: the first decision stands, and settles
         // whatever intents this entry names.

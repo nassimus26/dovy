@@ -356,7 +356,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         if ranges.count == 1 and whilePrepared == null {
             let id = ranges[0]
-            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [], spans = spans[id] ?? [])
+            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [], wall = __wallNanos(), spans = spans[id] ?? [])
             let v = vote(id, RangeEntry(3, prepare = p))?
             return if v { Ok(Unit) } else { Err(conflict()) }
         }
@@ -415,7 +415,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         decisionOrder.addAll(prepared.filter({ it != anchor }))
         for id in decisionOrder {
-            let d = DecideEntry(txn, yes, id == anchor, keysOf(rangeReads[id] ?? []), changedKeys(rangeWrites[id] ?? []))
+            let d = DecideEntry(txn, yes, id == anchor, keysOf(rangeReads[id] ?? []), changedKeys(rangeWrites[id] ?? []), wall)
             var answer = vote(id, RangeEntry(2, decide = d))
             if id == anchor and answer.ok() == null {
                 // The anchor's leader could not tell (it changed, or no
