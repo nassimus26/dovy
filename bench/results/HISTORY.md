@@ -95,3 +95,7 @@ Geometric means: C 1.25x, Rust 1.26x, Go 1.67x, Java 2.74x, JavaScript 3.92x, PH
 
 Not a run of the comparison. `words.map { it.upper() }.filter { it.startsWith("KA") }.count` is now one loop that builds no list (28.5), and a search for one byte and the ASCII case mapping take one short pass each. The word-count program at two million words, best of five: 0.385 s became 0.305 s (C: 0.20 s).
 
+## 2026-12-11, words measured again
+
+`2026-12-11-languages-linux-x64.json` with `words` alone run again in every language (`compare.py --only words --merge`), the other twelve programs as in the sixth run: Dovy 0.076 s (was 0.101 s), C 0.047 s (0.62x), Rust 0.069 s (0.92x), Go 0.062 s (0.82x). Peak memory 31.8 MiB (was 55.7), Rust 31.0, C 27.4. Geometric means: C 1.28x, Rust 1.29x, Go 1.70x. Gate: 1.55x of the C reference at two million words, target 1.50x, still missed.
+
