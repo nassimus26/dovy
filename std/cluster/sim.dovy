@@ -1,0 +1,289 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A whole cluster inside one process, over a simulated network (29.11):
+// `simulate(nodes = 5, faults = Faults(drop = 0.05, seed = 42))` starts
+// the nodes, each a `Cluster` with its own membership and entry points,
+// joined through the first. The network carries each frame a node writes
+// as one message, and the policy decides its fate from one seeded random
+// source: lost, or delivered after `delay` plus up to `jitter`, so that
+// messages also arrive out of order. `partition` cuts nodes off, `heal`
+// joins them again, `crash` stops a node without a word to the others,
+// and `restart` brings a crashed node back as a new node, since a lost
+// node is never readmitted under its old identity (29.2).
+//
+// The nodes run on the program's carriers and clocks: a run with faults
+// is shaped by its seed but not replayed exactly; the deterministic
+// scheduler and virtual clock of 19.9 come later.
+
+import sync.{ConcurrentMap}
+
+// What the simulated network does to messages: `drop` is the chance that
+// a message is lost, `delay` the time each one takes, and `jitter` the
+// most added to it at random. `seed` starts the random source.
+pub value Faults(pub drop: f64 = 0.0, pub delay: Duration = Duration(0), pub jitter: Duration = Duration(0), pub seed: Int = 1) {
+    // No faults: every message arrives at once, in order.
+    pub static fun none(): Faults = Faults()
+
+    // Messages lost one time in twenty and delayed by up to 20 ms, from
+    // `seed`.
+    pub static fun random(seed: Int): Faults = Faults(0.05, Duration(1000000), Duration(20000000), seed)
+}
+
+// The mutable side of the network: the random source and the cuts.
+internal shared class SimState(seed: Int) {
+    var random: u64 = u64(0x9e3779b97f4a7c15) ^ u64(seed & 0x7fffffffffffffff)
+    // Pairs of addresses that cannot reach each other, as "a|b".
+    var cuts: Set<String> = Set()
+    var down: Set<String> = Set()
+
+    // The next number of the random source, in [0, bound).
+    internal fun next(bound: Int): Int {
+        // xorshift64: the same sequence on every target.
+        var x = random
+        x = x ^ (x << u64(13))
+        x = x ^ (x >> u64(7))
+        x = x ^ (x << u64(17))
+        random = x
+        return Int((x >> u64(1)) % u64(bound))
+    }
+
+    internal fun cut(a: String, b: String) {
+        cuts.add("$a|$b")
+        cuts.add("$b|$a")
+    }
+
+    internal fun heal() {
+        cuts = Set()
+    }
+
+    internal fun crash(a: String) {
+        down.add(a)
+    }
+
+    internal fun reaches(a: String, b: String): Bool =
+        not down.contains(a) and not down.contains(b) and not cuts.contains("$a|$b")
+}
+
+// One direction of a simulated connection's two: what this end reads,
+// and what it writes for the other end.
+internal shared class SimPipe(inbox: Channel<Bytes>, outbox: Channel<Bytes>, net: SimNet, from: String, to: String) {
+    internal fun read(): Bytes? = inbox.receive()
+
+    // Hands a message to the network; false once the connection closed.
+    // A message the network loses still counts as written.
+    internal fun write(b: Bytes): Bool = net.carry(from, to, outbox, b)
+
+    internal fun close() {
+        inbox.close()
+        outbox.close()
+    }
+}
+
+// The network between the nodes of a simulation.
+pub shared class SimNet(pub faults: Faults) : Closeable {
+    let state: SimState = SimState(faults.seed)
+    let ports: ConcurrentMap<String, Channel<Wire>> = ConcurrentMap()
+    let scope: TaskScope = TaskScope()
+
+    // Makes `address` reachable; its connections arrive through `accept`.
+    internal fun listen(address: String) {
+        ports[address] = Channel<Wire>(1024)
+    }
+
+    internal fun unlisten(address: String) {
+        let ch = ports.remove(address) ?? return
+        ch.close()
+    }
+
+    internal fun accept(address: String): Wire? {
+        let ch = ports[address] ?? return null
+        return ch.receive()
+    }
+
+    // A connection from `from` to `to`, or null when `to` is not
+    // listening, is down or is cut off from `from`.
+    internal fun connect(from: String, to: String): Wire? {
+        if not state.reaches(from, to) {
+            return null
+        }
+        let port = ports[to] ?? return null
+        let there = Channel<Bytes>(100000)
+        let back = Channel<Bytes>(100000)
+        let mine = SimPipe(back, there, self, from, to)
+        let theirs = SimPipe(there, back, self, to, from)
+        if not port.trySend(Wire(null, theirs)) {
+            return null
+        }
+        return Wire(null, mine)
+    }
+
+    // Carries `b` from `from` to `to` through `link` by the policy: lost,
+    // or delivered after its delay. False once the link is closed.
+    internal fun carry(from: String, to: String, link: Channel<Bytes>, b: Bytes): Bool {
+        if link.isDrained {
+            return false
+        }
+        if not state.reaches(from, to) {
+            return true
+        }
+        if faults.drop > 0.0 and f64(state.next(1000000)) < faults.drop * 1000000.0 {
+            return true
+        }
+        let wait = faults.delay.nanos + (if faults.jitter.nanos > 0 { state.next(faults.jitter.nanos + 1) } else { 0 })
+        if wait == 0 {
+            return link.trySend(b)
+        }
+        scope.after(Duration(wait)) {
+            if state.reaches(from, to) {
+                _ = link.trySend(b)
+            }
+        }
+        return true
+    }
+
+    // Cuts `a` off from `b`, both ways.
+    pub fun cut(a: Node, b: Node) {
+        state.cut(address(a), address(b))
+    }
+
+    // Removes every cut.
+    pub fun heal() {
+        state.heal()
+    }
+
+    internal fun down(a: Node) {
+        state.crash(address(a))
+    }
+
+    pub fun close() {
+        scope.close()
+        for ch in ports.values {
+            ch.close()
+        }
+        ports.clear()
+    }
+}
+
+fun address(n: Node): String = "${n.host}:${n.port}"
+
+// A cluster in this process: `size` nodes over one simulated network.
+pub shared class Simulation(pub net: SimNet, config: ClusterConfig) : Closeable {
+    let handles: ConcurrentMap<Int, Cluster> = ConcurrentMap()
+    let counter: SimState = SimState(1)
+
+    // The running node at `index`, or null after a crash.
+    pub fun at(index: Int): Cluster? = handles[index]
+
+    // The running nodes, by index.
+    pub fun running(): List<Cluster> {
+        var out: List<Cluster> = []
+        for i in handles.keys.sorted() {
+            out.add(handles[i] ?? continue)
+        }
+        return out
+    }
+
+    // Cuts the node at `index` off from every other node.
+    pub fun isolate(index: Int) {
+        let me = handles[index] ?? return
+        for other in handles.values {
+            if other.node.id != me.node.id {
+                net.cut(me.node, other.node)
+            }
+        }
+    }
+
+    // Splits the nodes into two sides that cannot reach each other.
+    pub fun partition(side: List<Int>) {
+        for i in handles.keys {
+            if not side.contains(i) {
+                continue
+            }
+            let a = handles[i] ?? continue
+            for j in handles.keys {
+                if side.contains(j) {
+                    continue
+                }
+                let b = handles[j] ?? continue
+                net.cut(a.node, b.node)
+            }
+        }
+    }
+
+    // Joins every side again. Nodes declared lost meanwhile stay lost.
+    pub fun heal() {
+        net.heal()
+    }
+
+    // Stops the node at `index` at once: it sends nothing more, and the
+    // others find out by failure detection.
+    pub fun crash(index: Int) {
+        let c = handles.remove(index) ?? return
+        net.down(c.node)
+        c.stop(false)
+    }
+
+    // Starts a new node in place of the crashed one at `index`, joined
+    // through a running node.
+    pub fun restart(index: Int): Result<Cluster, ClusterError> {
+        if handles[index] != null {
+            return Err(ClusterError("node $index is running"))
+        }
+        let seeds = running().take(1).map { address(it.node) }
+        let c = start(index, seeds)?
+        handles[index] = c
+        return Ok(c)
+    }
+
+    internal fun start(index: Int, seeds: List<String>): Result<Cluster, ClusterError> {
+        // A new port for each node started, so a restarted node is a new
+        // node, with a new address.
+        let port = counter.next(1000000000)
+        let name = "n$index"
+        let node = Node("$name-$port", "sim", port, config.labels)
+        let at = address(node)
+        net.listen(at)
+        let c = Cluster(node, ClusterConfig(name, "sim", port, seeds, config.labels, config.probeInterval, config.probeTimeout, config.suspectTimeout, config.callTimeout), Port(null, net, at))
+        c.start()
+        if not c.contactSeeds() {
+            c.close()
+            return Err(ClusterError("no seed answered: ${seeds.join(", ")}"))
+        }
+        return Ok(c)
+    }
+
+    internal fun add(index: Int, c: Cluster) {
+        handles[index] = c
+    }
+
+    // Stops every node, then the network.
+    pub fun close() {
+        for c in running() {
+            c.close()
+        }
+        handles.clear()
+        net.close()
+    }
+}
+
+// Starts `nodes` nodes over a simulated network with `faults`, each
+// joined through the first; `config` gives their labels and timing.
+pub fun simulate(nodes: Int, faults: Faults = Faults(), config: ClusterConfig = ClusterConfig()): Result<Simulation, ClusterError> {
+    let sim = Simulation(SimNet(faults), config)
+    var seeds: List<String> = []
+    for i in 0..<nodes {
+        let c = match sim.start(i, seeds) {
+            Ok(c) -> c
+            Err(e) -> {
+                sim.close()
+                return Err(e)
+            }
+        }
+        sim.add(i, c)
+        if seeds.isEmpty {
+            seeds = [address(c.node)]
+        }
+    }
+    return Ok(sim)
+}
