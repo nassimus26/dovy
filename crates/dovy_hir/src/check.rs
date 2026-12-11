@@ -5095,11 +5095,18 @@ impl<'a> BodyCk<'a> {
     ) -> ExprId {
         let adt_name = self.cx.hir.adts[adt.0 as usize].name.clone();
         let given = crate::collect::type_args(base).unwrap_or_default();
-        let targs: Vec<Ty> = match self.cx.auto_lanes(self.file, adt, &given, self.self_adt) {
+        let mut targs: Vec<Ty> = match self.cx.auto_lanes(self.file, adt, &given, self.self_adt) {
             Some(t) => t,
             None => given.iter().map(|t| self.cx.resolve_targ(self.file, t, self.self_adt)).collect(),
         };
-        let want = self.cx.hir.adts[adt.0 as usize].generics.len();
+        let generics = self.cx.hir.adts[adt.0 as usize].generics.clone();
+        let want = generics.len();
+        // Parameters left out take their defaults: `Seq<Int>.empty()`.
+        while targs.len() < want
+            && let Some(d) = self.cx.param_default(generics[targs.len()])
+        {
+            targs.push(d);
+        }
         let trange = child(base, TYPE_ARGS).map_or(base.text_range(), |t| t.text_range());
         if targs.len() != want {
             let s = if want == 1 { "" } else { "s" };
@@ -5434,6 +5441,14 @@ impl<'a> BodyCk<'a> {
                 format!("`{fname}` changes `{name}` in place, so `{name}` cannot also be passed `inout` to it"),
                 "copy the argument into a `var` first",
             );
+        }
+        // A type parameter nothing in the call tells, such as the error type
+        // of `Seq.of(...)`, takes its default.
+        while let Some(p) = inf.unsolved()
+            && let Some(d) = self.cx.hir.params[p.0 as usize].default
+            && !inf.open(&self.cx.hir, d)
+        {
+            inf.set(p, d);
         }
         if let Some(p) = inf.unsolved() {
             let pname = self.cx.hir.params[p.0 as usize].name.clone();
