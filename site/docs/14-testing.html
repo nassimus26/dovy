@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Testing · Dovy documentation</title>
-<meta name="description" content="Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested.">
+<meta name="description" content="Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.">
 <link rel="canonical" href="https://dovy.cc/docs/14-testing.html">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Testing">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Testing · Dovy documentation">
-<meta property="og:description" content="Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested.">
+<meta property="og:description" content="Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.">
 <meta property="og:url" content="https://dovy.cc/docs/14-testing.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -21,7 +21,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Testing",
-  "description": "Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested.",
+  "description": "Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.",
   "url": "https://dovy.cc/docs/14-testing.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -100,38 +100,185 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Testing</h1>
-<p class="hero-lead">Tests are part of the language: a <code>test</code> block sits next to the code it checks, and <code>dovy test</code> finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested.</p>
+<p class="hero-lead">Tests are part of the language: a <code>test</code> block sits next to the code it checks, and <code>dovy test</code> finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.</p>
 </header>
-<h2 id="writing-tests">Writing tests</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">pub fun discounted(cents: Int, percent: Int): Int = cents - cents * percent / 100
-
-test "a discount takes a percentage off" {
-    assert discounted(1000, 15) == 850
-    assert discounted(0, 50) == 0
-}
-
-@Timeout(30ms)
-@Tag("slow")
-test "answers quickly" {
-    assert lookup("ada") == 5
-}
-
-@Ignore("waiting for the new tax rules")
-test "VAT on books" {
-    assert false
-}</code></pre></div>
-<p>Tests live in three places, and none of them is part of a normal build:</p>
+<p>This guide walks through a small project with its tests, then covers assertions, the test runner, line coverage, time you control, concurrent code, services and clusters, and the habits that keep a test suite fast and trustworthy. The project and its commands below are part of the compiler's test suite: each <code>dovy</code> command prints what is shown.</p>
+<h2 id="tests-next-to-the-code">Tests next to the code</h2>
+<p>A project's tests live in three places, and none of them is part of a normal build:</p>
 <ul>
-<li><code>test</code> blocks in any source file;</li>
-<li>files whose names end in <code>_test.dovy</code>;</li>
-<li>the <code>tests/</code> directory of the project, for tests that use the package from outside.</li>
+<li><code>test "name" { }</code> blocks in any source file, next to the code they check;</li>
+<li>files whose names end in <code>_test.dovy</code>, for longer tests of the same package;</li>
+<li>the <code>tests/</code> directory of the project, for tests that use the package from outside, through its public API only.</li>
 </ul>
-<p>When <code>assert a == b</code> fails, the message shows the expression and both sides.</p>
-<h2 id="running-them">Running them</h2>
+<p>Here is a package that keeps stock levels, with its tests beside it. <code>Stock</code> is a <code>shared class</code>, so the last test can hammer it from eight fibers at once:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/stock/stock.dovy</em></div><pre><code class="dovy">
+pub value Item(pub sku: String, pub count: Int)
+
+pub enum StockError { Unknown(sku: String), Short(sku: String, missing: Int) }
+
+pub shared class Stock {
+    var levels: Map&lt;String, Int&gt; = [:]
+
+    pub fun add(sku: String, n: Int) {
+        levels[sku] = (levels[sku] ?? 0) + n
+    }
+
+    pub fun reserve(sku: String, n: Int): Result&lt;Int, StockError&gt; {
+        let have = levels[sku] ?? return Err(StockError.Unknown(sku))
+        if have &lt; n {
+            return Err(StockError.Short(sku, n - have))
+        }
+        levels[sku] = have - n
+        return Ok(have - n)
+    }
+
+    pub fun level(sku: String): Int = levels[sku] ?? 0
+}
+
+pub fun restockNeeded(count: Int, minimum: Int): Int = if count &gt;= minimum { 0 } else { minimum * 2 - count }
+
+test "reserving takes from the level" {
+    let s = Stock()
+    s.add("pen", 10)
+    assert s.reserve("pen", 3) == Ok(7)
+    assert s.level("pen") == 7
+}
+
+test "reserving more than the level fails and changes nothing" {
+    let s = Stock()
+    s.add("pen", 2)
+    assert s.reserve("pen", 5) == Err(StockError.Short("pen", 3))
+    assert s.reserve("ink", 1) == Err(StockError.Unknown("ink"))
+    assert s.level("pen") == 2
+}
+
+test "restocking, case by case" {
+    let cases = [(10, 5, 0), (5, 5, 0), (4, 5, 6), (0, 5, 10)]
+    for (count, minimum, expected) in cases {
+        assert restockNeeded(count, minimum) == expected
+    }
+}
+
+test "many fibers reserving never oversell" {
+    let s = Stock()
+    s.add("pen", 100)
+    var tasks: List&lt;Task&lt;Int&gt;&gt; = []
+    for i in 0..&lt;8 {
+        tasks.add(async {
+            var got = 0
+            for j in 0..&lt;20 {
+                if s.reserve("pen", 1).ok() != null {
+                    got += 1
+                }
+            }
+            got
+        })
+    }
+    var total = 0
+    for t in tasks {
+        total += await t
+    }
+    assert total == 100
+    assert s.level("pen") == 0
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import stock.{Stock}
+
+fun main() {
+    let s = Stock()
+    s.add("pen", 10)
+    print(s.reserve("pen", 4))
+    print(s.reserve("pen", 9))
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy run</span>
+Ok(6)
+Err(Short(sku=pen, missing=3))</div></div>
+<p>What the tests show:</p>
+<ul>
+<li><strong><code>assert</code> takes any condition.</strong> When it fails, the report shows the expression and, for <code>==</code>, both sides.</li>
+<li><strong>Results and enums compare with <code>==</code></strong>, so a test states the exact error it expects: <code>Err(StockError.Short("pen", 3))</code>, not just "some error".</li>
+<li><strong>Table tests are loops.</strong> The cases are data, a tuple per case, and the failure report says which assertion failed with which values.</li>
+<li><strong>Concurrent tests count, they do not watch.</strong> The last test does not try to observe an interleaving; it checks the invariant that must hold under every interleaving: 100 pens, never more reserved.</li>
+</ul>
+<h2 id="time-you-control">Time you control</h2>
+<p>Code that reads the clock or sleeps is hard to test against a real clock: the test is slow, and it fails when the machine is busy. Inside <code>TestClock().run { }</code>, <code>sleep</code>, <code>timeout</code>, <code>Instant.now()</code>, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test calls <code>clock.advance(d)</code>. Fifteen minutes pass in microseconds, and every run does the same thing. The second file of the package holds stock for a customer and lets the hold lapse; its first version also has a test with a wrong expectation:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/stock/holds.dovy</em></div><pre><code class="dovy">// A hold keeps stock aside for a customer, and lapses after 15 minutes.
+import time.{Instant}
+
+pub shared class Holds {
+    var until: Map&lt;String, Instant&gt; = [:]
+
+    pub fun hold(customer: String) {
+        until[customer] = Instant.now() + 15min
+    }
+
+    pub fun active(customer: String): Bool {
+        let end = until[customer] ?? return false
+        return Instant.now() &lt; end
+    }
+}
+
+test "a hold lapses after 15 minutes" {
+    let clock = TestClock()
+    clock.run {
+        let holds = Holds()
+        holds.hold("ada")
+        clock.advance(14min)
+        assert holds.active("ada")
+        clock.advance(1min)
+        assert not holds.active("ada")
+    }
+}
+
+test "a wrong expectation, to see the report" {
+    assert restockNeeded(4, 5) == 5
+}</code></pre></div>
+<p><code>dovy test</code> runs every test of the project, one per core, and reports each failure with the assertion, both sides and the line:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">FAIL test "a wrong expectation, to see the report" (src/stock/holds.dovy, 0 ms)
+  assertion failed: restockNeeded(4, 5) == 5
+    left:  6
+    right: 5
+    at test "a wrong expectation, to see the report"  src/stock/holds.dovy:31
+
+test result: FAILED. 5 passed, 1 failed; 0.01 s</code></pre></div>
+<p>The expectation was wrong (4 below a minimum of 5 needs 6 to reach twice the minimum), so the test goes, and the run is green:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/stock/holds.dovy</em></div><pre><code class="dovy">// A hold keeps stock aside for a customer, and lapses after 15 minutes.
+import time.{Instant}
+
+pub shared class Holds {
+    var until: Map&lt;String, Instant&gt; = [:]
+
+    pub fun hold(customer: String) {
+        until[customer] = Instant.now() + 15min
+    }
+
+    pub fun active(customer: String): Bool {
+        let end = until[customer] ?? return false
+        return Instant.now() &lt; end
+    }
+}
+
+test "a hold lapses after 15 minutes" {
+    let clock = TestClock()
+    clock.run {
+        let holds = Holds()
+        holds.hold("ada")
+        clock.advance(14min)
+        assert holds.active("ada")
+        clock.advance(1min)
+        assert not holds.active("ada")
+    }
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test</span>
+test result: ok. 5 passed, 0 failed</div></div>
+<h2 id="running-a-subset">Running a subset</h2>
+<p>A name on the command line runs the tests whose names contain it, which is how an editor runs the test under the cursor:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test lapses</span>
+test result: ok. 1 passed, 0 failed, 4 filtered out</div></div>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td>---|---</td></tr>
 <tr><td><code>dovy test</code></td><td>Runs every test, in parallel, one per core</td></tr>
+<tr><td><code>dovy test &lt;text&gt;</code></td><td>Only the tests whose names contain the text</td></tr>
 <tr><td><code>dovy test --fail-fast</code></td><td>Stops at the first failure</td></tr>
 <tr><td><code>dovy test --jobs 2</code></td><td>Runs at most two tests at once</td></tr>
 <tr><td><code>dovy test --tag slow</code> / <code>--skip-tag slow</code></td><td>Only, or all but, the tests with a tag</td></tr>
@@ -139,23 +286,59 @@ test "VAT on books" {
 <tr><td><code>dovy test --release</code></td><td>Runs the tests against the optimized build</td></tr>
 <tr><td><code>dovy test --coverage</code></td><td>Measures line coverage and writes <code>target/test/lcov.info</code></td></tr>
 <tr><td><code>dovy test --coverage-min 80</code></td><td>Fails when coverage is below 80%</td></tr>
+<tr><td><code>dovy test --race</code></td><td>Runs each test as a deterministic simulation under 20 schedules (or <code>--race 100</code>)</td></tr>
+<tr><td><code>dovy test --schedule &lt;seed&gt;</code></td><td>Replays the one schedule a <code>--race</code> failure named</td></tr>
 <tr><td><code>dovy test --format teamcity</code></td><td>Reports in the format IDE test trees read</td></tr>
 </table></div>
-<p><code>@Serial</code> runs a test alone, after the parallel ones, and <code>@Timeout</code> sets its time limit (60 seconds by default).</p>
-<h2 id="time-disks-and-clusters-you-control">Time, disks and clusters you control</h2>
-<p>Code that sleeps, waits, retries or schedules is hard to test against a real clock. Inside <code>TestClock().run { }</code>, <code>sleep</code>, <code>timeout</code>, <code>Instant.now()</code>, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test advances it: hours pass in milliseconds, and every run does the same thing.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let clock = TestClock()
-clock.run {
-    let job = async {
-        sleep(3h)
-        "done"
-    }
-    clock.advance(3h)
-    assert await job == "done"
+<p>Annotations on a test change how it runs:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Timeout(30ms)          // the default limit is 60 seconds
+@Tag("slow")            // selected with --tag, skipped with --skip-tag
+test "answers quickly" {
+    assert lookup("ada") == 5
+}
+
+@Serial                 // runs alone, after the parallel tests
+test "rebuilds the shared index" { ... }
+
+@Ignore("waiting for the new tax rules")
+test "VAT on books" {
+    assert false
 }</code></pre></div>
-<p>The <code>fs</code> package has a simulated disk that can lose what was not synced, and <code>cluster.simulate(nodes = 5)</code> runs a whole cluster inside one process over a simulated network that loses, delays and cuts messages, deterministically from a seed. See <a href="16-distributed-systems.html">Distributed systems</a>.</p>
-<h2 id="testing-services">Testing services</h2>
-<p>A controller's router answers requests without a network (<code>router.handle(Request("GET", "/todos"))</code>), <code>sql.memory()</code> gives a database for tests, and dependency injection replaces a component for one test. The <a href="10-web-services.html">web services</a> and <a href="12-data-and-repositories.html">data</a> guides show both.</p>
+<h2 id="coverage">Coverage</h2>
+<p><code>dovy test --coverage</code> records which lines of the project's own files the tests ran (tests themselves are not counted), prints the share per file with the lines not run, and writes <code>target/test/lcov.info</code> for editors and CI services:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test --coverage</span>
+test result: ok. 5 passed, 0 failed
+
+coverage: 73.3% of lines (11 of 15)
+  src/main.dovy           0.0%  not run: 5-8
+  src/stock/holds.dovy  100.0%
+  src/stock/stock.dovy  100.0%</div></div>
+<p><code>main</code> is not run by the tests, which is expected: it is checked by running the program. <code>--coverage-min 80</code> makes CI fail when coverage drops below a threshold. Coverage says what was not tested; it does not say that what ran was checked, so read it as a list of places to look at, not as a score.</p>
+<h2 id="concurrent-code">Concurrent code</h2>
+<p>A test of concurrent code can pass a thousand times and fail on the thousand-and-first, because the interleaving changed. Dovy gives three tools:</p>
+<ul>
+<li><strong>Assert invariants, not interleavings</strong>, as the oversell test does. Totals, counts and sorted results are the same under every schedule.</li>
+<li><strong><code>dovy test --race</code></strong> runs each test as a deterministic simulation under many schedules: every fiber on one carrier, a virtual clock, and a seed that picks which ready fiber runs next. A failure prints its seed:</li>
+</ul>
+<div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test --race</span>
+test result: ok. 5 passed, 0 failed</div></div>
+<ul>
+<li><strong><code>dovy test --schedule &lt;seed&gt;</code></strong> replays exactly the interleaving that failed, as many times as debugging takes. In code, <code>deterministic(seed, explore = true) { }</code> does the same for one block (<a href="09-concurrency.html#testing-concurrent-code">concurrency guide</a>).</li>
+</ul>
+<h2 id="services-databases-and-clusters">Services, databases and clusters</h2>
+<div class="table"><table>
+<tr><th>To test</th><th>Use</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td>HTTP handlers and controllers</td><td><code>router.handle(Request("GET", "/todos"))</code> answers without a network (<a href="10-web-services.html">Web services</a>)</td></tr>
+<tr><td>Repositories and SQL</td><td><code>sql.memory()</code> gives an in-memory database with the same SQL (<a href="12-data-and-repositories.html">Data and repositories</a>)</td></tr>
+<tr><td>Components with dependencies</td><td>Dependency injection profiles replace a component for a test (<a href="11-application-services.html">Application services</a>)</td></tr>
+<tr><td>Code that writes files and must survive a crash</td><td><code>fs.SimDisk</code>, which keeps only what was synced when the test "crashes" it</td></tr>
+<tr><td>A cluster</td><td><code>cluster.simulate(nodes = 5, faults = ...)</code> in one process, deterministic under a seed (<a href="16-distributed-systems.html#testing-a-cluster">Distributed systems</a>)</td></tr>
+<tr><td>Time</td><td><code>TestClock</code>, as above</td></tr>
+</table></div>
+<p>Mocks, spies and stubs generated by the compiler (<code>mock&lt;PaymentGateway&gt;()</code>), property tests, snapshot tests and benchmarks in <code>bench</code> blocks are specified in <a href="https://github.com/nassimus26/dovy/blob/main/spec/19-testing.md">chapter 19 of the specification</a> and arrive next. Until then, a small hand-written implementation of a trait is the fake: a test passes <code>FakeGateway()</code> where the code takes <code>any PaymentGateway</code>.</p>
+<h2 id="habits-that-keep-a-suite-fast-and-trustworthy">Habits that keep a suite fast and trustworthy</h2>
+<p>1. <strong>One behaviour per test, named as a sentence.</strong> "reserving more than the level fails and changes nothing" says what broke when it fails. 2. <strong>Exact expectations.</strong> Compare whole values and exact errors; <code>assert r.ok() == null</code> hides the wrong error. 3. <strong>No real time.</strong> Use <code>TestClock</code> instead of <code>sleep</code> in tests; a test that waits a second is a suite that waits minutes. 4. <strong>No shared state between tests.</strong> Tests run in parallel; each builds what it needs. Mark the rare exception <code>@Serial</code>. 5. <strong>No network in unit tests.</strong> Routers, memory databases and simulated clusters answer in-process; keep real services for a few tagged integration tests. 6. <strong>Race-check concurrent code</strong> with <code>--race</code> in CI, and keep the seed of any failure as a regression test. 7. <strong>Run on every change.</strong> <code>dovy test --changed</code> while working, the full suite with <code>--coverage-min</code> in CI, and <code>dovy fmt --check</code> beside it.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -164,10 +347,13 @@ clock.run {
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
-<li><a href="#writing-tests">Writing tests</a></li>
-<li><a href="#running-them">Running them</a></li>
-<li><a href="#time-disks-and-clusters-you-control">Time, disks and clusters you control</a></li>
-<li><a href="#testing-services">Testing services</a></li>
+<li><a href="#tests-next-to-the-code">Tests next to the code</a></li>
+<li><a href="#time-you-control">Time you control</a></li>
+<li><a href="#running-a-subset">Running a subset</a></li>
+<li><a href="#coverage">Coverage</a></li>
+<li><a href="#concurrent-code">Concurrent code</a></li>
+<li><a href="#services-databases-and-clusters">Services, databases and clusters</a></li>
+<li><a href="#habits-that-keep-a-suite-fast-and-trustworthy">Habits that keep a suite fast and trustworthy</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

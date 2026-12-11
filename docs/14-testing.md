@@ -1,42 +1,220 @@
 # Testing
 
-Tests are part of the language: a `test` block sits next to the code it checks, and `dovy test` finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested.
+Tests are part of the language: a `test` block sits next to the code it checks, and `dovy test` finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested, and none of it is part of a normal build.
 
-## Writing tests
+This guide walks through a small project with its tests, then covers assertions, the test runner, line coverage, time you control, concurrent code, services and clusters, and the habits that keep a test suite fast and trustworthy. The project and its commands below are part of the compiler's test suite: each `dovy` command prints what is shown.
 
-```kotlin dovy preview
-pub fun discounted(cents: Int, percent: Int): Int = cents - cents * percent / 100
+## Tests next to the code
 
-test "a discount takes a percentage off" {
-    assert discounted(1000, 15) == 850
-    assert discounted(0, 50) == 0
+A project's tests live in three places, and none of them is part of a normal build:
+
+- `test "name" { }` blocks in any source file, next to the code they check;
+- files whose names end in `_test.dovy`, for longer tests of the same package;
+- the `tests/` directory of the project, for tests that use the package from outside, through its public API only.
+
+Here is a package that keeps stock levels, with its tests beside it. `Stock` is a `shared class`, so the last test can hammer it from eight fibers at once:
+
+```kotlin dovy
+// file: shop/src/stock/stock.dovy
+
+pub value Item(pub sku: String, pub count: Int)
+
+pub enum StockError { Unknown(sku: String), Short(sku: String, missing: Int) }
+
+pub shared class Stock {
+    var levels: Map<String, Int> = [:]
+
+    pub fun add(sku: String, n: Int) {
+        levels[sku] = (levels[sku] ?? 0) + n
+    }
+
+    pub fun reserve(sku: String, n: Int): Result<Int, StockError> {
+        let have = levels[sku] ?? return Err(StockError.Unknown(sku))
+        if have < n {
+            return Err(StockError.Short(sku, n - have))
+        }
+        levels[sku] = have - n
+        return Ok(have - n)
+    }
+
+    pub fun level(sku: String): Int = levels[sku] ?? 0
 }
 
-@Timeout(30ms)
-@Tag("slow")
-test "answers quickly" {
-    assert lookup("ada") == 5
+pub fun restockNeeded(count: Int, minimum: Int): Int = if count >= minimum { 0 } else { minimum * 2 - count }
+
+test "reserving takes from the level" {
+    let s = Stock()
+    s.add("pen", 10)
+    assert s.reserve("pen", 3) == Ok(7)
+    assert s.level("pen") == 7
 }
 
-@Ignore("waiting for the new tax rules")
-test "VAT on books" {
-    assert false
+test "reserving more than the level fails and changes nothing" {
+    let s = Stock()
+    s.add("pen", 2)
+    assert s.reserve("pen", 5) == Err(StockError.Short("pen", 3))
+    assert s.reserve("ink", 1) == Err(StockError.Unknown("ink"))
+    assert s.level("pen") == 2
+}
+
+test "restocking, case by case" {
+    let cases = [(10, 5, 0), (5, 5, 0), (4, 5, 6), (0, 5, 10)]
+    for (count, minimum, expected) in cases {
+        assert restockNeeded(count, minimum) == expected
+    }
+}
+
+test "many fibers reserving never oversell" {
+    let s = Stock()
+    s.add("pen", 100)
+    var tasks: List<Task<Int>> = []
+    for i in 0..<8 {
+        tasks.add(async {
+            var got = 0
+            for j in 0..<20 {
+                if s.reserve("pen", 1).ok() != null {
+                    got += 1
+                }
+            }
+            got
+        })
+    }
+    var total = 0
+    for t in tasks {
+        total += await t
+    }
+    assert total == 100
+    assert s.level("pen") == 0
 }
 ```
 
-Tests live in three places, and none of them is part of a normal build:
+```kotlin dovy
+// file: shop/src/main.dovy
+import stock.{Stock}
 
-- `test` blocks in any source file;
-- files whose names end in `_test.dovy`;
-- the `tests/` directory of the project, for tests that use the package from outside.
+fun main() {
+    let s = Stock()
+    s.add("pen", 10)
+    print(s.reserve("pen", 4))
+    print(s.reserve("pen", 9))
+}
+```
 
-When `assert a == b` fails, the message shows the expression and both sides.
+```text
+shop$ dovy run
+Ok(6)
+Err(Short(sku=pen, missing=3))
+```
 
-## Running them
+What the tests show:
+
+- **`assert` takes any condition.** When it fails, the report shows the expression and, for `==`, both sides.
+- **Results and enums compare with `==`**, so a test states the exact error it expects: `Err(StockError.Short("pen", 3))`, not just "some error".
+- **Table tests are loops.** The cases are data, a tuple per case, and the failure report says which assertion failed with which values.
+- **Concurrent tests count, they do not watch.** The last test does not try to observe an interleaving; it checks the invariant that must hold under every interleaving: 100 pens, never more reserved.
+
+## Time you control
+
+Code that reads the clock or sleeps is hard to test against a real clock: the test is slow, and it fails when the machine is busy. Inside `TestClock().run { }`, `sleep`, `timeout`, `Instant.now()`, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test calls `clock.advance(d)`. Fifteen minutes pass in microseconds, and every run does the same thing. The second file of the package holds stock for a customer and lets the hold lapse; its first version also has a test with a wrong expectation:
+
+```kotlin dovy
+// file: shop/src/stock/holds.dovy
+// A hold keeps stock aside for a customer, and lapses after 15 minutes.
+import time.{Instant}
+
+pub shared class Holds {
+    var until: Map<String, Instant> = [:]
+
+    pub fun hold(customer: String) {
+        until[customer] = Instant.now() + 15min
+    }
+
+    pub fun active(customer: String): Bool {
+        let end = until[customer] ?? return false
+        return Instant.now() < end
+    }
+}
+
+test "a hold lapses after 15 minutes" {
+    let clock = TestClock()
+    clock.run {
+        let holds = Holds()
+        holds.hold("ada")
+        clock.advance(14min)
+        assert holds.active("ada")
+        clock.advance(1min)
+        assert not holds.active("ada")
+    }
+}
+
+test "a wrong expectation, to see the report" {
+    assert restockNeeded(4, 5) == 5
+}
+```
+
+`dovy test` runs every test of the project, one per core, and reports each failure with the assertion, both sides and the line:
+
+```text
+FAIL test "a wrong expectation, to see the report" (src/stock/holds.dovy, 0 ms)
+  assertion failed: restockNeeded(4, 5) == 5
+    left:  6
+    right: 5
+    at test "a wrong expectation, to see the report"  src/stock/holds.dovy:31
+
+test result: FAILED. 5 passed, 1 failed; 0.01 s
+```
+
+The expectation was wrong (4 below a minimum of 5 needs 6 to reach twice the minimum), so the test goes, and the run is green:
+
+```kotlin dovy
+// file: shop/src/stock/holds.dovy
+// A hold keeps stock aside for a customer, and lapses after 15 minutes.
+import time.{Instant}
+
+pub shared class Holds {
+    var until: Map<String, Instant> = [:]
+
+    pub fun hold(customer: String) {
+        until[customer] = Instant.now() + 15min
+    }
+
+    pub fun active(customer: String): Bool {
+        let end = until[customer] ?? return false
+        return Instant.now() < end
+    }
+}
+
+test "a hold lapses after 15 minutes" {
+    let clock = TestClock()
+    clock.run {
+        let holds = Holds()
+        holds.hold("ada")
+        clock.advance(14min)
+        assert holds.active("ada")
+        clock.advance(1min)
+        assert not holds.active("ada")
+    }
+}
+```
+
+```text
+shop$ dovy test
+test result: ok. 5 passed, 0 failed
+```
+
+## Running a subset
+
+A name on the command line runs the tests whose names contain it, which is how an editor runs the test under the cursor:
+
+```text
+shop$ dovy test lapses
+test result: ok. 1 passed, 0 failed, 4 filtered out
+```
 
 | Command | What it does |
 |---|---|
 | `dovy test` | Runs every test, in parallel, one per core |
+| `dovy test <text>` | Only the tests whose names contain the text |
 | `dovy test --fail-fast` | Stops at the first failure |
 | `dovy test --jobs 2` | Runs at most two tests at once |
 | `dovy test --tag slow` / `--skip-tag slow` | Only, or all but, the tests with a tag |
@@ -44,31 +222,80 @@ When `assert a == b` fails, the message shows the expression and both sides.
 | `dovy test --release` | Runs the tests against the optimized build |
 | `dovy test --coverage` | Measures line coverage and writes `target/test/lcov.info` |
 | `dovy test --coverage-min 80` | Fails when coverage is below 80% |
+| `dovy test --race` | Runs each test as a deterministic simulation under 20 schedules (or `--race 100`) |
+| `dovy test --schedule <seed>` | Replays the one schedule a `--race` failure named |
 | `dovy test --format teamcity` | Reports in the format IDE test trees read |
 
-`@Serial` runs a test alone, after the parallel ones, and `@Timeout` sets its time limit (60 seconds by default).
-
-## Time, disks and clusters you control
-
-Code that sleeps, waits, retries or schedules is hard to test against a real clock. Inside `TestClock().run { }`, `sleep`, `timeout`, `Instant.now()`, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test advances it: hours pass in milliseconds, and every run does the same thing.
+Annotations on a test change how it runs:
 
 ```kotlin dovy preview
-let clock = TestClock()
-clock.run {
-    let job = async {
-        sleep(3h)
-        "done"
-    }
-    clock.advance(3h)
-    assert await job == "done"
+@Timeout(30ms)          // the default limit is 60 seconds
+@Tag("slow")            // selected with --tag, skipped with --skip-tag
+test "answers quickly" {
+    assert lookup("ada") == 5
+}
+
+@Serial                 // runs alone, after the parallel tests
+test "rebuilds the shared index" { ... }
+
+@Ignore("waiting for the new tax rules")
+test "VAT on books" {
+    assert false
 }
 ```
 
-The `fs` package has a simulated disk that can lose what was not synced, and `cluster.simulate(nodes = 5)` runs a whole cluster inside one process over a simulated network that loses, delays and cuts messages, deterministically from a seed. See [Distributed systems](16-distributed-systems.md).
+## Coverage
 
-## Testing services
+`dovy test --coverage` records which lines of the project's own files the tests ran (tests themselves are not counted), prints the share per file with the lines not run, and writes `target/test/lcov.info` for editors and CI services:
 
-A controller's router answers requests without a network (`router.handle(Request("GET", "/todos"))`), `sql.memory()` gives a database for tests, and dependency injection replaces a component for one test. The [web services](10-web-services.md) and [data](12-data-and-repositories.md) guides show both.
+```text
+shop$ dovy test --coverage
+test result: ok. 5 passed, 0 failed
+
+coverage: 73.3% of lines (11 of 15)
+  src/main.dovy           0.0%  not run: 5-8
+  src/stock/holds.dovy  100.0%
+  src/stock/stock.dovy  100.0%
+```
+
+`main` is not run by the tests, which is expected: it is checked by running the program. `--coverage-min 80` makes CI fail when coverage drops below a threshold. Coverage says what was not tested; it does not say that what ran was checked, so read it as a list of places to look at, not as a score.
+
+## Concurrent code
+
+A test of concurrent code can pass a thousand times and fail on the thousand-and-first, because the interleaving changed. Dovy gives three tools:
+
+- **Assert invariants, not interleavings**, as the oversell test does. Totals, counts and sorted results are the same under every schedule.
+- **`dovy test --race`** runs each test as a deterministic simulation under many schedules: every fiber on one carrier, a virtual clock, and a seed that picks which ready fiber runs next. A failure prints its seed:
+
+```text
+shop$ dovy test --race
+test result: ok. 5 passed, 0 failed
+```
+
+- **`dovy test --schedule <seed>`** replays exactly the interleaving that failed, as many times as debugging takes. In code, `deterministic(seed, explore = true) { }` does the same for one block ([concurrency guide](09-concurrency.md#testing-concurrent-code)).
+
+## Services, databases and clusters
+
+| To test | Use |
+|---|---|
+| HTTP handlers and controllers | `router.handle(Request("GET", "/todos"))` answers without a network ([Web services](10-web-services.md)) |
+| Repositories and SQL | `sql.memory()` gives an in-memory database with the same SQL ([Data and repositories](12-data-and-repositories.md)) |
+| Components with dependencies | Dependency injection profiles replace a component for a test ([Application services](11-application-services.md)) |
+| Code that writes files and must survive a crash | `fs.SimDisk`, which keeps only what was synced when the test "crashes" it |
+| A cluster | `cluster.simulate(nodes = 5, faults = ...)` in one process, deterministic under a seed ([Distributed systems](16-distributed-systems.md#testing-a-cluster)) |
+| Time | `TestClock`, as above |
+
+Mocks, spies and stubs generated by the compiler (`mock<PaymentGateway>()`), property tests, snapshot tests and benchmarks in `bench` blocks are specified in [chapter 19 of the specification](https://github.com/nassimus26/dovy/blob/main/spec/19-testing.md) and arrive next. Until then, a small hand-written implementation of a trait is the fake: a test passes `FakeGateway()` where the code takes `any PaymentGateway`.
+
+## Habits that keep a suite fast and trustworthy
+
+1. **One behaviour per test, named as a sentence.** "reserving more than the level fails and changes nothing" says what broke when it fails.
+2. **Exact expectations.** Compare whole values and exact errors; `assert r.ok() == null` hides the wrong error.
+3. **No real time.** Use `TestClock` instead of `sleep` in tests; a test that waits a second is a suite that waits minutes.
+4. **No shared state between tests.** Tests run in parallel; each builds what it needs. Mark the rare exception `@Serial`.
+5. **No network in unit tests.** Routers, memory databases and simulated clusters answer in-process; keep real services for a few tagged integration tests.
+6. **Race-check concurrent code** with `--race` in CI, and keep the seed of any failure as a regression test.
+7. **Run on every change.** `dovy test --changed` while working, the full suite with `--coverage-min` in CI, and `dovy fmt --check` beside it.
 
 ---
 

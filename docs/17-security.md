@@ -1,34 +1,431 @@
 # Security and cryptography
 
-Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked `@Hidden` never appear in logs, `print` or error messages. For the rest, the standard library has modern cryptography and TLS, and the toolchain signs and describes what it builds.
+Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked `@Hidden` never appear in logs, `print` or error messages. For the rest, the standard library has modern cryptography and TLS written over a reviewed library, and the toolchain signs and describes what it builds.
 
-## Cryptography
+This guide covers what the language guarantees, how to handle passwords, secrets and encryption correctly, input validation, TLS, and the supply chain, with complete programs. Every program on this page is part of the compiler's test suite and prints what is shown under it, except where its output is random (then the program prints only what does not change).
 
-The `crypto` package is a binding to AWS-LC, a widely reviewed library: Dovy never implements its own primitives.
+## Threats and what stops them
+
+| Threat | In C, C++ or unchecked code | In Dovy |
+|---|---|---|
+| Buffer overflow, use after free, double free | Memory corruption, remote code execution | Cannot happen in safe code: bounds are checked, memory is reference counted, `unsafe` blocks are explicit and searchable |
+| Integer overflow | Wraps silently, often into a too-small allocation | Stops the computation with a failure; `wrappingAdd`, `checkedAdd` and `saturatingAdd` say so when another behaviour is wanted |
+| Data race | Corrupted state, broken invariants | Does not compile ([concurrency](09-concurrency.md)) |
+| SQL injection | String concatenation into queries | Parameters are sent apart from the SQL text; repositories generate parameterized queries |
+| Secrets in logs | A `toString` that prints a password | `@Hidden` fields are left out of `show`, logs, error messages and `config.explain` |
+| Weak or home-made cryptography | Custom primitives, ECB mode, MD5 | `crypto` binds AWS-LC; old algorithms live in `crypto.legacy` so they stand out in review |
+| Timing attacks on comparisons | `==` on a MAC returns early | `crypto.equal` compares in constant time |
+| Untrusted input | Hand-written checks, forgotten on one path | Validation annotations checked when JSON, CSV, XML or configuration is decoded |
+| Tampered dependencies or builds | Unpinned downloads | Lock file with checksums, signed outputs, a bill of materials, provenance |
+
+## Safety by construction
+
+Arithmetic that overflows and an index out of range are failures: the program stops that computation (or a `catchFailure` around it receives the failure) instead of going on with a wrong value or reading memory it should not.
+
+```kotlin dovy
+fun total(prices: List<Int>, quantity: Int): Int = prices.fold(0) { a, p -> a + p * quantity }
+
+fun main() {
+    // Overflow stops the computation instead of wrapping around to a
+    // small or negative price.
+    let sum = catchFailure { total([3_000_000_000_000_000_000, 2], 4) }
+    match sum {
+        Ok(t) -> print("total $t")
+        Err(f) -> print("refused: ${f.message}")
+    }
+    // An index out of range is a failure, never a read of other memory.
+    let names = ["ada", "bob"]
+    let sixth = catchFailure { names[5] }
+    match sixth {
+        Ok(n) -> print(n)
+        Err(f) -> print("refused: ${f.message}")
+    }
+}
+```
+
+```text
+refused: integer overflow
+refused: index out of range
+```
+
+
+A failure is not a crash of the whole server: a request handler that fails answers 500 and the server goes on serving. What it never does is continue with a corrupted value.
+
+## Storing passwords
+
+Never store a password, and never store a plain hash of one: a fast hash is brute-forced in hours. Store a slow, salted derivation, and compare in constant time.
+
+```kotlin dovy
+import crypto
+import crypto.{CryptoError}
+
+// What is stored for a user: never the password itself.
+value Credential(pub user: String, @Hidden pub salt: Bytes, @Hidden pub hash: Bytes)
+
+const ITERATIONS = 600_000
+
+fun hashPassword(password: String, salt: Bytes): Result<Bytes, CryptoError> =
+    crypto.pbkdf2(password.bytes(), salt, ITERATIONS, 32)
+
+fun register(user: String, password: String): Result<Credential, CryptoError> {
+    let salt = crypto.random(16)                  // a new salt per user
+    return Ok(Credential(user, salt, hashPassword(password, salt)?))
+}
+
+fun check(c: Credential, attempt: String): Result<Bool, CryptoError> {
+    let candidate = hashPassword(attempt, c.salt)?
+    return Ok(crypto.equal(candidate, c.hash))    // constant time: no timing leak
+}
+
+fun main(): Result<Unit, CryptoError> {
+    let ada = register("ada", "correct horse battery staple")?
+    print(ada)                                    // @Hidden: the hash is not shown
+    print(check(ada, "correct horse battery staple")?)
+    print(check(ada, "Correct horse battery staple")?)
+    let again = register("ada", "correct horse battery staple")?
+    print("same password, same hash: ${again.hash == ada.hash}")
+    return Ok(Unit)
+}
+```
+
+```text
+Credential(user=ada)
+true
+false
+same password, same hash: false
+```
+
+
+- **A random salt per user** makes the same password hash differently for two users, so one cracked hash does not reveal the others, and precomputed tables are useless.
+- **Many iterations** make each guess slow. 600,000 iterations of PBKDF2-SHA-256 follows current OWASP guidance; raise it as hardware gets faster, and rehash on the next login.
+- **`crypto.equal`** takes the same time whether the first byte or the last differs, so an attacker cannot learn the hash byte by byte from response times.
+- **`@Hidden`** keeps the hash and salt out of `print`, logs and error messages, even when the whole value is printed while debugging.
+
+## Encrypting data
+
+`AeadKey` is authenticated encryption: `seal` encrypts and adds a tag, `openSealed` checks the tag before giving anything back, so a changed ciphertext fails instead of decrypting to garbage. Each `seal` picks a fresh random nonce, which is stored with the ciphertext. **Associated data** is authenticated but not encrypted: bind each ciphertext to where it belongs (a row id, a user id), so it cannot be copied elsewhere.
+
+```kotlin dovy
+import crypto.{Aead, AeadKey, CryptoError}
+
+value Patient(id: Int, name: String, diagnosis: String)
+
+fun main(): Result<Unit, CryptoError> {
+    let key = AeadKey.generate(Aead.Aes256Gcm)
+    let record = Patient(17, "Ada", "flu")
+    // The id is not secret, but it is bound to the ciphertext as associated
+    // data: a ciphertext moved to another row no longer opens.
+    let row = "patient:${record.id}".bytes()
+    let box = key.seal("${record.name}|${record.diagnosis}".bytes(), row)
+    print("nonce ${box.nonce.count} bytes, ciphertext ${box.ciphertext.count} bytes")
+    print((key.openSealed(box, row)?).decodeUtf8() ?? "")
+    match key.openSealed(box, "patient:18".bytes()) {
+        Ok(_) -> print("opened under another id?")
+        Err(e) -> print(e.message)
+    }
+    print(key)                                    // the key material is @Hidden
+    return Ok(Unit)
+}
+```
+
+```text
+nonce 12 bytes, ciphertext 23 bytes
+Ada|flu
+invalid: the ciphertext does not authenticate
+AeadKey(algorithm=Aes256Gcm)
+```
+
+
+| Choice | Use |
+|---|---|
+| `Aead.Aes256Gcm` | The default on servers: hardware AES on x86-64 and Arm |
+| `Aead.ChaCha20Poly1305` | Devices without AES instructions; same security |
+| `Aead.Aes128Gcm` | Interoperability with systems that require it |
+
+Keys come from `AeadKey.generate`, from a key-management service, or from `hkdfExpand` over a shared secret; never from a password directly (use `pbkdf2` first) and never from a constant in the source. Dovy-DB uses the same primitives to encrypt a database, a table or a single field ([Data and repositories](12-data-and-repositories.md)).
+
+## Tokens and signatures
+
+An HMAC proves a message came from someone who holds the key: it is how a server signs session tokens and cookies that only it reads. A signature proves it to anyone with the public key, without letting them sign: it is for tokens read by other services, releases and documents.
+
+```kotlin dovy
+import crypto
+import crypto.{CryptoError, SigningKey}
+
+// A session token: the payload, then an HMAC of it. Only the server knows
+// the key, so a client cannot forge or change a token.
+fun issue(key: Bytes, user: String, expires: Int): String {
+    let payload = "$user.$expires"
+    return "$payload.${crypto.hmac(key, payload.bytes()).hex()}"
+}
+
+fun verifyToken(key: Bytes, token: String, now: Int): String? {
+    let parts = token.split(".")
+    if parts.count != 3 {
+        return null
+    }
+    let payload = "${parts[0]}.${parts[1]}"
+    let given = Bytes.fromHex(parts[2]) ?? return null
+    if not crypto.equal(crypto.hmac(key, payload.bytes()), given) {
+        return null                               // forged or changed
+    }
+    let expires = parts[1].toInt() ?? return null
+    if now >= expires {
+        return null                               // expired
+    }
+    return parts[0]
+}
+
+fun main(): Result<Unit, CryptoError> {
+    let key = crypto.random(32)
+    let token = issue(key, "ada", 1000)
+    print(verifyToken(key, token, 500) ?? "rejected")
+    print(verifyToken(key, token, 1500) ?? "rejected: expired")
+    print(verifyToken(key, token.replace("ada", "eve"), 500) ?? "rejected: changed")
+    print(verifyToken(crypto.random(32), token, 500) ?? "rejected: another key")
+
+    // A signature can be checked by anyone with the public key, without
+    // being able to make one: for tokens read by other services.
+    let signer = SigningKey.generateEd25519()
+    let release = "dovy 1.0 sha256=ba7816bf".bytes()
+    let signature = signer.sign(release)?
+    let publicKey = signer.publicKeyInfo()?
+    print(crypto.verify(signer.algorithm, publicKey, release, signature))
+    print(crypto.verify(signer.algorithm, publicKey, "dovy 1.0 sha256=00000000".bytes(), signature))
+    return Ok(Unit)
+}
+```
+
+```text
+ada
+rejected: expired
+rejected: changed
+rejected: another key
+true
+false
+```
+
+
+Put an expiry inside what is signed, check the MAC before using anything in the token, and reject a token with the wrong number of parts before parsing it.
+
+## Key agreement, classical and post-quantum
+
+Two parties that share no secret agree on one with a key exchange. `X25519Key` and `P256Key` do it with elliptic curves; `MlKemKey` (ML-KEM-768 and ML-KEM-1024, FIPS 203) resists quantum computers. Combining both, as TLS now does, is safe as long as either holds:
+
+```kotlin dovy
+import crypto
+import crypto.{Aead, AeadKey, CryptoError, MlKem, MlKemKey, X25519Key}
+
+// Hybrid key agreement, as TLS does it today: a classical X25519 secret and
+// a post-quantum ML-KEM secret, mixed with HKDF into one AEAD key. An
+// attacker must break both to read the messages.
+fun sessionKey(classical: Bytes, postQuantum: Bytes): Result<AeadKey, CryptoError> {
+    let prk = crypto.hkdfExtract("demo salt".bytes(), classical + postQuantum)
+    let bytes = crypto.hkdfExpand(prk, "session key v1".bytes(), 32)?
+    return AeadKey.from(Aead.ChaCha20Poly1305, bytes)
+}
+
+fun main(): Result<Unit, CryptoError> {
+    // The server publishes two public keys.
+    let serverX = X25519Key.generate()
+    let serverKem = MlKemKey.generate(MlKem.MlKem768)
+
+    // The client agrees on one secret and encapsulates another.
+    let clientX = X25519Key.generate()
+    let fromClient = clientX.agree(serverX.publicKey)?
+    let sent = crypto.encapsulate(serverKem.publicKey, MlKem.MlKem768)?
+    let clientKey = sessionKey(fromClient, sent.secret)?
+
+    // The server derives the same secrets from what the client sent.
+    let fromServer = serverX.agree(clientX.publicKey)?
+    let received = serverKem.decapsulate(sent.ciphertext)?
+    let serverKey = sessionKey(fromServer, received)?
+
+    let box = clientKey.seal("hello, server".bytes(), Bytes.empty())
+    print((serverKey.openSealed(box, Bytes.empty())?).decodeUtf8() ?? "")
+    print("sent ${clientX.publicKey.count + sent.ciphertext.count} bytes of key material")
+    return Ok(Unit)
+}
+```
+
+```text
+hello, server
+sent 1120 bytes of key material
+```
+
+
+Dovy's TLS offers the same hybrid (X25519 with ML-KEM-768) first by default, so connections between Dovy programs are already protected against "record now, decrypt later".
+
+## The `crypto` API
 
 | Need | What to use |
 |---|---|
 | Hashes | `crypto.sha256`, `sha384`, `sha512`, `digest(data, Hash.Sha3_256)` |
 | Message authentication and key derivation | `crypto.hmac`, `hkdfExtract` and `hkdfExpand`, `pbkdf2` |
-| Encryption | `AeadKey` with AES-GCM or ChaCha20-Poly1305: `seal` and `open` |
-| Key agreement | `X25519Key`, `P256Key`, and post-quantum `MlKemKey` (ML-KEM-768) |
-| Signatures | `SigningKey` with Ed25519, ECDSA and RSA; `crypto.verify` |
-| Random bytes and comparisons | `crypto.random(n)`, `crypto.equal(a, b)` in constant time |
-| Certificates and key stores | `crypto.x509` (parse, verify chains), `crypto.keystore` (PKCS #12, PKCS #8, PEM) |
+| Encryption | `AeadKey` with AES-GCM or ChaCha20-Poly1305: `seal`, `openSealed`, `sealWith` and `open` for a nonce you manage |
+| Key agreement | `X25519Key`, `P256Key`, and post-quantum `MlKemKey` with `crypto.encapsulate` |
+| Signatures | `SigningKey` with Ed25519, ECDSA and RSA (PSS and PKCS #1); `crypto.verify` |
+| RSA encryption | `crypto.rsaEncrypt`, `rsaDecrypt` with OAEP |
+| Random bytes and comparisons | `crypto.random(n)` from the system's secure source, `crypto.equal(a, b)` in constant time |
+| Certificates and key stores | `crypto.x509` (parse, verify chains, describe), `crypto.keystore` (PKCS #12, PKCS #8, PEM) |
+| Old protocols | `crypto.legacy` (MD5, SHA-1), only to talk to old systems |
 
-```kotlin dovy preview
-import crypto
+Errors are values: a malformed key, a ciphertext that does not authenticate or an invalid public key give a `CryptoError` with a `kind` and a message, never a crash or a silent wrong answer.
 
-print(crypto.sha256("abc".bytes()).hex())
-// ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
-let mac = crypto.hmac("key".bytes(), "message".bytes())
+## Validating input
+
+Every value that comes from outside (a request body, a CSV upload, a configuration file) is checked against annotations on its type when it is decoded, so a handler never sees an invalid value. `validation.validate` checks a value built in code. Violations name the field, nested fields and list elements included.
+
+```kotlin dovy
+import csv
+import json
+import validation
+import xml
+
+value Address(@NotBlank pub city: String, @Pattern("[0-9]{5}") pub zip: String)
+
+value SignUp(
+    @Length(3..30) @Pattern("[a-z0-9_]+") pub username: String,
+    @Email pub email: String,
+    @Range(13..130) pub age: Int,
+    @Length(min = 12) @Hidden pub password: String,
+    @Length(max = 2) pub tags: List<String> = [],
+    @Url pub site: String? = null,
+    @Range(min = 0) pub score: f64 = 0.0,
+    pub addresses: List<Address> = [],
+)
+
+value Pair(@Range(1..2) pub a: Int?, @Length(max = 1) pub b: Map<String, Int>)
+
+fun main() {
+    let good = SignUp("ada_l", "ada@example.org", 36, "correct horse battery", ["a"], "https://ada.dev")
+    print(validation.validate(good))
+    let bad = SignUp("A!", "nope@", 7, "short", ["a", "b", "c"], "ftp://x", -1.5, [Address(" ", "75001"), Address("Paris", "7500")])
+    let r = validation.validate(bad)
+    match r {
+        Ok(_) -> print("ok?")
+        Err(e) -> {
+            for v in e.violations {
+                print(v)
+            }
+        }
+    }
+    print(json.decode<SignUp>("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":200,\"password\":\"0123456789abc\"}"))
+    print(json.decode<SignUp>("{\"username\":\"bob\",\"email\":\"b@x.io\",\"age\":20,\"password\":\"0123456789abc\",\"tags\":[\"a\",\"b\",\"c\"],\"addresses\":[{\"city\":\"\",\"zip\":\"1\"}]}"))
+    print(csv.decode<Address>("city,zip\nParis,75001\nLyon,690"))
+    print(xml.decode<Address>("<Address><city>Nice</city><zip>x</zip></Address>"))
+    print(validation.validate(Pair(null, ["k": 1, "j": 2])))
+    print("${validation.isEmail("a@b.c")} ${validation.isEmail("a@b")} ${validation.isUrl("http://x.y/z")} ${validation.isUrl("https://")}")
+}
 ```
 
-Older algorithms that are still needed to talk to old systems (MD5, SHA-1) are in `crypto.legacy`, so their use stands out in review.
+```text
+Ok(())
+username: length must be at least 3
+username: must match `[a-z0-9_]+`
+email: must be an email address
+age: must be at least 13
+password: length must be at least 12
+tags: length must be at most 2
+site: must be a URL
+score: must be at least 0
+addresses[0].city: must not be blank
+addresses[1].zip: must match `[0-9]{5}`
+Err($.age: must be at most 130)
+Err($.tags: length must be at most 2; $.addresses[0].city: must not be blank; $.addresses[0].zip: must match `[0-9]{5}`)
+Err(line 3, `zip`: must match `[0-9]{5}`)
+Err(/Address.zip: must match `[0-9]{5}`)
+Err(b: length must be at most 1)
+true false true false
+```
+
+| Annotation | Checks |
+|---|---|
+| `@NotBlank`, `@Length(min, max)` | Text and collection sizes |
+| `@Range(min, max)` | Numbers |
+| `@Pattern("regex")` | The whole text matches |
+| `@Email`, `@Url` | Well-formed addresses (`http` and `https` only) |
+
+Validate at the edge, once, when the value is decoded; inside the program, the type says the value is valid.
+
+## Secrets and configuration
+
+Secrets come from the environment, a `.env` file or a secret store, never from the source. `config.load<T>` reads a typed configuration from files, profiles, environment variables and command-line arguments, validates it, and `config.explain` says where each setting came from, with `@Hidden` values shown as `****`:
+
+```kotlin dovy
+import config
+import config.{Sources}
+import fs
+
+value PoolConfig(@Range(1..500) pub maxSize: Int = 20, pub idle: String = "5min")
+
+@Prefix("SHOP")
+value AppConfig(
+    pub port: Int = 8080,
+    @Name("database_url") pub db: String,
+    @Hidden pub apiKey: String = "",
+    pub debug: Bool = false,
+    pub hosts: List<String> = [],
+    pub pool: PoolConfig = PoolConfig(),
+)
+
+fun main() {
+    let dir = fs.join("/tmp", "dovy-config-${__wallNanos()}")
+    let _ = fs.createDir(dir)
+    let _ = fs.writeText("$dir/app.toml", "port = 9000\ndatabase_url = \"postgres://base\"\n\n[pool]\nmaxSize = 30\n")
+    let _ = fs.writeText("$dir/app.dev.toml", "[pool]\nidle = \"1min\"\n")
+    let _ = fs.writeText("$dir/.env", "# local\nSHOP_API_KEY=\"s3cret\"\nexport SHOP_DEBUG=yes\n")
+    let env = ["SHOP_PORT": "9100", "SHOP_DEBUG": "off"]
+    let base = Sources(dir = dir, profile = "dev", env = env, args = ["--pool.max-size", "40", "--hosts=a, b", "--debug"], dotEnv = "$dir/.env")
+    print(config.load<AppConfig>(base))
+    print((config.explain<AppConfig>(base).ok() ?? "").replace(dir, "<dir>"))
+    print(config.load<AppConfig>(Sources(dir = dir, profile = "prod", env = ["SHOP_POOL_MAX_SIZE": "900", "SHOP_PORT": "x"], args = ["--nope", "1"])))
+    print(config.load<AppConfig>(Sources(dir = dir, profile = "prod", env = ["SHOP_POOL_MAX_SIZE": "900"], args = [])))
+    print(config.load<AppConfig>(Sources(dir = "missing", env = [:], args = [])))
+    let _ = fs.remove("$dir/app.toml")
+    let _ = fs.remove("$dir/app.dev.toml")
+    let _ = fs.remove("$dir/.env")
+    let _ = fs.removeDir(dir)
+}
+```
+
+```text
+Ok(AppConfig(port=9100, db=postgres://base, debug=true, hosts=[a, b], pool=PoolConfig(maxSize=40, idle=1min)))
+port = 9100  (env SHOP_PORT)
+database_url = "postgres://base"  (<dir>/app.toml)
+apiKey = ****  (<dir>/.env SHOP_API_KEY)
+debug = true  (--debug)
+hosts = ["a","b"]  (--hosts)
+pool.maxSize = 40  (--pool.max-size)
+pool.idle = "1min"  (<dir>/app.dev.toml)
+
+Err(env SHOP_PORT: `x` is not a whole number
+--nope: no setting has this name)
+Err(pool.maxSize: must be at most 500 (from env SHOP_POOL_MAX_SIZE))
+Err(database_url: missing, and no source sets it)
+```
+
+Rules worth keeping:
+
+- Mark every secret field `@Hidden`: API keys, passwords, tokens, private keys. The crypto types already hide their key material.
+- Keep `.env` files out of version control, and give production its secrets through the environment or the platform's secret store.
+- Fail at start-up when a required secret is missing, as `config.load` does, rather than at the first request.
 
 ## TLS
 
-`net.tls` gives TLS 1.3 and 1.2 for clients and servers, used by HTTPS, HTTP/2, QUIC, HTTP/3, WebSockets and the database drivers. Clients check the certificate chain against the system's roots or a `TrustStore` you give, with OCSP and certificate transparency, and DNS can be resolved over DNSSEC or encrypted transports.
+`net.tls` gives TLS 1.3 and 1.2 for clients and servers, used by HTTPS, HTTP/2, QUIC, HTTP/3, WebSockets and the database drivers. A client checks the server's certificate chain against the system's roots or a `TrustStore` you give, and its host name; with OCSP stapling and certificate transparency. The key exchange prefers the post-quantum hybrid. DNS can be resolved over DNSSEC or encrypted transports.
+
+```kotlin dovy preview
+import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TrustStore}
+
+// A client: verification is on by default.
+let conn = TlsStream.over(tcp, "api.example.com", TlsConfig(alpn = ["h2", "http/1.1"]))?
+
+// A server: its certificate chain and key, from a key store.
+let server = TlsServerConfig(chain, key, alpn = ["h2", "http/1.1"])
+```
+
+`TlsConfig(verify = false)` exists for tests against a server with a certificate no root signed; the connection is then encrypted but not authenticated, so it never belongs in production code, and code review can search for it.
 
 ## Signed builds and bills of materials
 
@@ -44,7 +441,17 @@ The bill also lists the cryptographic algorithms and protocols the program reach
 
 ## Dependencies
 
-`dovy.lock` pins every dependency to a commit and a checksum, Python wheels and C libraries included, and a build fails if a downloaded package does not match. `dovy vendor` copies every dependency into the repository for builds with no network.
+`dovy.lock` pins every dependency to a commit and a checksum, Python wheels and C libraries included, and a build fails if a downloaded package does not match. `dovy vendor` copies every dependency into the repository for builds with no network. `dovy why <name>` says which dependency pulled a package in, and `dovy outdated` lists the ones with newer versions, so security updates are found and applied.
+
+## Checklist
+
+1. No `unsafe` outside reviewed modules; search for it in review.
+2. Passwords with `pbkdf2`, a random salt and `crypto.equal`; secrets `@Hidden`.
+3. `AeadKey` for data at rest, with associated data binding each ciphertext to its place.
+4. Parameters in every SQL statement; never build SQL from input.
+5. Validation annotations on every type decoded from outside.
+6. TLS everywhere, verification on, post-quantum hybrid kept as the default.
+7. Signed release builds with their bill of materials; the lock file committed.
 
 ---
 

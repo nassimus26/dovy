@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Distributed systems · Dovy documentation</title>
-<meta name="description" content="A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. Remote calls return Results, so a lost node is an error the code handles, and every distributed feature can be tested inside one proc…">
+<meta name="description" content="A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. A remote task is an async block that runs elsewhere, a remote object is a shared class called over the network, and a cluster channel…">
 <link rel="canonical" href="https://dovy.cc/docs/16-distributed-systems.html">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Distributed systems">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Distributed systems · Dovy documentation">
-<meta property="og:description" content="A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. Remote calls return Results, so a lost node is an error the code handles, and every distributed feature can be tested inside one proc…">
+<meta property="og:description" content="A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. A remote task is an async block that runs elsewhere, a remote object is a shared class called over the network, and a cluster channel…">
 <meta property="og:url" content="https://dovy.cc/docs/16-distributed-systems.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -21,7 +21,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Distributed systems",
-  "description": "A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. Remote calls return Results, so a lost node is an error the code handles, and every distributed feature can be tested inside one proc…",
+  "description": "A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. A remote task is an async block that runs elsewhere, a remote object is a shared class called over the network, and a cluster channel…",
   "url": "https://dovy.cc/docs/16-distributed-systems.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -100,37 +100,931 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Distributed systems</h1>
-<p class="hero-lead">A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. Remote calls return <code>Result</code>s, so a lost node is an error the code handles, and every distributed feature can be tested inside one process with a deterministic simulator.</p>
+<p class="hero-lead">A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine. A remote task is an <code>async</code> block that runs elsewhere, a remote object is a <code>shared class</code> called over the network, and a cluster channel is a <code>Channel</code> with ends on several nodes. What is different is that the network can fail, so every remote operation returns a <code>Result</code>, and every distributed feature can be tested inside one process, with a simulated network that loses messages, cuts the cluster in two and crashes nodes, deterministically.</p>
 </header>
+<p>This guide explains the concepts, the API of each part, when to choose which, and the pitfalls, with complete programs. Each program on this page is one of the compiler's conformance tests and prints what is shown under it. They run their cluster in one process with <code>cluster.simulate</code>; the same code runs on real machines with <code>cluster.join</code>. The <a href="09-concurrency.html">concurrency guide</a> covers the single-machine model this builds on.</p>
+<h2 id="the-concepts">The concepts</h2>
+<div class="table"><table>
+<tr><th>Concept</th><th>What it is</th><th>Single-machine equivalent</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td>Node</td><td>One running copy of the program, with its own memory and disk</td><td>A process</td></tr>
+<tr><td>Cluster</td><td>The nodes that know each other, kept by gossip with failure detection</td><td></td></tr>
+<tr><td>Entry point</td><td>A named handler a node serves: <code>node.handle(name) { }</code>, or a typed <code>Endpoint&lt;In, Out&gt;</code></td><td>A function</td></tr>
+<tr><td>Remote task</td><td>A block that runs on another node: <code>on.run(node) { }</code>, <code>on.spawn(node) { }</code></td><td><code>async { }</code>, <code>scope.spawn { }</code></td></tr>
+<tr><td>Placement</td><td>A rule that picks the node: any, least loaded, owner of a key, one node</td><td>The scheduler</td></tr>
+<tr><td>Remote object</td><td>A <code>shared class</code> published by name and called through <code>Remote&lt;T&gt;</code></td><td>A <code>shared class</code></td></tr>
+<tr><td>Sharded object</td><td>One object per key, made on the node that owns the key</td><td>A <code>ConcurrentMap</code> of objects</td></tr>
+<tr><td>Cluster channel</td><td>A channel owned by one node with ends on others</td><td><code>Channel&lt;T&gt;</code></td></tr>
+<tr><td>Replicated object</td><td>State kept on several nodes by Raft consensus</td><td>A <code>shared class</code> that survives a crash</td></tr>
+<tr><td>Distributed collection</td><td>A list split into partitions processed where they are</td><td><code>parMap</code></td></tr>
+</table></div>
+<h3 id="what-may-cross-machines">What may cross machines</h3>
+<p>A value sent to another node must mean the same thing there. The compiler checks that everything a remote block captures, every argument of a remote method and every item of a cluster channel is <strong>transferable</strong>: numbers, strings, values, enums, tuples and collections of transferable types. A <code>shared class</code> instance is not transferable (it has an identity and a lock on one machine): publish it as a remote object and pass its name instead. Functions are not sent either: a remote block is compiled into the build as an entry point, so every node already has its code, and only its captured values travel.</p>
+<h3 id="failure-is-a-value">Failure is a value</h3>
+<p>Every remote call returns <code>Result&lt;T, RemoteError&gt;</code>, and the error says what happened:</p>
+<div class="table"><table>
+<tr><th><code>RemoteErrorKind</code></th><th>Meaning</th><th>Retry?</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>NodeLost</code></td><td>The node was declared lost by failure detection</td><td>Elsewhere, if the work is idempotent</td></tr>
+<tr><td><code>Unreachable</code></td><td>No route to the node now</td><td>Yes (<code>isTransient</code>)</td></tr>
+<tr><td><code>TimedOut</code></td><td>No answer within <code>callTimeout</code></td><td>Only if idempotent: it may have run</td></tr>
+<tr><td><code>Gone</code></td><td>No such entry point or object (unpublished, or never there)</td><td>No</td></tr>
+<tr><td><code>Incompatible</code></td><td>The two builds disagree on the shape of a value</td><td>No: see rolling upgrades</td></tr>
+<tr><td><code>Rejected</code></td><td>The node refused the work (shutting down, over its limits)</td><td>Later</td></tr>
+<tr><td><code>Cancelled</code></td><td>The caller or a deadline cancelled the work</td><td>No</td></tr>
+<tr><td><code>Failed</code></td><td>The remote code failed; <code>detail</code> and <code>trace</code> say how</td><td>Only if the failure is transient</td></tr>
+</table></div>
+<p><code>e.isTransient</code> tells whether the same call may succeed if tried again, and <code>retry</code> from the <code>resilience</code> package does that with back-off.</p>
 <h2 id="joining-a-cluster">Joining a cluster</h2>
-<p><code>cluster.join(ClusterConfig(...))</code> starts a node and joins the others through seed addresses. Membership is kept by gossip with failure detection: a node that stops answering is declared lost on every side, and comes back as a new node.</p>
+<p><code>cluster.join(ClusterConfig(...))</code> starts a node and joins the others through seed addresses. Membership is kept by gossip: each node probes a few others every <code>probeInterval</code>, a node that does not answer is suspected, then declared lost after <code>suspectTimeout</code> on every side, and a node that comes back is a new node. Labels let a node say what it is for (<code>"worker"</code>, <code>"gpu"</code>), and <code>nodes(label = ...)</code> finds them.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+import cluster.{Cluster, ClusterConfig, Endpoint, RemoteErrorKind, MemberState, Node}
+
+// Waits up to ten seconds for `ready`, polling.
+fun waitFor(ready: () -&gt; Bool): Bool {
+    var tries = 0
+    while tries &lt; 200 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    return false
+}
+
+fun lost(on: Cluster, node: Node): Bool = (on.stateOf(node) ?? MemberState.Alive) == MemberState.Lost
+
+fun ids(nodes: List&lt;Node&gt;): String = nodes.map { it.id.split("-")[0] }.join(",")
+
+value Order(item: String, count: Int, rush: Bool)
+
+value Quote(total: Int, notes: List&lt;String&gt;)
+
+fun pricing(): Endpoint&lt;Order, Quote&gt; = Endpoint&lt;Order, Quote&gt;("pricing.quote")
+
+fun main() {
+    let a = cluster.join(ClusterConfig(name = "a", labels = ["seed"])).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "b", seeds = [seed], labels = ["worker"])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "c", seeds = [seed], labels = ["worker"])).ok() ?? fail("c")
+    print(waitFor { a.nodes().count == 3 and b.nodes().count == 3 and c.nodes().count == 3 })
+    print("${ids(b.nodes(label = "worker"))} ${ids(a.nodes(label = "seed"))} ${ids(c.nodes(label = "none"))}")
+
+    b.handle("double") { r -&gt; Ok("${((r.payload.decodeUtf8() ?? "0").toInt() ?? 0) * 2}".bytes()) }
+    b.handle("who") { r -&gt; Ok(r.from.id.split("-")[0].bytes()) }
+    b.handle("refuse") { r -&gt; Err("not today") }
+    b.handle("crash") { r -&gt; fail("boom") }
+    print(a.call(b.node, "double", "21".bytes()).ok()?.decodeUtf8())
+    print(c.call(b.node, "who", Bytes.empty()).ok()?.decodeUtf8())
+    print(b.call(b.node, "double", "5".bytes()).ok()?.decodeUtf8())
+    for name in ["nothing", "refuse", "crash"] {
+        match a.call(b.node, name, Bytes.empty()) {
+            Ok(_) -&gt; print("$name ok?")
+            Err(e) -&gt; print("$name ${e.kind == RemoteErrorKind.Gone} ${e.kind == RemoteErrorKind.Failed} ${e.isTransient}")
+        }
+    }
+
+    cluster.serve(b, pricing()) { o -&gt; Quote(o.count * (if o.rush { 15 } else { 10 }), [o.item]) }
+    let q = cluster.request(a, b.node, pricing(), Order("pen", 3, true)).ok()
+    print("${q?.total} ${q?.notes}")
+    let wrong = Endpoint&lt;String, Int&gt;("pricing.quote")
+    match cluster.request(a, b.node, wrong, "pen") {
+        Ok(_) -&gt; print("decoded?")
+        Err(e) -&gt; print("${e.kind == RemoteErrorKind.Incompatible} ${e.detail.isEmpty}")
+    }
+
+    c.close()
+    print(waitFor { lost(a, c.node) and lost(b, c.node) })
+    print("${a.nodes().count} ${b.nodes().count}")
+    match a.call(c.node, "who", Bytes.empty()) {
+        Ok(_) -&gt; print("lost ok?")
+        Err(e) -&gt; print("${e.kind == RemoteErrorKind.NodeLost} ${e.isTransient}")
+    }
+    b.close()
+    a.close()
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+b,c a 
+42
+c
+10
+nothing true false false
+refuse false true false
+crash false true false
+45 [pen]
+true false
+true
+2 2
+true true</div></div>
+<div class="table"><table>
+<tr><th><code>ClusterConfig</code> field</th><th>Default</th><th>Meaning</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>name</code>, <code>host</code>, <code>port</code></td><td><code>"dovy"</code>, <code>127.0.0.1</code>, any free port</td><td>The node's name and address</td></tr>
+<tr><td><code>seeds</code></td><td>none</td><td>Addresses of nodes to join through</td></tr>
+<tr><td><code>labels</code></td><td>none</td><td>What this node offers, for placements</td></tr>
+<tr><td><code>probeInterval</code>, <code>probeTimeout</code>, <code>suspectTimeout</code></td><td>200 ms, 150 ms, 1 s</td><td>Failure detection: how fast a lost node is noticed, against how many false alarms</td></tr>
+<tr><td><code>callTimeout</code></td><td>10 s</td><td>The longest a remote call waits</td></tr>
+<tr><td><code>taskTimeout</code></td><td>1 h</td><td>The longest a caller waits for a remote task; it is then cancelled where it runs</td></tr>
+<tr><td><code>leaseTtl</code></td><td>10 s</td><td>A remote task whose starting node stops renewing its lease stops</td></tr>
+</table></div>
+<p>Typed endpoints (<code>Endpoint&lt;Order, Quote&gt;</code>, served with <code>cluster.serve</code> and called with <code>cluster.request</code>) encode their values in Dovy's binary format and check both sides agree, which is how the mismatched endpoint above fails with <code>Incompatible</code> instead of decoding garbage.</p>
 <h2 id="remote-tasks">Remote tasks</h2>
-<p><code>on.run(node) { }</code> runs a block on another node and gives its value back as a <code>Result</code>. What the block captures is copied there, and the block reads that node's own state, such as its disk. A failure in the block comes back as <code>Failed</code>, a lost node as <code>NodeLost</code>, and the task stops when its caller stops waiting.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Shard(pub name: String, pub values: List&lt;Int&gt;)
+<p><code>on.run(node) { }</code> runs a block on another node and gives its value back as a <code>Result</code>. What the block captures is copied there, and the block reads that node's own state, such as its disk. A failure in the block comes back as <code>Failed</code>; a lost node as <code>NodeLost</code>. The task stops when its caller stops waiting, and once the node that started it is lost.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+import cluster.{MemberState, RemoteErrorKind, Simulation}
+import fs
+
+value Shard(pub name: String, pub values: List&lt;Int&gt;)
 
 fun analyse(shard: Shard): Int = shard.values.fold(0) { sum, v -&gt; sum + v * v }
 
-let shard = Shard("s1", [1, 2, 3])
-print(a.run(b.node) { analyse(shard) })                    // Ok(14)
-let factor = 10
-print(a.run(c.node) { shard.values.map { it * factor } })  // Ok([10, 20, 30])</code></pre></div>
-<p>Placements choose where work runs: <code>cluster.any</code> goes round the live members, <code>cluster.least(load)</code> picks the least loaded, <code>cluster.owner(key)</code> the node that owns a key (the same answer from every node), and <code>cluster.on(node)</code> one node while it is live.</p>
-<h2 id="remote-and-sharded-objects">Remote and sharded objects</h2>
-<p>A <code>shared class</code> published on one node is found from the others by name, and its methods are called through a <code>Remote&lt;T&gt;</code> as if it were local, each call returning a <code>Result</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let book = OrderBook()
-cluster.publish(b, "orders", book)
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
 
-let fromA: Remote&lt;OrderBook&gt; = cluster.lookup&lt;OrderBook&gt;(a, "orders").ok() ?? fail("lookup")
-print(fromA.place(Order("apple", 3)))      // Ok(1)</code></pre></div>
-<p>Sharded objects go further: one object per key, created on first use on the node that owns the key by rendezvous hashing, and moved when the membership changes.</p>
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries &lt; 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+
+    let shard = Shard("s1", [1, 2, 3])
+    print(a.run(b.node) { analyse(shard) })
+    let factor = 10
+    print(a.run(c.node) { shard.values.map { it * factor } })
+    // A task that returns nothing, and one that reads what it wrote: it
+    // runs with the disk of the node it runs on.
+    print(a.run(b.node) { fs.writeText("seen.txt", shard.name).ok() ?? fail("write") })
+    print(a.run(b.node) { fs.readText("seen.txt").ok() ?? "" })
+    print(a.run(c.node) { fs.exists("seen.txt") })
+    // On the caller's own node too.
+    print(a.run(a.node) { "${shard.name} at home" })
+    // Many at once, from tasks of the caller.
+    let parts = [Shard("x", [1]), Shard("y", [2, 2]), Shard("z", [3, 3, 3])]
+    let tasks = parts.map { p -&gt; async { a.run(c.node) { analyse(p) } } }
+    print(tasks.map { (await it).ok() ?? -1 })
+
+    let failed = a.run(b.node) { if shard.values.count &gt; 2 { fail("too big: ${shard.name}") } else { 0 } }
+    match failed {
+        Ok(_) -&gt; print("ran?")
+        Err(e) -&gt; print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+    }
+    // A caller that stops waiting cancels the task where it runs.
+    let stopped = timeout(Duration(300000000)) {
+        a.run(b.node) {
+            var i = 0
+            while i &lt; 400 {
+                fs.writeText("count", "$i").ok() ?? fail("count")
+                sleep(Duration(50000000))
+                i += 1
+            }
+            i
+        }
+    }
+    print(stopped == null)
+    sleep(Duration(800000000))
+    let before = sim.run(1) { fs.readText("count").ok() ?? "" }
+    sleep(Duration(500000000))
+    let after = sim.run(1) { fs.readText("count").ok() ?? "" }
+    print("${before != ""} ${before == after}")
+
+    // A task holds a lease from the node that started it: once that node
+    // is lost, the task is cancelled on the node it runs on.
+    let long = async {
+        c.run(b.node) {
+            var i = 0
+            while i &lt; 400 {
+                fs.writeText("tick", "$i").ok() ?? fail("tick")
+                sleep(Duration(50000000))
+                i += 1
+            }
+            i
+        }
+    }
+    sleep(Duration(300000000))
+    sim.crash(2)
+    tries = 0
+    while (b.stateOf(c.node) ?? MemberState.Alive) != MemberState.Lost and tries &lt; 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    sleep(Duration(500000000))
+    let first = sim.run(1) { fs.readText("tick").ok() ?? "" }
+    sleep(Duration(500000000))
+    let second = sim.run(1) { fs.readText("tick").ok() ?? "" }
+    print("${first != ""} ${first == second}")
+    print((await long).ok() == null)
+    let lost = a.run(c.node) { 1 }
+    match lost {
+        Ok(_) -&gt; print("ran on a crashed node?")
+        Err(e) -&gt; print(e.isTransient)
+    }
+    sim.close()
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Ok(14)
+Ok([10, 20, 30])
+Ok(())
+Ok(s1)
+Ok(false)
+Ok(s1 at home)
+[1, 8, 27]
+true too big: s1
+true
+true true
+true true
+true
+true</div></div>
+<p><code>on.spawn(node) { }</code> starts long-lived remote work owned by the current <code>TaskScope</code>: closing the scope cancels it where it runs. <code>on.parMap(items, placement) { }</code> runs a block per item on the nodes a placement picks and gives the values in order, and <code>on.race(nodes) { }</code> runs the block on every node and keeps the first answer, cancelling the others:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+import cluster.{Cluster, Node, RemoteErrorKind, Simulation}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun square(n: Int): Int = n * n
+
+fun hereId(): String = cluster.here()?.node?.id ?? "?"
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries &lt; 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+    mapping(a)
+    racing(a, b, c)
+    sim.close()
+}
+
+fun mapping(a: Cluster) {
+    // Each item on a node of its own, round the members; values in order.
+    let offset = 100
+    let squares = a.parMap([1, 2, 3, 4, 5, 6], cluster.any()) { n -&gt; square(n) + offset }
+    print(squares.ok() ?? List&lt;Int&gt;())
+    let placed = a.parMap(["x", "y", "z"], cluster.any()) { s -&gt; hereId() }
+    let places = placed.ok() ?? List&lt;String&gt;()
+    print(Set.of(places).count)
+    // The first error in the items' order is the call's.
+    let failed = a.parMap([1, 2, 3], cluster.any()) { n -&gt; if n &gt;= 2 { fail("bad $n") } else { n } }
+    match failed {
+        Ok(_) -&gt; print("no error?")
+        Err(e) -&gt; print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+    }
+    let none = a.parMap(List&lt;Int&gt;(), cluster.any()) { n -&gt; n }
+    print(none.ok() ?? [-1])
+}
+
+fun racing(a: Cluster, b: Cluster, c: Cluster) {
+    // The fastest node wins; the others are cancelled where they run.
+    let nodes = [b.node, c.node]
+    let winner = a.race(nodes) {
+        let me = hereId()
+        if me == nodes[0].id {
+            sleep(Duration(20000000))
+        } else {
+            sleep(Duration(2000000000))
+        }
+        me
+    }
+    print((winner.ok() ?? "") == b.node.id)
+    sleep(Duration(100000000))
+    print(c.remoteTasks())
+    // An error wins only when every node gives one.
+    let survivor = a.race(nodes) {
+        if hereId() == nodes[0].id { fail("down") } else { "up" }
+    }
+    print(survivor.ok() ?? "none")
+    let lost = a.race&lt;String&gt;(nodes) { fail("all down") }
+    match lost {
+        Ok(_) -&gt; print("won?")
+        Err(e) -&gt; print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[101, 104, 109, 116, 125, 136]
+3
+true bad 2
+[]
+true
+0
+up
+true all down</div></div>
+<h3 id="placements">Placements</h3>
+<div class="table"><table>
+<tr><th>Placement</th><th>Picks</th><th>Use for</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>cluster.any()</code></td><td>The live members in turn</td><td>Spreading stateless work</td></tr>
+<tr><td><code>cluster.least(Load.Tasks)</code>, <code>Load.Memory</code></td><td>The least loaded by what each node reports</td><td>Uneven work</td></tr>
+<tr><td><code>cluster.owner(key)</code></td><td>The node that owns the key, by rendezvous hashing; the same answer from every node</td><td>Work on data kept by key</td></tr>
+<tr><td><code>cluster.on(node)</code></td><td>That node, while it is live</td><td>Data that lives on one node</td></tr>
+<tr><td><code>cluster.here()</code></td><td>Inside a remote task: the node it runs on</td><td></td></tr>
+</table></div>
+<p><code>on.pick(placement)</code> tells which node a placement would choose, and <code>on.leastLoaded()</code> is a shortcut.</p>
+<h3 id="context-and-deadlines-travel">Context and deadlines travel</h3>
+<p>A <code>ContextKey</code> made with <code>cluster.travelling</code>, or any key whose type is transferable, goes with a remote task to its node, so a request id set at the edge of the system is visible in every remote task the request starts. The deadline of the innermost <code>timeout</code> around a call travels too, and stops the remote task when it passes: a timeout on the caller really stops the work, everywhere.</p>
+<h2 id="remote-objects">Remote objects</h2>
+<p>A <code>shared class</code> in a file that imports <code>cluster</code> can be published on one node and found from the others by name. Its methods are called through a <code>Remote&lt;T&gt;</code> as if it were local, each call returning a <code>Result</code> of what the method returns. The object stays where it was published, and its lock works as on one machine: every node sees the same orders.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+import cluster.{Remote, RemoteErrorKind}
+
+value Order(pub item: String, pub quantity: Int)
+
+shared class OrderBook {
+    var orders: List&lt;Order&gt; = []
+
+    pub fun place(order: Order): Int {
+        orders.add(order)
+        return orders.count
+    }
+
+    pub fun total(item: String): Int = orders.filter { it.item == item }.fold(0) { sum, o -&gt; sum + o.quantity }
+
+    pub fun items(): List&lt;String&gt; = orders.map { it.item }
+
+    pub fun clear() {
+        orders = []
+    }
+
+    pub fun check(quantity: Int): Int {
+        if quantity &lt; 0 {
+            fail("negative quantity $quantity")
+        }
+        return quantity
+    }
+}
+
+fun converged(sim: cluster.Simulation): Bool = sim.running().all { it.nodes().count == 3 }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+    var tries = 0
+    while not converged(sim) and tries &lt; 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let book = OrderBook()
+    cluster.publish(b, "orders", book)
+
+    // Found from another node, and from the node that serves it.
+    let fromA: Remote&lt;OrderBook&gt; = cluster.lookup&lt;OrderBook&gt;(a, "orders").ok() ?? fail("lookup")
+    print(fromA.node.id == b.node.id)
+    let fromB = cluster.lookup&lt;OrderBook&gt;(b, "orders").ok() ?? fail("lookup on b")
+    print(fromB.node.id == b.node.id)
+
+    print(fromA.place(Order("apple", 3)))
+    print(fromA.place(Order("pear", 2)).ok())
+    let fromC = cluster.lookup&lt;OrderBook&gt;(c, "orders").ok() ?? fail("lookup from c")
+    print(fromC.place(Order("apple", 4)))
+    print(fromC.total("apple"))
+    print(fromA.items().ok())
+    // The object itself sees every call.
+    print(book.total("apple"))
+
+    // A failure in the method fails the call, not the node.
+    match fromA.check(-1) {
+        Ok(_) -&gt; print("checked?")
+        Err(e) -&gt; print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+    }
+    print(fromA.check(5))
+    print(fromA.clear().ok() != null)
+    print(book.items())
+
+    // No such object.
+    match cluster.lookup&lt;OrderBook&gt;(a, "missing") {
+        Ok(_) -&gt; print("found?")
+        Err(e) -&gt; print(e.kind == RemoteErrorKind.Gone)
+    }
+    // Unpublished: the remote still names it, and its calls are gone.
+    cluster.unpublish(b, "orders")
+    match fromA.total("apple") {
+        Ok(_) -&gt; print("still there?")
+        Err(e) -&gt; print(e.kind == RemoteErrorKind.Gone)
+    }
+    sim.close()
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+true
+Ok(1)
+2
+Ok(3)
+Ok(7)
+[apple, pear, apple]
+7
+true negative quantity -1
+Ok(5)
+true
+[]
+true
+true</div></div>
+<p>Remote calls follow the same lock rules as local ones: a <code>shared class</code> method holding its lock may not make a remote call (it may park), so no remote round trip ever happens under an object lock unless the method is marked <code>@ParksLocked</code>.</p>
+<h2 id="sharded-objects">Sharded objects</h2>
+<p>When there are many objects, one per account, per user or per order book, put each on the node that owns its key. <code>cluster.sharded&lt;K, T&gt;(on, name) { key -&gt; make }</code> gives a <code>Sharded&lt;K, T&gt;</code> whose <code>at(key)</code> returns the <code>Remote&lt;T&gt;</code> for that key, creating the object on its owner node on first use. Every node agrees on the owner, and many fibers asking at once still make one object.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+import cluster.{Cluster, Sharded, Simulation}
+
+shared class Account(pub id: String) {
+    var balance = 0
+
+    pub fun deposit(amount: Int): Int {
+        balance += amount
+        return balance
+    }
+
+    pub fun owner(): String = id
+}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun accounts(on: Cluster): Sharded&lt;String, Account&gt; = cluster.sharded&lt;String, Account&gt;(on, "accounts") { key -&gt; Account(key) }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries &lt; 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+    let fromA = accounts(a)
+    let fromB = accounts(b)
+    let fromC = accounts(c)
+
+    let keys = ["alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi"]
+    // Every node agrees on each key's owner, and the keys spread out.
+    print(keys.all { fromA.owner(it)?.id == fromB.owner(it)?.id and fromB.owner(it)?.id == fromC.owner(it)?.id })
+    print(Set.of(keys.map { fromA.owner(it)?.id ?? "" }).count &gt; 1)
+
+    // Deposits from three nodes reach one object per key.
+    for k in keys {
+        _ = (fromA.at(k).ok() ?? fail("at")).deposit(10)
+        _ = (fromB.at(k).ok() ?? fail("at")).deposit(5)
+    }
+    let alice = fromC.at("alice").ok() ?? fail("alice")
+    print(alice.deposit(1))
+    print(alice.owner())
+    print(alice.node.id == (fromA.owner("alice")?.id ?? ""))
+    // Made at once from many tasks: still one object.
+    let tasks = [0, 1, 2, 3].map { i -&gt; async { (fromA.at("new").ok() ?? fail("new")).deposit(1).ok() ?? -1 } }
+    print(tasks.map { await it }.sorted())
+    sim.close()
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+true
+Ok(16)
+Ok(alice)
+true
+[1, 2, 3, 4]</div></div>
+<p>When membership changes, <code>consensus.sharded</code> moves objects whose owner changed: the old owner takes a <code>snapshot()</code>, the new one <code>restore</code>s it, and an owner table with epochs makes sure no two nodes serve the same key at once.</p>
 <h2 id="channels-across-machines">Channels across machines</h2>
-<p>A channel owned by one node can have ends on the others. A producer on another node waits while the owner's buffer is full, items from one producer arrive in order, and <code>select</code> waits on remote ends as on local ones.</p>
+<p><code>cluster.channel&lt;T&gt;(owner, name, capacity)</code> makes a channel owned by one node; <code>cluster.openChannel&lt;T&gt;(other, name)</code> opens an end on another. Sending works like a local channel with credit-based backpressure: a producer on another node waits while the owner's buffer is full, items from one producer arrive in order, closing works the same, and <code>select</code> mixes remote ends and local channels.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+import cluster.{ChannelClose, RemoteErrorKind, Simulation}
+
+value Order(pub id: Int, pub item: String)
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries &lt; 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+
+    // Owned by `a`, with room for 4 orders; `b` produces, `a` consumes.
+    let orders = cluster.channel&lt;Order&gt;(a, "orders", capacity = 4)
+    let producer = async {
+        let out = cluster.openChannel&lt;Order&gt;(b, "orders").ok() ?? fail("open on b")
+        for i in 1..20 {
+            out.send(Order(i, "item$i"))
+        }
+        out.close()
+        print(out.owner.id == a.node.id)
+    }
+    sleep(Duration(200000000))
+    // The buffer is full and the producer waits: nothing was lost.
+    var ids: List&lt;Int&gt; = []
+    while ids.count &lt; 20 {
+        let o = orders.receive() ?? break
+        ids.add(o.id)
+    }
+    await producer
+    var expected: List&lt;Int&gt; = []
+    for i in 1..20 {
+        expected.add(i)
+    }
+    print(ids == expected)
+
+    // A consumer on another node; the owner closes after sending.
+    let done = cluster.channel&lt;String&gt;(c, "done", capacity = 2)
+    let reader = async {
+        let input = cluster.openChannel&lt;String&gt;(a, "done").ok() ?? fail("open on a")
+        var got: List&lt;String&gt; = []
+        for s in input {
+            got.add(s)
+        }
+        "${got} ${input.closedBy() == ChannelClose.Normal}"
+    }
+    for s in ["x", "y", "z"] {
+        done.send(s)
+    }
+    done.close()
+    print(await reader)
+    print(done.trySend("late"))
+
+    // `select` over ends on other nodes and a local channel together.
+    let left = cluster.channel&lt;Int&gt;(b, "left", capacity = 4)
+    let right = cluster.channel&lt;Int&gt;(c, "right", capacity = 4)
+    let lefts = cluster.openChannel&lt;Int&gt;(a, "left").ok() ?? fail("left")
+    let rights = cluster.openChannel&lt;Int&gt;(a, "right").ok() ?? fail("right")
+    let local = Channel&lt;Int&gt;(4)
+    let feeder = async {
+        for i in 1..3 {
+            left.send(i)
+            right.send(10 * i)
+        }
+        local.send(100)
+        left.close()
+        right.close()
+        local.close()
+    }
+    var total = 0
+    var arms = 0
+    while true {
+        let got = select {
+            x from lefts -&gt; x
+            y from rights -&gt; y
+            z from local -&gt; z
+        } ?? break
+        total += got
+        arms += 1
+    }
+    await feeder
+    print("$arms $total")
+    let idle = cluster.channel&lt;Int&gt;(b, "idle")
+    let idles = cluster.openChannel&lt;Int&gt;(a, "idle").ok() ?? fail("idle")
+    let waited = select {
+        x from idles -&gt; "got $x"
+        after Duration(100000000) -&gt; "idle"
+    }
+    print(waited)
+    idle.close()
+
+    // A lost owner is not the end of the data.
+    let feed = cluster.channel&lt;Int&gt;(c, "feed", capacity = 8)
+    feed.send(1)
+    let end = cluster.openChannel&lt;Int&gt;(b, "feed").ok() ?? fail("open feed")
+    print(end.receive())
+    sim.crash(2)
+    match end.receiveResult() {
+        Ok(x) -&gt; print("received $x?")
+        Err(e) -&gt; print("${e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable} ${end.closedBy() == ChannelClose.NodeLost}")
+    }
+    match end.sendResult(2) {
+        Ok(_) -&gt; print("sent?")
+        Err(e) -&gt; print(e.isTransient)
+    }
+    match cluster.openChannel&lt;Int&gt;(a, "missing") {
+        Ok(_) -&gt; print("found?")
+        Err(e) -&gt; print(e.kind == RemoteErrorKind.Gone)
+    }
+    sim.close()
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+true
+[x, y, z] true
+false
+7 166
+idle
+1
+true true
+true
+true</div></div>
+<p>This is the producer-consumer pattern of <a href="21-producer-consumer.html">Producers and consumers</a> across machines: the same rules about closing and capacities apply, plus one more: a channel whose owner is lost closes, and <code>closedBy()</code> says whether it closed normally or because its owner was lost.</p>
 <h2 id="replicated-state">Replicated state</h2>
-<p>For state that must survive the loss of a node, a replicated object applies commands in the same order on every replica through Raft consensus: a read from any node sees every command applied before it, logs are compacted, and when the leader's node leaves, the others elect a new one and keep the state. Leases and fencing tokens keep a lost leader from writing after it was replaced.</p>
+<p>State that must survive the loss of a node is kept by a replicated object. <code>consensus.replicated&lt;S, C&gt;(on, name, initial, replicas = 3) { state, command -&gt; newState }</code> keeps a value of type <code>S</code> on several nodes and changes it only through commands of type <code>C</code>, which Raft puts in the same order on every replica. <code>apply(command)</code> returns once a majority has it; <code>read { }</code> sees every command applied before it, from any node. Logs are compacted every <code>compactEvery</code> commands. When the leader's node leaves, the others elect a new leader and go on with the same state.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+import cluster.{ClusterConfig, Cluster}
+import cluster.consensus
+import cluster.consensus.{Replicated}
+
+enum Command { Credit(account: String, amount: Int), Close(account: String) }
+
+value Ledger(balances: Map&lt;String, Int&gt;, closed: List&lt;String&gt;) {
+    internal fun credit(account: String, amount: Int): Ledger {
+        if closed.contains(account) {
+            return self
+        }
+        var b = balances
+        b[account] = (b[account] ?? 0) + amount
+        return Ledger(b, closed)
+    }
+
+    internal fun close(account: String): Ledger {
+        var c = closed
+        c.add(account)
+        return Ledger(balances, c)
+    }
+}
+
+fun waitFor(ready: () -&gt; Bool): Bool {
+    var tries = 0
+    while tries &lt; 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    return false
+}
+
+fun declare(on: Cluster): Replicated&lt;Ledger, Command&gt; =
+    consensus.replicated&lt;Ledger, Command&gt;(on, "ledger", Ledger(Map(), []), replicas = 3, compactEvery = 5) { state, command -&gt;
+        match command {
+            Command.Credit(account, amount) -&gt; state.credit(account, amount)
+            Command.Close(account) -&gt; state.close(account)
+        }
+    }.ok() ?? fail("replicated")
+
+fun balance(l: Replicated&lt;Ledger, Command&gt;, account: String): Int =
+    l.read({ it.balances[account] ?? 0 }).ok() ?? -1
+
+fun main() {
+    let a = cluster.join(ClusterConfig(name = "a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "c", seeds = [seed])).ok() ?? fail("c")
+    print(waitFor { a.nodes().count == 3 and b.nodes().count == 3 and c.nodes().count == 3 })
+    let nodes = [a, b, c]
+    let ledgers = nodes.map { declare(it) }
+    print(ledgers.all({ it.isReplica }))
+    print(ledgers.map({ it.replicas.map({ n -&gt; n.id }) }).all({ it == ledgers[0].replicas.map({ n -&gt; n.id }) }))
+
+    // Commands from every node, in turn.
+    for i in 0..&lt;9 {
+        let r = ledgers[i % 3].apply(Command.Credit("ann", 10))
+        print("credit $i ${r.ok() != null}")
+    }
+    _ = ledgers[1].apply(Command.Close("bob")).ok() ?? fail("close")
+    _ = ledgers[2].apply(Command.Credit("bob", 5)).ok() ?? fail("credit bob")
+    print(ledgers.map({ balance(it, "ann") }))
+    print(ledgers.map({ balance(it, "bob") }))
+    print(ledgers[0].read({ it.closed }).ok() ?? [])
+
+    // The leader's node leaves; the other two go on with the same state.
+    let leaderId = ledgers[0].leader()?.id ?? ""
+    var lost = 0
+    for i in 0..2 {
+        if nodes[i].node.id == leaderId {
+            lost = i
+        }
+    }
+    ledgers[lost].close()
+    nodes[lost].close()
+    let left = [0, 1, 2].filter { it != lost }
+    let first = ledgers[left[0]]
+    let second = ledgers[left[1]]
+    print(first.apply(Command.Credit("ann", 1)).ok() != null)
+    print(second.apply(Command.Credit("ann", 1)).ok() != null)
+    print("${balance(first, "ann")} ${balance(second, "ann")}")
+    print((first.leader()?.id ?? "") != leaderId)
+    first.close()
+    second.close()
+    nodes[left[0]].close()
+    nodes[left[1]].close()
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+true
+true
+credit 0 true
+credit 1 true
+credit 2 true
+credit 3 true
+credit 4 true
+credit 5 true
+credit 6 true
+credit 7 true
+credit 8 true
+[90, 90, 90]
+[0, 0, 0]
+[bob]
+true
+true
+92 92
+true</div></div>
+<p>The transition function must be deterministic (the same state and command give the same new state on every replica): no clock, no random numbers, no I/O. Leases and fencing tokens protect what replicated state guards outside itself: a node holding a lease runs its tasks under the lease's fence token, and a store guarded by a <code>FenceGate</code> refuses the late write of a node whose lease was taken over.</p>
+<h2 id="distributed-collections">Distributed collections</h2>
+<p><code>on.distributed(items)</code> splits a list into partitions processed on the cluster's nodes. <code>map</code>, <code>filter</code>, <code>flatMap</code>, <code>groupBy</code> and <code>reduce</code> are written as on a list, narrow stages run together where each partition is, <code>groupBy</code> moves data between nodes once, and <code>collect</code> runs the job:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let d = a.distributed(sales)
+let amounts = d.filter { it.country == "FR" }.map { it.amount * 2 }.collect()      // Ok([6, 14, 22, 34])
+let total = d.map { it.amount }.reduce { x, y -&gt; x + y }                          // Ok(56)</code></pre></div>
+<p>A stage function that may park must be <code>@Idempotent</code>, since a partition whose node is lost runs again elsewhere. Tensors can be sharded the same way over a <code>Mesh</code> of devices on several nodes, for training models that do not fit one machine (<a href="13-ai-and-numbers.html">AI and numbers</a>).</p>
 <h2 id="testing-a-cluster">Testing a cluster</h2>
-<p><code>cluster.simulate(nodes = 5)</code> runs a whole cluster inside one process over a simulated network. It loses, delays and reorders messages, cuts the network in two, crashes nodes (each with a disk of its own that keeps only what was synced) and skews their clocks. A run is decided by its seed, so a failure found once can be replayed.</p>
+<p><code>cluster.simulate(nodes = 5, faults = Faults(...))</code> runs a whole cluster inside one process over a simulated network. It loses (<code>drop</code>), delays (<code>delay</code>, <code>jitter</code>) and reorders messages, cuts the network (<code>isolate(i)</code>, <code>heal()</code>), crashes and restarts nodes (each with a disk of its own that keeps only what was synced), and skews their clocks (<code>drift</code>). <code>sim.run(i) { }</code> runs a block on node <code>i</code>, with its disk.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node, RemoteErrorKind, Simulation}
+import fs
+import fs.{File}
+
+// Waits up to twenty seconds for `ready`, polling.
+fun waitFor(ready: () -&gt; Bool): Bool {
+    var tries = 0
+    while tries &lt; 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    return false
+}
+
+fun lost(on: Cluster, node: Node): Bool = (on.stateOf(node) ?? MemberState.Alive) == MemberState.Lost
+
+// Whether every running node sees `count` live members.
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun config(): ClusterConfig = ClusterConfig(
+    probeInterval = Duration(50000000),
+    probeTimeout = Duration(100000000),
+    suspectTimeout = Duration(400000000),
+    callTimeout = Duration(1000000000),
+)
+
+fun main() {
+    let sim = cluster.simulate(nodes = 5, faults = Faults(drop = 0.02, delay = Duration(1000000), jitter = Duration(5000000), seed = 7), config = config()).ok() ?? fail("start")
+    print(waitFor { converged(sim, 5) })
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    b.handle("echo") { r -&gt; Ok(r.payload) }
+    // A call can be lost with its message: try a few times.
+    var echoed = false
+    for _ in 0..&lt;5 {
+        if (a.call(b.node, "echo", "hi".bytes()).ok()?.decodeUtf8() ?? "") == "hi" {
+            echoed = true
+            break
+        }
+    }
+    print(echoed)
+
+    // An entry point runs on its node, with its node's disk.
+    b.handle("note") { r -&gt;
+        match fs.writeText("note.txt", r.payload.decodeUtf8() ?? "") {
+            Ok(_) -&gt; Ok(Bytes.empty())
+            Err(e) -&gt; Err(e.message)
+        }
+    }
+    var noted = false
+    for _ in 0..&lt;5 {
+        if a.call(b.node, "note", "on b".bytes()).ok() != null {
+            noted = true
+            break
+        }
+    }
+    print("$noted ${sim.run(1) { fs.readText("note.txt").ok() }} ${sim.run(0) { fs.exists("note.txt") }}")
+
+    // Node 4 is cut off: each side declares the other lost.
+    let d = sim.at(4) ?? fail("d")
+    sim.isolate(4)
+    print(waitFor { lost(a, d.node) and lost(b, d.node) and lost(d, a.node) })
+    print(waitFor { a.nodes().count == 4 and d.nodes().count == 1 })
+    match a.call(d.node, "echo", Bytes.empty()) {
+        Ok(_) -&gt; print("reached?")
+        Err(e) -&gt; print("${e.kind == RemoteErrorKind.NodeLost} ${e.isTransient}")
+    }
+    sim.heal()
+    sleep(Duration(300000000))
+    print("${lost(a, d.node)} ${a.nodes().count}")
+    sim.crash(4)
+
+    // Node 3 crashes without a word; the others find out, and a restart
+    // is a new node.
+    let c = sim.at(3) ?? fail("c")
+    sim.run(3) {
+        use f = File.update("state").ok() ?? fail("state")
+        f.writeAt(0, "durable").ok() ?? fail("write state")
+        f.sync().ok() ?? fail("sync state")
+        fs.syncDir("").ok() ?? fail("sync dir")
+        f.writeAt(0, "LOST").ok() ?? fail("overwrite state")
+        fs.writeText("scratch", "lost too").ok() ?? fail("scratch")
+    }
+    sim.crash(3)
+    print(sim.at(3) == null)
+    print(waitFor { lost(a, c.node) and lost(b, c.node) })
+    let again = sim.restart(3).ok() ?? fail("restart")
+    print(again.node.id != c.node.id)
+    print(sim.run(3) { "${fs.readText("state").ok()} ${fs.exists("scratch")}" })
+    print(waitFor { converged(sim, 4) })
+    print(lost(a, c.node))
+    sim.close()
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true
+true
+true on b false
+true
+true
+true true
+true 4
+true
+true
+true
+durable false
+true
+true</div></div>
+<p>Inside <code>deterministic(seed) { }</code>, the whole simulated cluster runs on one carrier with a virtual clock: seconds of cluster time pass in milliseconds, and the same seed replays the same run to the nanosecond. A failure found once with a seed can be replayed and debugged; <code>dovy test --race</code> runs each test under many seeds.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cluster
+import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node}
+
+fun waitFor(ready: () -&gt; Bool): Bool {
+    var tries = 0
+    while tries &lt; 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    return false
+}
+
+fun lost(on: Cluster, node: Node): Bool = (on.stateOf(node) ?? MemberState.Lost) == MemberState.Lost
+
+fun config(): ClusterConfig = ClusterConfig(
+    probeInterval = Duration(50000000),
+    probeTimeout = Duration(100000000),
+    suspectTimeout = Duration(400000000),
+    callTimeout = Duration(1000000000),
+)
+
+fun scenario(seed: Int): String {
+    return deterministic&lt;String&gt;(seed = seed) {
+        let start = __monotonicNanos()
+        var log = List&lt;String&gt;()
+        let sim = cluster.simulate(nodes = 5, faults = Faults(drop = 0.05, delay = Duration(1000000), jitter = Duration(5000000), seed = seed), config = config()).ok() ?? fail("start")
+        _ = waitFor { sim.running().all { it.nodes().count == 5 } }
+        log.add("converged at ${(__monotonicNanos() - start) / 1000000}ms")
+        let a = sim.at(0) ?? fail("a")
+        let d = sim.at(4) ?? fail("d")
+        sim.isolate(4)
+        _ = waitFor { lost(a, d.node) }
+        log.add("lost at ${(__monotonicNanos() - start) / 1000000}ms")
+        sim.close()
+        log.join(", ")
+    }
+}
+
+fun main() {
+    let one = scenario(3)
+    let two = scenario(3)
+    // The same seed replays the same run, to the millisecond.
+    print("converged and lost: ${one.contains("converged at") and one.contains("lost at")}")
+    print("replayed: ${two == one}")
+    print("another seed, another run: ${scenario(4) != one}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+converged and lost: true
+replayed: true
+another seed, another run: true</div></div>
 <h2 id="rolling-upgrades">Rolling upgrades</h2>
-<p><code>dovy build --cluster-manifest</code> writes the remote methods and tasks of a build, with the shapes of the values they send. <code>dovy cluster check old new</code> compares two builds and reports what they would not agree on, before a rolling upgrade puts them side by side.</p>
+<p>During an upgrade, old and new builds run side by side, so they must agree on what they send each other. <code>dovy build --cluster-manifest</code> writes the remote methods, tasks and entry points of a build, with the shapes of the values they carry. <code>dovy cluster check old new</code> compares the manifests of two builds and reports what they would not agree on, before the upgrade starts.</p>
+<p>Fields marked <code>@Id(n)</code> keep their identity across renames, and a field added with a default value is compatible in both directions. Removing or retyping a field is reported.</p>
+<h2 id="pitfalls">Pitfalls</h2>
+<ul>
+<li><strong>Treating a remote call like a local one.</strong> It can take a network round trip, time out after having run, or reach a lost node. Handle the <code>Result</code>, and make retried operations idempotent (a request id the receiver remembers, or a <code>compareAndSet</code>).</li>
+<li><strong>Chatty calls.</strong> Ten remote calls in a loop are ten round trips. Send one task that does the ten steps where the data is (<code>on.run(owner) { }</code>), or one call with a list.</li>
+<li><strong>Moving data to code.</strong> Prefer moving the code to the data: <code>cluster.owner(key)</code> and sharded objects put the work where the state is.</li>
+<li><strong>Assuming membership is instant.</strong> A lost node is noticed after <code>suspectTimeout</code>, and for that time calls to it time out. Size the timeouts for your network, and test with <code>Faults</code>.</li>
+<li><strong>Split brain.</strong> During a network cut, both sides may think the other is lost. Use replicated state, leases and fencing tokens for anything that must have a single owner, never "the node with the smallest id".</li>
+<li><strong>Clocks.</strong> Nodes' clocks drift. Order events with a replicated log or version numbers, not with timestamps from different machines.</li>
+<li><strong>Testing only the happy path.</strong> Run the cluster tests under <code>Faults</code> and several seeds; that is what the simulator is for.</li>
+</ul>
+<h2 id="akka-erlang-and-kubernetes-in-dovy">Akka, Erlang and Kubernetes in Dovy</h2>
+<div class="table"><table>
+<tr><th>Elsewhere</th><th>Dovy</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td>Erlang process, Akka actor</td><td>A fiber with a mailbox channel (<a href="09-concurrency.html#actors-a-fiber-that-owns-its-state">actors</a>); across nodes, a remote or sharded object</td></tr>
+<tr><td>Akka Cluster membership, Erlang <code>net_kernel</code></td><td><code>cluster.join</code>, gossip with failure detection</td></tr>
+<tr><td>Akka Cluster Sharding</td><td><code>cluster.sharded</code>, <code>consensus.sharded</code></td></tr>
+<tr><td><code>rpc:call</code>, gRPC between services</td><td><code>on.run(node) { }</code>, <code>Remote&lt;T&gt;</code>, typed <code>Endpoint</code></td></tr>
+<tr><td>etcd, ZooKeeper, a Raft library</td><td><code>consensus.replicated</code>, leases, fencing tokens</td></tr>
+<tr><td>Spark</td><td><code>on.distributed(items)</code></td></tr>
+<tr><td>Jepsen-style fault testing</td><td><code>cluster.simulate</code> with <code>Faults</code> under <code>deterministic</code></td></tr>
+</table></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -139,13 +1033,18 @@ print(fromA.place(Order("apple", 3)))      // Ok(1)</code></pre></div>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#the-concepts">The concepts</a></li>
 <li><a href="#joining-a-cluster">Joining a cluster</a></li>
 <li><a href="#remote-tasks">Remote tasks</a></li>
-<li><a href="#remote-and-sharded-objects">Remote and sharded objects</a></li>
+<li><a href="#remote-objects">Remote objects</a></li>
+<li><a href="#sharded-objects">Sharded objects</a></li>
 <li><a href="#channels-across-machines">Channels across machines</a></li>
 <li><a href="#replicated-state">Replicated state</a></li>
+<li><a href="#distributed-collections">Distributed collections</a></li>
 <li><a href="#testing-a-cluster">Testing a cluster</a></li>
 <li><a href="#rolling-upgrades">Rolling upgrades</a></li>
+<li><a href="#pitfalls">Pitfalls</a></li>
+<li><a href="#akka-erlang-and-kubernetes-in-dovy">Akka, Erlang and Kubernetes in Dovy</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
