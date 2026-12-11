@@ -148,3 +148,58 @@ test "an incremental cluster backup keeps only what changed and restores its poi
     }
     stop(r)
 }
+
+test "a cluster backup rolled forward with the nodes' archives recovers any point in time" {
+    let archive = ".dovy-build/cluster-archive-${__wallNanos()}"
+    let r = ring("archive", archive = archive)
+    let first = r.dbs[0]
+    _ = first.transact<Unit> { t ->
+        t.put(ck("apple"), ck("100"))
+        t.put(ck("hat"), ck("100"))
+        t.put(ck("zebra"), ck("100"))
+        Ok(Unit)
+    }.must()
+    let base = r.dbs[1].backup().must()
+    sleep(Duration(2000000))
+    // Transfers across ranges, and a key deleted then written again.
+    _ = r.dbs[2].transact<Unit> { t ->
+        t.put(ck("apple"), ck("90"))
+        t.put(ck("zebra"), ck("110"))
+        Ok(Unit)
+    }.must()
+    _ = first.transact<Unit> { t ->
+        t.delete(ck("hat"))
+        t.put(ck("kiwi"), ck("new"))
+        Ok(Unit)
+    }.must()
+    sleep(Duration(2000000))
+    let middle = __wallNanos()
+    sleep(Duration(2000000))
+    _ = r.dbs[1].transact<Unit> { t ->
+        t.put(ck("apple"), ck("80"))
+        t.put(ck("hat"), ck("back"))
+        t.put(ck("zebra"), ck("120"))
+        Ok(Unit)
+    }.must()
+    let latest = r.dbs[0].backup().must()
+    for d in r.dbs {
+        _ = d.archiveNow().must()
+    }
+    var dirs = List<String>()
+    for i in 1..3 {
+        dirs.add("$archive/node-$i")
+    }
+    let records = readClusterArchive(dirs).must()
+    let atMiddle = base.rolledForward(records, middle)
+    let shown = atMiddle.keys.map({ it.decodeUtf8() ?? "" })
+    assert shown == ["apple", "kiwi", "zebra"] or fail("at the middle: $shown")
+    assert atMiddle.values.map({ it.decodeUtf8() ?? "" }) == ["90", "new", "110"]
+    let now = base.rolledForward(records, __wallNanos())
+    assert now.keys == latest.keys and now.values == latest.values
+    // Restored, the cluster holds the middle point again.
+    assert r.dbs[2].restore(atMiddle).must() == 3
+    for d in r.dbs {
+        assert cv(d, "apple") == "90" and cv(d, "hat") == "-" and cv(d, "zebra") == "110"
+    }
+    stop(r)
+}
