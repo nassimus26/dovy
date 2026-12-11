@@ -276,7 +276,7 @@ impl Packages {
         let imports = &self.imports[file];
         // Importing a `@Differentiable` function imports the derivatives
         // the compiler wrote for it (chapter 27.8).
-        let derived = ["__vjp", "__grad", "__valueAndGrad", "__jacobian"]
+        let derived = ["__vjp", "__grad", "__valueAndGrad", "__jacobian", "__jvp"]
             .iter()
             .find_map(|s| name.strip_suffix(s).map(|base| (base, *s)));
         let found = imports.iter().enumerate().find_map(|(k, i)| match i.kind {
@@ -616,7 +616,7 @@ pub(crate) fn unused_imports(cx: &Cx) -> Vec<Diagnostic> {
             // Calls of these name a `@Differentiable` function and were
             // replaced by its generated derivatives (`diff.rs`).
             if cx.pkgs.names[i.pkg].ends_with("math.diff")
-                && ["grad", "valueAndGrad", "vjp", "jacobian"].contains(&i.bind.as_str())
+                && ["grad", "valueAndGrad", "vjp", "jacobian", "jvp"].contains(&i.bind.as_str())
             {
                 continue;
             }
