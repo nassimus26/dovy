@@ -701,10 +701,34 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         let id = nextId
         nextId += 1
+        // Of each key, the versions an open transaction may still read;
+        // and a deletion with nothing under it, in this flush or in a
+        // table, is left out: a row written and then moved or deleted
+        // before the flush leaves nothing for scans to step over.
+        let floor = oldestSnapshot()
         var entries = List<Entry>()
+        var key: Bytes? = null
+        var settled = false
+        var start = 0
         for (k, s) in memtable.entries {
+            let last = key
+            if last == null or compareBytes(last, k.key) != 0 {
+                dropBareDeletion(&entries, start)
+                key = k.key
+                settled = false
+                start = entries.count
+            }
+            if settled {
+                continue
+            }
+            if k.ts <= floor {
+                // The newest version at or below every snapshot: the last
+                // one anyone can read.
+                settled = true
+            }
             entries.add(Entry(k, s.value))
         }
+        dropBareDeletion(&entries, start)
         let path = tableName(dir, id)
         match writeTable(path, entries, id, fileRing, warm = blockCache) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
@@ -732,6 +756,18 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             compact()?
         }
         return Ok(Unit)
+    }
+
+    // Remove the oldest versions of the key whose versions start at
+    // `start` while they are deletions that no table may hold the key under.
+    internal fun dropBareDeletion(entries: inout List<Entry>, start: Int) {
+        while entries.count > start and entries[entries.count - 1].value == null {
+            let k = entries[entries.count - 1].ikey.key
+            if (tables.any { t -> t.mayHold(k) }) {
+                return
+            }
+            entries.removeLast()
+        }
     }
 
     // Merge every table into one, keeping of each key the versions an open

@@ -246,6 +246,34 @@ test "compaction keeps the versions an open snapshot reads" {
     db.close()
 }
 
+test "a flush leaves out deletions with nothing under them" {
+    let db = Db.open(fresh("bare"), Options(memtableBytes = 1 << 30, maxTables = 100)).must()
+    // Written and deleted before any flush, while a reader is open: no
+    // version is left to read, so no deletion is written.
+    let reader = db.begin()
+    let t = db.begin()
+    t.put(b("a"), b("1"))
+    t.delete(b("a"))
+    t.put(b("b"), b("2"))
+    _ = t.commit().must()
+    _ = db.flush().must()
+    var count = 0
+    for _ in db.tables[0].range(Bytes.empty(), null).ok() ?? List<Entry>() {
+        count += 1
+    }
+    assert count == 1
+    // A deletion of a key a table holds is kept.
+    let d = db.begin()
+    d.delete(b("b"))
+    _ = d.commit().must()
+    _ = db.flush().must()
+    assert (db.tables[0].range(Bytes.empty(), null).ok() ?? List<Entry>()).count == 1
+    assert read(db, "b") == "-"
+    assert reader.get(b("a")).must() == null
+    reader.rollback()
+    db.close()
+}
+
 // A small generator, so a failing run can be replayed from its seed.
 class Rng(var state: Int) {
     fun next(bound: Int): Int {
