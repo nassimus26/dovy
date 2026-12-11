@@ -45,7 +45,7 @@ pub value Kind<T>(
     internal fromFloat: shared (f64) -> T,
 )
 
-// The kind of `T`: `f32`, `f64` or `Int`.
+// The kind of `T`: `f32`, `f64`, `Int`, `f16` or `bf16`.
 pub fun kindOf<T>(): Kind<T> {
     comptime if T.name == "f32" {
         return Kind("f32", f32(0), f32(1), { x -> f64(x) }, { x -> f32(x) })
@@ -53,8 +53,12 @@ pub fun kindOf<T>(): Kind<T> {
         return Kind("f64", 0.0, 1.0, { x -> x }, { x -> x })
     } else if T.name == "Int" {
         return Kind("Int", 0, 1, { x -> f64(x) }, { x -> Int(x) })
+    } else if T.name == "f16" {
+        return Kind("f16", f16(0), f16(1), { x -> f64(x) }, { x -> f16(x) })
+    } else if T.name == "bf16" {
+        return Kind("bf16", bf16(0), bf16(1), { x -> f64(x) }, { x -> bf16(x) })
     }
-    fail("a Tensor holds f32, f64 or Int, not ${T.name}")
+    fail("a Tensor holds f32, f64, Int, f16 or bf16, not ${T.name}")
 }
 
 // --- Making tensors ---
@@ -377,6 +381,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // unless `keep` leaves it with size 1. A sum of everything is a
     // tensor of rank 0: `.item()` gives the number.
     pub fun sum(axis: Int? = null, keep: Bool = false): Tensor<T> {
+        if half() {
+            return narrowed(toF32().sum(axis, keep))
+        }
         if axis == null {
             return Tensor([total(toList(), kind.zero)], whole(keep), whole(keep), 0, kind)
         }
@@ -385,6 +392,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     // The mean of all elements, or along `axis`.
     pub fun mean(axis: Int? = null, keep: Bool = false): Tensor<T> {
+        if half() {
+            return narrowed(toF32().mean(axis, keep))
+        }
         let n = if axis == null { count } else { dims[self.axis(axis)] }
         return sum(axis, keep) / kind.fromFloat(f64(n))
     }
@@ -439,6 +449,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // two vectors, or stacks of matrices whose leading dimensions
     // broadcast.
     pub fun matmul(other: Tensor<T>): Tensor<T> {
+        if half() {
+            return narrowed(toF32().matmul(other.toF32()))
+        }
         if rank == 0 or other.rank == 0 {
             fail("@ needs at least one dimension on each side: ${dims} @ ${other.dims}")
         }
@@ -478,6 +491,24 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             gemm(a.data, a.start + s * m * k, b.data, b.start + s * k * n, &c, s * m * n, m, k, n)
         }
         return Tensor(c, shape, rowMajor(shape), 0, kind)
+    }
+
+    // --- Element types ---
+
+    // The same values as another element type, rounded to nearest, ties
+    // to even, where it has fewer bits.
+    pub fun toF32(): Tensor<f32> = Tensor(toList().map { f32(kind.toFloat(it)) }, dims, rowMajor(dims), 0, kindOf<f32>())
+    pub fun toF64(): Tensor<f64> = Tensor(toList().map { kind.toFloat(it) }, dims, rowMajor(dims), 0, kindOf<f64>())
+    pub fun toF16(): Tensor<f16> = Tensor(toList().map { f16(kind.toFloat(it)) }, dims, rowMajor(dims), 0, kindOf<f16>())
+    pub fun toBf16(): Tensor<bf16> =
+        Tensor(toList().map { bf16(kind.toFloat(it)) }, dims, rowMajor(dims), 0, kindOf<bf16>())
+
+    // 16-bit floats: products and sums accumulate in f32 and round once,
+    // as PyTorch does on the CPU.
+    fun half(): Bool = kind.name == "f16" or kind.name == "bf16"
+
+    fun narrowed(t: Tensor<f32>): Tensor<T> {
+        return Tensor(t.toList().map { kind.fromFloat(f64(it)) }, t.shape, rowMajor(t.shape), 0, kind)
     }
 
     // --- Text ---
