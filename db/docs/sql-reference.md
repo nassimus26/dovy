@@ -60,7 +60,7 @@ A view runs its query each time it is read and can be joined, filtered and read 
 
 `create unique index i on t (c, ...)` is a unique constraint named `i` (multi-column; a plain index takes one column), and `drop index i` drops it. `if not exists` and `if exists` skip the statement when the object is already there, or missing.
 
-`on conflict` acts on a unique or primary key: with columns, only that key's conflict is handled; `excluded.c` names the proposed row in `do update`. `returning` gives the rows written, after defaults, constraints and updates.
+`on conflict` acts on a unique or primary key: with columns, only that key's conflict is handled; `excluded.c` names the proposed row in `do update`. Columns that are not a unique or primary key's are refused with 42P10, and `do update` without columns with 42601, as in PostgreSQL. `returning` gives the rows written, after defaults, constraints and updates.
 
 Not yet: deferrable unique constraints, `alter table ... add/drop column` and column types, updatable views, triggers, stored functions and procedures.
 

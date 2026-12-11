@@ -1180,6 +1180,71 @@ pub unsafe extern "C" fn dovy_rt_sort_strs(block: *mut u8) {
     }
 }
 
+/// The `|size|` bytes from `at` of a list of bytes as an unsigned number,
+/// little-endian, or big-endian when `size` is negative.
+///
+/// # Safety
+/// `block` is a list block of `u8` holding those bytes, `|size| <= 8`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_read_bytes(block: *const u8, at: i64, size: i64) -> i64 {
+    let n = size.unsigned_abs() as usize;
+    if block.is_null() || n == 0 {
+        return 0;
+    }
+    let mut word = [0u8; 8];
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { core::slice::from_raw_parts(block.add(32 + at as usize), n) };
+    if size > 0 {
+        word[..n].copy_from_slice(bytes);
+        i64::from_le_bytes(word)
+    } else {
+        word[8 - n..].copy_from_slice(bytes);
+        i64::from_be_bytes(word)
+    }
+}
+
+/// Add the bytes `from..<until` of the list `src` at the end of the list
+/// block `out`, which has room for them.
+///
+/// # Safety
+/// `out` is a list block of `u8` that nothing else uses, with room for
+/// `until - from` more; `src` is null or a list block of `u8` holding
+/// `until` bytes at least, and `0 <= from <= until`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_append_bytes(out: *mut u8, src: *const u8, from: i64, until: i64) {
+    let n = (until - from) as usize;
+    if n == 0 || out.is_null() || src.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller: a count at 16, then the bytes.
+    unsafe {
+        let len = out.add(16) as *mut i64;
+        core::ptr::copy_nonoverlapping(src.add(32 + from as usize), out.add(32 + *len as usize), n);
+        *len += n as i64;
+    }
+}
+
+/// Compare two lists of bytes: -1, 0 or 1.
+///
+/// # Safety
+/// Each is null (empty) or a list block of `u8`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_compare_bytes(a: *const u8, b: *const u8) -> i64 {
+    // SAFETY: guaranteed by the caller: a count at 16, then the bytes.
+    let bytes = |l: *const u8| -> &[u8] {
+        if l.is_null() {
+            &[]
+        } else {
+            unsafe { core::slice::from_raw_parts(l.add(32), *(l.add(16) as *const i64) as usize) }
+        }
+    };
+    match bytes(a).cmp(bytes(b)) {
+        core::cmp::Ordering::Less => -1,
+        core::cmp::Ordering::Equal => 0,
+        core::cmp::Ordering::Greater => 1,
+    }
+}
+
 /// Fill the list block `order` with the places of the strings of `keys`
 /// in sorted order, equal strings in the order they have in `keys`.
 ///

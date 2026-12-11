@@ -315,10 +315,10 @@ internal fun putDatum(out: ByteBuffer, d: Datum) {
 internal fun readDatum(r: Reader): Datum {
     let tag = r.fixed(1)
     if tag == 1 {
-        return Datum.I(r.take(8).readI64(0))
+        return Datum.I(r.i64())
     }
     if tag == 2 {
-        return Datum.F(__f64FromBits(r.take(8).readI64(0)))
+        return Datum.F(__f64FromBits(r.i64()))
     }
     if tag == 3 {
         return Datum.S(r.take(r.varint()).decodeUtf8() ?? "")

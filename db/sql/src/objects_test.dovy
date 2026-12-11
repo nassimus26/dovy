@@ -165,6 +165,12 @@ test "returning and on conflict" {
     assert q(s, "delete from counts where word = 'b' returning word, n") == ["b|1"]
     assert code(s, "insert into counts (word) values ('a')") == "23505"
     assert q(s, "select word, n from counts") == ["a|20"]
+    // As PostgreSQL: the conflict columns must be a unique key's.
+    assert code(s, "insert into counts (word, n) values ('a', 1) on conflict (n) do nothing") == "42P10"
+    assert code(s, "insert into counts (word) values ('a') on conflict do update set n = 1") == "42601"
+    ok(s, "create table plain (k int, v int)")
+    assert code(s, "insert into plain values (1, 1) on conflict (k) do nothing") == "42P10"
+    assert q(s, "select word, n from counts") == ["a|20"]
     db.close()
 }
 

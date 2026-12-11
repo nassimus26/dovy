@@ -287,3 +287,21 @@ test "files a crash left half written are removed when the database opens" {
     }
     again.close()
 }
+
+test "opening and closing without writing leaves one log segment, not one per open" {
+    let dir = crashDir("empty-segments")
+    let options = Options()
+    let db = crashOpen(dir, options)
+    let rng = CrashRng(7)
+    let commits = crashWorkload(db, rng, 10, "e")
+    db.close()
+    for _i in 0..<5 {
+        crashOpen(dir, options).close()
+    }
+    let again = crashOpen(dir, options)
+    assert crashState(again) == crashModel(commits, commits.count)
+    let logs = (fs.list(dir).ok() ?? []).countWhere { it.startsWith("wal-") }
+    // The segment holding the commits, and the one this open writes to.
+    assert logs <= 2 or fail("$logs log segments")
+    again.close()
+}

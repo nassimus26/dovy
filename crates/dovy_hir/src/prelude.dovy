@@ -149,6 +149,17 @@ pub value List<T>() : MutableIndexed<T> {
     /// For a list of strings: sorts it by the strings' bytes, where it
     /// is (`sorted`, 10.4).
     pub mut fun __sortStrings(): Unit = intrinsic()
+    /// On a `List<u8>`: -1, 0 or 1 as it comes before, with or after
+    /// `other`, byte by byte (`Bytes.compare`).
+    pub fun __compareBytes(other: List<T>): Int = intrinsic()
+
+    /// On a `List<u8>` with room reserved: the bytes `from..<until` of
+    /// `src` added at the end.
+    pub mut fun __appendBytes(src: List<T>, from: Int, until: Int): Unit = intrinsic()
+
+    /// On a `List<u8>` holding them: the `size` bytes from `at` as an
+    /// unsigned little-endian number, big-endian for a negative `size`.
+    pub fun __readBytes(at: Int, size: Int): Int = intrinsic()
 
     /// For a list of `Int` as long as `keys`: the places of the keys in
     /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
@@ -462,6 +473,28 @@ pub value List<T>() : MutableIndexed<T> {
             set(i, sorted[i])
             i += 1
         }
+    }
+
+    /// Sorts in place, in the order of the elements' `Ord`, stable; an
+    /// element type with no order fails at its first comparison.
+    pub mut fun sort() {
+        if __sameType<T, String>() {
+            var strings = __as<List<T>, List<String>>(self)
+            strings.__sortStrings()
+            let sorted = __as<List<String>, List<T>>(strings)
+            var i = 0
+            while i < sorted.count {
+                set(i, sorted[i])
+                i += 1
+            }
+            return
+        }
+        sortWith { a, b -> __compare(a, b) }
+    }
+
+    /// Sorts in place from the largest to the smallest, stable.
+    pub mut fun sortDescending() {
+        sortWith { a, b -> __compare(b, a) }
     }
 
     /// Sorts in place by a key, stable.
@@ -2250,6 +2283,36 @@ pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int,
 }
 
 // `2 * 30s`.
+/// The number written in base `radix` (2 to 36), with lowercase letters
+/// past 9 and a `-` before a negative number.
+pub fun Int.toString(radix: Int = 10): String {
+    if radix < 2 or radix > 36 {
+        fail("radix $radix is not between 2 and 36")
+    }
+    if self == 0 {
+        return "0"
+    }
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    var out = List<String>()
+    // Taken from a negative number, so the smallest `Int` has digits too.
+    var n = if self < 0 { self } else { -self }
+    while n != 0 {
+        let d = -(n % radix)
+        out.add(digits.__slice(d, d + 1))
+        n = (n + d) / radix
+    }
+    if self < 0 {
+        out.add("-")
+    }
+    let b = StringBuilder()
+    var i = out.count - 1
+    while i >= 0 {
+        b.append(out[i])
+        i -= 1
+    }
+    return b.build()
+}
+
 extend Int : Mul<Duration, Duration> {
     fun mul(d: Duration): Duration = Duration(self * d.nanos)
 }
@@ -4858,7 +4921,10 @@ pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
 /// An immutable sequence of bytes (chapters 17.10 and 28.3): what files,
 /// sockets and binary formats read and write. `==` compares the bytes;
 /// `ByteBuffer` builds one, and `s.bytes()` gives a string's UTF-8 bytes.
-pub value Bytes(internal data: List<u8>) : Add {
+/// The bytes of a file `embedBytes` read, written by the compiler as hex.
+fun __embeddedBytes(hex: String): Bytes = Bytes.fromHex(hex) ?? fail("embedded bytes are not hex")
+
+pub value Bytes(internal data: List<u8>) : Add, Ord {
     /// The bytes of a list.
     pub static fun of(bytes: List<u8>): Bytes = Bytes(bytes)
 
@@ -4924,13 +4990,12 @@ pub value Bytes(internal data: List<u8>) : Add {
         if from == 0 and until == data.count {
             return self
         }
+        if from == until {
+            return Bytes(List<u8>())
+        }
         var out = List<u8>()
         out.reserve(until - from)
-        var i = from
-        while i < until {
-            out.add(data[i])
-            i += 1
-        }
+        out.__appendBytes(data, from, until)
         return Bytes(out)
     }
 
@@ -4963,6 +5028,10 @@ pub value Bytes(internal data: List<u8>) : Add {
     }
 
     /// Whether the bytes begin with `prefix`.
+    /// -1, 0 or 1 as these bytes come before, with or after `other`, byte
+    /// by byte, a shorter run before a longer one it starts.
+    override fun compare(other: Bytes): Int = data.__compareBytes(other.data)
+
     pub fun startsWith(prefix: Bytes): Bool {
         if prefix.count > data.count {
             return false
@@ -5011,14 +5080,7 @@ pub value Bytes(internal data: List<u8>) : Add {
         if at < 0 or at + size > data.count {
             fail("$size bytes at $at of $count bytes")
         }
-        var v = 0
-        var k = 0
-        while k < size {
-            let b = Int(data[if bigEndian { at + k } else { at + size - 1 - k }])
-            v = v << 8 | b
-            k += 1
-        }
-        return v
+        return data.__readBytes(at, if bigEndian { -size } else { size })
     }
 
     pub fun readU8(at: Int): Int = unsigned(at, 1, false)
@@ -5643,10 +5705,54 @@ extend String {
         return out.build()
     }
 
+    /// The `Int` written in base `radix` (2 to 36): an optional sign, then
+    /// digits and letters of either case, with no prefix and no `_`.
+    fun __toIntIn(radix: Int): Int? {
+        if radix < 2 or radix > 36 {
+            fail("radix $radix is not between 2 and 36")
+        }
+        var i = 0
+        let negative = byteCount > 0 and __byte(0) == 0x2D
+        if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {
+            i = 1
+        }
+        if i == byteCount {
+            return null
+        }
+        // Accumulated as a negative number, so the smallest `Int` fits.
+        let smallest = -9223372036854775807 - 1
+        var value = 0
+        while i < byteCount {
+            let b = __byte(i)
+            i += 1
+            let d = if b >= 0x30 and b <= 0x39 {
+                b - 0x30
+            } else if (b | 0x20) >= 0x61 and (b | 0x20) <= 0x7A {
+                (b | 0x20) - 0x61 + 10
+            } else {
+                return null
+            }
+            if d >= radix or value < (smallest + d) / radix {
+                return null
+            }
+            value = value * radix - d
+        }
+        if negative {
+            return value
+        }
+        if value == smallest {
+            return null
+        }
+        return -value
+    }
+
     /// The `Int` written in Dovy literal syntax (2.2): an optional sign,
     /// then decimal, `0x`, `0o` or `0b` digits, with `_` only between
     /// digits. Null for anything else, or past the range of `Int`.
-    pub fun toInt(): Int? {
+    pub fun toInt(radix: Int = 0): Int? {
+        if radix != 0 {
+            return __toIntIn(radix)
+        }
         var i = 0
         let negative = byteCount > 0 and __byte(0) == 0x2D
         if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {

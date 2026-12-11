@@ -481,6 +481,50 @@ impl FnLower<'_, '_> {
                 self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rehash), args: vec![p, old] });
                 Val::None
             }
+            // `bytes.__readBytes(at, size)` on a `List<u8>` holding them: the
+            // `size` bytes from `at` as an unsigned little-endian number,
+            // big-endian when `size` is negative.
+            "__readBytes" => {
+                let p = current(self);
+                let at_ = Operand::Copy(param(self, 0));
+                let size = Operand::Copy(param(self, 1));
+                let out = self.temp(MTy::I64);
+                self.push(Stmt::Call {
+                    dest: Some(out),
+                    callee: Callee::Runtime(RuntimeFn::ReadBytes),
+                    args: vec![p, at_, size],
+                });
+                Val::Op(Operand::Copy(out))
+            }
+            // `out.__appendBytes(src, from, until)` on two `List<u8>`: the
+            // bytes `from..<until` of `src` added at the end of `out`, which
+            // has room for them (`Bytes.slice`).
+            "__appendBytes" => {
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                let src = Operand::Copy(param(self, 0));
+                let from = Operand::Copy(param(self, 1));
+                let until = Operand::Copy(param(self, 2));
+                self.push(Stmt::Call {
+                    dest: None,
+                    callee: Callee::Runtime(RuntimeFn::AppendBytes),
+                    args: vec![p, src, from, until],
+                });
+                Val::None
+            }
+            // `bytes.__compareBytes(other)` on two `List<u8>`: -1, 0 or 1 as
+            // the first comes before, with or after the second, byte by byte.
+            "__compareBytes" => {
+                let p = current(self);
+                let other = Operand::Copy(param(self, 0));
+                let out = self.temp(MTy::I64);
+                self.push(Stmt::Call {
+                    dest: Some(out),
+                    callee: Callee::Runtime(RuntimeFn::CompareBytes),
+                    args: vec![p, other],
+                });
+                Val::Op(Operand::Copy(out))
+            }
             // `strings.__sortStrings()`: the strings change places in the
             // list's own block, so no count changes (10.4).
             "__sortStrings" => {

@@ -438,6 +438,10 @@ internal class TaskCount(on: Cluster, token: String) : Closeable {
 // an arm for each `on.run(node) { ... }` of the build.
 internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = match id {
     "__pipeline" -> runPipeline(args)
+    "__shuffleMap" -> runShuffleMap(args)
+    "__shuffleFetch" -> runShuffleFetch(args)
+    "__shuffleDrop" -> runShuffleDrop(args)
+    "__sortSplit" -> runSortSplit(args)
     else -> Err("gone:$id")
 }
 

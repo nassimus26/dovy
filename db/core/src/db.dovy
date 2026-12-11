@@ -203,10 +203,20 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         var segments = List<Int>()
+        // Numbers stay increasing past the empty segments removed: a
+        // backup may have copied one by its name.
+        var emptied = 0
         for name in names {
             if name.startsWith("wal-") and name.endsWith(".log") {
                 let n = name.__slice(4, name.byteCount - 4).toInt() ?? 0
-                if n >= segment {
+                if n >= segment and (fs.size("$dir/$name").ok() ?? 1) == 0 {
+                    // Opened and closed with nothing written: each open
+                    // starts a segment, so these would pile up.
+                    _ = fs.remove("$dir/$name")
+                    if n > emptied {
+                        emptied = n
+                    }
+                } else if n >= segment {
                     segments.add(n)
                 } else {
                     _ = fs.remove("$dir/$name")
@@ -240,7 +250,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 Err(e) -> return Err(io(e))
             }
         }
-        let wal = match Wal.create(dir, last + 1, fileRing) {
+        let wal = match Wal.create(dir, (if emptied > last { emptied } else { last }) + 1, fileRing) {
             Ok(w) -> w
             Err(e) -> {
                 return Err(io(e))

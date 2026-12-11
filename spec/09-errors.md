@@ -69,6 +69,7 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 |---|---|
 | `r.ok()` | `T?`, dropping the error |
 | `r.err()` | `E?` |
+| `r.isOk()` / `r.isErr()` | Whether it holds a value or an error, dropping neither |
 | `r.map { ... }` / `r.mapErr { ... }` | A result with the value or the error transformed |
 | `r.orElse { e -> ... }` | The value, or the result of the lambda |
 | `r.orFail("message")` | The value, or a failure whose message is the given text followed by the error's message and cause chain |
