@@ -94,6 +94,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("cluster", "cluster/sim.dovy", include_str!("../../../std/cluster/sim.dovy")),
     ("cluster", "cluster/remote.dovy", include_str!("../../../std/cluster/remote.dovy")),
     ("cluster", "cluster/channel.dovy", include_str!("../../../std/cluster/channel.dovy")),
+    ("cluster", "cluster/shard.dovy", include_str!("../../../std/cluster/shard.dovy")),
     ("sync", "sync/atomic.dovy", include_str!("../../../std/sync/atomic.dovy")),
     ("sync", "sync/concurrent_map.dovy", include_str!("../../../std/sync/concurrent_map.dovy")),
     ("sync", "sync/concurrent_set.dovy", include_str!("../../../std/sync/concurrent_set.dovy")),

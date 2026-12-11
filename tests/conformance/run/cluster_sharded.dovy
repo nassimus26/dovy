@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sharded objects (chapter 29.5): one object per key, made on first use on
+// the node that owns the key by rendezvous hashing, and reached from every
+// node through a `Remote<T>`.
+import cluster
+import cluster.{Cluster, Sharded, Simulation}
+
+shared class Account(pub id: String) {
+    var balance = 0
+
+    pub fun deposit(amount: Int): Int {
+        balance += amount
+        return balance
+    }
+
+    pub fun owner(): String = id
+}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun accounts(on: Cluster): Sharded<String, Account> = cluster.sharded<String, Account>(on, "accounts") { key -> Account(key) }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+    let fromA = accounts(a)
+    let fromB = accounts(b)
+    let fromC = accounts(c)
+
+    let keys = ["alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi"]
+    // Every node agrees on each key's owner, and the keys spread out.
+    print(keys.all { fromA.owner(it)?.id == fromB.owner(it)?.id and fromB.owner(it)?.id == fromC.owner(it)?.id })
+    print(Set.of(keys.map { fromA.owner(it)?.id ?? "" }).count > 1)
+
+    // Deposits from three nodes reach one object per key.
+    for k in keys {
+        _ = (fromA.at(k).ok() ?? fail("at")).deposit(10)
+        _ = (fromB.at(k).ok() ?? fail("at")).deposit(5)
+    }
+    let alice = fromC.at("alice").ok() ?? fail("alice")
+    print(alice.deposit(1))
+    print(alice.owner())
+    print(alice.node.id == (fromA.owner("alice")?.id ?? ""))
+    // Made at once from many tasks: still one object.
+    let tasks = [0, 1, 2, 3].map { i -> async { (fromA.at("new").ok() ?? fail("new")).deposit(1).ok() ?? -1 } }
+    print(tasks.map { await it }.sorted())
+    sim.close()
+}
