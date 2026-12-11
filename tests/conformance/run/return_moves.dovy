@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A variable returned as it goes out of scope gives its value to the
+// caller without a count going up and down, also when a call took its
+// address before; and a number written for an interpolation that joins it
+// at once has no block of its own to release, on any path
+// (chapter 10.4).
+
+fun squares(n: Int): List<Int> {
+    var out: List<Int> = []
+    out.reserve(n)
+    for i in 0..<n {
+        out.add(i * i)
+    }
+    return out
+}
+
+fun names(n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("n$i-${i * 3}")
+    }
+    out.removeLast()
+    return out
+}
+
+fun risky(i: Int): Int {
+    if i % 3 == 0 {
+        fail("no $i")
+    }
+    return i * 2
+}
+
+fun line(i: Int): String = "a${i}b${risky(i)}c${i + 1}:${u8(i)}"
+
+fun main() {
+    var kept: List<List<Int>> = []
+    var total = 0
+    for round in 0..<50 {
+        let s = squares(round)
+        total += s.count
+        if round % 10 == 0 {
+            kept.add(s)
+        }
+    }
+    print("$total ${kept.count} ${kept[4]}")
+    let ns = names(5)
+    let again = ns
+    print("${ns.join(" ")} ${again.count}")
+    var texts: List<String> = []
+    for i in 0..<7 {
+        let r = catchFailure { line(i) }
+        match r {
+            Ok(t) -> { texts.add(t) }
+            Err(e) -> { texts.add(e.message) }
+        }
+    }
+    print(texts.join(" | "))
+}
