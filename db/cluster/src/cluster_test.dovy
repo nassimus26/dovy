@@ -387,3 +387,39 @@ test "a range moves to another node with its rows, and the node it left drops th
     assert soon { r.dbs.any({ it.leads(2) and it.id != leader.id }) }
     stop(r)
 }
+
+test "a node that joins takes its share of the ranges, and a node drained holds none" {
+    let r = ring("grow4")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        for k in ["apple", "hat", "pear", "zebra"] {
+            t.put(ck(k), ck("v-$k"))
+        }
+        Ok(Unit)
+    }.must()
+    let seed = "127.0.0.1:${r.nodes[0].node.port}"
+    let d = cluster.join(ClusterConfig(name = "grow4-d", seeds = [seed])).ok() ?? fail("d")
+    assert soon { d.nodes().count == 4 }
+    let fourth = RaftPeer(4, d.node)
+    var peers = r.dbs.map({ RaftPeer(it.id, r.nodes[it.id - 1].node) })
+    peers.add(fourth)
+    let dir = ".dovy-build/cluster-test-grow4-3-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db3 = ClusterDatabase.start(dir, d, 4, peers, r.dbs[0].layout(), config = RaftConfig(seed = 4)).must()
+    for db in r.dbs {
+        db.addNode(fourth)
+    }
+    // Four ranges with two replicas each: two per node once balanced.
+    assert db0.rebalance().must() >= 1
+    assert soon { r.dbs.all({ db -> [1, 2, 3, 4].all({ db.layout().rangesOf(it).count == 2 }) }) }
+    assert soon { cv(db3, "apple") == "v-apple" and cv(db3, "zebra") == "v-zebra" }
+    // Node 1 drained: its ranges go to the others, and nothing is lost.
+    _ = db0.drain(1).must()
+    assert soon { db3.layout().rangesOf(1).isEmpty }
+    for k in ["apple", "hat", "pear", "zebra"] {
+        assert soon { cv(db3, k) == "v-$k" }
+    }
+    db3.close()
+    d.close()
+    stop(r)
+}
