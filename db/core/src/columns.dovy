@@ -329,6 +329,16 @@ internal fun readDatum(r: Reader): Datum {
     return Datum.Null
 }
 
+// Move past one encoded datum without decoding it.
+internal fun skipDatum(r: Reader) {
+    let tag = r.fixed(1)
+    if tag == 1 or tag == 2 {
+        r.skip(8)
+    } else if tag == 3 {
+        r.skip(r.varint())
+    }
+}
+
 internal fun encodeRow(values: List<Datum>): Bytes {
     let out = ByteBuffer()
     putVarint(out, values.count)
@@ -1077,23 +1087,58 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         let part = if storage == Storage.Rows { "" } else { "d/" }
         let rowKeyLength = prefix("").count + 8
         let rows = storage == Storage.Rows
+        // Each stored row is read column by column up to the last one the
+        // scan uses: unused columns are skipped without being decoded, and
+        // a row is dropped at the first column that fails a range.
+        var used = List<Bool>()
+        var last = -1
+        for c in 0..<columns.count {
+            var u = wanted.contains(c)
+            for r in ranges {
+                if r.column == c {
+                    u = true
+                }
+            }
+            used.add(u)
+            if u {
+                last = c
+            }
+        }
+        var slots = List<Datum>()
+        for _ in 0..<columns.count {
+            slots.add(Datum.Null)
+        }
         for (k, v) in kv.kvScan(prefix(part), after(prefix(part)))? {
             if rows and k.count != rowKeyLength {
                 continue
             }
             deltaRows += 1
-            let all = decodeRow(v)
+            let r = Reader(v)
+            let stored = r.varint()
             var keep = true
-            for r in ranges {
-                if not inRange(all[r.column], r) {
-                    keep = false
+            for c in 0..<(last + 1) {
+                if c >= stored {
+                    slots[c] = Datum.Null
+                } else if used[c] {
+                    slots[c] = readDatum(r)
+                } else {
+                    skipDatum(r)
+                    continue
+                }
+                for range in ranges {
+                    if range.column == c and not inRange(slots[c], range) {
+                        keep = false
+                        break
+                    }
+                }
+                if not keep {
                     break
                 }
             }
             if keep {
                 var values = List<Datum>()
                 for c in wanted {
-                    values.add(all[c])
+                    values.add(slots[c])
                 }
                 out.add(Row(fixedAt(k, k.count - 8, 8), values))
             }

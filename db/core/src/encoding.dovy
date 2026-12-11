@@ -25,6 +25,12 @@ internal fun putFixed(out: ByteBuffer, v: Int, n: Int) {
 }
 
 internal fun fixedAt(data: Bytes, at: Int, n: Int): Int {
+    if n == 8 {
+        return data.readI64(at, bigEndian = true)
+    }
+    if n == 4 {
+        return data.readU32(at, bigEndian = true)
+    }
     var v = 0
     for i in 0..<n {
         v = (v << 8) | Int(data[at + i])
@@ -78,6 +84,15 @@ internal class Reader(internal data: Bytes, internal var at: Int = 0) {
         let v = data.readI64(at)
         at += 8
         return v
+    }
+
+    internal fun skip(n: Int) {
+        if n < 0 or at + n > data.count {
+            bad = true
+            at = data.count
+            return
+        }
+        at += n
     }
 
     internal fun take(n: Int): Bytes {
