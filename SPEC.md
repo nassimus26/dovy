@@ -1,6 +1,6 @@
 # The Dovy language specification
 
-Draft 0.4, 2026-12-08
+Version 0.4, 2026-12-08
 
 Dovy is a statically typed, compiled, general-purpose language. It aims to be as readable as Kotlin or Swift, to be the fastest practical language for AI, mathematics and web services with predictable memory use, to build fast, and to take existing Java, Python, PHP and Rust projects with it through automatic, verified migration.
 
@@ -12,7 +12,7 @@ The specification is licensed under [CC BY-NC-SA 4.0](LICENSE-DOCS); commercial 
 
 Every decision in this specification is **Locked**: decided by the project owner, and changed only by an explicit new decision recorded in the [decision log](spec/decisions.md). Draft 0.3 settled every point that was still Proposed or Open on its recommended option, and draft 0.4 did the same for the questions two reviews of the text raised, so no question is open. The options that were weighed are kept in [design foundations](spec/design-foundations.md) and [settled questions](spec/decisions.md#settled-questions).
 
-An early compiler implements a first subset of the language; most examples in this specification have not been compiled yet. Examples show intended syntax and behaviour.
+The compiler on `main` implements most of the language; the [implementation status](spec/roadmap.md#implementation-status) lists what is still being built.
 
 ## Chapters
 

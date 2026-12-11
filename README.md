@@ -24,7 +24,7 @@ Dovy is a statically typed, compiled language for code that has to be quick to w
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mknassim)
 
-> **Status:** specification Draft 0.3, with an early compiler that builds native executables through Cranelift for a growing part of the language ([what works today](#implementation-status)). Throughout this page, ✅ means it works today, 🔄 that it is being built, and 🎯 that it is specified and planned. Every performance figure is a target, not a measurement.
+> Throughout this page, ✅ means it works today, 🔄 that it is being finished, and 🎯 that it is planned. Measured results are in [Measured](#measured-the-same-programs-in-eight-languages); the [performance targets](#performance-targets) are the bar every release must meet.
 >
 > **Licence:** the compiler and tools are MIT or Apache 2.0; the specification and documentation are CC BY-NC-SA 4.0 ([details](#licence)).
 
@@ -96,9 +96,9 @@ Dovy is designed to remove those trade-offs together:
 
 The bet is that **automatic, verified migration** is what lets a new language reach real systems, and that **native performance with an easy language** is what makes the move worth it.
 
-## A taste of where it is going
+## A complete service
 
-> 🎯 This service uses the built-in conveniences of [chapter 24](spec/24-conveniences.md), which arrive in Phase 2. The [quick start](#quick-start) shows what compiles today.
+> 🔄 The built-in conveniences of [chapter 24](spec/24-conveniences.md) compile today: validation, JSON, configuration, controllers, repositories with SQL checked at build time, injection, events, schedules, logs and metrics, each tested in [`tests/conformance/run`](tests/conformance/run). This exact file also needs the last pieces of Phase 2, such as row mapping with `@Derive(Row)` and a database that controllers share across threads. The [tutorials](tutorials/README.md) and the [website](https://dovy.cc/) show services that run today.
 
 A complete web service: configuration, storage, an HTTP API, events, a scheduled job, logging and metrics, in one file. Words starting with `@` are annotations: the compiler reads them and generates the code they describe at build time, so nothing is looked up by reflection at run time.
 
@@ -227,7 +227,7 @@ fun dot(a: List<f32>, b: List<f32>): f32 {
 
 ### The web
 
-A service is declared in a few lines ([a taste](#a-taste)), and the runtime under it is built to sit at the top of the web benchmarks.
+A service is declared in a few lines ([a complete service](#a-complete-service)), and the runtime under it is built to sit at the top of the web benchmarks.
 
 - Millions of lightweight fibers with blocking-style code.
 - `io_uring`, `kqueue` and IOCP, with zero-copy request parsing and responses.
@@ -406,6 +406,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 - The language chapters, 1 to 14, and [distributed execution](spec/29-distributed-execution.md)
 - The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
+- [Tutorials](tutorials/README.md): fourteen lessons, one level each, from your first program to concurrency, AI and user interfaces, every example tested
 - [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
 - [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
 - [Building by module](docs/03-building-by-module.md): the language, the database, the UI and the AI framework build separately, so you build only what you use

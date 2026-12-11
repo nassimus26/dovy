@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Closures and pipelines" (tutorials/08-closures-and-pipelines.md), licensed like the documentation (LICENSE-DOCS).
+
+value Order(customer: String, item: String, price: Int, quantity: Int)
+
+fun twice(f: (Int) -> Int): (Int) -> Int = { x -> f(f(x)) }
+
+fun counter(): () -> Int {
+    var count = 0
+    return {
+        count += 1
+        count
+    }
+}
+
+fun main() {
+    let addTen = { x: Int -> x + 10 }
+    print(twice(addTen)(1))
+
+    let next = counter()
+    next()
+    next()
+    print("counted ${next()}")
+
+    let orders = [
+        Order("ada", "book", 12, 2),
+        Order("linus", "pen", 2, 10),
+        Order("ada", "lamp", 30, 1),
+        Order("grace", "book", 12, 1),
+    ]
+    let revenue = orders.sumOf { it.price * it.quantity }
+    print("revenue $revenue")
+
+    var byCustomer = Map<String, List<String>>()
+    for o in orders {
+        var items = byCustomer[o.customer] ?? []
+        items.add(o.item)
+        byCustomer[o.customer] = items
+    }
+    for (name, items) in byCustomer {
+        print("$name bought $items")
+    }
+
+    let top = orders
+        .filter { it.price >= 10 }
+        .sortedBy { -it.price * it.quantity }
+        .map { "${it.customer}:${it.item}" }
+        .take(2)
+    print(top)
+
+    let words = "the quick brown fox jumps over the lazy dog".split(" ")
+    let longest = words.maxBy { it.byteCount } ?? ""
+    var distinct = Set<String>()
+    words.forEach { distinct.add(it) }
+    print("$longest, ${distinct.count} distinct words")
+}

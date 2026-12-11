@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documentation · Dovy documentation</title>
+<meta name="description" content="Guides and references for working with Dovy today. The full language specification is on GitHub.">
+<link rel="canonical" href="https://dovy.cc/docs/index.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Documentation · Dovy documentation">
+<meta property="og:description" content="Guides and references for working with Dovy today. The full language specification is on GitHub.">
+<meta property="og:url" content="https://dovy.cc/docs/index.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "CollectionPage",
+  "headline": "Documentation",
+  "description": "Guides and references for working with Dovy today. The full language specification is on GitHub.",
+  "url": "https://dovy.cc/docs/index.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Documentation</h1>
+<p class="lead">Guides and references for working with Dovy today. The full language <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> is on GitHub.</p>
+<ol class="toc">
+<li><a href="01-getting-started.html">Getting started</a><span>This guide shows how to build the <code>dovy</code> tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on <code>main</code> does <strong>today</strong>; the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md#implementation-status">implementation status</a> tracks the rest of the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. To learn the language itself, follow the <a href="https://github.com/nassimus26/dovy/blob/main/tutorials/README.md">tutorials</a>.</span></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a><span>This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular. It is a guide, not the specification: the normative rules are in <a href="https://github.com/nassimus26/dovy/blob/main/spec/10-memory.md">chapter 10</a>, <a href="https://github.com/nassimus26/dovy/blob/main/spec/03-bindings-and-functions.md#34-parameters-and-arguments">3.4</a>, <a href="https://github.com/nassimus26/dovy/blob/main/spec/09-errors.md#97-deterministic-cleanup">9.7</a> and <a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md">chapter 11</a>.</span></li>
+<li><a href="03-building-by-module.html">Building by module</a><span>Dovy is one repository with several products in it: the language (the <code>dovy</code> tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a <strong>module</strong> that you build only when you need it. Building the language never builds the database or the UI, and a program that uses the database never pulls in the UI.</span></li>
+<li><a href="04-collections.html">Collections</a><span>This guide is for choosing and using Dovy's collections. <a href="https://github.com/nassimus26/dovy/blob/main/spec/28-collections-and-streams.md">Chapter 28</a> of the specification is the normative text: it states each cost as a guarantee. This page explains how the pieces fit, which collection to pick, and what changes when several fibers share one.</span></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a><span>This guide is for people who write Python and want to read or write Dovy. It is also part of the porting kit (spec <a href="https://github.com/nassimus26/dovy/blob/main/spec/16-migration.md#1612-the-porting-kit">16.12</a>) that <code>dovy migrate kit --from python</code> writes for a model translating Python code, so every example here compiles with the <code>dovy</code> on <code>main</code> (the snippets are parts of programs: a statement belongs inside a function).</span></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a><span>One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager. There is no separate tool to install. This page lists the commands and the <code>dovy.toml</code> manifest; <code>dovy &lt;command&gt; --help</code> gives every option of a command.</span></li>
+<li><a href="07-standard-library.html">The standard library</a><span>Dovy ships with a large standard library, so a service, a command-line tool or a model needs few dependencies. Everything below compiles today and comes with the <code>dovy</code> command: an import is all it takes. The prelude (<code>List</code>, <code>Map</code>, <code>Set</code>, <code>String</code>, <code>Result</code>, <code>Duration</code>, <code>Task</code>, <code>Channel</code>, <code>print</code>...) needs no import at all.</span></li>
+</ol>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

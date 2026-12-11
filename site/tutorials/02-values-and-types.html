@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Values and types · Dovy tutorials</title>
+<meta name="description" content="Level 2 · Beginner. Numbers, text, truth values, conversions, and values that may be missing.">
+<link rel="canonical" href="https://dovy.cc/tutorials/02-values-and-types.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Values and types · Dovy tutorials">
+<meta property="og:description" content="Level 2 · Beginner. Numbers, text, truth values, conversions, and values that may be missing.">
+<meta property="og:url" content="https://dovy.cc/tutorials/02-values-and-types.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Values and types",
+  "description": "Level 2 · Beginner. Numbers, text, truth values, conversions, and values that may be missing.",
+  "url": "https://dovy.cc/tutorials/02-values-and-types.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Beginner"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Values and types", "item": "https://dovy.cc/tutorials/02-values-and-types.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Values and types</h1>
+<p class="lead"><strong>Level 2 · Beginner.</strong> Numbers, text, truth values, conversions, and values that may be missing.</p>
+<p>Every value in Dovy has a type, known when the program is compiled. You rarely write it, because the compiler infers it from the value; you write it when you want a different one, or to make the code clearer.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let count: Int = 42
+    let price = 19.99
+    let ratio: f32 = 0.5
+    let ready = true
+    let letter = "Dovy"
+    print("$count ${price * 2.0} $ratio $ready ${letter.byteCount}")
+
+    let total = count + 8
+    let average = f64(count) / 8.0
+    print("$total $average")
+
+    let nickname: String? = null
+    print(nickname ?? "no nickname")
+    let size = nickname?.byteCount ?? 0
+    print(size)
+
+    let parsed = "123".toInt()
+    print(parsed ?? -1)
+    print(7 / 2)
+    print(7 % 2)
+    print(2 ** 10)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+42 39.98 0.5 true 4
+50 5.25
+no nickname
+0
+123
+3
+1
+1024</div></div>
+<h2 id="the-basic-types">The basic types</h2>
+<div class="table"><table>
+<tr><th>Type</th><th>Holds</th><th>Examples</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>Int</code></td><td>a 64-bit integer</td><td><code>42</code>, <code>-7</code>, <code>1_000_000</code></td></tr>
+<tr><td><code>f64</code>, <code>f32</code></td><td>floating-point numbers</td><td><code>19.99</code>, <code>0.5</code></td></tr>
+<tr><td><code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code></td><td>integers of a chosen width</td><td><code>u8(255)</code></td></tr>
+<tr><td><code>Bool</code></td><td><code>true</code> or <code>false</code></td><td><code>ready</code></td></tr>
+<tr><td><code>String</code></td><td>text, in UTF-8</td><td><code>"Dovy"</code></td></tr>
+<tr><td><code>Char</code></td><td>one character</td><td><code>'d'</code></td></tr>
+</table></div>
+<p>An integer that overflows does not wrap around silently: the program stops and says where. Integer division rounds toward zero (<code>7 / 2</code> is <code>3</code>), <code>%</code> is the remainder and <code>**</code> raises to a power.</p>
+<h2 id="conversions-are-written">Conversions are written</h2>
+<p>Dovy never converts a number to another type behind your back. <code>count + 8</code> is an <code>Int</code>; to divide it as a float, write <code>f64(count)</code>. A conversion that would lose the value, such as <code>u8(300)</code>, fails instead of truncating.</p>
+<h2 id="values-that-may-be-missing">Values that may be missing</h2>
+<p>A type followed by <code>?</code> may also hold <code>null</code>, and only such a type may. The compiler makes you handle the missing case before you use the value:</p>
+<ul>
+<li><code>a ?? b</code> gives <code>a</code>, or <code>b</code> when <code>a</code> is <code>null</code>.</li>
+<li><code>a?.member</code> gives <code>null</code> when <code>a</code> is <code>null</code>, and the member otherwise.</li>
+<li><code>"123".toInt()</code> returns an <code>Int?</code>, because the text may not be a number.</li>
+</ul>
+<p>So a <code>String</code> is never <code>null</code>, and there is no null-pointer error to chase at run time.</p>
+<h2 id="try-it">Try it</h2>
+<p>Read a temperature as text with <code>"21.5".toFloat()</code>, convert it to Fahrenheit (<code>c * 9.0 / 5.0 + 32.0</code>), and print a default when the text is not a number.</p>
+<p>Previous: <a href="01-hello-dovy.html">Hello, Dovy</a> · Next: <a href="03-functions-and-control-flow.html">Functions and control flow</a>.</p>
+<nav class="pager"><a href="01-hello-dovy.html">← Hello, Dovy</a><a href="index.html">All</a><a href="03-functions-and-control-flow.html">Functions and control flow →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

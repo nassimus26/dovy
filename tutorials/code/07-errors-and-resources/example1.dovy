@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Errors and resources" (tutorials/07-errors-and-resources.md), licensed like the documentation (LICENSE-DOCS).
+
+enum ParseError : Error {
+    Empty
+    NotANumber(text: String)
+    TooLarge(value: Int)
+
+    pub get message: String = match self {
+        Empty -> "the input is empty"
+        NotANumber(t) -> "'$t' is not a number"
+        TooLarge(v) -> "$v is more than 100"
+    }
+}
+
+fun parsePercent(text: String): Result<Int, ParseError> {
+    if text.byteCount == 0 {
+        return Err(ParseError.Empty)
+    }
+    let n = text.toInt() ?? return Err(ParseError.NotANumber(text))
+    if n > 100 {
+        return Err(ParseError.TooLarge(n))
+    }
+    return Ok(n)
+}
+
+fun average(texts: List<String>): Result<Int, ParseError> {
+    var total = 0
+    for t in texts {
+        total += parsePercent(t)?
+    }
+    return Ok(total / texts.count)
+}
+
+fun main() {
+    for input in ["42", "", "abc", "250"] {
+        match parsePercent(input) {
+            Ok(n) -> print("ok: $n%")
+            Err(e) -> print("error: ${e.message}")
+        }
+    }
+    print(average(["10", "20", "60"]))
+    print(average(["10", "oops"]))
+    let fallback = parsePercent("x").ok() ?? 0
+    print(fallback)
+}

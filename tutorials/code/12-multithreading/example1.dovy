@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Multithreading" (tutorials/12-multithreading.md), licensed like the documentation (LICENSE-DOCS).
+
+// Counts the primes below a limit on every core.
+
+fun isPrime(n: Int): Bool {
+    if n < 2 {
+        return false
+    }
+    var d = 2
+    while d * d <= n {
+        if n % d == 0 {
+            return false
+        }
+        d += 1
+    }
+    return true
+}
+
+fun countPrimes(from: Int, until: Int): Int {
+    var count = 0
+    for n in from..<until {
+        if isPrime(n) {
+            count += 1
+        }
+    }
+    return count
+}
+
+shared class Progress {
+    var done = 0
+    var found = 0
+
+    pub fun report(primes: Int) {
+        done += 1
+        found += primes
+    }
+
+    pub fun waitForAll(parts: Int): Int {
+        waitUntil { done == parts }
+        return found
+    }
+}
+
+fun main() {
+    let limit = 200000
+    let parts = 8
+    let size = limit / parts
+    let chunks = [0, 1, 2, 3, 4, 5, 6, 7]
+
+    let counts = chunks.parMap { countPrimes(it * size, (it + 1) * size) }
+    print("primes below $limit: ${counts.sum()}")
+
+    let progress = Progress()
+    for c in chunks {
+        async {
+            progress.report(countPrimes(c * size, (c + 1) * size))
+        }
+    }
+    print("counted again with a shared class: ${progress.waitForAll(parts)}")
+}

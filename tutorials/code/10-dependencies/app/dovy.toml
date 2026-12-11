@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# From the tutorial "Dependencies" (tutorials/10-dependencies.md), licensed like the documentation (LICENSE-DOCS).
+
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2027"
+
+[dependencies]
+greetings = { path = "../greetings" }
