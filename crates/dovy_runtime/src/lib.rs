@@ -1021,6 +1021,22 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
         return from as i64;
     }
     let first = needle[0];
+    if needle.len() == 1 {
+        // One byte, usually found a few bytes on (a separator): a plain
+        // loop, with no set-up, for the first stretch.
+        let near = hay.len().min(from + 24);
+        let mut i = from;
+        while i < near {
+            if hay[i] == first {
+                return i as i64;
+            }
+            i += 1;
+        }
+        return match hay[near..].iter().position(|b| *b == first) {
+            Some(k) => (near + k) as i64,
+            None => -1,
+        };
+    }
     let last = hay.len().saturating_sub(needle.len());
     let mut i = from;
     while i <= last && hay.len() >= needle.len() {
@@ -1048,14 +1064,22 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
 pub unsafe extern "C" fn dovy_rt_str_ascii_state(s: *const Str, which: i64) -> i64 {
     // SAFETY: guaranteed by the caller.
     let bytes = unsafe { (*s).bytes() };
-    if !bytes.is_ascii() {
-        return 0;
+    // One pass: every byte's top bit, and whether a letter of the case
+    // to change is among them.
+    let first = if which == 0 { b'a' } else { b'A' };
+    let mut all = 0u8;
+    let mut changes = false;
+    for b in bytes {
+        all |= *b;
+        changes |= b.wrapping_sub(first) < 26;
     }
-    let changes = match which {
-        0 => bytes.iter().any(u8::is_ascii_lowercase),
-        _ => bytes.iter().any(u8::is_ascii_uppercase),
-    };
-    if changes { 1 } else { 2 }
+    if all >= 0x80 {
+        0
+    } else if changes {
+        1
+    } else {
+        2
+    }
 }
 
 /// `s`, which is all ASCII, with its letters upper-cased (`which` 0) or
@@ -1068,10 +1092,10 @@ pub unsafe extern "C" fn dovy_rt_str_ascii_case(out: *mut Str, s: *const Str, wh
     // SAFETY: guaranteed by the caller.
     let bytes = unsafe { (*s).bytes() };
     let s = new_str(bytes.len(), |buf| {
-        buf.copy_from_slice(bytes);
-        match which {
-            0 => buf.make_ascii_uppercase(),
-            _ => buf.make_ascii_lowercase(),
+        let first = if which == 0 { b'a' } else { b'A' };
+        for (to, b) in buf.iter_mut().zip(bytes) {
+            // The two cases of an ASCII letter differ in one bit.
+            *to = if b.wrapping_sub(first) < 26 { *b ^ 0x20 } else { *b };
         }
     });
     // SAFETY: guaranteed by the caller.
