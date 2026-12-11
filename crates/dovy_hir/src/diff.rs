@@ -38,7 +38,7 @@ impl Ty {
     fn parse(text: &str) -> Option<Ty> {
         let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         let t = t.trim_start_matches(':');
-        if matches!(t, "f64" | "f32") {
+        if matches!(t, "f64" | "f32" | "Int") {
             return Some(Ty { elem: t.to_string(), tensor: false });
         }
         let inner = t.strip_prefix("Tensor<")?.strip_suffix('>')?;
@@ -48,6 +48,19 @@ impl Ty {
     fn text(&self) -> String {
         if self.tensor { format!("Tensor<{}>", self.elem) } else { self.elem.clone() }
     }
+
+    /// An `Int` parameter: a constant of the computation, with no
+    /// gradient (a stride, a padding, a count).
+    fn constant(&self) -> bool {
+        self.elem == "Int"
+    }
+}
+
+/// The type of the gradients of `params`: the type of the one that has
+/// a gradient, or a tuple of them.
+fn grads_type(params: &[Ty]) -> String {
+    let diff: Vec<String> = params.iter().filter(|t| !t.constant()).map(Ty::text).collect();
+    if diff.len() == 1 { diff[0].clone() } else { format!("({})", diff.join(", ")) }
 }
 
 /// What a differentiable function looks like from outside.
@@ -56,12 +69,14 @@ struct Signature {
     ret: Ty,
 }
 
-/// The `@Differentiable` functions of all files, by name.
+/// The `@Differentiable` functions of all files, and those a
+/// `@Derivative(of = f)` gives the derivative of, by name.
 fn signatures(files: &[dovy_syntax::Parse]) -> HashMap<String, Signature> {
     let mut out = HashMap::new();
+    let supplied: Vec<String> = files.iter().flat_map(|p| custom(p).into_iter().map(|(of, _)| of)).collect();
     for p in files {
         for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL) {
-            if !differentiable(&f) {
+            if !differentiable(&f) && !name_of(&f).is_some_and(|n| supplied.contains(&n)) {
                 continue;
             }
             let Some(name) = name_of(&f) else { continue };
@@ -77,6 +92,21 @@ pub(crate) fn differentiable(f: &SyntaxNode) -> bool {
     f.children()
         .filter(|a| a.kind() == SyntaxKind::ANNOTATION)
         .any(|a| a.text().to_string().trim() == "@Differentiable")
+}
+
+/// `@Derivative(of = f) fun g(...)`: the functions `g` of a file, with
+/// the name of the `f` each gives the derivative of.
+fn custom(p: &dovy_syntax::Parse) -> Vec<(String, SyntaxNode)> {
+    let mut out = Vec::new();
+    for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL) {
+        for a in f.children().filter(|a| a.kind() == SyntaxKind::ANNOTATION) {
+            let text: String = a.text().to_string().chars().filter(|c| !c.is_whitespace()).collect();
+            if let Some(of) = text.strip_prefix("@Derivative(of=").and_then(|t| t.strip_suffix(')')) {
+                out.push((of.to_string(), f.clone()));
+            }
+        }
+    }
+    out
 }
 
 fn public(f: &SyntaxNode) -> bool {
@@ -914,15 +944,22 @@ impl Writer<'_> {
             }
         }
         let path = callee.text().to_string().trim().to_string();
-        let mut ops = Vec::new();
-        for a in &args {
-            ops.push(self.expr(a)?);
-        }
         let last = path.rsplit('.').next().unwrap_or(&path).to_string();
         let prefix = &path[..path.len() - last.len()];
         // `ml.linear(...)`: a function of another package, by its name.
         let sig = self.sigs.get(&path).or_else(|| (!prefix.is_empty()).then(|| self.sigs.get(&last)).flatten());
-        if let Some(sig) = matches!(callee.kind(), PATH_EXPR | FIELD_EXPR).then_some(sig).flatten() {
+        let sig = matches!(callee.kind(), PATH_EXPR | FIELD_EXPR).then_some(sig).flatten();
+        let mut ops = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            // An `Int` parameter takes a constant, or a value the forward
+            // pass computed.
+            if sig.is_some_and(|s| s.params.get(i).is_some_and(Ty::constant)) {
+                ops.push(Operand { text: format!("({})", self.condition(a)?), var: false, tensor: false });
+            } else {
+                ops.push(self.expr(a)?);
+            }
+        }
+        if let Some(sig) = sig {
             if sig.params.len() != ops.len() {
                 return Err((e.text_range(), format!("`{path}` takes {} arguments", sig.params.len())));
             }
@@ -939,11 +976,7 @@ impl Writer<'_> {
             let (t, pb) = (format!("__t{}", self.next), format!("__pb{}", self.next));
             let list = ops.iter().map(|o| o.text().to_string()).collect::<Vec<_>>().join(", ");
             if self.frame.is_some() && self.depth == 0 {
-                let grads = if sig.params.len() == 1 {
-                    sig.params[0].text()
-                } else {
-                    format!("({})", sig.params.iter().map(Ty::text).collect::<Vec<_>>().join(", "))
-                };
+                let grads = grads_type(&sig.params);
                 let ret = sig.ret.text();
                 self.forward.push(format!("let ({t}, {pb}) = {path}__vjp({list})"));
                 self.record(&t, ret.clone(), Some(sig.ret.tensor));
@@ -951,16 +984,10 @@ impl Writer<'_> {
             } else if self.depth == 0 {
                 self.forward.push(format!("let ({t}, {pb}) = {path}__vjp({list})"));
             } else {
-                let n = sig.params.len();
+                let n = sig.params.iter().filter(|t| !t.constant()).count();
                 let ret = sig.ret.text();
-                let (ty, zero) = if n == 1 {
-                    (sig.params[0].text(), "0.0".to_string())
-                } else {
-                    (
-                        format!("({})", sig.params.iter().map(Ty::text).collect::<Vec<_>>().join(", ")),
-                        format!("({})", vec!["0.0"; n].join(", ")),
-                    )
-                };
+                let ty = grads_type(&sig.params);
+                let zero = if n == 1 { "0.0".to_string() } else { format!("({})", vec!["0.0"; n].join(", ")) };
                 let whole = format!("__r{}", self.next);
                 self.hoisted.push(format!("var {t}: {ret} = 0.0"));
                 self.hoisted.push(format!("var {pb}: ({ret}) -> {ty} = {{ __s: {ret} -> {zero} }}"));
@@ -973,8 +1000,10 @@ impl Writer<'_> {
             }
             // Written reversed: the adjoints added, after the pullback's call.
             let g = format!("__g{}", self.next);
-            for (i, o) in ops.iter().enumerate() {
-                let part = if ops.len() == 1 { g.clone() } else { format!("{g}.{i}") };
+            let diff: Vec<&Operand> =
+                ops.iter().zip(&sig.params).filter(|(_, t)| !t.constant()).map(|(o, _)| o).collect();
+            for (i, o) in diff.iter().enumerate() {
+                let part = if diff.len() == 1 { g.clone() } else { format!("{g}.{i}") };
                 self.add(o, part);
             }
             self.backward.push(format!("let {g} = {pb}({})", Self::adj(&t)));
@@ -1059,10 +1088,10 @@ fn derivatives(
             format!("@Differentiable `{name}` must return `f64`, `f32` or a `Tensor` of them for now"),
         ));
     };
-    if params.is_empty() {
+    if params.iter().all(|(_, t)| t.constant()) || ret.constant() {
         return Err((range, format!("@Differentiable `{name}` has no parameter to differentiate")));
     }
-    if params.iter().any(|(_, t)| t.elem != ret.elem) {
+    if params.iter().any(|(_, t)| !t.constant() && t.elem != ret.elem) {
         return Err((
             range,
             format!("@Differentiable `{name}`: the parameters and the result must all be `{}`", ret.elem),
@@ -1075,7 +1104,17 @@ fn derivatives(
         forward: Vec::new(),
         backward: Vec::new(),
         vars: Vec::new(),
-        locals: params.iter().map(|(p, t)| (p.clone(), Operand::var(p.clone(), t.tensor))).collect(),
+        locals: params
+            .iter()
+            .map(|(p, t)| {
+                let op = if t.constant() {
+                    Operand { text: p.clone(), var: false, tensor: false }
+                } else {
+                    Operand::var(p.clone(), t.tensor)
+                };
+                (p.clone(), op)
+            })
+            .collect(),
         next: 0,
         depth: 0,
         hoisted: Vec::new(),
@@ -1105,18 +1144,15 @@ fn derivatives(
     let vis = if public(f) { "pub" } else { "internal" };
     let sig = params.iter().map(|(p, t)| format!("{p}: {}", t.text())).collect::<Vec<_>>().join(", ");
     let args = params.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>().join(", ");
-    let grads_ty = if params.len() == 1 {
-        params[0].1.text()
-    } else {
-        format!("({})", params.iter().map(|(_, t)| t.text()).collect::<Vec<_>>().join(", "))
-    };
+    let tys: Vec<Ty> = params.iter().map(|(_, t)| t.clone()).collect();
+    let grads_ty = grads_type(&tys);
     let mut out = String::new();
     writeln!(out, "\n{vis} fun {name}__vjp({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}) {{").unwrap();
     for l in w.hoisted.iter().chain(&w.forward) {
         writeln!(out, "    {l}").unwrap();
     }
     writeln!(out, "    return ({}, {{ __seed: {ret_ty} ->", result.text()).unwrap();
-    for (p, t) in &params {
+    for (p, t) in params.iter().filter(|(_, t)| !t.constant()) {
         writeln!(out, "        {}", w.zero(p, t.tensor)).unwrap();
     }
     for (v, tensor) in &w.vars {
@@ -1128,20 +1164,63 @@ fn derivatives(
     for l in w.backward.iter().rev() {
         writeln!(out, "        {l}").unwrap();
     }
-    let grads = params.iter().map(|(p, _)| Writer::adj(p)).collect::<Vec<_>>().join(", ");
-    if params.len() == 1 {
+    let diff: Vec<String> = params.iter().filter(|(_, t)| !t.constant()).map(|(p, _)| Writer::adj(p)).collect();
+    let grads = diff.join(", ");
+    if diff.len() == 1 {
         writeln!(out, "        {grads}").unwrap();
     } else {
         writeln!(out, "        ({grads})").unwrap();
     }
     writeln!(out, "    }})\n}}").unwrap();
-    if !ret.tensor {
-        writeln!(out, "\n{vis} fun {name}__grad({sig}): {grads_ty} {{").unwrap();
-        writeln!(out, "    let (_, pullback) = {name}__vjp({args})\n    return pullback(1.0)\n}}").unwrap();
-        writeln!(out, "\n{vis} fun {name}__valueAndGrad({sig}): ({ret_ty}, {grads_ty}) {{").unwrap();
-        writeln!(out, "    let (value, pullback) = {name}__vjp({args})\n    return (value, pullback(1.0))\n}}")
-            .unwrap();
+    gradients(&mut out, vis, &name, &sig, &args, &ret, &grads_ty);
+    Ok(out)
+}
+
+/// `f__grad` and `f__valueAndGrad` over `f__vjp`, for a scalar result.
+fn gradients(out: &mut String, vis: &str, name: &str, sig: &str, args: &str, ret: &Ty, grads_ty: &str) {
+    if ret.tensor {
+        return;
     }
+    let ret_ty = ret.text();
+    writeln!(out, "\n{vis} fun {name}__grad({sig}): {grads_ty} {{").unwrap();
+    writeln!(out, "    let (_, pullback) = {name}__vjp({args})\n    return pullback(1.0)\n}}").unwrap();
+    writeln!(out, "\n{vis} fun {name}__valueAndGrad({sig}): ({ret_ty}, {grads_ty}) {{").unwrap();
+    writeln!(out, "    let (value, pullback) = {name}__vjp({args})\n    return (value, pullback(1.0))\n}}").unwrap();
+}
+
+/// `@Derivative(of = f) fun g(...)`: `f__vjp` calls `g`, which takes
+/// `f`'s parameters and gives `f`'s value and its pullback.
+fn supplied(of: &str, g: &SyntaxNode, files: &[dovy_syntax::Parse]) -> Result<String, Fail> {
+    let range = g.text_range();
+    let f = files
+        .iter()
+        .flat_map(|p| p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL).collect::<Vec<_>>())
+        .find(|f| name_of(f).as_deref() == Some(of))
+        .ok_or((range, format!("`@Derivative(of = {of})`: there is no function `{of}`")))?;
+    if differentiable(&f) {
+        return Err((range, format!("`{of}` is @Differentiable: its derivative is compiled, not supplied")));
+    }
+    let mut tys = Vec::new();
+    let mut params = Vec::new();
+    for (p, ty) in params_of(&f) {
+        let t = Ty::parse(&ty)
+            .ok_or((range, format!("`{of}`: parameter `{p}` must be `f64`, `f32`, a `Tensor` of them, or an `Int`")))?;
+        params.push(format!("{p}: {}", t.text()));
+        tys.push((p, t));
+    }
+    let ret = Ty::parse(&ret_of(&f))
+        .filter(|t| !t.constant())
+        .ok_or((range, format!("`{of}` must return `f64`, `f32` or a `Tensor` of them")))?;
+    let g_name = name_of(g).unwrap_or_default();
+    let vis = if public(&f) { "pub" } else { "internal" };
+    let sig = params.join(", ");
+    let args = tys.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>().join(", ");
+    let only: Vec<Ty> = tys.iter().map(|(_, t)| t.clone()).collect();
+    let grads_ty = grads_type(&only);
+    let ret_ty = ret.text();
+    let mut out = String::new();
+    writeln!(out, "\n{vis} fun {of}__vjp({sig}): ({ret_ty}, ({ret_ty}) -> {grads_ty}) = {g_name}({args})").unwrap();
+    gradients(&mut out, vis, of, &sig, &args, &ret, &grads_ty);
     Ok(out)
 }
 
@@ -1193,7 +1272,10 @@ fn call_sites(
 /// to `grad`, `valueAndGrad` and `vjp` replaced; None when no file has a
 /// `@Differentiable` function.
 pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy_syntax::Parse>, Vec<(usize, Fail)>)> {
-    if !files.iter().any(|p| p.syntax().text().to_string().contains("@Differentiable")) {
+    if !files.iter().any(|p| {
+        let text = p.syntax().text().to_string();
+        text.contains("@Differentiable") || text.contains("@Derivative")
+    }) {
         return None;
     }
     let sigs = signatures(files);
@@ -1216,6 +1298,12 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             let mut extra = String::new();
             for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL && differentiable(n)) {
                 match derivatives(&f, &sigs, &returns) {
+                    Ok(text) => extra.push_str(&text),
+                    Err(e) => errors.push((i, e)),
+                }
+            }
+            for (of, g) in custom(p) {
+                match supplied(&of, &g, files) {
                     Ok(text) => extra.push_str(&text),
                     Err(e) => errors.push((i, e)),
                 }

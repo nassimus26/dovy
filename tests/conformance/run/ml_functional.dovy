@@ -4,10 +4,12 @@
 // `ml`'s layers and losses as `@Differentiable` functions (chapter
 // 27.8): the gradients the compiler writes for them equal the layers'
 // hand-written backward passes; a classifier written with them alone
-// trains on the compiled gradients.
+// trains on the compiled gradients. Convolution and pooling have their
+// derivatives supplied with `@Derivative`, and compose with the rest.
 
 import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
 import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
+import ml.{conv2d, maxPool2d, Conv2d, ReLU, MaxPool2d, Flatten}
 import tensor.{Tensor, tensor, randn}
 
 @Differentiable
@@ -24,6 +26,12 @@ fun attended(q: Tensor<f32>, k: Tensor<f32>, v: Tensor<f32>): f32 = (attention(q
 @Differentiable
 fun classify(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>, y: Tensor<f32>): f32 =
     crossEntropyLoss(linear(gelu(linear(x, w1, b1)), w2, b2), y)
+
+@Differentiable
+fun cnn(x: Tensor<f32>, cw: Tensor<f32>, cb: Tensor<f32>, lw: Tensor<f32>, lb: Tensor<f32>, y: Tensor<f32>): f32 {
+    let h = maxPool2d(conv2d(x, cw, cb, 1, 1).relu(), 2, 2)
+    return crossEntropyLoss(linear(h.reshaped([2, 18]), lw, lb), y)
+}
 
 fun main() {
     let x: Tensor<f32> = randn([4, 3], seed = 1)
@@ -59,6 +67,13 @@ fun main() {
     let (aq, ak, av) = grad(attended)(x, k, v)
     print("attention ${same(aq, numeric(0, x, k, v))} ${same(ak, numeric(1, x, k, v))} ${same(av, numeric(2, x, k, v))}")
 
+    let images: Tensor<f32> = randn([2, 1, 6, 6], seed = 9)
+    let net = Sequential([Conv2d(1, 2, 3, padding = 1, seed = 10), ReLU(), MaxPool2d(2), Flatten(), Linear(18, 3, seed = 11)])
+    let ceNet = crossEntropy(net.forward(images), [2, 0])
+    net.backward(ceNet.grad)
+    let q = net.parameters()
+    let (cnnValue, cg) = valueAndGrad(cnn)(images, q[0].value, q[1].value, q[2].value, q[3].value, oneHot([2, 0], 3))
+    print("cnn ${near(cnnValue, ceNet.value)} ${same(cg.1, q[0].grad)} ${same(cg.2, q[1].grad)} ${same(cg.3, q[2].grad)} ${same(cg.4, q[3].grad)}")
     train()
 }
 
