@@ -219,3 +219,53 @@ test "a transaction its anchor committed is committed everywhere after its coord
     assert cv(r.dbs[2], "apple") == "kept"
     stop(r)
 }
+
+test "a scan reads the rows of every range in key order, with its own writes" {
+    let r = ring("scan1")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        for k in ["apple", "hat", "mango", "pear", "tulip", "zebra"] {
+            t.put(ck(k), ck("v-$k"))
+        }
+        Ok(Unit)
+    }.must()
+    let t = r.dbs[1].begin()
+    t.put(ck("kiwi"), ck("mine"))
+    t.delete(ck("pear"))
+    let rows = t.scan(ck("b"), ck("u")).must()
+    assert rows.map({ it.key.decodeUtf8() ?? "" }) == ["hat", "kiwi", "mango", "tulip"]
+    assert (rows[1].value.decodeUtf8() ?? "") == "mine"
+    assert t.commit().ok() != null
+    let all = r.dbs[2].begin().scan(Bytes.empty()).must()
+    assert all.map({ it.key.decodeUtf8() ?? "" }) == ["apple", "hat", "kiwi", "mango", "tulip", "zebra"]
+    stop(r)
+}
+
+test "an insert into a span another transaction scanned makes it fail" {
+    let r = ring("scan2")
+    let t = r.dbs[0].begin()
+    let rows = t.scan(ck("a"), ck("z")).must()
+    assert rows.isEmpty
+    // A phantom: inserted after the scan, before the commit.
+    assert tryWrite(r.dbs[1], "melon", "x")
+    t.put(ck("count"), ck("0"))
+    let state = match t.commit() {
+        Ok(_) -> ""
+        Err(e) -> e.sqlState
+    }
+    assert state == "40001"
+    stop(r)
+}
+
+test "a writer into a span a prepared transaction scanned is refused until it decides" {
+    let r = quickRing("scan3")
+    let t = r.dbs[0].begin()
+    _ = t.scan(ck("h"), ck("p")).must()
+    t.put(ck("apple"), ck("a"))
+    t.put(ck("zebra"), ck("z"))
+    t.crashAfter = 1
+    assert t.commit().ok() == null
+    assert not tryWrite(r.dbs[1], "kiwi", "k")
+    assert soon { tryWrite(r.dbs[1], "kiwi", "k") }
+    stop(r)
+}

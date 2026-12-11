@@ -25,6 +25,8 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
     internal var writes = Map<String, Change>()
     // Keys in the order first used, by their hex form.
     internal var order = List<String>()
+    // The spans scanned, by range.
+    internal var spans = Map<Int, List<SpanMark>>()
     internal var done = false
     // Tests only: stop like a coordinator that is lost after the prepares
     // (1) or after the anchor's decision (2).
@@ -48,6 +50,44 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
             note(k)
         }
         return Ok(if reply.present { reply.value } else { null })
+    }
+
+    // The rows with keys from `start` (included) to `end` (excluded; null
+    // for no end), in key order, with this transaction's own writes. The
+    // span is read: a commit fails with 40001 when another transaction
+    // wrote, inserted or deleted a key in it since.
+    pub fun scan(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> {
+        var out = List<KeyValue>()
+        for r in node.layout.ranges {
+            if not overlaps(r, start, end) {
+                continue
+            }
+            let from = if compareKeys(start, r.start) > 0 { start } else { r.start }
+            let to = upper(end, r.end)
+            let bytes = node.callLeader(r.id, "dovydb.scan", binary.encode(ScanRequest(r.id, from, to)))?
+            let reply = binary.decode<ScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            if reply.error != "" {
+                return Err(DbError(DbErrorKind.Io, reply.error))
+            }
+            var marks = spans.remove(r.id) ?? []
+            marks.add(SpanMark(from, to, reply.at))
+            spans[r.id] = marks
+            for i in 0..<reply.keys.count {
+                let k = reply.keys[i].hex()
+                if not writes.containsKey(k) {
+                    out.add(KeyValue(reply.keys[i], reply.values[i]))
+                }
+            }
+        }
+        for (_, w) in writes {
+            let inside = compareKeys(w.key, start) >= 0 and (end == null or compareKeys(w.key, end) < 0)
+            let v = w.value
+            if inside and v != null {
+                out.add(KeyValue(w.key, v))
+            }
+        }
+        out.sortWith({ a, b -> compareKeys(a.key, b.key) })
+        return Ok(out)
     }
 
     pub fun put(key: Bytes, value: Bytes) {
@@ -101,12 +141,17 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
                 rangeWrites[id] = list
             }
         }
+        for (id, _) in spans {
+            if not ranges.contains(id) {
+                ranges.add(id)
+            }
+        }
         if ranges.isEmpty {
             return Ok(Unit)
         }
         if ranges.count == 1 {
             let id = ranges[0]
-            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [])
+            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [], spans = spans[id] ?? [])
             let v = vote(id, RangeEntry(3, prepare = p))?
             return if v { Ok(Unit) } else { Err(conflict()) }
         }
@@ -125,7 +170,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
         var prepareOrder = [anchor]
         prepareOrder.addAll(ranges.filter({ it != anchor }))
         for id in prepareOrder {
-            let p = PrepareEntry(txn, id == anchor, rangeReads[id] ?? [], rangeWrites[id] ?? [], anchor, wall)
+            let p = PrepareEntry(txn, id == anchor, rangeReads[id] ?? [], rangeWrites[id] ?? [], anchor, wall, spans[id] ?? [])
             match vote(id, RangeEntry(1, prepare = p)) {
                 Ok(v) -> {
                     if v {
@@ -198,3 +243,22 @@ internal fun conflict(): DbError = DbError(DbErrorKind.Conflict, "a concurrent t
 internal fun keysOf(marks: List<ReadMark>): List<Bytes> = marks.map { it.key }
 
 internal fun changedKeys(changes: List<Change>): List<Bytes> = changes.map { it.key }
+
+// A key and its value, from a scan.
+pub value KeyValue(pub key: Bytes, pub value: Bytes)
+
+internal fun overlaps(r: RangeDef, start: Bytes, end: Bytes?): Bool {
+    let re = r.end
+    if re != null and compareKeys(start, re) >= 0 {
+        return false
+    }
+    let e = end ?? return true
+    return compareKeys(r.start, e) < 0
+}
+
+// The lower of two ends, null being the end of the key space.
+internal fun upper(a: Bytes?, b: Bytes?): Bytes? {
+    let x = a ?? return b
+    let y = b ?? return x
+    return if compareKeys(x, y) < 0 { x } else { y }
+}
