@@ -423,7 +423,38 @@ struct Seo<'a> {
     level: Option<&'a str>,
 }
 
-fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> String {
+/// What a page shows around its content: the hero's lead, the section's
+/// navigation on the left, and the page's own headings on the right.
+struct Frame<'a> {
+    lead: &'a str,
+    side: &'a str,
+    toc: &'a str,
+}
+
+/// The page's `h2` headings, as the "On this page" list.
+fn on_this_page(body: &str) -> String {
+    let mut items = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find("<h2 id=\"") {
+        let after = &rest[at + 8..];
+        let Some(q) = after.find('"') else { break };
+        let id = &after[..q];
+        let Some(gt) = after.find('>') else { break };
+        let Some(end) = after.find("</h2>") else { break };
+        let text = &after[gt + 1..end];
+        items.push_str(&format!("<li><a href=\"#{id}\">{text}</a></li>\n"));
+        rest = &after[end..];
+    }
+    if items.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<nav class=\"onpage\" aria-label=\"On this page\">\n<p>On this page</p>\n<ul>\n{items}</ul>\n\
+         <a class=\"top-link\" href=\"#\">↑ Back to the top</a>\n</nav>\n"
+    )
+}
+
+fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame: &Frame) -> String {
     let (tut, doc) =
         if section == "tutorials" { (" aria-current=\"page\"", "") } else { ("", " aria-current=\"page\"") };
     format!(
@@ -470,12 +501,23 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> St
     </div>
   </nav>
 </header>
-<main class="doc wrap">
+<div class="docs-shell">
+<aside class="side" aria-label="{section_name}">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html"{doc}>Docs</a><a href="../tutorials/index.html"{tut}>Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>{section_title}</summary>
+{side}</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">{section_title}</a></p>
 <h1>{title}</h1>
+{lead}</header>
 {content}<aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
 {pager}</main>
+{toc}</div>
 <footer class="foot">
   <div class="wrap foot-grid">
     <div>
@@ -495,6 +537,10 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> St
 "#,
         title = esc(title),
         section_name = if section == "tutorials" { "tutorials" } else { "documentation" },
+        section_title = if section == "tutorials" { "Tutorials" } else { "Documentation" },
+        lead = frame.lead,
+        side = frame.side,
+        toc = frame.toc,
         description = attr(seo.description),
         url = format!("{SITE}{}", seo.path),
         site = SITE,
@@ -556,11 +602,15 @@ fn pages(dir: &str) -> Vec<Page> {
                     _ => None,
                 })
                 .unwrap_or_default();
+            let mut rest = blocks.clone();
+            if let Some(at) = rest.iter().position(|b| matches!(b, Block::Para(_))) {
+                rest.remove(at);
+            }
             Page {
                 file: f.file_stem().unwrap().to_string_lossy().to_string(),
                 title: title(&blocks),
                 lead,
-                body: render(&blocks, dir),
+                body: render(&rest, dir),
             }
         })
         .collect()
@@ -598,54 +648,99 @@ fn group_of(file: &str) -> (usize, usize) {
     (DOC_GROUPS.len(), 0)
 }
 
+/// The level a tutorial's lead names: "**Level N · Beginner.**".
+fn level_of(lead: &str) -> Option<&'static str> {
+    ["Beginner", "Intermediate", "Advanced"].into_iter().find(|l| lead.contains(&format!("· {l}.")))
+}
+
+/// The section's pages under their headings: the documentation's groups,
+/// or the tutorials' levels.
+fn grouped<'a>(section: &str, pages: &'a [Page]) -> Vec<(String, Vec<&'a Page>)> {
+    let mut out: Vec<(String, Vec<&Page>)> = Vec::new();
+    for p in pages {
+        let name = if section == "docs" {
+            DOC_GROUPS.get(group_of(&p.file).0).map_or("More", |(n, _)| n).to_string()
+        } else {
+            level_of(&p.lead).unwrap_or("More").to_string()
+        };
+        match out.last_mut() {
+            Some((n, list)) if *n == name => list.push(p),
+            _ => out.push((name, vec![p])),
+        }
+    }
+    out
+}
+
+fn sidebar(groups: &[(String, Vec<&Page>)], current: Option<&str>) -> String {
+    let mut out = String::new();
+    let overview = if current.is_none() { " aria-current=\"page\"" } else { "" };
+    out.push_str(&format!("<a class=\"side-home\" href=\"index.html\"{overview}>Overview</a>\n"));
+    for (name, list) in groups {
+        out.push_str(&format!("<p class=\"side-group\">{}</p>\n<ul>\n", esc(name)));
+        for p in list {
+            let here = if current == Some(p.file.as_str()) { " aria-current=\"page\"" } else { "" };
+            out.push_str(&format!("<li><a href=\"{}.html\"{here}>{}</a></li>\n", p.file, esc(&p.title)));
+        }
+        out.push_str("</ul>\n");
+    }
+    out
+}
+
 fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, String)> {
     let mut pages = pages(dir);
-    let grouped = section == "docs";
-    if grouped {
+    if section == "docs" {
         pages.sort_by_key(|p| (group_of(&p.file), p.file.clone()));
     }
+    let groups = grouped(section, &pages);
     let served = if section == "tutorials" { "tutorials" } else { "docs" };
     let mut out = Vec::new();
-    let mut list = String::new();
-    let mut open_group: Option<usize> = None;
-    if !grouped {
-        list.push_str("<ol class=\"toc\">\n");
-    }
     for (i, p) in pages.iter().enumerate() {
-        if grouped {
-            let g = group_of(&p.file).0;
-            if open_group != Some(g) {
-                if open_group.is_some() {
-                    list.push_str("</ol>\n");
-                }
-                let name = DOC_GROUPS.get(g).map_or("More", |(n, _)| n);
-                list.push_str(&format!("<h2>{name}</h2>\n<ol class=\"toc\">\n"));
-                open_group = Some(g);
-            }
-        }
         let mut pager = String::from("<nav class=\"pager\">");
-        if i > 0 {
-            let prev = &pages[i - 1];
-            pager.push_str(&format!("<a href=\"{}.html\">← {}</a>", prev.file, esc(&prev.title)));
+        match i.checked_sub(1).and_then(|k| pages.get(k)) {
+            Some(prev) => pager.push_str(&format!(
+                "<a class=\"prev\" href=\"{}.html\"><small>Previous</small>{}</a>",
+                prev.file,
+                esc(&prev.title)
+            )),
+            None => pager.push_str("<span></span>"),
         }
-        pager.push_str("<a href=\"index.html\">All</a>");
         if let Some(next) = pages.get(i + 1) {
-            pager.push_str(&format!("<a href=\"{}.html\">{} →</a>", next.file, esc(&next.title)));
+            pager.push_str(&format!(
+                "<a class=\"next\" href=\"{}.html\"><small>Next</small>{}</a>",
+                next.file,
+                esc(&next.title)
+            ));
         }
         pager.push_str("</nav>\n");
         let path = format!("{served}/{}.html", p.file);
         let description = plain(&p.lead);
-        let level = ["Beginner", "Intermediate", "Advanced"].into_iter().find(|l| p.lead.contains(&format!("· {l}.")));
+        let level = level_of(&p.lead);
         let seo = Seo { path: &path, description: &description, kind: "TechArticle", level };
-        out.push((format!("{}.html", p.file), page(section, &p.title, &p.body, &pager, &seo)));
-        list.push_str(&format!(
-            "<li><a href=\"{}.html\">{}</a><span>{}</span></li>\n",
-            p.file,
-            esc(&p.title),
-            inline(&p.lead, dir)
-        ));
+        let lead = format!("<p class=\"hero-lead\">{}</p>\n", inline(&p.lead, dir));
+        let side = sidebar(&groups, Some(&p.file));
+        let toc = on_this_page(&p.body);
+        let frame = Frame { lead: &lead, side: &side, toc: &toc };
+        out.push((format!("{}.html", p.file), page(section, &p.title, &p.body, &pager, &seo, &frame)));
     }
-    list.push_str("</ol>\n");
+    // The index: a card per page, under the section's headings.
+    let mut cards = String::new();
+    for (name, list) in &groups {
+        cards.push_str(&format!("<h2 id=\"{}\">{}</h2>\n<div class=\"cards\">\n", slug(name), esc(name)));
+        for p in list {
+            let lead = plain(&p.lead);
+            let short = match lead.find(". ") {
+                Some(at) if at < 200 => lead[..=at].to_string(),
+                _ => lead.chars().take(200).collect(),
+            };
+            cards.push_str(&format!(
+                "<a class=\"card\" href=\"{}.html\"><strong>{}</strong><span>{}</span></a>\n",
+                p.file,
+                esc(&p.title),
+                esc(&short)
+            ));
+        }
+        cards.push_str("</div>\n");
+    }
     let path = format!("{served}/index.html");
     let mut description = String::new();
     let mut in_tag = false;
@@ -658,10 +753,11 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
         }
     }
     let seo = Seo { path: &path, description: &description, kind: "CollectionPage", level: None };
-    out.push((
-        "index.html".to_string(),
-        page(section, heading, &format!("<p class=\"lead\">{intro}</p>\n{list}"), "", &seo),
-    ));
+    let lead = format!("<p class=\"hero-lead\">{intro}</p>\n");
+    let side = sidebar(&groups, None);
+    let toc = on_this_page(&cards);
+    let frame = Frame { lead: &lead, side: &side, toc: &toc };
+    out.push(("index.html".to_string(), page(section, heading, &cards, "", &seo, &frame)));
     out
 }
 
