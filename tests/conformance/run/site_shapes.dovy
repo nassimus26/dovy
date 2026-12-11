@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The shapes example on dovy.cc, kept here so it stays true.
+enum Shape {
+    Circle(r: f64)
+    Rect(w: f64, h: f64)
+}
+
+fun area(s: Shape): f64 = match s {     // exhaustive
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+}
+
+fun load(name: String): Shape {     // may block: no `async fun` needed
+    sleep(50ms)
+    return if name == "wheel" { Shape.Circle(1.0) } else { Shape.Rect(2.0, 3.0) }
+}
+
+fun main() {
+    let wheel = async { load("wheel") }   // both loads run at once
+    let door  = async { load("door") }
+    let shapes = [await wheel, await door]
+    let total = shapes.parMap { area(it) }.sum()
+    print("${shapes.count} shapes, total area ${total}")
+}

@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The todo example on dovy.cc, kept here so it stays true.
+import http.{Request}
+import web
+import web.{Created}
+
+value Todo(pub id: Int, @Length(1..200) pub title: String)
+
+@Controller("/todos")
+shared class TodoApi() {
+    var todos: List<Todo> = []
+
+    @Get pub fun list(): List<Todo> = todos
+
+    @Post fun add(@Body todo: Todo): Created<Todo> {
+        let saved = Todo(todos.count + 1, todo.title)
+        todos.add(saved)
+        return Created(saved)
+    }
+}
+
+fun main() {
+    let api = TodoApi()
+    let routes = api.router()
+    let titles = ["Ship the tutorials", "Write the docs", ""]
+    let statuses = titles.parMap { title ->    // three requests at once
+        let body = "{\"id\": 0, \"title\": \"${title}\"}"
+        routes.handle(Request("POST", "/todos", body = body.bytes())).status
+    }
+    print(statuses)
+    print("${api.list().count} todos saved")
+}
