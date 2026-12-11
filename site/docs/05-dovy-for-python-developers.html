@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy for Python developers · Dovy documentation</title>
+<meta name="description" content="This guide is for people who write Python and want to read or write Dovy. It is also part of the porting kit (spec 16.12) that dovy migrate kit --from python writes for a model translating Python code, so every example here compiles with the dovy on main (the snippets are parts of programs: a sta…">
+<link rel="canonical" href="https://dovy.cc/docs/05-dovy-for-python-developers.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Dovy for Python developers · Dovy documentation">
+<meta property="og:description" content="This guide is for people who write Python and want to read or write Dovy. It is also part of the porting kit (spec 16.12) that dovy migrate kit --from python writes for a model translating Python code, so every example here compiles with the dovy on main (the snippets are parts of programs: a sta…">
+<meta property="og:url" content="https://dovy.cc/docs/05-dovy-for-python-developers.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Dovy for Python developers",
+  "description": "This guide is for people who write Python and want to read or write Dovy. It is also part of the porting kit (spec 16.12) that dovy migrate kit --from python writes for a model translating Python code, so every example here compiles with the dovy on main (the snippets are parts of programs: a sta…",
+  "url": "https://dovy.cc/docs/05-dovy-for-python-developers.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Dovy for Python developers", "item": "https://dovy.cc/docs/05-dovy-for-python-developers.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Dovy for Python developers</h1>
+<p>This guide is for people who write Python and want to read or write Dovy. It is also part of the porting kit (spec <a href="https://github.com/nassimus26/dovy/blob/main/spec/16-migration.md#1612-the-porting-kit">16.12</a>) that <code>dovy migrate kit --from python</code> writes for a model translating Python code, so every example here compiles with the <code>dovy</code> on <code>main</code> (the snippets are parts of programs: a statement belongs inside a function).</p>
+<p>Dovy is compiled ahead of time, statically typed, and memory-managed by reference counting with a cycle collector. Most of what you write in Python has a direct form; the differences that matter are listed in section 9, with the <code>compat.py</code> function that keeps Python's behaviour where it differs.</p>
+<h2 id="1-a-first-program">1. A first program</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let names = ["Ada", "Grace", "Linus"]
+    for (i, name) in names.indexed() {
+        print("${i}: ${name}")
+    }
+}</code></pre></div>
+<ul>
+<li><code>def</code> is <code>fun</code>; blocks use braces, not indentation; there is no <code>:</code> after a header.</li>
+<li><code>let</code> binds once, <code>var</code> can be assigned again. Python's names are all <code>var</code>; a translation uses <code>let</code> wherever the name is never reassigned.</li>
+<li>f-strings are string templates: <code>"${expr}"</code>, or <code>"$name"</code> for a plain name.</li>
+<li><code>enumerate(xs)</code> is <code>xs.indexed()</code>, which gives <code>(index, element)</code> tuples.</li>
+</ul>
+<h2 id="2-types">2. Types</h2>
+<div class="table"><table>
+<tr><th>Python</th><th>Dovy</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>int</code></td><td><code>Int</code> (64 bits, overflow fails instead of growing; <code>BigInt</code> when a value can exceed it)</td></tr>
+<tr><td><code>float</code></td><td><code>f64</code> (<code>f32</code>, <code>f16</code>, <code>bf16</code> for tensors)</td></tr>
+<tr><td><code>bool</code>, <code>True</code>, <code>False</code></td><td><code>Bool</code>, <code>true</code>, <code>false</code></td></tr>
+<tr><td><code>str</code></td><td><code>String</code> (UTF-8; <code>byteCount</code>, <code>charCount()</code>)</td></tr>
+<tr><td><code>None</code>, <code>Optional[T]</code></td><td><code>null</code>, <code>T?</code></td></tr>
+<tr><td><code>list[T]</code>, <code>dict[K, V]</code>, <code>set[T]</code></td><td><code>List&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code></td></tr>
+<tr><td><code>tuple[A, B]</code></td><td><code>(A, B)</code>, fields <code>.0</code> and <code>.1</code></td></tr>
+<tr><td><code>Any</code>, an untyped object</td><td><code>dyn</code></td></tr>
+<tr><td><code>typing.Protocol</code>, an ABC</td><td>a <code>trait</code></td></tr>
+<tr><td><code>@dataclass(frozen=True)</code></td><td>a <code>value</code> type</td></tr>
+</table></div>
+<p>Collections are values with copy-on-write: <code>let b = a</code> then changing <code>b</code> leaves <code>a</code> unchanged, unlike Python where both names share one list. Classes (<code>class</code>) keep Python's reference behaviour.</p>
+<p>Where an object keeps a list it was given and changes it, and the caller reads its own list afterwards, both must hold one list: use <code>py.PyList&lt;T&gt;</code> from <code>compat.py</code>, a class with Python's <code>append</code>, <code>get</code> and <code>set</code> (negative indices from the end), <code>pop</code>, <code>addAll</code> for <code>extend</code>, and <code>clear</code>.</p>
+<p>So a Python function that changes a list or dict it was given, for its caller to see, takes it <code>inout</code>, and the caller passes its variable with <code>&amp;</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun restock(stock: inout Map&lt;String, Int&gt;, name: String) {
+    // Python: stock[name] = stock.get(name, 0) + 1
+    stock[name] = (stock[name] ?? 0) + 1
+}
+
+fun pensInStock(): Int {
+    var stock: Map&lt;String, Int&gt; = [:]
+    restock(&amp;stock, "pen")
+    return stock["pen"] ?? 0
+}</code></pre></div>
+<p>Function parameters and results are typed; local types are inferred:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun mean(xs: List&lt;f64&gt;): f64 = xs.sum() / f64(xs.count)
+
+fun greet(name: String, greeting: String = "Hello"): String = "${greeting}, ${name}"</code></pre></div>
+<p>Named arguments work as in Python: <code>greet("Ada", greeting = "Hi")</code>. Variadic <code>*args</code> and <code>**kwargs</code> become a <code>List</code> or a <code>Map&lt;String, dyn&gt;</code> parameter.</p>
+<h2 id="3-none-and-errors">3. None and errors</h2>
+<p><code>None</code> checks become nullable types. <code>x?.field</code> reads through a possibly-null value, <code>a ?? b</code> gives <code>b</code> when <code>a</code> is null, and <code>?? return ...</code> leaves early:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun port(config: Map&lt;String, String&gt;): Int = config["port"]?.toInt() ?? 8080</code></pre></div>
+<p>Exceptions split in two:</p>
+<ul>
+<li><strong>Expected failures</strong> (a missing file, bad input) return <code>Result&lt;T&gt;</code>; <code>?</code> passes the error to the caller, like letting an exception propagate. <code>.orFail("message")</code> turns an error into a failure, <code>.ok()</code> drops it.</li>
+<li><strong>Bugs</strong> (an index out of range, an assertion) are failures: they unwind and end the task, and <code>runCaught { ... }</code> catches them where a program must keep going.</li>
+</ul>
+<p>A <code>with</code> block is a <code>use</code> binding, closed when the block ends:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs.{File}
+
+fun check(path: String): Result&lt;String&gt; {
+    use file = File.open(path)?
+    Ok("opened")
+}</code></pre></div>
+<h2 id="4-classes">4. Classes</h2>
+<p>The header of a class is its constructor; there is no <code>__init__</code> and no <code>self.</code> in front of fields:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Account(pub let owner: String, pub var balance: Int = 0) {
+    pub fun deposit(amount: Int) {
+        balance += amount
+    }
+}</code></pre></div>
+<ul>
+<li>Members are private unless marked <code>pub</code>; <code>internal</code> makes them visible to the package. There is no <code>_name</code> convention.</li>
+<li><code>@property</code> is <code>pub get name: T = ...</code>; a setter that checks is <code>set name(v) { ... }</code>.</li>
+<li><code>__eq__</code> and <code>__hash__</code> are generated for <code>value</code> types; <code>__str__</code> is <code>Show</code>.</li>
+<li>One class has at most one superclass. Multiple inheritance of behaviour uses traits; a class hierarchy whose bases hold state and call <code>super()</code> cooperatively is translated with <code>compat.py</code> objects (section 9).</li>
+</ul>
+<h2 id="5-collections-and-comprehensions">5. Collections and comprehensions</h2>
+<p>Comprehensions are chains of lambdas; <code>it</code> names a lambda's single parameter:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let words = ["pear", "fig", "apple"]
+let long = words.filter { it.charCount() &gt; 3 }.map { it.upper() }
+let total = words.sumOf { it.charCount() }</code></pre></div>
+<ul>
+<li><code>sorted(xs, key=f)</code> is <code>xs.sortedBy { f(it) }</code>, a stable sort like Python's, so <code>key=(a, b)</code> is <code>sortedBy { b }</code> then <code>sortedBy { a }</code>.</li>
+<li><code>Map</code> keeps insertion order, as <code>dict</code> does.</li>
+<li><code>d.get(k, default)</code> is <code>d[k] ?? default</code>; <code>d[k]</code> itself gives <code>V?</code>.</li>
+<li><code>xs[-1]</code> and <code>xs[1:4]</code> are <code>xs.last</code> and <code>xs.drop(1).take(3)</code> when the indices are known to be in range; <code>py.at</code> and <code>py.slice</code> keep Python's rules for negative or out-of-range indices.</li>
+</ul>
+<h2 id="6-concurrency">6. Concurrency</h2>
+<p>There is no <code>async def</code> and no event loop to manage: every function may block, and blocking parks a lightweight fiber, not a thread. <code>asyncio.gather</code> and threads become <code>async</code> blocks and <code>await</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let user = async { fetchUser(id) }
+let orders = async { fetchOrders(id) }
+show(await user, await orders)</code></pre></div>
+<p>Tasks are structured: a task never outlives the block that started it. Data shared between tasks lives in a <code>shared class</code>, whose methods take its lock; there is no global interpreter lock, so tasks run in parallel.</p>
+<h2 id="7-modules">7. Modules</h2>
+<p>A file belongs to the package of its directory; <code>import x.y</code> and <code>from x.y import z</code> are <code>import x.y</code> and <code>import x.y.{z}</code>. A project has a <code>dovy.toml</code> (as <code>pyproject.toml</code>), and <code>dovy add</code> adds a dependency. Python packages stay usable from Dovy (spec chapter 15): <code>import py "numpy" as np</code>.</p>
+<h2 id="8-numpy-and-pytorch">8. NumPy and PyTorch</h2>
+<p><code>std/tensor</code> has <code>Tensor&lt;T&gt;</code> with NumPy's broadcasting and <code>@</code> for matrix products, and reads and writes <code>.npy</code> files. <code>std/ml</code> has layers, losses and optimizers named after PyTorch's (<code>Linear</code>, <code>Conv2d</code>, <code>MultiHeadAttention</code>, <code>crossEntropy</code>, <code>AdamW</code>), and saves checkpoints as safetensors with PyTorch's parameter names; the mapping is the table of spec 16.6.</p>
+<h2 id="9-where-python-and-dovy-differ">9. Where Python and Dovy differ</h2>
+<p>These forms compile in both languages but give different results. A translation keeps Python's behaviour with <code>compat.py</code> (<code>import compat.py</code>) unless it can show that the operands make the two agree:</p>
+<div class="table"><table>
+<tr><th>Python</th><th>Dovy's own form differs because</th><th>Keep Python's behaviour with</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>a or b</code>, <code>a and b</code>, <code>if x:</code> on any value</td><td><code>or</code>, <code>and</code>, <code>if</code> take a <code>Bool</code></td><td><code>py.orValue(a, b)</code>, <code>py.andValue(a, b)</code>, <code>py.truthy(x)</code></td></tr>
+<tr><td><code>a // b</code>, <code>a % b</code></td><td><code>/</code> and <code>%</code> round toward zero</td><td><code>py.floorDiv(a, b)</code>, <code>py.mod(a, b)</code> (<code>floorDivFloat</code>, <code>modFloat</code> for floats)</td></tr>
+<tr><td><code>round(x)</code></td><td>Python rounds ties to even (<code>round(2.5)</code> is <code>2</code>)</td><td><code>py.round(x)</code></td></tr>
+<tr><td><code>xs[-1]</code>, <code>xs[a:b:c]</code>, <code>range(a, b, c)</code></td><td>indices must be in range</td><td><code>py.at</code>, <code>py.slice</code>, <code>py.range</code></td></tr>
+<tr><td><code>str(0.1)</code>, <code>repr(xs)</code>, <code>print(4.0)</code></td><td>Dovy's text for floats and lists differs</td><td><code>py.str(x)</code>, <code>py.repr(x)</code></td></tr>
+<tr><td><code>f"{x:.2f}"</code>, <code>format(x, ",d")</code></td><td>no format specifications in templates</td><td><code>py.format(x, ".2f")</code></td></tr>
+<tr><td><code>int(text)</code>, <code>text.split()</code></td><td><code>toInt()</code> also reads <code>0x10</code>; <code>split(" ")</code> keeps empty parts</td><td><code>py.int(text)</code> (a <code>Result</code>), <code>py.split(text)</code></td></tr>
+<tr><td><code>raise ValueError(...)</code> caught by <code>except</code></td><td>errors are values</td><td><code>Result&lt;T, py.PyError&gt;</code>, tested with <code>e.type == "ValueError"</code></td></tr>
+<tr><td><code>int</code> past 64 bits</td><td><code>Int</code> fails on overflow</td><td><code>BigInt</code></td></tr>
+<tr><td>classes with cooperative <code>super()</code> and several stateful bases</td><td>one superclass only</td><td><code>py.PyClass</code>, <code>py.PyObject</code> (C3 method resolution order)</td></tr>
+<tr><td>untyped values that change type</td><td>static types</td><td><code>dyn</code></td></tr>
+</table></div>
+<p>The porting kit's pairs (<code>tests/porting/python/</code> in the repository) show each row in a complete program next to its Python original, and a test checks that both print the same.</p>
+<h2 id="10-migrating-a-program">10. Migrating a program</h2>
+<p><code>dovy migrate</code> translates a Python program with a model of your choice and checks the result (spec 16.2):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh"># Run the original once under a tracer: the types it saw, and its calls as tests.
+dovy migrate profile --from python app.py --tests recorded.dovy
+# Translate unit by unit; the model is any command that reads a prompt and prints Dovy.
+dovy migrate --from python app.py --out app-dovy --model-command "my-model-cli" \
+    --types dovy-profile.json --tests recorded.dovy --compare</code></pre></div>
+<p>The result compiles, passes the recorded tests and prints what the original prints, or <code>dovy migrate</code> says which check failed. <code>--dry-run</code> writes the prompts instead, and <code>dovy migrate kit --from python</code> writes this guide, the specification, <code>compat.py</code> and the porting pairs for tools that drive a model themselves.</p>
+<nav class="pager"><a href="04-collections.html">← Collections</a><a href="index.html">All</a><a href="06-the-dovy-command.html">The dovy command →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

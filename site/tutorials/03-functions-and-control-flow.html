@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Functions and control flow · Dovy tutorials</title>
+<meta name="description" content="Level 3 · Beginner. Functions with default and named arguments, if as a value, loops, and match.">
+<link rel="canonical" href="https://dovy.cc/tutorials/03-functions-and-control-flow.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Functions and control flow · Dovy tutorials">
+<meta property="og:description" content="Level 3 · Beginner. Functions with default and named arguments, if as a value, loops, and match.">
+<meta property="og:url" content="https://dovy.cc/tutorials/03-functions-and-control-flow.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Functions and control flow",
+  "description": "Level 3 · Beginner. Functions with default and named arguments, if as a value, loops, and match.",
+  "url": "https://dovy.cc/tutorials/03-functions-and-control-flow.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Beginner"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Functions and control flow", "item": "https://dovy.cc/tutorials/03-functions-and-control-flow.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Functions and control flow</h1>
+<p class="lead"><strong>Level 3 · Beginner.</strong> Functions with default and named arguments, <code>if</code> as a value, loops, and <code>match</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun area(width: f64, height: f64): f64 = width * height
+
+fun greet(name: String, greeting: String = "Hello"): String = "$greeting, $name!"
+
+fun grade(score: Int): String {
+    if score &gt;= 90 {
+        return "A"
+    } else if score &gt;= 70 {
+        return "B"
+    }
+    return "C"
+}
+
+fun sign(n: Int): String = if n &gt; 0 { "positive" } else if n &lt; 0 { "negative" } else { "zero" }
+
+fun main() {
+    print(area(3.0, 4.5))
+    print(greet("Ada"))
+    print(greet("Linus", greeting = "Welcome"))
+    print("${grade(95)} ${grade(72)} ${grade(10)}")
+    print(sign(-4))
+
+    var total = 0
+    for i in 1..5 {
+        total += i
+    }
+    print("1 + 2 + 3 + 4 + 5 = $total")
+
+    for i in 0..&lt;3 {
+        print("round $i")
+    }
+
+    var n = 27
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    print("27 reaches 1 in $steps steps")
+
+    let label = match steps % 3 {
+        0 -&gt; "fizz"
+        1 -&gt; "buzz"
+        _ -&gt; "fizzbuzz"
+    }
+    print(label)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+13.5
+Hello, Ada!
+Welcome, Linus!
+A B C
+negative
+1 + 2 + 3 + 4 + 5 = 15
+round 0
+round 1
+round 2
+27 reaches 1 in 111 steps
+fizz</div></div>
+<h2 id="functions">Functions</h2>
+<ul>
+<li><code>fun area(width: f64, height: f64): f64 = width * height</code> has an expression body: the value after <code>=</code> is the result.</li>
+<li>A body in braces returns with <code>return</code>.</li>
+<li>Parameters always have types; the result type may be left out on short private functions, but write it on anything others call.</li>
+<li><code>greeting: String = "Hello"</code> gives a default value, and a call can name an argument: <code>greet("Linus", greeting = "Welcome")</code>. Named arguments make calls with several values of the same type readable.</li>
+</ul>
+<h2 id="if-is-an-expression"><code>if</code> is an expression</h2>
+<p><code>if</code> gives a value, so <code>sign</code> needs no temporary variable. The condition is always a <code>Bool</code>: there is no truthiness, and <code>if count</code> does not compile when <code>count</code> is an <code>Int</code>. Combine conditions with <code>and</code>, <code>or</code> and <code>not</code>.</p>
+<h2 id="loops">Loops</h2>
+<ul>
+<li><code>for i in 1..5</code> runs with 1, 2, 3, 4 and 5: <code>..</code> includes its end.</li>
+<li><code>for i in 0..&lt;3</code> runs with 0, 1 and 2: <code>..&lt;</code> stops before it.</li>
+<li><code>for x in list</code> goes through a list (level 4).</li>
+<li><code>while condition { }</code> repeats while the condition holds; <code>break</code> leaves a loop and <code>continue</code> skips to the next turn.</li>
+</ul>
+<h2 id="match"><code>match</code></h2>
+<p><code>match</code> compares a value with patterns, in order, and gives the value of the first arm that fits. <code>_</code> fits anything. The compiler checks that the arms cover every case, which matters most with enums (level 5).</p>
+<h2 id="try-it">Try it</h2>
+<p>Write <code>fun fizzBuzz(n: Int): String</code> that gives <code>"Fizz"</code> for multiples of 3, <code>"Buzz"</code> for multiples of 5, <code>"FizzBuzz"</code> for both and the number otherwise, and print it for 1 to 15.</p>
+<p>Previous: <a href="02-values-and-types.html">Values and types</a> · Next: <a href="04-collections.html">Collections</a>.</p>
+<nav class="pager"><a href="02-values-and-types.html">← Values and types</a><a href="index.html">All</a><a href="04-collections.html">Collections →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

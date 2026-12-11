@@ -1,0 +1,8 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# From the tutorial "Hello, Dovy" (tutorials/01-hello-dovy.md), licensed like the documentation (LICENSE-DOCS).
+
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2027"

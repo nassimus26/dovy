@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collections · Dovy documentation</title>
+<meta name="description" content="This guide is for choosing and using Dovy's collections. Chapter 28 of the specification is the normative text: it states each cost as a guarantee. This page explains how the pieces fit, which collection to pick, and what changes when several fibers share one.">
+<link rel="canonical" href="https://dovy.cc/docs/04-collections.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Collections · Dovy documentation">
+<meta property="og:description" content="This guide is for choosing and using Dovy's collections. Chapter 28 of the specification is the normative text: it states each cost as a guarantee. This page explains how the pieces fit, which collection to pick, and what changes when several fibers share one.">
+<meta property="og:url" content="https://dovy.cc/docs/04-collections.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Collections",
+  "description": "This guide is for choosing and using Dovy's collections. Chapter 28 of the specification is the normative text: it states each cost as a guarantee. This page explains how the pieces fit, which collection to pick, and what changes when several fibers share one.",
+  "url": "https://dovy.cc/docs/04-collections.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Collections", "item": "https://dovy.cc/docs/04-collections.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Collections</h1>
+<p>This guide is for choosing and using Dovy's collections. <a href="https://github.com/nassimus26/dovy/blob/main/spec/28-collections-and-streams.md">Chapter 28</a> of the specification is the normative text: it states each cost as a guarantee. This page explains how the pieces fit, which collection to pick, and what changes when several fibers share one.</p>
+<h2 id="1-two-ideas-first">1. Two ideas first</h2>
+<p><strong>A collection is a value.</strong> <code>List</code>, <code>Map</code>, <code>Set</code> and every other plain collection are copied when assigned or passed, and the copy is free: the storage is shared until one side changes, and only then copied (copy-on-write). So <code>let</code> is a read-only collection and <code>var</code> is a mutable one, with no separate "immutable list" type:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">var todo = ["write", "test"]
+let saved = todo          // O(1): shares the storage
+todo.add("ship")          // copies once, because `saved` still shares it
+print(saved)              // [write, test]</code></pre></div>
+<p><strong>One trait tree describes what a collection can do.</strong> Functions say what they need with a trait, and accept every collection that has it, plain or thread-safe.</p>
+<h2 id="2-the-trait-tree">2. The trait tree</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Iterable&lt;T&gt;                       for x in c
+└─ Collection&lt;T&gt;                  count, isEmpty
+   │  └─ MutableCollection&lt;T&gt;     clear()
+   ├─ Indexed&lt;T&gt;                  c[i], first, last                           lists
+   │  └─ MutableIndexed&lt;T&gt;        c[i] = x, add, removeLast
+   ├─ Distinct&lt;T&gt;                 contains                                    sets
+   │  ├─ MutableDistinct&lt;T&gt;       add, remove
+   │  └─ SortedDistinct&lt;T&gt;        first, last, floor, ceiling, lower, higher
+   │     └─ MutableSortedDistinct&lt;T&gt;   pollFirst, pollLast
+   ├─ Keyed&lt;K, V&gt;                 m[k], containsKey, keys, values             maps
+   │  ├─ MutableKeyed&lt;K, V&gt;       m[k] = v, remove
+   │  │  └─ ConcurrentKeyed&lt;K, V&gt; putIfAbsent, getOrPut (atomic)
+   │  └─ SortedKeyed&lt;K, V&gt;        first, last, firstKey, lastKey, floor, ceiling, lower, higher
+   │     └─ MutableSortedKeyed&lt;K, V&gt;   pollFirst, pollLast
+   └─ Queue&lt;T&gt;                    peek, offer, pop                            queues
+      └─ DoubleEnded&lt;T&gt;           first, last, addFirst, addLast, removeFirst, removeLast</code></pre></div>
+<p>Each mutable trait extends its read-only one and <code>MutableCollection</code>, so a <code>MutableIndexed&lt;T&gt;</code> is also an <code>Indexed&lt;T&gt;</code>, a <code>Collection&lt;T&gt;</code> and an <code>Iterable&lt;T&gt;</code>. A queue is always mutable, since taking elements out is what it is for.</p>
+<p>Who implements what:</p>
+<div class="table"><table>
+<tr><th>Trait</th><th>Plain collections</th><th>Thread-safe collections (<code>sync</code>)</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>MutableIndexed</code></td><td><code>List</code>, <code>Deque</code>, <code>SmallList</code>, <code>PersistentList</code></td><td><code>CopyOnWriteList</code></td></tr>
+<tr><td><code>Indexed</code> only</td><td><code>Array</code> (fixed size)</td><td></td></tr>
+<tr><td><code>MutableDistinct</code></td><td><code>Set</code>, <code>BitSet</code>, <code>EnumSet</code>, <code>IdentitySet</code>, <code>PersistentSet</code></td><td><code>ConcurrentSet</code>, <code>CopyOnWriteSet</code></td></tr>
+<tr><td><code>MutableSortedDistinct</code></td><td><code>SortedSet</code></td><td><code>ConcurrentSortedSet</code></td></tr>
+<tr><td><code>MutableKeyed</code></td><td><code>Map</code>, <code>EnumMap</code>, <code>IdentityMap</code>, <code>WeakMap</code>, <code>BiMap</code>, <code>Trie</code>, <code>PersistentMap</code></td><td></td></tr>
+<tr><td><code>MutableSortedKeyed</code></td><td><code>SortedMap</code></td><td><code>ConcurrentSortedMap</code> (also <code>ConcurrentKeyed</code>)</td></tr>
+<tr><td><code>ConcurrentKeyed</code></td><td><code>ConcurrentMap</code>, <code>ConcurrentSortedMap</code></td></tr>
+<tr><td><code>Queue</code></td><td><code>PriorityQueue</code></td><td><code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentPriorityQueue</code></td></tr>
+<tr><td><code>DoubleEnded</code></td><td><code>Deque</code></td><td><code>ConcurrentDeque</code></td></tr>
+<tr><td><code>MutableCollection</code> of entries</td><td><code>MultiMap</code>, <code>Table</code>, <code>RangeSet</code>, <code>RangeMap</code>, <code>SortedMultiMap</code>, <code>RecencyMap</code></td><td></td></tr>
+</table></div>
+<h3 id="no-optional-operations">No optional operations</h3>
+<p>Every member of a trait works on every type that implements it. Nothing throws "unsupported operation" at run time: a type that cannot do something does not implement the trait that has it, and the compiler says so.</p>
+<ul>
+<li><code>Array&lt;T, N&gt;</code> has a fixed size, so it is <code>Indexed</code> but not <code>MutableIndexed</code>: there is no <code>add</code> to call.</li>
+<li><code>RecencyMap.get</code> moves the entry it reads to the newest end, so <code>get</code> changes the map. It is therefore not <code>Keyed</code>, whose <code>get</code> is a read; it has <code>peek</code> for that.</li>
+<li>A <code>Set</code> has no index, so passing one where an <code>Indexed</code> is expected is a compile error, not a crash.</li>
+</ul>
+<h3 id="writing-functions-over-collections">Writing functions over collections</h3>
+<p>Take the weakest trait that does the job, as a type parameter:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// Reads only: accepts a list, a set, a deque, a range, a ConcurrentSet...
+fun total&lt;C: Iterable&lt;Int&gt;&gt;(xs: C): Int {
+    var sum = 0
+    for x in xs { sum += x }
+    return sum
+}
+
+// Changes the caller's collection: a mutable trait and `inout`.
+fun normalize&lt;L: MutableIndexed&lt;f64&gt;&gt;(xs: inout L) {
+    let top = xs.maxBy { it } ?? return
+    for i in 0..&lt;xs.count { xs[i] = xs[i] / top }
+}
+
+var scores = [2.0, 4.0]
+normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</code></pre></div>
+<p>A type parameter costs nothing: the function is compiled for each collection type it is used with, and calls go straight to that type's methods.</p>
+<p><code>any Collection&lt;T&gt;</code> and the other trait types are for storing different collection types together. A trait object is boxed and dispatches through a table, and it is <strong>read-only</strong>: its copies share one box, so changing a value through one would change the others. The compiler rejects a <code>mut</code> call through an <code>any</code> and suggests a type parameter instead.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun summary(c: any Collection&lt;Int&gt;): String = "${c.count} elements"   // fine: reads</code></pre></div>
+<h2 id="3-choosing-a-collection">3. Choosing a collection</h2>
+<p>Start from what you need to do most often:</p>
+<div class="table"><table>
+<tr><th>You need</th><th>Use</th><th>Why</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td>A sequence you append to and read by index</td><td><code>List&lt;T&gt;</code></td><td>Contiguous, cache-friendly, O(1) index and append</td></tr>
+<tr><td>A fixed, small number of elements inline</td><td><code>Array&lt;T, N&gt;</code></td><td>No heap allocation at all</td></tr>
+<tr><td>A list that is usually small</td><td><code>SmallList&lt;T, N&gt;</code></td><td>Inline up to <code>N</code>, then a heap list</td></tr>
+<tr><td>A queue, a stack, or both ends</td><td><code>Deque&lt;T&gt;</code></td><td>O(1) at both ends</td></tr>
+<tr><td>The smallest (or largest) element next</td><td><code>PriorityQueue&lt;T&gt;</code></td><td>Binary heap: O(log n) push and pop</td></tr>
+<tr><td>Membership tests</td><td><code>Set&lt;T&gt;</code></td><td>O(1) average, keeps insertion order</td></tr>
+<tr><td>Small integers or enum values as a set</td><td><code>BitSet</code>, <code>EnumSet&lt;E&gt;</code></td><td>One bit per element, set operations with SIMD</td></tr>
+<tr><td>Lookup by key</td><td><code>Map&lt;K, V&gt;</code></td><td>O(1) average, keeps insertion order</td></tr>
+<tr><td>Keys in order, ranges, nearest key</td><td><code>SortedMap&lt;K, V&gt;</code>, <code>SortedSet&lt;T&gt;</code></td><td>B-tree: O(log n), range views in O(1)</td></tr>
+<tr><td>Lookup by object identity</td><td><code>IdentityMap</code>, <code>IdentitySet</code></td><td>Compares by <code>===</code>, not <code>==</code></td></tr>
+<tr><td>An LRU cache</td><td><code>RecencyMap(capacity = n)</code> or <code>Cache(maxBytes = ...)</code></td><td>Evicts the least recently used</td></tr>
+<tr><td>Many versions that each change a little</td><td><code>PersistentList</code>, <code>PersistentMap</code>, <code>PersistentSet</code></td><td>Each version shares almost all of its structure</td></tr>
+<tr><td>Several values per key</td><td><code>MultiMap&lt;K, V&gt;</code></td><td>Empty lists removed for you</td></tr>
+<tr><td>Strings by prefix</td><td><code>Trie&lt;V&gt;</code></td><td><code>withPrefix(p)</code> in O(p + k)</td></tr>
+<tr><td>Many fibers changing one collection</td><td>See section 5</td><td></td></tr>
+</table></div>
+<p>When unsure, use <code>List</code>, <code>Map</code> or <code>Set</code>. They are the fastest general-purpose choices, and their insertion order makes output and tests reproducible.</p>
+<h2 id="4-costs">4. Costs</h2>
+<p>The main costs, on a collection with one holder (*n* elements). The full table, with every type, is in <a href="https://github.com/nassimus26/dovy/blob/main/spec/28-collections-and-streams.md#283-the-collections">28.3</a>.</p>
+<div class="table"><table>
+<tr><th>Type</th><th>Read</th><th>Add or remove</th><th>Order</th></tr>
+<tr><td>---|---|---|---</td></tr>
+<tr><td><code>List&lt;T&gt;</code></td><td>O(1) by index</td><td>End: O(1) amortized; elsewhere O(n)</td><td>Index</td></tr>
+<tr><td><code>Deque&lt;T&gt;</code></td><td>O(1) by index</td><td>Both ends: O(1) amortized</td><td>Index</td></tr>
+<tr><td><code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code></td><td>O(1) average</td><td>O(1) average</td><td>Insertion</td></tr>
+<tr><td><code>SortedMap&lt;K, V&gt;</code>, <code>SortedSet&lt;T&gt;</code></td><td>O(log n)</td><td>O(log n)</td><td>Key order</td></tr>
+<tr><td><code>PriorityQueue&lt;T&gt;</code></td><td>Top: O(1)</td><td>O(log n)</td><td>Priority</td></tr>
+<tr><td><code>PersistentList&lt;T&gt;</code></td><td>O(log₃₂ n)</td><td>O(log₃₂ n)</td><td>Index</td></tr>
+<tr><td><code>PersistentMap&lt;K, V&gt;</code></td><td>O(log₃₂ n)</td><td>O(log₃₂ n)</td><td>Unspecified</td></tr>
+</table></div>
+<p>Two costs come from value semantics:</p>
+<ul>
+<li><strong>The first change after a copy</strong> copies the storage once, O(n), while the copy is alive. Later changes cost the usual amount again. When nothing else holds the storage, no copy happens, and the compiler removes the check where it can prove that.</li>
+<li><strong>Views are snapshots.</strong> <code>keys</code>, <code>values</code>, <code>entries</code>, <code>range</code>, <code>headMap</code> and the like share storage and cost O(1) to make; they never write through to the collection.</li>
+</ul>
+<p>A <code>for</code> loop over a concrete collection uses no iterator object. Iterating through a trait (<code>Iterable&lt;T&gt;</code> or <code>any Iterable&lt;T&gt;</code>) makes one cursor per loop.</p>
+<h2 id="5-thread-safety">5. Thread safety</h2>
+<p>Plain collections are values. Several fibers may each hold one, and each sees its own snapshot: sending a list to another fiber is O(1) and safe, and a change on one side is never seen on the other. Only one fiber changes a given variable at a time, so plain collections need no locks.</p>
+<p>When many fibers must change <strong>the same</strong> collection, use a thread-safe collection from <code>sync</code>. They are <code>shared class</code> objects, changed in place by any fiber or thread, with no lock around them:</p>
+<div class="table"><table>
+<tr><th>Need</th><th>Thread-safe collection</th><th>Progress guarantee</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td>A map</td><td><code>ConcurrentMap&lt;K, V&gt;</code></td><td>Reads lock-free; writes lock-free into an empty bin, otherwise a short per-bin lock</td></tr>
+<tr><td>A sorted map or set</td><td><code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code></td><td>Lock-free skip list</td></tr>
+<tr><td>A set</td><td><code>ConcurrentSet&lt;T&gt;</code></td><td>As <code>ConcurrentMap</code></td></tr>
+<tr><td>A list that is read far more than written</td><td><code>CopyOnWriteList&lt;T&gt;</code>, <code>CopyOnWriteSet&lt;T&gt;</code></td><td>Reads wait-free over a snapshot; writes copy</td></tr>
+<tr><td>A queue between many producers and consumers</td><td><code>ConcurrentQueue&lt;T&gt;</code> (bounded with <code>capacity</code>)</td><td>Lock-free</td></tr>
+<tr><td>A queue between one producer and one consumer</td><td><code>SpscQueue&lt;T&gt;</code></td><td>Wait-free</td></tr>
+<tr><td>Both ends</td><td><code>ConcurrentDeque&lt;T&gt;</code></td><td>Lock-free</td></tr>
+<tr><td>Priorities</td><td><code>ConcurrentPriorityQueue&lt;T&gt;</code></td><td>Lock-free</td></tr>
+<tr><td>A queue whose consumer waits for elements</td><td><code>Channel&lt;T&gt;</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#117-channels">11.7</a>)</td><td>Parks the fiber, not the thread</td></tr>
+</table></div>
+<p>They implement the same traits as the plain collections, so <code>total(concurrentSet)</code> works with the <code>total</code> above. What they add:</p>
+<ul>
+<li><strong>Atomic read-and-change steps.</strong> <code>ConcurrentKeyed</code> has <code>putIfAbsent</code> and <code>getOrPut</code>, and <code>ConcurrentMap</code> also has <code>compute</code>, <code>merge</code> and <code>replace</code>. Use them instead of a <code>get</code> followed by a <code>set</code>, which another fiber can interleave.</li>
+<li><strong>Weakly consistent iteration.</strong> A loop sees every element present for the whole loop exactly once, and may or may not see changes made during it. Call <code>snapshot()</code> for an exact copy as a plain collection.</li>
+<li><strong>Shareable elements.</strong> Elements must be safe to share between fibers: values, immutable data or <code>shared class</code> instances. The compiler rejects the rest.</li>
+<li><strong>No <code>var</code> needed.</strong> Their mutating methods are plain methods, so <code>let sessions = ConcurrentMap&lt;Token, Session&gt;()</code> can be changed by every fiber that holds it.</li>
+</ul>
+<p>Rule of thumb: keep data in plain collections owned by one fiber, and pass snapshots around. Reach for <code>sync</code> only where many fibers really change one collection at once, such as a shared cache, a registry or a work queue.</p>
+<h2 id="6-coming-from-java">6. Coming from Java</h2>
+<div class="table"><table>
+<tr><th>Java</th><th>Dovy</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>Iterable</code>, <code>Collection</code></td><td><code>Iterable</code>, <code>Collection</code></td></tr>
+<tr><td><code>List</code></td><td><code>Indexed</code> (read) and <code>MutableIndexed</code> (write)</td></tr>
+<tr><td><code>Set</code>, <code>SortedSet</code>, <code>NavigableSet</code></td><td><code>Distinct</code>, <code>SortedDistinct</code> (sorted and navigable are one trait)</td></tr>
+<tr><td><code>Map</code>, <code>SortedMap</code>, <code>NavigableMap</code></td><td><code>Keyed</code>, <code>SortedKeyed</code></td></tr>
+<tr><td><code>ConcurrentMap</code></td><td><code>ConcurrentKeyed</code></td></tr>
+<tr><td><code>Queue</code>, <code>Deque</code></td><td><code>Queue</code>, <code>DoubleEnded</code></td></tr>
+<tr><td><code>ArrayList</code>, <code>HashMap</code>, <code>HashSet</code>, <code>LinkedHashMap</code></td><td><code>List</code>, <code>Map</code>, <code>Set</code></td></tr>
+<tr><td><code>TreeMap</code>, <code>TreeSet</code></td><td><code>SortedMap</code>, <code>SortedSet</code></td></tr>
+<tr><td><code>ArrayDeque</code>, <code>Stack</code></td><td><code>Deque</code></td></tr>
+<tr><td><code>Collections.unmodifiableList(xs)</code></td><td><code>let</code>, or a function taking <code>Indexed&lt;T&gt;</code></td></tr>
+<tr><td><code>UnsupportedOperationException</code></td><td>A compile error: the type lacks the trait</td></tr>
+</table></div>
+<nav class="pager"><a href="03-building-by-module.html">← Building by module</a><a href="index.html">All</a><a href="05-dovy-for-python-developers.html">Dovy for Python developers →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

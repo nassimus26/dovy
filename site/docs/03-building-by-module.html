@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building by module · Dovy documentation</title>
+<meta name="description" content="Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a module that you build only w…">
+<link rel="canonical" href="https://dovy.cc/docs/03-building-by-module.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Building by module · Dovy documentation">
+<meta property="og:description" content="Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a module that you build only w…">
+<meta property="og:url" content="https://dovy.cc/docs/03-building-by-module.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Building by module",
+  "description": "Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a module that you build only w…",
+  "url": "https://dovy.cc/docs/03-building-by-module.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Building by module", "item": "https://dovy.cc/docs/03-building-by-module.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Building by module</h1>
+<p>Dovy is one repository with several products in it: the language (the <code>dovy</code> tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI). Each product is a <strong>module</strong> that you build only when you need it. Building the language never builds the database or the UI, and a program that uses the database never pulls in the UI.</p>
+<p>This holds at two levels: when you build this repository, and when your own project uses one of the modules.</p>
+<h2 id="1-the-modules-of-this-repository">1. The modules of this repository</h2>
+<div class="table"><table>
+<tr><th>Module</th><th>Directory</th><th>What it is</th><th>Built by</th></tr>
+<tr><td>---|---|---|---</td></tr>
+<tr><td><code>core</code></td><td><code>crates/</code>, <code>std/</code></td><td>The <code>dovy</code> tool: compiler, runtime, package manager, language server, and the standard library compiled into it</td><td>Cargo</td></tr>
+<tr><td><code>db-drivers</code></td><td><code>db-drivers/</code></td><td>The drivers of other vendors' databases: <code>db-drivers/postgres</code> (PostgreSQL), <code>db-drivers/mysql</code> (MySQL and MariaDB), <code>db-drivers/mongo</code> (MongoDB, with its document repositories in <code>mongo.docs</code>), <code>db-drivers/sqlite</code> (SQLite, through the system's library). The standard library keeps the vendor-neutral APIs they implement: <code>sql</code> and <code>data</code></td><td><code>dovy</code></td></tr>
+<tr><td><code>db</code></td><td><code>db/</code></td><td>Dovy-DB (<a href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/01-sharded-database.md">design</a>, <a href="https://github.com/nassimus26/dovy/blob/main/db/docs/README.md">docs</a>): <code>db/core</code> (storage engine, transactions, locks, catalog), <code>db/sql</code> (the relational model), <code>db/server</code> (the PostgreSQL server, with TLS and passwords), <code>db/documents</code> (the document model), <code>db/vectors</code> (vector search), <code>db/geo</code> (geospatial search), <code>db/graph</code> (graphs), <code>db/timeseries</code> (time series), <code>db/s3</code> (backups in S3 and compatible object stores)</td><td><code>dovy</code></td></tr>
+<tr><td><code>ui</code></td><td><code>ui/</code></td><td>Dovy-UI (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30</a>), Phase 8</td><td><code>dovy</code></td></tr>
+<tr><td><code>ai</code></td><td><code>ai/</code></td><td>Dovy-AI, Phase 5</td><td><code>dovy</code></td></tr>
+<tr><td><code>kafka</code></td><td><code>packages/kafka*</code></td><td>The Kafka client</td><td><code>dovy</code></td></tr>
+<tr><td><code>keystores</code></td><td><code>packages/keystore-*</code></td><td>Key stores (Java key stores)</td><td><code>dovy</code></td></tr>
+</table></div>
+<p><code>core</code> is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's <a href="https://github.com/nassimus26/dovy/blob/main/dovy.toml"><code>dovy.toml</code></a> as a <a href="https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md">workspace</a> with one group per module. The <code>dovy</code> tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as <code>ui/</code> before Phase 8, is a module with no packages, and building it does nothing.</p>
+<p><strong>The rule between modules.</strong> <code>core</code> depends on no other module. Every other module depends on <code>core</code> and on the modules it declares, through <code>path</code> dependencies in its packages' <code>dovy.toml</code>, never by reaching into another module's files. Today <code>db-drivers</code> depends on <code>core</code> only; <code>db</code> may depend on <code>db-drivers</code> (its server's tests speak to it with the PostgreSQL driver); <code>ai</code> may depend on <code>db</code>. A test (<code>modules_depend_only_on_what_they_declare</code> in <code>crates/dovy_cli/tests/build.rs</code>) fails when a package depends on a module it has not declared, so a module never grows a hidden dependency that would force someone to build more than they asked for.</p>
+<h2 id="2-building">2. Building</h2>
+<p><code>build.sh</code> builds <code>core</code> with Cargo, then the modules named, with the <code>dovy</code> it just built:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">./build.sh                  # core only: the dovy tool, at target/release/dovy
+./build.sh db               # core, then the database
+./build.sh db ui            # core, the database and the UI
+./build.sh all              # core and every module
+./build.sh --test db        # core, then the database's tests
+./build.sh --list           # the modules and their directories</code></pre></div>
+<p><code>core</code> itself is always <code>cargo build --release -p dovy_cli</code> (or <code>cargo build</code> for a debug build), which builds nothing outside <code>crates/</code> and <code>std/</code>. Once the tool is built, <code>dovy</code> builds modules directly:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --group db       # every package of the database
+dovy test --group db,ui     # the tests of two modules
+dovy build -p dovydb_sql    # one package, and the packages it depends on</code></pre></div>
+<p>A package outside the group that a member depends on is built as that member's dependency, never as a target of its own: <code>dovy build -p dovydb_sql</code> builds <code>db/core</code> because the SQL package needs it, and nothing else.</p>
+<p><strong>Tests.</strong> <code>cargo test --workspace</code> tests <code>core</code> and, through <code>crates/dovy_cli/tests/build.rs</code>, every module, which is what continuous integration runs. To test <code>core</code> without a module, name the modules you want in <code>DOVY_MODULES</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">DOVY_MODULES=core cargo test --workspace      # the language only
+DOVY_MODULES=core,db cargo test --workspace   # the language and the database</code></pre></div>
+<p>Without <code>DOVY_MODULES</code>, every module is tested.</p>
+<h2 id="3-using-a-module-in-your-own-project">3. Using a module in your own project</h2>
+<p>A module is a set of packages, so a project uses one by depending on the packages it needs, like any other dependency (<a href="https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md">chapter 12.4</a>). Nothing is installed beside the <code>dovy</code> tool, and a project that does not depend on a module never downloads or compiles it.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+# Dovy-DB embedded in the program: the engine and the relational model.
+dovydb     = { git = "github.com/nassimus26/dovy", dir = "db/core", version = "0.1" }
+dovydb_sql = { git = "github.com/nassimus26/dovy", dir = "db/sql", version = "0.1" }</code></pre></div>
+<p>A program that talks to another vendor's database depends on its driver the same way, and keeps writing against <code>sql</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+postgres = { git = "github.com/nassimus26/dovy", dir = "db-drivers/postgres", version = "0.1" }</code></pre></div>
+<p>Versions of a package in a subdirectory are tags such as <code>db/core/v0.1.0</code>; until the first ones are published, depend on a commit or on a local checkout (<code>{ path = "../dovy/db/core" }</code>).</p>
+<p>Three things keep a program from paying for what it does not use, inside a module as well as between modules:</p>
+<ul>
+<li><strong>Packages.</strong> A module is split into packages along what people choose separately: Dovy-DB has its engine (<code>db/core</code>) apart from each data model (<code>db/sql</code>, <code>db/documents</code>, <code>db/vectors</code>, <code>db/geo</code>, <code>db/graph</code> and <code>db/timeseries</code>), from its server (<code>db/server</code>) and from its object-store backups (<code>db/s3</code>), so an embedded key-value store depends on <code>db/core</code> alone, a document store on <code>db/core</code> and <code>db/documents</code>, and only a program that serves PostgreSQL clients links the server and its TLS. Dovy-UI keeps its renderer backends apart in the same way.</li>
+<li><strong>The standard library.</strong> A program compiles only the standard library packages it imports, and those they import. Importing <code>time</code> does not compile <code>http</code>.</li>
+<li><strong>Linking.</strong> Only the code a program can reach is linked. <code>dovy build --size-report</code> shows what each package added to the executable.</li>
+</ul>
+<p>Where one package has optional parts that do not deserve packages of their own, it declares them as <code>[features]</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md#127-features-and-conditional-compilation">chapter 12.7</a>) and the program enables the ones it wants, such as the Dovy-DB server's data models (<code>--features sql,documents</code>) or Dovy-UI's targets.</p>
+<nav class="pager"><a href="02-memory-model.html">← Memory without a garbage collector</a><a href="index.html">All</a><a href="04-collections.html">Collections →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

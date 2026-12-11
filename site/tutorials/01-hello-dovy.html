@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hello, Dovy · Dovy tutorials</title>
+<meta name="description" content="Level 1 · Beginner. You install the dovy tool, create a project, run your first program, and learn how a Dovy program starts.">
+<link rel="canonical" href="https://dovy.cc/tutorials/01-hello-dovy.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Hello, Dovy · Dovy tutorials">
+<meta property="og:description" content="Level 1 · Beginner. You install the dovy tool, create a project, run your first program, and learn how a Dovy program starts.">
+<meta property="og:url" content="https://dovy.cc/tutorials/01-hello-dovy.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Hello, Dovy",
+  "description": "Level 1 · Beginner. You install the dovy tool, create a project, run your first program, and learn how a Dovy program starts.",
+  "url": "https://dovy.cc/tutorials/01-hello-dovy.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Beginner"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Hello, Dovy", "item": "https://dovy.cc/tutorials/01-hello-dovy.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Hello, Dovy</h1>
+<p class="lead"><strong>Level 1 · Beginner.</strong> You install the <code>dovy</code> tool, create a project, run your first program, and learn how a Dovy program starts.</p>
+<h2 id="install-the-tool">Install the tool</h2>
+<p>There are no prebuilt releases yet, so <code>dovy</code> is built from its repository. You need Rust (<code>rustup update stable</code>) and your platform's linker: the Xcode command line tools on macOS, a C toolchain (<code>build-essential</code>) on Linux, or the Visual Studio Build Tools on Windows.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy.git
+cd dovy
+cargo build --release
+export PATH="$PWD/target/release:$PATH"
+dovy --version</code></pre></div>
+<h2 id="create-a-project">Create a project</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new hello
+cd hello</code></pre></div>
+<p><code>dovy new</code> writes a manifest, <code>dovy.toml</code>, and one source file, <code>src/main.dovy</code>. A program starts at the function <code>main</code> of that file. Replace its content with:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>hello/src/main.dovy</em></div><pre><code class="dovy">fun main() {
+    let name = "Ada"
+    var visits = 1
+    visits += 1
+    print("Hello, $name")
+    print("$name came back: ${visits} visits, ${visits * 10} points")
+}</code></pre></div>
+<p>And run it:</p>
+<div class="code-card"><div class="code-out"><span class="prompt">hello $ dovy run</span>
+Hello, Ada
+Ada came back: 2 visits, 20 points</div></div>
+<h2 id="what-you-just-wrote">What you just wrote</h2>
+<ul>
+<li><code>fun main()</code> declares a function. There is no class around it, and no semicolons anywhere.</li>
+<li><code>let</code> binds a name once; <code>var</code> declares a variable you can change. Use <code>let</code> unless you need to change it.</li>
+<li><code>print</code> writes a line. Inside a string, <code>$name</code> inserts a value and <code>${...}</code> inserts any expression.</li>
+<li>Types are inferred: <code>name</code> is a <code>String</code> and <code>visits</code> an <code>Int</code>, without saying so.</li>
+</ul>
+<h2 id="the-commands-you-will-use-every-day">The commands you will use every day</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy run</code></td><td>Builds the project and runs it</td></tr>
+<tr><td><code>dovy build</code></td><td>Builds an executable in <code>target/dev/</code></td></tr>
+<tr><td><code>dovy check</code></td><td>Finds errors without building: the fastest feedback</td></tr>
+<tr><td><code>dovy test</code></td><td>Runs the project's tests (level 9)</td></tr>
+<tr><td><code>dovy fmt</code></td><td>Formats the code in the one standard style</td></tr>
+</table></div>
+<p>A single file works without a project too: <code>dovy run shapes.dovy</code>.</p>
+<p>The executable <code>dovy build</code> writes is a native program. It needs no virtual machine and nothing installed next to it. <code>dovy build --release</code> optimizes it fully.</p>
+<h2 id="when-something-is-wrong">When something is wrong</h2>
+<p>The compiler points at the exact place, and often says how to fix it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: cannot find `nmae`
+ --&gt; src/main.dovy:5:20
+  |
+5 |     print("Hello, $nmae")
+  |                    ^^^^
+  |
+help: did you mean `name`?</code></pre></div>
+<p>A bug found while the program runs, such as an index out of range or an integer overflow, stops the program with a message and the line where it happened.</p>
+<h2 id="try-it">Try it</h2>
+<p>Change the program so it greets three people, each with a different number of visits.</p>
+<p>Next: <a href="02-values-and-types.html">Values and types</a>.</p>
+<nav class="pager"><a href="index.html">All</a><a href="02-values-and-types.html">Values and types →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

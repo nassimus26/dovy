@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The dovy command · Dovy documentation</title>
+<meta name="description" content="One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager. There is no separate tool to install. This page lists the commands and the dovy.toml manifest; dovy &lt;command&gt; --help gives every option of a command.">
+<link rel="canonical" href="https://dovy.cc/docs/06-the-dovy-command.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="The dovy command · Dovy documentation">
+<meta property="og:description" content="One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager. There is no separate tool to install. This page lists the commands and the dovy.toml manifest; dovy &lt;command&gt; --help gives every option of a command.">
+<meta property="og:url" content="https://dovy.cc/docs/06-the-dovy-command.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "The dovy command",
+  "description": "One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager. There is no separate tool to install. This page lists the commands and the dovy.toml manifest; dovy \u003ccommand> --help gives every option of a command.",
+  "url": "https://dovy.cc/docs/06-the-dovy-command.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "The dovy command", "item": "https://dovy.cc/docs/06-the-dovy-command.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>The dovy command</h1>
+<p>One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager. There is no separate tool to install. This page lists the commands and the <code>dovy.toml</code> manifest; <code>dovy &lt;command&gt; --help</code> gives every option of a command.</p>
+<h2 id="build-and-run">Build and run</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy new &lt;name&gt;</code></td><td>Creates a project in a new directory</td></tr>
+<tr><td><code>dovy run [file] [-- args]</code></td><td>Builds and runs; arguments after <code>--</code> go to the program</td></tr>
+<tr><td><code>dovy build [file]</code></td><td>Builds an executable: <code>target/dev/&lt;name&gt;</code>, or <code>target/release/&lt;name&gt;</code> with <code>--release</code></td></tr>
+<tr><td><code>dovy check [file]</code></td><td>Checks for errors without generating code: the fastest feedback</td></tr>
+<tr><td><code>dovy targets</code></td><td>Lists the targets and whether this <code>dovy</code> can build for each</td></tr>
+</table></div>
+<p>Useful build options:</p>
+<div class="table"><table>
+<tr><th>Option</th><th>Effect</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>--release</code></td><td>Optimized build through LLVM</td></tr>
+<tr><td><code>--target &lt;name&gt;</code></td><td>Builds for another target, such as <code>linux-arm64</code> or <code>wasm32-wasi</code></td></tr>
+<tr><td><code>-o &lt;path&gt;</code></td><td>Writes the executable somewhere else</td></tr>
+<tr><td><code>--cpu &lt;level&gt;</code></td><td>Instruction-set baseline of release code: <code>native</code>, <code>x86-64-v3</code>, <code>apple-m1</code>...</td></tr>
+<tr><td><code>--pgo record</code> / <code>--pgo &lt;dir&gt;</code></td><td>Profile-guided optimization: record a profile, then build with it</td></tr>
+<tr><td><code>--explain</code></td><td>Writes what the optimizer did, line by line, and why it did not</td></tr>
+<tr><td><code>--size-report</code></td><td>Lists what the binary contains and why each part is there</td></tr>
+<tr><td><code>--timings</code></td><td>Says how long each phase of the build took</td></tr>
+<tr><td><code>--features a,b</code> / <code>--no-default-features</code></td><td>Chooses the project's features</td></tr>
+<tr><td><code>--offline</code></td><td>Uses only the cache and <code>vendor/</code>, never the network</td></tr>
+</table></div>
+<h2 id="test-format-and-document">Test, format and document</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy test</code></td><td>Runs <code>test</code> blocks, <code>*_test.dovy</code> files and <code>tests/</code>, in parallel</td></tr>
+<tr><td><code>dovy test --coverage</code></td><td>Also writes <code>target/test/lcov.info</code>; <code>--coverage-min 80</code> fails below 80%</td></tr>
+<tr><td><code>dovy test --format teamcity</code></td><td>Output that editors read to build their test tree</td></tr>
+<tr><td><code>dovy fmt</code></td><td>Formats every file in the one style; <code>--check</code> only reports</td></tr>
+<tr><td><code>dovy doc</code></td><td>Writes the documentation of the project; <code>--openapi</code> writes its HTTP API</td></tr>
+</table></div>
+<h2 id="dependencies">Dependencies</h2>
+<p>Dependencies are Git repositories with semver tags, or local paths. <code>dovy.toml</code> says what you want and <code>dovy.lock</code> pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.</p>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy add github.com/acme/orm@0.9</code></td><td>Adds a dependency (<code>--path ../lib</code> for a local one, <code>--dev</code> for tests only)</td></tr>
+<tr><td><code>dovy remove orm</code></td><td>Removes a dependency</td></tr>
+<tr><td><code>dovy update [names]</code></td><td>Moves to the newest versions the requirements allow</td></tr>
+<tr><td><code>dovy outdated</code></td><td>Shows newer versions, including those the requirements exclude</td></tr>
+<tr><td><code>dovy tree</code></td><td>Shows the dependency graph (<code>--json</code> for tools)</td></tr>
+<tr><td><code>dovy why &lt;name&gt;</code></td><td>Shows which packages pull a package in</td></tr>
+<tr><td><code>dovy fetch</code></td><td>Downloads every locked dependency into the cache</td></tr>
+<tr><td><code>dovy vendor</code></td><td>Copies every dependency's source into <code>vendor/</code></td></tr>
+<tr><td><code>dovy cache</code></td><td>Manages the dependency cache</td></tr>
+</table></div>
+<p>The <a href="https://github.com/nassimus26/dovy/blob/main/tutorials/10-dependencies.md">dependencies tutorial</a> walks through them.</p>
+<h2 id="release-and-operations">Release and operations</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy sbom &lt;program&gt;</code></td><td>Prints the bill of materials of a built program</td></tr>
+<tr><td><code>dovy sign</code> / <code>dovy verify</code></td><td>Signs a build with ML-DSA-65 and Ed25519, and checks the signature</td></tr>
+<tr><td><code>dovy db</code></td><td>Database migrations, and the SQL of repositories</td></tr>
+<tr><td><code>dovy cluster</code></td><td>What a build lets other nodes call; compares two builds before a rolling upgrade</td></tr>
+<tr><td><code>dovy migrate</code></td><td>Moves code from another language (Python today)</td></tr>
+</table></div>
+<h2 id="editors">Editors</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy lsp</code></td><td>The language server: errors, completion, navigation, rename</td></tr>
+<tr><td><code>dovy dap</code></td><td>The debug adapter, on top of LLVM's <code>lldb-dap</code></td></tr>
+</table></div>
+<p>The VS Code and IntelliJ extensions start both for you.</p>
+<h2 id="the-manifest-dovytoml">The manifest: dovy.toml</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[package]
+name = "shop"
+version = "0.3.0"
+edition = "2027"
+description = "Order service"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+http = "github.com/dovy-lang/http@1.4"                      # newest tag compatible with 1.4
+orm = { git = "github.com/acme/orm", version = "=0.9.3" }   # one exact version
+tools = { git = "github.com/acme/tools", branch = "main" }  # follows a branch
+utils = { path = "../utils" }                                # a local package
+
+[dev-dependencies]                                           # only for tests
+testcontainers = "github.com/dovy-lang/testcontainers@0.5"
+
+[features]
+default = ["json"]
+json = []
+
+[profile.release]
+lto = true</code></pre></div>
+<div class="table"><table>
+<tr><th>Section</th><th>What it holds</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>[package]</code></td><td>Name, version, edition, description, licence</td></tr>
+<tr><td><code>[dependencies]</code></td><td>Dovy packages: short form <code>repo@version</code>, or a table with <code>git</code> and one of <code>version</code>, <code>tag</code>, <code>branch</code>, <code>rev</code>; or <code>path</code></td></tr>
+<tr><td><code>[dev-dependencies]</code></td><td>Packages that only tests use</td></tr>
+<tr><td><code>[features]</code></td><td>Optional parts of the package and what each enables</td></tr>
+<tr><td><code>[patch]</code></td><td>Replaces a package everywhere in the graph, for example with a local checkout</td></tr>
+<tr><td><code>[profile.release]</code></td><td>Release build settings</td></tr>
+<tr><td><code>[workspace]</code></td><td>Several projects built together, with one lock file; <code>[workspace.groups]</code> names sets of members</td></tr>
+<tr><td><code>[c-dependencies]</code></td><td>C and C++ libraries from vcpkg, Conan, Git or the system</td></tr>
+<tr><td><code>[python-dependencies]</code>, <code>[python]</code></td><td>PyPI packages, and the pinned Python they run on</td></tr>
+<tr><td><code>[java-dependencies]</code></td><td>Maven packages</td></tr>
+</table></div>
+<p>Version requirements follow semver: <code>1.4</code> means any <code>1.x</code> from <code>1.4.0</code>, <code>=1.4.3</code> exactly that one, <code>&gt;=2.0</code> anything from <code>2.0.0</code>.</p>
+<p>The full rules are in <a href="https://github.com/nassimus26/dovy/blob/main/spec/12-modules-and-packages.md">chapter 12 of the specification</a>.</p>
+<nav class="pager"><a href="05-dovy-for-python-developers.html">← Dovy for Python developers</a><a href="index.html">All</a><a href="07-standard-library.html">The standard library →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

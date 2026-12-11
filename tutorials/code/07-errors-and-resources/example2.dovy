@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Errors and resources" (tutorials/07-errors-and-resources.md), licensed like the documentation (LICENSE-DOCS).
+
+class Connection(pub let name: String) : Closeable {
+    pub fun send(text: String) {
+        print("[$name] $text")
+    }
+
+    fun close() {
+        print("[$name] closed")
+    }
+}
+
+fun checkedDivide(a: Int, b: Int): Int {
+    if b == 0 {
+        fail("division by zero: $a / $b")
+    }
+    return a / b
+}
+
+fun main() {
+    use conn = Connection("db")
+    conn.send("hello")
+    print(checkedDivide(10, 2))
+    let caught = catchFailure { checkedDivide(1, 0) }
+    match caught {
+        Ok(v) -> print("got $v")
+        Err(f) -> print("caught a failure: ${f.message}")
+    }
+    print("still running")
+}

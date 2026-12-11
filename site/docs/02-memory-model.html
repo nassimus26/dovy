@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory without a garbage collector · Dovy documentation</title>
+<meta name="description" content="This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular. It is a guide, not the specification: the normative rules are in chapter 10, 3.4, 9.7 and chapter 11.">
+<link rel="canonical" href="https://dovy.cc/docs/02-memory-model.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Memory without a garbage collector · Dovy documentation">
+<meta property="og:description" content="This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular. It is a guide, not the specification: the normative rules are in chapter 10, 3.4, 9.7 and chapter 11.">
+<meta property="og:url" content="https://dovy.cc/docs/02-memory-model.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Memory without a garbage collector",
+  "description": "This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular. It is a guide, not the specification: the normative rules are in chapter 10, 3.4, 9.7 and chapter 11.",
+  "url": "https://dovy.cc/docs/02-memory-model.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Memory without a garbage collector", "item": "https://dovy.cc/docs/02-memory-model.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Memory without a garbage collector</h1>
+<p>This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular. It is a guide, not the specification: the normative rules are in <a href="https://github.com/nassimus26/dovy/blob/main/spec/10-memory.md">chapter 10</a>, <a href="https://github.com/nassimus26/dovy/blob/main/spec/03-bindings-and-functions.md#34-parameters-and-arguments">3.4</a>, <a href="https://github.com/nassimus26/dovy/blob/main/spec/09-errors.md#97-deterministic-cleanup">9.7</a> and <a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md">chapter 11</a>.</p>
+<h2 id="the-model-in-one-paragraph">The model in one paragraph</h2>
+<p>Dovy values (<code>value</code>, enums, tuples, numbers, and the buffers of strings and collections) are copied on assignment, stored inline, and never shared, so they need no garbage collection at all. Class instances live on the heap and are freed by <strong>reference counting</strong>, at the moment the last reference goes. The compiler removes most count updates (moves, borrowed parameters, reuse), and a <strong>per-fiber cycle collector</strong> frees the rare cycles that counting cannot. There are no pauses, no heap scans, and memory is returned as soon as it is no longer used.</p>
+<h2 id="why-not-a-borrow-checker">Why not a borrow checker</h2>
+<p>Rust proves memory safety at compile time with ownership, borrowing and lifetimes. It is the right choice for a systems language, and the price is paid by every programmer: lifetime annotations, fights with the borrow checker over graphs, callbacks and shared mutable state, and code that must be restructured to satisfy it. Dovy's first goal is readability (<a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md#goals">SPEC.md</a>), and it must also take in code migrated from languages where every object is a shared reference.</p>
+<p>So Dovy keeps the ownership ideas where the <strong>compiler</strong> can apply them on its own, and never asks the programmer to annotate a lifetime. Where Rust rejects a program, Dovy accepts it and pays a small run-time cost instead: a count update, or a copy. The optimizations below exist to make that cost disappear in the code where it matters, and <a href="https://github.com/nassimus26/dovy/blob/main/spec/27-performance.md">chapter 27</a> makes it a release gate that hot loops contain none.</p>
+<h2 id="pattern-by-pattern">Pattern by pattern</h2>
+<div class="table"><table>
+<tr><th>Ownership pattern</th><th>Dovy</th><th>Status in the compiler today</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td>Move semantics</td><td><strong>Adapted.</strong> Automatic, not declared</td><td>Last-use moves of references ✅</td></tr>
+<tr><td>Copy types and value semantics</td><td><strong>Adopted, extended</strong> to every <code>value</code></td><td>✅</td></tr>
+<tr><td><code>&amp;mut</code> exclusive borrow</td><td><strong>Adapted</strong> as <code>inout</code>, with the same exclusivity</td><td>Not yet compiled</td></tr>
+<tr><td><code>&amp;</code> shared borrow</td><td><strong>Adapted.</strong> Inferred, never written</td><td>Borrowed parameters ✅</td></tr>
+<tr><td>Lifetimes</td><td><strong>Not adopted</strong></td><td></td></tr>
+<tr><td>RAII and <code>Drop</code></td><td><strong>Adopted</strong> as <code>Closeable</code>, <code>Finish</code> and <code>use</code></td><td>Freeing ✅; <code>use</code> not yet compiled</td></tr>
+<tr><td><code>Rc</code> and <code>Arc</code></td><td><strong>Adapted.</strong> Every class instance is counted; atomic only when shared</td><td>✅</td></tr>
+<tr><td><code>Weak</code></td><td><strong>Adopted</strong> as <code>weak var</code></td><td>✅</td></tr>
+<tr><td><code>Send</code> and <code>Sync</code></td><td><strong>Adapted</strong> as derived shareability and <code>shared class</code></td><td>✅ for fibers, channels and shared classes</td></tr>
+<tr><td><code>Box</code> and stack allocation</td><td><strong>Adapted.</strong> Values inline; escape analysis for classes</td><td>Values inline ✅; stack allocation of classes not yet</td></tr>
+<tr><td>Copy-on-write (<code>Cow</code>, <code>Rc::make_mut</code>)</td><td><strong>Adopted</strong> for every string and collection</td><td>✅ for lists</td></tr>
+<tr><td>Arenas</td><td><strong>Adopted</strong>, with a scope check</td><td>Not yet</td></tr>
+<tr><td>Interior mutability (<code>Cell</code>, <code>RefCell</code>, <code>Mutex</code>)</td><td><strong>Adapted.</strong> Class <code>var</code> fields, <code>Mutex</code>, <code>Atomic</code></td><td><code>var</code> fields ✅</td></tr>
+<tr><td><code>unsafe</code></td><td><strong>Adopted</strong></td><td>Not yet</td></tr>
+</table></div>
+<h3 id="moves">Moves</h3>
+<p>In Rust, assigning a non-<code>Copy</code> value moves it, and the old name can no longer be used. In Dovy, nothing becomes unusable: a value assigned twice is copied, and a class reference assigned twice is shared. The compiler finds every <strong>last use</strong> instead and turns it into a move. A store that is a variable's last use hands its reference over with no count update, and a value's last use is moved rather than copied. The programmer writes ordinary code and gets the move where Rust would require it.</p>
+<p>*Today:* the compiler removes the retain and release pair around a last use when both are in the same basic block (<code>dovy_mir/src/opt.rs</code>); moves across branches and loops come later.</p>
+<h3 id="value-types-and-copy-on-write">Value types and copy-on-write</h3>
+<p>Rust's <code>Copy</code> types and plain structs have value semantics. Dovy extends this to every <code>value</code> type, enum, tuple, string and collection: assignment copies, as far as the program can tell, and no two variables ever share mutable data. The physical copy is avoided: a value is passed by pointer when the caller's storage cannot change during the call, returned directly into the caller's storage, and moved on its last use. Strings and collections share one buffer until one of them changes, which then copies it only if someone else still holds it (<a href="https://github.com/nassimus26/dovy/blob/main/spec/10-memory.md#103-copies">10.3</a>).</p>
+<p>This removes the main reason Rust needs borrowing: aliasing bugs on plain data cannot happen, because plain data is never aliased.</p>
+<p>*Today:* values are stored inline and copied; <code>List</code> is copy-on-write and updated in place when unique, and <code>Map</code> and <code>Set</code>, written in Dovy over lists, inherit it. Strings are immutable blocks, so they are shared and never need copying.</p>
+<h3 id="inout-the-exclusive-borrow"><code>inout</code>: the exclusive borrow</h3>
+<p><code>fun normalize(p: inout Point)</code> called as <code>normalize(&amp;v)</code> is Dovy's <code>&amp;mut</code>. As in Rust, the access is <strong>exclusive</strong> for the duration of the call: the same storage cannot be passed twice, nothing else can read or write it while the call runs, and no other fiber can reach it (<a href="https://github.com/nassimus26/dovy/blob/main/spec/03-bindings-and-functions.md#inout-parameters">3.4</a>). The compiler proves this for locals, their fields and elements. For a <code>var</code> field of a class, which other references could reach, it checks the access at run time and removes the check where it can prove it unnecessary. Unlike Rust, an <code>inout</code> cannot be stored or returned, so it needs no lifetime.</p>
+<p>*Today:* not compiled yet (Phase 1, step 9).</p>
+<h3 id="shared-borrows-inferred">Shared borrows, inferred</h3>
+<p>Rust's <code>&amp;T</code> lets a function read without taking ownership. In Dovy every parameter is borrowed by default: the caller keeps its reference, and the function does not touch the count unless it stores the value somewhere. The programmer never writes <code>&amp;</code> for reading.</p>
+<p>*Today:* parameters are borrowed, and a function retains only what it stores.</p>
+<h3 id="lifetimes-not-adopted">Lifetimes: not adopted</h3>
+<p>Lifetimes are what let Rust prove that a borrow never outlives its owner. Dovy has no lifetime syntax. The cases that need one in Rust are handled differently:</p>
+<ul>
+<li>A reference that outlives its scope is simply counted, so it stays valid.</li>
+<li>The few things that must not escape are checked by the compiler with fixed rules rather than annotations: a <code>Task</code> cannot leave the block that started it (11.3), an <code>inout</code> cannot be stored, and an arena object cannot leave its arena.</li>
+</ul>
+<h3 id="raii-and-drop">RAII and <code>Drop</code></h3>
+<p>Rust frees and closes things when their owner goes out of scope. Dovy does the same at the moment the last reference goes: memory is freed, and a <code>Closeable</code> is closed. <code>use</code> fixes that moment to the end of a block, on every path. Dovy adds one thing Rust's <code>Drop</code> cannot express: <strong>completing can fail</strong>. A <code>Finish</code> (a file being written, a transaction) is finished by <code>use</code> when the block succeeds, with its error returned, and only abandoned (closed, rolled back) when the block fails (<a href="https://github.com/nassimus26/dovy/blob/main/spec/09-errors.md#97-deterministic-cleanup">9.7</a>).</p>
+<p>*Today:* objects are freed by type-specific drop functions at the last release; <code>use</code> is not compiled yet.</p>
+<h3 id="rc-arc-and-counts-that-cost-almost-nothing"><code>Rc</code>, <code>Arc</code> and counts that cost almost nothing</h3>
+<p>In Rust, shared ownership is opt-in with <code>Rc</code> or <code>Arc</code>. In Dovy, every class instance is shared ownership, so the compiler works to make the counts cheap (<a href="https://github.com/nassimus26/dovy/blob/main/spec/10-memory.md#104-optimized-reference-counting">10.4</a>):</p>
+<ul>
+<li><strong>Atomic only when needed.</strong> An object that only one fiber can reach uses plain increments, like <code>Rc</code>. Instances of a <code>shared class</code> and buffers of shareable types use atomic ones, like <code>Arc</code>. The choice is made when the object is allocated and recorded in its header.</li>
+<li><strong>Borrowed parameters and moves</strong> remove most updates.</li>
+<li><strong>Reuse.</strong> When a count is one, an update writes in place instead of allocating.</li>
+<li><strong>Immortal constants.</strong> String literals, and later other constants, live in read-only data and are never counted.</li>
+</ul>
+<p>*Today:* atomic and plain counts, moves within a block, borrowed parameters, immortal string literals and per-type drop functions are implemented (<code>dovy_runtime/src/lib.rs</code>, <code>dovy_mir/src/lower/rc.rs</code>). Strings and failures are always counted atomically, because any of them can cross fibers; lists are atomic when their element type is shareable.</p>
+<h3 id="weak-and-cycles"><code>Weak</code> and cycles</h3>
+<p>Counting alone leaks cycles, as with <code>Rc</code> in Rust. Dovy gives three answers (<a href="https://github.com/nassimus26/dovy/blob/main/spec/10-memory.md#105-cycles">10.5</a>):</p>
+<ul>
+<li><code>weak var</code> for a known back-pointer, like Rust's <code>Weak</code>: it does not count and reads as null once the object is gone.</li>
+<li>The compiler proves most classes <strong>acyclic by type</strong> and gives them no cycle handling at all.</li>
+<li>For the rest, a <strong>cycle collector</strong> runs per fiber, over that fiber's own objects only, with no locks and no pause for other fibers. Rust has no equivalent: there, a cycle without <code>Weak</code> is a leak.</li>
+</ul>
+<p>*Today:* <code>weak var</code> and the cycle collector (trial deletion over candidate roots) are implemented. Types are marked acyclic from their fields, and the collector never considers their objects. The collector's state is per worker thread rather than per fiber for now; it runs when a fiber ends and when 10,000 candidate roots build up, and it skips atomically counted objects, so cycles through <code>shared class</code> instances are not collected yet.</p>
+<h3 id="send-sync-and-data-races"><code>Send</code>, <code>Sync</code> and data races</h3>
+<p>Rust prevents data races with the <code>Send</code> and <code>Sync</code> traits. Dovy derives the same property, <strong>shareability</strong>, from the types, with nothing to write (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#115-what-may-cross-fibers">11.5</a>): values are copied between fibers, a plain class instance stays in the fiber that made it, and a <code>shared class</code> synchronizes itself. <code>async</code>, <code>spawn</code>, channels and top-level bindings accept only shareable data, so a data race is a compile error, as in Rust.</p>
+<p>*Today:* fibers, channels, <code>select</code>, cancellation and <code>shared class</code> are implemented, with the sharing checks.</p>
+<p>The lock-free collections of <code>sync</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/28-collections-and-streams.md#284-thread-safe-collections">28.4</a>) need one more piece: a reader may load a reference that a writer unlinks at the same moment. They keep their links in atomic words; a word holds a counted reference, a reader loads and retains it inside an *epoch*, and a writer that unlinks a word *retires* it rather than releasing it. The runtime releases a retired word two epochs later, once every thread that was inside an operation has left it, so a reader never retains freed memory, and the counts stay the only ownership there is.</p>
+<h3 id="box-the-stack-and-escape-analysis"><code>Box</code>, the stack and escape analysis</h3>
+<p>Rust puts everything on the stack unless it is boxed. Dovy stores values inline, in locals, fields and arrays, guaranteed, so a <code>List&lt;Point&gt;</code> is one flat buffer. Class instances go on the heap by default, and the compiler moves one to the stack when it proves the object never leaves its function (<a href="https://github.com/nassimus26/dovy/blob/main/spec/10-memory.md#102-layout">10.2</a>). <code>Box&lt;T&gt;</code> exists for the rare case where a value must be shared by reference.</p>
+<p>*Today:* values are inline; stack allocation of classes comes with the optimizations of Phase 2.</p>
+<h3 id="arenas">Arenas</h3>
+<p>Allocating many objects and freeing them at once is a common Rust pattern (<code>bumpalo</code>, <code>typed-arena</code>). Dovy's <code>Arena</code> does the same with no count updates inside it, and replaces lifetimes with a scope rule: nothing allocated in the arena may escape its <code>use</code> block, which the compiler checks; <code>arena.export(x)</code> copies out what must survive (<a href="https://github.com/nassimus26/dovy/blob/main/spec/10-memory.md#1010-allocation">10.10</a>).</p>
+<p>*Today:* not implemented yet.</p>
+<h3 id="interior-mutability">Interior mutability</h3>
+<p>Rust needs <code>Cell</code>, <code>RefCell</code> or a <code>Mutex</code> to change data behind a shared reference. In Dovy, a class's <code>var</code> fields can be changed through any reference, because a plain class never leaves its fiber, so no other thread can see the change happen. Across fibers, a <code>shared class</code> locks itself, and <code>Mutex&lt;T&gt;</code>, <code>RwLock&lt;T&gt;</code> and <code>Atomic&lt;T&gt;</code> are available (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#118-classic-shared-memory-concurrency">11.8</a>). There is no <code>RefCell</code> and no run-time borrow failure, except the exclusivity check of <code>inout</code> on class fields described above.</p>
+<h3 id="unsafe"><code>unsafe</code></h3>
+<p>As in Rust, <code>unsafe</code> blocks allow raw pointers, foreign calls and reinterpreting memory, for bindings and the lowest layer of the standard library, and <a href="https://github.com/nassimus26/dovy/blob/main/spec/25-semantics.md#257-what-unsafe-code-must-not-do">25.7</a> lists exactly what they must not do.</p>
+<h2 id="what-the-trade-buys">What the trade buys</h2>
+<div class="table"><table>
+<tr><th></th><th>Rust</th><th>Dovy</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td>Memory safety</td><td>Proven at compile time</td><td>Proven at compile time, with counts at run time</td></tr>
+<tr><td>Data races</td><td>Impossible in safe code</td><td>Impossible in safe code</td></tr>
+<tr><td>Pauses</td><td>None</td><td>None</td></tr>
+<tr><td>Annotations</td><td>Lifetimes, borrows, <code>Rc</code>, <code>RefCell</code>, <code>Arc</code>, <code>Mutex</code></td><td>None for memory; <code>shared class</code> or <code>Mutex</code> for sharing</td></tr>
+<tr><td>Graphs, callbacks, shared mutable state</td><td>Need restructuring or <code>Rc&lt;RefCell&lt;_&gt;&gt;</code></td><td>Written directly</td></tr>
+<tr><td>Cost</td><td>Zero by construction</td><td>Near zero after optimization, and checked: hot loops must contain no count updates (27.4)</td></tr>
+</table></div>
+<nav class="pager"><a href="01-getting-started.html">← Getting started</a><a href="index.html">All</a><a href="03-building-by-module.html">Building by module →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

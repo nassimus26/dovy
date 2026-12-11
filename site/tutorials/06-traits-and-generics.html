@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Traits and generics · Dovy tutorials</title>
+<meta name="description" content="Level 6 · Intermediate. Sharing behaviour between types with traits, writing code once for many types with generics, operators, and extensions.">
+<link rel="canonical" href="https://dovy.cc/tutorials/06-traits-and-generics.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Traits and generics · Dovy tutorials">
+<meta property="og:description" content="Level 6 · Intermediate. Sharing behaviour between types with traits, writing code once for many types with generics, operators, and extensions.">
+<meta property="og:url" content="https://dovy.cc/tutorials/06-traits-and-generics.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Traits and generics",
+  "description": "Level 6 · Intermediate. Sharing behaviour between types with traits, writing code once for many types with generics, operators, and extensions.",
+  "url": "https://dovy.cc/tutorials/06-traits-and-generics.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Intermediate"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Traits and generics", "item": "https://dovy.cc/tutorials/06-traits-and-generics.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Traits and generics</h1>
+<p class="lead"><strong>Level 6 · Intermediate.</strong> Sharing behaviour between types with traits, writing code once for many types with generics, operators, and extensions.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Animal {
+    get name: String
+    fun sound(): String
+    fun introduce(): String = "$name says ${sound()}"
+}
+
+value Dog(name: String) : Animal {
+    fun sound(): String = "woof"
+}
+
+value Cat(name: String, lives: Int = 9) : Animal {
+    fun sound(): String = "meow"
+    override fun introduce(): String = "$name ($lives lives) says ${sound()}"
+}
+
+fun loudest(animals: List&lt;any Animal&gt;): String = animals.map { it.sound().upper() }.join(" ")
+
+value Box&lt;T&gt;(item: T) {
+    pub fun map&lt;U&gt;(f: (T) -&gt; U): Box&lt;U&gt; = Box(f(item))
+}
+
+fun largest&lt;T: Ord&gt;(items: List&lt;T&gt;): T? {
+    if items.count == 0 {
+        return null
+    }
+    var best = items[0]
+    for x in items {
+        if x &gt; best {
+            best = x
+        }
+    }
+    return best
+}
+
+value Money(cents: Int) : Add {
+    fun add(other: Money): Money = Money(cents + other.cents)
+}
+
+fun String.shout(): String = upper() + "!"
+
+fun main() {
+    let pets: List&lt;any Animal&gt; = [Dog("Rex"), Cat("Tom")]
+    for p in pets {
+        print(p.introduce())
+    }
+    print(loudest(pets))
+    print(Box(21).map { it * 2 })
+    print("${largest([3, 9, 4]) ?? 0} ${largest(["pear", "fig"]) ?? ""}")
+    print(Money(250) + Money(199))
+    print("hello".shout())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Rex says woof
+Tom (9 lives) says meow
+WOOF MEOW
+Box(item=42)
+9 pear
+Money(cents=449)
+HELLO!</div></div>
+<h2 id="traits">Traits</h2>
+<p>A <code>trait</code> declares what a type can do. <code>Animal</code> asks for a <code>name</code> and a <code>sound()</code>, and gives <code>introduce()</code> for free; a type that implements it can still replace a default with <code>override</code>. A type lists the traits it implements after <code>:</code>.</p>
+<p><code>any Animal</code> is a value of any type that implements <code>Animal</code>: a list of <code>any Animal</code> holds dogs and cats together, and each call goes to the right implementation.</p>
+<h2 id="generics">Generics</h2>
+<p><code>Box&lt;T&gt;</code> holds an item of any type, and <code>map&lt;U&gt;</code> turns a <code>Box&lt;T&gt;</code> into a <code>Box&lt;U&gt;</code>. <code>largest&lt;T: Ord&gt;</code> works for every type that can be ordered: <code>Int</code>, <code>String</code>, your own values. The bound <code>T: Ord</code> is what allows <code>x &gt; best</code> inside it. Generic code is compiled once per type it is used with, so it is as fast as code written for that type.</p>
+<h2 id="operators">Operators</h2>
+<p><code>+</code> is the trait <code>Add</code>: implementing <code>fun add(other: Money): Money</code> lets you write <code>Money(250) + Money(199)</code>. The other operators work the same way (<code>Sub</code>, <code>Mul</code>, <code>Div</code>, <code>Neg</code>, and <code>Ord</code> for comparisons).</p>
+<h2 id="extensions">Extensions</h2>
+<p><code>fun String.shout()</code> adds a function to an existing type, called like a method. Inside it, the members of the string are used directly, as in <code>upper()</code>.</p>
+<h2 id="try-it">Try it</h2>
+<p>Write a trait <code>Priced</code> with <code>get cents: Int</code>, implement it for two values, and write <code>fun total(items: List&lt;any Priced&gt;): Int</code>.</p>
+<p>Previous: <a href="05-your-own-types.html">Your own types</a> · Next: <a href="07-errors-and-resources.html">Errors and resources</a>.</p>
+<nav class="pager"><a href="05-your-own-types.html">← Your own types</a><a href="index.html">All</a><a href="07-errors-and-resources.html">Errors and resources →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

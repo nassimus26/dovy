@@ -10,7 +10,7 @@ library. Distributing such a program requires including this copyright notice
 and the licence text, as those licences require; there is no runtime exception.
 The THIRD-PARTY-NOTICES.txt file written by `dovy build` satisfies this.
 
-The specification and documentation (SPEC.md, spec/, docs/) are licensed under
+The specification, documentation and tutorials (SPEC.md, spec/, docs/, tutorials/) are licensed under
 CC BY-NC-SA 4.0 (LICENSE-DOCS); commercial use needs a commercial licence
 (COMMERCIAL-LICENSE.md).
 

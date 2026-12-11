@@ -1,0 +1,70 @@
+# The standard library
+
+Dovy ships with a large standard library, so a service, a command-line tool or a model needs few dependencies. Everything below compiles today and comes with the `dovy` command: an import is all it takes. The prelude (`List`, `Map`, `Set`, `String`, `Result`, `Duration`, `Task`, `Channel`, `print`...) needs no import at all.
+
+```kotlin dovy preview
+import json
+import http.{Request, Response}
+import collections.{Deque, SortedMap}
+```
+
+## Data and text
+
+| Package | What it gives |
+|---|---|
+| `collections` | Deque, sorted maps and sets, priority queues, tries, bit sets, multimaps, persistent collections, LRU caches, sketches |
+| `json`, `yaml`, `toml`, `xml`, `csv` | Reading and writing, and decoding into your own types |
+| `encoding` | Binary readers and writers, DER |
+| `math` | Big integers, decimals, automatic differentiation (`math.diff`) |
+| `time` | Instants, dates and times, time zones (the tz database is built in) |
+| `i18n` | Locales for dates, from the Unicode CLDR |
+| `validation` | `@Length`, `@Range` and friends, checked when values are decoded |
+
+## Concurrency and systems
+
+| Package | What it gives |
+|---|---|
+| `sync` | Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques |
+| `fs` | Files and directories |
+| `memory` | Memory budgets |
+| `schedule` | Cron expressions and scheduled jobs |
+| `resilience` | Retries, circuit breakers, rate limits, bulkheads |
+| `cache` | In-process caches with expiry |
+| `cluster` | Remote calls between nodes, placement, sharding, consensus, and a simulator to test them |
+
+## Network and services
+
+| Package | What it gives |
+|---|---|
+| `net` | TCP, UDP, DNS (with DNSSEC), TLS 1.2 and 1.3, QUIC |
+| `http` | Client and server for HTTP/1.1, HTTP/2 and HTTP/3, WebSockets, server-sent events |
+| `web` | Controllers (`@Controller`, `@Get`, `@Post`), routing, request decoding |
+| `grpc`, `graphql` | gRPC services from `.proto` files, GraphQL schemas and resolvers |
+| `sql`, `data` | Checked SQL, and `@Repository` traits with derived queries |
+| `objectstore` | S3-compatible object storage |
+| `events` | Typed events within a program |
+| `config` | Configuration from files and the environment |
+| `crypto` | Hashes, ciphers, signatures, post-quantum ML-KEM and ML-DSA, X.509, key stores (on AWS-LC) |
+
+## Observability
+
+| Package | What it gives |
+|---|---|
+| `log` | Structured logging |
+| `metrics` | Counters, gauges, histograms, `@Timed` |
+| `trace`, `otel` | Traces, and export to OpenTelemetry |
+
+## AI and numbers
+
+| Package | What it gives |
+|---|---|
+| `tensor` | `Tensor<T>` on the CPU, f16 and bf16, NumPy `.npy` files |
+| `ml` | Layers, losses, optimizers, convolution and attention, data-parallel training (under development) |
+| `python` | Calling Python libraries, with a pinned interpreter |
+| `compat.py` | Python's semantics where a migrated program needs them |
+
+The [tutorials](../tutorials/README.md) use many of these packages, and [chapter 17 of the specification](../spec/17-standard-library.md) describes them in full.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the specification.
