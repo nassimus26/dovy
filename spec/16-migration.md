@@ -66,7 +66,7 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 | Python unbounded integers | `BigInt` | `Int` where the range is proven |
 | Python truthiness (`a or b`, `if x:`) | `compat.py.truthy` | `??` or an explicit test, only where the meanings coincide |
 | Python and PHP dynamic objects | `dyn` | Static types from profiling |
-| Python multiple inheritance | `compat.py` objects | Traits where the bases have no state |
+| Python multiple inheritance | `compat.py` objects (`PyClass`, `PyObject`: C3 method resolution order, cooperative `super()`, instance and class attributes, `isinstance`) | Traits where the bases have no state |
 | Python `//` and `%` (floor division, the divisor's sign) | `compat.py.floorDiv`, `mod`, `floorDivFloat`, `modFloat` | `/` and `%` where the operands are known not to be negative |
 | Python `round` (ties to even), negative indices, slices, `range` | `compat.py.round`, `at`, `slice`, `range` | `Int(x.round())`, `list[i]`, `slice` and `..<` where the bounds are known |
 | Python `str` of a float (`4.0`, `1e-05`) | `compat.py.str` | Dovy's own formatting where the text is not compared |
