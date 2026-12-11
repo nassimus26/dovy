@@ -607,7 +607,7 @@ internal fun exactRanges(filter: Expr?, tbl: Table, alias: String, params: List<
     flatten(f, &conjuncts)
     for c in conjuncts {
         let exact = match c {
-            Expr.Op(op, _) -> op == "=" or op == "<=" or op == ">=" or op == "between"
+            Expr.Op(op, _) -> op == "=" or op == "<=" or op == ">=" or op == "between" or op == "in"
             else -> false
         }
         if not exact {
@@ -1426,7 +1426,36 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 rightRows = frows
             } else {
                 let right = tableNamed(t, j.table)?
-                let (scanned, _) = lift(right.scan(t))?
+                // On `left = right` columns, only right rows whose value is
+                // one of the left rows' are asked for: a cluster filters
+                // them on the ranges' leaders.
+                var only = List<Range>()
+                let on = joinKeys(j.on, Scope(names), j.alias, right.columns)
+                if on != null {
+                    let (lc, rc) = on
+                    var values = List<Datum>()
+                    var typed = true
+                    for r in rows {
+                        let v = r[lc]
+                        if v.isNull {
+                            continue
+                        }
+                        if not sameType(right.columns[rc].type, v) {
+                            typed = false
+                            break
+                        }
+                        values.add(v)
+                    }
+                    if typed and values.count <= 4096 {
+                        if values.isEmpty {
+                            // No left row can match.
+                            only.add(Range(rc, Datum.Null, Datum.Null, []))
+                        } else {
+                            only.add(rangeOfValues(rc, values) ?? Range(rc))
+                        }
+                    }
+                }
+                let (scanned, _) = lift(right.scan(t, null, only))?
                 rightColumns = right.columns
                 for rr in scanned {
                     rightRows.add(rr.values)
@@ -1443,18 +1472,35 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             // A hash join on `left = right` column equality, else a nested
             // loop.
             let keys = joinKeys(j.on, Scope(names), j.alias, rightColumns)
+            // The right rows by a hash of their key, for the hash join.
+            var byKey = Map<String, List<Int>>()
+            if keys != null {
+                let (_, rightCol) = keys
+                for (ri, rr) in rightRows.indexed() {
+                    if rr[rightCol].isNull {
+                        continue
+                    }
+                    let h = keyHash([rr[rightCol]])
+                    var bucket = byKey.remove(h) ?? []
+                    bucket.add(ri)
+                    byKey[h] = bucket
+                }
+            }
             for i in 0..<rows.count {
                 var matched = false
                 if keys != null {
                     let (leftCol, rightCol) = keys
                     let key = rows[i][leftCol]
-                    for rr in rightRows {
-                        if (compareValues(key, rr[rightCol]) ?? 1) == 0 {
-                            var combined = rows[i]
-                            combined.addAll(rr)
-                            out.add(combined)
-                            outIds.add(ids[i])
-                            matched = true
+                    if not key.isNull {
+                        for ri in byKey[keyHash([key])] ?? [] {
+                            let rr = rightRows[ri]
+                            if (compareValues(key, rr[rightCol]) ?? 1) == 0 {
+                                var combined = rows[i]
+                                combined.addAll(rr)
+                                out.add(combined)
+                                outIds.add(ids[i])
+                                matched = true
+                            }
                         }
                     }
                 } else {
@@ -1931,6 +1977,18 @@ internal fun rangeOf(e: Expr, tbl: Table, alias: String, params: List<Datum>): R
                     return null
                 }
                 return Range(c, low, high)
+            }
+            if op == "in" {
+                let c = columnOf(args[0], tbl, alias) ?? return null
+                var values = List<Datum>()
+                for a in args.drop(1) {
+                    let v = constant(a, params) ?? return null
+                    if not sameType(tbl.columns[c].type, v) {
+                        return null
+                    }
+                    values.add(v)
+                }
+                return rangeOfValues(c, values)
             }
             if args.count != 2 {
                 return null

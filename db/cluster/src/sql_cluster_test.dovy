@@ -234,3 +234,25 @@ test "aggregates over a table split across ranges are folded on the ranges' lead
     assert codes.countWhere({ it == "ok" }) == 1
     stop(r)
 }
+
+test "a join over tables split across ranges asks each range only for the rows that can match" {
+    let r = ring("joins")
+    let a = Session(r.dbs[0])
+    ok(a, "create table people (id int, name text)")
+    ok(a, "create table visits (who int, place text) with (storage = columns)")
+    var i = 0
+    while i < 60 {
+        ok(a, "insert into people values ($i, 'p$i')")
+        ok(a, "insert into visits values (${(i * 5) % 70}, 'v$i')")
+        i += 1
+    }
+    let keys = r.dbs[0].begin().scan("R/people/".bytes(), "R/people0".bytes()).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(keys[30].key).id, keys[30].key).must()
+    let b = Session(r.dbs[2])
+    let fast = q(b, "select p.name, v.place from people p join visits v on v.who = p.id where p.id <= 20 order by v.place")
+    let plain = q(b, "select p.name, v.place from people p join visits v on v.who = p.id and 1 = 1 where p.id <= 20 order by v.place")
+    assert fast.count > 5 and fast == plain
+    assert q(b, "select count(*) from people where id in (1, 31, 59, 99)") == ["3"]
+    assert q(b, "select p.name from people p left join visits v on v.who = p.id where p.id = 1 and v.place is null") == ["p1"]
+    stop(r)
+}
