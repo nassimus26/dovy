@@ -359,6 +359,17 @@ impl<'h> Interp<'h> {
                     }
                     V::Unit
                 }
+                "__setSecond" => {
+                    let i = arg1.as_ref().map_or(-1, index);
+                    let l = Rc::make_mut(list);
+                    match usize::try_from(i).ok().and_then(|i| l.get_mut(i)) {
+                        Some(V::Val(pair)) if pair.fields.len() == 2 => {
+                            Rc::make_mut(pair).fields[1] = arg2.unwrap_or(V::Unit);
+                        }
+                        _ => return self.fail(at, "index out of range"),
+                    }
+                    V::Unit
+                }
                 "add" => {
                     Rc::make_mut(list).push(arg1.unwrap_or(V::Unit));
                     V::Unit
