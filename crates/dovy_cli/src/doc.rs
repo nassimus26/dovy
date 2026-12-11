@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! `dovy doc` (chapter 18). `--openapi` writes the OpenAPI 3.1 document of
+//! `dovy doc` (chapter 18). `--graphql` writes the schema of every
+//! `@GraphQL` class in SDL, and `--openapi` writes the OpenAPI 3.1 document of
 //! every controller of the project (24.5): the project is built with a
 //! generated entry point that gathers each controller's operations into
 //! one document and prints it.
@@ -18,6 +19,9 @@ pub struct DocArgs {
     /// Write the OpenAPI 3.1 document of the project's controllers.
     #[arg(long)]
     openapi: bool,
+    /// Write the GraphQL schema of the project's `@GraphQL` classes, in SDL.
+    #[arg(long)]
+    graphql: bool,
     /// Where to write it; standard output by default.
     #[arg(long, short)]
     out: Option<PathBuf>,
@@ -27,8 +31,8 @@ pub struct DocArgs {
 }
 
 pub fn run(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
-    if !args.openapi {
-        return Err("`dovy doc` writes HTML documentation in Phase 3; `dovy doc --openapi` writes the OpenAPI document of the project's controllers".to_string().into());
+    if args.openapi == args.graphql {
+        return Err("`dovy doc` writes HTML documentation in Phase 3; `dovy doc --openapi` writes the OpenAPI document of the project's controllers, and `dovy doc --graphql` the GraphQL schema of its `@GraphQL` classes".to_string().into());
     }
     let deps = project::DepOptions { offline, ..Default::default() };
     let tmp = std::env::temp_dir().join("dovy-doc");
@@ -36,9 +40,10 @@ pub fn run(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
     let Some(root) = unit.root.clone() else {
         return Err("`dovy doc --openapi` runs in a project".to_string().into());
     };
-    let controllers = controllers(&unit, &root);
+    let marker = if args.graphql { "GraphQL" } else { "Controller" };
+    let controllers = classes(&unit, &root, marker);
     if controllers.is_empty() {
-        return Err("the project has no `@Controller` class".to_string().into());
+        return Err(format!("the project has no `@{marker}` class").into());
     }
     let title = args.title.clone().unwrap_or_else(|| unit.name.clone());
     let version = std::fs::read_to_string(root.join("dovy.toml"))
@@ -51,7 +56,7 @@ pub fn run(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
     unit.files.push(project::File {
         display: "<openapi writer>".into(),
         path: root.join("<openapi writer>"),
-        text: writer(&title, &version, &controllers),
+        text: if args.graphql { schema_writer(&controllers) } else { writer(&title, &version, &controllers) },
         package,
         generated: true,
         script: false,
@@ -90,11 +95,11 @@ pub fn run(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
 
 /// Each controller of the project's own files that is not generic, as
 /// its package and name.
-fn controllers(unit: &project::Unit, root: &Path) -> Vec<(String, String)> {
+fn classes(unit: &project::Unit, root: &Path, marker: &str) -> Vec<(String, String)> {
     use dovy_syntax::SyntaxKind::*;
     let mut out = Vec::new();
     for f in &unit.files {
-        if f.generated || !f.path.starts_with(root) || !f.text.contains("@Controller") {
+        if f.generated || !f.path.starts_with(root) || !f.text.contains(&format!("@{marker}")) {
             continue;
         }
         let stem = f.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -106,7 +111,7 @@ fn controllers(unit: &project::Unit, root: &Path) -> Vec<(String, String)> {
             let marked = decl
                 .children()
                 .filter(|n| n.kind() == ANNOTATION)
-                .any(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "Controller"));
+                .any(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == marker));
             if !marked || decl.children().any(|n| n.kind() == TYPE_PARAMS) {
                 continue;
             }
@@ -136,4 +141,20 @@ fn writer(title: &str, version: &str, controllers: &[(String, String)]) -> Strin
     format!(
         "{imports}\nfun __main() {{\n    let doc = web.OpenApi(\"{title}\", \"{version}\")\n{calls}    print(json.encode(doc.document(), pretty = true))\n}}\n"
     )
+}
+
+/// The entry point that prints the schema of each `@GraphQL` class.
+fn schema_writer(classes: &[(String, String)]) -> String {
+    let root = classes.iter().map(|(p, _)| p.as_str()).min_by_key(|p| p.len()).unwrap_or("");
+    let mut imports = String::new();
+    let mut calls = String::new();
+    for (i, (package, class)) in classes.iter().enumerate() {
+        if package.is_empty() || package == root {
+            calls.push_str(&format!("    print({class}.graphqlSchema())\n"));
+        } else {
+            imports.push_str(&format!("import {package} as __p{i}\n"));
+            calls.push_str(&format!("    print(__p{i}.{class}.graphqlSchema())\n"));
+        }
+    }
+    format!("{imports}\nfun __main() {{\n{calls}}}\n")
 }

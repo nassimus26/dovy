@@ -25,6 +25,7 @@ mod effects;
 mod exhaust;
 pub mod facts;
 pub mod foreign;
+mod graphql;
 pub mod half;
 pub mod incremental;
 mod inherit;

@@ -16,7 +16,7 @@ const VERBS: [(&str, &str); 5] =
     [("Get", "GET"), ("Post", "POST"), ("Put", "PUT"), ("Patch", "PATCH"), ("Delete", "DELETE")];
 
 /// The text of a string argument of an annotation, read from its source.
-fn string_arg(cx: &Cx, owner: Annotated, name: &str) -> Option<String> {
+pub(crate) fn string_arg(cx: &Cx, owner: Annotated, name: &str) -> Option<String> {
     let u = cx.hir.builtin_on(owner, name)?;
     let f = *u.args.first()?;
     match &cx.sources[f.0 as usize] {
@@ -28,7 +28,7 @@ fn string_arg(cx: &Cx, owner: Annotated, name: &str) -> Option<String> {
     }
 }
 
-fn default_text(cx: &Cx, f: Option<FuncId>) -> Option<String> {
+pub(crate) fn default_text(cx: &Cx, f: Option<FuncId>) -> Option<String> {
     match &cx.sources[f?.0 as usize] {
         Source::Default { expr, .. } => Some(expr.text().to_string()),
         _ => None,
