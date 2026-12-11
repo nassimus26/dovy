@@ -250,6 +250,8 @@ bench "parsing a large document" {
 | `dovy test --tag slow`, `--skip-tag slow` | Select by `@Tag` |
 | `dovy test --format teamcity` | Results as TeamCity service messages on standard output, as each test ends, for IDE test trees |
 
+**Status:** `dovy test --coverage` measures line coverage of the project's own files, outside its tests: the compiler marks the first statement of each source line in each block, the test binary records the lines that run, and a statement counts as run when any line it spans ran. It prints the share per file with the lines not run, and writes `target/test/lcov.info`; `--coverage-min` fails the run below its percentage. Branch coverage and the editor view are not done yet.
+
 - `@Ignore("reason")` skips a test. `@When(...)` restricts it to a platform.
 - Every test has a time limit of 60 seconds, changed per test with `@Timeout(d)` or for the project in `dovy.toml`. A test that hits it fails with the stack of every fiber it started.
 - Services are tested in process with `TestClient`, `test.database()` and `wire` overrides ([chapter 24](24-conveniences.md#2410-testing-these-features)).

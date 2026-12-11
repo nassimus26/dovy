@@ -1087,6 +1087,8 @@ pub enum RuntimeFn {
     /// `() -> nanos` since 1970-01-01 UTC, from the system's clock, which
     /// can be set back (chapter 17.6).
     WallNow,
+    /// Processor time the process has used, in nanoseconds.
+    CpuNow,
     /// `(out: *String) -> Bool`: the next line of the standard input, or
     /// 0 at its end.
     ReadLine,
@@ -1152,6 +1154,9 @@ pub enum RuntimeFn {
     /// its body, where only the release of its variables is left (chapter
     /// 10.12).
     MainEnd,
+    /// `(key)`: the line `key & 0xffffffff` of file `key >> 32` ran, for
+    /// `dovy test --coverage`: [`opt::cover`] adds these calls.
+    Cover,
     /// `()`: link the cycle collector, at the start of a program that has
     /// a type that can be part of a cycle (chapter 23.7). Without this
     /// call, which [`opt::components`] adds, the collector is left out.
@@ -1280,6 +1285,7 @@ impl RuntimeFn {
             RuntimeFn::IsTimeout => "dovy_rt_is_timeout",
             RuntimeFn::Now => "dovy_rt_now",
             RuntimeFn::WallNow => "dovy_rt_wall_now",
+            RuntimeFn::CpuNow => "dovy_rt_cpu_now",
             RuntimeFn::ReadLine => "dovy_rt_read_line",
             RuntimeFn::ArgCount => "dovy_rt_arg_count",
             RuntimeFn::ArgAt => "dovy_rt_arg_at",
@@ -1316,6 +1322,7 @@ impl RuntimeFn {
             RuntimeFn::EpochEnter => "dovy_rt_epoch_enter",
             RuntimeFn::EpochLeave => "dovy_rt_epoch_leave",
             RuntimeFn::Stripe => "dovy_rt_stripe",
+            RuntimeFn::Cover => "dovy_rt_cover",
         }
     }
 
@@ -1397,7 +1404,7 @@ impl RuntimeFn {
             RuntimeFn::AtomicCas => (&[I64, I64, I64, I64], Some(I64)),
             RuntimeFn::WordOf => (&[Ptr], Some(I64)),
             RuntimeFn::WordRef => (&[I64], Some(Ptr)),
-            RuntimeFn::WordRelease | RuntimeFn::WordRetire => (&[I64], None),
+            RuntimeFn::WordRelease | RuntimeFn::WordRetire | RuntimeFn::Cover => (&[I64], None),
             RuntimeFn::EpochEnter | RuntimeFn::EpochLeave => (&[], None),
             RuntimeFn::Stripe => (&[], Some(I64)),
             RuntimeFn::TaskCancel => (&[Ptr, Ptr], None),
@@ -1405,7 +1412,7 @@ impl RuntimeFn {
             RuntimeFn::TimeoutDisarm => (&[I64], None),
             RuntimeFn::TimeoutFire => (&[I64], None),
             RuntimeFn::IsTimeout => (&[Ptr, I64], Some(I8)),
-            RuntimeFn::Now | RuntimeFn::WallNow => (&[], Some(I64)),
+            RuntimeFn::Now | RuntimeFn::WallNow | RuntimeFn::CpuNow => (&[], Some(I64)),
             RuntimeFn::ReadLine => (&[Ptr], Some(I8)),
             RuntimeFn::ArgCount => (&[], Some(I64)),
             RuntimeFn::ArgAt => (&[Ptr, I64], None),

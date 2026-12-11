@@ -18,13 +18,17 @@ pub enum Load {
     Tasks,
     /// The memory the node's allocator holds.
     Memory,
+    /// The processor time the node's process used lately, in thousandths
+    /// of one core: 1500 is one core and a half kept busy.
+    Cpu,
 }
 
 /// What a node reports of its load, when asked.
-pub value LoadReport(pub tasks: Int, pub memoryBytes: Int) {
+pub value LoadReport(pub tasks: Int, pub memoryBytes: Int, pub cpuPermille: Int = 0) {
     pub fun weight(load: Load): Int = match load {
         Load.Tasks -> tasks
         Load.Memory -> memoryBytes
+        Load.Cpu -> cpuPermille
     }
 }
 
@@ -116,8 +120,36 @@ internal fun fnv32(text: String): Int {
 // The load this node reports.
 internal fun localLoad(on: Cluster): LoadReport {
     let s = memory.stats()
-    return LoadReport(on.remoteTasks(), s.chunkBytes)
+    return LoadReport(on.remoteTasks(), s.chunkBytes, cpuSampler.permille())
 }
+
+// The process's processor use between two samples at least a tenth of a
+// second apart; the last measure in between. Every node of one process
+// shares it, as they share the processor.
+internal shared class CpuSampler() {
+    var cpuAt = 0
+    var wallAt = 0
+    var last = 0
+
+    internal fun permille(): Int {
+        let cpu = __cpuNanos()
+        let now = __wallNanos()
+        if wallAt == 0 {
+            cpuAt = cpu
+            wallAt = now
+            return 0
+        }
+        let span = now - wallAt
+        if span >= 100000000 {
+            last = (cpu - cpuAt) / (span / 1000)
+            cpuAt = cpu
+            wallAt = now
+        }
+        return last
+    }
+}
+
+lazy let cpuSampler: CpuSampler = CpuSampler()
 
 /// The node the calling code runs on, inside a remote task, a remote
 /// object's method or an entry point; null elsewhere.

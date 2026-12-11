@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sharded objects that move (chapter 29.5): which node owns a key is
+// agreed in a replicated table; `move(key, to)` carries the object's state
+// to another node, the old reference then fails with `Gone`, and `at(key)`
+// leads to the new home. A key whose owner is lost gets a new owner.
+import cluster
+import cluster.{Cluster, Simulation, RemoteErrorKind}
+import cluster.consensus
+import cluster.consensus.{Movable, MovableShards}
+import encoding.binary
+
+shared class Account(pub id: String, start: Int) : Movable {
+    var balance = start
+
+    pub fun deposit(amount: Int): Int {
+        balance += amount
+        return balance
+    }
+
+    pub fun snapshot(): Bytes = binary.encode(balance)
+}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun accounts(on: Cluster): MovableShards<String, Account> =
+    consensus.sharded<String, Account>(on, "accounts", { key, state -> Account(key, binary.decode<Int>(state).ok() ?? 0) }) { key -> Account(key, 0) }.ok() ?? fail("declare")
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+    let fromA = accounts(a)
+    let fromB = accounts(b)
+    let fromC = accounts(c)
+
+    let keys = ["alice", "bob", "carol", "dave", "erin"]
+    for k in keys {
+        _ = (fromA.at(k).ok() ?? fail("at")).deposit(10)
+        _ = (fromB.at(k).ok() ?? fail("at")).deposit(5)
+    }
+    // Every node reads the same owner from the table.
+    print(keys.all { fromA.owner(it)?.id == fromB.owner(it)?.id and fromB.owner(it)?.id == fromC.owner(it)?.id })
+
+    // Move alice to another node: the state goes with it.
+    let old = fromC.at("alice").ok() ?? fail("alice")
+    let home = fromA.owner("alice") ?? fail("owner")
+    let target = [a, b, c].map({ it.node }).find({ it.id != home.id }) ?? fail("target")
+    print(fromB.move("alice", target).ok() != null)
+    print((fromA.owner("alice")?.id ?? "") == target.id)
+    print(fromC.moves("alice"))
+    match old.deposit(1) {
+        Ok(_) -> print("old reference still served")
+        Err(e) -> print(e.kind == RemoteErrorKind.Gone)
+    }
+    let moved = fromC.at("alice").ok() ?? fail("alice again")
+    print(moved.node.id == target.id)
+    print(moved.deposit(1).ok() ?? -1)
+
+    // Moving to the owner itself changes nothing; moving back keeps the state.
+    print(fromA.move("alice", target).ok() != null)
+    print(fromA.moves("alice"))
+    print(fromC.move("alice", home).ok() != null)
+    print((fromB.at("alice").ok() ?? fail("back")).deposit(1).ok() ?? -1)
+    print(fromB.moves("alice"))
+
+    // Calls racing a move all land, once each.
+    let racers = [0, 1, 2, 3, 4, 5, 6, 7].map { i -> async {
+        var done = false
+        var left = 10
+        while not done and left > 0 {
+            left -= 1
+            let r = fromA.at("bob").ok() ?? fail("bob")
+            match r.deposit(1) {
+                Ok(_) -> { done = true }
+                Err(e) -> if e.kind != RemoteErrorKind.Gone { fail(e.message) }
+            }
+        }
+        done
+    } }
+    let bobHome = fromA.owner("bob") ?? fail("bob owner")
+    let bobTo = [a, b, c].map({ it.node }).find({ it.id != bobHome.id }) ?? fail("bob target")
+    print(fromC.move("bob", bobTo).ok() != null)
+    print(racers.map { await it }.all { it })
+    print((fromB.at("bob").ok() ?? fail("bob")).deposit(0).ok() ?? -1)
+
+    // The owner of carol is lost: the table gives carol a new owner, where
+    // a fresh account starts, for nothing kept the lost one's state.
+    let carolHome = fromA.owner("carol") ?? fail("carol owner")
+    let all = [fromA, fromB, fromC]
+    let lostAt = [a, b, c].map({ it.node.id }).indexOf(carolHome.id) ?? fail("carol index")
+    sim.crash(lostAt)
+    var waited = 0
+    while not converged(sim, 2) and waited < 400 {
+        sleep(Duration(50000000))
+        waited += 1
+    }
+    let survivor = all[(lostAt + 1) % 3]
+    let carol = survivor.at("carol").ok() ?? fail("carol")
+    print(carol.node.id != carolHome.id)
+    print(carol.deposit(1).ok() ?? -1)
+    print(survivor.moves("carol"))
+    sim.close()
+}

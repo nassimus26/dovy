@@ -2223,7 +2223,12 @@ fun __secondsText(ns: Int): String {
 /// Under a `TestClock`, it waits until the test moves the clock past it.
 pub fun sleep(duration: Duration) {
     match __testClock.get() {
-        null -> __sleepFor(duration)
+        null -> match __clockDrift.get() {
+            null -> __sleepFor(duration)
+            // The node's clock counts `duration` in less true time when
+            // it runs fast.
+            d -> __sleepFor(Duration(__undrifted(duration.nanos, d.ppm)))
+        }
         c -> c.sleepUntil(c.now + duration.nanos)
     }
 }
@@ -2610,13 +2615,40 @@ fun nowNanos(): Int = intrinsic()
 /// packages that measure durations and wait (`resilience`, `schedule`,
 /// `cache`, `metrics`, `trace`); the test clock's when one is set.
 pub fun __monotonicNanos(): Int = match __testClock.get() {
-    null -> nowNanos()
+    null -> match __clockDrift.get() {
+        null -> nowNanos()
+        d -> d.anchor + __drifted(nowNanos() - d.anchor, d.ppm)
+    }
     c -> c.now
 }
+
+// The clock of one node of a simulated cluster, running `ppm` parts per
+// million fast (slow below zero) since `anchor` on the true clock.
+value ClockDrift(ppm: Int, anchor: Int)
+
+lazy let __clockDrift: ContextKey<ClockDrift> = ContextKey<ClockDrift>()
+
+// `n` nanoseconds of true time as a clock `ppm` parts per million fast
+// counts them, without overflow.
+fun __drifted(n: Int, ppm: Int): Int = n + n / 1000000 * ppm + n % 1000000 * ppm / 1000000
+
+// The true time a clock `ppm` parts per million fast takes to count `n`
+// nanoseconds, to first order; spans past a day are left as they are.
+fun __undrifted(n: Int, ppm: Int): Int = if n > 86_400_000_000_000 or n < 0 { n } else { n - (__drifted(n, ppm) - n) }
+
+/// Runs `body` with a clock running `ppm` parts per million fast (slow
+/// below zero) since `anchor` on the true clock: `__monotonicNanos` and
+/// `sleep` in it, and in the tasks it starts, follow that clock. It is how
+/// a simulated cluster gives each node a drifting clock (29.11).
+pub fun __withClockDrift<R>(ppm: Int, anchor: Int, body: () -> R): R = __clockDrift.with(ClockDrift(ppm, anchor), body)
 
 /// Nanoseconds since 1970-01-01 UTC on the system's clock, for the `time`
 /// package (17.6).
 pub fun __wallNanos(): Int = intrinsic()
+
+/// Nanoseconds of processor time the process has used, on every thread,
+/// for placements that weigh nodes by their processor use (29.4).
+pub fun __cpuNanos(): Int = intrinsic()
 
 /// `__wallNanos()`, or the test clock's when one is set: what
 /// `Instant.now()` reads.

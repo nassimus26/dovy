@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cluster backups: every key of the database as of one consistent point.
+//
+// A backup is a read-only transaction across every range that first
+// places a fence on each one: a span intent over all its keys that makes
+// any later prepare writing into it vote no. Once every range holds the
+// fence, the set of committed transactions the backup can see stops
+// growing. The backup then reads each range from its leader, settling the
+// intents of transactions that prepared before the fence from their
+// anchors' outcomes, and lets the fences go. A transaction whose prepares
+// all came before the fences is in the backup whole; one that tried to
+// prepare after a fence was refused with 40001 and runs again after it.
+// Writers are held off only while the ranges are read.
+
+import encoding.binary
+import crypto
+import fs
+import dovydb.*
+
+// The rows of a cluster as of one point, in key order.
+pub value ClusterBackup(pub wall: Int, pub keys: List<Bytes>, pub values: List<Bytes>) {
+    pub get count: Int = keys.count
+}
+
+internal lazy let BACKUP_MAGIC = "DOVYDB-CLUSTER-BACKUP-1\n".bytes()
+
+// Read every key of the cluster as of one point (see above), again after
+// a serialization failure, up to `attempts` times.
+pub fun ClusterDatabase.backup(attempts: Int = 20, readFor: Duration = Duration(10000000000)): Result<ClusterBackup, DbError> {
+    var tries = 0
+    while true {
+        let txn = begin()
+        for r in layout().ranges {
+            txn.spans[r.id] = [SpanMark(r.start, r.end, -1)]
+        }
+        var rows = List<KeyValue>()
+        let wall = __wallNanos()
+        txn.whilePrepared = {
+            ->
+            let start = __monotonicNanos()
+            var outcome: Result<Unit, DbError> = Ok(Unit)
+            while true {
+                match txn.scan(Bytes.empty(), null) {
+                    Ok(found) -> {
+                        rows = found
+                        outcome = Ok(Unit)
+                        break
+                    }
+                    Err(e) -> {
+                        outcome = Err(e)
+                        // Transactions that prepared before the fences
+                        // are still deciding: read again shortly.
+                        if not e.isTransient or __monotonicNanos() - start > readFor.nanos {
+                            break
+                        }
+                        sleep(Duration(2000000))
+                    }
+                }
+            }
+            outcome
+        }
+        let result = match txn.commit() {
+            Ok(_) -> return Ok(ClusterBackup(wall, rows.map({ it.key }), rows.map({ it.value })))
+            Err(e) -> e
+        }
+        tries += 1
+        if not result.isTransient or tries >= attempts {
+            return Err(result)
+        }
+        sleep(Duration(nanos = 1000000 * tries))
+    }
+    return Err(DbError(DbErrorKind.Conflict, "gave up"))
+}
+
+// Make the cluster's rows those of `b`: keys it lacks are deleted, the
+// others written, `batch` keys per transaction. Run it while no one else
+// writes: the restore as a whole is not one transaction.
+pub fun ClusterDatabase.restore(b: ClusterBackup, batch: Int = 256): Result<Int, DbError> {
+    let now = transact<List<KeyValue>> { t -> t.scan(Bytes.empty(), null) }?
+    var kept = Set<String>()
+    for k in b.keys {
+        kept.add(k.hex())
+    }
+    var gone = now.filter({ not kept.contains(it.key.hex()) }).map({ it.key })
+    var at = 0
+    while at < gone.count {
+        let until = if at + batch < gone.count { at + batch } else { gone.count }
+        let from = at
+        _ = transact<Unit> { t ->
+            for i in from..<until {
+                t.delete(gone[i])
+            }
+            Ok(Unit)
+        }?
+        at = until
+    }
+    at = 0
+    while at < b.keys.count {
+        let until = if at + batch < b.keys.count { at + batch } else { b.keys.count }
+        let from = at
+        _ = transact<Unit> { t ->
+            for i in from..<until {
+                t.put(b.keys[i], b.values[i])
+            }
+            Ok(Unit)
+        }?
+        at = until
+    }
+    return Ok(b.keys.count)
+}
+
+// Write `b` to `path`, checksummed, through a staging file renamed into
+// place, so a crash leaves the old file or the new one.
+pub fun writeClusterBackup(b: ClusterBackup, path: String): Result<Unit, DbError> {
+    let body = binary.encode(b)
+    let data = BACKUP_MAGIC.add(crypto.sha256(body)).add(body)
+    let staging = "$path.dovy-new"
+    match fs.writeBytes(staging, data) {
+        Ok(_) -> {}
+        Err(e) -> return Err(DbError(DbErrorKind.Io, "the backup cannot be written: ${e.message}"))
+    }
+    match fs.rename(staging, path) {
+        Ok(_) -> {}
+        Err(e) -> return Err(DbError(DbErrorKind.Io, "the backup cannot be written: ${e.message}"))
+    }
+    return Ok(Unit)
+}
+
+// Read a backup written by `writeClusterBackup`; XX001 when it is damaged.
+pub fun readClusterBackup(path: String): Result<ClusterBackup, DbError> {
+    let data = match fs.readBytes(path) {
+        Ok(v) -> v
+        Err(e) -> return Err(DbError(DbErrorKind.Io, "the backup cannot be read: ${e.message}"))
+    }
+    let head = BACKUP_MAGIC.count
+    if data.count < head + 32 or not data.startsWith(BACKUP_MAGIC) {
+        return Err(DbError(DbErrorKind.Corruption, "not a cluster backup: $path", "XX001"))
+    }
+    let body = data.drop(head + 32)
+    if crypto.sha256(body) != data.slice(head, head + 32) {
+        return Err(DbError(DbErrorKind.Corruption, "a damaged cluster backup: $path", "XX001"))
+    }
+    let b = binary.decode<ClusterBackup>(body).ok() ?? return Err(DbError(DbErrorKind.Corruption, "a cluster backup that does not decode: $path", "XX001"))
+    return Ok(b)
+}

@@ -42,8 +42,10 @@ pub enum RemoteErrorKind {
 }
 
 // What can go wrong with work that crosses machines (29.6). `detail` is
-// the entry point, the reason or the remote failure's message.
-pub value RemoteError(pub kind: RemoteErrorKind, pub node: Node? = null, pub detail: String = "") : Error {
+// the entry point, the reason or the remote failure's message; `trace` is
+// the stack trace of a failure on the remote node (`Failed`), as that
+// node's runtime gave it, or empty.
+pub value RemoteError(pub kind: RemoteErrorKind, pub node: Node? = null, pub detail: String = "", pub trace: String = "") : Error {
     pub get message: String {
         let at = if node == null { "" } else { " (${node})" }
         let what = match kind {
@@ -354,6 +356,10 @@ internal value Handler(run: shared (Request) -> Result<Bytes, String>)
 // What an entry point's refusal `text` means: no such entry point or
 // object, builds that disagree, or a failure.
 fun refusal(target: Node, name: String, text: String): RemoteError {
+    let traced = text.indexOf(TRACE_MARK)
+    if traced != null {
+        return RemoteError(RemoteErrorKind.Failed, target, text.slice(StrIndex(0), traced), text.slice(StrIndex(traced.byte + TRACE_MARK.byteCount)))
+    }
     if text.startsWith("gone:") {
         return RemoteError(RemoteErrorKind.Gone, target, name)
     }
@@ -367,8 +373,16 @@ fun refusal(target: Node, name: String, text: String): RemoteError {
 fun refusalText(e: RemoteError, name: String): String = match e.kind {
     RemoteErrorKind.Gone -> "gone:$name"
     RemoteErrorKind.Incompatible -> "incompatible: ${e.detail}"
+    RemoteErrorKind.Failed -> failureText(e.detail, e.trace)
     else -> e.detail
 }
+
+// What separates a remote failure's message from its stack trace in a
+// refusal's text.
+internal const TRACE_MARK = "\n@remote-trace\n"
+
+// The refusal text of a failure with `message` and `trace`.
+internal fun failureText(message: String, trace: String): String = if trace == "" { message } else { "$message$TRACE_MARK$trace" }
 
 // A node of the cluster: the handle `cluster.join` gives. Closing it
 // leaves the cluster.
@@ -448,7 +462,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             return localLoad(self)
         }
         let b = call(target, "cluster.load", Bytes.empty(), config.probeTimeout).ok() ?? return null
-        return binary.decode<LoadReport>(b).ok()
+        return binary.decodeWire<LoadReport>(b).ok()
     }
 
     // Counts a remote task running here, for `leastLoaded`.
@@ -686,7 +700,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         return match outcome {
             Ok(Ok(b)) -> Ok(b)
             Ok(Err(m)) -> Err(refusal(node, name, m))
-            Err(f) -> Err(RemoteError(RemoteErrorKind.Failed, node, f.message))
+            Err(f) -> Err(RemoteError(RemoteErrorKind.Failed, node, f.message, f.trace))
         }
     }
 
@@ -868,7 +882,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         }
         handle("cluster.task") { r -> runLeased(self, r) }
         handle("cluster.manifest") { r -> Ok(buildManifest().bytes()) }
-        handle("cluster.load") { r -> Ok(binary.encode(localLoad(self))) }
+        handle("cluster.load") { r -> Ok(binary.encodeWire(localLoad(self))) }
         handle("cluster.cancelTask") { r ->
             cancelledTasks[r.payload.decodeUtf8() ?? ""] = true
             Ok(Bytes.empty())

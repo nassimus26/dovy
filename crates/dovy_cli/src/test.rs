@@ -41,9 +41,14 @@ pub struct TestArgs {
     /// Only the tests affected by uncommitted changes.
     #[arg(long)]
     pub changed: bool,
-    /// Measure line and branch coverage.
+    /// Measure line coverage of the project's own files: a report per
+    /// file, and `target/test/lcov.info` for editors and CI.
     #[arg(long)]
     pub coverage: bool,
+    /// Fail when line coverage is below this percentage (implies
+    /// `--coverage`).
+    #[arg(long, value_name = "PERCENT")]
+    pub coverage_min: Option<f64>,
     /// Only the documentation examples.
     #[arg(long)]
     pub doc: bool,
@@ -104,7 +109,6 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     for (on, what, when) in [
         (args.release, "--release", "with the LLVM backend, in Phase 2"),
         (args.changed, "--changed", "with the query graph's file dependencies, in Phase 2"),
-        (args.coverage, "--coverage", "with the LLVM backend's instrumentation, in Phase 2"),
         (args.doc, "--doc", "with `dovy doc`, in Phase 2"),
     ] {
         if on {
@@ -155,7 +159,18 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let mut view_files = test_files.clone();
     view_files.push(true);
     let view = TestView { test_files: view_files, runner: Some(runner_file) };
-    let mir = crate::check_and_lower(&view_unit, Some(&view))?;
+    let mut mir = crate::check_and_lower(&view_unit, Some(&view))?;
+    let coverage = args.coverage || args.coverage_min.is_some();
+    // The project's own files, outside its tests: the ones measured, by
+    // their index in the program's file table.
+    let own: Vec<usize> = (0..unit.files.len())
+        .filter(|i| !test_files[*i] && !unit.files[*i].generated && unit.files[*i].path.starts_with(&root))
+        .collect();
+    let measured: Vec<Option<usize>> =
+        mir.files.iter().map(|f| own.iter().copied().find(|i| Path::new(&f.path) == unit.files[*i].path)).collect();
+    if coverage {
+        dovy_mir::opt::cover(&mut mir, &|file| measured.get(file as usize).is_some_and(|m| m.is_some()));
+    }
 
     let out_dir = root.join("target").join("test");
     view_unit.out_dir = out_dir.clone();
@@ -164,7 +179,13 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
 
     let tree = (args.format == Format::Teamcity).then(|| Tree::start(&unit, &tests, &to_run, &ignored));
     let started = std::time::Instant::now();
-    let mut child = std::process::Command::new(&exe)
+    let keys_file = out_dir.join("coverage.keys");
+    let _ = std::fs::remove_file(&keys_file);
+    let mut command = std::process::Command::new(&exe);
+    if coverage {
+        command.env("DOVY_COVERAGE_OUT", &keys_file);
+    }
+    let mut child = command
         .current_dir(&root)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
@@ -251,7 +272,31 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
 
     let xml = junit(&unit, &tests, &results, &ignored, elapsed.as_secs_f64());
     let _ = std::fs::write(out_dir.join("junit.xml"), xml);
-    Ok(if verdict == "ok" { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    let mut ok = verdict == "ok";
+    if coverage {
+        let keys = std::fs::read_to_string(&keys_file).unwrap_or_default();
+        let mut seen = vec![std::collections::HashSet::new(); own.len()];
+        for (file, line) in crate::coverage::read_keys(&keys) {
+            if let Some(Some(i)) = measured.get(file as usize) {
+                let k = own.iter().position(|o| o == i).expect("a measured file is one of the project's own");
+                seen[k].insert(line);
+            }
+        }
+        let files: Vec<crate::coverage::Measured<'_>> = own
+            .iter()
+            .map(|i| crate::coverage::Measured { display: &unit.files[*i].display, text: &unit.files[*i].text })
+            .collect();
+        let c = crate::coverage::measure(&files, &seen);
+        eprint!("\n{}", c.text);
+        let _ = std::fs::write(out_dir.join("lcov.info"), &c.lcov);
+        if let Some(min) = args.coverage_min
+            && c.percent < min
+        {
+            eprintln!("coverage {:.1}% is below the minimum of {min}%", c.percent);
+            ok = false;
+        }
+    }
+    Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
 /// The tests a run selects, by filter and tag, in order.

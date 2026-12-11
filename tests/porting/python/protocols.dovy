@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// protocols.py translated: an `Enum` with string values is an enum
+// backed by `String` (`name`, `raw`, `fromRaw`, `all`), its methods are
+// the enum's methods and `is` between members is `==`; members are
+// named in Dovy's case, so Python's `RED` prints as `name.upper()`; an abstract base
+// class is a trait whose abstract methods have no body and whose concrete
+// methods are defaults; `type(self).__name__` is a member each type
+// gives; `isinstance` is `is`; a `Protocol` is a trait the classes
+// declare, since Dovy checks conformance where the type is written.
+
+import compat.py
+
+enum Color: String {
+    Red = "#ff0000"
+    Green = "#00ff00"
+    Blue = "#0000ff"
+
+    pub fun mixedWith(other: Color): String {
+        if self == other {
+            return name.lower()
+        }
+        return "${name.lower()}-${other.name.lower()}"
+    }
+}
+
+trait Shape {
+    fun area(): f64
+
+    fun kindName(): String
+
+    fun describe(): String = "${kindName()} of area ${py.format(area(), ".2f")}"
+}
+
+class Square(pub side: f64) : Shape {
+    pub fun area(): f64 = side * side
+
+    pub fun kindName(): String = "Square"
+}
+
+class Circle(pub radius: f64) : Shape {
+    pub fun area(): f64 = 3.14159 * radius * radius
+
+    pub fun kindName(): String = "Circle"
+}
+
+trait Sized {
+    fun size(): Int
+}
+
+class Crate(pub items: List<Int>) : Sized {
+    pub fun size(): Int = items.count
+}
+
+class Word(pub text: String) : Sized {
+    pub fun size(): Int = text.charCount()
+}
+
+fun largest(things: List<any Sized>): Int {
+    var best = things[0].size()
+    for t in things {
+        if t.size() > best {
+            best = t.size()
+        }
+    }
+    return best
+}
+
+fun main() {
+    let blue = Color.fromRaw("#0000ff") ?? Color.Red
+    print("${py.repr(Color.all.map { it.name.upper() })} ${Color.Green.raw} ${blue.name.upper()}")
+    print("${Color.Red.mixedWith(Color.Blue)} ${Color.Red.mixedWith(Color.Red)}")
+    print("${py.repr(Color.Red == Color.Red)} ${py.repr(Color.Red == Color.Blue)} ${Color.all.count}")
+    let shapes: List<any Shape> = [Square(2.0), Circle(1.0), Square(1.5)]
+    for s in shapes {
+        print(s.describe())
+    }
+    var total = 0.0
+    for s in shapes {
+        total += s.area()
+    }
+    print(py.format(total, ".3f"))
+    print(shapes.countWhere { it is Square })
+    print(largest([Crate([1, 2, 3]), Word("protocol"), Crate([])]))
+}

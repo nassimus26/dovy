@@ -46,7 +46,20 @@ downloadBackup(store, "tue", into = "/restore/tue")?
 
 Tables are stored once under their id and checksum, so uploading a series of backups sends each table once (`tablesShared` counts those skipped). `storedBackups` lists the backups in a store and `removeStoredBackup` removes one, keeping tables other backups still use.
 
-Backups of a whole cluster, taken consistently across nodes, come with clustering.
+## Backups of a cluster
+
+`db.backup()` on any node of a cluster gives a `ClusterBackup`: every row of every range as of one point, the same point for all of them. `writeClusterBackup(b, path)` writes it to a checksummed file (through a staging file renamed into place), `readClusterBackup(path)` reads it back and refuses a damaged file with SQLSTATE XX001, and `db.restore(b)` makes the cluster's rows those of the backup, deleting keys the backup lacks.
+
+```kotlin dovy
+let b = db.backup()?                        // one consistent point, from any node
+writeClusterBackup(b, "/backups/orders-1")?
+// ...
+db.restore(readClusterBackup("/backups/orders-1")?)?
+```
+
+The point is consistent although no clock is shared. The backup first places a fence on every range, a span intent over all its keys, so any transaction that tries to write a range after its fence is refused with 40001 and runs again later. Once every range holds its fence, the set of committed transactions the backup can see stops growing. The backup then reads each range from its leader. It settles the transactions that prepared before the fences from their anchors' outcomes, waiting for any still deciding, and then lets the fences go. A transaction is in the backup whole, or not at all. Writers wait only while the ranges are read.
+
+For now a cluster backup is held in memory and written as one file, and a restore runs in transactions of `batch` keys while no one else writes. Incremental cluster backups and archiving of each range's log come later.
 
 ---
 

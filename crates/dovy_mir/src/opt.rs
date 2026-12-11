@@ -277,6 +277,46 @@ pub fn components(program: &mut crate::Program) {
     }
 }
 
+/// Line coverage for `dovy test --coverage`: a call to the runtime's
+/// `dovy_rt_cover` before the first statement of each source line in each
+/// block, for the files `measured` selects. The key is the file's index in
+/// [`crate::Program::files`] in the high 32 bits and the line in the low.
+/// A block that ends on a line of its own (a `return` with nothing before
+/// it) records that line too.
+pub fn cover(program: &mut crate::Program, measured: &dyn Fn(u32) -> bool) {
+    let mark = |loc: crate::Loc| crate::Statement {
+        kind: Stmt::Call {
+            dest: None,
+            callee: Callee::Runtime(RuntimeFn::Cover),
+            args: vec![crate::Operand::Const(crate::Const::Int(
+                ((loc.file as i64) << 32) | loc.line as i64,
+                crate::MTy::I64,
+            ))],
+        },
+        loc,
+        unwind: None,
+    };
+    for f in &mut program.functions {
+        for b in &mut f.blocks {
+            let mut out = Vec::with_capacity(b.stmts.len() * 2);
+            let mut last = (u32::MAX, 0);
+            for st in b.stmts.drain(..) {
+                let at = (st.loc.file, st.loc.line);
+                if st.loc.line != 0 && at != last && measured(st.loc.file) {
+                    out.push(mark(st.loc));
+                    last = at;
+                }
+                out.push(st);
+            }
+            let end = (b.term_loc.file, b.term_loc.line);
+            if b.term_loc.line != 0 && end != last && measured(b.term_loc.file) {
+                out.push(mark(b.term_loc));
+            }
+            b.stmts = out;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{Callee, Loc, RuntimeFn, Stmt};

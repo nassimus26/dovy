@@ -25,8 +25,12 @@ import sync.{ConcurrentMap}
 
 // What the simulated network does to messages: `drop` is the chance that
 // a message is lost, `delay` the time each one takes, and `jitter` the
-// most added to it at random. `seed` starts the random source.
-pub value Faults(pub drop: f64 = 0.0, pub delay: Duration = Duration(0), pub jitter: Duration = Duration(0), pub seed: Int = 1) {
+// most added to it at random. `seed` starts the random source. `drift`
+// is the most a node's clock runs fast or slow, in parts per million:
+// each node gets its own rate within it, drawn from `seed`, which its
+// clock reads (`__monotonicNanos`, and so leases and timeouts measured
+// by the runtime) and its sleeps follow.
+pub value Faults(pub drop: f64 = 0.0, pub delay: Duration = Duration(0), pub jitter: Duration = Duration(0), pub seed: Int = 1, pub drift: Int = 0) {
     // No faults: every message arrives at once, in order.
     pub static fun none(): Faults = Faults()
 
@@ -177,6 +181,31 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
     let handles: ConcurrentMap<Int, Cluster> = ConcurrentMap()
     let disks: ConcurrentMap<Int, SimDisk> = ConcurrentMap()
     let counter: SimState = SimState(1)
+    // When each node index first started, on the true clock: where its
+    // drifting clock starts from.
+    let anchors: ConcurrentMap<Int, Int> = ConcurrentMap()
+
+    /// How fast the clock of the node at `index` runs, in parts per
+    /// million off true time (slow below zero): the same for an index
+    /// across restarts, and within `faults.drift`.
+    pub fun drift(index: Int): Int {
+        let bound = net.faults.drift
+        if bound <= 0 {
+            return 0
+        }
+        return SimState(net.faults.seed * 1000003 + index).next(2 * bound + 1) - bound
+    }
+
+    // Runs `body` on the clock of the node at `index`.
+    fun onClock<R>(index: Int, body: () -> R): R {
+        let ppm = drift(index)
+        if ppm == 0 {
+            return body()
+        }
+        let now = __monotonicNanos()
+        let anchor = anchors.putIfAbsent(index, now) ?? now
+        return __withClockDrift(ppm, anchor, body)
+    }
 
     // The disk of the node at `index`, made when the node first starts.
     pub fun disk(index: Int): SimDisk? = disks[index]
@@ -185,7 +214,7 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
     // node's disk.
     pub fun run<R>(index: Int, body: () -> R): R {
         let d = diskOf(index)
-        return d.run(body)
+        return onClock(index, { d.run(body) })
     }
 
     fun diskOf(index: Int): SimDisk {
@@ -273,10 +302,13 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
         let c = Cluster(node, ClusterConfig(name, "sim", port, seeds, config.labels, config.probeInterval, config.probeTimeout, config.suspectTimeout, config.callTimeout, config.taskTimeout, config.leaseTtl), Port(null, net, at))
         c.setDisk(diskOf(index))
         // The node's fibers start here, and so use its disk.
-        let joined = diskOf(index).run {
-            c.start()
-            c.contactSeeds()
-        }
+        let disk = diskOf(index)
+        let joined = onClock(index, {
+            disk.run {
+                c.start()
+                c.contactSeeds()
+            }
+        })
         if not joined {
             c.close()
             return Err(ClusterError("no seed answered: ${seeds.join(", ")}"))

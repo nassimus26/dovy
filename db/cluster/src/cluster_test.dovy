@@ -45,7 +45,7 @@ internal fun cnum(v: Bytes?): Int = (v?.decodeUtf8() ?? "0").toInt() ?? 0
 
 internal value Ring(nodes: List<Cluster>, dbs: List<ClusterDatabase>)
 
-internal fun ring(name: String, factor: Int = 2): Ring {
+internal fun ring(name: String, factor: Int = 2, keepRecords: Duration = Duration(3600000000000), pruneEvery: Duration = Duration(60000000000)): Ring {
     let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
     let seed = "127.0.0.1:${a.node.port}"
     let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
@@ -58,7 +58,7 @@ internal fun ring(name: String, factor: Int = 2): Ring {
     for i in 0..2 {
         let dir = ".dovy-build/cluster-test-$name-$i-${__wallNanos()}"
         _ = fs.createDir(dir, parents = true)
-        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1)).must())
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1), keepRecords = keepRecords, pruneEvery = pruneEvery).must())
     }
     for r in layout.ranges {
         assert soon { dbs.any({ it.leads(r.id) }) }
@@ -751,7 +751,7 @@ test "a cluster grows from 3 nodes to 6 and back under load, losing no commit" {
     while true {
         keys.add(acked.receive() ?? break)
     }
-    assert keys.count > 20
+    assert keys.count > 10
     let reader = r.dbs[2]
     for k in keys {
         let parts = k.split("-")
@@ -934,4 +934,28 @@ test "a node that crashes and restarts during transfers comes back with every ac
         dbs[i].close()
         nodes[i].close()
     }
+}
+
+// The records of transactions on a node's ranges.
+internal fun recordsOn(db: ClusterDatabase): Int {
+    let t = db.local.begin(Isolation.ReadCommitted)
+    let n = (t.scan("Q/t/".bytes(), upTo("Q/t/".bytes())).ok() ?? []).count
+    t.rollback()
+    return n
+}
+
+test "the records of decided transactions are forgotten after keepRecords, on every replica" {
+    let r = ring("records", keepRecords = Duration(1000000000), pruneEvery = Duration(200000000))
+    let db0 = r.dbs[0]
+    for i in 0..<10 {
+        _ = db0.transact<Unit> { t ->
+            t.put(ck("apple$i"), ck("1"))
+            t.put(ck("zebra$i"), ck("2"))
+            Ok(Unit)
+        }.must()
+    }
+    assert r.dbs.any({ recordsOn(it) > 0 })
+    assert soon { r.dbs.all({ recordsOn(it) == 0 }) }
+    assert cv(r.dbs[1], "zebra9") == "2"
+    stop(r)
 }

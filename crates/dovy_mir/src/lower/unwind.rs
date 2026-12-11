@@ -37,6 +37,7 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "isTimeout" => RuntimeFn::IsTimeout,
         "nowNanos" => RuntimeFn::Now,
         "__wallNanos" => RuntimeFn::WallNow,
+        "__cpuNanos" => RuntimeFn::CpuNow,
         "lockBoth" => RuntimeFn::MonitorEnterPair,
         "unlockBoth" => RuntimeFn::MonitorExitPair,
         "__cMark" => RuntimeFn::CMark,
