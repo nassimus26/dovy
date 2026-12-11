@@ -376,6 +376,9 @@ mod imp {
         fn strlen(s: *const c_char) -> usize;
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         fn _NSGetExecutablePath(buf: *mut c_char, size: *mut u32) -> c_int;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "realpath$DARWIN_EXTSN")]
+        fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char;
         fn rename(from: *const c_char, to: *const c_char) -> c_int;
         fn opendir(path: *const c_char) -> *mut c_void;
         fn readdir(dir: *mut c_void) -> *const u8;
@@ -774,8 +777,16 @@ mod imp {
                             job.status = OTHER * 10000;
                             return;
                         }
-                        let n = strlen(buf.as_ptr().cast());
-                        job.push(&buf[..n]);
+                        // The path the program was started by may hold
+                        // links and `..`: give the file itself.
+                        let mut real = [0u8; 4096];
+                        let found = if realpath(buf.as_ptr().cast(), real.as_mut_ptr().cast()).is_null() {
+                            &buf
+                        } else {
+                            &real
+                        };
+                        let n = strlen(found.as_ptr().cast());
+                        job.push(&found[..n]);
                     }
                     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
                     {
