@@ -395,6 +395,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 - [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
 - [Building by module](docs/03-building-by-module.md): the language, the database, the UI and the AI framework build separately, so you build only what you use
 - [Collections](docs/04-collections.md): the trait tree from `Iterable` down, which collection to choose, their costs, and the thread-safe ones
+- [Dovy for Python developers](docs/05-dovy-for-python-developers.md): the language from a Python developer's side, and the forms whose results differ (part of the porting kit)
 - [First projects](docs/first-projects/README.md): designs for a sharded multi-model database and the genta AI rewrite, the Dovy features each needs, and the gaps they found in the specification
 - [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
 
