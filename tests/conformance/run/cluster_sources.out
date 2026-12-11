@@ -4,6 +4,8 @@ Sale(country=DE, amount=Cents(value=1), channel=Web, note=n1, rate=0.5, tags=[t0
 [DE=2190/20, FR=945/10]
 [DE=2190/20, FR=945/10]
 30 FR:0.5
+15 true
+Basket(id=2, lines=[Line(sku=s020, qty=0, tags=[t0, t1], channel=Shop), Line(sku=s021, qty=null, tags=[], channel=Web)], grid=[[2, null], []], spot=Spot(city=c2, notes=[t0, t1], by=[x: [0, 2], e: []]))
 3 [DE=2190/20, FR=945/10]
 1 [DE=730/7, FR=315/3]
 [tea, cake, jam]

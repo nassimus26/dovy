@@ -7,7 +7,9 @@
 // Parquet objects of a bucket whose keys match and reads each on a node,
 // and `on.textObjects` reads objects of lines. List columns become `List`
 // fields, with null lists and null elements, groups become values and
-// MAP columns `Map`s.
+// MAP columns `Map`s; columns nested deeper (lists of groups, lists of
+// lists, lists and maps in groups) are assembled on the nodes from their
+// levels.
 import cluster
 import cluster.{FileAt, JobErrorKind, Simulation}
 import fs
@@ -25,6 +27,30 @@ value Cents(value: Int)
 value Place(city: String, zip: Int?)
 
 value Sale(country: String, amount: Cents, channel: Channel, note: String?, rate: f64, tags: List<String>, marks: List<Cents?>?, place: Place?, stock: Map<String, Int>?)
+
+value Line(sku: String, qty: Int?, tags: List<String>, channel: Channel)
+
+value Spot(city: String, notes: List<String>, by: Map<String, List<Int>>)
+
+value Basket(id: Int, lines: List<Line>, grid: List<List<Int?>>, spot: Spot?)
+
+fun basketsOf(i: Int): List<Basket> {
+    var out: List<Basket> = []
+    for k in 0..<5 {
+        var lines: List<Line> = []
+        for j in 0..<(k % 3) {
+            lines.add(Line("s$i$k$j", if j == 1 { null } else { j }, tagsOf(k + j), if j == 0 { Channel.Shop } else { Channel.Web }))
+        }
+        var by = Map<String, List<Int>>()
+        if k % 2 == 0 {
+            by["x"] = [i, k]
+            by["e"] = []
+        }
+        let spot: Spot? = if k == 3 { null } else { Spot("c$k", tagsOf(k), by) }
+        out.add(Basket(10 * i + k, lines, if k % 2 == 0 { [[k, null], []] } else { [] }, spot))
+    }
+    return out
+}
 
 // The columns a reader of fewer fields takes, and one the files lack.
 value Slim(country: String, rate: f64, coupon: String?)
@@ -115,6 +141,19 @@ fun main() {
     print(totals(a.parquetFiles<Sale>(files, chunk = 3)))
     let slim = a.parquetFiles<Slim>(files).filter { it.coupon == null }.map { s -> "${s.country}:${s.rate}" }.collect().ok() ?? []
     print("${slim.count} ${slim[0]}")
+
+    // Deeper nesting, assembled from the levels on each node.
+    var bfiles: List<FileAt> = []
+    var baskets: List<Basket> = []
+    for i in 0..<3 {
+        let data = parquet.encode(basketsOf(i))
+        sim.run(i) { fs.writeBytes("baskets.parquet", data).ok() ?? fail("write") }
+        bfiles.add(FileAt((sim.at(i) ?? fail("node")).node, "baskets.parquet"))
+        baskets.addAll(basketsOf(i))
+    }
+    let read = a.parquetFiles<Basket>(bfiles, chunk = 2).collect().ok() ?? []
+    print("${read.count} ${"$read" == "$baskets"}")
+    print(read[2])
 
     // A bucket of an object store, read by the nodes.
     let objects = Objects()

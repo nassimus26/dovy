@@ -10,7 +10,7 @@
 
 import fs
 import parquet
-import parquet.{Table, Column, Values}
+import parquet.{Table, Column, Values, Repetition}
 import objectstore.{StoreAt}
 import encoding.binary.{wireId, Id}
 
@@ -23,7 +23,12 @@ internal value Source(path: String, store: StoreAt?, parquet: Bool, shapes: List
 // `wraps`, then the kind of the column's value), the names of an enum's
 // variants. A value of several fields read from a group of columns
 // (`column` its path) ends in STRUCT, and its `children` shapes follow it.
-internal value FieldShape(column: String, id: Int, steps: List<Int>, wraps: List<Int>, variants: List<String>, children: Int = 0)
+// A field read from columns with paths (lists of lists or of groups, maps,
+// lists and maps inside groups) has the one step TREE, and its type in
+// `tree`, written from the outside in: NULLABLE x, WRAP id x, LIST x,
+// MAP key value, STRUCT n (id, name, x) n times, VARIANT n names, or a
+// leaf; names are indexes into `names`.
+internal value FieldShape(column: String, id: Int, steps: List<Int>, wraps: List<Int>, variants: List<String>, children: Int = 0, tree: List<Int> = [], names: List<String> = [])
 
 const NULLABLE: Int = 1
 const WRAP: Int = 2
@@ -37,6 +42,7 @@ const VARIANT: Int = 16
 const LIST: Int = 17
 const STRUCT: Int = 18
 const MAP: Int = 19
+const TREE: Int = 20
 
 class ShapeBuilder {
     internal var children = 0
@@ -65,36 +71,144 @@ class Shapes {
 fun fieldShapes<T>(prefix: String, out: Shapes) {
     comptime for f in T.fields {
         let b = ShapeBuilder()
-        stepsOf<f.type>(b)
-        comptime if f.annotation<Id>() != null {
-            out.items.add(FieldShape("$prefix${f.name}", f.annotation<Id>()?.value ?? 0, b.steps, b.wraps, b.variants, b.children))
+        let t = TreeBuilder()
+        comptime if needsTree<f.type>(false) {
+            b.steps.add(TREE)
+            treeOf<f.type>(t)
         } else {
-            out.items.add(FieldShape("$prefix${f.name}", wireId(f.name), b.steps, b.wraps, b.variants, b.children))
+            stepsOf<f.type>(b)
         }
-        groupShapes<f.type>("$prefix${f.name}.", out)
+        comptime if f.annotation<Id>() != null {
+            out.items.add(FieldShape("$prefix${f.name}", f.annotation<Id>()?.value ?? 0, b.steps, b.wraps, b.variants, b.children, t.tree, t.names))
+        } else {
+            out.items.add(FieldShape("$prefix${f.name}", wireId(f.name), b.steps, b.wraps, b.variants, b.children, t.tree, t.names))
+        }
+        comptime if not needsTree<f.type>(false) {
+            groupShapes<f.type>("$prefix${f.name}.", out)
+        }
     }
 }
 
 fun groupShapes<T>(prefix: String, out: Shapes) {
     comptime if T.kind == Nullable {
         groupShapes<T.inner>(prefix, out)
-    } else if T.name == "Map" {
-        let sample: T = Map()
-        mapShapes(prefix, sample, out)
-    } else if T.kind == Value and T.fields.count > 1 {
+    } else if T.kind == Value and T.fields.count > 1 and T.name != "Map" {
         fieldShapes<T>(prefix, out)
     }
 }
 
-// The shapes of a map's keys and values, read from `name.key` and
-// `name.value`.
-fun mapShapes<K: Hash, V>(prefix: String, sample: Map<K, V>, out: Shapes) {
-    let k = ShapeBuilder()
-    stepsOf<K>(k)
-    out.items.add(FieldShape("${prefix}key", 0, k.steps, k.wraps, k.variants))
-    let v = ShapeBuilder()
-    stepsOf<V>(v)
-    out.items.add(FieldShape("${prefix}value", 0, v.steps, v.wraps, v.variants))
+// Whether a field of type `T` (inside a group when `inGroup`) is read from
+// columns with paths, as `parquet` writes and reads it.
+fun needsTree<T>(inGroup: Bool): Bool {
+    comptime if T.kind == Nullable {
+        return needsTree<T.inner>(inGroup)
+    } else if T.name == "List" {
+        return inGroup or not leafType<T.inner>()
+    } else if T.name == "Map" {
+        return true
+    } else if T.kind == Value and T.fields.count > 1 {
+        var any = false
+        comptime for f in T.fields {
+            if needsTree<f.type>(true) {
+                any = true
+            }
+        }
+        return any
+    } else if T.kind == Value and T.fields.count == 1 and not leafType<T>() {
+        comptime for f in T.fields {
+            return needsTree<f.type>(inGroup)
+        }
+        return false
+    } else {
+        return false
+    }
+}
+
+// Whether `T` is held by one column: a primitive, an enum, or a value of
+// one such field, nullable or not.
+fun leafType<T>(): Bool {
+    comptime if T.kind == Nullable {
+        return leafType<T.inner>()
+    } else if T.name == "List" or T.name == "Map" {
+        return false
+    } else if T.kind == Value and T.fields.count == 1 {
+        comptime for f in T.fields {
+            return leafType<f.type>()
+        }
+        return true
+    } else if T.kind == Value and T.fields.count > 1 {
+        return false
+    } else {
+        return true
+    }
+}
+
+class TreeBuilder {
+    internal var tree = List<Int>()
+    internal var names = List<String>()
+
+    internal fun name(n: String) {
+        tree.add(names.count)
+        names.add(n)
+    }
+}
+
+fun treeOf<T>(b: TreeBuilder) {
+    comptime if T.kind == Nullable {
+        b.tree.add(NULLABLE)
+        treeOf<T.inner>(b)
+    } else if T.name == "List" {
+        b.tree.add(LIST)
+        treeOf<T.inner>(b)
+    } else if T.name == "Map" {
+        b.tree.add(MAP)
+        let sample: T = Map()
+        mapTree(sample, b)
+    } else if T.kind == Enum {
+        b.tree.add(VARIANT)
+        var n = 0
+        comptime for v in T.variants {
+            n += 1
+        }
+        b.tree.add(n)
+        comptime for v in T.variants {
+            comptime if v.hasFields {
+                compileError("a Parquet column holds the names of `${T.name}`'s variants, and `${v.name}` has fields")
+            }
+            b.name(v.name)
+        }
+    } else if T.kind == Value and T.fields.count > 1 {
+        b.tree.add(STRUCT)
+        b.tree.add(T.fields.count)
+        comptime for f in T.fields {
+            comptime if f.annotation<Id>() != null {
+                b.tree.add(f.annotation<Id>()?.value ?? 0)
+            } else {
+                b.tree.add(wireId(f.name))
+            }
+            b.name(f.name)
+            treeOf<f.type>(b)
+        }
+    } else if T.kind == Value and T.fields.count == 1 {
+        b.tree.add(WRAP)
+        comptime for f in T.fields {
+            comptime if f.annotation<Id>() != null {
+                b.tree.add(f.annotation<Id>()?.value ?? 0)
+            } else {
+                b.tree.add(wireId(f.name))
+            }
+            treeOf<f.type>(b)
+        }
+    } else {
+        let s = ShapeBuilder()
+        stepsOf<T>(s)
+        b.tree.add(s.steps[0])
+    }
+}
+
+fun mapTree<K: Hash, V>(sample: Map<K, V>, b: TreeBuilder) {
+    treeOf<K>(b)
+    treeOf<V>(b)
 }
 
 fun stepsOf<T>(b: ShapeBuilder) {
@@ -113,8 +227,7 @@ fun stepsOf<T>(b: ShapeBuilder) {
             b.variants.add(v.name)
         }
     } else if T.name == "Map" {
-        b.steps.add(MAP)
-        b.children = 2
+        compileError("maps are read through `tree`")
     } else if T.kind == Value and T.fields.count > 1 {
         b.steps.add(STRUCT)
         b.children = T.fields.count
@@ -192,7 +305,8 @@ internal fun readSource(s: Source, chunk: Int): Result<List<Bytes>, String> {
             continue
         }
         for f in info.fields {
-            if f.name == shape.column and not names.contains(f.name) {
+            let nested = shape.steps[0] == TREE and f.path.count > 0 and f.path[0].name == shape.column
+            if (f.name == shape.column or nested) and not names.contains(f.name) {
                 names.add(f.name)
             }
         }
@@ -203,26 +317,27 @@ internal fun readSource(s: Source, chunk: Int): Result<List<Bytes>, String> {
     }
     var columns: List<Column?> = []
     for shape in s.shapes {
-        let c = if isGroup(shape) { null } else { table.column(shape.column) }
-        if c == null and shape.steps[0] != NULLABLE and not isGroup(shape) {
+        let c = if isGroup(shape) or shape.steps[0] == TREE { null } else { table.column(shape.column) }
+        if c == null and shape.steps[0] != NULLABLE and shape.steps[0] != TREE and not isGroup(shape) {
             return Err("${s.path} has no column `${shape.column}`")
         }
         columns.add(c)
     }
+    let nest = nestingOf(table)
     let rows = table.rowCount
     let per = if chunk <= 0 or rows == 0 { if rows == 0 { 1 } else { rows } } else { chunk }
     var out: List<Bytes> = []
     var from = 0
     while from < rows or out.isEmpty {
         let until = if from + per < rows { from + per } else { rows }
-        out.add(wireRows(s, columns, from, until)?)
+        out.add(wireRows(s, columns, nest, from, until)?)
         from = until
     }
     return Ok(out)
 }
 
 // Rows `from` until `until` as the encoding of a list of `T`s.
-fun wireRows(s: Source, columns: List<Column?>, from: Int, until: Int): Result<Bytes, String> {
+fun wireRows(s: Source, columns: List<Column?>, nest: Nesting, from: Int, until: Int): Result<Bytes, String> {
     let out = ByteBuffer()
     putCount(until - from, out)
     let top = ShapeCursor()
@@ -236,14 +351,14 @@ fun wireRows(s: Source, columns: List<Column?>, from: Int, until: Int): Result<B
         putCount(fields, out)
         let cursor = ShapeCursor()
         while cursor.at < s.shapes.count {
-            putShape(s.shapes, columns, cursor, r, 0, out)?
+            putShape(s.shapes, columns, nest, cursor, r, 0, out)?
         }
         r += 1
     }
     return Ok(out.toBytes())
 }
 
-fun isGroup(shape: FieldShape): Bool = shape.steps[shape.steps.count - 1] == STRUCT or shape.steps[shape.steps.count - 1] == MAP
+fun isGroup(shape: FieldShape): Bool = shape.steps[shape.steps.count - 1] == STRUCT
 
 class ShapeCursor {
     internal var at = 0
@@ -264,40 +379,25 @@ fun skipShape(shapes: List<FieldShape>, cursor: ShapeCursor) {
 
 // Writes the field of the shape at the cursor, its id and its value, in
 // row `r`; `depth` is how many groups are around it.
-fun putShape(shapes: List<FieldShape>, columns: List<Column?>, cursor: ShapeCursor, r: Int, depth: Int, out: ByteBuffer): Result<Unit, String> {
+fun putShape(shapes: List<FieldShape>, columns: List<Column?>, nest: Nesting, cursor: ShapeCursor, r: Int, depth: Int, out: ByteBuffer): Result<Unit, String> {
     let at = cursor.at
     let shape = shapes[at]
     putCount(shape.id, out)
     let field = ByteBuffer()
-    if shape.steps[shape.steps.count - 1] == MAP {
-        cursor.at = at + 3
-        let keys = columns[at + 1]
-        let values = columns[at + 2]
-        var isNull = true
-        if keys != null and values != null {
-            let kc: Column = keys
-            isNull = kc.isNullRow(r)
-        }
-        if shape.steps[0] == NULLABLE {
-            field.add(if isNull { u8(0) } else { u8(1) })
-        } else if isNull {
-            return Err("row $r of `${shape.column}` is null, and the field is not nullable")
-        }
-        if not isNull {
-            let kc = keys ?? fail("checked")
-            let vc = values ?? fail("checked")
-            if not kc.field.repeated or not vc.field.repeated {
-                return Err("`${shape.column}` is not a map")
+    if shape.steps[0] == TREE {
+        cursor.at = at + 1
+        let root = nest.root(shape.column)
+        if root == null {
+            if shape.tree[0] != NULLABLE {
+                return Err("no column of `${shape.column}`")
             }
-            putCount(kc.offsets[r + 1] - kc.offsets[r], field)
-            var i = kc.offsets[r]
-            while i < kc.offsets[r + 1] {
-                putCell(kc, i, shapes[at + 1], 0, 0, true, field)?
-                putCell(vc, i, shapes[at + 2], 0, 0, true, field)?
-                i += 1
-            }
-        }
-    } else if isGroup(shape) {
+            field.add(u8(0))
+        } else {
+            let e: Element = root
+            nest.start(e, r)?
+            let t = ShapeCursor()
+            putTree(shape, t, nest, e, false, field)?
+        }    } else if isGroup(shape) {
         let end = ShapeCursor()
         end.at = at
         skipShape(shapes, end)
@@ -324,7 +424,7 @@ fun putShape(shapes: List<FieldShape>, columns: List<Column?>, cursor: ShapeCurs
             putCount(shape.children, field)
             var n = 0
             while n < shape.children {
-                putShape(shapes, columns, cursor, r, depth + 1, field)?
+                putShape(shapes, columns, nest, cursor, r, depth + 1, field)?
                 n += 1
             }
         }
@@ -380,7 +480,12 @@ fun putCell(c: Column, r: Int, shape: FieldShape, step: Int, wrap: Int, element:
     if c.field.repeated and not element {
         return Err("column `${shape.column}` holds lists")
     }
-    let wrong = "column `${shape.column}` is ${c.field.kind.name}"
+    return putValue(c, r, kind, shape.variants, shape.column, out)
+}
+
+// Writes value `r` of a column as the wire form of a leaf of `kind`.
+fun putValue(c: Column, r: Int, kind: Int, variants: List<String>, column: String, out: ByteBuffer): Result<Unit, String> {
+    let wrong = "column `${column}` is ${c.field.kind.name}"
     match c.values {
         Values.Ints(xs) -> {
             if kind == WHOLE {
@@ -410,8 +515,8 @@ fun putCell(c: Column, r: Int, shape: FieldShape, step: Int, wrap: Int, element:
             if kind == TEXT or kind == BINARY {
                 putText(xs[r].bytes(), out)
             } else if kind == VARIANT {
-                if not shape.variants.contains(xs[r]) {
-                    return Err("row $r of `${shape.column}`: `${xs[r]}` is not one of ${shape.variants}")
+                if not variants.contains(xs[r]) {
+                    return Err("row $r of `${column}`: `${xs[r]}` is not one of ${variants}")
                 }
                 putCount(wireId(xs[r]), out)
                 putCount(0, out)
@@ -424,7 +529,7 @@ fun putCell(c: Column, r: Int, shape: FieldShape, step: Int, wrap: Int, element:
                 putText(xs[r], out)
             } else if kind == TEXT {
                 if xs[r].decodeUtf8() == null {
-                    return Err("row $r of `${shape.column}` is not UTF-8")
+                    return Err("row $r of `${column}` is not UTF-8")
                 }
                 putText(xs[r], out)
             } else {
@@ -432,6 +537,283 @@ fun putCell(c: Column, r: Int, shape: FieldShape, step: Int, wrap: Int, element:
             }
         }
     }
+    return Ok(Unit)
+}
+
+// ---------------------------------------------------------------------
+// Fields read from columns with paths
+
+// An element of the schema above columns with paths: the levels it is
+// present at and the columns under it.
+class Element(internal let name: String, internal let repetition: Repetition, internal let def: Int, internal let rep: Int) {
+    internal var children = List<Element>()
+    internal var column = -1
+    internal var leaves = List<Int>()
+
+    internal fun child(n: String): Element? {
+        for c in children {
+            if c.name == n {
+                return c
+            }
+        }
+        return null
+    }
+}
+
+// The top-level fields of a table read from columns with paths, and
+// where each column stands while a row is written.
+class Nesting {
+    internal var roots = List<Element>()
+    internal var columns = List<Column>()
+    internal var pos = List<Int>()
+    internal var value = List<Int>()
+    internal var rowEntries = List<List<Int>>()
+    internal var rowValues = List<List<Int>>()
+
+    internal fun root(name: String): Element? {
+        for r in roots {
+            if r.name == name {
+                return r
+            }
+        }
+        return null
+    }
+
+    internal fun defAt(e: Element): Int {
+        let c = e.leaves[0]
+        let p = pos[c]
+        let defs = columns[c].defs
+        return if p < defs.count { defs[p] } else { 0 }
+    }
+
+    internal fun skip(e: Element) {
+        for c in e.leaves {
+            pos[c] = pos[c] + 1
+        }
+    }
+
+    internal fun continues(e: Element): Bool {
+        let c = e.leaves[0]
+        let p = pos[c]
+        let reps = columns[c].reps
+        return p < reps.count and reps[p] >= e.rep
+    }
+
+    internal fun start(e: Element, r: Int): Result<Unit, String> {
+        for c in e.leaves {
+            if r >= rowEntries[c].count {
+                return Err("`${e.name}` has fewer rows than the file")
+            }
+            pos[c] = rowEntries[c][r]
+            value[c] = rowValues[c][r]
+        }
+        return Ok(Unit)
+    }
+}
+
+fun nestingOf(table: Table): Nesting {
+    let n = Nesting()
+    var k = 0
+    for c in table.columns {
+        n.columns.add(c)
+        n.pos.add(0)
+        n.value.add(0)
+        var entries: List<Int> = []
+        var values: List<Int> = []
+        let path = c.field.path
+        if path.count > 0 {
+            let maxDef = c.field.maxDef
+            var seen = 0
+            var i = 0
+            while i < c.reps.count {
+                if c.reps[i] == 0 {
+                    entries.add(i)
+                    values.add(seen)
+                }
+                if c.defs[i] == maxDef {
+                    seen += 1
+                }
+                i += 1
+            }
+            var chain: List<Element> = []
+            var def = 0
+            var rep = 0
+            var j = 0
+            while j < path.count {
+                let node = path[j]
+                if node.repetition != Repetition.Required {
+                    def += 1
+                }
+                if node.repetition == Repetition.Repeated {
+                    rep += 1
+                }
+                let found = if j == 0 { n.root(node.name) } else { chain[j - 1].child(node.name) }
+                let e = found ?? Element(node.name, node.repetition, def, rep)
+                if found == null {
+                    if j == 0 {
+                        n.roots.add(e)
+                    } else {
+                        chain[j - 1].children.add(e)
+                    }
+                }
+                e.leaves.add(k)
+                if j == path.count - 1 {
+                    e.column = k
+                }
+                chain.add(e)
+                j += 1
+            }
+        }
+        n.rowEntries.add(entries)
+        n.rowValues.add(values)
+        k += 1
+    }
+    return n
+}
+
+// Moves the cursor past the type at it in `shape.tree`.
+fun skipTree(shape: FieldShape, t: ShapeCursor) {
+    let code = shape.tree[t.at]
+    t.at += 1
+    if code == NULLABLE or code == LIST {
+        skipTree(shape, t)
+    } else if code == WRAP {
+        t.at += 1
+        skipTree(shape, t)
+    } else if code == MAP {
+        skipTree(shape, t)
+        skipTree(shape, t)
+    } else if code == STRUCT {
+        let n = shape.tree[t.at]
+        t.at += 1
+        var k = 0
+        while k < n {
+            t.at += 2
+            skipTree(shape, t)
+            k += 1
+        }
+    } else if code == VARIANT {
+        t.at += 1 + shape.tree[t.at]
+    }
+}
+
+// Writes the value of element `e` as the type at the cursor in
+// `shape.tree`; `repeated` when `e` is a list's repeated element, there.
+fun putTree(shape: FieldShape, t: ShapeCursor, n: Nesting, e: Element, repeated: Bool, out: ByteBuffer): Result<Unit, String> {
+    let isNull = not repeated and e.repetition == Repetition.Optional and n.defAt(e) < e.def
+    if shape.tree[t.at] == NULLABLE {
+        t.at += 1
+        if isNull {
+            n.skip(e)
+            skipTree(shape, t)
+            out.add(u8(0))
+            return Ok(Unit)
+        }
+        out.add(u8(1))
+    } else if isNull {
+        return Err("a value of `${e.name}` in `${shape.column}` is null, and the field is not nullable")
+    }
+    let code = shape.tree[t.at]
+    t.at += 1
+    if code == LIST or code == MAP {
+        let rep = if e.repetition == Repetition.Repeated {
+            e
+        } else if e.children.count == 1 and e.children[0].repetition == Repetition.Repeated {
+            e.children[0]
+        } else {
+            return Err("`${e.name}` in `${shape.column}` is not a ${if code == LIST { "list" } else { "map" }}")
+        }
+        let from = t.at
+        let items = ByteBuffer()
+        var count = 0
+        if n.defAt(rep) < rep.def {
+            n.skip(e)
+        } else {
+            let two = e.repetition == Repetition.Repeated or rep.column >= 0 or rep.children.count != 1 or rep.name == "array" or rep.name == "${e.name}_tuple"
+            while true {
+                t.at = from
+                if code == LIST {
+                    if two {
+                        putTree(shape, t, n, rep, true, items)?
+                    } else {
+                        putTree(shape, t, n, rep.children[0], false, items)?
+                    }
+                } else {
+                    if rep.children.count != 2 {
+                        return Err("`${e.name}` in `${shape.column}` is not a map of keys and values")
+                    }
+                    putTree(shape, t, n, rep.child("key") ?? rep.children[0], false, items)?
+                    putTree(shape, t, n, rep.child("value") ?? rep.children[1], false, items)?
+                }
+                count += 1
+                if not n.continues(rep) {
+                    break
+                }
+            }
+        }
+        t.at = from
+        skipTree(shape, t)
+        if code == MAP {
+            skipTree(shape, t)
+        }
+        putCount(count, out)
+        out.addBytes(items.toBytes())
+        return Ok(Unit)
+    }
+    if code == STRUCT {
+        let fields = shape.tree[t.at]
+        t.at += 1
+        putCount(fields, out)
+        var k = 0
+        while k < fields {
+            let id = shape.tree[t.at]
+            let name = shape.names[shape.tree[t.at + 1]]
+            t.at += 2
+            putCount(id, out)
+            let value = ByteBuffer()
+            let child = e.child(name)
+            if child == null {
+                if shape.tree[t.at] != NULLABLE {
+                    return Err("`${e.name}` in `${shape.column}` has no `$name`")
+                }
+                skipTree(shape, t)
+                value.add(u8(0))
+            } else {
+                let found: Element = child
+                putTree(shape, t, n, found, false, value)?
+            }
+            putText(value.toBytes(), out)
+            k += 1
+        }
+        return Ok(Unit)
+    }
+    if code == WRAP {
+        let id = shape.tree[t.at]
+        t.at += 1
+        putCount(1, out)
+        putCount(id, out)
+        let inner = ByteBuffer()
+        putTree(shape, t, n, e, repeated, inner)?
+        putText(inner.toBytes(), out)
+        return Ok(Unit)
+    }
+    if e.column < 0 {
+        return Err("`${e.name}` in `${shape.column}` is a group, not a value")
+    }
+    var variants: List<String> = []
+    if code == VARIANT {
+        let count = shape.tree[t.at]
+        var k = 0
+        while k < count {
+            variants.add(shape.names[shape.tree[t.at + 1 + k]])
+            k += 1
+        }
+        t.at += 1 + count
+    }
+    let c = e.column
+    putValue(n.columns[c], n.value[c], code, variants, shape.column, out)?
+    n.pos[c] = n.pos[c] + 1
+    n.value[c] = n.value[c] + 1
     return Ok(Unit)
 }
 
