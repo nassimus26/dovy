@@ -359,6 +359,42 @@ impl<'h> Interp<'h> {
                     }
                     V::Unit
                 }
+                "__masked" | "__setMasked" => {
+                    if list.is_empty() {
+                        return self.fail(at, "index out of range");
+                    }
+                    let i = (arg1.as_ref().map_or(0, index) as i64 & (list.len() as i64 - 1)) as usize;
+                    if short == "__masked" {
+                        list[i].clone()
+                    } else {
+                        Rc::make_mut(list)[i] = arg2.unwrap_or(V::Unit);
+                        V::Unit
+                    }
+                }
+                "__rehashFrom" => {
+                    let old = match &arg1 {
+                        Some(V::List(old)) => old.clone(),
+                        _ => return self.fail(at, "a list of slots"),
+                    };
+                    let table = Rc::make_mut(list);
+                    let size = table.len();
+                    for s in old.iter() {
+                        let V::Int(v, _) = s else { continue };
+                        if *v >= 0 || size == 0 {
+                            continue;
+                        }
+                        let bits = ((*v as i64) >> 32) as usize & 0x7fff_ffff;
+                        let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & (size - 1);
+                        for _ in 0..size {
+                            if matches!(table[i], V::Int(0, _)) {
+                                table[i] = s.clone();
+                                break;
+                            }
+                            i = (i + 1) & (size - 1);
+                        }
+                    }
+                    V::Unit
+                }
                 "__sortStrings" => {
                     Rc::make_mut(list).sort_by(|a, b| match (a, b) {
                         (V::Str(x), V::Str(y)) => x.as_bytes().cmp(y.as_bytes()),

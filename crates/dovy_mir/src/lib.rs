@@ -1002,6 +1002,8 @@ pub enum RuntimeFn {
     /// Fill a list of `Int` with the places of a list's strings in sorted
     /// order, equal strings in the order they have: `(order, keys)`.
     OrderStrs,
+    /// Fill a hash table of slots from the slots of a smaller one.
+    Rehash,
     /// `(s: *String) -> f64`: the nearest `f64` to a float literal the
     /// caller checked, without `_`.
     StrToFloat,
@@ -1252,6 +1254,7 @@ impl RuntimeFn {
             RuntimeFn::StrAsciiCase => "dovy_rt_str_ascii_case",
             RuntimeFn::SortStrs => "dovy_rt_sort_strs",
             RuntimeFn::OrderStrs => "dovy_rt_order_strs",
+            RuntimeFn::Rehash => "dovy_rt_rehash",
             RuntimeFn::CopyBytes => "dovy_rt_copy_bytes",
             RuntimeFn::Alloc => "dovy_rt_alloc",
             RuntimeFn::RemF64 => "dovy_rt_rem_f64",
@@ -1377,6 +1380,7 @@ impl RuntimeFn {
             RuntimeFn::StrAsciiCase => (&[Ptr, Ptr, I64], None),
             RuntimeFn::SortStrs => (&[Ptr], None),
             RuntimeFn::OrderStrs => (&[Ptr, Ptr], None),
+            RuntimeFn::Rehash => (&[Ptr, Ptr], None),
             RuntimeFn::CopyBytes => (&[Ptr, Ptr, I64], None),
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),

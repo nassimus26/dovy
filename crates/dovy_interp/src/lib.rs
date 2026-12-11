@@ -1309,6 +1309,29 @@ impl<'p> Machine<'p> {
                     2
                 })
             }
+            R::Rehash => {
+                let (table, old) = (arg(0)?, arg(1)?);
+                if table != 0 && old != 0 {
+                    let size = self.load(table + 16, MTy::I64)?;
+                    let n = self.load(old + 16, MTy::I64)?;
+                    for e in 0..n {
+                        let s = self.load(old + 32 + 8 * e, MTy::I64)?;
+                        if (s as i64) >= 0 || size == 0 {
+                            continue;
+                        }
+                        let bits = (s >> 32) & 0x7fff_ffff;
+                        let mut i = (bits >> 11 | bits << 20) & 0x7fff_ffff & (size - 1);
+                        for _ in 0..size {
+                            if self.load(table + 32 + 8 * i, MTy::I64)? == 0 {
+                                self.store(table + 32 + 8 * i, MTy::I64, s)?;
+                                break;
+                            }
+                            i = (i + 1) & (size - 1);
+                        }
+                    }
+                }
+                None
+            }
             R::OrderStrs => {
                 let (order, keys) = (arg(0)?, arg(1)?);
                 if order != 0 && keys != 0 {
