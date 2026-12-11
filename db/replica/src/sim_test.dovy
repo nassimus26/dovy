@@ -147,7 +147,6 @@ internal fun replayed(seed: Int): String {
     }
 }
 
-@Serial
 test "a simulated replica group replays exactly from its seed" {
     let one = replayed(5)
     assert one.contains("30 commits on two")
