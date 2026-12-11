@@ -1,0 +1,16 @@
+3
+3
+[10, 11]
+[11]
+[4, 5]
+[1, 2]
+a Broadcast subscriber fell behind: its buffer of 2 values was full
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+1
+0
+Ok(ann)
+Ok(cat)
+cat!
+Ok(cat!)
+Ok(dan)
+Ok(null)

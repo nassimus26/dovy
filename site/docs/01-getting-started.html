@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getting started · Dovy documentation</title>
+<meta name="description" content="This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.">
+<link rel="canonical" href="https://dovy.cc/docs/01-getting-started.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Getting started · Dovy documentation">
+<meta property="og:description" content="This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.">
+<meta property="og:url" content="https://dovy.cc/docs/01-getting-started.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Getting started",
+  "description": "This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.",
+  "url": "https://dovy.cc/docs/01-getting-started.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Getting started", "item": "https://dovy.cc/docs/01-getting-started.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Getting started</h1>
+<p>This guide shows how to build the <code>dovy</code> tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on <code>main</code> does <strong>today</strong>; the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md#implementation-status">implementation status</a> tracks the rest of the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. To learn the language itself, follow the <a href="https://github.com/nassimus26/dovy/blob/main/tutorials/README.md">tutorials</a>.</p>
+<h2 id="1-build-the-tool">1. Build the tool</h2>
+<p>There are no prebuilt releases yet, so <code>dovy</code> is built from this repository.</p>
+<p><strong>You need:</strong></p>
+<ul>
+<li>Rust 1.97 or newer (<code>rustup update stable</code>).</li>
+<li>The platform's linker, which <code>dovy</code> calls to produce executables:<ul><li><strong>macOS</strong>: the Xcode command line tools (<code>xcode-select --install</code>).</li><li><strong>Linux</strong>: a C toolchain (<code>cc</code>), for example <code>sudo apt install build-essential</code>.</li><li><strong>Windows</strong>: Visual Studio Build Tools with the "Desktop development with C++" workload (<code>link.exe</code>).</li></ul></li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy.git
+cd dovy
+cargo build                 # the tool is target/debug/dovy (dovy.exe on Windows)</code></pre></div>
+<p>Put it on your <code>PATH</code>, or call it by its path:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">export PATH="$PWD/target/debug:$PATH"
+dovy --version</code></pre></div>
+<p><code>cargo build --release</code> gives a faster compiler in <code>target/release/dovy</code>. The programs it builds are the same either way.</p>
+<p>This builds the language only. The repository's other modules, such as the database (Dovy-DB) and the user interface toolkit (Dovy-UI), are built only when you ask for them, with <code>./build.sh db ui</code>: see <a href="03-building-by-module.html">Building by module</a>.</p>
+<h2 id="2-create-a-project">2. Create a project</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy new hello
+cd hello</code></pre></div>
+<p>This creates:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">hello/
+├── dovy.toml          the manifest: name, version, edition
+├── .gitignore         ignores target/
+└── src/
+    └── main.dovy      fun main() { print("Hello, Dovy") }</code></pre></div>
+<p>Every <code>.dovy</code> file in <code>src/</code> belongs to the package, and the program starts at <code>fun main</code> in <code>src/main.dovy</code>.</p>
+<h2 id="3-build-and-run">3. Build and run</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy run</code></td><td>Builds the project and runs it</td></tr>
+<tr><td><code>dovy build</code></td><td>Builds the project; the executable is <code>target/dev/&lt;name&gt;</code></td></tr>
+<tr><td><code>dovy build -o out/app</code></td><td>Writes the executable somewhere else</td></tr>
+<tr><td><code>dovy check</code></td><td>Type-checks without generating code: the fastest feedback</td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">$ dovy run
+Hello, Dovy
+$ dovy build
+Built /home/ada/hello/target/dev/hello
+$ ./target/dev/hello
+Hello, Dovy</code></pre></div>
+<p>A single file works without a project:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy run shapes.dovy        # builds into a temporary directory and runs it
+dovy build shapes.dovy      # writes ./shapes (shapes.exe on Windows)
+dovy check shapes.dovy</code></pre></div>
+<p>The executable is a native program with no virtual machine and nothing to install next to it.</p>
+<h3 id="errors-and-failures">Errors and failures</h3>
+<p>A compile error points at the exact place and often says how to fix it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: cannot find `Circel`
+  --&gt; shapes.dovy:21:19
+   |
+21 |     let s = Circel(1.0)
+   |             ^^^^^^</code></pre></div>
+<p>A bug found while the program runs, such as an index out of range, an integer overflow or a division by zero, stops the program with a stack trace and exit status 70:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">failure: index out of range
+  at main  shapes.dovy:31</code></pre></div>
+<h2 id="4-targets">4. Targets</h2>
+<p><code>dovy build --target &lt;name&gt;</code> selects a target. The names are <code>macos-arm64</code>, <code>macos-x64</code>, <code>linux-x64</code>, <code>linux-arm64</code>, <code>windows-x64</code>, <code>windows-arm64</code>, <code>linux-x64-musl</code>, <code>linux-arm64-musl</code>, <code>wasm32-wasi</code> and <code>wasm32-web</code>.</p>
+<p><code>dovy targets</code> lists the targets and whether this <code>dovy</code> can build for each. A <code>dovy</code> built from source carries the runtime of the machine it was built on; to cross-compile, build it with the other targets' runtimes, for example <code>DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu cargo build</code>. All six native targets are built and tested in continuous integration.</p>
+<div class="table"><table>
+<tr><th>Build</th><th>Command</th><th>What you get</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td>Dev</td><td><code>dovy build</code></td><td>Cranelift: fast to compile, unoptimized, fully debuggable</td></tr>
+<tr><td>Release</td><td><code>dovy build --release</code></td><td>LLVM: optimized, with <code>--cpu</code>, <code>--pgo</code> and <code>--explain</code> for performance work</td></tr>
+</table></div>
+<h2 id="5-debug">5. Debug</h2>
+<p>Dev builds carry full debug information: DWARF on macOS and Linux, a PDB on Windows. Every variable of the source is kept, so a debugger shows them all.</p>
+<p><strong>From a terminal</strong>, with gdb or lldb:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build shapes.dovy
+gdb ./shapes                # or: lldb ./shapes
+(gdb) break shapes.dovy:24
+(gdb) run
+(gdb) info locals
+total = 0
+s = {variant = Circle, Circle = {radius = 1}}
+(gdb) bt</code></pre></div>
+<p>On Windows, open the executable in Visual Studio or WinDbg; the PDB sits next to it.</p>
+<p><strong>From an editor</strong>: <code>dovy dap</code> speaks the Debug Adapter Protocol on standard input and output. It builds the program named in the <code>launch</code> request, then hands the session to LLVM's <code>lldb-dap</code>, which must be installed. It ships with LLVM's lldb, and with Xcode on macOS, and <code>DOVY_LLDB_DAP</code> points to it if it is not on the <code>PATH</code>. The Dovy extensions for VS Code and IntelliJ start it for you. In another editor, configure its generic DAP support to start <code>dovy dap</code> as the adapter, with a <code>launch</code> request such as:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{
+    "request": "launch",
+    "program": "/home/ada/hello",
+    "cwd": "/home/ada/hello"
+}</code></pre></div>
+<p><code>program</code> may be a project directory or a single <code>.dovy</code> file. Breakpoints, stepping, the call stack and variables work, and strings are shown as text.</p>
+<h2 id="6-a-larger-example">6. A larger example</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+}
+
+fun area(s: Shape): f64 = match s {
+    Circle(r) -&gt; 3.14159 * r * r
+    Rect(w, h) -&gt; w * h
+}
+
+value PortError(text: String) : Error {
+    get message = text
+}
+
+fun parsePort(text: String): Result&lt;Int&gt; {
+    if text == "8080" then return Ok(8080)
+    Err(PortError("not a port: $text"))
+}
+
+fun main() {
+    let shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0)]
+    var total = 0.0
+    for s in shapes {
+        total += area(s)
+    }
+    print("total area: $total")
+
+    let ages = ["ada": 36, "alan": 41]
+    print("ada is ${ages["ada"] ?? 0}")
+    print(parsePort("x").ok() ?? 80)
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy run shapes.dovy
+total area: 9.14159
+ada is 36
+80</code></pre></div>
+<p>More programs, each with its expected output, are in <a href="https://github.com/nassimus26/dovy/tree/main/tests/conformance/run"><code>tests/conformance/run</code></a>: they are the most accurate list of what compiles today.</p>
+<h2 id="7-test-and-format">7. Test and format</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy test                   # runs test blocks, *_test.dovy files and tests/
+dovy test --coverage        # also writes lcov.info
+dovy fmt                    # formats every file in the one style</code></pre></div>
+<h2 id="8-dependencies">8. Dependencies</h2>
+<p>Dependencies come from Git repositories with semver tags, or from a local path, and are pinned in <code>dovy.lock</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add github.com/acme/orm@0.9
+dovy tree</code></pre></div>
+<p>See the <a href="https://github.com/nassimus26/dovy/blob/main/tutorials/10-dependencies.md">dependencies tutorial</a> and the <a href="06-the-dovy-command.html">dovy command reference</a>.</p>
+<h2 id="next">Next</h2>
+<ul>
+<li><a href="https://github.com/nassimus26/dovy/blob/main/tutorials/README.md">Tutorials</a>: fourteen short lessons, from the first program to concurrency and AI.</li>
+<li><a href="06-the-dovy-command.html">The dovy command</a>: every command and the <code>dovy.toml</code> manifest.</li>
+<li><a href="https://github.com/nassimus26/dovy/blob/main/spec/00-tour.md">A tour of Dovy</a>: the whole language in fifteen minutes.</li>
+<li><a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Working on Dovy</a>: the compiler's layout and conventions.</li>
+</ul>
+<nav class="pager"><a href="index.html">All</a><a href="02-memory-model.html">Memory without a garbage collector →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Dependencies" (tutorials/10-dependencies.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: app/src/main.dovy
+import greetings
+
+fun main() {
+    print(greetings.hello("Ada"))
+}

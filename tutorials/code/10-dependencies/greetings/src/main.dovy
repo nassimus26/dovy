@@ -1,0 +1,8 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Dependencies" (tutorials/10-dependencies.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: greetings/src/main.dovy
+// A library: no main, only public functions.
+
+pub fun hello(name: String): String = "Hello, $name, from a dependency"

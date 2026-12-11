@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Concurrency" (tutorials/11-concurrency.md), licensed like the documentation (LICENSE-DOCS).
+
+fun fetchPrice(product: String): Int {
+    sleep(50ms)
+    return product.byteCount * 100
+}
+
+fun slowQuery(): String {
+    sleep(2s)
+    return "finished"
+}
+
+fun main() {
+    let a = async { fetchPrice("book") }
+    let b = async { fetchPrice("lamp shade") }
+    print("both prices: ${await a + await b}")
+
+    let prices = ["pen", "desk", "notebook"].parMap { fetchPrice(it) }
+    print(prices)
+
+    let jobs = Channel<Int>(capacity = 4)
+    let results = Channel<String>(capacity = 4)
+    let producer = async {
+        for i in 1..3 {
+            jobs.send(i)
+        }
+        jobs.close()
+    }
+    let worker = async {
+        for job in jobs {
+            results.send("job $job squared is ${job * job}")
+        }
+        results.close()
+    }
+    for line in results {
+        print(line)
+    }
+
+    print(timeout(100ms) { slowQuery() } ?? "gave up after 100 ms")
+
+    let quiet = Channel<Int>(capacity = 1)
+    select {
+        v from quiet -> print("got $v")
+        after 20ms -> print("nothing arrived")
+    }
+}

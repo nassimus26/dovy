@@ -1,0 +1,832 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The tutorials of `tutorials/` and the guides of `docs/`, and their
+//! pages on the website.
+//!
+//! Every example of a tutorial runs: a program with `main` is run and its
+//! output compared with the `text` block that follows it; a block whose
+//! first line is `// file: project/path` is written into that project
+//! (made with `dovy new` the first time); and a `text` block whose first
+//! line is `project$ dovy ...` runs that command in the project and
+//! compares what it prints. A `kotlin dovy preview` block shows code of
+//! a feature still under development, and is not run.
+//!
+//! The code of each tutorial is kept, runnable, under
+//! `tutorials/code/<tutorial>`, with the licence of the documentation.
+//!
+//! The pages under `site/tutorials` and `site/docs` are generated from
+//! the Markdown. A page that differs fails the test; run
+//! `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials` to write them.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+const GITHUB: &str = "https://github.com/nassimus26/dovy/blob/main/";
+
+// ------------------------------------------------------------ Markdown
+
+#[derive(Debug, Clone)]
+enum Block {
+    Heading(usize, String),
+    Para(String),
+    List(Vec<(String, Vec<String>)>),
+    Quote(String),
+    Table(Vec<Vec<String>>),
+    Code { lang: String, body: String },
+    Rule,
+}
+
+fn parse(md: &str) -> Vec<Block> {
+    let lines: Vec<&str> = md.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(lang) = line.strip_prefix("```") {
+            let mut body = String::new();
+            i += 1;
+            while i < lines.len() && !lines[i].starts_with("```") {
+                body.push_str(lines[i]);
+                body.push('\n');
+                i += 1;
+            }
+            i += 1;
+            out.push(Block::Code { lang: lang.trim().to_string(), body });
+            continue;
+        }
+        if line.trim().is_empty() {
+            i += 1;
+            continue;
+        }
+        if line.trim() == "---" {
+            out.push(Block::Rule);
+            i += 1;
+            continue;
+        }
+        if line.starts_with('#') {
+            let level = line.chars().take_while(|c| *c == '#').count();
+            out.push(Block::Heading(level, line[level..].trim().to_string()));
+            i += 1;
+            continue;
+        }
+        if line.starts_with('|') {
+            let mut rows = Vec::new();
+            while i < lines.len() && lines[i].starts_with('|') {
+                let cells: Vec<String> = lines[i]
+                    .trim()
+                    .trim_matches('|')
+                    .split(" | ")
+                    .map(|c| c.trim().trim_matches('|').trim().to_string())
+                    .collect();
+                if !cells.iter().all(|c| c.chars().all(|ch| ch == '-' || ch == ':')) {
+                    rows.push(cells);
+                }
+                i += 1;
+            }
+            out.push(Block::Table(rows));
+            continue;
+        }
+        if line.starts_with("- ") {
+            let mut items: Vec<(String, Vec<String>)> = Vec::new();
+            while i < lines.len() && (lines[i].starts_with("- ") || lines[i].starts_with("  ")) {
+                if let Some(item) = lines[i].strip_prefix("- ") {
+                    items.push((item.to_string(), Vec::new()));
+                } else if let Some(last) = items.last_mut() {
+                    match lines[i].trim_start().strip_prefix("- ") {
+                        Some(sub) => last.1.push(sub.to_string()),
+                        None => {
+                            let text = last.1.last_mut().unwrap_or(&mut last.0);
+                            text.push(' ');
+                            text.push_str(lines[i].trim());
+                        }
+                    }
+                }
+                i += 1;
+            }
+            out.push(Block::List(items));
+            continue;
+        }
+        let quote = line.starts_with("> ");
+        let mut text = String::new();
+        while i < lines.len() {
+            let l = lines[i];
+            if l.trim().is_empty() || l.starts_with("```") || l.starts_with('#') || l.starts_with('|') {
+                break;
+            }
+            if !quote && (l.starts_with("- ") || l.starts_with("> ")) && !text.is_empty() {
+                break;
+            }
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(l.strip_prefix("> ").unwrap_or(l).trim());
+            i += 1;
+        }
+        out.push(if quote { Block::Quote(text) } else { Block::Para(text) });
+    }
+    out
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// A link of the Markdown as the website serves it: another page of the
+/// same directory becomes its page, anything else in the repository its
+/// file on GitHub.
+fn href(target: &str, dir: &str) -> String {
+    if target.starts_with("http") || target.starts_with('#') || target.starts_with("mailto:") {
+        return target.to_string();
+    }
+    let (path, anchor) = match target.split_once('#') {
+        Some((p, a)) => (p, format!("#{a}")),
+        None => (target, String::new()),
+    };
+    if !path.contains('/') && path.ends_with(".md") {
+        return format!("{}.html{anchor}", path.trim_end_matches(".md"));
+    }
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for seg in path.split('/') {
+        match seg {
+            ".." => {
+                parts.pop();
+            }
+            "." | "" => {}
+            s => parts.push(s),
+        }
+    }
+    let joined = parts.join("/");
+    let kind = if Path::new(&repo().join(&joined)).is_dir() { "tree" } else { "blob" };
+    format!("{}{joined}{anchor}", GITHUB.replace("/blob/", &format!("/{kind}/")))
+}
+
+fn inline(s: &str, dir: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let find = |from: usize, pat: &str| -> Option<usize> {
+        let rest: String = chars[from..].iter().collect();
+        rest.find(pat).map(|b| from + rest[..b].chars().count())
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '`'
+            && let Some(end) = find(i + 1, "`")
+        {
+            let code: String = chars[i + 1..end].iter().collect();
+            out.push_str(&format!("<code>{}</code>", esc(&code)));
+            i = end + 1;
+            continue;
+        }
+        if c == '*'
+            && chars.get(i + 1) == Some(&'*')
+            && let Some(end) = find(i + 2, "**")
+        {
+            let inner: String = chars[i + 2..end].iter().collect();
+            out.push_str(&format!("<strong>{}</strong>", inline(&inner, dir)));
+            i = end + 2;
+            continue;
+        }
+        if c == '['
+            && let Some(mid) = find(i + 1, "](")
+            && let Some(end) = find(mid + 2, ")")
+        {
+            let text: String = chars[i + 1..mid].iter().collect();
+            let target: String = chars[mid + 2..end].iter().collect();
+            out.push_str(&format!("<a href=\"{}\">{}</a>", esc(&href(&target, dir)), inline(&text, dir)));
+            i = end + 1;
+            continue;
+        }
+        out.push_str(&esc(&c.to_string()));
+        i += 1;
+    }
+    out
+}
+
+fn slug(text: &str) -> String {
+    let mut s = String::new();
+    for c in text.to_lowercase().chars() {
+        if c.is_alphanumeric() {
+            s.push(c);
+        } else if (c == ' ' || c == '-') && !s.ends_with('-') {
+            s.push('-');
+        }
+    }
+    s.trim_matches('-').to_string()
+}
+
+/// The file a block names on its first line, and the block without it.
+fn named(body: &str) -> (Option<String>, String) {
+    let first = body.lines().next().unwrap_or("");
+    for prefix in ["// file: ", "# file: "] {
+        if let Some(path) = first.strip_prefix(prefix) {
+            let rest = body.split_once('\n').map(|(_, r)| r).unwrap_or("");
+            return (Some(path.trim().to_string()), rest.to_string());
+        }
+    }
+    (None, body.to_string())
+}
+
+/// `project$ dovy run`: the project and the command.
+fn command(line: &str) -> Option<(String, String)> {
+    let (project, cmd) = line.split_once("$ ")?;
+    (!project.is_empty() && !project.contains(' ') && cmd.starts_with("dovy "))
+        .then(|| (project.to_string(), cmd.to_string()))
+}
+
+fn standalone(lang: &str, body: &str) -> bool {
+    lang == "kotlin dovy" && named(body).0.is_none() && body.contains("fun main")
+}
+
+fn render(blocks: &[Block], dir: &str) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < blocks.len() {
+        match &blocks[i] {
+            Block::Heading(1, _) => {}
+            Block::Heading(level, text) => {
+                out.push_str(&format!("<h{level} id=\"{}\">{}</h{level}>\n", slug(text), inline(text, dir)));
+            }
+            Block::Para(text) => {
+                let class = if text.starts_with("**Level ") { " class=\"lead\"" } else { "" };
+                out.push_str(&format!("<p{class}>{}</p>\n", inline(text, dir)));
+            }
+            Block::Quote(text) => out.push_str(&format!("<div class=\"note\">{}</div>\n", inline(text, dir))),
+            Block::List(items) => {
+                out.push_str("<ul>\n");
+                for (item, subs) in items {
+                    out.push_str(&format!("<li>{}", inline(item, dir)));
+                    if !subs.is_empty() {
+                        out.push_str("<ul>");
+                        for sub in subs {
+                            out.push_str(&format!("<li>{}</li>", inline(sub, dir)));
+                        }
+                        out.push_str("</ul>");
+                    }
+                    out.push_str("</li>\n");
+                }
+                out.push_str("</ul>\n");
+            }
+            Block::Table(rows) => {
+                out.push_str("<div class=\"table\"><table>\n");
+                for (r, row) in rows.iter().enumerate() {
+                    let tag = if r == 0 { "th" } else { "td" };
+                    out.push_str("<tr>");
+                    for cell in row {
+                        out.push_str(&format!("<{tag}>{}</{tag}>", inline(cell, dir)));
+                    }
+                    out.push_str("</tr>\n");
+                }
+                out.push_str("</table></div>\n");
+            }
+            Block::Rule => {}
+            Block::Code { lang, body } => {
+                let (file, code) = named(body);
+                let class = match lang.as_str() {
+                    "kotlin dovy" | "dovy" | "kotlin dovy preview" => "dovy",
+                    "bash" | "sh" | "toml" => "sh",
+                    _ => "",
+                };
+                let first = code.lines().next().unwrap_or("");
+                if lang == "text"
+                    && let Some((project, cmd)) = command(first)
+                {
+                    let rest = code.split_once('\n').map(|(_, r)| r).unwrap_or("");
+                    out.push_str(&format!(
+                            "<div class=\"code-card\"><div class=\"code-out\"><span class=\"prompt\">{} $ {}</span>\n{}</div></div>\n",
+                            esc(&project),
+                            esc(&cmd),
+                            esc(rest.trim_end())
+                        ));
+                    i += 1;
+                    continue;
+                }
+                let head = match (&file, class) {
+                    (Some(f), _) => f.clone(),
+                    (None, "dovy") => "example.dovy".to_string(),
+                    (None, "sh") if lang == "toml" => "dovy.toml".to_string(),
+                    (None, "sh") => "terminal".to_string(),
+                    _ => "output".to_string(),
+                };
+                out.push_str("<div class=\"code-card\">");
+                out.push_str(&format!(
+                    "<div class=\"code-head\"><span></span><span></span><span></span><em>{}</em></div>",
+                    esc(&head)
+                ));
+                out.push_str(&format!("<pre><code class=\"{class}\">{}</code></pre>", esc(code.trim_end())));
+                if standalone(lang, body)
+                    && let Some(Block::Code { lang: l, body: output }) = blocks.get(i + 1)
+                    && l == "text"
+                    && command(output.lines().next().unwrap_or("")).is_none()
+                {
+                    out.push_str(&format!(
+                        "<div class=\"code-out\"><span class=\"prompt\">$ dovy run</span>\n{}</div>",
+                        esc(output.trim_end())
+                    ));
+                    i += 1;
+                }
+                out.push_str("</div>\n");
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn title(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Heading(1, t) => Some(t.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// The licence line, which the page's footer carries instead.
+fn without_licence(blocks: Vec<Block>) -> Vec<Block> {
+    blocks.into_iter().filter(|b| !matches!(b, Block::Para(t) if t.starts_with("This document is licensed"))).collect()
+}
+
+// ------------------------------------------------------------ pages
+
+struct Page {
+    file: String,
+    title: String,
+    lead: String,
+    body: String,
+}
+
+const SITE: &str = "https://dovy.cc/";
+
+/// Markdown as plain text, for descriptions: no marks, links as their text.
+fn plain(md: &str) -> String {
+    let mut out = String::new();
+    let mut rest = md;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        match (rest[open..].find("]("), rest[open..].find(')')) {
+            (Some(mid), Some(end)) if mid < end => {
+                out.push_str(&rest[open + 1..open + mid]);
+                rest = &rest[open + end + 1..];
+            }
+            _ => {
+                out.push('[');
+                rest = &rest[open + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    let text = out.replace("**", "").replace('`', "");
+    if text.chars().count() > 300 {
+        let cut: String = text.chars().take(297).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        text
+    }
+}
+
+fn attr(s: &str) -> String {
+    esc(s).replace('"', "&quot;")
+}
+
+fn json(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('<', "\\u003c")
+}
+
+/// What search engines read about a page: its address, description and
+/// kind, as meta tags and as schema.org data.
+struct Seo<'a> {
+    path: &'a str,
+    description: &'a str,
+    /// `TechArticle` for a page, `CollectionPage` for an index.
+    kind: &'a str,
+    /// The tutorial's level, for its schema.org `educationalLevel`.
+    level: Option<&'a str>,
+}
+
+fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> String {
+    let (tut, doc) =
+        if section == "tutorials" { (" aria-current=\"page\"", "") } else { ("", " aria-current=\"page\"") };
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · Dovy {section_name}</title>
+<meta name="description" content="{description}">
+<link rel="canonical" href="{url}">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="{title} · Dovy {section_name}">
+<meta property="og:description" content="{description}">
+<meta property="og:url" content="{url}">
+<meta property="og:image" content="{site}img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{ld}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html"{doc}>Documentation</a>
+      <a href="../tutorials/index.html"{tut}>Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>{title}</h1>
+{content}{pager}</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
+"#,
+        title = esc(title),
+        section_name = if section == "tutorials" { "tutorials" } else { "documentation" },
+        description = attr(seo.description),
+        url = format!("{SITE}{}", seo.path),
+        site = SITE,
+        ld = ld(section, title, seo),
+    )
+}
+
+/// The page as schema.org data: the article or collection, and its place
+/// in the site for breadcrumbs.
+fn ld(section: &str, title: &str, seo: &Seo) -> String {
+    let (name, index) = if section == "tutorials" {
+        ("Tutorials", "tutorials/index.html")
+    } else {
+        ("Documentation", "docs/index.html")
+    };
+    let level = seo.level.map(|l| format!(",\n  \"educationalLevel\": \"{}\"", json(l))).unwrap_or_default();
+    let mut crumbs = format!(
+        "{{\"@type\": \"ListItem\", \"position\": 1, \"name\": \"Dovy\", \"item\": \"{SITE}\"}}, \
+         {{\"@type\": \"ListItem\", \"position\": 2, \"name\": \"{name}\", \"item\": \"{SITE}{index}\"}}"
+    );
+    if seo.kind != "CollectionPage" {
+        crumbs.push_str(&format!(
+            ", {{\"@type\": \"ListItem\", \"position\": 3, \"name\": \"{}\", \"item\": \"{SITE}{}\"}}",
+            json(title),
+            seo.path
+        ));
+    }
+    format!(
+        "{{\n  \"@context\": \"https://schema.org\",\n  \"@graph\": [{{\n  \"@type\": \"{kind}\",\n  \"headline\": \"{t}\",\n  \
+         \"description\": \"{d}\",\n  \"url\": \"{SITE}{path}\",\n  \"inLanguage\": \"en\",\n  \
+         \"author\": {{\"@type\": \"Person\", \"name\": \"Nassim MOUALEK\"}},\n  \
+         \"license\": \"https://creativecommons.org/licenses/by-nc-sa/4.0/\",\n  \
+         \"about\": {{\"@type\": \"ComputerLanguage\", \"name\": \"Dovy\", \"url\": \"{SITE}\"}}{level}\n  }}, {{\n  \
+         \"@type\": \"BreadcrumbList\",\n  \"itemListElement\": [{crumbs}]\n  }}]\n}}",
+        kind = seo.kind,
+        t = json(title),
+        d = json(seo.description),
+        path = seo.path,
+    )
+}
+
+/// The pages of a directory of Markdown, in file order.
+fn pages(dir: &str) -> Vec<Page> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(repo().join(dir))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md") && !p.ends_with("README.md"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|f| {
+            let md = std::fs::read_to_string(f).unwrap();
+            let blocks = without_licence(parse(&md));
+            let lead = blocks
+                .iter()
+                .find_map(|b| match b {
+                    Block::Para(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            Page {
+                file: f.file_stem().unwrap().to_string_lossy().to_string(),
+                title: title(&blocks),
+                lead,
+                body: render(&blocks, dir),
+            }
+        })
+        .collect()
+}
+
+fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, String)> {
+    let pages = pages(dir);
+    let served = if section == "tutorials" { "tutorials" } else { "docs" };
+    let mut out = Vec::new();
+    let mut list = String::from("<ol class=\"toc\">\n");
+    for (i, p) in pages.iter().enumerate() {
+        let mut pager = String::from("<nav class=\"pager\">");
+        if i > 0 {
+            let prev = &pages[i - 1];
+            pager.push_str(&format!("<a href=\"{}.html\">← {}</a>", prev.file, esc(&prev.title)));
+        }
+        pager.push_str("<a href=\"index.html\">All</a>");
+        if let Some(next) = pages.get(i + 1) {
+            pager.push_str(&format!("<a href=\"{}.html\">{} →</a>", next.file, esc(&next.title)));
+        }
+        pager.push_str("</nav>\n");
+        let path = format!("{served}/{}.html", p.file);
+        let description = plain(&p.lead);
+        let level = ["Beginner", "Intermediate", "Advanced"].into_iter().find(|l| p.lead.contains(&format!("· {l}.")));
+        let seo = Seo { path: &path, description: &description, kind: "TechArticle", level };
+        out.push((format!("{}.html", p.file), page(section, &p.title, &p.body, &pager, &seo)));
+        list.push_str(&format!(
+            "<li><a href=\"{}.html\">{}</a><span>{}</span></li>\n",
+            p.file,
+            esc(&p.title),
+            inline(&p.lead, dir)
+        ));
+    }
+    list.push_str("</ol>\n");
+    let path = format!("{served}/index.html");
+    let mut description = String::new();
+    let mut in_tag = false;
+    for c in intro.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => description.push(c),
+            _ => {}
+        }
+    }
+    let seo = Seo { path: &path, description: &description, kind: "CollectionPage", level: None };
+    out.push((
+        "index.html".to_string(),
+        page(section, heading, &format!("<p class=\"lead\">{intro}</p>\n{list}"), "", &seo),
+    ));
+    out
+}
+
+fn generated() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, text) in site(
+        "tutorials",
+        "tutorials",
+        "Tutorials",
+        "Learn Dovy step by step: fourteen short lessons, from your first program to concurrency, multithreading, AI and user interfaces. \
+         Every example on these pages is run against the compiler by its test suite, and their code is in \
+         <a href=\"https://github.com/nassimus26/dovy/tree/main/tutorials\">tutorials/</a> on GitHub.",
+    ) {
+        out.push((format!("site/tutorials/{name}"), text));
+    }
+    let docs = site(
+        "docs",
+        "docs",
+        "Documentation",
+        "Guides and references for working with Dovy today. The full language \
+         <a href=\"https://github.com/nassimus26/dovy/blob/main/SPEC.md\">specification</a> is on GitHub.",
+    );
+    for (name, text) in docs {
+        out.push((format!("site/docs/{name}"), text));
+    }
+    // The sitemap: the home page, then every generated page.
+    let mut map = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
+         <url><loc>https://dovy.cc/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>\n",
+    );
+    for (path, _) in &out {
+        let served = path.trim_start_matches("site/");
+        let priority = if served.ends_with("index.html") { "0.9" } else { "0.7" };
+        map.push_str(&format!(
+            "<url><loc>{SITE}{served}</loc><changefreq>weekly</changefreq><priority>{priority}</priority></url>\n"
+        ));
+    }
+    map.push_str("</urlset>\n");
+    out.push(("site/sitemap.xml".to_string(), map));
+    out
+}
+
+#[test]
+fn the_site_pages_are_generated_from_the_markdown() {
+    let root = repo();
+    let bless = std::env::var_os("DOVY_BLESS").is_some();
+    let mut stale = Vec::new();
+    for (path, text) in generated() {
+        let file = root.join(&path);
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+            if bless {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, &text).unwrap();
+            } else {
+                stale.push(path);
+            }
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "out of date with the Markdown: {stale:?}; run `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`"
+    );
+}
+
+// ------------------------------------------------------------ examples
+
+fn dovy(dir: &Path, args: &[&str]) -> String {
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(dir).env("NO_COLOR", "1").output().unwrap();
+    let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() && !args.contains(&"test") {
+        panic!("`dovy {}` in {} failed:\n{text}", args.join(" "), dir.display());
+    }
+    text
+}
+
+/// Output compared line by line, without trailing spaces or empty lines,
+/// and with test durations left out.
+fn lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| {
+            let l = l.trim_end();
+            match l.find("; ").filter(|_| l.starts_with("test result:")) {
+                Some(at) => l[..at].to_string(),
+                None => l.to_string(),
+            }
+        })
+        .filter(|l| !l.is_empty() && !l.starts_with("warning:") && !l.starts_with("Created "))
+        .collect()
+}
+
+/// A tutorial's code as it is kept under `tutorials/code`, with the
+/// licence of the documentation.
+fn with_header(path: &str, text: &str, title: &str, stem: &str) -> String {
+    let c = if path.ends_with(".toml") { "#" } else { "//" };
+    format!(
+        "{c} Copyright (c) 2026 Nassim MOUALEK\n{c} SPDX-License-Identifier: CC-BY-NC-SA-4.0\n\
+         {c} From the tutorial \"{title}\" (tutorials/{stem}.md), licensed like the documentation (LICENSE-DOCS).\n\n{text}"
+    )
+}
+
+fn files_under(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if name != "target" && !name.starts_with('.') {
+                files_under(&path, base, out);
+            }
+        } else if name != "dovy.lock" && !name.starts_with('.') {
+            let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            out.push((rel, std::fs::read_to_string(&path).unwrap()));
+        }
+    }
+}
+
+/// Checks `tutorials/code/<tutorial>` against the code the tutorial ran,
+/// or writes it with `DOVY_BLESS=1`.
+fn keep_code(stem: &str, title: &str, mut code: Vec<(String, String)>) {
+    let dir = repo().join("tutorials/code").join(stem);
+    code.sort();
+    let want: Vec<(String, String)> = code.iter().map(|(p, t)| (p.clone(), with_header(p, t, title, stem))).collect();
+    let mut have = Vec::new();
+    files_under(&dir, &dir, &mut have);
+    have.sort();
+    if have == want {
+        return;
+    }
+    if std::env::var_os("DOVY_BLESS").is_some() {
+        let _ = std::fs::remove_dir_all(&dir);
+        for (p, t) in &want {
+            let f = dir.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, t).unwrap();
+        }
+        return;
+    }
+    panic!(
+        "tutorials/code/{stem} is out of date with the tutorial; run `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`"
+    );
+}
+
+fn run_tutorial(file: &Path) {
+    let md = std::fs::read_to_string(file).unwrap();
+    let blocks = parse(&md);
+    let work = tempfile::tempdir().unwrap();
+    let mut examples = 0;
+    let mut code: Vec<(String, String)> = Vec::new();
+    let mut projects: Vec<String> = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let Block::Code { lang, body } = b else { continue };
+        let first = body.lines().next().unwrap_or("");
+        if let (Some(path), true) = (named(body).0, lang == "kotlin dovy" || lang == "toml") {
+            let project = path.split('/').next().unwrap();
+            if !work.path().join(project).exists() {
+                dovy(work.path(), &["new", project]);
+                projects.push(project.to_string());
+            }
+            let target = work.path().join(&path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, body).unwrap();
+        } else if let (Some((project, cmd)), "text") = (command(first), lang.as_str()) {
+            let args: Vec<&str> = cmd.split_whitespace().skip(1).collect();
+            let got = dovy(&work.path().join(&project), &args);
+            let want = body.split_once('\n').map(|(_, r)| r).unwrap_or("");
+            assert_eq!(lines(&got), lines(want), "{}: `{project}$ {cmd}`", file.display());
+            examples += 1;
+        } else if standalone(lang, body) {
+            let src = work.path().join(format!("example{i}.dovy"));
+            std::fs::write(&src, body).unwrap();
+            code.push((format!("example{}.dovy", code.len() + 1), body.clone()));
+            let got = dovy(work.path(), &["run", src.to_str().unwrap()]);
+            if let Some(Block::Code { lang: l, body: want }) = blocks.get(i + 1)
+                && l == "text"
+            {
+                assert_eq!(lines(&got), lines(want), "{}: the example at block {i}", file.display());
+            }
+            examples += 1;
+        }
+    }
+    // A page about what is not compiled yet shows its examples as
+    // previews (`kotlin dovy preview`), which are not run.
+    let previews = blocks.iter().any(|b| matches!(b, Block::Code { lang, .. } if lang == "kotlin dovy preview"));
+    assert!(examples > 0 || previews, "{} has no example that runs", file.display());
+    for p in &projects {
+        let mut files = Vec::new();
+        files_under(&work.path().join(p), work.path(), &mut files);
+        code.extend(files);
+    }
+    let stem = file.file_stem().unwrap().to_string_lossy().to_string();
+    if !code.is_empty() {
+        keep_code(&stem, &title(&blocks), code);
+    }
+}
+
+#[test]
+fn every_tutorial_example_runs_as_shown() {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(repo().join("tutorials"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md") && !p.ends_with("README.md"))
+        .collect();
+    files.sort();
+    assert!(files.len() >= 10, "{} tutorials", files.len());
+    let only = std::env::var("DOVY_TUTORIAL_ONLY").ok();
+    for f in &files {
+        if only.as_deref().is_some_and(|o| !f.to_string_lossy().contains(o)) {
+            continue;
+        }
+        run_tutorial(f);
+    }
+}
+
+fn unescape(html: &str) -> String {
+    html.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+}
+
+/// The service on the home page runs and prints what the page shows.
+#[test]
+fn the_home_page_service_runs_as_shown() {
+    let html = std::fs::read_to_string(repo().join("site/index.html")).unwrap();
+    let card = &html[html.find("<em>todo.dovy</em>").expect("todo.dovy card")..];
+    let code = &card[card.find("<code class=\"dovy\">").unwrap() + "<code class=\"dovy\">".len()..];
+    let code = unescape(&code[..code.find("</code>").unwrap()]);
+    let out = &card[card.find("$ dovy run todo.dovy</span>").unwrap() + "$ dovy run todo.dovy</span>".len()..];
+    let shown = unescape(&out[..out.find("</div>").unwrap()]);
+    let dir = std::env::temp_dir().join(format!("dovy-home-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("todo.dovy"), code).unwrap();
+    let got = dovy(&dir, &["run", "todo.dovy"]);
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(lines(&got), lines(&shown));
+}

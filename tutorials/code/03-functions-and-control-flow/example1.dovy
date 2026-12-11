@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Functions and control flow" (tutorials/03-functions-and-control-flow.md), licensed like the documentation (LICENSE-DOCS).
+
+fun area(width: f64, height: f64): f64 = width * height
+
+fun greet(name: String, greeting: String = "Hello"): String = "$greeting, $name!"
+
+fun grade(score: Int): String {
+    if score >= 90 {
+        return "A"
+    } else if score >= 70 {
+        return "B"
+    }
+    return "C"
+}
+
+fun sign(n: Int): String = if n > 0 { "positive" } else if n < 0 { "negative" } else { "zero" }
+
+fun main() {
+    print(area(3.0, 4.5))
+    print(greet("Ada"))
+    print(greet("Linus", greeting = "Welcome"))
+    print("${grade(95)} ${grade(72)} ${grade(10)}")
+    print(sign(-4))
+
+    var total = 0
+    for i in 1..5 {
+        total += i
+    }
+    print("1 + 2 + 3 + 4 + 5 = $total")
+
+    for i in 0..<3 {
+        print("round $i")
+    }
+
+    var n = 27
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    print("27 reaches 1 in $steps steps")
+
+    let label = match steps % 3 {
+        0 -> "fizz"
+        1 -> "buzz"
+        _ -> "fizzbuzz"
+    }
+    print(label)
+}

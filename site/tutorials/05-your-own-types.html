@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your own types · Dovy tutorials</title>
+<meta name="description" content="Level 5 · Intermediate. Values, classes and enums: the three ways to define a type, and when to use each.">
+<link rel="canonical" href="https://dovy.cc/tutorials/05-your-own-types.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Your own types · Dovy tutorials">
+<meta property="og:description" content="Level 5 · Intermediate. Values, classes and enums: the three ways to define a type, and when to use each.">
+<meta property="og:url" content="https://dovy.cc/tutorials/05-your-own-types.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Your own types",
+  "description": "Level 5 · Intermediate. Values, classes and enums: the three ways to define a type, and when to use each.",
+  "url": "https://dovy.cc/tutorials/05-your-own-types.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Intermediate"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Your own types", "item": "https://dovy.cc/tutorials/05-your-own-types.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Your own types</h1>
+<p class="lead"><strong>Level 5 · Intermediate.</strong> Values, classes and enums: the three ways to define a type, and when to use each.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(x: f64, y: f64) {
+    pub fun plus(other: Point): Point = Point(x + other.x, y + other.y)
+    pub get length: f64 = (x * x + y * y).sqrt()
+}
+
+class Account(pub let owner: String) {
+    pub var balance: Int = 0
+
+    pub fun deposit(amount: Int) {
+        balance += amount
+    }
+}
+
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+    Dot
+}
+
+fun area(shape: Shape): f64 = match shape {
+    Circle(r) -&gt; 3.14159 * r * r
+    Rect(w, h) -&gt; w * h
+    Dot -&gt; 0.0
+}
+
+enum Level {
+    Low
+    Medium
+    High
+}
+
+fun main() {
+    var p = Point(3.0, 4.0)
+    var q = p
+    q.x = 10.0
+    print("p = $p, q = $q, |p| = ${p.length}")
+    print(p.plus(Point(1.0, 1.0)))
+    print(p == Point(3.0, 4.0))
+
+    let a = Account("Ada")
+    let b = a
+    b.deposit(50)
+    a.deposit(25)
+    print("${a.owner} has ${a.balance}")
+
+    let shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0), Shape.Dot]
+    for s in shapes {
+        print("$s has area ${area(s)}")
+    }
+    let level = Level.Medium
+    print(match level {
+        Low -&gt; "relax"
+        Medium -&gt; "watch"
+        High -&gt; "act"
+    })
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+p = Point(x=3, y=4), q = Point(x=10, y=4), |p| = 5
+Point(x=4, y=5)
+true
+Ada has 75
+Circle(radius=1) has area 3.14159
+Rect(width=2, height=3) has area 6
+Dot has area 0
+watch</div></div>
+<h2 id="value-data-without-identity"><code>value</code>: data without identity</h2>
+<p><code>value Point(x: f64, y: f64)</code> declares a type whose header is its constructor: <code>Point(3.0, 4.0)</code>. A value is copied when it is assigned, so changing <code>q</code> leaves <code>p</code> alone. Two values are equal when their fields are (<code>==</code> is generated), and <code>print</code> shows their fields. Use a value for anything that is just data: a point, a price, a date, a row.</p>
+<h2 id="class-objects-with-identity"><code>class</code>: objects with identity</h2>
+<p>A <code>class</code> is shared by reference: <code>a</code> and <code>b</code> above are the same account, so both deposits land in it. Use a class for something that lives and changes over time: a connection, a cache, a game character.</p>
+<h2 id="members">Members</h2>
+<ul>
+<li>Members are private to the type unless marked <code>pub</code>. <code>pub let owner</code> can be read from outside; <code>pub var balance</code> can be read and changed.</li>
+<li><code>pub fun</code> declares a method; inside it, fields are used by their names.</li>
+<li><code>pub get length: f64 = ...</code> is a computed property, read like a field: <code>p.length</code>.</li>
+</ul>
+<h2 id="enums-with-data">Enums with data</h2>
+<p>An <code>enum</code> lists the forms a value can take, and each form may carry its own fields. <code>match</code> takes it apart: <code>Circle(r)</code> binds the radius to <code>r</code>. The compiler checks that every form is handled, so adding <code>Triangle</code> later makes every <code>match</code> that forgets it an error, instead of a bug found in production.</p>
+<p>An enum without fields, such as <code>Level</code>, is a simple list of choices.</p>
+<h2 id="try-it">Try it</h2>
+<p>Add a <code>Triangle(base: f64, height: f64)</code> form to <code>Shape</code>. Build: the compiler shows you the <code>match</code> to complete.</p>
+<p>Previous: <a href="04-collections.html">Collections</a> · Next: <a href="06-traits-and-generics.html">Traits and generics</a>.</p>
+<nav class="pager"><a href="04-collections.html">← Collections</a><a href="index.html">All</a><a href="06-traits-and-generics.html">Traits and generics →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

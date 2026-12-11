@@ -234,7 +234,7 @@ Results are collected with `toList`, `toSet`, `toMap`, `groupBy`, `partition`, `
 
 A `seq` block's error type is the join of the errors its `?` meets. When a failure ends a sequence, the elements already delivered stay delivered: a consumer that read three items before a read error has those three and then the `Err`.
 
-**Status:** `Seq<T, E = Never>` is in the prelude, written in Dovy (`seq.dovy`): `next()`, `close()`, `map`, `filter`, `flatMap`, `tryMap` (on a `Seq<T>` it gives the lambda's error type), `mapError`, `take`, `takeWhile`, `drop`, `dropWhile`, `zip`, `concat`, `chunked`, `scan`, `onEach`, `onEnd`, `pipe`; the terminals `toList`, `fold`, `first`, `forEach` and `countAll` give the value on a `Seq<T>` and a `Result` on a `Seq<T, E>`; `for` reads a sequence, and an error of it fails the loop. Sources: `list.lazy()`, `channel.seq()`, `Seq.of`, `Seq.empty`, `Seq.generate`, `Seq.iterate`, `Seq.pulling(source, finish)`, and `Seq.produce { out -> }` and `Seq.tryProduce` for producers written as loops, run in a task that parks until the consumer pulls and is cancelled when the sequence is closed early. A source is let go of once when the sequence ends, fails or is closed, which `take` does (`run/seq.dovy`). `seq { ... }` blocks with `yield` produce sequences ([8.6](08-control-flow.md#86-sequences-and-yield)). Not yet: `Join` of different error types (stages keep the upstream's error type, or lift a `Seq<T>`), `for x in s?`, the concurrent stages of 28.7, `Broadcast` and `Signal`, I/O sources, and fusion without allocation.
+**Status:** `Seq<T, E = Never>` is in the prelude, written in Dovy (`seq.dovy`): `next()`, `close()`, `map`, `filter`, `flatMap`, `tryMap` (on a `Seq<T>` it gives the lambda's error type), `mapError`, `take`, `takeWhile`, `drop`, `dropWhile`, `zip`, `concat`, `chunked`, `scan`, `onEach`, `onEnd`, `pipe`; the terminals `toList`, `fold`, `first`, `forEach` and `countAll` give the value on a `Seq<T>` and a `Result` on a `Seq<T, E>`; `for` reads a sequence, and an error of it fails the loop. Sources: `list.lazy()`, `channel.seq()`, `Seq.of`, `Seq.empty`, `Seq.generate`, `Seq.iterate`, `Seq.pulling(source, finish)`, and `Seq.produce { out -> }` and `Seq.tryProduce` for producers written as loops, run in a task that parks until the consumer pulls and is cancelled when the sequence is closed early. A source is let go of once when the sequence ends, fails or is closed, which `take` does (`run/seq.dovy`). `seq { ... }` blocks with `yield` produce sequences ([8.6](08-control-flow.md#86-sequences-and-yield)). Not yet: `Join` of different error types (stages keep the upstream's error type, or lift a `Seq<T>`), `for x in s?`, and fusion without allocation. I/O sources are in [28.10](#2810-io-streams).
 
 ## 28.7 Concurrent stages
 
@@ -261,6 +261,8 @@ fun enrich(ids: Seq<Int>, api: CrmApi): Seq<Customer, CrmError> =
 
 A failure in any stage cancels the other stages and reaches the consumer as an `Err` of the sequence's error type (28.6). `tryMapConcurrent(n) { f }` on a `Seq<T, E>` with `f` returning `Result<U, F>` gives a `Seq<U, Join<E, F>>`.
 
+**Status:** `buffer(n)`, `mapConcurrent(n) { }`, `mapUnordered(n) { }` (the lambda written as for `async`, safe to share), `merge(other)`, `batch(size, maxWait)` and `timeout(d)` on a `Seq<T>` (ending with a `Timeout` error) are in the prelude: their tasks pull the upstream, are connected to the consumer by bounded channels, and are cancelled when the sequence is closed; a failure in a stage fails the consumer (`run/seq_concurrent.dovy`). Not yet: the `try` forms, `combineLatest`, `windowed(duration)`, `throttle`, `debounce`, `sample`, `timeout` on a `Seq<T, E>`, and `Seq.retrying`.
+
 **Retrying.** A `Seq` is single pass, so a retry needs a way to make the source again: `Seq.retrying(policy, resume = Restart) { makeSource() }` calls the factory for each attempt and gives up with the last error, with the same error type. `resume` says what happens to elements already delivered before a failure: `Restart` delivers the new attempt from its beginning, so they may come twice, and says so in its name; `SkipDelivered` drops as many elements as were delivered, for a source that replays in the same order; `Resume(token)` asks the factory to continue from a position the source supplies (a Kafka offset, a cursor). A source that cannot be made again (a socket accepted once) has no factory, so it cannot be retried, which the type shows.
 
 ## 28.8 Push-based streams: events, state and subscriptions
@@ -283,6 +285,8 @@ for u in user.changes() { render(u) }
 - **`Broadcast<T>`** delivers every value to every current subscriber. Each subscriber has its own buffer and an overflow policy: `Wait` (the sender parks, which is backpressure), `DropOldest`, `DropNewest` or `Fail`.
 - **`Signal<T>`** holds a current value. `changes()` yields the current value and then every change, skipping intermediate values a slow reader missed. Signals derived with `map` and `combine` update when their inputs change.
 - **`@On` events** of [chapter 24](24-conveniences.md#249-events) are built on `Broadcast`.
+
+**Status:** `Broadcast<T>(buffer, overflow)` with `send`, `subscribe()`, `subscribers` and `close`, the four `Overflow` policies (`Wait` parks the sender, `Fail` fails the subscriber at its next read), and `Signal<T>` with `value`, `set`, `update`, `changes()` and `close` are in the prelude (`run/seq_push.dovy`). Not yet: signals derived with `map` and `combine`, and `@On` events built on `Broadcast`.
 
 ## 28.9 Parallel pipelines
 
@@ -326,6 +330,8 @@ input.chunks()                                    // Seq<Bytes, IoError>, no cop
 | Messaging | Channels ([chapter 11](11-concurrency.md#117-channels)) are `Seq`s; queue and log clients in packages expose the same form |
 
 `pipe` applies any function from `Seq<A>` to `Seq<B>`, so codecs and user-defined stages compose like built-in operators.
+
+**Status:** `File` has `chunks(max)`: `Seq<Bytes, IoError>` and `lines()`: `Seq<String, IoError>`, and `TcpStream` has `chunks(max)`: `Seq<Bytes, NetError>`; closing the sequence leaves the file or stream open. `decodeUtf8()` on a `Seq<Bytes, E>` puts characters cut by chunk boundaries back together and reads bytes that start no character as U+FFFD (a character cut off by the end as one); `encodeUtf8()` and `lines()` on a `Seq<String, E>` (lines across pieces, without `\n` or `\r\n`) are in the prelude. `writeTo(file)` (imported from `fs`) writes a `Seq<Bytes>` or `Seq<String>`, with no error or `IoError`, and closes the sequence when a write fails (`run/io_streams.dovy`, `run/io_streams_socket.dovy`). Not yet: `Reader` and `Writer` traits, so `writeTo` takes only a `File`, `Join` for other error types, the compression codecs and `Codec<A, B>`, the JSON and CSV stream formats, and HTTP, SQL and messaging bodies as sequences.
 
 ## 28.11 Performance requirements
 

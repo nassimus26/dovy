@@ -307,6 +307,82 @@ pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Ite
         Err(_) -> fail("unreachable")
     }
 
+    /// The same elements, pulled by a task of their own up to `n` ahead
+    /// of the consumer (28.7), so the upstream and the consumer run at
+    /// once; closing the sequence cancels that task.
+    pub fun buffer(n: Int): Seq<T, E> {
+        let out = Channel<SeqItem<T, E>>(n)
+        let scope = TaskScope()
+        pump(self, out, scope, SeqLive(1))
+        return Seq<T, E>({ -> producedNext<T, E>(out) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// Each element through `transform`, with up to `n` calls at once,
+    /// each in a task of its own, the results in the elements' order.
+    pub fun mapConcurrent<U>(n: Int, transform: shared (T) -> U): Seq<U, E> {
+        if n < 1 {
+            fail("mapConcurrent needs 1 call or more at once, not $n")
+        }
+        let order = Channel<Channel<SeqItem<U, E>>>(n)
+        let scope = TaskScope()
+        mapInOrder<T, U, E>(self, n, transform, order, scope)
+        return Seq<U, E>({ -> orderedNext<U, E>(order) }, {
+            ->
+            order.close()
+            scope.close()
+        })
+    }
+
+    /// As `mapConcurrent`, the results in the order they are ready.
+    pub fun mapUnordered<U>(n: Int, transform: shared (T) -> U): Seq<U, E> {
+        if n < 1 {
+            fail("mapUnordered needs 1 call or more at once, not $n")
+        }
+        let out = Channel<SeqItem<U, E>>(n)
+        let scope = TaskScope()
+        mapAsReady<T, U, E>(self, n, transform, out, scope)
+        return Seq<U, E>({ -> producedNext<U, E>(out) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// The elements of this sequence and `other` as they arrive, each
+    /// pulled by a task of its own; it ends when both have.
+    pub fun merge(other: Seq<T, E>): Seq<T, E> {
+        let out = Channel<SeqItem<T, E>>(1)
+        let scope = TaskScope()
+        let live = SeqLive(2)
+        pump(self, out, scope, live)
+        pump(other, out, scope, live)
+        return Seq<T, E>({ -> producedNext<T, E>(out) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// Lists of up to `size` elements, each given once it is full or
+    /// `maxWait` after its first element came, whichever is first.
+    pub fun batch(size: Int, maxWait: Duration): Seq<List<T>, E> {
+        if size < 1 {
+            fail("batch needs a size of 1 or more, not $size")
+        }
+        let out = Channel<SeqItem<T, E>>(size)
+        let scope = TaskScope()
+        pump(self, out, scope, SeqLive(1))
+        return Seq<List<T>, E>({ -> batchNext<T, E>(out, size, maxWait) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
     /// The sequence `stage` makes of this one: codecs and stages of your
     /// own compose like the operators above.
     pub fun pipe<U>(stage: (Seq<T, E>) -> Seq<U, E>): Seq<U, E> = stage(self)
@@ -457,12 +533,182 @@ value SeqItem<T, E>(item: T?, failure: String? = null, outcome: Result<Unit, E> 
 
 fun producedNext<T, E>(out: Channel<SeqItem<T, E>>): Result<T?, E> {
     let got = out.receive() ?? return Ok(null)
+    return itemResult(got)
+}
+
+// What an element on its way gives the consumer: a failure of the stage
+// that made it fails the consumer, as a failure of a lambda would.
+fun itemResult<T, E>(got: SeqItem<T, E>): Result<T?, E> {
     let f = got.failure
     if f != null {
         fail(f)
     }
     got.outcome?
     return Ok(got.item)
+}
+
+// Pulls `up` to its end in a task of `scope`, sending each element, its
+// error or its failure to `out`, and closes `out` after.
+fun pump<T, E>(up: Seq<T, E>, out: Channel<SeqItem<T, E>>, scope: TaskScope, live: SeqLive) {
+    scope.spawn {
+        let failure = runCaught { pumpAll(up, out) }
+        if failure != null {
+            if failure.message != "cancelled" {
+                out.trySend(SeqItem<T, E>(null, failure.message))
+            }
+        }
+        up.close()
+        if live.done() {
+            out.close()
+        }
+    }
+}
+
+fun pumpAll<T, E>(up: Seq<T, E>, out: Channel<SeqItem<T, E>>) {
+    while true {
+        match up.next() {
+            Ok(x) -> {
+                let v = x ?? break
+                out.send(SeqItem<T, E>(v))
+            }
+            Err(e) -> {
+                out.send(SeqItem<T, E>(null, null, Err(e)))
+                break
+            }
+        }
+    }
+}
+
+// How many pumps still feed a channel; the last one closes it.
+shared class SeqLive(start: Int) {
+    var n = start
+
+    internal fun done(): Bool {
+        n -= 1
+        return n == 0
+    }
+}
+
+// The value of `transform` for one element, or its failure, as an
+// element on its way.
+fun computed<T, U, E>(transform: shared (T) -> U, item: T): SeqItem<U, E> {
+    var out = List<U>()
+    let failure = runCaught { out.add(transform(item)) }
+    if failure != null {
+        return SeqItem<U, E>(null, failure.message)
+    }
+    return SeqItem<U, E>(out[0])
+}
+
+// Feeds `transform`'s results for the elements of `up` to `order` in the
+// elements' order, at most `n` computed at once.
+fun mapInOrder<T, U, E>(up: Seq<T, E>, n: Int, transform: shared (T) -> U, order: Channel<Channel<SeqItem<U, E>>>, scope: TaskScope) {
+    scope.spawn {
+        let failure = runCaught {
+            while startInOrder<T, U, E>(up, transform, order, scope) {
+            }
+        }
+        if failure != null {
+            if failure.message != "cancelled" {
+                let slot = Channel<SeqItem<U, E>>(1)
+                slot.send(SeqItem<U, E>(null, failure.message))
+                order.trySend(slot)
+            }
+        }
+        up.close()
+        order.close()
+    }
+}
+
+// Starts the call for the next element of `up`; false at its end.
+fun startInOrder<T, U, E>(up: Seq<T, E>, transform: shared (T) -> U, order: Channel<Channel<SeqItem<U, E>>>, scope: TaskScope): Bool {
+    let slot = Channel<SeqItem<U, E>>(1)
+    match up.next() {
+        Ok(x) -> {
+            if x == null {
+                return false
+            }
+            order.send(slot)
+            startCall<T, U, E>(transform, x, slot, scope)
+            return true
+        }
+        Err(e) -> {
+            slot.send(SeqItem<U, E>(null, null, Err(e)))
+            order.send(slot)
+        }
+    }
+    return false
+}
+
+fun startCall<T, U, E>(transform: shared (T) -> U, x: T?, slot: Channel<SeqItem<U, E>>, scope: TaskScope) {
+    let v = x ?? return
+    scope.spawn {
+        slot.send(computed<T, U, E>(transform, v))
+    }
+}
+
+fun orderedNext<U, E>(order: Channel<Channel<SeqItem<U, E>>>): Result<U?, E> {
+    let slot = order.receive() ?? return Ok(null)
+    let got = slot.receive() ?? return Ok(null)
+    return itemResult(got)
+}
+
+// Feeds `transform`'s results for the elements of `up` to `out` as they
+// are ready, at most `n` computed at once.
+fun mapAsReady<T, U, E>(up: Seq<T, E>, n: Int, transform: shared (T) -> U, out: Channel<SeqItem<U, E>>, scope: TaskScope) {
+    let permits = Channel<Int>(n)
+    scope.spawn {
+        let failure = runCaught {
+            while startAsReady<T, U, E>(up, transform, out, permits, scope) {
+            }
+            // Every permit back means every call has answered.
+            for i in 0..<n {
+                permits.send(1)
+            }
+        }
+        if failure != null {
+            if failure.message != "cancelled" {
+                out.trySend(SeqItem<U, E>(null, failure.message))
+            }
+        }
+        up.close()
+        out.close()
+    }
+}
+
+// Starts the call for the next element of `up` once a permit is free;
+// false at its end.
+fun startAsReady<T, U, E>(up: Seq<T, E>, transform: shared (T) -> U, out: Channel<SeqItem<U, E>>, permits: Channel<Int>, scope: TaskScope): Bool {
+    match up.next() {
+        Ok(x) -> {
+            if x == null {
+                return false
+            }
+            permits.send(1)
+            startReady<T, U, E>(transform, x, out, permits, scope)
+            return true
+        }
+        Err(e) -> {
+            out.send(SeqItem<U, E>(null, null, Err(e)))
+        }
+    }
+    return false
+}
+
+fun startReady<T, U, E>(transform: shared (T) -> U, x: T?, out: Channel<SeqItem<U, E>>, permits: Channel<Int>, scope: TaskScope) {
+    let v = x ?? return
+    scope.spawn {
+        out.send(computed<T, U, E>(transform, v))
+        let _ = permits.tryReceive()
+    }
+}
+
+// An element, or the end, received before a deadline.
+value SeqGot<T, E>(item: SeqItem<T, E>?)
+
+/// What ended a sequence that waited too long for its next element.
+pub value Timeout(pub after: Duration) : Show {
+    override fun show(): String = "no element came within ${after.show()}"
 }
 
 /// What a `Seq.produce` body sends its elements to; `emit` parks until the
@@ -571,8 +817,409 @@ pub fun Seq<T, E>.tryMap<T, E, U>(transform: (T) -> Result<U, E>): Seq<U, E> {
     return Seq<U, E>({ -> up.tryMapNext(transform) }, { -> up.close() })
 }
 
+/// The same elements, ending with `Timeout` when the next one does not
+/// come within `limit` (28.7).
+pub fun Seq<T, Never>.timeout<T>(limit: Duration): Seq<T, Timeout> {
+    let out = Channel<SeqItem<T, Never>>(1)
+    let scope = TaskScope()
+    pump<T, Never>(self, out, scope, SeqLive(1))
+    return Seq<T, Timeout>({ -> timedNext<T>(out, limit) }, {
+        ->
+        out.close()
+        scope.close()
+    })
+}
+
+fun timedNext<T>(out: Channel<SeqItem<T, Never>>, limit: Duration): Result<T?, Timeout> {
+    let got = timeout(limit) { SeqGot<T, Never>(out.receive()) } ?? return Err(Timeout(limit))
+    let item = got.item ?? return Ok(null)
+    return match itemResult<T, Never>(item) {
+        Ok(x) -> Ok(x)
+        Err(_) -> Ok(null)
+    }
+}
+
+fun batchNext<T, E>(out: Channel<SeqItem<T, E>>, size: Int, maxWait: Duration): Result<List<T>?, E> {
+    let first = out.receive() ?? return Ok(null)
+    let x = itemResult(first)?
+    let v = x ?? return Ok(null)
+    var items = [v]
+    let until = __monotonicNanos() + maxWait.nanos
+    while items.count < size {
+        let left = until - __monotonicNanos()
+        if left <= 0 {
+            break
+        }
+        let got = timeout(Duration(left)) { SeqGot<T, E>(out.receive()) } ?? break
+        let item = got.item ?? break
+        // An error after some elements: those go first, the error ends
+        // the sequence at the next pull.
+        let y = itemResult(item)?
+        items.add(y ?? break)
+    }
+    return Ok(items)
+}
+
 // The value of a result that cannot be an error.
 fun noError<T>(r: Result<T, Never>): T = match r {
     Ok(v) -> v
     Err(_) -> fail("unreachable")
+}
+
+/// What a `Broadcast` does when a subscriber's buffer is full (28.8).
+pub enum Overflow {
+    /// The sender parks until the subscriber makes room: backpressure.
+    Wait
+    /// The oldest value waiting is dropped to make room.
+    DropOldest
+    /// The new value is dropped for that subscriber.
+    DropNewest
+    /// The subscriber's sequence fails at its next read.
+    Fail
+}
+
+/// Delivers every value sent to every current subscriber (28.8): each
+/// `subscribe()` is a `Seq` with a buffer of its own, of `buffer` values,
+/// and `overflow` says what happens when it is full. Closing it ends every
+/// subscriber's sequence once that has read what was sent before.
+pub shared class Broadcast<T>(buffer: Int = 64, overflow: Overflow = Overflow.Wait) : Closeable {
+    let subs: BroadcastSubs<T> = BroadcastSubs<T>()
+
+    /// Sends `value` to every subscriber, parking on a full buffer under
+    /// `Wait`; a send after `close` fails.
+    pub fun send(value: T) {
+        for s in subs.all() {
+            s.put(value)
+        }
+    }
+
+    /// A new subscriber: the values sent from now on, until the broadcast
+    /// closes or the sequence is closed.
+    pub fun subscribe(): Seq<T> {
+        let sub = SubBuffer<T>(if buffer < 1 { 1 } else { buffer }, overflow)
+        let id = subs.add(sub)
+        let all = subs
+        return Seq<T, Never>({ -> Ok(sub.take()) }, {
+            ->
+            all.remove(id)
+            sub.close()
+        })
+    }
+
+    /// How many subscribers there are now.
+    pub get subscribers: Int = subs.count()
+
+    /// Ends every subscriber's sequence after what was sent before.
+    pub fun close() {
+        for s in subs.closeAll() {
+            s.close()
+        }
+    }
+}
+
+// The subscribers of a broadcast, under a lock of their own.
+shared class BroadcastSubs<T>() {
+    var subs: Map<Int, SubBuffer<T>> = [:]
+    var last = 0
+    var closed = false
+
+    internal fun add(s: SubBuffer<T>): Int {
+        last += 1
+        if closed {
+            s.close()
+        } else {
+            subs[last] = s
+        }
+        return last
+    }
+
+    internal fun remove(id: Int) {
+        let _ = subs.remove(id)
+    }
+
+    internal fun all(): List<SubBuffer<T>> {
+        if closed {
+            fail("send on a closed Broadcast")
+        }
+        return subs.values
+    }
+
+    internal fun count(): Int = subs.count
+
+    internal fun closeAll(): List<SubBuffer<T>> {
+        closed = true
+        let out = subs.values
+        subs = [:]
+        return out
+    }
+}
+
+// One subscriber's buffer.
+shared class SubBuffer<T>(capacity: Int, overflow: Overflow) {
+    var items: List<T> = []
+    var head = 0
+    var closed = false
+    var overrun = false
+
+    @ParksLocked
+    internal fun put(value: T) {
+        if closed {
+            return
+        }
+        if waiting() >= capacity {
+            match overflow {
+                Overflow.Wait -> waitUntil { closed or waiting() < capacity }
+                Overflow.DropOldest -> {
+                    head += 1
+                }
+                Overflow.DropNewest -> return
+                Overflow.Fail -> {
+                    overrun = true
+                    return
+                }
+            }
+            if closed {
+                return
+            }
+        }
+        items.add(value)
+    }
+
+    internal fun take(): T? {
+        waitUntil { closed or overrun or waiting() > 0 }
+        if overrun {
+            fail("a Broadcast subscriber fell behind: its buffer of $capacity values was full")
+        }
+        if waiting() == 0 {
+            return null
+        }
+        let v = items[head]
+        head += 1
+        // Let go of what was read once it is half the list.
+        if head > 32 and head * 2 > items.count {
+            items = items.drop(head)
+            head = 0
+        }
+        return v
+    }
+
+    fun waiting(): Int = items.count - head
+
+    internal fun close() {
+        closed = true
+    }
+}
+
+/// A current value and its changes (28.8): `value` reads it, `set` and
+/// `update` change it, and `changes()` is a `Seq` of the current value and
+/// then each change, skipping values a slow reader missed. Closing it ends
+/// those sequences.
+pub shared class Signal<T>(initial: T) : Closeable {
+    let state: SignalState<T> = SignalState<T>(initial)
+
+    /// The current value.
+    pub get value: T = state.read()
+
+    /// Makes `v` the current value.
+    pub fun set(v: T) {
+        state.write(v)
+    }
+
+    /// Makes `transform` of the current value the current value.
+    pub fun update(transform: (T) -> T) {
+        state.write(transform(state.read()))
+    }
+
+    /// The current value, then each later one as it is set; a reader that
+    /// is slower than the changes sees only the latest.
+    pub fun changes(): Seq<T> {
+        let s = state
+        let seen = SeqCount(-1)
+        return Seq<T, Never>({ -> Ok(s.newer(seen)) }, { -> })
+    }
+
+    /// Ends every `changes()` sequence after its next value.
+    pub fun close() {
+        state.close()
+    }
+}
+
+shared class SignalState<T>(initial: T) {
+    var current: T = initial
+    var version = 0
+    var closed = false
+
+    internal fun read(): T = current
+
+    internal fun write(v: T) {
+        if closed {
+            fail("set on a closed Signal")
+        }
+        current = v
+        version += 1
+    }
+
+    // The current value once it is newer than the one `seen` read last,
+    // or null once the signal is closed.
+    internal fun newer(seen: SeqCount): T? {
+        let last = seen.n
+        waitUntil { closed or version > last }
+        if version <= last {
+            return null
+        }
+        seen.n = version
+        return current
+    }
+
+    internal fun close() {
+        closed = true
+    }
+}
+
+// I/O codecs (chapter 28.10).
+
+/// The text of a stream of UTF-8 bytes, whatever the chunk boundaries: a
+/// character split across chunks is put back together, and bytes that are
+/// not UTF-8 read as U+FFFD.
+pub fun Seq<Bytes, E>.decodeUtf8<E>(): Seq<String, E> {
+    let up = self
+    let carry = Utf8Carry()
+    return Seq<String, E>({ -> __utf8Next(up, carry) }, { -> up.close() })
+}
+
+/// The UTF-8 bytes of each piece of text.
+pub fun Seq<String, E>.encodeUtf8<E>(): Seq<Bytes, E> = map { it.bytes() }
+
+/// The lines of a stream of text, whatever the chunk boundaries, without
+/// `\n` or `\r\n`; a final line ending adds no empty line.
+pub fun Seq<String, E>.lines<E>(): Seq<String, E> {
+    let up = self
+    let carry = LineCarry()
+    return Seq<String, E>({ -> __lineNext(up, carry) }, { -> up.close() })
+}
+
+class Utf8Carry() {
+    internal var rest = Bytes.empty()
+}
+
+fun __utf8Next<E>(up: Seq<Bytes, E>, carry: Utf8Carry): Result<String?, E> {
+    while true {
+        let x = up.next()?
+        let chunk = x ?? return Ok(__utf8Flush(carry))
+        let data = if carry.rest.count == 0 { chunk } else { carry.rest.add(chunk) }
+        let cut = __utf8Cut(data)
+        carry.rest = data.drop(cut)
+        if cut > 0 {
+            return Ok(__utf8Lossy(data.take(cut)))
+        }
+    }
+    return Ok(null)
+}
+
+fun __utf8Flush(carry: Utf8Carry): String? {
+    if carry.rest.count == 0 {
+        return null
+    }
+    let tail = carry.rest
+    carry.rest = Bytes.empty()
+    return __utf8Lossy(tail)
+}
+
+// Where the last whole character of `data` ends: before a lead byte whose
+// character is cut off by the end of the chunk.
+fun __utf8Cut(data: Bytes): Int {
+    let n = data.count
+    var i = n - 1
+    while i >= 0 and i >= n - 4 {
+        let b = data.readU8(i)
+        if b < 0x80 {
+            return n
+        }
+        if b >= 0xC0 {
+            return if i + __utf8Width(b) > n { i } else { n }
+        }
+        i -= 1
+    }
+    return n
+}
+
+// The text of `bytes`, with each byte that starts no well-formed character
+// read as U+FFFD.
+fun __utf8Lossy(bytes: Bytes): String {
+    let raw = bytes.toList()
+    if __validUtf8(raw) {
+        return __string(raw)
+    }
+    let out = StringBuilder(raw.count)
+    let n = raw.count
+    var i = 0
+    while i < n {
+        let b = bytes.readU8(i)
+        let w = if b < 0x80 { 1 } else if b < 0xC2 or b > 0xF4 { 0 } else { __utf8Width(b) }
+        if w > 0 and i + w <= n {
+            let piece = bytes.slice(i, i + w).toList()
+            if __validUtf8(piece) {
+                out.append(__string(piece))
+                i += w
+                continue
+            }
+        }
+        out.append("\u{FFFD}")
+        i += __utf8Skip(bytes, i, w)
+    }
+    return out.build()
+}
+
+// How many bytes one U+FFFD stands for at `i`: a character cut off by the
+// end, lead byte and continuation bytes, reads as one.
+fun __utf8Skip(bytes: Bytes, i: Int, width: Int): Int {
+    let n = bytes.count
+    if width == 0 or i + width <= n {
+        return 1
+    }
+    var k = i + 1
+    while k < n {
+        let b = bytes.readU8(k)
+        if b < 0x80 or b >= 0xC0 {
+            return 1
+        }
+        k += 1
+    }
+    return n - i
+}
+
+class LineCarry() {
+    internal var rest = ""
+    internal var done = 0
+    internal var ended = false
+}
+
+fun __lineNext<E>(up: Seq<String, E>, carry: LineCarry): Result<String?, E> {
+    while true {
+        let text = carry.rest
+        let at = text.indexOf("\n", StrIndex(carry.done))
+        if at != null {
+            let end = at.byte
+            let line = text.slice(StrIndex(carry.done), StrIndex(end))
+            carry.done = end + 1
+            return Ok(if line.endsWith("\r") { line.dropLast(1) } else { line })
+        }
+        if carry.ended {
+            if carry.done >= text.byteCount {
+                return Ok(null)
+            }
+            let line = text.slice(StrIndex(carry.done))
+            carry.done = text.byteCount
+            return Ok(if line.endsWith("\r") { line.dropLast(1) } else { line })
+        }
+        let x = up.next()?
+        if x == null {
+            carry.ended = true
+        } else {
+            let tail = text.slice(StrIndex(carry.done))
+            carry.rest = "$tail$x"
+            carry.done = 0
+        }
+    }
+    return Ok(null)
 }
