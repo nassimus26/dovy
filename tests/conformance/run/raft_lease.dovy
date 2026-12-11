@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Leases, locks and leadership (chapter 29.9) on three nodes: one node
+// holds a lease at a time, another takes it only after the holder stops
+// renewing and the lease has run out, and the fencing token grows with
+// each new holder; a lock is waited for and handed over on unlock; the
+// nodes that campaign for leadership agree on one leader, and another
+// leads once the leader's node is gone.
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus
+
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    return false
+}
+
+fun main() {
+    let a = cluster.join(ClusterConfig(name = "a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "c", seeds = [seed])).ok() ?? fail("c")
+    print(waitFor { a.nodes().count == 3 and b.nodes().count == 3 and c.nodes().count == 3 })
+    let nodes = [a, b, c]
+
+    // A lease of 300 ms.
+    let ttl = Duration(300000000)
+    let leases = nodes.map { consensus.lease(it, "jobs", ttl).ok() ?? fail("lease") }
+    let first = leases[0].acquire().ok() ?? fail("acquire")
+    print("a holds: ${first != null}, token ${first ?? 0}")
+    print("b while a holds: ${(leases[1].acquire().ok() ?? fail("b")) == null}")
+    print("a renews: ${(leases[0].acquire().ok() ?? fail("renew")) == first}")
+    print("holder is a: ${((leases[2].holder().ok() ?? null)?.id ?? "") == a.node.id}")
+    // a stops renewing: b waits the lease out, then takes it.
+    var taken: Int? = null
+    print(waitFor {
+        taken = leases[1].acquire().ok() ?? null
+        taken != null
+    })
+    print("b's token is higher: ${(taken ?? 0) > (first ?? 0)}")
+    print("a's own hold has ended: ${leases[0].token() == null}")
+    leases[1].release()
+    print("c takes it at once after release: ${(leases[2].acquire().ok() ?? null) != null}")
+    // The holder lets go while the replicas are all there.
+    leases[2].release()
+    for l in leases {
+        l.close()
+    }
+
+    // A lock, handed over on unlock.
+    let locks = nodes.map { consensus.lock(it, "files", ttl = ttl).ok() ?? fail("lock") }
+    let t1 = locks[0].lock().ok() ?? fail("lock a")
+    let waiter = TaskScope()
+    let got = Channel<Int>(capacity = 1)
+    let other = locks[1]
+    waiter.spawn {
+        got.send(other.lock().ok() ?? -1)
+    }
+    sleep(Duration(100000000))
+    print("b waits while a holds: ${got.tryReceive() == null}")
+    locks[0].unlock()
+    let t2 = got.receive() ?? -1
+    print("b gets the lock after unlock, token higher: ${t2 > t1}")
+    waiter.join()
+    waiter.close()
+    for l in locks {
+        l.close()
+    }
+
+    // Leadership.
+    let campaigns = nodes.map { consensus.leadership(it, "scheduler", ttl = ttl).ok() ?? fail("leadership") }
+    print(waitFor { campaigns.filter({ it.leads() }).count == 1 })
+    var leader = 0
+    for i in 0..2 {
+        if campaigns[i].leads() {
+            leader = i
+        }
+    }
+    print(waitFor { campaigns.all({ (it.leader()?.id ?? "") == nodes[leader].node.id }) })
+    campaigns[leader].close()
+    let rest = [0, 1, 2].filter { it != leader }
+    print(waitFor { rest.filter({ campaigns[it].leads() }).count == 1 })
+    for i in rest {
+        campaigns[i].close()
+    }
+    for n in nodes {
+        n.close()
+    }
+}

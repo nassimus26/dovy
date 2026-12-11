@@ -1,0 +1,303 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replicated state (29.9): `consensus.replicated<S, C>(on, name, initial,
+// replicas) { state, command -> ... }` keeps a state of type `S` that
+// only commands `C` change, on `replicas` nodes of the cluster, applied
+// by every replica in the one order a Raft group agrees on.
+//
+// - Every node that uses the state declares it the same way. The
+//   replicas are the nodes rendezvous hashing ranks first for `name`
+//   among the members known at that moment; the others reach them.
+// - `apply(command)` returns once the command is committed and applied on
+//   the leader, so a later `read` anywhere sees it (linearizable).
+// - `read { s -> ... }` runs on the agreed state: the leader answers
+//   under its lease or after a round a majority acknowledged, once it has
+//   applied everything committed before the read, and sends the state.
+// - The log is compacted every `compactEvery` commands by snapshotting
+//   the state, which a lagging replica then receives instead.
+//
+// Leases and locks (`lease`, `lock`, `leader`) are replicated states of
+// this kind; see lease.dovy.
+//
+// Not yet: moving the replicas when members come and go, effects as data
+// and `@Since` (29.9), the compiler's check that `update` is
+// deterministic.
+
+import cluster
+import cluster.{Cluster, Node, RemoteError, RemoteErrorKind}
+import encoding.binary
+
+// Reply codes of the entry points.
+internal const REPLY_OK = 0
+internal const REPLY_NOT_LEADER = 1
+internal const REPLY_UNKNOWN = 2
+internal const REPLY_REFUSED = 3
+
+// The state on one replica: the last value applied and its index.
+internal shared class ReplicaCell<S>(var state: S) {
+    var applied = 0
+
+    internal fun current(): S = state
+
+    internal fun appliedIndex(): Int = applied
+
+    internal fun set(s: S, index: Int) {
+        state = s
+        applied = index
+    }
+
+    @ParksLocked
+    internal fun waitFor(index: Int) {
+        waitUntil { applied >= index }
+    }
+}
+
+// The leader each caller last heard of, as a node id; 0 for none.
+internal shared class LeaderHint() {
+    var node = 0
+
+    internal fun get(): Int = node
+
+    internal fun set(id: Int) {
+        node = id
+    }
+}
+
+// What this node runs when it is one of the replicas.
+internal shared class LocalReplica<S>(internal service: RaftService, internal cell: ReplicaCell<S>, internal scope: TaskScope) {
+    internal fun close() {
+        service.close()
+        scope.close()
+    }
+}
+
+// A state replicated on several nodes, as this node reaches it.
+pub shared class Replicated<S, C>(
+    pub on: Cluster,
+    pub name: String,
+    // The replicas, in the order of their Raft ids (1, 2, ...).
+    pub replicas: List<Node>,
+    internal local: LocalReplica<S>?,
+    internal hint: LeaderHint,
+    internal limit: Duration,
+    // The encodings, made where the types are known.
+    internal encodeCommand: shared (C) -> Bytes,
+    internal decodeState: shared (Bytes) -> Result<S, String>,
+) : Closeable {
+    // Applies `command` on every replica, in the agreed order, and returns
+    // once the leader has applied it. TimedOut means no answer came in
+    // time: the command may still be applied.
+    pub fun apply(command: C): Result<Unit, RemoteError> {
+        _ = ask("apply", encodeCommand(command))?
+        return Ok(Unit)
+    }
+
+    // Runs `body` on the agreed state, which holds every command applied
+    // before this call started.
+    pub fun read<R>(body: (S) -> R): Result<R, RemoteError> {
+        let bytes = ask("read", Bytes.empty())?
+        return match decodeState(bytes) {
+            Ok(s) -> Ok(body(s))
+            Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, null, "$name: $e"))
+        }
+    }
+
+    // The node that leads the replicas, as last heard; null when unknown.
+    pub fun leader(): Node? {
+        let id = hint.get()
+        if id > 0 and id <= replicas.count {
+            return replicas[id - 1]
+        }
+        return null
+    }
+
+    // Whether this node is one of the replicas.
+    pub get isReplica: Bool = local != null
+
+    pub fun close() {
+        let l = local
+        if l != null {
+            l.close()
+        }
+    }
+
+    // Calls `what` on the leader, trying the replicas in turn until one
+    // leads or `limit` passes.
+    fun ask(what: String, payload: Bytes): Result<Bytes, RemoteError> {
+        let started = __wallNanos()
+        var turn = 0
+        var last = RemoteError(RemoteErrorKind.Unreachable, null, name)
+        while __wallNanos() - started < limit.nanos {
+            var id = hint.get()
+            if id == 0 {
+                id = turn % replicas.count + 1
+            }
+            turn += 1
+            let target = replicas[id - 1]
+            match on.call(target, "replicated:$name:$what", payload, limit) {
+                Ok(reply) -> {
+                    let code = if reply.count > 0 { Int(reply[0]) } else { REPLY_REFUSED }
+                    let rest = reply.slice(if reply.count > 0 { 1 } else { 0 }, reply.count)
+                    if code == REPLY_OK {
+                        hint.set(id)
+                        return Ok(rest)
+                    }
+                    if code == REPLY_UNKNOWN {
+                        return Err(RemoteError(RemoteErrorKind.TimedOut, target, "$name: no majority agreed in time; the command may still apply"))
+                    }
+                    if code == REPLY_REFUSED {
+                        return Err(RemoteError(RemoteErrorKind.Rejected, target, "$name: ${rest.decodeUtf8() ?? ""}"))
+                    }
+                    // Not the leader: the reply names the one it knows.
+                    let named = if rest.count == 8 { rest.readI64(0) } else { 0 }
+                    hint.set(if named != id { named } else { 0 })
+                    last = RemoteError(RemoteErrorKind.Unreachable, target, "$name: no leader yet")
+                }
+                Err(e) -> {
+                    hint.set(0)
+                    last = e
+                }
+            }
+            if hint.get() == 0 {
+                sleep(Duration(20000000))
+            }
+        }
+        return Err(last)
+    }
+}
+
+// Declares the replicated state `name` on `on`: `initial` until the first
+// command, `update` to apply each command. `update` must be
+// deterministic: every replica runs it on the same commands in the same
+// order and must reach the same state.
+pub fun replicated<S, C>(
+    on: Cluster,
+    name: String,
+    initial: S,
+    replicas: Int = 3,
+    config: RaftConfig = RaftConfig(),
+    // How long `apply` and `read` try before giving up.
+    limit: Duration = Duration(10000000000),
+    compactEvery: Int = 1000,
+    update: shared (S, C) -> S,
+): Result<Replicated<S, C>, RemoteError> {
+    let chosen = rank(on.nodes(), name)
+    let count = if replicas < chosen.count { replicas } else { chosen.count }
+    if count == 0 {
+        return Err(RemoteError(RemoteErrorKind.Unreachable, null, "$name: no members"))
+    }
+    let nodes = chosen.take(count)
+    var mine = 0
+    var peers = List<RaftPeer>()
+    for i in 0..<count {
+        peers.add(RaftPeer(i + 1, nodes[i]))
+        if nodes[i].id == on.node.id {
+            mine = i + 1
+        }
+    }
+    let hint = LeaderHint()
+    let encodeCommand: shared (C) -> Bytes = { command -> binary.encode(command) }
+    let decodeState: shared (Bytes) -> Result<S, String> = { bytes ->
+        match binary.decode<S>(bytes) {
+            Ok(s) -> Ok(s)
+            Err(e) -> Err(e.reason)
+        }
+    }
+    if mine == 0 {
+        return Ok(Replicated<S, C>(on, name, nodes, null, hint, limit, encodeCommand, decodeState))
+    }
+    let feed = Channel<Committed>(capacity = 256)
+    let service = match RaftService.start(on, mine, peers, [1], feed, config.copy(seed = config.seed + mine), entry = "raft:$name") {
+        Ok(s) -> s
+        Err(e) -> return Err(RemoteError(RemoteErrorKind.Failed, on.node, "$name: ${e.message}"))
+    }
+    let cell = ReplicaCell<S>(initial)
+    let scope = TaskScope()
+    scope.spawn {
+        var since = 0
+        for c in feed {
+            if c.snapshot {
+                match binary.decode<S>(c.data) {
+                    Ok(s) -> cell.set(s, c.index)
+                    Err(_) -> fail("$name: a snapshot that does not decode")
+                }
+                continue
+            }
+            if c.index <= cell.appliedIndex() {
+                continue
+            }
+            if c.data.count == 0 {
+                cell.set(cell.current(), c.index)
+                continue
+            }
+            let next = match binary.decode<C>(c.data) {
+                Ok(command) -> update(cell.current(), command)
+                Err(_) -> cell.current()
+            }
+            cell.set(next, c.index)
+            since += 1
+            if since >= compactEvery {
+                service.compact(1, c.index, binary.encode(next))
+                since = 0
+            }
+        }
+    }
+    on.handle("replicated:$name:apply") { r ->
+        match binary.decode<C>(r.payload) {
+            Ok(_) -> {}
+            Err(e) -> return Ok(refused("a command this build cannot read: ${e.reason}"))
+        }
+        let p = service.propose(1, r.payload, limit = limit)
+        if p.unknown {
+            return Ok(Bytes([u8(REPLY_UNKNOWN)]))
+        }
+        if p.error != null {
+            return Ok(notLeader(service.leader(1)))
+        }
+        cell.waitFor(p.index)
+        return Ok(Bytes([u8(REPLY_OK)]))
+    }
+    on.handle("replicated:$name:read") { r ->
+        let index = service.read(1) ?? return Ok(notLeader(service.leader(1)))
+        cell.waitFor(index)
+        let out = ByteBuffer()
+        out.add(u8(REPLY_OK))
+        out.addBytes(binary.encode(cell.current()))
+        return Ok(out.toBytes())
+    }
+    return Ok(Replicated<S, C>(on, name, nodes, LocalReplica<S>(service, cell, scope), hint, limit, encodeCommand, decodeState))
+}
+
+internal fun notLeader(leader: Int): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(REPLY_NOT_LEADER))
+    out.addI64(leader)
+    return out.toBytes()
+}
+
+internal fun refused(why: String): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(REPLY_REFUSED))
+    out.addText(why)
+    return out.toBytes()
+}
+
+// The members ranked for `name` by rendezvous hashing: each node scores
+// the name, highest first, ties by node id. Every node that knows the
+// same members ranks them the same.
+internal fun rank(members: List<Node>, name: String): List<Node> {
+    let scored = members.map { (score(it.id, name), it) }
+    return scored.sortedWith({ a, b ->
+        if a.0 != b.0 { if a.0 > b.0 { -1 } else { 1 } } else if a.1.id < b.1.id { -1 } else { 1 }
+    }).map { it.1 }
+}
+
+// A 32-bit FNV-1a hash of the node id and the name.
+internal fun score(id: String, name: String): Int {
+    var h = 2166136261
+    for byte in "$id/$name".bytes() {
+        h = ((h ^ Int(byte)) * 16777619) % 4294967296
+    }
+    return h
+}

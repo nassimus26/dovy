@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replicated state (chapter 29.9): three nodes declare the same ledger,
+// replicated on all three. Commands applied from any node are applied by
+// every replica in one order, a read from any node sees every command
+// applied before it, a command the build cannot read is refused, and when
+// the leader's node leaves, the other two elect another and keep the
+// state, compacted logs included.
+import cluster
+import cluster.{ClusterConfig, Cluster}
+import cluster.consensus
+import cluster.consensus.{Replicated}
+
+enum Command { Credit(account: String, amount: Int), Close(account: String) }
+
+value Ledger(balances: Map<String, Int>, closed: List<String>) {
+    internal fun credit(account: String, amount: Int): Ledger {
+        if closed.contains(account) {
+            return self
+        }
+        var b = balances
+        b[account] = (b[account] ?? 0) + amount
+        return Ledger(b, closed)
+    }
+
+    internal fun close(account: String): Ledger {
+        var c = closed
+        c.add(account)
+        return Ledger(balances, c)
+    }
+}
+
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    return false
+}
+
+fun declare(on: Cluster): Replicated<Ledger, Command> =
+    consensus.replicated<Ledger, Command>(on, "ledger", Ledger(Map(), []), replicas = 3, compactEvery = 5) { state, command ->
+        match command {
+            Command.Credit(account, amount) -> state.credit(account, amount)
+            Command.Close(account) -> state.close(account)
+        }
+    }.ok() ?? fail("replicated")
+
+fun balance(l: Replicated<Ledger, Command>, account: String): Int =
+    l.read({ it.balances[account] ?? 0 }).ok() ?? -1
+
+fun main() {
+    let a = cluster.join(ClusterConfig(name = "a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "c", seeds = [seed])).ok() ?? fail("c")
+    print(waitFor { a.nodes().count == 3 and b.nodes().count == 3 and c.nodes().count == 3 })
+    let nodes = [a, b, c]
+    let ledgers = nodes.map { declare(it) }
+    print(ledgers.all({ it.isReplica }))
+    print(ledgers.map({ it.replicas.map({ n -> n.id }) }).all({ it == ledgers[0].replicas.map({ n -> n.id }) }))
+
+    // Commands from every node, in turn.
+    for i in 0..<9 {
+        let r = ledgers[i % 3].apply(Command.Credit("ann", 10))
+        print("credit $i ${r.ok() != null}")
+    }
+    _ = ledgers[1].apply(Command.Close("bob")).ok() ?? fail("close")
+    _ = ledgers[2].apply(Command.Credit("bob", 5)).ok() ?? fail("credit bob")
+    print(ledgers.map({ balance(it, "ann") }))
+    print(ledgers.map({ balance(it, "bob") }))
+    print(ledgers[0].read({ it.closed }).ok() ?? [])
+
+    // The leader's node leaves; the other two go on with the same state.
+    let leaderId = ledgers[0].leader()?.id ?? ""
+    var lost = 0
+    for i in 0..2 {
+        if nodes[i].node.id == leaderId {
+            lost = i
+        }
+    }
+    ledgers[lost].close()
+    nodes[lost].close()
+    let left = [0, 1, 2].filter { it != lost }
+    let first = ledgers[left[0]]
+    let second = ledgers[left[1]]
+    print(first.apply(Command.Credit("ann", 1)).ok() != null)
+    print(second.apply(Command.Credit("ann", 1)).ok() != null)
+    print("${balance(first, "ann")} ${balance(second, "ann")}")
+    print((first.leader()?.id ?? "") != leaderId)
+    first.close()
+    second.close()
+    nodes[left[0]].close()
+    nodes[left[1]].close()
+}
