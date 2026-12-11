@@ -1655,6 +1655,8 @@ impl<'p> Machine<'p> {
                 self.sched.sim_leave();
                 None
             }
+            // Virtual time, as the processor time of the whole run.
+            R::CpuNow => Some(self.now()),
             // The reference interpreter runs on virtual time: the wall
             // clock starts at 2026-01-01T00:00:00Z and follows it.
             R::WallNow => Some(self.now().saturating_add(1_767_225_600_000_000_000)),

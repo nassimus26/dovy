@@ -291,7 +291,7 @@ pub fun spawnRemote(on: Cluster, node: Node, task: String, args: List<Bytes>): U
         match sendTask(on, node, task, args) {
             Ok(_) -> {}
             Err(e) -> if not e.detail.startsWith("cancelled") {
-                fail("a remote task on ${node} failed: ${e.message}")
+                fail(if e.trace == "" { "a remote task on ${node} failed: ${e.message}" } else { "a remote task on ${node} failed: ${e.message}\nremote trace:\n${e.trace}" })
             }
         }
     }
@@ -329,7 +329,7 @@ internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
         let caught = catchFailure { runTask(msg.task, msg.args) }
         let outcome = match caught {
             Ok(x) -> x
-            Err(f) -> Err(f.message)
+            Err(f) -> Err(failureText(f.message, f.trace))
         }
         done.send(outcome)
     }

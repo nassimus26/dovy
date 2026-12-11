@@ -417,8 +417,8 @@ impl<'h> Interp<'h> {
         }
         let _ = f;
         let why = match short {
-            "sleep" | "__sleepFor" | "nowNanos" | "__wallNanos" | "armTimeout" | "disarmTimeout" | "fireTimeout"
-            | "isTimeout" | "checkCancelled" => "it depends on the clock or on fibers",
+            "sleep" | "__sleepFor" | "nowNanos" | "__wallNanos" | "__cpuNanos" | "armTimeout" | "disarmTimeout"
+            | "fireTimeout" | "isTimeout" | "checkCancelled" => "it depends on the clock or on fibers",
             "readLine" => "it reads input",
             "__fs" | "__fsStatus" => "it uses files",
             "runCaught" | "raise" | "message" | "trace" => "failures cannot be caught at compile time yet",

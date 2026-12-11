@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Remote stack traces (chapter 29.4): a failure in a remote task or a
+// remote method comes back as `RemoteError.Failed` with the message and
+// the stack trace where it happened on the remote node, and a failed
+// `spawn` counts as a failure of its scope, with both.
+import cluster
+import cluster.{RemoteErrorKind, Simulation}
+
+shared class Vault() {
+    pub fun open(code: Int): Int = checkCode(code)
+}
+
+fun checkCode(code: Int): Int {
+    if code != 42 {
+        fail("wrong code $code")
+    }
+    return 1
+}
+
+fun explode(n: Int): Int {
+    if n > 0 {
+        fail("boom at $n")
+    }
+    return n
+}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 2).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 2) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+
+    let failed = a.run(b.node) { explode(3) }
+    match failed {
+        Ok(_) -> print("ran?")
+        Err(e) -> {
+            print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+            print(e.trace.contains("explode"))
+            print((e.node?.id ?? "") == b.node.id)
+        }
+    }
+    let fine = a.run(b.node) { explode(0) }
+    print(fine.ok() ?? -1)
+
+    cluster.publish(b, "vault", Vault())
+    let vault = cluster.lookup<Vault>(a, "vault").ok() ?? fail("lookup")
+    match vault.open(7) {
+        Ok(_) -> print("opened?")
+        Err(e) -> {
+            print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+            print(e.trace.contains("checkCode"))
+        }
+    }
+    print(vault.open(42).ok() ?? -1)
+
+    // A spawned task that fails counts as a failure of its scope, with the
+    // remote trace in its message.
+    let work = TaskScope()
+    work.within {
+        a.spawn(b.node) { _ = explode(5) }
+    }
+    work.join()
+    print(work.failed)
+    print(work.lastFailure.contains("boom at 5"))
+    print(work.lastFailure.contains("remote trace:") and work.lastFailure.contains("explode"))
+    work.close()
+    sim.close()
+}
