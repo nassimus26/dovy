@@ -119,6 +119,8 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("pairs/counting.py", include_str!("../../../tests/porting/python/counting.py")),
     ("pairs/files.dovy", include_str!("../../../tests/porting/python/files.dovy")),
     ("pairs/files.py", include_str!("../../../tests/porting/python/files.py")),
+    ("pairs/logs.dovy", include_str!("../../../tests/porting/python/logs.dovy")),
+    ("pairs/logs.py", include_str!("../../../tests/porting/python/logs.py")),
     ("pairs/errors.dovy", include_str!("../../../tests/porting/python/errors.dovy")),
     ("pairs/errors.py", include_str!("../../../tests/porting/python/errors.py")),
     ("pairs/formatting.dovy", include_str!("../../../tests/porting/python/formatting.dovy")),
