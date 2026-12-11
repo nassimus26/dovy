@@ -178,7 +178,7 @@ pub fun schemaOf<T>(doc: OpenApi): JsonValue {
             }
         }
         return JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("enum", JsonValue.Array(names))])
-    } else if T.kind == Value and T.fields.count == 1 {
+    } else if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
         // Written as its one field.
         comptime for f in T.fields {
             return constrained<f.type>(doc, schemaOf<f.type>(doc), f.annotation<Range>()?.min, f.annotation<Range>()?.max, f.annotation<Length>()?.min, f.annotation<Length>()?.max)

@@ -1,0 +1,98 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+openapi: 3.1.0
+info:
+  title: Todo service
+  version: "1.0"
+paths:
+  /todos:
+    get:
+      operationId: searchTodos
+      summary: Todos whose title has `q`.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: {type: string}
+        - name: max_count
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: The todos found.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Todo"}
+    post:
+      operationId: addTodo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewTodo'
+      responses:
+        '201':
+          description: Added.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Todo"}
+  /todos/{todo_id}:
+    parameters:
+      - name: todo_id
+        in: path
+        required: true
+        schema: {type: integer}
+    get:
+      operationId: findTodo
+      responses:
+        "200":
+          description: The todo.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Todo"}
+        "404":
+          description: No such todo.
+    delete:
+      operationId: removeTodo
+      parameters:
+        - name: X-Reason
+          in: header
+          schema: {type: string}
+      responses:
+        "204":
+          description: Removed.
+        default:
+          description: Refused.
+components:
+  schemas:
+    Todo:
+      description: |
+        Something to do.
+      type: object
+      required: [id, title, state]
+      properties:
+        id: {type: integer}
+        title: {type: string}
+        state: {$ref: "#/components/schemas/State"}
+        due_at:
+          type: [string, "null"]
+        tags:
+          type: array
+          uniqueItems: true
+          items: {type: string}
+    NewTodo:
+      type: object
+      required: [title]
+      properties:
+        title: {type: string, minLength: 1}
+        owner:
+          type: object
+          properties:
+            name: {type: string}
+    State:
+      type: string
+      enum: [Open, Done]

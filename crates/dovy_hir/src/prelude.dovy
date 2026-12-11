@@ -3252,6 +3252,10 @@ pub enum NamingStyle {
 /// Unknown members of the input are an error; by default they are ignored.
 pub annotation Strict on Type
 
+/// A value of one field written as an object of that field, not as the
+/// field itself.
+pub annotation AsObject on Type
+
 /// A variant of the enum written as an object with this member naming it.
 pub annotation Tagged(field: String) on Type
 
