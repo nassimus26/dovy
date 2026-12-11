@@ -893,6 +893,43 @@ pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const 
 }
 
 /// Counts bytes, then writes them: formatting needs no buffer of a fixed size.
+/// The texts joined in one new string.
+fn joined(parts: &[&[u8]]) -> Str {
+    new_str(parts.iter().map(|p| p.len()).sum(), |buf| {
+        let mut at = 0;
+        for p in parts {
+            buf[at..at + p.len()].copy_from_slice(p);
+            at += p.len();
+        }
+    })
+}
+
+/// `a + b + c` in one allocation: an interpolation's parts.
+///
+/// # Safety
+/// The pointers must point to valid strings; `out` to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const Str, c: *const Str) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { out.write(joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes()])) };
+}
+
+/// `a + b + c + d` in one allocation.
+///
+/// # Safety
+/// The pointers must point to valid strings; `out` to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_concat4(
+    out: *mut Str,
+    a: *const Str,
+    b: *const Str,
+    c: *const Str,
+    d: *const Str,
+) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { out.write(joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes(), (*d).bytes()])) };
+}
+
 struct Counter(usize);
 
 impl core::fmt::Write for Counter {
@@ -923,14 +960,92 @@ fn format(out: *mut Str, value: &dyn core::fmt::Display) {
     unsafe { out.write(s) };
 }
 
+/// The decimal digits of `v` at the end of `buf`, with `-` before them
+/// when `negative`; returns where the text starts. Two digits at a time
+/// from a table: a number is formatted in a few dozen instructions, where
+/// the general formatter takes several hundred.
+fn decimal(mut v: u64, negative: bool, buf: &mut [u8; 21]) -> usize {
+    const PAIRS: &[u8; 200] = b"0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+    let mut at = buf.len();
+    while v >= 100 {
+        let pair = (v % 100) as usize * 2;
+        v /= 100;
+        at -= 2;
+        buf[at..at + 2].copy_from_slice(&PAIRS[pair..pair + 2]);
+    }
+    if v >= 10 {
+        let pair = v as usize * 2;
+        at -= 2;
+        buf[at..at + 2].copy_from_slice(&PAIRS[pair..pair + 2]);
+    } else {
+        at -= 1;
+        buf[at] = b'0' + v as u8;
+    }
+    if negative {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    at
+}
+
+/// Give compiled code the string it asked for.
+fn put(out: *mut Str, s: Str) {
+    // SAFETY: compiled code passes a writable string slot.
+    unsafe { out.write(s) };
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_i64(out: *mut Str, v: i64) {
-    format(out, &v)
+    let mut buf = [0u8; 21];
+    let at = decimal(v.unsigned_abs(), v < 0, &mut buf);
+    put(out, new_str(buf.len() - at, |text| text.copy_from_slice(&buf[at..])));
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fmt_u64(out: *mut Str, v: u64) {
-    format(out, &v)
+    let mut buf = [0u8; 21];
+    let at = decimal(v, false, &mut buf);
+    put(out, new_str(buf.len() - at, |text| text.copy_from_slice(&buf[at..])));
+}
+
+/// The text of `v` in `room`, 40 bytes of the caller's: a header that is
+/// never counted, then the digits. The string in `out` lasts as long as
+/// `room` does; retaining and releasing it do nothing.
+///
+/// # Safety
+/// `out` must be a writable string slot and `room` 40 writable bytes,
+/// aligned as a block header is.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_fmt_i64_in(out: *mut Str, v: i64, room: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { decimal_in(out, v.unsigned_abs(), v < 0, room) }
+}
+
+/// # Safety
+/// As for `dovy_rt_fmt_i64_in`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_fmt_u64_in(out: *mut Str, v: u64, room: *mut u8) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { decimal_in(out, v, false, room) }
+}
+
+/// # Safety
+/// As for `dovy_rt_fmt_i64_in`.
+unsafe fn decimal_in(out: *mut Str, v: u64, negative: bool, room: *mut u8) {
+    let mut buf = [0u8; 21];
+    let at = decimal(v, negative, &mut buf);
+    let len = buf.len() - at;
+    // SAFETY: `room` holds a header and 24 bytes more; a number's text is
+    // at most 20 digits and a sign.
+    unsafe {
+        room.cast::<Header>().write(Header { count: IMMORTAL, info: core::ptr::null() });
+        core::ptr::copy_nonoverlapping(buf.as_ptr().add(at), room.add(16), len);
+        out.write(Str { ptr: room.add(16), len });
+    }
 }
 
 /// An object's identity, as in `Customer@7f3a2c10`.

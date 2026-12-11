@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// matmul: the product of two SIZE by SIZE matrices of f64, each kept row
+// by row in one list, and the sum and the trace of the result. Loops over
+// indices computed from two variables, the shape of numeric code that
+// keeps a matrix in a flat list.
+
+const SIZE: Int = 20
+
+fun main() {
+    let n = SIZE
+    var a: List<f64> = []
+    var b: List<f64> = []
+    var c: List<f64> = []
+    for i in 0..<n * n {
+        a.add(f64(i % 7 + 1))
+        b.add(f64(i % 5 - 1))
+        c.add(0.0)
+    }
+    for i in 0..<n {
+        for k in 0..<n {
+            let x = a[i * n + k]
+            for j in 0..<n {
+                c[i * n + j] = c[i * n + j] + x * b[k * n + j]
+            }
+        }
+    }
+    var sum = 0.0
+    for v in c {
+        sum += v
+    }
+    var trace = 0.0
+    for i in 0..<n {
+        trace += c[i * n + i]
+    }
+    print("${Int(sum)} ${Int(trace)}")
+}

@@ -173,6 +173,30 @@ start = "cold"
 precision = { float = "none", relative = 0.0 }
 
 [[bench]]
+name = "matmul"
+suite = "general"
+dir = "general/matmul"
+size = 800
+quick_size = 20
+compare_size = 500
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "format"
+suite = "general"
+dir = "general/format"
+size = 2000000
+quick_size = 1000
+compare_size = 1000000
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
 name = "sort"
 suite = "general"
 dir = "general/sort"
