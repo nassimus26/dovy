@@ -15,6 +15,7 @@ mod diag;
 mod fmt;
 mod link;
 mod lsp;
+mod migrate;
 mod project;
 mod pystubs;
 mod python;
@@ -156,6 +157,11 @@ enum Command {
     Db {
         #[command(subcommand)]
         action: db::DbAction,
+    },
+    /// Migrate code from another language (chapter 16).
+    Migrate {
+        #[command(subcommand)]
+        action: migrate::MigrateAction,
     },
     /// Manage the dependency cache.
     Cache {
@@ -319,6 +325,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Vendor => done(deps::vendor(cli.offline)),
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Db { action } => done(db::run(&action)),
+        Command::Migrate { action } => done(migrate::run(&action)),
         Command::Sign { output, key, key_command, new_key } => {
             let result = match (new_key, output) {
                 (Some(path), _) => sign::new_key(&path),

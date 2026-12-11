@@ -46,3 +46,97 @@ fn python_pairs_print_the_same() {
         );
     }
 }
+
+fn repo() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn listed(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| keep(n))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_python_kit_holds_every_chapter_and_pair_as_they_are() {
+    let out = std::env::temp_dir().join(format!("dovy-kit-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let run = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["migrate", "kit", "--from", "python", "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let repo = repo();
+    let chapters = listed(&repo.join("spec"), |n| n.starts_with(|c: char| c.is_ascii_digit()) && n.ends_with(".md"));
+    assert_eq!(listed(&out.join("spec"), |_| true), chapters, "the kit's chapters (src/migrate.rs) differ from spec/");
+    let pairs = listed(&repo.join("tests/porting/python"), |_| true);
+    assert_eq!(
+        listed(&out.join("pairs"), |_| true),
+        pairs,
+        "the kit's pairs (src/migrate.rs) differ from tests/porting/python"
+    );
+    let same = |kit: &str, source: &str| {
+        let normalize = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
+        assert_eq!(normalize(out.join(kit)), normalize(repo.join(source)), "{kit}");
+    };
+    for c in &chapters {
+        same(&format!("spec/{c}"), &format!("spec/{c}"));
+    }
+    for p in &pairs {
+        same(&format!("pairs/{p}"), &format!("tests/porting/python/{p}"));
+    }
+    same("compat/py.dovy", "std/compat/py.dovy");
+    same("docs/05-dovy-for-python-developers.md", "docs/05-dovy-for-python-developers.md");
+    assert!(std::fs::read_to_string(out.join("README.md")).unwrap().contains("Read in this order"));
+    let _ = std::fs::remove_dir_all(&out);
+    let other = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["migrate", "kit", "--from", "cobol"]).output().unwrap();
+    assert!(!other.status.success());
+}
+
+/// The guide's examples compile: declarations as they are, statements
+/// inside a function, with the few names they assume declared here.
+#[test]
+fn the_python_guide_examples_compile() {
+    let guide = std::fs::read_to_string(repo().join("docs/05-dovy-for-python-developers.md")).unwrap();
+    let mut imports = String::new();
+    let mut program = String::from(
+        "fun fetchUser(id: Int): String = \"u${id}\"\n\nfun fetchOrders(id: Int): Int = id\n\n\
+         fun show(user: String, orders: Int) {}\n",
+    );
+    let mut blocks = 0;
+    for (i, block) in guide.split("```kotlin dovy\n").skip(1).enumerate() {
+        let code = block.split("```").next().unwrap();
+        let declares = ["fun ", "class ", "import ", "value ", "trait ", "enum "];
+        if code.lines().next().is_some_and(|l| declares.iter().any(|d| l.starts_with(d))) {
+            for line in code.lines() {
+                if line.starts_with("import ") {
+                    imports.push_str(line);
+                    imports.push('\n');
+                } else {
+                    program.push_str(line);
+                    program.push('\n');
+                }
+            }
+        } else {
+            program.push_str(&format!("\nfun snippet{i}(id: Int) {{\n{code}}}\n"));
+        }
+        blocks += 1;
+    }
+    assert!(blocks >= 7, "{blocks} examples");
+    let file = std::env::temp_dir().join(format!("dovy-guide-{}.dovy", std::process::id()));
+    std::fs::write(&file, format!("{imports}\n{program}")).unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("check").arg(&file).env("NO_COLOR", "1").output().unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert!(
+        check.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+}

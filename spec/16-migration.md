@@ -69,7 +69,7 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 | Python multiple inheritance | `compat.py` objects (`PyClass`, `PyObject`: C3 method resolution order, cooperative `super()`, instance and class attributes, `isinstance`) | Traits where the bases have no state |
 | Python `//` and `%` (floor division, the divisor's sign) | `compat.py.floorDiv`, `mod`, `floorDivFloat`, `modFloat` | `/` and `%` where the operands are known not to be negative |
 | Python `round` (ties to even), negative indices, slices, `range` | `compat.py.round`, `at`, `slice`, `range` | `Int(x.round())`, `list[i]`, `slice` and `..<` where the bounds are known |
-| Python `str` of a float (`4.0`, `1e-05`) | `compat.py.str` | Dovy's own formatting where the text is not compared |
+| Python `str` of a float (`4.0`, `1e-05`), `repr` of strings, tuples and lists | `compat.py.str`, `repr` | Dovy's own formatting where the text is not compared |
 | PHP arrays (ordered map and list at once) | `compat.php.Array` | `List<T>` or `Map<K, V>` |
 | PHP loose comparison (`==`) | `compat.php.looseEq` | `==` where the types are known |
 | Rust types with `Drop`, whose drop point is observable | A `use` binding that closes at the same point as in Rust | A plain binding where the drop has no observable effect |
@@ -232,7 +232,7 @@ The porting kit is what a model needs to write good Dovy from a given language, 
 - **The compatibility libraries** of 16.4, with when to use each form and when to refine it.
 - **Pairs of original and translated code**, covering every row of the tables. They are part of the conformance suite: each translated side must compile and behave like its original on every release, so a kit that falls behind the language fails the build instead of misleading a model. They live in `tests/porting/<language>/`, as `name.py` beside `name.dovy`, and a test runs both sides and compares what they print.
 
-`dovy migrate kit --from java` writes the kit for a language to a directory, so that any tool that drives a model can use it, and `dovy lsp` serves it to editors and agents. `dovy migrate` uses the same kit. The model is configured once (`dovy migrate --model`, or `[migrate] model` in the user's configuration): a hosted model, or a local one for code that may not leave the machine.
+`dovy migrate kit --from python` writes the kit for a language to a directory (`--out`, by default `dovy-kit-<language>`: an index telling the model what to read and the rules a translation follows, the specification, the guide for the language's developers, the compatibility library's source and the pairs; the files are compiled into `dovy`, so a kit matches the compiler that wrote it), so that any tool that drives a model can use it, and `dovy lsp` serves it to editors and agents. `dovy migrate` uses the same kit. The model is configured once (`dovy migrate --model`, or `[migrate] model` in the user's configuration): a hosted model, or a local one for code that may not leave the machine.
 
 ## 16.13 What Dovy maintains
 
