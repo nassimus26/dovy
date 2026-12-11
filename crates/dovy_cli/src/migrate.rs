@@ -492,7 +492,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
                 .to_string()
         })?),
     };
-    let (names, units) = split_units(&files)?;
+    let (names, units, statements) = split_units(&files)?;
     let order = dependency_order(&units);
     let out = args.out.clone().unwrap_or_else(|| PathBuf::from("dovy-migrated"));
     let profile = match &args.types {
@@ -671,6 +671,23 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             ));
         }
     }
+    // The performance section: the original under Python against the
+    // translation built for release, each run three times without input.
+    let mut timing = None;
+    if args.compare {
+        let built = std::process::Command::new(&dovy)
+            .args(["build", "--release"])
+            .current_dir(&out)
+            .output()
+            .map_err(|e| format!("cannot run dovy build: {e}"))?;
+        let binary = out.join("target/release").join(format!("{package}{}", std::env::consts::EXE_SUFFIX));
+        if built.status.success() {
+            let python = crate::python::interpreter();
+            let before = measure(&[python.as_ref(), "-I".as_ref(), files[0].as_os_str()]);
+            let after = measure(&[binary.as_os_str()]);
+            timing = before.zip(after);
+        }
+    }
     second.sort();
     second.dedup();
     let assumptions = profile.as_ref().map(|p| {
@@ -712,6 +729,51 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
         },
     ));
     report.push_str(&row("compat.py uses", format!("{compat}          (forms kept for Python's behaviour)")));
+    if let Some(lines) = profile.as_ref().and_then(|p| p["lines"].as_object()) {
+        let (mut ran, mut all) = (0usize, 0usize);
+        for (name, stmts) in names.iter().zip(&statements) {
+            let seen: Vec<u64> = lines
+                .iter()
+                .filter(|(k, _)| Path::new(k.as_str()).file_name().and_then(|n| n.to_str()) == Some(name.as_str()))
+                .flat_map(|(_, v)| v.as_array().into_iter().flatten().filter_map(|l| l.as_u64()))
+                .collect();
+            all += stmts.len();
+            ran += stmts.iter().filter(|l| seen.contains(l)).count();
+        }
+        if all > 0 {
+            report.push_str(&row(
+                "Lines executed",
+                format!(
+                    "{:.1} %     of the original's statements, in the profiled run",
+                    100.0 * ran as f64 / all as f64
+                ),
+            ));
+        }
+    }
+    let code: String = translated.iter().flatten().map(|t| format!("{t}\n")).collect();
+    let declared = |kind: &str| {
+        code.lines()
+            .filter(|l| {
+                let l = l.trim_start_matches("internal ").trim_start_matches("pub ");
+                l.strip_prefix(&format!("{kind} ")).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
+            })
+            .count()
+    };
+    let shared = declared("shared class");
+    report.push_str(&format!(
+        "\nTypes   value {}   class {}   shared class {shared}   trait {}   enum {}\n",
+        declared("value"),
+        declared("class"),
+        declared("trait"),
+        declared("enum")
+    ));
+    if let Some(((t0, m0), (t1, m1))) = timing {
+        let mb = |m: Option<u64>| m.map(|k| format!("{:.1} MB", k as f64 / 1024.0)).unwrap_or_else(|| "?".into());
+        report.push_str(&format!("\n{:<20}{:<12}{}\n", "", "before", "after"));
+        let (t0, t1) = (format!("{t0:.3} s"), format!("{t1:.3} s"));
+        report.push_str(&format!("{:<20}{t0:<12}{t1}\n", "Run time"));
+        report.push_str(&format!("{:<20}{:<12}{}\n", "Peak memory", mb(m0), mb(m1)));
+    }
     std::fs::write(out.join("migration-report.txt"), &report).map_err(|e| format!("cannot write the report: {e}"))?;
     println!("{report}");
     println!(
@@ -724,6 +786,38 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
         if args.compare { "; it prints what the original prints" } else { "" }
     );
     Ok(())
+}
+
+/// The best of three runs of a program without input: seconds, and the
+/// peak resident memory in KiB where the platform reports it (through
+/// Python's `resource`, which every Unix has).
+fn measure(command: &[&std::ffi::OsStr]) -> Option<(f64, Option<u64>)> {
+    const HARNESS: &str = "import subprocess, sys, time\n\
+        try:\n    import resource\nexcept ImportError:\n    resource = None\n\
+        t = time.perf_counter()\n\
+        r = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n\
+        t = time.perf_counter() - t\n\
+        m = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss if resource else -1\n\
+        m = m // 1024 if sys.platform == 'darwin' and m > 0 else m\n\
+        print(t, m, r.returncode)\n";
+    let mut best: Option<(f64, Option<u64>)> = None;
+    for _ in 0..3 {
+        let output = std::process::Command::new(crate::python::interpreter())
+            .args(["-I", "-c", HARNESS])
+            .args(command)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let mut parts = text.split_whitespace();
+        let t: f64 = parts.next()?.parse().ok()?;
+        let m: i64 = parts.next()?.parse().ok()?;
+        let memory = u64::try_from(m).ok().filter(|&m| m > 0);
+        best = Some(match best {
+            Some((bt, bm)) => (bt.min(t), bm.max(memory)),
+            None => (t, memory),
+        });
+    }
+    best
 }
 
 /// Writes the project's files from the units' Dovy, in dependency order
@@ -898,7 +992,7 @@ fn python_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 
 /// The units of every file, by the Python splitter, and the files' names
 /// as the prompts and source maps give them.
-fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>), String> {
+fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>, Vec<Vec<u64>>), String> {
     let script = std::env::temp_dir().join(format!("dovy-py-units-{}.py", std::process::id()));
     std::fs::write(&script, PY_UNITS).map_err(|e| format!("cannot write {}: {e}", script.display()))?;
     let output = std::process::Command::new(crate::python::interpreter()).arg("-I").arg(&script).args(files).output();
@@ -911,7 +1005,9 @@ fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>), String> {
         serde_json::from_slice(&output.stdout).map_err(|e| format!("the units splitter gave no JSON: {e}"))?;
     let mut names = Vec::new();
     let mut units = Vec::new();
+    let mut statements = Vec::new();
     for (i, f) in json["files"].as_array().into_iter().flatten().enumerate() {
+        statements.push(f["statements"].as_array().into_iter().flatten().filter_map(|l| l.as_u64()).collect());
         let path = f["file"].as_str().unwrap_or("?");
         names.push(Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string());
         for u in f["units"].as_array().into_iter().flatten() {
@@ -927,7 +1023,7 @@ fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>), String> {
             });
         }
     }
-    Ok((names, units))
+    Ok((names, units, statements))
 }
 
 /// The units with each after the units it uses (16.2: dependency order);
