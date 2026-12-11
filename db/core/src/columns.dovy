@@ -275,8 +275,10 @@ pub const CHUNK_ROWS: Int = 65536
 pub value Row(pub id: Int, pub values: List<Datum>)
 
 // Bounds on one column for a scan: rows whose value is in `low..high`
-// (both included; either may be null).
-pub value Range(pub column: Int, pub low: Datum = Datum.Null, pub high: Datum = Datum.Null)
+// (both included; either may be null) and, when `values` is given, one of
+// them (in order, of the column's type; `low` and `high` their least and
+// greatest, so chunks are still skipped by bounds).
+pub value Range(pub column: Int, pub low: Datum = Datum.Null, pub high: Datum = Datum.Null, pub values: List<Datum>? = null)
 
 // What a scan read, to show and to test that chunks were skipped.
 pub value ScanStats(pub chunksRead: Int, pub chunksSkipped: Int, pub deltaRows: Int)
@@ -702,7 +704,58 @@ internal fun inRange(v: Datum, r: Range): Bool {
     if not r.high.isNull and compareDatums(v, r.high) > 0 {
         return false
     }
-    return true
+    let values = r.values ?? return true
+    // Binary search of the ordered values.
+    var lo = 0
+    var hi = values.count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let c = compareDatums(values[mid], v)
+        if c == 0 {
+            return sameKind(values[mid], v)
+        }
+        if c < 0 {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    return false
+}
+
+internal fun sameKind(a: Datum, b: Datum): Bool = match a {
+    Datum.I(_) -> match b {
+        Datum.I(_) -> true
+        else -> false
+    }
+    Datum.F(_) -> match b {
+        Datum.F(_) -> true
+        else -> false
+    }
+    Datum.S(_) -> match b {
+        Datum.S(_) -> true
+        else -> false
+    }
+    Datum.B(_) -> match b {
+        Datum.B(_) -> true
+        else -> false
+    }
+    Datum.Null -> false
+}
+
+// A range of the values `values` on `column`, ordered and without repeats.
+pub fun rangeOfValues(column: Int, values: List<Datum>): Range? {
+    if values.isEmpty or values.any({ it.isNull }) {
+        return null
+    }
+    let sorted = values.sortedWith({ a, b -> compareDatums(a, b) })
+    var unique = List<Datum>()
+    for v in sorted {
+        if unique.isEmpty or compareDatums(unique[unique.count - 1], v) != 0 {
+            unique.add(v)
+        }
+    }
+    return Range(column, unique[0], unique[unique.count - 1], unique)
 }
 
 // ------------------------------------------------------------ tables

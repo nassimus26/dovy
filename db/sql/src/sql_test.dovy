@@ -464,3 +464,42 @@ test "aggregates folded by the store give what grouping the rows gives" {
     }
     db.close()
 }
+
+test "joins on column equality and in lists give what the general paths give" {
+    let db = open("joinsets")
+    let s = Session(db)
+    ok(s, "create table cust (id int, name text, tier int)")
+    ok(s, "create table ord (id int, cust int, total float, note text) with (storage = columns)")
+    for i in 0..<40 {
+        let tier = if i % 6 == 0 { "null" } else { "${i % 3}" }
+        ok(s, "insert into cust values ($i, 'c$i', $tier)")
+    }
+    for i in 0..<300 {
+        let c = if i % 11 == 0 { "null" } else { "${(i * 7) % 55}" }
+        ok(s, "insert into ord values ($i, $c, ${i}.5, 'n${i % 4}')")
+    }
+    let pairs = [
+        ("select c.name, o.id from cust c join ord o on c.id = o.cust where c.tier = 1 order by o.id",
+         "select c.name, o.id from cust c join ord o on c.id = o.cust and 1 = 1 where c.tier = 1 order by o.id"),
+        ("select c.id, count(o.id) from cust c left join ord o on o.cust = c.id where c.id <= 12 group by c.id order by c.id",
+         "select c.id, count(o.id) from cust c left join ord o on o.cust = c.id and 1 = 1 where c.id <= 12 group by c.id order by c.id"),
+        ("select o.id, c.name from ord o join cust c on o.cust = c.id where o.id between 100 and 140 order by o.id",
+         "select o.id, c.name from ord o join cust c on o.cust = c.id and 1 = 1 where o.id between 100 and 140 order by o.id"),
+        ("select c.name from cust c join ord o on c.id = o.cust where c.id = 999",
+         "select c.name from cust c join ord o on c.id = o.cust and 1 = 1 where c.id = 999"),
+        ("select count(*), sum(total) from ord where cust in (3, 7, 14, 50)",
+         "select count(*), sum(total) from ord where 1 = 1 and cust in (3, 7, 14, 50)"),
+        ("select note, count(*) from ord where cust in (1, 2, 3) or id = 5 group by note order by note",
+         "select note, count(*) from ord where 1 = 1 and (cust in (1, 2, 3) or id = 5) group by note order by note"),
+        ("select id from cust where name in ('c3', 'c9', 'zz') order by id",
+         "select id from cust where 1 = 1 and name in ('c3', 'c9', 'zz') order by id"),
+    ]
+    for (fast, plain) in pairs {
+        let want = q(s, plain)
+        assert want.isEmpty or not want[0].startsWith("error")
+        assert q(s, fast) == want
+    }
+    assert q(s, "select id from cust where name in ('c3', 'c9', 'zz') order by id") == ["3", "9"]
+    assert q(s, "select count(*) from ord where cust in (3, 7, 14, 50)").count == 1
+    db.close()
+}
