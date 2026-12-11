@@ -15,7 +15,7 @@ You do not need it to write your own original material about the Dovy language, 
 
 ## Terms
 
-- **Royalty:** 10% of the gross price, excluding sales taxes, of each sale, seat or enrolment of the commercial product that includes the licensed texts.
+- **Royalty:** 12% of the gross price, excluding sales taxes, of each sale, seat or enrolment of the commercial product that includes the licensed texts.
 - **Reporting and payment:** sales and royalties are reported and paid every quarter, within 30 days of the quarter's end.
 - **Attribution:** the product names Dovy and its author, and states that it includes material from the Dovy documentation used under a commercial licence.
 - **Agreement:** the licence takes effect when a written agreement with the copyright holder is signed. The agreement can set other terms for a given case.
