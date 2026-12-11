@@ -39,6 +39,7 @@ fun main() {
     print(d.partitions)
     narrow(a, d)
     exchanges(a, d)
+    chunked(a, sales)
     placed(d)
     // A node lost before its partition returns.
     sim.crash(2)
@@ -91,6 +92,26 @@ fun exchanges(a: Cluster, d: Distributed<Sale>) {
     let full = d.keyBy { it.product }.fullJoin(stock.keyBy { it.id })
         .map { j -> "${j.key}:${j.left?.amount ?? -1}/${j.right?.price ?? -1}" }.collect()
     print((full.ok() ?? []).sorted())
+}
+
+// Partitions cut into chunks of one element: each chunk is bucketed in
+// turn and fetched by the next phase as it is made, with the same results;
+// many chunks make a partition wait for the next phase to take them.
+fun chunked(a: Cluster, sales: List<Sale>) {
+    let whole = a.distributed(sales)
+    let small = a.distributed(sales, chunk = 1)
+    let grouped = small.groupBy { it.product }.map { g -> "${g.key}=${g.items.map { it.amount }}" }.collect().ok() ?? []
+    let before = whole.groupBy { it.product }.map { g -> "${g.key}=${g.items.map { it.amount }}" }.collect().ok() ?? []
+    print("$grouped ${grouped == before}")
+    let joined = small.keyBy { it.country }.join(whole.keyBy { it.country }).map { j -> j.left.amount * j.right.amount }.collect().ok() ?? []
+    let joinedBefore = whole.keyBy { it.country }.join(whole.keyBy { it.country }).map { j -> j.left.amount * j.right.amount }.collect().ok() ?? []
+    print("${joined.count} ${joined == joinedBefore}")
+    var many: List<Int> = []
+    for i in 0..<300 {
+        many.add(i)
+    }
+    let counted = a.distributed(many, chunk = 2).groupBy { it % 7 }.map { g -> g.items.count }.collect().ok() ?? []
+    print(counted.sorted())
 }
 
 fun placed(d: Distributed<Sale>) {
