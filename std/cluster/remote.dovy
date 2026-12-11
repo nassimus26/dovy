@@ -138,17 +138,21 @@ pub fun lookupOn<T>(on: Cluster, node: Node, name: String): Result<Remote<T>, Re
 internal value TaskMsg(task: String, args: List<Bytes>, token: String)
 
 // Cancels a remote task on its node when the caller leaves before the
-// reply: cancelled, or failed (29.4).
+// reply, cancelled or failed, and waits until it is settled (29.4): its
+// node says it stopped, or its lease ran out. The wait is a task of its
+// own, joined as it is dropped, which a cancellation does not cut short.
 internal class TaskGuard(on: Cluster, node: Node, token: String) : Closeable {
     var answered = false
 
     internal fun finish() {
         answered = true
+        on.leaseAnswered(token)
     }
 
     pub fun close() {
         if not answered {
-            on.cancelRemote(node, token)
+            let (c, n, t) = (on, node, token)
+            _ = async { c.settle(n, t) }
         }
     }
 }
@@ -157,6 +161,7 @@ internal class TaskGuard(on: Cluster, node: Node, token: String) : Closeable {
 fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<Bytes, RemoteError> {
     on.agrees(node, "task $task(")?
     let token = on.newTaskToken()
+    on.leaseOut(node, token)
     use guard = TaskGuard(on, node, token)
     let payload = binary.encode(TaskMsg(task, args, token))
     // On this node too the task runs on a fiber of the node's own.
@@ -202,8 +207,9 @@ pub fun spawnRemote(on: Cluster, node: Node, task: String, args: List<Bytes>): U
 }
 
 // Counts down a remote task running on this node when it ends.
-internal class TaskCount(on: Cluster) : Closeable {
+internal class TaskCount(on: Cluster, token: String) : Closeable {
     pub fun close() {
+        on.leaseEnded(token)
         on.taskEnded()
     }
 }
@@ -224,7 +230,8 @@ internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
         Err(e) -> return Err("incompatible: ${e.reason}")
     }
     on.taskStarted()
-    use count = TaskCount(on)
+    on.leaseIn(msg.token)
+    use count = TaskCount(on, msg.token)
     let done = Channel<Result<Bytes, String>>(1)
     let work = TaskScope()
     work.spawn {
@@ -244,7 +251,7 @@ internal fun runLeased(on: Cluster, r: Request): Result<Bytes, String> {
             work.close()
             return got
         }
-        if on.leaseOver(r.from) {
+        if on.leaseOver(r.from) or on.leaseLapsed(msg.token) {
             work.close()
             return Err("cancelled: the lease of ${r.from} is over")
         }
