@@ -29,7 +29,6 @@ const LATER: &[&str] = &[
     "Plugin",
     "FastMath",
     "MultiVersion",
-    "Differentiable",
     "Derivative",
     "Checkpoint",
     "Kernel",
@@ -222,6 +221,13 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
         None if names.len() == 1 && ["Layout", "Align"].contains(&name.as_str()) => {
             if !matches!(owner, Annotated::Adt(_)) {
                 cx.error(file, range, format!("`@{name}` is written on a `value` or `enum` declaration"), None);
+            }
+            return None;
+        }
+        // Read by `diff::with_derivatives`, which writes the derivatives.
+        None if names.len() == 1 && name == "Differentiable" => {
+            if !matches!(target, Target::Function) {
+                cx.error(file, range, "`@Differentiable` is written on a function".to_string(), None);
             }
             return None;
         }
