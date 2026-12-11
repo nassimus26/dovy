@@ -82,7 +82,16 @@ pub value ClusterConfig(
     // The longest a caller waits for a remote task; past it, the task is
     // cancelled where it runs.
     pub taskTimeout: Duration = Duration(3600000000000),
+    // How long a remote task's lease lasts without a renewal from the node
+    // that started it (29.4): past it the task stops where it runs, and
+    // its caller counts it as stopped.
+    pub leaseTtl: Duration = Duration(10000000000),
 )
+
+// A remote task this node started on `node` and has not seen settle: when
+// its lease was last renewed there, and whether its caller cancelled it,
+// which ends the renewals.
+internal value LeaseOut(node: Node, renewed: Int, cancelled: Bool)
 
 // What a node knows of a member: `incarnation` increases when the member
 // refutes a suspicion, and a later state of the same incarnation wins:
@@ -368,6 +377,11 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     let handlers: ConcurrentMap<String, Handler> = ConcurrentMap()
     // The remote tasks running here that their callers cancelled.
     let cancelledTasks: ConcurrentMap<String, Bool> = ConcurrentMap()
+    // The remote tasks running here, by token: when their lease was last
+    // renewed.
+    let leasesIn: ConcurrentMap<String, Int> = ConcurrentMap()
+    // The remote tasks this node started that have not settled, by token.
+    let leasesOut: ConcurrentMap<String, LeaseOut> = ConcurrentMap()
     let home: NodeHome = NodeHome()
     // What this node learnt of other builds: by node and entry, "" when
     // the two agree, else why not.
@@ -423,24 +437,18 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
 
     // The live node, with `label` if one is given, running the fewest
     // remote tasks; ties go to the first by id. This node counts too.
-    pub fun leastLoaded(label: String? = null): Node? {
-        var best: Node? = null
-        var lowest = 0
-        for n in nodes(label) {
-            let load = if n.id == node.id {
-                state.running()
-            } else {
-                match call(n, "cluster.load", Bytes.empty(), config.probeTimeout) {
-                    Ok(b) -> binary.decode<Int>(b).ok() ?? -1
-                    Err(_) -> -1
-                }
-            }
-            if load >= 0 and (best == null or load < lowest) {
-                best = n
-                lowest = load
-            }
+    pub fun leastLoaded(label: String? = null): Node? = least(Load.Tasks, label).pick(self)
+
+    /// The node `placement` chooses now, or null when none fits.
+    pub fun pick(placement: any Placement): Node? = placement.pick(self)
+
+    /// What `target` reports of its load, or null when it does not answer.
+    pub fun loadOf(target: Node): LoadReport? {
+        if target.id == node.id {
+            return localLoad(self)
         }
-        return best
+        let b = call(target, "cluster.load", Bytes.empty(), config.probeTimeout).ok() ?? return null
+        return binary.decode<LoadReport>(b).ok()
     }
 
     // Counts a remote task running here, for `leastLoaded`.
@@ -533,6 +541,92 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         }
     }
 
+    // A remote task `token` this node starts on `target`: its lease is
+    // renewed there until it is answered or settles.
+    internal fun leaseOut(target: Node, token: String) {
+        leasesOut[token] = LeaseOut(target, __monotonicNanos(), false)
+    }
+
+    // Remote task `token` answered: its lease is no longer renewed.
+    internal fun leaseAnswered(token: String) {
+        _ = leasesOut.remove(token)
+    }
+
+    // Waits until remote task `token`, whose caller stopped waiting, is
+    // settled (29.4): "acknowledged" once its node says it stopped, or
+    // "lease expired" once its lease ran out unrenewed, after which its
+    // node has stopped it. Its renewals stop at once.
+    internal fun settle(target: Node, token: String): String {
+        let first = leasesOut[token] ?? return "acknowledged"
+        leasesOut[token] = LeaseOut(first.node, first.renewed, true)
+        cancelRemote(target, token)
+        while not state.isClosed() {
+            let out = leasesOut[token] ?? return "acknowledged"
+            let asked = call(target, "cluster.taskState", token.bytes(), config.probeTimeout)
+            if (asked.ok()?.decodeUtf8() ?? "") == "done" {
+                _ = leasesOut.remove(token)
+                return "acknowledged"
+            }
+            if __monotonicNanos() > out.renewed + config.leaseTtl.nanos {
+                _ = leasesOut.remove(token)
+                return "lease expired"
+            }
+            sleep(config.probeInterval)
+        }
+        return "closed"
+    }
+
+    // Renews the leases of the remote tasks this node started and still
+    // waits for, one message per node.
+    fun renewLeases() {
+        var byNode = Map<String, List<String>>()
+        var nodes = Map<String, Node>()
+        for (token, out) in leasesOut {
+            if out.cancelled {
+                continue
+            }
+            var list = byNode.remove(out.node.id) ?? []
+            list.add(token)
+            byNode[out.node.id] = list
+            nodes[out.node.id] = out.node
+        }
+        for (id, tokens) in byNode {
+            let target = nodes[id] ?? continue
+            let sent = __monotonicNanos()
+            later {
+                if call(target, "cluster.renew", tokens.join("\n").bytes(), config.probeTimeout).ok() != null {
+                    for t in tokens {
+                        let out = leasesOut[t] ?? continue
+                        if not out.cancelled {
+                            leasesOut[t] = LeaseOut(out.node, sent, false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // A remote task `token` starts running here, under a fresh lease.
+    internal fun leaseIn(token: String) {
+        leasesIn[token] = __monotonicNanos()
+    }
+
+    // It stopped.
+    internal fun leaseEnded(token: String) {
+        _ = leasesIn.remove(token)
+    }
+
+    // Whether remote task `token` must stop for want of renewals: at half
+    // its lease, so that it has stopped well before its caller counts the
+    // lease as run out, renewals coming every quarter of it.
+    internal fun leaseLapsed(token: String): Bool {
+        let at = leasesIn[token] ?? return false
+        return __monotonicNanos() > at + config.leaseTtl.nanos / 2
+    }
+
+    /// How many remote tasks run on this node now.
+    pub fun remoteTasks(): Int = state.running()
+
     // Whether the caller of remote task `token` cancelled it; a yes is
     // given once.
     internal fun taskCancelled(token: String): Bool = cancelledTasks.remove(token) != null
@@ -582,10 +676,12 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     fun local(from: Node, name: String, payload: Bytes): Result<Bytes, RemoteError> {
         let h = handlers[name] ?? return Err(RemoteError(RemoteErrorKind.Gone, node, name))
         let disk = home.get()
-        let outcome = if disk != null {
-            disk.run { catchFailure { h.run(Request(from, payload)) } }
-        } else {
-            catchFailure { h.run(Request(from, payload)) }
+        let outcome = currentNode.with(self) {
+            if disk != null {
+                disk.run { catchFailure { h.run(Request(from, payload)) } }
+            } else {
+                catchFailure { h.run(Request(from, payload)) }
+            }
         }
         return match outcome {
             Ok(Ok(b)) -> Ok(b)
@@ -772,10 +868,22 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         }
         handle("cluster.task") { r -> runLeased(self, r) }
         handle("cluster.manifest") { r -> Ok(buildManifest().bytes()) }
-        handle("cluster.load") { r -> Ok(binary.encode(state.running())) }
+        handle("cluster.load") { r -> Ok(binary.encode(localLoad(self))) }
         handle("cluster.cancelTask") { r ->
             cancelledTasks[r.payload.decodeUtf8() ?? ""] = true
             Ok(Bytes.empty())
+        }
+        handle("cluster.renew") { r ->
+            let t = __monotonicNanos()
+            for token in (r.payload.decodeUtf8() ?? "").split("\n") {
+                if leasesIn[token] != null {
+                    leasesIn[token] = t
+                }
+            }
+            Ok(Bytes.empty())
+        }
+        handle("cluster.taskState") { r ->
+            Ok((if leasesIn[r.payload.decodeUtf8() ?? ""] != null { "running" } else { "done" }).bytes())
         }
         handle("cluster.has") { r -> Ok((if serves(r.payload.decodeUtf8() ?? "") { "yes" } else { "no" }).bytes()) }
         handle("cluster.pingReq") { r -> Ok(pingFor(r.payload.decodeUtf8() ?? "")) }
@@ -797,6 +905,12 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
                 sleep(config.probeInterval)
                 probe(round)
                 round += 1
+            }
+        }
+        scope.spawn {
+            while not state.isClosed() {
+                sleep(Duration(config.leaseTtl.nanos / 4))
+                renewLeases()
             }
         }
     }
@@ -856,6 +970,8 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         // and they keep each other alive.
         handlers.clear()
         cancelledTasks.clear()
+        leasesIn.clear()
+        leasesOut.clear()
         verdicts.clear()
         peers.clear()
         members.clear()
@@ -893,8 +1009,8 @@ pub value Endpoint<A, R>(pub name: String)
 // fails the call, not the node.
 pub fun serve<A, R>(on: Cluster, endpoint: Endpoint<A, R>, run: shared (A) -> R): Unit {
     on.handle(endpoint.name) { r ->
-        match binary.decode<A>(r.payload) {
-            Ok(arg) -> Ok(binary.encode(run(arg)))
+        match binary.decodeWire<A>(r.payload) {
+            Ok(arg) -> Ok(binary.encodeWire(run(arg)))
             Err(e) -> Err("incompatible: ${e.reason}")
         }
     }
@@ -902,8 +1018,8 @@ pub fun serve<A, R>(on: Cluster, endpoint: Endpoint<A, R>, run: shared (A) -> R)
 
 // Calls `endpoint` on `node`, parking until the reply.
 pub fun request<A, R>(on: Cluster, node: Node, endpoint: Endpoint<A, R>, arg: A, limit: Duration? = null): Result<R, RemoteError> {
-    let reply = on.call(node, endpoint.name, binary.encode(arg), limit)?
-    return match binary.decode<R>(reply) {
+    let reply = on.call(node, endpoint.name, binary.encodeWire(arg), limit)?
+    return match binary.decodeWire<R>(reply) {
         Ok(r) -> Ok(r)
         Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, node, e.reason))
     }

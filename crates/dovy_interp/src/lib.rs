@@ -1645,6 +1645,16 @@ impl<'p> Machine<'p> {
             }
             R::IsTimeout => Some(u64::from(self.load(arg(0)? + 40, MTy::I64)? == arg(1)?)),
             R::Now => Some(self.now()),
+            // Already on virtual time: a simulation only takes its own
+            // schedule.
+            R::SimEnter => {
+                self.sched.sim_enter(arg(0)?, arg(1)? != 0);
+                Some(1)
+            }
+            R::SimLeave => {
+                self.sched.sim_leave();
+                None
+            }
             // The reference interpreter runs on virtual time: the wall
             // clock starts at 2026-01-01T00:00:00Z and follows it.
             R::WallNow => Some(self.now().saturating_add(1_767_225_600_000_000_000)),

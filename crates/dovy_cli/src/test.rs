@@ -59,6 +59,15 @@ pub struct TestArgs {
     /// ends (IDE test trees read them).
     #[arg(long, value_enum, default_value_t = Format::Human)]
     pub format: Format,
+    /// Run each test as a deterministic simulation (chapter 19.9) under
+    /// this many schedules, each picked by a seed, to find interleavings
+    /// that fail; a failure names its seed for `--schedule`.
+    #[arg(long, value_name = "SCHEDULES", num_args = 0..=1, default_missing_value = "20")]
+    pub race: Option<u32>,
+    /// Run each test as a deterministic simulation under the one schedule
+    /// this seed picks, which replays a failure `--race` found.
+    #[arg(long, value_name = "SEED", conflicts_with = "race")]
+    pub schedule: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -134,7 +143,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     view_unit.files.push(project::File {
         display: "<test runner>".into(),
         path: root.join("<test runner>"),
-        text: runner(&tests, &to_run, jobs, args.fail_fast),
+        text: runner(&tests, &to_run, jobs, args.fail_fast, &schedules(args)),
         package: unit.files.first().map(|f| f.package.clone()).unwrap_or_default(),
         generated: true,
         script: false,
@@ -275,7 +284,17 @@ fn exact(args: &TestArgs, t: &TestDecl) -> bool {
 /// The runner's source: `__outcome_K` turns each test's `Err` into text;
 /// `__run` times it, catches its failure and applies its time limit;
 /// `__main` starts the tests in waves.
-fn runner(tests: &[TestDecl], to_run: &[usize], jobs: usize, fail_fast: bool) -> String {
+/// The seeds of the schedules each test runs under (`--race`,
+/// `--schedule`); none for a normal run.
+fn schedules(args: &TestArgs) -> Vec<i64> {
+    match (args.race, args.schedule) {
+        (_, Some(seed)) => vec![seed],
+        (Some(n), None) => (1..=i64::from(n.max(1))).collect(),
+        (None, None) => Vec::new(),
+    }
+}
+
+fn runner(tests: &[TestDecl], to_run: &[usize], jobs: usize, fail_fast: bool, seeds: &[i64]) -> String {
     let mut s = String::from(
         r#"fun __describe(e: any Error): String {
     var text = "error: ${e.message}"
@@ -308,6 +327,24 @@ fun __run(k: Int, limit: Int, body: () -> String): Bool {
     print("\u{1}fail $k $ms\n$text\n\u{1}end")
     return false
 }
+
+// Runs a test as a deterministic simulation under each schedule in turn
+// (19.9): the first that fails, with its seed.
+fun __scheduled(seeds: List<Int>, body: () -> String): String {
+    for seed in seeds {
+        let text = deterministic<String>(seed = seed, explore = true) {
+            let caught = catchFailure { body() }
+            match caught {
+                Ok(r) -> r
+                Err(f) -> "failure: ${f.message}\n${f.trace}"
+            }
+        }
+        if text != "" {
+            return "$text\nunder schedule $seed: `dovy test --schedule $seed` replays it"
+        }
+    }
+    return ""
+}
 "#,
     );
     for k in to_run {
@@ -330,7 +367,16 @@ fun __run(k: Int, limit: Int, body: () -> String): Bool {
         }
         for k in wave {
             let limit = tests[*k].timeout();
-            writeln!(s, "    let t{k} = async {{ __run({k}, {limit}, {{ __outcome_{k}() }}) }}").unwrap();
+            if seeds.is_empty() {
+                writeln!(s, "    let t{k} = async {{ __run({k}, {limit}, {{ __outcome_{k}() }}) }}").unwrap();
+            } else {
+                let list = seeds.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+                writeln!(
+                    s,
+                    "    let t{k} = async {{ __run({k}, {limit}, {{ __scheduled([{list}], {{ __outcome_{k}() }}) }}) }}"
+                )
+                .unwrap();
+            }
         }
         for k in wave {
             writeln!(s, "    if not await t{k} {{\n        ok = false\n    }}").unwrap();
