@@ -1,34 +1,37 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `PriorityQueue<T>` (chapter 28.3): a binary heap. `top` reads the first
-// element in constant time; `push` and `pop` cost O(log n). The first
-// element is the smallest by the element type's `Ord`, or by `order`
-// when one is given: `PriorityQueue<Job>(order = { a, b -> b.priority -
-// a.priority })` puts the highest priority first.
-
-pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) {
-    // A queue ordered by `key` of each element, smallest first.
+/// `PriorityQueue<T>` (chapter 28.3): a binary heap. `top` reads the first
+/// element in constant time; `push` and `pop` cost O(log n). The first
+/// element is the smallest by the element type's `Ord`, or by `order`
+/// when one is given: `PriorityQueue<Job>(order = { a, b -> b.priority -
+/// a.priority })` puts the highest priority first.
+pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) : Queue<T> {
+    /// A queue ordered by `key` of each element, smallest first.
     pub static fun by<K>(key: (T) -> K): PriorityQueue<T> =
         PriorityQueue(order = { a, b -> __compare(key(a), key(b)) })
 
-    // A queue of the elements of `list`, ordered by their type's `Ord`,
-    // built in O(n).
+    /// A queue of the elements of `list`, ordered by their type's `Ord`,
+    /// built in O(n).
     pub static fun of(list: List<T>): PriorityQueue<T> {
         var q = PriorityQueue<T>(heap = list)
         q.heapify()
         return q
     }
 
+    /// The number of elements.
     pub get count: Int = heap.count
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = heap.count == 0
 
-    // The first element, or null when empty, without removing it.
+    /// The first element, or null when empty, without removing it.
     pub get top: T? = heap.first
 
+    /// The element `pop()` would return, without removing it.
     pub fun peek(): T? = heap.first
 
+    /// Adds `element`.
     pub mut fun push(element: T) {
         heap.add(element)
         var i = heap.count - 1
@@ -42,17 +45,25 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) {
         }
     }
 
+    /// Adds the element.
     pub mut fun add(element: T) {
         push(element)
     }
 
+    /// The queue name of `push`: always `true`, the queue has no bound.
+    pub mut fun offer(element: T): Bool {
+        push(element)
+        return true
+    }
+
+    /// Adds every element of the argument, in order.
     pub mut fun addAll(elements: List<T>) {
         for e in elements {
             push(e)
         }
     }
 
-    // Removes the first element and returns it, or null when empty.
+    /// Removes the first element and returns it, or null when empty.
     pub mut fun pop(): T? {
         if heap.count == 0 {
             return null
@@ -66,14 +77,15 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) {
         return first
     }
 
+    /// Removes every element.
     pub mut fun clear() {
         heap = []
     }
 
-    // The elements in no particular order.
+    /// The elements in no particular order.
     pub fun toList(): List<T> = heap
 
-    // The elements from first to last, in O(n log n).
+    /// The elements from first to last, in O(n log n).
     pub fun toSortedList(): List<T> {
         var copy = self
         var out: List<T> = []
@@ -85,10 +97,10 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) {
         return out
     }
 
-    // `for x in queue` goes over the elements in no particular order.
+    /// `for x in queue` goes over the elements in no particular order.
     pub fun iterator(): ListCursor<T> = ListCursor(heap, 0)
 
-    // The elements from first to last: `[1, 2, 3]`.
+    /// The elements from first to last: `[1, 2, 3]`.
     pub fun show(): String = toSortedList().show()
 
     fun cmp(a: T, b: T): Int {
@@ -131,9 +143,10 @@ pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) {
     }
 }
 
-// The elements of a list from `at`, for the collections that iterate over
-// one.
-pub value ListCursor<T>(items: List<T>, at: Int) {
+/// The elements of a list from `at`, for the collections that iterate over
+/// one.
+pub value ListCursor<T>(items: List<T>, at: Int) : Iterator<T> {
+    /// The next element, or `null` at the end.
     pub mut fun next(): T? {
         if at >= items.count {
             return null

@@ -3,7 +3,7 @@
 
 //! Document repositories (chapter 24.6): a `@Repository` trait that
 //! extends `docs.DocumentRepository<T, K>`, for a type with
-//! `@Collection("name")`, gets a class `<Trait>Impl(db: mongo.MongoDatabase)`
+//! `@Document("name")`, gets a class `<Trait>Impl(db: mongo.MongoDatabase)`
 //! written at the end of its file. A method whose name reads as a query
 //! (`findByAuthorNameOrderByViewsDesc`) gets a MongoDB filter written from
 //! its name and checked against the fields of the type, nested values and
@@ -301,11 +301,11 @@ pub(crate) fn repository(
     let rd = decl_named(files, row)
         .ok_or_else(|| format!("its document type `{row}` is not a value or class of this program"))?;
     if annotation_named(&rd, "Table").is_some() {
-        return Err(format!("`{row}` is a `@Table` type, and a `DocumentRepository` is for a `@Collection` type"));
+        return Err(format!("`{row}` is a `@Table` type, and a `DocumentRepository` is for a `@Document` type"));
     }
-    let collection = annotation_named(&rd, "Collection")
+    let collection = annotation_named(&rd, "Document")
         .and_then(|a| annotation_string(&a))
-        .ok_or_else(|| format!("its document type `{row}` has no `@Collection(\"name\")`"))?;
+        .ok_or_else(|| format!("its document type `{row}` has no `@Document(\"name\")`"))?;
     let mut fields = Vec::new();
     fields_of(files, row, "", "", 0, &mut fields);
     if !fields.iter().any(|f| f.path == "_id") {

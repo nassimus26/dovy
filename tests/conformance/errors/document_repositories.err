@@ -18,7 +18,7 @@ error: `countByViewsGreaterThan`: a `count` query returns `Result<Int>`, not `Re
    |
 23 |     fun countByViewsGreaterThan(views: Int): Result<List<Article>>
    |         ^^^^^^^^^^^^^^^^^^^^^^^
-error: the repository `RowRepo`: `Row` is a `@Table` type, and a `DocumentRepository` is for a `@Collection` type
+error: the repository `RowRepo`: `Row` is a `@Table` type, and a `DocumentRepository` is for a `@Document` type
   --> document_repositories.dovy:31:7
    |
 31 | trait RowRepo : DocumentRepository<Row, Int> {

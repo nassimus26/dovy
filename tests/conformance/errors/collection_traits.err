@@ -1,0 +1,59 @@
+error: `Loop` extends `Loop` twice, or itself
+  --> collection_traits.dovy:12:14
+   |
+12 | trait Loop : Loop {}
+   |              ^^^^
+error: `Twice` extends `Shape` twice, or itself
+  --> collection_traits.dovy:13:22
+   |
+13 | trait Twice : Shape, Shape {}
+   |                      ^^^^^
+error: `read` changes `self`, and `Counter` declares it without `mut`
+  --> collection_traits.dovy:22:17
+   |
+22 |     pub mut fun read(): Int {
+   |                 ^^^^
+   |
+help: code holding a `Counter` may call it on a `let`: change nothing in it, or declare it `mut fun` in `Counter`
+error: `Half` does not implement the members `count`, `isEmpty` that `Collection` requires
+  --> collection_traits.dovy:30:29
+   |
+30 | value Half(xs: List<Int>) : Indexed<Int> {
+   |                             ^^^^^^^^^^^^
+error: `Half` does not implement the member `iterator` that `Iterable` requires
+  --> collection_traits.dovy:30:29
+   |
+30 | value Half(xs: List<Int>) : Indexed<Int> {
+   |                             ^^^^^^^^^^^^
+error: `add` changes `xs`, which is not a `var`
+  --> collection_traits.dovy:38:8
+   |
+38 |     xs.add(1)
+   |        ^^^
+error: `add` changes its receiver, and a trait object (`any MutableIndexed<Int>`) is read-only
+  --> collection_traits.dovy:44:8
+   |
+44 |     xs.add(3)
+   |        ^^^
+   |
+help: change it through a generic parameter, `fun f<C: Trait>(c: inout C)`, or through its own type
+error: `set` changes its receiver, and a trait object (`any MutableIndexed<Int>`) is read-only
+  --> collection_traits.dovy:45:5
+   |
+45 |     xs[0] = 4
+   |     ^^^^^
+   |
+help: change it through a generic parameter, `fun f<C: Trait>(c: inout C)`, or through its own type
+error: `Indexed` has no member `removeLast`
+  --> collection_traits.dovy:48:12
+   |
+48 |     _ = ys.removeLast()
+   |            ^^^^^^^^^^
+error: expected `any Indexed<Int>`, found `Set<Int>`
+  --> collection_traits.dovy:51:31
+   |
+51 |     let i: any Indexed<Int> = s
+   |                               ^
+   |
+help: `Set<Int>` does not implement `Indexed<Int>`; list it after `:` where `Set` is declared
+error: could not compile `collection_traits`: 10 errors

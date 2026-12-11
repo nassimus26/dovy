@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The rules of the collection traits (chapter 28.2) and of trait
+// inheritance (chapter 5.2).
+
+trait Shape {
+    fun area(): Int
+}
+
+// A trait cannot extend itself, or one trait twice.
+trait Loop : Loop {}
+trait Twice : Shape, Shape {}
+
+// A `mut fun` of a trait is implemented by a `mut fun` or, in a class, a
+// plain method; a plain member cannot be implemented by a `mut fun`.
+trait Counter {
+    fun read(): Int
+}
+
+value Bad(n: Int) : Counter {
+    pub mut fun read(): Int {
+        n += 1
+        return n
+    }
+}
+
+// Implementing a trait implements the traits it extends, so all of their
+// members are needed.
+value Half(xs: List<Int>) : Indexed<Int> {
+    pub fun get(index: Int): Int = xs[index]
+    pub get first: Int? = xs.first
+    pub get last: Int? = xs.last
+}
+
+// A mutable member needs a `var` or an `inout` parameter.
+fun grow<L: MutableIndexed<Int>>(xs: L) {
+    xs.add(1)
+}
+
+fun main() {
+    // A trait object is read-only: its copies may share one value.
+    var xs: any MutableIndexed<Int> = [1, 2]
+    xs.add(3)
+    xs[0] = 4
+    // A read-only trait has no mutable members.
+    let ys: any Indexed<Int> = [1]
+    _ = ys.removeLast()
+    // A set is not indexed.
+    let s: Set<Int> = [1]
+    let i: any Indexed<Int> = s
+}

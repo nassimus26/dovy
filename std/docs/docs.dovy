@@ -3,7 +3,7 @@
 
 // The document kind of the repository family (chapter 24.6): a
 // `@Repository` trait that extends `docs.DocumentRepository<T, K>`, for a
-// type with `@Collection("name")` and an `@Id` field, gets a generated
+// type with `@Document("name")` and an `@Id` field, gets a generated
 // class `<Trait>Impl(db: mongo.MongoDatabase)` with the common operations,
 // `patch`, `findByExample`, and queries derived from method names, read
 // into MongoDB filters. The functions below are what that code calls.

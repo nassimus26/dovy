@@ -561,6 +561,9 @@ pub struct TraitDef {
     /// `Self`: the implementing type, inside the trait.
     pub self_param: ParamId,
     pub members: Vec<TraitMember>,
+    /// The traits it extends (`trait Collection<T> : Iterable<T>`), in
+    /// terms of its own type parameters (chapter 5.2).
+    pub supers: Vec<TraitRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -571,6 +574,8 @@ pub struct TraitMember {
     pub required: bool,
     /// A property (`get name: String`) rather than a method.
     pub getter: bool,
+    /// A `mut fun`: it may change the value it is called on.
+    pub mutates: bool,
 }
 
 /// A type's implementation of a trait.
@@ -949,6 +954,46 @@ impl Hir {
 
     pub fn trait_def(&self, id: TraitId) -> &TraitDef {
         &self.traits[id.0 as usize]
+    }
+
+    /// `tr` and every trait it extends, directly or through others, with
+    /// their arguments for `tr`'s; `self_ty` stands for `Self` in them
+    /// (chapter 5.2). `tr` comes first; each trait appears once.
+    pub fn with_supers(&mut self, tr: &TraitRef, self_ty: Option<Ty>) -> Vec<TraitRef> {
+        let traits = std::mem::take(&mut self.traits);
+        let tys = &mut self.tys;
+        let out = Self::supers_in(&traits, tr, self_ty, &mut |t, s| tys.subst(t, s));
+        self.traits = traits;
+        out
+    }
+
+    /// `with_supers`, substituting with `subst`: for those who hold the
+    /// types apart from the program.
+    pub fn supers_in(
+        traits: &[TraitDef],
+        tr: &TraitRef,
+        self_ty: Option<Ty>,
+        subst_with: &mut dyn FnMut(Ty, &Subst) -> Ty,
+    ) -> Vec<TraitRef> {
+        let mut out = vec![tr.clone()];
+        let mut i = 0;
+        while i < out.len() {
+            let cur = out[i].clone();
+            let def = &traits[cur.trait_.0 as usize];
+            let mut subst: Vec<(ParamId, Ty)> = def.generics.iter().copied().zip(cur.args.iter().copied()).collect();
+            if let Some(t) = self_ty {
+                subst.push((def.self_param, t));
+            }
+            for s in def.supers.clone() {
+                if out.iter().any(|o| o.trait_ == s.trait_) {
+                    continue;
+                }
+                let args = s.args.iter().map(|a| subst_with(*a, &subst)).collect();
+                out.push(TraitRef { trait_: s.trait_, args });
+            }
+            i += 1;
+        }
+        out
     }
 
     /// The implementation of `trait_` by the declared type of `ty`, with its

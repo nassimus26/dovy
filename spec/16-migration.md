@@ -67,6 +67,9 @@ Migrated code must keep its exact behaviour. Where a native Dovy construct behav
 | Python truthiness (`a or b`, `if x:`) | `compat.py.truthy` | `??` or an explicit test, only where the meanings coincide |
 | Python and PHP dynamic objects | `dyn` | Static types from profiling |
 | Python multiple inheritance | `compat.py` objects | Traits where the bases have no state |
+| Python `//` and `%` (floor division, the divisor's sign) | `compat.py.floorDiv`, `mod`, `floorDivFloat`, `modFloat` | `/` and `%` where the operands are known not to be negative |
+| Python `round` (ties to even), negative indices, slices, `range` | `compat.py.round`, `at`, `slice`, `range` | `Int(x.round())`, `list[i]`, `slice` and `..<` where the bounds are known |
+| Python `str` of a float (`4.0`, `1e-05`) | `compat.py.str` | Dovy's own formatting where the text is not compared |
 | PHP arrays (ordered map and list at once) | `compat.php.Array` | `List<T>` or `Map<K, V>` |
 | PHP loose comparison (`==`) | `compat.php.looseEq` | `==` where the types are known |
 | Rust types with `Drop`, whose drop point is observable | A `use` binding that closes at the same point as in Rust | A plain binding where the drop has no observable effect |
@@ -148,6 +151,22 @@ PHP follows the Java mapping for classes, interfaces and visibility, and the Pyt
 
 - **Interop first.** Migrated code keeps calling its original libraries through the Python or Java bridge. It works immediately. It keeps the cost of that runtime, so the gain is limited to the application's own code.
 - **Framework mapping.** The most used frameworks are mapped to native Dovy libraries one at a time, in this order: Spring Boot (web, dependency injection, configuration), JPA and JDBC, Jackson, JUnit; FastAPI, Flask, Django, SQLAlchemy, pytest; then Laravel and Symfony; for Rust, serde, tokio, axum and actix-web, sqlx and Diesel, clap, thiserror and anyhow, tracing.
+- **PyTorch** is mapped to the `tensor` and `ml` packages (14.7, 14.9), which keep its layouts and names so that checkpoints load unchanged:
+
+  | PyTorch | Dovy |
+  |---|---|
+  | `torch.tensor`, `zeros`, `ones`, `arange`, `eye`, `randn`, `rand` | `tensor.tensor`, `zeros`, `ones`, `arange`, `eye`, `randn`, `uniform` (seeded) |
+  | `x @ y`, `x.T`, `x.transpose(a, b)`, `x.reshape`, `x.view`, `x[i]`, `x[idx]` | `x @ y`, `x.t`, `x.transposed(a, b)`, `x.reshaped`, `x.reshaped`, `x.row(i)`, `x.rows(idx)` |
+  | `x.sum(dim, keepdim)`, `mean`, `max`, `argmax`, `softmax` | `x.sum(axis, keep)`, `mean`, `max`, `argmax`, `softmax` |
+  | `numpy.load`, `numpy.save`, `np.memmap` rows | `loadNpy`, `saveNpy`, `openNpy(path).rows` |
+  | `nn.Linear`, `Embedding`, `LayerNorm`, `Dropout`, `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d(1)`, `Flatten`, `MultiheadAttention`, `ReLU`, `Tanh`, `GELU(approximate="tanh")`, `Sigmoid`, `Sequential` | `ml.Linear`, `Embedding`, `LayerNorm`, `Dropout`, `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool`, `Flatten`, `MultiHeadAttention` (batch first, separate projections), `ReLU`, `Tanh`, `GELU`, `Sigmoid`, `Sequential` |
+  | `F.mse_loss`, `F.cross_entropy`, `F.binary_cross_entropy_with_logits` | `ml.mse`, `crossEntropy`, `binaryCrossEntropy` |
+  | `optim.SGD(momentum)`, `Adam`, `AdamW`, `clip_grad_norm_`, `CosineAnnealingLR` with warm-up | `ml.SGD`, `Adam`, `Adam(weightDecay = ...)`, `clipGradients`, `cosineRate` |
+  | `loss.backward()`, `opt.step()`, `opt.zero_grad()` | `model.backward(loss.grad)`, `opt.step()` (which clears the gradients) |
+  | `model.train()`, `model.eval()`, `state_dict` | `model.train(true)`, `model.train(false)`, `save` and `load` (safetensors, the same keys) |
+  | `DataLoader(shuffle=True)`, `torch.cuda.amp.GradScaler` | `Batches.each(prefetch)` or `FileBatches`, `LossScaler` |
+
+  `loss.backward()` becomes an explicit call on the model until `@Differentiable` (27.8) is compiled, and `nn.MultiheadAttention`'s packed `in_proj_weight` is split into `query`, `key` and `value` when a checkpoint is converted.
 - A mapped framework is a Dovy library with the same concepts, plus a section of the porting kit (16.12) for its annotations, configuration and idioms. The native targets of these mappings are the built-in conveniences of [chapter 24](24-conveniences.md), and the annotation mapping is in [chapter 13](13-annotations-and-comptime.md#138-migration-mapping).
 
 ## 16.7 The report

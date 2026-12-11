@@ -9,27 +9,29 @@
 // when removals bring it to `N` or fewer, so two lists with the same
 // elements have the same representation and `==` compares them.
 
-// A list sized for up to `N` elements kept inline.
+/// A list sized for up to `N` elements kept inline.
 pub value SmallList<T, N: Int>(
     inline: Array<T?, N> = Array.filled(null),
     size: Int = 0,
     // Every element while there are more than `N`; empty otherwise.
     spill: List<T> = [],
-) {
-    // Built from a literal too (chapter 28.3): `let x: SmallList<Int, 4> = [1, 2]`.
+) : MutableIndexed<T> {
+    /// Built from a literal too (chapter 28.3): `let x: SmallList<Int, 4> = [1, 2]`.
     pub static fun of(elements: List<T>): SmallList<T, N> = smallListOf<T, N>(elements)
 
+    /// The number of elements.
     pub get count: Int = size
 
+    /// Whether there are no elements.
     pub get isEmpty: Bool = size == 0
 
-    // The number of elements it keeps inline.
+    /// The number of elements it keeps inline.
     pub get capacity: Int = N
 
-    // Whether its elements are inside the value, not on the heap.
+    /// Whether its elements are inside the value, not on the heap.
     pub get fitsInline: Bool = size <= N
 
-    // `list[index]`.
+    /// `list[index]`.
     pub fun get(index: Int): T {
         if index < 0 or index >= size {
             fail("index $index of $size elements")
@@ -40,7 +42,7 @@ pub value SmallList<T, N: Int>(
         return inline[index] ?? fail("an inline element is missing")
     }
 
-    // `list[index] = value`.
+    /// `list[index] = value`.
     pub mut fun set(index: Int, value: T) {
         if index < 0 or index >= size {
             fail("index $index of $size elements")
@@ -52,6 +54,7 @@ pub value SmallList<T, N: Int>(
         }
     }
 
+    /// Adds the element.
     pub mut fun add(value: T) {
         if size < N {
             inline[size] = value
@@ -64,12 +67,14 @@ pub value SmallList<T, N: Int>(
         size += 1
     }
 
+    /// Adds every element of the argument, in order.
     pub mut fun addAll(values: List<T>) {
         for v in values {
             add(v)
         }
     }
 
+    /// Inserts `value` at `index`, moving the later elements up: O(n).
     pub mut fun insert(index: Int, value: T) {
         if index < 0 or index > size {
             fail("index $index of $size elements")
@@ -91,6 +96,7 @@ pub value SmallList<T, N: Int>(
         size += 1
     }
 
+    /// Removes and returns the element at `index`, moving the later elements down: O(n).
     pub mut fun removeAt(index: Int): T {
         let removed = get(index)
         if size > N {
@@ -111,18 +117,23 @@ pub value SmallList<T, N: Int>(
         return removed
     }
 
-    pub mut fun removeLast(): T = removeAt(size - 1)
+    /// Removes and returns the last element, or `null` when empty.
+    pub mut fun removeLast(): T? = if size == 0 { null } else { removeAt(size - 1) }
 
+    /// Removes every element.
     pub mut fun clear() {
         inline = Array.filled(null)
         size = 0
         spill = []
     }
 
-    pub fun first(): T? = if size == 0 { null } else { get(0) }
+    /// The first element, or `null` when empty.
+    pub get first: T? = if size == 0 { null } else { get(0) }
 
-    pub fun last(): T? = if size == 0 { null } else { get(size - 1) }
+    /// The last element, or `null` when empty.
+    pub get last: T? = if size == 0 { null } else { get(size - 1) }
 
+    /// The index of the first element `found` accepts, or -1.
     pub fun indexOfFirst(found: (T) -> Bool): Int {
         var i = 0
         while i < size {
@@ -134,8 +145,8 @@ pub value SmallList<T, N: Int>(
         return -1
     }
 
-    // The elements as a `List`: shared while they are on the heap, copied
-    // from inside the value otherwise.
+    /// The elements as a `List`: shared while they are on the heap, copied
+    /// from inside the value otherwise.
     pub fun toList(): List<T> {
         if size > N {
             return spill
@@ -150,8 +161,10 @@ pub value SmallList<T, N: Int>(
         return out
     }
 
+    /// A cursor over the elements as they are now; `for` uses it.
     pub fun iterator(): ListCursor<T> = ListCursor(toList(), 0)
 
+    /// The contents as text.
     pub fun show(): String = toList().show()
 
     // The inline elements, moved to a new list with room to grow; the
@@ -179,7 +192,7 @@ pub value SmallList<T, N: Int>(
     }
 }
 
-// A `SmallList` holding `items`.
+/// A `SmallList` holding `items`.
 pub fun smallListOf<T, N: Int>(items: List<T>): SmallList<T, N> {
     var out = SmallList<T, N>()
     out.addAll(items)
