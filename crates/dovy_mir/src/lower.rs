@@ -3907,7 +3907,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.store(p, v);
             return;
         }
-        let v = self.take(v, ty);
+        let mut v = self.take(v, ty);
+        // A value of several words read from a block, such as another
+        // field (`names = durable`), goes through a temporary that holds
+        // the references just taken, so the store gives exactly those.
+        if let Val::Mem(src) = v
+            && !matches!(src.base, Base::Local(_))
+        {
+            let t = self.temp(src.ty);
+            self.store(t, v);
+            v = at(t);
+        }
         let old = self.temp(p.ty);
         self.store(old, at(p));
         self.store(p, v);
