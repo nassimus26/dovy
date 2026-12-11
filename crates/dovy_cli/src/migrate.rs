@@ -504,6 +504,8 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
     let dovy = std::env::current_exe().map_err(|e| format!("cannot find dovy itself: {e}"))?;
     let command = model.as_deref().unwrap_or("");
     let mut retried = 0;
+    let mut second: Vec<usize> = Vec::new();
+    let mut passed: Option<usize> = None;
     // Steps 5 and 6: a unit that does not compile, or whose recorded tests
     // fail, is translated again with the failure in hand, up to
     // `--retries` times; the units it uses go first.
@@ -532,6 +534,8 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
                 .output()
                 .map_err(|e| format!("cannot run dovy test: {e}"))?;
             if test.status.success() {
+                let out = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
+                passed = out.lines().find_map(|l| l.strip_prefix("test result: ok. ")?.split(' ').next()?.parse().ok());
                 break;
             }
             report = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
@@ -560,6 +564,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             return Err(format!("the translation in {} {what} (above)", out.display()));
         }
         retried += 1;
+        second.extend(failing.iter().copied());
         for u in failing {
             let errors: Vec<&str> = failures.iter().filter(|x| x.0 == u).map(|x| x.1.as_str()).collect();
             eprintln!(
@@ -599,6 +604,49 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             ));
         }
     }
+    second.sort();
+    second.dedup();
+    let assumptions = profile.as_ref().map(|p| {
+        let text = signatures(p);
+        text.lines()
+            .filter(|l| l.starts_with("fun ") || l.starts_with("class "))
+            .map(|l| l.matches(": ").count())
+            .sum::<usize>()
+    });
+    let compat = translated.iter().flatten().map(|t| t.matches("py.").count()).sum::<usize>();
+    let percent = |n: usize| if units.is_empty() { 0.0 } else { 100.0 * n as f64 / units.len() as f64 };
+    let row = |label: &str, value: String| format!("{label:<26}{value}\n");
+    let mut report =
+        format!("Migration report: {} (Python)\n\n", out.file_name().and_then(|n| n.to_str()).unwrap_or("?"));
+    report.push_str(&row("Files migrated", format!("{} of {}", names.len(), names.len())));
+    report.push_str(&row("Units", format!("{}", units.len())));
+    report.push_str(&row("Model", format!("`{command}`")));
+    report.push_str(&row(
+        "Translated",
+        format!("100.0 %   (all checked; {:.1} % on a later attempt)", percent(second.len())),
+    ));
+    report.push_str(&row(
+        "Recorded tests",
+        match (args.tests.is_some(), passed) {
+            (true, Some(n)) => format!("{n} of {n} passing"),
+            (true, None) => "passing".to_string(),
+            (false, _) => "none given (dovy migrate profile --tests)".to_string(),
+        },
+    ));
+    report.push_str(&row(
+        "Same output",
+        if args.compare { "yes, run without input".to_string() } else { "not compared (--compare)".to_string() },
+    ));
+    report.push_str(&row(
+        "Unverified assumptions",
+        match assumptions {
+            Some(n) => format!("{n}          (types seen only in the profile)"),
+            None => "no profile given (--types)".to_string(),
+        },
+    ));
+    report.push_str(&row("compat.py uses", format!("{compat}          (forms kept for Python's behaviour)")));
+    std::fs::write(out.join("migration-report.txt"), &report).map_err(|e| format!("cannot write the report: {e}"))?;
+    println!("{report}");
     println!(
         "migrated {} units from {} file{} to {}{}{}",
         units.len(),
