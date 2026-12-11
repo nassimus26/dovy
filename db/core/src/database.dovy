@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany }
 
 internal value Call(
     internal op: Op,
@@ -87,6 +87,7 @@ shared class Hooks() {
 
 pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null) : Closeable, Store {
     let ids = Counter()
+    internal let commits = Commits()
     let hooks = Hooks()
     let scope = TaskScope()
 
@@ -99,7 +100,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
             match Db.open(dir, options) {
                 Ok(engine) -> {
                     ready.send(Answer())
-                    serve(engine, calls)
+                    serve(engine, calls, db.commits)
                 }
                 Err(e) -> ready.send(Answer(error = e))
             }
@@ -117,8 +118,11 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
 
     pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction {
         let id = ids.take()
+        // The commits counted before the snapshot is taken: while none
+        // is added, no row can have changed since it.
+        let seen = commits.count
         _ = ask(Call(Op.Begin, id, isolation, reply = Channel<Answer>(capacity = 1)))
-        return Transaction(self, id, isolation)
+        return Transaction(self, id, isolation, seen)
     }
 
     // Run `body` in a transaction and commit it; run it again, up to
@@ -282,7 +286,7 @@ internal fun answer(r: Result<Int, DbError>): Answer = match r {
 }
 
 // The engine's fiber: one call at a time.
-internal fun serve(db: Db, calls: Channel<Call>) {
+internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
     var txns = Map<Int, Txn>()
     var points = Map<Int, List<Savepoint>>()
     let gone = Answer(error = DbError(DbErrorKind.Closed, "the transaction has ended"))
@@ -320,6 +324,7 @@ internal fun serve(db: Db, calls: Channel<Call>) {
                 next = calls.tryReceive()
             }
             db.deferSync = false
+            commits.bump()
             let synced: Result<Unit, DbError> = if needSync { db.syncLog() } else { Ok(Unit) }
             for (c, a) in group {
                 match synced {
@@ -423,6 +428,17 @@ internal fun serve(db: Db, calls: Channel<Call>) {
                     Err(e) -> Answer(error = e)
                 }
             }
+            Op.PutMany -> {
+                var refused: Answer? = null
+                for ch in call.changes {
+                    if call.point == 1 and t.changedSince(ch.key) {
+                        refused = Answer(error = DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update"))
+                        break
+                    }
+                    t.put(ch.key, ch.value ?? Bytes.empty())
+                }
+                refused ?? Answer()
+            }
             Op.TableAggregate -> {
                 let req = call.tableScan ?? fail("a table aggregate call without its scan")
                 match req.table.aggregate(t, req.query ?? fail("a table aggregate call without its query"), req.ranges) {
@@ -520,11 +536,65 @@ pub trait StoreTxn : Kv {
     fun txnRollback()
 }
 
+// How many commits the engine has made, for transactions to tell whether
+// any came after their snapshot.
+shared class Commits() {
+    var n = 0
+
+    internal fun bump() {
+        n += 1
+    }
+
+    internal get count: Int = n
+}
+
+// How many puts a transaction gathers before sending them to the engine.
+internal const PENDING_PUTS: Int = 256
+
+// The puts a transaction has not sent yet.
+shared class PendingPuts() {
+    var changes = List<Change>()
+
+    // Add `c`; how many are waiting now.
+    internal fun add(c: Change): Int {
+        changes.add(c)
+        return changes.count
+    }
+
+    internal fun take(): List<Change> {
+        let out = changes
+        changes = []
+        return out
+    }
+}
+
 // A transaction of a `Database`. It is usually used by one fiber, and
 // may be handed to others: each call waits for its own answer.
-pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation) : StoreTxn {
+pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation, internal seen: Int = 0) : StoreTxn {
+    // Puts not yet sent to the engine: they go together, in order, before
+    // any other call of this transaction, or when `PENDING_PUTS` gather.
+    let pending = PendingPuts()
+
     internal fun call(op: Op, key: Bytes = Bytes.empty(), high: Bytes? = null, value: Bytes = Bytes.empty(), point: Int = 0): Answer =
-        db.ask(Call(op, id, isolation, key, high, value, point, reply = Channel<Answer>(capacity = 1)))
+        ask(Call(op, id, isolation, key, high, value, point, reply = Channel<Answer>(capacity = 1)))
+
+    // Send `c` to the engine after the puts it has not seen yet; an error
+    // of those puts (a conflict) is the answer.
+    internal fun ask(c: Call): Answer {
+        let sent = flush()
+        if sent.error != null {
+            return sent
+        }
+        return db.ask(c)
+    }
+
+    internal fun flush(): Answer {
+        let changes = pending.take()
+        if changes.isEmpty {
+            return Answer()
+        }
+        return db.ask(Call(Op.PutMany, id, isolation, point = changeCheck(), changes = changes, reply = Channel<Answer>(capacity = 1)))
+    }
 
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
         let a = call(Op.Get, key)
@@ -549,7 +619,20 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // Write `key`, after locking its row.
     pub fun put(key: Bytes, value: Bytes, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Unit, DbError> {
         writable(key, RowLock.NoKeyUpdate, wait, limit)?
-        return check(call(Op.Put, key, value = value, point = changeCheck()))
+        // The row is locked now; the write itself waits for the next call,
+        // so a load of many rows takes one trip to the engine per
+        // `PENDING_PUTS` rows. A conflict it finds is reported by that
+        // call, or by the commit.
+        if changeCheck() == 1 and db.commits.count != seen {
+            // Another transaction committed since the snapshot: the row
+            // may have changed, so the put is checked now.
+            pending.add(Change(key, value))
+            return check(flush())
+        }
+        if pending.add(Change(key, value)) >= PENDING_PUTS {
+            return check(flush())
+        }
+        return Ok(Unit)
     }
 
     // Delete `key`, after locking its row.
@@ -638,7 +721,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
         if hooked != null {
             return hooked
         }
-        let a = db.ask(Call(Op.Commit, id, isolation, lazy = lazy, reply = Channel<Answer>(capacity = 1)))
+        let a = ask(Call(Op.Commit, id, isolation, lazy = lazy, reply = Channel<Answer>(capacity = 1)))
         finish()
         let e = a.error
         if e != null {
@@ -681,7 +764,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // So does an aggregate, folded there while the rows stream.
     pub override fun kvTableAggregate(table: Table, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError>? {
-        let a = db.ask(Call(Op.TableAggregate, id, isolation, tableScan = TableScanCall(table, null, ranges, query), reply = Channel<Answer>(capacity = 1)))
+        let a = ask(Call(Op.TableAggregate, id, isolation, tableScan = TableScanCall(table, null, ranges, query), reply = Channel<Answer>(capacity = 1)))
         let e = a.error
         if e != null {
             return Err(e)
@@ -692,7 +775,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     // A table scan runs in the engine in one call, which streams the rows
     // from the tables into it.
     pub override fun kvTableScan(table: Table, select: List<Int>?, ranges: List<Range>): Result<(List<Row>, ScanStats), DbError>? {
-        let a = db.ask(Call(Op.TableScan, id, isolation, tableScan = TableScanCall(table, select, ranges), reply = Channel<Answer>(capacity = 1)))
+        let a = ask(Call(Op.TableScan, id, isolation, tableScan = TableScanCall(table, select, ranges), reply = Channel<Answer>(capacity = 1)))
         let e = a.error
         if e != null {
             return Err(e)
@@ -702,6 +785,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // Drop the writes and release the locks; nothing when it has ended.
     pub fun rollback() {
+        _ = pending.take()
         _ = call(Op.Rollback)
         finish()
     }
