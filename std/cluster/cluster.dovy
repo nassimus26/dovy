@@ -444,8 +444,9 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // Starts `body` on `target` and lets it run (29.4): a remote task owned
     // by `TaskScope.current`, cancelled where it runs when the scope closes,
     // whose failure counts as a failure of a task of the scope. The block
-    // is compiled as for `run`.
-    pub fun spawn(target: Node, body: () -> Unit): Unit {
+    // is compiled as for `run`. The `RemoteTask` it gives tells the task's
+    // state, as far as this node can know it.
+    pub fun spawn(target: Node, body: () -> Unit): RemoteTask {
         fail("a remote task is compiled where it is started")
     }
 
@@ -585,12 +586,17 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // settled (29.4): "acknowledged" once its node says it stopped, or
     // "lease expired" once its lease ran out unrenewed, after which its
     // node has stopped it. Its renewals stop at once.
-    internal fun settle(target: Node, token: String): String {
+    internal fun settle(target: Node, token: String, seen: RemoteTask? = null): String {
         let first = leasesOut[token] ?? return "acknowledged"
         leasesOut[token] = LeaseOut(first.node, first.renewed, true)
         cancelRemote(target, token)
         while not state.isClosed() {
             let out = leasesOut[token] ?? return "acknowledged"
+            if seen != null and (stateOf(target) ?? MemberState.Lost) == MemberState.Lost {
+                // Lost before it answered: whether it stopped is known only
+                // once the lease runs out.
+                seen.mark(RemoteTaskState.CompletionUnknown)
+            }
             let asked = call(target, "cluster.taskState", token.bytes(), config.probeTimeout)
             if (asked.ok()?.decodeUtf8() ?? "") == "done" {
                 _ = leasesOut.remove(token)

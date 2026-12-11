@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The state of a remote task (chapter 29.4): `on.spawn(node) { ... }`
+// gives a `RemoteTask` whose `state` follows the task as its caller's node
+// knows it: running, done, failed, and after a cancellation acknowledged
+// by its node, or settled when its lease ran out on a node that was lost.
+import cluster
+import cluster.{ClusterConfig, RemoteTaskState, Simulation}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    return false
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3, config = ClusterConfig(leaseTtl = Duration(2000000000))).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+
+    // A task that ends by itself is done; one that fails is failed.
+    let quick = TaskScope()
+    let done = quick.within { a.spawn(b.node) { sleep(Duration(10000000)) } }
+    let failed = quick.within { a.spawn(b.node) { fail("broken") } }
+    quick.join()
+    print(done.state == RemoteTaskState.Done)
+    print(failed.state == RemoteTaskState.Failed)
+    print(done.settled and failed.settled)
+    quick.close()
+
+    // A long task runs until its scope closes, which its node acknowledges.
+    let work = TaskScope()
+    let long = work.within { a.spawn(b.node) { sleep(Duration(60000000000)) } }
+    sleep(Duration(100000000))
+    print(long.state == RemoteTaskState.Running)
+    print(long.settled)
+    work.close()
+    print(long.state == RemoteTaskState.Acknowledged)
+
+    // A task whose node crashes cannot be acknowledged: the scope waits
+    // until its lease runs out.
+    let doomed = TaskScope()
+    let lost = doomed.within { a.spawn(c.node) { sleep(Duration(60000000000)) } }
+    sleep(Duration(100000000))
+    sim.crash(2)
+    let closing = async { doomed.close() }
+    print(waitFor { lost.state == RemoteTaskState.CompletionUnknown or lost.state == RemoteTaskState.LeaseExpired })
+    await closing
+    print(lost.state == RemoteTaskState.LeaseExpired)
+    print(lost.node.id == c.node.id)
+    sim.close()
+}

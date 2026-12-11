@@ -232,7 +232,7 @@ internal value TaskMsg(task: String, args: List<Bytes>, token: String)
 // reply, cancelled or failed, and waits until it is settled (29.4): its
 // node says it stopped, or its lease ran out. The wait is a task of its
 // own, joined as it is dropped, which a cancellation does not cut short.
-internal class TaskGuard(on: Cluster, node: Node, token: String) : Closeable {
+internal class TaskGuard(on: Cluster, node: Node, token: String, seen: RemoteTask?) : Closeable {
     var answered = false
 
     internal fun finish() {
@@ -242,18 +242,67 @@ internal class TaskGuard(on: Cluster, node: Node, token: String) : Closeable {
 
     pub fun close() {
         if not answered {
-            let (c, n, t) = (on, node, token)
-            _ = async { c.settle(n, t) }
+            let (c, n, t, s) = (on, node, token, seen)
+            if s != null {
+                s.mark(RemoteTaskState.Requested)
+            }
+            _ = async {
+                let how = c.settle(n, t, s)
+                if s != null {
+                    s.mark(if how == "lease expired" { RemoteTaskState.LeaseExpired } else { RemoteTaskState.Acknowledged })
+                }
+            }
         }
     }
 }
 
+/// Where a remote task started with `on.spawn` stands, as its caller's
+/// node knows it (29.4): the states of a remote cancellation, and how the
+/// task ended when it did.
+pub enum RemoteTaskState {
+    /// Sent, and not ended as far as this node knows.
+    Running,
+    /// Ended with its value.
+    Done,
+    /// Ended with a failure, or could not be run.
+    Failed,
+    /// Its cancellation was sent; no answer yet.
+    Requested,
+    /// Its node confirmed that it stopped.
+    Acknowledged,
+    /// Its lease ran out unrenewed, so its node has stopped it; whether its
+    /// effects happened is unknown.
+    LeaseExpired,
+    /// Its node was lost before it answered, and the lease has not run out
+    /// yet: it may still be running.
+    CompletionUnknown,
+}
+
+/// The handle of a remote task started with `on.spawn(node) { ... }`.
+pub shared class RemoteTask(pub node: Node) {
+    var current = RemoteTaskState.Running
+
+    /// The task's state now.
+    pub get state: RemoteTaskState = current
+
+    /// Whether the task is known to run no more: done, failed, or settled
+    /// after a cancellation.
+    pub get settled: Bool = match current {
+        RemoteTaskState.Running | RemoteTaskState.Requested | RemoteTaskState.CompletionUnknown -> false
+        else -> true
+    }
+
+    internal fun mark(s: RemoteTaskState) {
+        current = s
+    }
+}
+
 // Sends remote task `task` to `node` and parks until the reply.
-fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<Bytes, RemoteError> {
+fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>, seen: RemoteTask? = null): Result<Bytes, RemoteError> {
     on.agrees(node, "task $task(")?
     let token = on.newTaskToken()
     on.leaseOut(node, token)
-    use guard = TaskGuard(on, node, token)
+    use guard = TaskGuard(on, node, token, seen)
     let payload = binary.encode(TaskMsg(task, args, token))
     // On this node too the task runs on a fiber of the node's own.
     let reply = if node.id == on.node.id { on.runHere("cluster.task", payload) } else { on.call(node, "cluster.task", payload, on.taskLimit()) }
@@ -335,15 +384,18 @@ pub fun runRemoteUnit(on: Cluster, node: Node, task: String, args: List<Bytes>):
 
 // Starts remote task `task` on `node` in `TaskScope.current`, letting its
 // value go. `on.spawn(node) { ... }` comes here.
-pub fun spawnRemote(on: Cluster, node: Node, task: String, args: List<Bytes>): Unit {
+pub fun spawnRemote(on: Cluster, node: Node, task: String, args: List<Bytes>): RemoteTask {
+    let handle = RemoteTask(node)
     TaskScope.current.spawn {
-        match sendTask(on, node, task, args) {
-            Ok(_) -> {}
+        match sendTask(on, node, task, args, handle) {
+            Ok(_) -> handle.mark(RemoteTaskState.Done)
             Err(e) -> if not e.detail.startsWith("cancelled") {
+                handle.mark(RemoteTaskState.Failed)
                 fail(if e.trace == "" { "a remote task on ${node} failed: ${e.message}" } else { "a remote task on ${node} failed: ${e.message}\nremote trace:\n${e.trace}" })
             }
         }
     }
+    return handle
 }
 
 // Counts down a remote task running on this node when it ends.
