@@ -74,6 +74,8 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 | `r.orElse { e -> ... }` | The value, or the result of the lambda |
 | `r.orFail("message")` | The value, or a failure whose message is the given text followed by the error's message and cause chain |
 | `r.context("reading config")` | The same result, with a message added to the error |
+| `results.allOk()` on a `List<Result<T, E>>` | `Ok` of every value, or `Err(Errors<E>)` with every error and its index |
+| `results.oks()` / `results.errs()` | The values, or the errors, in order, dropping the others (partial results) |
 
 An unused `Result` is a compile error. Assign it to `_` to ignore it on purpose.
 
@@ -135,6 +137,10 @@ enum ConfigError : Error {
 - `any Error` holds any error; `any Error?` means `(any Error)?`, as for every `any` type. In dev builds it records a stack trace at the point where the concrete error was converted.
 - `e.cause` chains errors. `r.context("...")` wraps an error with a message and keeps the original as the cause.
 - `e is ConfigError` and `e as? ConfigError` recover the concrete type from an `any Error`.
+
+### Several errors at once
+
+Work run at once can end with more than one error. `Errors<E>` keeps them together: `errors` (in index order), `indexes` (the element or body each came from) and `total` (how many there were). It is an `Error`: its message says how many failed and gives the first (`"2 of 9 failed; the first, at 2: item 3: not found"`), its `cause` is the first error, and it is transient only when every error is. It is what `allOk()` and `raceOk` give ([11.3](11-concurrency.md#errors-from-work-run-at-once)), and the counterpart of Python's `ExceptionGroup` and Dart's `ParallelWaitError`, as a value: a `match` on `errors.errors` replaces `except*`.
 
 ## 9.6 Bugs: `fail`, `require`, `assert`
 
