@@ -4,7 +4,9 @@
 // `compress` (17.2): Zstandard frames written by the reference library at
 // levels 1, 3 and 19 are read (Huffman literals, FSE sequences, repeat
 // offsets), several frames in a row with a skippable frame between them;
-// broken frames are refused.
+// broken frames are refused. Frames written by `zstd` come back equal,
+// smaller for repetitive data, and the hello frame matches the reference
+// library's bytes.
 
 import compress
 
@@ -20,6 +22,30 @@ fun main() {
             Err(e) -> print(e.message)
         }
     }
+    written(tea)
+}
+
+fun written(tea: Bytes) {
+    var text = ""
+    var k = 0
+    while k < 3000 {
+        text = text + "word${k % 37} and ${k * 7 % 101} "
+        k += 1
+    }
+    var noise = ByteBuffer()
+    var x = 12345
+    while noise.count < 200000 {
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+        noise.add(u8((x >> 16) & 255))
+    }
+    let long = (text + text + text + text).bytes()
+    let inputs: List<Bytes> = [Bytes.empty(), "a".bytes(), "hello hello hello hello hello".bytes(), text.bytes(), tea, noise.toBytes(), long]
+    for d in inputs {
+        let z = compress.zstd(d)
+        let back = compress.unzstd(z).orFail("back")
+        print("${d.count} ${z.count < d.count / 2} ${back == d}")
+    }
+    print(compress.zstd("hello hello hello hello hello".bytes()).hex())
 }
 
 // 3,851 bytes of words, written at level 19.
