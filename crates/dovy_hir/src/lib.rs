@@ -19,6 +19,7 @@ mod check;
 mod collect;
 pub mod comptime;
 mod derive;
+mod diff;
 mod docquery;
 mod docrepo;
 mod effects;

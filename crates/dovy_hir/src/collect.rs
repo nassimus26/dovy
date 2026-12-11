@@ -1298,8 +1298,17 @@ pub(crate) struct AdtSyntax {
 pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: crate::TyTable) -> Cx {
     // `@HttpClient` and `@Repository` traits get a generated class
     // (chapters 24.5 and 24.6).
-    let (augmented, generated_errors, inherited) = crate::web::with_generated(files);
+    let (augmented, mut generated_errors, inherited) = crate::web::with_generated(files);
     let files: &[Parse] = augmented.as_deref().unwrap_or(files);
+    // `@Differentiable` functions get their derivatives (chapter 27.8).
+    let derived = crate::diff::with_derivatives(files);
+    let files: &[Parse] = match &derived {
+        Some((out, errors)) => {
+            generated_errors.extend(errors.iter().map(|(f, (r, m))| (*f, *r, m.clone())));
+            out
+        }
+        None => files,
+    };
     let mut cx = Cx {
         hir: Hir { tys, ..Hir::default() },
         incr: Default::default(),
