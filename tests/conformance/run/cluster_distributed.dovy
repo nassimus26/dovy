@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Distributed collections (chapter 29.10): `on.distributed(items)` splits a
+// list into partitions run on the cluster's nodes; `map`, `filter`,
+// `flatMap`, `groupBy` and `reduce` are written as on a list, each block an
+// entry point of the build, and `collect` runs the job.
+import cluster
+import cluster.{JobErrorKind, Simulation}
+
+value Sale(country: String, product: String, amount: Int)
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun hereId(): String = cluster.here()?.node?.id ?? "?"
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let sales = [
+        Sale("FR", "tea", 3), Sale("DE", "tea", 5), Sale("FR", "cake", 7),
+        Sale("FR", "tea", 11), Sale("IT", "cake", 13), Sale("FR", "jam", 17),
+    ]
+    let d = a.distributed(sales)
+    print(d.partitions)
+
+    // Narrow stages run together on each partition's node.
+    let fr = "FR"
+    let amounts = d.filter { it.country == fr }.map { it.amount * 2 }.collect()
+    print(amounts.ok() ?? [])
+
+    // Groups exchanged between partitions, then summed on the nodes.
+    let totals = d.filter { it.country == "FR" }
+        .groupBy { it.product }
+        .map { g -> "${g.key}=${g.items.sumOf { it.amount }}" }
+        .collect()
+    print(totals.ok() ?? [])
+
+    print(d.map { it.amount }.reduce { x, y -> x + y }.ok() ?? -1)
+    print(a.distributed(List<Int>()).reduce { x, y -> x + y }.ok())
+    let repeat = 2
+    print(d.flatMap { s -> [s.product, "$repeat"] }.count().ok() ?? -1)
+
+    // Partitions run on every node.
+    let places = d.map { s -> hereId() }.collect().ok() ?? []
+    print(Set.of(places).count)
+
+    // A stage that fails fails the job.
+    let failing = d.map { s -> if s.amount > 10 { fail("too big: ${s.amount}") } else { s.amount } }
+    match failing.collect() {
+        Ok(_) -> print("no error?")
+        Err(e) -> print("${e.kind == JobErrorKind.Failed} ${e.message.contains("too big")}")
+    }
+    // A node lost before its partition returns: the partition runs again
+    // on another node when no stage has an effect; otherwise the job fails.
+    sim.crash(2)
+    let doubled = d.map { it.amount * 2 }.collect()
+    match doubled {
+        Ok(v) -> print(v)
+        Err(e) -> print("doubled: $e")
+    }
+    let slow = d.map { s ->
+        sleep(Duration(1000))
+        s.amount
+    }
+    match slow.collect() {
+        Ok(v) -> print("not lost? $v")
+        Err(e) -> print(e.kind == JobErrorKind.Lost)
+    }
+    sim.close()
+}

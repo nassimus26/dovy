@@ -153,7 +153,8 @@ pub(crate) struct Solved {
 }
 
 /// Run both proofs, adding their errors to `diags`.
-pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) {
+/// Gives the functions that may park.
+pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> std::collections::HashSet<FuncId> {
     let locked_fn = hir.funcs.iter().position(|f| f.name == "locked" && f.span.file == hir.prelude_file);
     let mut pass = Pass {
         hir,
@@ -323,6 +324,13 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) {
             });
         }
     }
+    pass.any
+        .keys()
+        .filter_map(|n| match n {
+            Node::Func(f) => Some(*f),
+            Node::Lambda(..) => None,
+        })
+        .collect()
 }
 
 /// The class whose lock a method holds for its whole call: a method or
