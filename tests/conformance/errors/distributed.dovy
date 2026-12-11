@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The stages of a distributed collection run on other nodes (29.10): their
+// blocks are written at the call, and what they capture, take and give
+// must cross machines (29.3).
+import cluster
+import cluster.{Cluster}
+
+class Counter(pub var n: Int)
+
+fun work(on: Cluster) {
+    let d = on.distributed([1, 2, 3])
+    let counter = Counter(0)
+    let a = d.map { it + counter.n }
+    var total = 1
+    let b = d.filter { it > total }
+    let c = d.map { Counter(it) }
+    let f: (Int) -> Int = { it + 1 }
+    let e = d.map(f)
+}
+
+fun main() {}
