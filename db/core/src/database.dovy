@@ -116,13 +116,15 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     // Start a transaction.
     fun beginTxn(isolation: Isolation): any StoreTxn = begin(isolation)
 
+    override fun oneDatabase(): Database? = self
+
     pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction {
         let id = ids.take()
         // The commits counted before the snapshot is taken: while none
         // is added, no row can have changed since it.
         let seen = commits.count
-        _ = ask(Call(Op.Begin, id, isolation, reply = Channel<Answer>(capacity = 1)))
-        return Transaction(self, id, isolation, seen)
+        let a = ask(Call(Op.Begin, id, isolation, reply = Channel<Answer>(capacity = 1)))
+        return Transaction(self, id, isolation, seen, a.number)
     }
 
     // Run `body` in a transaction and commit it; run it again, up to
@@ -406,9 +408,10 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
             continue
         }
         if call.op == Op.Begin {
-            txns[call.txn] = db.begin(call.isolation)
+            let begun = db.begin(call.isolation)
+            txns[call.txn] = begun
             points[call.txn] = []
-            call.reply.send(Answer())
+            call.reply.send(Answer(number = begun.readTs))
             continue
         }
         let t = txns[call.txn]
@@ -517,6 +520,10 @@ pub value Mark(internal writes: Int, internal locks: Int) {
 pub trait Store {
     fun beginTxn(isolation: Isolation): any StoreTxn
 
+    // The one database this store is, for what only one database offers
+    // (live queries, reactive.dovy); null for a cluster.
+    fun oneDatabase(): Database? = null
+
     // Keep `factor` copies of the keys from `start` to `end` (null: no
     // end): a cluster's per-table replication factor. One database keeps
     // one copy and refuses.
@@ -570,7 +577,9 @@ shared class PendingPuts() {
 
 // A transaction of a `Database`. It is usually used by one fiber, and
 // may be handed to others: each call waits for its own answer.
-pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation, internal seen: Int = 0) : StoreTxn {
+// `snapshot` is the commit token of the snapshot it reads: every commit
+// up to it is seen, none after it.
+pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation, internal seen: Int = 0, pub snapshot: Int = 0) : StoreTxn {
     // Puts not yet sent to the engine: they go together, in order, before
     // any other call of this transaction, or when `PENDING_PUTS` gather.
     let pending = PendingPuts()

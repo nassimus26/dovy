@@ -16,7 +16,7 @@ fun open(name: String): Database {
     _ = fs.createDir(dir, parents = true)
     return match Database.open(dir) {
         Ok(db) -> db
-        Err(e) -> fail(e.message)
+        Err(e) -> fail(e.detail)
     }
 }
 
@@ -300,11 +300,11 @@ test "collections of documents read and written through SQL, with JSON operators
     let catalog = Catalog([Tables(), Buckets(), dovydb_documents.Documents()])
     _ = match dovydb_documents.createCollection(catalog, setup, "people") {
         Ok(c) -> c
-        Err(e) -> fail(e.message)
+        Err(e) -> fail(e.detail)
     }
     match setup.commit() {
         Ok(_) -> {}
-        Err(e) -> fail(e.message)
+        Err(e) -> fail(e.detail)
     }
     let s = Session(db)
     ok(s, "insert into people (doc) values ('{\"_id\": \"ada\", \"name\": \"Ada\", \"age\": 36, \"tags\": [\"math\", \"code\"]}'), ('{\"_id\": \"alan\", \"name\": \"Alan\", \"age\": 41}')")
@@ -346,13 +346,13 @@ test "a table restored from a backup comes back with its indexes" {
     let dir = ".dovy-build/sql-test-restore-${__wallNanos()}"
     match db.backup("$dir/full") {
         Ok(_) -> {}
-        Err(e) -> fail(e.message)
+        Err(e) -> fail(e.detail)
     }
     ok(s, "drop table items")
     assert code(s, "select * from items") == "42P01"
     let back = match restoreObject("$dir/full", db, "items", "$dir/scratch") {
         Ok(r) -> r
-        Err(e) -> fail(e.message)
+        Err(e) -> fail(e.detail)
     }
     assert back.names == ["items", "items_name"]
     let s2 = Session(db)
@@ -362,7 +362,7 @@ test "a table restored from a backup comes back with its indexes" {
     // Renamed beside the live table, with its index renamed too.
     let copy = match restoreObject("$dir/full", db, "items", "$dir/scratch2", rename = "items_old") {
         Ok(r) -> r
-        Err(e) -> fail(e.message)
+        Err(e) -> fail(e.detail)
     }
     assert copy.names == ["items_old", "items_old_items_name"]
     assert q(s2, "select count(*) from items_old where name = 'ink'") == ["1"]
@@ -373,7 +373,7 @@ test "encrypted tables and columns through SQL" {
     let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
     let db = match Database.open(dir, Options(encryption = Encryption([master], files = false))) {
         Ok(d) -> d
-        Err(e) -> fail(e.message)
+        Err(e) -> fail(e.detail)
     }
     let s = Session(db)
     ok(s, "create table cards (id int, owner text encrypted deterministic, pan text encrypted, note text) with (encrypted = true)")
@@ -415,7 +415,7 @@ test "group by and distinct treat equal numbers as one key, at scale" {
     let dir = ".dovy-build/sql-test-groups-${__wallNanos()}"
     let db = match Database.open(dir) {
         Ok(d) -> d
-        Err(e) -> fail(e.message)
+        Err(e) -> fail(e.detail)
     }
     let s = Session(db)
     ok(s, "create table g (k int, f float, v int)")
@@ -502,4 +502,43 @@ test "joins on column equality and in lists give what the general paths give" {
     assert q(s, "select id from cust where name in ('c3', 'c9', 'zz') order by id") == ["3", "9"]
     assert q(s, "select count(*) from ord where cust in (3, 7, 14, 50)").count == 1
     db.close()
+}
+
+test "a live SQL query gives its rows, then each change of its result" {
+    let db = open("live")
+    let s = Session(db)
+    ok(s, "create table jobs (id integer, state text, prio integer)")
+    ok(s, "insert into jobs values (1, 'ready', 5), (2, 'done', 9)")
+    let live = match s.live("select id, state from jobs where prio >= 5 and state = 'ready'") {
+        Ok(l) -> l
+        Err(e) -> fail(e.detail)
+    }
+    assert live.columns.join(",") == "id,state"
+    match nextLive(live) {
+        LiveEvent.Snapshot(rows, _) -> {
+            assert rows.count == 1 and rows[0].values.count == 2
+        }
+        else -> fail("expected the snapshot")
+    }
+    ok(s, "insert into jobs values (3, 'ready', 7)")
+    match nextLive(live) {
+        LiveEvent.Added(row, _) -> {
+            assert row.values[0] == Datum.I(3)
+        }
+        else -> fail("expected Added")
+    }
+    ok(s, "update jobs set state = 'done' where id = 1")
+    match nextLive(live) {
+        LiveEvent.Removed(_, _) -> {}
+        else -> fail("expected Removed")
+    }
+    live.close()
+    assert s.live("select count(*) from jobs").isErr()
+    assert s.live("select id from jobs where prio < 5").isErr()
+    db.close()
+}
+
+internal fun nextLive(live: LiveSql): LiveEvent = match live.next() ?? fail("ended") {
+    Ok(e) -> e
+    Err(e) -> fail(e.message)
 }

@@ -1,0 +1,52 @@
+# Reactive API
+
+Dovy-DB pushes what changes to the programs that read it. A program does not poll a table to find new rows: it asks for the changes, or for a query to be kept up to date, and gets each commit's effect as it commits. Caches, user interfaces, search indexes, notifications and event pipelines are built on this.
+
+Everything here is read by pulling. Each kind of watch has a `next()` that waits for the next event, and an `events()` that gives the same events as a `Seq` (chapter 28 of the specification), so they combine with `map`, `filter`, `batch`, `debounce`, `throttle` and the other stages of a sequence. A reader that does not ask is not sent anything, so a slow reader never slows the database's commits. One that falls behind is caught up from the log, so it never misses or repeats a commit.
+
+## Levels
+
+| Level | Call | Gives |
+|---|---|---|
+| Commits | `db.changes(since)` | every commit: its token, wall time and writes ([replication](replication.md)) |
+| Keys | `db.watchKeys(low, high, since)` | the commits that write keys in `[low, high)`, with only those writes |
+| Rows | `table.watch(db, since)` | `RowChange(commit, id, row)` for each row a commit inserts, updates or deletes (`row` is null for a delete), with sealed columns opened |
+| Live query | `table.live(db, select, ranges)` | the query's result now, then each change of it |
+| Live SQL | `session.live("select ... where ...")` | a live query from SQL, with its column names |
+
+A watch starts now unless it is given a commit token (`since`). It gives the commits after that token, starting with those the log still holds, so a reader that stops can go on later from the last token it handled (`watch.token`). A token older than the log fails with SQLSTATE 55000, as for the change feed.
+
+## Live queries
+
+A live query's first event is `LiveEvent.Snapshot(rows, token)`: the rows that match at one snapshot, and that snapshot's commit token. After it, each commit that touches the table gives, for each row it touches:
+
+- `Added(row, token)`: the row now matches and did not before.
+- `Changed(row, token)`: the row matched and still does, with new values.
+- `Removed(id, token)`: the row matched and is deleted or no longer matches.
+
+A commit that touches rows outside the result gives nothing. Applying the events in order to the snapshot gives exactly the result the query gives at each commit token. A commit's events come together, in key order, so a reader that wants whole commits groups them by token.
+
+```dovy
+let jobs = session.live("select id, state from jobs where state = 'ready' and prio >= 5")?
+for e in jobs.events() {
+    match e {
+        LiveEvent.Snapshot(rows, _) -> show(rows)
+        LiveEvent.Added(row, _) -> add(row)
+        LiveEvent.Changed(row, _) -> replace(row)
+        LiveEvent.Removed(id, _) -> remove(id)
+    }
+}
+```
+
+A live SQL query reads one table and filters by a conjunction of `column = value`, `<=`, `>=`, `between` and `in`, the filters the engine decides exactly while it scans. It has no joins, grouping, ordering, limits or locking clauses. Others are refused with SQLSTATE 0A000.
+
+## How it works
+
+Every watch reads the change feed. A row watch keeps the writes under the table's prefix and decodes them: a row table's key is its row id and its value the row, and a column table's rows are inserted into its delta, deleted there or marked deleted in a sealed chunk (the mark names the chunk and the row's place, and the chunk's id column gives the row id). A commit that moves delta rows into chunks also writes chunk metadata, so its delta deletions are not reported as deletions. A live query scans at one snapshot and then reads the row watch from that snapshot's token, so no commit is seen twice or missed between the two. It keeps the ids of the rows in its result, which is how it tells `Added` from `Changed` and knows when an update takes a row out of it.
+
+## Not yet
+
+- Live queries over a cluster: each range has its own feed, and one token for the whole cluster comes with cluster-wide change feeds.
+- Live queries with joins, aggregates (a live `count` or `sum` kept by folding the events) and `order by ... limit` (a live top-n).
+- Watches of documents (`collection.watch(filter)`) and of the other models.
+- The PostgreSQL wire protocol's `LISTEN` and `NOTIFY`, and live queries over the wire.
