@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The translation of app.py's plain functions, checked by the tests
+// `dovy migrate profile --tests` records from a run of app.py.
+
+fun mixed(x: dyn): dyn = x
+
+fun scale(values: List<f64>, factor: Int): List<f64> = values.map { it * f64(factor) }
+
+fun label(name: String, n: Int): String = "${name}:${n}"
+
+fun point(p: (f64, f64)): Map<String, f64> = ["x": p.0, "y": p.1]
+
+fun main() {}

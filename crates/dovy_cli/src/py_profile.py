@@ -103,6 +103,64 @@ def as_json(u):
     return out
 
 
+class NoLiteral(Exception):
+    pass
+
+
+def literal(v, depth=0):
+    """A value as Dovy source text, for the recorded examples; values
+    with no literal form (objects, sets, NaN) raise NoLiteral."""
+    if depth > DEPTH:
+        raise NoLiteral()
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        if not (-(2**63) < v < 2**63):
+            raise NoLiteral()
+        return str(v)
+    if isinstance(v, float):
+        if v != v or v in (float("inf"), float("-inf")):
+            raise NoLiteral()
+        text = repr(v)
+        return text if any(c in text for c in ".en") else text + ".0"
+    if isinstance(v, str):
+        out = []
+        for c in v:
+            if c in '"\\$':
+                out.append("\\" + c)
+            elif c == "\n":
+                out.append("\\n")
+            elif c == "\t":
+                out.append("\\t")
+            elif c == "\r":
+                out.append("\\r")
+            elif ord(c) < 32:
+                raise NoLiteral()
+            else:
+                out.append(c)
+        return '"' + "".join(out) + '"'
+    if isinstance(v, list):
+        if len(v) > 32:
+            raise NoLiteral()
+        return "[" + ", ".join(literal(x, depth + 1) for x in v) + "]"
+    if isinstance(v, tuple):
+        if len(v) < 2 or len(v) > 8:
+            raise NoLiteral()
+        return "(" + ", ".join(literal(x, depth + 1) for x in v) + ")"
+    if isinstance(v, dict):
+        if len(v) > 32:
+            raise NoLiteral()
+        if not v:
+            return "[:]"
+        return "[" + ", ".join(literal(k, depth + 1) + ": " + literal(x, depth + 1) for k, x in v.items()) + "]"
+    raise NoLiteral()
+
+
+EXAMPLES = 3
+
+
 def main():
     out_path, root, script = sys.argv[1], os.path.realpath(sys.argv[2]), sys.argv[3]
     sys.argv = sys.argv[3:]
@@ -139,6 +197,7 @@ def main():
                 "yields": {},
                 "generator": bool(code.co_flags & 0x20),
                 "calls": 0,
+                "examples": [],
             }
             functions[code] = e
         return e
@@ -161,6 +220,12 @@ def main():
 
     mon = sys.monitoring
     tool = mon.PROFILER_ID
+    # The arguments of the calls in progress, as literals, so a return can
+    # be paired with them; None where they have no literal form.
+    pending = []
+
+    def wants_examples(code, e):
+        return len(e["examples"]) < EXAMPLES and "." not in code.co_qualname and not e["generator"]
 
     def on_start(code, offset):
         if not ours(code):
@@ -174,6 +239,12 @@ def main():
         for name, u in e["params"]:
             if name in local and name not in ("self", "cls"):
                 merge_into(u, describe(local[name]))
+        if wants_examples(code, e):
+            try:
+                args = [literal(local[name]) for name, _ in e["params"]]
+            except (NoLiteral, KeyError, RecursionError):
+                args = None
+            pending.append((code, args))
         return None
 
     def on_return(code, offset, value):
@@ -184,10 +255,26 @@ def main():
             return None
         if not e["generator"]:
             merge_into(e["returns"], describe(value))
+        if pending and pending[-1][0] is code:
+            args = pending.pop()[1]
+            if args is not None and wants_examples(code, e):
+                try:
+                    # `==` on maps is not compiled yet, so a result holding
+                    # a dict is compared by its text.
+                    example = {"args": args, "result": literal(value), "text": "[:]" in literal(value) or ": " in literal(value)}
+                    if example not in e["examples"]:
+                        e["examples"].append(example)
+                except (NoLiteral, RecursionError):
+                    pass
         if code.co_argcount > 0 and code.co_varnames[0] == "self":
             obj = sys._getframe(1).f_locals.get("self")
             if obj is not None:
                 fields(obj)
+        return None
+
+    def on_unwind(code, offset, exception):
+        if pending and pending[-1][0] is code:
+            pending.pop()
         return None
 
     def on_yield(code, offset, value):
@@ -202,7 +289,8 @@ def main():
     mon.register_callback(tool, mon.events.PY_START, on_start)
     mon.register_callback(tool, mon.events.PY_RETURN, on_return)
     mon.register_callback(tool, mon.events.PY_YIELD, on_yield)
-    mon.set_events(tool, mon.events.PY_START | mon.events.PY_RETURN | mon.events.PY_YIELD)
+    mon.register_callback(tool, mon.events.PY_UNWIND, on_unwind)
+    mon.set_events(tool, mon.events.PY_START | mon.events.PY_RETURN | mon.events.PY_YIELD | mon.events.PY_UNWIND)
     status = 0
     try:
         runpy.run_path(script, run_name="__main__")
@@ -222,6 +310,7 @@ def main():
                     "params": [{"name": n, "seen": as_json(u)} for n, u in e["params"]],
                     "returns": as_json(e["returns"]),
                     "yields": as_json(e["yields"]),
+                    "examples": e["examples"],
                 }
                 for e in sorted(functions.values(), key=lambda e: (e["file"], e["line"]))
             ],

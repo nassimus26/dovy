@@ -42,6 +42,24 @@ mixed(1)
 mixed("a")
 
 
+def scale(values, factor=2):
+    return [v * factor for v in values]
+
+
+def label(name, n):
+    return f"{name}:{n}"
+
+
+def point(p):
+    return {"x": p[0], "y": p[1]}
+
+
+scale([1, 2])
+scale([0.5], 3)
+label("a$b\n", 2)
+point((1.5, -2.0))
+
+
 def grow(n):
     return n * 2**64
 
