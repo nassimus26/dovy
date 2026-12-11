@@ -7,6 +7,10 @@
 import dovydb.*
 import dovydb_sql.{Session}
 import dovydb_documents
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import fs
 
 internal fun show(d: Datum): String = match d {
     Datum.Null -> "null"
@@ -126,5 +130,28 @@ test "a table's replication factor set through SQL" {
     assert code(a, "alter table audit set replicas = 2") == "25001"
     ok(a, "rollback")
     assert code(a, "alter table audit set replicas = 9") == "22023"
+    stop(r)
+}
+
+test "a gateway node that holds no range serves SQL over the others" {
+    let r = ring("gateway")
+    let a = Session(r.dbs[0])
+    ok(a, "create table t (n int)")
+    ok(a, "insert into t values (1), (2), (3)")
+    let seed = "127.0.0.1:${r.nodes[0].node.port}"
+    let g = cluster.join(ClusterConfig(name = "gateway-g", seeds = [seed])).ok() ?? fail("g")
+    assert soon { g.nodes().count == 4 }
+    var peers = r.dbs.map({ RaftPeer(it.id, r.nodes[it.id - 1].node) })
+    peers.add(RaftPeer(4, g.node))
+    let dir = ".dovy-build/cluster-test-gateway-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let gateway = ClusterDatabase.start(dir, g, 4, peers, r.dbs[0].layout(), config = RaftConfig(seed = 4)).must()
+    assert gateway.layout().rangesOf(4).isEmpty
+    let s = Session(gateway)
+    assert q(s, "select sum(n) from t") == ["6"]
+    ok(s, "insert into t values (4)")
+    assert q(a, "select count(*) from t") == ["4"]
+    gateway.close()
+    g.close()
     stop(r)
 }
