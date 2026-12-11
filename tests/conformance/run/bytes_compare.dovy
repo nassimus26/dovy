@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Bytes` are ordered byte by byte, a shorter run before a longer one it starts.
+fun main() {
+    let a = "abc".bytes()
+    print(a.compare("abd".bytes()))
+    print(a.compare("ab".bytes()))
+    print(a.compare("abc".bytes()))
+    print(Bytes.empty().compare(a))
+    print(Bytes.of([u8(255)]).compare(Bytes.of([u8(1)])))
+    print(a < "b".bytes())
+}
