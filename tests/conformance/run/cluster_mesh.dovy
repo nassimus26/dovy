@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tensors sharded over a cluster (chapter 29.10): a mesh of devices
+// across nodes, operations that run where the shards are, and the
+// collectives between devices.
+import cluster
+import cluster.{Mesh, MeshErrorKind, Simulation}
+import tensor.{Tensor, tensor, matrix}
+
+// 0, k, 2k ... as `f32`s, `n` of them.
+fun counting(n: Int, k: Int = 1): List<f32> {
+    var out: List<f32> = []
+    for i in 0..<n {
+        out.add(f32(i * k))
+    }
+    return out
+}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    var nodes = [a.node]
+    for i in 1..<3 {
+        nodes.add((sim.at(i) ?? fail("node")).node)
+    }
+    // Two devices on each of three nodes.
+    let mesh = a.mesh(nodes, perNode = 2)
+    print(mesh.count)
+    sharding(mesh)
+    collectives(mesh)
+    mesh.close()
+    sim.close()
+}
+
+fun sharding(mesh: Mesh) {
+    // Seven rows over six devices: the first shard has two.
+    let x = tensor(counting(21), [7, 3])
+    let s = mesh.shard(x).ok() ?? fail("shard")
+    print(s.sizes)
+    print((s.gather().ok() ?? fail("gather")).toRows())
+    // Element-wise, on the nodes.
+    let doubled = s.add(s).ok() ?? fail("add")
+    let halved = (doubled.scaled(f32(0.5)).ok() ?? fail("scale")).gather().ok() ?? fail("gather")
+    print(halved.toList() == x.toList())
+    print(doubled.sum().ok() ?? f32(-1))
+    // Rows times a replicated right side.
+    let w = matrix([[f32(1), f32(0)], [f32(0), f32(1)], [f32(1), f32(1)]])
+    let product = (s.matmul(w).ok() ?? fail("matmul")).gather().ok() ?? fail("gather")
+    print(product.toList() == x.matmul(w).toList())
+    // Sharded on columns.
+    let cols = mesh.shard(tensor(counting(12), [2, 6]), axis = 1).ok() ?? fail("cols")
+    print(cols.sizes)
+    print((cols.gather().ok() ?? fail("gather")).toRows())
+    // Shapes that do not fit.
+    match s.add(cols) {
+        Ok(_) -> print("added?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    match cols.matmul(w) {
+        Ok(_) -> print("multiplied?")
+        Err(e) -> print(e.kind == MeshErrorKind.Shape)
+    }
+    s.free()
+}
+
+fun collectives(mesh: Mesh) {
+    // Each device has a tensor of its own, as its gradients.
+    var own: List<Tensor<f32>> = []
+    for d in 0..<mesh.count {
+        own.add(tensor(counting(8, d + 1), [8]))
+    }
+    let each = mesh.perDevice(own).ok() ?? fail("perDevice")
+    // The sum on every device, node to node.
+    let summed = match each.allReduce() {
+        Ok(x) -> x
+        Err(e) -> fail("allReduce: ${e.message}")
+    }
+    let sums = summed.tensors().ok() ?? []
+    print(sums.count)
+    print(sums[0].toList())
+    print(sums.all { it.toList() == sums[0].toList() })
+    // Each device's slice of the sum.
+    let scattered = each.reduceScatter().ok() ?? fail("reduceScatter")
+    print(scattered.sizes)
+    print((scattered.gather().ok() ?? fail("gather")).toList() == sums[0].toList())
+    // Device 3's tensor everywhere.
+    let copied = (each.broadcast(3).ok() ?? fail("broadcast")).tensors().ok() ?? []
+    print(copied.all { it.toList() == own[3].toList() })
+    // Every shard gathered on every device.
+    let rows = mesh.shard(tensor(counting(6), [6])).ok() ?? fail("rows")
+    let gathered = (rows.allGather().ok() ?? fail("allGather")).tensors().ok() ?? []
+    let six = counting(6)
+    print(gathered.map { it.toList() == six })
+}

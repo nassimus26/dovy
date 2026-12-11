@@ -1,0 +1,571 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tensors spread over the machines of a cluster (29.10). A `Mesh` names
+// devices across nodes, `perNode` on each; `mesh.shard(t, axis)` splits a
+// tensor along an axis into one shard per device, each kept in the memory
+// of its device's node. Element-wise operations, `matmul` by a replicated
+// right side and sums run where the shards are, and only their results
+// come back. A `PerDevice` tensor has a whole tensor of its own on each
+// device, such as each worker's gradients; the collectives combine them
+// node to node, without the caller: `reduceScatter` sums the tensors and
+// leaves each device its slice of the sum, fetched from every other
+// device; `allGather` gives every device the whole of a sharded tensor;
+// `allReduce` is the two in turn, so each device ends with the sum while
+// every node sends and receives about twice the tensor's size; and
+// `broadcast` copies one device's tensor to all. Values are `f32`, sent
+// in the binary format of 29.3; devices are the cores of their node (the
+// vendor collective libraries between GPUs come with `@Kernel` meshes).
+
+import tensor.{Tensor, tensor}
+
+/// A device of a mesh: a slot on a node.
+pub value Device(pub node: Node, pub index: Int) {
+    pub fun show(): String = "device $index on $node"
+}
+
+/// Why an operation on a mesh failed.
+pub enum MeshErrorKind {
+    Lost, Failed, Shape
+}
+
+/// What went wrong with an operation on a mesh.
+pub value MeshError(pub kind: MeshErrorKind, pub detail: String) : Error {
+    pub get message: String = match kind {
+        MeshErrorKind.Lost -> "a device's node was lost with its shard: $detail"
+        MeshErrorKind.Failed -> "a device failed: $detail"
+        MeshErrorKind.Shape -> "the shapes do not fit: $detail"
+    }
+
+    pub fun show(): String = message
+}
+
+// A tensor's shape and values as they cross machines.
+internal value Piece(shape: List<Int>, values: List<f32>)
+
+/// Devices across the nodes of a cluster, `perNode` on each, numbered in
+/// the order of the nodes. Tensors made on the mesh live until they are
+/// freed, or until the mesh is closed.
+pub class Mesh(internal on: Cluster, pub devices: List<Device>, internal id: String) {
+    var made = 0
+
+    /// How many devices the mesh has.
+    pub get count: Int = devices.count
+
+    /// `t` split along `axis` into one shard per device, in device order,
+    /// the first `n % count` shards one larger, each sent to its node.
+    pub fun shard(t: Tensor<f32>, axis: Int = 0): Result<ShardedTensor, MeshError> {
+        let a = if axis < 0 { axis + t.rank } else { axis }
+        if a < 0 or a >= t.rank {
+            return Err(MeshError(MeshErrorKind.Shape, "axis $axis of a rank ${t.rank} tensor"))
+        }
+        let sizes = spans(t.shape[a], count)
+        let key = fresh("shard")
+        var pieces: List<Bytes> = []
+        var from = 0
+        for s in sizes {
+            pieces.add(encodeArg(pieceOf(t.slice(a, from, from + s))))
+            from += s
+        }
+        putAll(key, pieces)?
+        return Ok(ShardedTensor(self, key, t.shape, a, sizes))
+    }
+
+    /// `t` copied to every device.
+    pub fun replicate(t: Tensor<f32>): Result<PerDevice, MeshError> {
+        var pieces: List<Bytes> = []
+        let one = encodeArg(pieceOf(t))
+        for _ in devices {
+            pieces.add(one)
+        }
+        let key = fresh("each")
+        putAll(key, pieces)?
+        return Ok(PerDevice(self, key))
+    }
+
+    /// Each of `ts` on the device of the same index.
+    pub fun perDevice(ts: List<Tensor<f32>>): Result<PerDevice, MeshError> {
+        if ts.count != count {
+            return Err(MeshError(MeshErrorKind.Shape, "${ts.count} tensors for $count devices"))
+        }
+        let key = fresh("each")
+        putAll(key, ts.map { encodeArg(pieceOf(it)) })?
+        return Ok(PerDevice(self, key))
+    }
+
+    /// Frees every tensor of the mesh on every node.
+    pub fun close() {
+        let prefix = "$id/"
+        _ = meshAll(self, devices.map { d -> [encodeArg("drop"), encodeArg(prefix)] })
+    }
+
+    internal fun fresh(what: String): String {
+        made += 1
+        return "$id/$what$made"
+    }
+
+    // Each device's piece stored under `key`.
+    internal fun putAll(key: String, pieces: List<Bytes>): Result<Unit, MeshError> {
+        var args: List<List<Bytes>> = []
+        for i in 0..<count {
+            args.add([encodeArg("put"), encodeArg(slot(key, i)), pieces[i]])
+        }
+        meshAll(self, args)?
+        return Ok(())
+    }
+}
+
+/// A tensor split along `axis` over the devices of a mesh, a shard on
+/// each, `sizes` long along the axis.
+pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: List<Int>, pub axis: Int, pub sizes: List<Int>) {
+    /// The whole tensor, its shards fetched here and joined.
+    pub fun gather(): Result<Tensor<f32>, MeshError> {
+        let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("get"), encodeArg(s)] })?
+        var pieces: List<Piece> = []
+        for b in got {
+            pieces.add(decodePiece(b)?)
+        }
+        return Ok(unpiece(joinAlong(pieces, axis)))
+    }
+
+    /// Element-wise sums with a tensor sharded the same way, on the nodes.
+    pub fun add(other: ShardedTensor): Result<ShardedTensor, MeshError> = binary("add", other)
+
+    pub fun sub(other: ShardedTensor): Result<ShardedTensor, MeshError> = binary("sub", other)
+
+    pub fun mul(other: ShardedTensor): Result<ShardedTensor, MeshError> = binary("mul", other)
+
+    pub fun div(other: ShardedTensor): Result<ShardedTensor, MeshError> = binary("div", other)
+
+    /// Every element times `x`, on the nodes.
+    pub fun scaled(x: f32): Result<ShardedTensor, MeshError> = unary("scale", encodeArg(x))
+
+    pub fun relu(): Result<ShardedTensor, MeshError> = unary("relu", Bytes.empty())
+
+    pub fun exp(): Result<ShardedTensor, MeshError> = unary("exp", Bytes.empty())
+
+    pub fun tanh(): Result<ShardedTensor, MeshError> = unary("tanh", Bytes.empty())
+
+    /// This tensor, sharded by rows, times `right`, which is sent to every
+    /// device: each device multiplies its rows, and the product is sharded
+    /// by rows the same way.
+    pub fun matmul(right: Tensor<f32>): Result<ShardedTensor, MeshError> {
+        if axis != 0 or shape.count != 2 or right.rank != 2 or right.shape[0] != shape[1] {
+            return Err(MeshError(MeshErrorKind.Shape, "matmul of $shape sharded on axis $axis by ${right.shape}"))
+        }
+        let to = mesh.fresh("matmul")
+        let r = encodeArg(pieceOf(right))
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("matmul"), encodeArg(slot(key, i)), r, encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(ShardedTensor(mesh, to, [shape[0], right.shape[1]], 0, sizes))
+    }
+
+    /// The sum of every element: each device sums its shard, and the
+    /// partial sums are added here in device order.
+    pub fun sum(): Result<f32, MeshError> {
+        let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("sum"), encodeArg(s)] })?
+        var total = f32(0)
+        for b in got {
+            total += decodeMesh<f32>(b)?
+        }
+        return Ok(total)
+    }
+
+    /// The whole tensor on every device, each fetching the shards of the
+    /// others from their nodes.
+    pub fun allGather(): Result<PerDevice, MeshError> {
+        let to = mesh.fresh("gathered")
+        let from = slotsAt(mesh, key)
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("gather"), encodeArg(from), encodeArg(axis), encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(PerDevice(mesh, to))
+    }
+
+    /// Frees the shards.
+    pub fun free() {
+        _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
+    }
+
+    internal fun binary(op: String, other: ShardedTensor): Result<ShardedTensor, MeshError> {
+        if other.shape != shape or other.axis != axis or other.sizes != sizes {
+            return Err(MeshError(MeshErrorKind.Shape, "$op of $shape and ${other.shape} sharded differently"))
+        }
+        let to = mesh.fresh(op)
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("binary"), encodeArg(op), encodeArg(slot(key, i)), encodeArg(slot(other.key, i)), encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(ShardedTensor(mesh, to, shape, axis, sizes))
+    }
+
+    internal fun unary(op: String, extra: Bytes): Result<ShardedTensor, MeshError> {
+        let to = mesh.fresh(op)
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("unary"), encodeArg(op), encodeArg(slot(key, i)), extra, encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(ShardedTensor(mesh, to, shape, axis, sizes))
+    }
+}
+
+/// A whole tensor on each device of a mesh, of the same shape.
+pub class PerDevice(internal mesh: Mesh, internal key: String) {
+    /// The tensor of each device, fetched here, in device order.
+    pub fun tensors(): Result<List<Tensor<f32>>, MeshError> {
+        let got = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("get"), encodeArg(s)] })?
+        var out: List<Tensor<f32>> = []
+        for b in got {
+            out.add(unpiece(decodePiece(b)?))
+        }
+        return Ok(out)
+    }
+
+    /// The sum of the devices' tensors, split along `axis`: each device
+    /// fetches its slice of every other device's tensor from its node and
+    /// adds them in device order.
+    pub fun reduceScatter(axis: Int = 0): Result<ShardedTensor, MeshError> {
+        let first = meshAll(mesh, [[encodeArg("shape"), encodeArg(slot(key, 0))]])?
+        let shape = decodeMesh<List<Int>>(first[0])?
+        let a = if axis < 0 { axis + shape.count } else { axis }
+        if a < 0 or a >= shape.count {
+            return Err(MeshError(MeshErrorKind.Shape, "axis $axis of a rank ${shape.count} tensor"))
+        }
+        let sizes = spans(shape[a], mesh.count)
+        let to = mesh.fresh("scattered")
+        let from = slotsAt(mesh, key)
+        var args: List<List<Bytes>> = []
+        var start = 0
+        for i in 0..<mesh.count {
+            args.add([encodeArg("reduce"), encodeArg(from), encodeArg(a), encodeArg(start), encodeArg(start + sizes[i]), encodeArg(slot(to, i))])
+            start += sizes[i]
+        }
+        meshAll(mesh, args)?
+        return Ok(ShardedTensor(mesh, to, shape, a, sizes))
+    }
+
+    /// The sum of the devices' tensors on every device: `reduceScatter`,
+    /// then `allGather`, node to node.
+    pub fun allReduce(): Result<PerDevice, MeshError> {
+        let scattered = reduceScatter(0)?
+        let all = scattered.allGather()
+        scattered.free()
+        return all
+    }
+
+    /// The tensor of device `from` copied to every device, each fetching
+    /// it from that device's node.
+    pub fun broadcast(from: Int = 0): Result<PerDevice, MeshError> {
+        if from < 0 or from >= mesh.count {
+            return Err(MeshError(MeshErrorKind.Shape, "device $from of ${mesh.count}"))
+        }
+        let source = slotsAt(mesh, key)[from]
+        let to = mesh.fresh("broadcast")
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("gather"), encodeArg([source]), encodeArg(0), encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(PerDevice(mesh, to))
+    }
+
+    /// Frees the tensors.
+    pub fun free() {
+        _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
+    }
+}
+
+// Where a device's tensor is: its node and its key there.
+internal value SlotAt(node: Node, key: String)
+
+// The key of device `i`'s part of `key`.
+fun slot(key: String, i: Int): String = "$key/$i"
+
+fun slotsAt(mesh: Mesh, key: String): List<SlotAt> {
+    var out: List<SlotAt> = []
+    for i in 0..<mesh.count {
+        out.add(SlotAt(mesh.devices[i].node, slot(key, i)))
+    }
+    return out
+}
+
+fun eachSlot(mesh: Mesh, key: String, args: (String) -> List<Bytes>): List<List<Bytes>> {
+    var out: List<List<Bytes>> = []
+    for i in 0..<mesh.count {
+        out.add(args(slot(key, i)))
+    }
+    return out
+}
+
+// `n` cut into `parts` spans of nearly equal length, the first ones longer.
+fun spans(n: Int, parts: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 0..<parts {
+        out.add(n / parts + (if i < n % parts { 1 } else { 0 }))
+    }
+    return out
+}
+
+fun pieceOf(t: Tensor<f32>): Piece = Piece(t.shape, t.contiguous().toList())
+
+fun unpiece(p: Piece): Tensor<f32> = tensor(p.values, p.shape)
+
+fun decodePiece(b: Bytes): Result<Piece, MeshError> = decodeMesh<Piece>(b)
+
+fun decodeMesh<A>(b: Bytes): Result<A, MeshError> = match decodeArg<A>(b) {
+    Ok(x) -> Ok(x)
+    Err(e) -> Err(MeshError(MeshErrorKind.Failed, e))
+}
+
+// Pieces joined along `axis`, in order.
+fun joinAlong(pieces: List<Piece>, axis: Int): Piece {
+    var shape = pieces[0].shape
+    var total = 0
+    for p in pieces {
+        total += p.shape[axis]
+    }
+    shape[axis] = total
+    var outer = 1
+    for i in 0..<axis {
+        outer *= shape[i]
+    }
+    var inner = 1
+    for i in axis + 1..<shape.count {
+        inner *= shape[i]
+    }
+    var out: List<f32> = []
+    out.reserve(outer * total * inner)
+    for o in 0..<outer {
+        for p in pieces {
+            let run = p.shape[axis] * inner
+            let at = o * run
+            for k in 0..<run {
+                out.add(p.values[at + k])
+            }
+        }
+    }
+    return Piece(shape, out)
+}
+
+// Elements `from..<to` of `p` along `axis`.
+fun cutAlong(p: Piece, axis: Int, from: Int, to: Int): Piece = pieceOf(unpiece(p).slice(axis, from, to))
+
+// Sends each device its operation, all at once, and gives the replies in
+// device order, or the first error in that order.
+fun meshAll(mesh: Mesh, args: List<List<Bytes>>): Result<List<Bytes>, MeshError> {
+    let on = mesh.on
+    let devices = mesh.devices
+    let sent = args
+    var order: List<Int> = []
+    for i in 0..<args.count {
+        order.add(i)
+    }
+    let results = order.parMap { i -> sendTask(on, devices[i].node, "__mesh", sent[i]) }
+    var out: List<Bytes> = []
+    for i in 0..<results.count {
+        match results[i] {
+            Ok(b) -> out.add(b)
+            Err(e) -> {
+                let lost = e.detail.startsWith("lost: ") or e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut
+                let why = if lost { MeshErrorKind.Lost } else { MeshErrorKind.Failed }
+                return Err(MeshError(why, "${devices[i]}: ${e.detail}"))
+            }
+        }
+    }
+    return Ok(out)
+}
+
+// The tensors kept on the nodes of this process, by node and key.
+shared class MeshStore() {
+    var kept: Map<String, Bytes> = [:]
+
+    internal fun put(key: String, b: Bytes) {
+        kept[key] = b
+    }
+
+    internal fun get(key: String): Bytes? = kept[key]
+
+    internal fun drop(prefix: String) {
+        var keys: List<String> = []
+        for k in kept.keys {
+            if k.startsWith(prefix) {
+                keys.add(k)
+            }
+        }
+        for k in keys {
+            kept.remove(k)
+        }
+    }
+}
+
+lazy let meshStore: MeshStore = MeshStore()
+
+// The piece kept under `key` on this node.
+fun local(me: Cluster, key: String): Result<Piece, String> {
+    let b = meshStore.get("${me.node.id}|$key") ?? return Err("lost: no tensor $key on ${me.node}")
+    return decodeArg<Piece>(b)
+}
+
+fun keep(me: Cluster, key: String, p: Piece) {
+    meshStore.put("${me.node.id}|$key", encodeArg(p))
+}
+
+// The piece of a device, from this node or the device's node.
+fun fetchPiece(me: Cluster, at: SlotAt): Result<Piece, String> {
+    if at.node.id == me.node.id {
+        return local(me, at.key)
+    }
+    return match sendTask(me, at.node, "__mesh", [encodeArg("get"), encodeArg(at.key)]) {
+        Ok(b) -> decodeArg<Piece>(b)
+        Err(e) -> Err("lost: ${at.key} on ${at.node}: ${e.detail}")
+    }
+}
+
+// Every piece of `slots` at once, in order.
+fun fetchPieces(me: Cluster, slots: List<SlotAt>): Result<List<Piece>, String> {
+    let fetched = slots.parMap { at -> fetchPiece(me, at) }
+    var out: List<Piece> = []
+    for f in fetched {
+        out.add(f?)
+    }
+    return Ok(out)
+}
+
+fun elementwise(op: String, a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> = match op {
+    "add" -> a + b
+    "sub" -> a - b
+    "mul" -> a * b
+    else -> a / b
+}
+
+// The `__mesh` task on a node: one operation on the tensors it keeps.
+internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
+    let me = here() ?? return Err("a mesh operation runs on a node")
+    let op = decodeArg<String>(args[0])?
+    if op == "put" {
+        meshStore.put("${me.node.id}|${decodeArg<String>(args[1])?}", args[2])
+        return Ok(Bytes.empty())
+    }
+    if op == "get" {
+        let key = decodeArg<String>(args[1])?
+        return Ok(meshStore.get("${me.node.id}|$key") ?? return Err("lost: no tensor $key on ${me.node}"))
+    }
+    if op == "shape" {
+        let p = local(me, decodeArg<String>(args[1])?)?
+        return Ok(encodeArg(p.shape))
+    }
+    if op == "drop" {
+        meshStore.drop("${me.node.id}|${decodeArg<String>(args[1])?}")
+        return Ok(Bytes.empty())
+    }
+    if op == "sum" {
+        let p = local(me, decodeArg<String>(args[1])?)?
+        var total = f32(0)
+        for v in p.values {
+            total += v
+        }
+        return Ok(encodeArg(total))
+    }
+    if op == "unary" {
+        let what = decodeArg<String>(args[1])?
+        let t = unpiece(local(me, decodeArg<String>(args[2])?)?)
+        let out = match what {
+            "scale" -> t * decodeArg<f32>(args[3])?
+            "relu" -> t.relu()
+            "exp" -> t.exp()
+            else -> t.tanh()
+        }
+        keep(me, decodeArg<String>(args[4])?, pieceOf(out))
+        return Ok(Bytes.empty())
+    }
+    if op == "binary" {
+        let what = decodeArg<String>(args[1])?
+        let a = unpiece(local(me, decodeArg<String>(args[2])?)?)
+        let b = unpiece(local(me, decodeArg<String>(args[3])?)?)
+        keep(me, decodeArg<String>(args[4])?, pieceOf(elementwise(what, a, b)))
+        return Ok(Bytes.empty())
+    }
+    if op == "matmul" {
+        let a = unpiece(local(me, decodeArg<String>(args[1])?)?)
+        let b = unpiece(decodeArg<Piece>(args[2])?)
+        keep(me, decodeArg<String>(args[3])?, pieceOf(a.matmul(b)))
+        return Ok(Bytes.empty())
+    }
+    if op == "gather" {
+        let from = decodeArg<List<SlotAt>>(args[1])?
+        let axis = decodeArg<Int>(args[2])?
+        let pieces = fetchPieces(me, from)?
+        keep(me, decodeArg<String>(args[3])?, joinAlong(pieces, axis))
+        return Ok(Bytes.empty())
+    }
+    if op == "reduce" {
+        let from = decodeArg<List<SlotAt>>(args[1])?
+        let axis = decodeArg<Int>(args[2])?
+        let start = decodeArg<Int>(args[3])?
+        let end = decodeArg<Int>(args[4])?
+        // Each device's slice, cut where it is kept, then added in order.
+        let pieces = fetchSlices(me, from, axis, start, end)?
+        var sum = unpiece(pieces[0])
+        for k in 1..<pieces.count {
+            sum = sum + unpiece(pieces[k])
+        }
+        keep(me, decodeArg<String>(args[5])?, pieceOf(sum))
+        return Ok(Bytes.empty())
+    }
+    if op == "slice" {
+        let p = local(me, decodeArg<String>(args[1])?)?
+        return Ok(encodeArg(cutAlong(p, decodeArg<Int>(args[2])?, decodeArg<Int>(args[3])?, decodeArg<Int>(args[4])?)))
+    }
+    return Err("incompatible: no mesh operation $op")
+}
+
+// The slice `start..<end` along `axis` of every device's tensor, each cut
+// on its own node so only the slice crosses machines.
+fun fetchSlices(me: Cluster, slots: List<SlotAt>, axis: Int, start: Int, end: Int): Result<List<Piece>, String> {
+    let fetched = slots.parMap { at -> fetchSlice(me, at, axis, start, end) }
+    var out: List<Piece> = []
+    for f in fetched {
+        out.add(f?)
+    }
+    return Ok(out)
+}
+
+fun fetchSlice(me: Cluster, at: SlotAt, axis: Int, start: Int, end: Int): Result<Piece, String> {
+    if at.node.id == me.node.id {
+        return Ok(cutAlong(local(me, at.key)?, axis, start, end))
+    }
+    let args = [encodeArg("slice"), encodeArg(at.key), encodeArg(axis), encodeArg(start), encodeArg(end)]
+    return match sendTask(me, at.node, "__mesh", args) {
+        Ok(b) -> decodeArg<Piece>(b)
+        Err(e) -> Err("lost: ${at.key} on ${at.node}: ${e.detail}")
+    }
+}
+
+// `on.mesh(nodes, perNode)`: the devices of `nodes`, `perNode` on each.
+internal fun meshOf(on: Cluster, nodes: List<Node>, perNode: Int): Mesh {
+    var devices: List<Device> = []
+    for n in nodes {
+        for _ in 0..<perNode {
+            devices.add(Device(n, devices.count))
+        }
+    }
+    return Mesh(on, devices, "mesh-${on.node.id}-${meshIds.next()}")
+}
+
+shared class MeshIds() {
+    var n = 0
+
+    internal fun next(): Int {
+        n += 1
+        return n
+    }
+}
+
+lazy let meshIds: MeshIds = MeshIds()
