@@ -6,7 +6,7 @@
 // Huffman-coded literals (one or four streams, tables described directly
 // or by FSE) and sequences in predefined, RLE, FSE-described or repeated
 // tables. Skippable frames are skipped. Frames that need a dictionary are
-// refused; the optional content checksum is not checked.
+// refused; a frame's content checksum, when it has one, is checked.
 
 // The data of the Zstandard frames in `data`, one after the other.
 pub fun unzstd(data: Bytes): Result<Bytes, CompressError> {
@@ -123,10 +123,14 @@ fun frame(data: Bytes, start: Int, st: FrameState): Result<Int, CompressError> {
         }
     }
     if checksum {
+        if at + 4 > data.count {
+            return Err(CompressError("a frame's checksum is cut short"))
+        }
+        let sum = xxh64(Bytes.of(st.out)) & 0xFFFFFFFF
+        if sum != u64(data.readU32(at)) {
+            return Err(CompressError("a frame's content does not match its checksum"))
+        }
         at += 4
-    }
-    if at > data.count {
-        return Err(CompressError("a frame's checksum is cut short"))
     }
     return Ok(at)
 }
@@ -730,24 +734,26 @@ fun block(data: Bytes, st: FrameState): Result<Unit, CompressError> {
 // offset again), coded with the predefined tables, one code (RLE) or
 // tables described for the block, whichever is smallest, and literals
 // Huffman-coded (stored as they are when that does not pay or a byte
-// above 128 occurs); a block that would not get smaller is stored raw. The frame gives its content size and has no
-// checksum.
-pub fun zstd(data: Bytes): Bytes {
+// above 128 occurs); a block that would not get smaller is stored raw.
+// The frame gives its content size and, with `checksum`, ends with the
+// low 32 bits of the content's XXH64.
+pub fun zstd(data: Bytes, checksum: Bool = true): Bytes {
     let out = ByteBuffer()
     out.addU32(0xFD2FB528)
     let n = data.count
+    let sumFlag = if checksum { 4 } else { 0 }
     if n < 256 {
-        out.add(u8(0x20))
+        out.add(u8(0x20 | sumFlag))
         out.add(u8(n))
     } else if n < 65536 + 256 {
-        out.add(u8(0x60))
+        out.add(u8(0x60 | sumFlag))
         out.add(u8((n - 256) & 255))
         out.add(u8((n - 256) >> 8))
     } else if n < 0x100000000 {
-        out.add(u8(0xA0))
+        out.add(u8(0xA0 | sumFlag))
         out.addU32(n)
     } else {
-        out.add(u8(0xE0))
+        out.add(u8(0xE0 | sumFlag))
         out.addI64(n)
     }
     let m = Matcher(data)
@@ -770,6 +776,9 @@ pub fun zstd(data: Bytes): Bytes {
         if n == 0 {
             break
         }
+    }
+    if checksum {
+        out.addU32(Int(xxh64(data) & 0xFFFFFFFF))
     }
     return out.toBytes()
 }
