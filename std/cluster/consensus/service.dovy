@@ -49,6 +49,8 @@ internal enum ServiceCommand {
 
 pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int, internal logs: String? = null) : Closeable {
     let scope = TaskScope()
+    // Closed when the serving loop has stopped and answered every caller.
+    let finished = Channel<Unit>(capacity = 1)
 
     // Run the groups `groups` of node `id` on `on`, each bootstrapped with
     // `peers` as its voters and logs in memory, and send each committed
@@ -76,7 +78,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         let service = RaftService(inbox, id, logs)
         on.handle("raft") { r ->
             let b = decodeBatch(r.payload) ?? return Err("not a Raft batch")
-            inbox.send(ServiceCommand.Step(b))
+            _ = post(inbox, ServiceCommand.Step(b))
             return Ok(Bytes.empty())
         }
         let voters = if join { List<Int>() } else { peers.filter { not it.learner }.map { it.id } }
@@ -113,9 +115,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         var cut = List<Int>()
         var waiting = List<(Int, Int, Channel<Proposed>)>()
         while true {
-            let command = inbox.receive() ?? return
+            let command = inbox.receive() ?? break
             match command {
-                ServiceCommand.Stop -> return
+                ServiceCommand.Stop -> break
                 ServiceCommand.Tick -> host.tick()
                 ServiceCommand.Step(b) -> {
                     if not cut.contains(b.from) {
@@ -216,6 +218,22 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 scope.spawn { _ = on.call(target, "raft", bytes, Duration(1000000000)) }
             }
         }
+        // Stopped: no command is taken any more, and everyone waiting gets
+        // an answer, so no caller waits for a service that is gone.
+        inbox.close()
+        while true {
+            let left = inbox.tryReceive() ?? break
+            match left {
+                ServiceCommand.Propose(_, _, _, reply) -> reply.close()
+                ServiceCommand.Status(_, reply) -> reply.close()
+                ServiceCommand.Members(_, _, _, reply) -> reply.close()
+                else -> {}
+            }
+        }
+        for (_, _, reply) in waiting {
+            reply.close()
+        }
+        finished.close()
     }
 
     // Propose `data` to `group` and wait until it is committed and handed
@@ -224,7 +242,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // With `limit`, gives up waiting after it, with an unknown outcome.
     pub fun propose(group: Int, data: Bytes, term: Int = 0, limit: Duration? = null): Proposed {
         let reply = Channel<Proposed>(capacity = 1)
-        inbox.send(ServiceCommand.Propose(group, data, term, reply))
+        if not post(inbox, ServiceCommand.Propose(group, data, term, reply)) {
+            return Proposed(0, "the service stopped")
+        }
         if limit == null {
             return reply.receive() ?? Proposed(0, "the service stopped")
         }
@@ -235,14 +255,16 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // Fault injection for tests: drop every message to and from the nodes
     // `ids` (empty heals), as a network partition would.
     pub fun partition(ids: List<Int>) {
-        inbox.send(ServiceCommand.Cut(ids))
+        _ = post(inbox, ServiceCommand.Cut(ids))
     }
 
     // How `group` stands on this node; null when it has no such group or
     // the service stopped.
     pub fun status(group: Int): RaftStatus? {
         let reply = Channel<RaftStatus?>(capacity = 1)
-        inbox.send(ServiceCommand.Status(group, reply))
+        if not post(inbox, ServiceCommand.Status(group, reply)) {
+            return null
+        }
         return reply.receive() ?? null
     }
 
@@ -251,7 +273,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // The nodes of new members must be known first (`setPeers`).
     pub fun changeMembers(group: Int, voters: List<Int>, learners: List<Int> = []): Proposed {
         let reply = Channel<Proposed>(capacity = 1)
-        inbox.send(ServiceCommand.Members(group, voters, learners, reply))
+        if not post(inbox, ServiceCommand.Members(group, voters, learners, reply)) {
+            return Proposed(0, "the service stopped")
+        }
         return reply.receive() ?? Proposed(0, "the service stopped")
     }
 
@@ -260,33 +284,40 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // `voters`, as every one of them does: a group made by splitting
     // another, whose state the program already holds.
     pub fun open(group: Int, voters: List<Int>) {
-        inbox.send(ServiceCommand.Open(group, voters))
+        _ = post(inbox, ServiceCommand.Open(group, voters))
     }
 
     // Stop running group `group` on this node, once it is no longer a
     // member; its log stays where it is.
     pub fun drop(group: Int) {
-        inbox.send(ServiceCommand.Drop(group))
+        _ = post(inbox, ServiceCommand.Drop(group))
     }
 
     // Drop group `group`'s log up to `index`, which the program has
     // applied; a replica that needs those entries later gets a snapshot.
     pub fun compact(group: Int, index: Int, data: Bytes = Bytes.empty()) {
-        inbox.send(ServiceCommand.Compact(group, index, data))
+        _ = post(inbox, ServiceCommand.Compact(group, index, data))
     }
 
     pub fun setPeers(peers: List<RaftPeer>) {
-        inbox.send(ServiceCommand.Peers(peers))
+        _ = post(inbox, ServiceCommand.Peers(peers))
     }
 
     // The leader of `group` as this node knows it, 0 for none yet.
     pub fun leader(group: Int): Int = status(group)?.leader ?? 0
 
     pub fun close() {
-        inbox.send(ServiceCommand.Stop)
+        if post(inbox, ServiceCommand.Stop) {
+            // Let the loop answer its callers before its tasks are cancelled.
+            _ = timeout(Duration(2000000000)) { finished.receive() }
+        }
         scope.close()
     }
 }
+
+// Send `command` unless the service has stopped; whether it was sent.
+internal fun post(inbox: Channel<ServiceCommand>, command: ServiceCommand): Bool =
+    catchFailure { inbox.send(command) }.ok() != null
 
 // The member at `node`'s address now: a node that restarted joins the
 // cluster as a new member at the same address, and keeps its Raft id.

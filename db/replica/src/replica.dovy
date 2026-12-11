@@ -163,7 +163,7 @@ pub shared class ReplicatedDatabase(
     // it: read-your-writes on a read replica. False when `limit` passed.
     pub fun waitFor(index: Int, limit: Duration = Duration(5000000000)): Bool {
         let done = timeout(limit) { progress.waitFor(index) }
-        return done != null
+        return done ?? false
     }
 
         // Add `peer` to the group, as a voter or a learner, from the leader:
@@ -185,7 +185,10 @@ pub shared class ReplicatedDatabase(
         database.transact(isolation, attempts, body)
 
     pub fun close() {
-        database.commitThrough(null)
+        progress.close()
+        // From now on a commit here is refused: it must never reach the
+        // local engine without the group's agreement.
+        database.commitThrough { txn -> Err(stopped()) }
         service.close()
         feed.close()
         applier.close()
@@ -196,6 +199,7 @@ pub shared class ReplicatedDatabase(
 // The index of the last entry this replica applied.
 shared class Applied() {
     var last = 0
+    var closed = false
 
     internal fun reached(index: Int) {
         last = index
@@ -203,9 +207,16 @@ shared class Applied() {
 
     internal fun index(): Int = last
 
-    // Wait until the entry at `index` is applied here.
-    internal fun waitFor(index: Int) {
-        waitUntil { last >= index }
+    // Wait until the entry at `index` is applied here; false when the
+    // replica closed first.
+    internal fun waitFor(index: Int): Bool {
+        waitUntil { last >= index or closed }
+        return last >= index
+    }
+
+    // Release every waiter: the replica is closing.
+    internal fun close() {
+        closed = true
     }
 }
 
@@ -272,7 +283,9 @@ shared class CommitGate(
         if listed.error != null {
             return Err(refused(listed, status.leader))
         }
-        progress.waitFor(listed.index)
+        if not progress.waitFor(listed.index) {
+            return Err(stopped())
+        }
         let voters = peers.filter { not it.learner }.map { it.id }
         let learners = peers.filter { it.learner }.map { it.id }
         let changed = service.changeMembers(WHOLE, voters, learners)
@@ -299,7 +312,9 @@ shared class CommitGate(
             if p.error != null {
                 return Err(refused(p, status.leader))
             }
-            progress.waitFor(p.index)
+            if not progress.waitFor(p.index) {
+                return Err(stopped())
+            }
             caughtUp = status.term
         }
         let writes = txn.prepare()?
@@ -316,10 +331,15 @@ shared class CommitGate(
         if p.error != null {
             return Err(refused(p, status.leader))
         }
-        progress.waitFor(p.index)
+        if not progress.waitFor(p.index) {
+            // Agreed or not, this replica will not apply it: unknown.
+            return Err(DbError(DbErrorKind.Closed, "the replica stopped before it applied the commit; the commit may or may not have happened", "08007"))
+        }
         return Ok(p.index)
     }
 }
+
+internal fun stopped(): DbError = DbError(DbErrorKind.Closed, "the replica stopped", "08006")
 
 internal fun notLeader(leader: Int): DbError =
     DbError(DbErrorKind.Schema, "this replica does not take writes; the leader is node $leader", code = "25006")

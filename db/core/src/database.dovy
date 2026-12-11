@@ -142,7 +142,10 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         if ids.isClosed {
             return Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
         }
-        calls.send(call)
+        // The engine may close between the check and the send.
+        if catchFailure({ calls.send(call) }).ok() == null {
+            return Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
+        }
         return call.reply.receive() ?? Answer(error = DbError(DbErrorKind.Closed, "the database is closed"))
     }
 
@@ -314,6 +317,12 @@ internal fun serve(db: Db, calls: Channel<Call>) {
             db.close()
             call.reply.send(Answer())
             calls.close()
+            // Calls sent before the close was seen are refused, not left
+            // waiting.
+            while true {
+                let left = calls.tryReceive() ?? break
+                left.reply.send(Answer(error = DbError(DbErrorKind.Closed, "the database is closed")))
+            }
             break
         }
         if call.op == Op.BackupStart {
