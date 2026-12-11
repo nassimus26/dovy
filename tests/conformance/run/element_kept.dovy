@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An element of a function's own list, given to a call that receives
+// values only, is lent: the list keeps it until the call returns (10.4).
+
+class Keeper {
+    pub var last: String = ""
+    pub var all: List<String> = []
+
+    pub fun keep(text: String): Keeper {
+        last = text
+        all.add(text)
+        return self
+    }
+}
+
+fun same(text: String): String = text
+
+fun longer(a: String, b: String): String = if a.byteCount >= b.byteCount { a } else { b }
+
+fun countOf(text: String, all: List<String>): Int {
+    var n = 0
+    for x in all {
+        if x == text {
+            n += 1
+        }
+    }
+    return n
+}
+
+fun build(n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("word${i}")
+    }
+    return out
+}
+
+fun kept() {
+    var words = build(6)
+    let keeper = Keeper()
+    var sb = StringBuilder()
+    for i in 0..<6 {
+        sb.append(words[i]).append(" ")
+        keeper.keep(words[5 - i])
+    }
+    print(sb.build())
+    // What the callee kept outlives the list's change.
+    words[0] = "changed"
+    words.clear()
+    print("${keeper.last} ${keeper.all.join(",")}")
+}
+
+fun returned() {
+    var words = build(4)
+    let first = same(words[0])
+    let best = longer(words[1], words[3])
+    words = []
+    print("${first} ${best}")
+}
+
+fun named() {
+    // The list is another argument: the element is counted as before.
+    var words = build(3)
+    words.add("word1")
+    print(countOf(words[1], words))
+    let frozen = build(3)
+    print(countOf(frozen[2], frozen))
+}
+
+fun captured() {
+    var words = build(3)
+    let grow = { -> words.add("more") }
+    grow()
+    print("${same(words[3])} ${words.count}")
+}
+
+fun nested() {
+    var rows: List<List<String>> = []
+    rows.add(build(2))
+    rows.add(build(3))
+    var total = 0
+    for i in 0..<2 {
+        total += countOf("word1", rows[i])
+    }
+    let row = rows[1]
+    rows.clear()
+    print("${total} ${same(row[2])}")
+}
+
+fun main() {
+    kept()
+    returned()
+    named()
+    captured()
+    nested()
+}
