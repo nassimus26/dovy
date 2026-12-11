@@ -920,7 +920,9 @@ impl Writer<'_> {
         }
         let last = path.rsplit('.').next().unwrap_or(&path).to_string();
         let prefix = &path[..path.len() - last.len()];
-        if let Some(sig) = (callee.kind() == PATH_EXPR).then(|| self.sigs.get(&path)).flatten() {
+        // `ml.linear(...)`: a function of another package, by its name.
+        let sig = self.sigs.get(&path).or_else(|| (!prefix.is_empty()).then(|| self.sigs.get(&last)).flatten());
+        if let Some(sig) = matches!(callee.kind(), PATH_EXPR | FIELD_EXPR).then_some(sig).flatten() {
             if sig.params.len() != ops.len() {
                 return Err((e.text_range(), format!("`{path}` takes {} arguments", sig.params.len())));
             }
@@ -1167,7 +1169,8 @@ fn call_sites(
             .unwrap_or_default();
         let [arg] = args.as_slice() else { continue };
         let name = arg.text().to_string().trim().to_string();
-        let Some(sig) = sigs.get(&name) else { continue };
+        let last = name.rsplit('.').next().unwrap_or(&name);
+        let Some(sig) = sigs.get(&name).or_else(|| sigs.get(last)) else { continue };
         if sig.ret.tensor && which != "vjp" {
             errors.push((
                 call.text_range(),
