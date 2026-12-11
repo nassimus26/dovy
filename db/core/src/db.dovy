@@ -678,7 +678,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             entries.add(Entry(k, s.value))
         }
         let path = tableName(dir, id)
-        match writeTable(path, entries, id, fileRing) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        match writeTable(path, entries, id, fileRing, warm = blockCache) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         syncLog()?
         let old = wal
