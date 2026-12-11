@@ -405,6 +405,7 @@ fn the_python_analyses_find_the_facts_of_16_3() {
             "square: ",
             "tag: inout tags",
             "tagged: ",
+            "Basket: aliased items, class",
             "<module>: ",
         ]
     );

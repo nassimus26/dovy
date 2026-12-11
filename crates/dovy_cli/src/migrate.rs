@@ -85,6 +85,7 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("docs/05-dovy-for-python-developers.md", include_str!("../../../docs/05-dovy-for-python-developers.md")),
     ("compat/py.dovy", include_str!("../../../std/compat/py.dovy")),
     ("compat/pyformat.dovy", include_str!("../../../std/compat/pyformat.dovy")),
+    ("compat/pylist.dovy", include_str!("../../../std/compat/pylist.dovy")),
     ("compat/pyobject.dovy", include_str!("../../../std/compat/pyobject.dovy")),
     ("pairs/classes.dovy", include_str!("../../../tests/porting/python/classes.dovy")),
     ("pairs/classes.py", include_str!("../../../tests/porting/python/classes.py")),

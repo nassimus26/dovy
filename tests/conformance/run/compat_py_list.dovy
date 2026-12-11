@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// compat.py's PyList keeps Python's reference behaviour: the cart and its
+// caller hold one list, so the caller sees what the cart appends.
+import compat.py
+
+class Cart(pub items: py.PyList<String>) {
+    pub fun add(name: String) {
+        items.append(name)
+    }
+}
+
+fun main() {
+    let shared = py.pyList(["pen"])
+    let cart = Cart(shared)
+    cart.add("ink")
+    print(shared.count)
+    print(shared.get(-1))
+    shared.set(0, "pencil")
+    print(cart.items.get(0))
+    print(shared.pop())
+    shared.addAll(["a", "b"])
+    for x in shared {
+        print(x)
+    }
+    shared.clear()
+    print(cart.items.count)
+}

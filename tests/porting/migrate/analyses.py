@@ -71,3 +71,11 @@ def tag(tags, t):
 def tagged(tags, t):
     tags = tags + [t]
     return tags
+
+
+class Basket:
+    def __init__(self, items):
+        self.items = items
+
+    def put(self, item):
+        self.items.append(item)

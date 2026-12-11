@@ -37,6 +37,8 @@ fun main() {
 
 Collections are values with copy-on-write: `let b = a` then changing `b` leaves `a` unchanged, unlike Python where both names share one list. Classes (`class`) keep Python's reference behaviour.
 
+Where an object keeps a list it was given and changes it, and the caller reads its own list afterwards, both must hold one list: use `py.PyList<T>` from `compat.py`, a class with Python's `append`, `get` and `set` (negative indices from the end), `pop`, `addAll` for `extend`, and `clear`.
+
 So a Python function that changes a list or dict it was given, for its caller to see, takes it `inout`, and the caller passes its variable with `&`:
 
 ```kotlin dovy
