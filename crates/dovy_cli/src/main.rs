@@ -159,9 +159,12 @@ enum Command {
         action: db::DbAction,
     },
     /// Migrate code from another language (chapter 16).
+    #[command(args_conflicts_with_subcommands = true)]
     Migrate {
         #[command(subcommand)]
-        action: migrate::MigrateAction,
+        action: Option<migrate::MigrateAction>,
+        #[command(flatten)]
+        args: migrate::MigrateArgs,
     },
     /// Manage the dependency cache.
     Cache {
@@ -325,7 +328,8 @@ fn command(cli: Cli) -> ExitCode {
         Command::Vendor => done(deps::vendor(cli.offline)),
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Db { action } => done(db::run(&action)),
-        Command::Migrate { action } => done(migrate::run(&action)),
+        Command::Migrate { action: Some(action), .. } => done(migrate::run(&action)),
+        Command::Migrate { action: None, args } => done(migrate::migrate(&args)),
         Command::Sign { output, key, key_command, new_key } => {
             let result = match (new_key, output) {
                 (Some(path), _) => sign::new_key(&path),

@@ -142,3 +142,17 @@ These forms compile in both languages but give different results. A translation 
 | untyped values that change type | static types | `dyn` |
 
 The porting kit's pairs (`tests/porting/python/` in the repository) show each row in a complete program next to its Python original, and a test checks that both print the same.
+
+## 10. Migrating a program
+
+`dovy migrate` translates a Python program with a model of your choice and checks the result (spec 16.2):
+
+```bash
+# Run the original once under a tracer: the types it saw, and its calls as tests.
+dovy migrate profile --from python app.py --tests recorded.dovy
+# Translate unit by unit; the model is any command that reads a prompt and prints Dovy.
+dovy migrate --from python app.py --out app-dovy --model-command "my-model-cli" \
+    --types dovy-profile.json --tests recorded.dovy --compare
+```
+
+The result compiles, passes the recorded tests and prints what the original prints, or `dovy migrate` says which check failed. `--dry-run` writes the prompts instead, and `dovy migrate kit --from python` writes this guide, the specification, `compat.py` and the porting pairs for tools that drive a model themselves.
