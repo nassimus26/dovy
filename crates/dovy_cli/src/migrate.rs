@@ -239,7 +239,8 @@ fn single(n: &serde_json::Value) -> String {
 
 /// Dovy tests from the calls a profile recorded (16.1): each calls the
 /// translated function, by its `camelCase` name, with arguments the
-/// original saw, and expects the result it gave. Returns the text and the
+/// original saw, and expects the result it gave; a method is called on the
+/// receiver it saw, and the fields the call changed are checked after. Returns the text and the
 /// number of tests.
 pub(crate) fn recorded_tests(profile: &serde_json::Value) -> (String, usize) {
     let mut out = String::from(
@@ -248,20 +249,58 @@ pub(crate) fn recorded_tests(profile: &serde_json::Value) -> (String, usize) {
     );
     let mut n = 0;
     for f in profile["functions"].as_array().into_iter().flatten() {
-        let name = camel(f["name"].as_str().unwrap_or("_"));
+        let qualified = f["name"].as_str().unwrap_or("_");
+        // A method, `Class.method`, is called on the receiver it saw.
+        let method = qualified.split_once('.').map(|(class, m)| (class.to_string(), camel(m)));
+        let name = match &method {
+            Some((class, m)) => format!("{class}.{m}"),
+            None => camel(qualified),
+        };
+        // Only `None` ever returned: the translation returns `Unit`.
+        let unit = f["returns"].as_array().is_some_and(|r| !r.is_empty() && r.iter().all(|t| t["t"] == "none"));
         for (i, e) in f["examples"].as_array().into_iter().flatten().enumerate() {
-            let args: Vec<&str> = e["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
+            let mut args: Vec<String> =
+                e["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
             let result = e["result"].as_str().unwrap_or("null");
-            let call = format!("{name}({})", args.join(", "));
-            let check = if result == "null" {
-                format!("{call} == null")
-            } else if e["text"].as_bool() == Some(true) {
-                format!("\"${{{call}}}\" == \"${{{result}}}\"")
-            } else {
-                format!("{call} == {result}")
+            let mut body = String::new();
+            // An argument the call changed is the caller's variable, passed
+            // `&` to an `inout` parameter and checked after the call.
+            let mut after = Vec::new();
+            for c in e["inout"].as_array().into_iter().flatten() {
+                let Some(k) = c[0].as_u64().map(|k| k as usize).filter(|&k| k < args.len()) else { continue };
+                let param = &f["params"][k];
+                let var = camel(param["name"].as_str().unwrap_or("arg"));
+                let ty = dovy_type(param["seen"].as_array().map(Vec::as_slice).unwrap_or(&[]));
+                body.push_str(&format!("    var {var}: {ty} = {}\n", args[k]));
+                args[k] = format!("&{var}");
+                after.push(format!("    assert {var} == {}\n", c[1].as_str().unwrap_or("null")));
+            }
+            let call = match &method {
+                Some((_, m)) => {
+                    if args.is_empty() {
+                        continue;
+                    }
+                    body.push_str(&format!("    let receiver = {}\n", args.remove(0)));
+                    format!("receiver.{m}({})", args.join(", "))
+                }
+                None => format!("{name}({})", args.join(", ")),
             };
+            if unit {
+                body.push_str(&format!("    {call}\n"));
+            } else if result == "null" {
+                body.push_str(&format!("    assert {call} == null\n"));
+            } else if e["text"].as_bool() == Some(true) {
+                body.push_str(&format!("    assert \"${{{call}}}\" == \"${{{result}}}\"\n"));
+            } else {
+                body.push_str(&format!("    assert {call} == {result}\n"));
+            }
+            for c in e["changed"].as_array().into_iter().flatten() {
+                let field = camel(c[0].as_str().unwrap_or("_"));
+                body.push_str(&format!("    assert receiver.{field} == {}\n", c[1].as_str().unwrap_or("null")));
+            }
+            body.extend(after);
             out.push_str(&format!(
-                "\ntest \"{name}, {}:{}, call {}\" {{\n    assert {check}\n}}\n",
+                "\ntest \"{name}, {}:{}, call {}\" {{\n{body}}}\n",
                 f["file"].as_str().unwrap_or("?"),
                 f["line"],
                 i + 1
@@ -311,7 +350,14 @@ pub(crate) fn signatures(profile: &serde_json::Value) -> String {
             }
             let t = dovy_type(p["seen"].as_array().map(Vec::as_slice).unwrap_or(&[]));
             count(&t);
-            params.push(format!("{}: {t}", camel(pname)));
+            // A recorded call changed the argument in place.
+            let changed = f["examples"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|e| e["inout"].as_array().into_iter().flatten())
+                .any(|c| c[0].as_u64() == Some(i as u64));
+            params.push(format!("{}: {}{t}", camel(pname), if changed { "inout " } else { "" }));
         }
         let result = if f["generator"].as_bool() == Some(true) {
             let t = dovy_type(f["yields"].as_array().map(Vec::as_slice).unwrap_or(&[]));
@@ -423,6 +469,8 @@ struct Unit {
     end: u64,
     source: String,
     uses: Vec<String>,
+    /// What the analyses of 16.3 found: `check`, `text`, and for some a `name`.
+    facts: Vec<serde_json::Value>,
 }
 
 pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
@@ -444,7 +492,7 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
                 .to_string()
         })?),
     };
-    let (names, units) = split_units(&files)?;
+    let (names, units, statements) = split_units(&files)?;
     let order = dependency_order(&units);
     let out = args.out.clone().unwrap_or_else(|| PathBuf::from("dovy-migrated"));
     let profile = match &args.types {
@@ -536,9 +584,10 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             if test.status.success() {
                 let out = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
                 passed = out.lines().find_map(|l| l.strip_prefix("test result: ok. ")?.split(' ').next()?.parse().ok());
-                break;
+                report = String::new();
+            } else {
+                report = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
             }
-            report = String::from_utf8_lossy(&test.stdout).into_owned() + &String::from_utf8_lossy(&test.stderr);
             for block in report.split("\n\n").filter(|b| b.starts_with("FAIL test \"")) {
                 let name = block.trim_start_matches("FAIL test \"").split(',').next().unwrap_or("");
                 if let Some(u) = units.iter().position(|o| camel(&o.name) == name) {
@@ -546,6 +595,18 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
                 }
             }
         } else {
+            report = String::new();
+        }
+        // Step 4 of 16.2: a translation that departs from what the analyses
+        // found is wrong too, unless it says why.
+        let mut report = report;
+        for &u in &order {
+            for d in departures(&units[u], translated[u].as_deref().unwrap_or("")) {
+                report.push_str(&format!("{}: {d}\n", units[u].name));
+                failures.push((u, d));
+            }
+        }
+        if failures.is_empty() && report.is_empty() {
             break;
         }
         let failing: Vec<usize> = {
@@ -560,7 +621,13 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
         };
         if retried >= args.retries || failing.is_empty() {
             eprint!("{report}");
-            let what = if check.status.success() { "compiles, but recorded tests fail" } else { "does not compile" };
+            let what = if !check.status.success() {
+                "does not compile"
+            } else if report.contains("departs from the analyses") {
+                "departs from the analyses"
+            } else {
+                "compiles, but recorded tests fail"
+            };
             return Err(format!("the translation in {} {what} (above)", out.display()));
         }
         retried += 1;
@@ -604,6 +671,23 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
             ));
         }
     }
+    // The performance section: the original under Python against the
+    // translation built for release, each run three times without input.
+    let mut timing = None;
+    if args.compare {
+        let built = std::process::Command::new(&dovy)
+            .args(["build", "--release"])
+            .current_dir(&out)
+            .output()
+            .map_err(|e| format!("cannot run dovy build: {e}"))?;
+        let binary = out.join("target/release").join(format!("{package}{}", std::env::consts::EXE_SUFFIX));
+        if built.status.success() {
+            let python = crate::python::interpreter();
+            let before = measure(&[python.as_ref(), "-I".as_ref(), files[0].as_os_str()]);
+            let after = measure(&[binary.as_os_str()]);
+            timing = before.zip(after);
+        }
+    }
     second.sort();
     second.dedup();
     let assumptions = profile.as_ref().map(|p| {
@@ -645,6 +729,51 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
         },
     ));
     report.push_str(&row("compat.py uses", format!("{compat}          (forms kept for Python's behaviour)")));
+    if let Some(lines) = profile.as_ref().and_then(|p| p["lines"].as_object()) {
+        let (mut ran, mut all) = (0usize, 0usize);
+        for (name, stmts) in names.iter().zip(&statements) {
+            let seen: Vec<u64> = lines
+                .iter()
+                .filter(|(k, _)| Path::new(k.as_str()).file_name().and_then(|n| n.to_str()) == Some(name.as_str()))
+                .flat_map(|(_, v)| v.as_array().into_iter().flatten().filter_map(|l| l.as_u64()))
+                .collect();
+            all += stmts.len();
+            ran += stmts.iter().filter(|l| seen.contains(l)).count();
+        }
+        if all > 0 {
+            report.push_str(&row(
+                "Lines executed",
+                format!(
+                    "{:.1} %     of the original's statements, in the profiled run",
+                    100.0 * ran as f64 / all as f64
+                ),
+            ));
+        }
+    }
+    let code: String = translated.iter().flatten().map(|t| format!("{t}\n")).collect();
+    let declared = |kind: &str| {
+        code.lines()
+            .filter(|l| {
+                let l = l.trim_start_matches("internal ").trim_start_matches("pub ");
+                l.strip_prefix(&format!("{kind} ")).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
+            })
+            .count()
+    };
+    let shared = declared("shared class");
+    report.push_str(&format!(
+        "\nTypes   value {}   class {}   shared class {shared}   trait {}   enum {}\n",
+        declared("value"),
+        declared("class"),
+        declared("trait"),
+        declared("enum")
+    ));
+    if let Some(((t0, m0), (t1, m1))) = timing {
+        let mb = |m: Option<u64>| m.map(|k| format!("{:.1} MB", k as f64 / 1024.0)).unwrap_or_else(|| "?".into());
+        report.push_str(&format!("\n{:<20}{:<12}{}\n", "", "before", "after"));
+        let (t0, t1) = (format!("{t0:.3} s"), format!("{t1:.3} s"));
+        report.push_str(&format!("{:<20}{t0:<12}{t1}\n", "Run time"));
+        report.push_str(&format!("{:<20}{:<12}{}\n", "Peak memory", mb(m0), mb(m1)));
+    }
     std::fs::write(out.join("migration-report.txt"), &report).map_err(|e| format!("cannot write the report: {e}"))?;
     println!("{report}");
     println!(
@@ -657,6 +786,38 @@ pub fn migrate(args: &MigrateArgs) -> Result<(), String> {
         if args.compare { "; it prints what the original prints" } else { "" }
     );
     Ok(())
+}
+
+/// The best of three runs of a program without input: seconds, and the
+/// peak resident memory in KiB where the platform reports it (through
+/// Python's `resource`, which every Unix has).
+fn measure(command: &[&std::ffi::OsStr]) -> Option<(f64, Option<u64>)> {
+    const HARNESS: &str = "import subprocess, sys, time\n\
+        try:\n    import resource\nexcept ImportError:\n    resource = None\n\
+        t = time.perf_counter()\n\
+        r = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n\
+        t = time.perf_counter() - t\n\
+        m = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss if resource else -1\n\
+        m = m // 1024 if sys.platform == 'darwin' and m > 0 else m\n\
+        print(t, m, r.returncode)\n";
+    let mut best: Option<(f64, Option<u64>)> = None;
+    for _ in 0..3 {
+        let output = std::process::Command::new(crate::python::interpreter())
+            .args(["-I", "-c", HARNESS])
+            .args(command)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let mut parts = text.split_whitespace();
+        let t: f64 = parts.next()?.parse().ok()?;
+        let m: i64 = parts.next()?.parse().ok()?;
+        let memory = u64::try_from(m).ok().filter(|&m| m > 0);
+        best = Some(match best {
+            Some((bt, bm)) => (bt.min(t), bm.max(memory)),
+            None => (t, memory),
+        });
+    }
+    best
 }
 
 /// Writes the project's files from the units' Dovy, in dependency order
@@ -734,6 +895,76 @@ fn located(block: &str, spans: &[(usize, String, usize, usize)]) -> Option<usize
     spans.iter().find(|s| s.1 == file && s.2 <= line && line <= s.3).map(|s| s.0)
 }
 
+/// The facts of 16.3 a unit's Dovy departs from, each with the reason:
+/// a nullable parameter or result written without `?`, a parameter changed
+/// in place written without `inout`, a value written as
+/// a class or the reverse, a class that locks written without `shared`.
+/// A `// departs:` comment that names the fact's subject lets it be.
+fn departures(unit: &Unit, code: &str) -> Vec<String> {
+    let justified = |subject: &str| code.lines().any(|l| l.contains("// departs:") && l.contains(subject));
+    let declares = |word: &str, name: &str| {
+        code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|w| w[0] == word && w[1] == name)
+    };
+    let mut out = Vec::new();
+    for fact in &unit.facts {
+        let text = fact["text"].as_str().unwrap_or("");
+        let (subject, kept) = match fact["check"].as_str().unwrap_or("") {
+            "nullable" => {
+                let name = camel(fact["name"].as_str().unwrap_or(""));
+                // Every `name: Type` of the code; one must be nullable.
+                let types: Vec<&str> = code
+                    .match_indices(&format!("{name}:"))
+                    .filter(|(i, _)| !code[..*i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+                    .map(|(i, m)| {
+                        let rest = &code[i + m.len()..];
+                        &rest[..rest.find([',', ')', '=', '\n']).unwrap_or(rest.len())]
+                    })
+                    .collect();
+                (name, types.is_empty() || types.iter().any(|t| t.contains('?')))
+            }
+            "nullable_result" => {
+                let name = camel(&unit.name);
+                let kept = code.find(&format!("fun {name}(")).is_none_or(|at| {
+                    let rest = &code[at..];
+                    // The result type sits between the parameters' `)` and
+                    // the body's `{` or `=`.
+                    let mut depth = 0;
+                    let close = rest.char_indices().find(|&(_, c)| {
+                        match c {
+                            '(' => depth += 1,
+                            ')' => depth -= 1,
+                            _ => {}
+                        }
+                        c == ')' && depth == 0
+                    });
+                    close.is_none_or(|(i, _)| {
+                        let after = &rest[i + 1..];
+                        after[..after.find(['{', '=']).unwrap_or(after.len())].contains('?')
+                    })
+                });
+                (name, kept)
+            }
+            "inout" => {
+                let name = camel(fact["name"].as_str().unwrap_or(""));
+                (name.clone(), code.contains(&format!("{name}: inout ")))
+            }
+            "value" => (unit.name.clone(), declares("value", &unit.name)),
+            "class" => (unit.name.clone(), declares("class", &unit.name) && !declares("value", &unit.name)),
+            "shared" => (unit.name.clone(), code.contains(&format!("shared class {}", unit.name))),
+            _ => continue,
+        };
+        if !kept && !justified(&subject) {
+            out.push(format!(
+                "the translation departs from the analyses: {text} Keep it, or say why in a `// departs:` comment naming `{subject}`."
+            ));
+        }
+    }
+    out
+}
+
 /// The `.py` files among `paths`, directories searched in name order.
 fn python_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
@@ -761,7 +992,7 @@ fn python_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 
 /// The units of every file, by the Python splitter, and the files' names
 /// as the prompts and source maps give them.
-fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>), String> {
+fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>, Vec<Vec<u64>>), String> {
     let script = std::env::temp_dir().join(format!("dovy-py-units-{}.py", std::process::id()));
     std::fs::write(&script, PY_UNITS).map_err(|e| format!("cannot write {}: {e}", script.display()))?;
     let output = std::process::Command::new(crate::python::interpreter()).arg("-I").arg(&script).args(files).output();
@@ -774,7 +1005,9 @@ fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>), String> {
         serde_json::from_slice(&output.stdout).map_err(|e| format!("the units splitter gave no JSON: {e}"))?;
     let mut names = Vec::new();
     let mut units = Vec::new();
+    let mut statements = Vec::new();
     for (i, f) in json["files"].as_array().into_iter().flatten().enumerate() {
+        statements.push(f["statements"].as_array().into_iter().flatten().filter_map(|l| l.as_u64()).collect());
         let path = f["file"].as_str().unwrap_or("?");
         names.push(Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string());
         for u in f["units"].as_array().into_iter().flatten() {
@@ -786,10 +1019,11 @@ fn split_units(files: &[PathBuf]) -> Result<(Vec<String>, Vec<Unit>), String> {
                 end: u["end"].as_u64().unwrap_or(0),
                 source: u["source"].as_str().unwrap_or("").to_string(),
                 uses: u["uses"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).collect(),
+                facts: u["facts"].as_array().cloned().unwrap_or_default(),
             });
         }
     }
-    Ok((names, units))
+    Ok((names, units, statements))
 }
 
 /// The units with each after the units it uses (16.2: dependency order);
@@ -881,6 +1115,12 @@ fn prompt(
             p.push('\n');
         }
     }
+    if !unit.facts.is_empty() {
+        p.push_str("\nFacts from the analyses (16.3), which the translation must keep; to depart from one, say why in a `// departs:` comment naming it:\n");
+        for f in &unit.facts {
+            p.push_str(&format!("- {}\n", f["text"].as_str().unwrap_or("")));
+        }
+    }
     if !deps.is_empty() {
         p.push_str("\nDovy already written for the units it uses:\n");
         p.push_str(&deps.join("\n\n"));
@@ -921,4 +1161,52 @@ fn ask_model(command: &str, prompt: &str) -> Result<String, String> {
     let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
     let code: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("```")).collect();
     Ok(code.join("\n").trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(name: &str, facts: serde_json::Value) -> Unit {
+        Unit {
+            file: 0,
+            name: name.into(),
+            kind: "function".into(),
+            start: 1,
+            end: 1,
+            source: String::new(),
+            uses: Vec::new(),
+            facts: facts.as_array().cloned().unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn departures_from_the_analyses_are_found_unless_justified() {
+        let find = unit(
+            "find_item",
+            serde_json::json!([
+                {"check": "nullable", "name": "default_value", "text": "a"},
+                {"check": "nullable_result", "text": "b"},
+                {"check": "raises", "name": "KeyError", "text": "c"}
+            ]),
+        );
+        let kept = "internal fun findItem(key: String, defaultValue: Int? = null): Int? { null }";
+        assert!(departures(&find, kept).is_empty());
+        let restock = unit("restock", serde_json::json!([{"check": "inout", "name": "stock", "text": "g"}]));
+        assert_eq!(departures(&restock, "internal fun restock(stock: Map<String, Int>) {}").len(), 1);
+        assert!(departures(&restock, "internal fun restock(stock: inout Map<String, Int>) {}").is_empty());
+        let both = "internal fun findItem(key: String, defaultValue: Int = 0): Int { 0 }";
+        assert_eq!(departures(&find, both).len(), 2);
+        let justified = "// departs: `defaultValue` is never None at a call\n\
+                         internal fun findItem(key: String, defaultValue: Int = 0): Int? { null }";
+        assert!(departures(&find, justified).is_empty());
+        let counter = unit("Counter", serde_json::json!([{"check": "shared", "text": "d"}]));
+        assert_eq!(departures(&counter, "internal class Counter(var n: Int)").len(), 1);
+        assert!(departures(&counter, "internal shared class Counter(var n: Int)").is_empty());
+        let point = unit("Point", serde_json::json!([{"check": "value", "text": "e"}]));
+        assert_eq!(departures(&point, "internal class Point(pub x: Int)").len(), 1);
+        let account = unit("Account", serde_json::json!([{"check": "class", "text": "f"}]));
+        assert_eq!(departures(&account, "internal value Account(pub x: Int)").len(), 1);
+        assert!(departures(&account, "internal class Account(var x: Int)").is_empty());
+    }
 }

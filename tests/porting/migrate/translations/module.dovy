@@ -4,4 +4,10 @@
 fun main() {
     print(describe("basket", [1.0, 2.5]))
     print(describe("empty", []))
+    print(label(Item("pen", 1.5).name))
+    print(label("gift", "G1"))
+    var stock: Map<String, Int> = [:]
+    restock(&stock, "pen")
+    restock(&stock, "pen")
+    print(stock["pen"] ?? 0)
 }

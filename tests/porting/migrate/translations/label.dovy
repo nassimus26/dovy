@@ -1,0 +1,7 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+internal fun label(name: String, code: String? = null): String {
+    let c = code ?? return name
+    "${name} (${c})"
+}

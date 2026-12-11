@@ -203,14 +203,14 @@ fn recorded_calls_check_a_translation() {
         return;
     }
     assert!(run.status.success(), "{stderr}");
-    assert!(stderr.contains("wrote 6 recorded tests"), "{stderr}");
+    assert!(stderr.contains("wrote 11 recorded tests"), "{stderr}");
     let recorded = std::fs::read_to_string(&tests).unwrap();
     let translation = std::fs::read_to_string(dir.join("app.dovy")).unwrap();
     std::fs::write(work.join("src/main.dovy"), format!("{translation}\n{recorded}")).unwrap();
     let test =
         Command::new(env!("CARGO_BIN_EXE_dovy")).arg("test").current_dir(&work).env("NO_COLOR", "1").output().unwrap();
     let report = format!("{}{}", String::from_utf8_lossy(&test.stdout), String::from_utf8_lossy(&test.stderr));
-    assert!(test.status.success() && report.contains("6 passed"), "{report}");
+    assert!(test.status.success() && report.contains("11 passed"), "{report}");
     let _ = std::fs::remove_dir_all(&work);
 }
 
@@ -275,13 +275,18 @@ fn migrating_python_translates_checks_and_compares() {
     assert!(run.status.success(), "{report}");
     assert!(report.contains("the recorded tests pass; it prints what the original prints"), "{report}");
     let written = std::fs::read_to_string(work.join("out/migration-report.txt")).unwrap();
-    assert!(written.contains("Recorded tests            6 of 6 passing"), "{written}");
+    assert!(written.contains("Recorded tests            10 of 10 passing"), "{written}");
     assert!(written.contains("Same output               yes"), "{written}");
+    assert!(written.contains("Lines executed            100.0 %"), "{written}");
+    assert!(written.contains("Types   value 1   class 0   shared class 0"), "{written}");
+    assert!(written.contains("Run time") && written.contains("Peak memory"), "{written}");
     let main = std::fs::read_to_string(work.join("out/src/main.dovy")).unwrap();
     assert!(main.starts_with("// Translated by `dovy migrate` from shop.py"), "{main}");
     assert!(main.find("priceWithTax").unwrap() < main.find("fun total").unwrap(), "{main}");
-    // A first answer that does not compile and one that computes something
-    // else are both translated again with their failure.
+    // A first answer that does not compile, one that computes something
+    // else and ones that depart from the analyses of 16.3 (a value written
+    // as a class, a nullable parameter without `?`) are translated again
+    // with their failure.
     let retry = |retries: &str, out: &str| {
         Command::new(env!("CARGO_BIN_EXE_dovy"))
             .args(["migrate", "--from", "python", "shop.py", "--model-command", &model, "--retries", retries])
@@ -291,6 +296,7 @@ fn migrating_python_translates_checks_and_compares() {
             .env("NO_COLOR", "1")
             .env("FAKE_BREAK", "total")
             .env("FAKE_WRONG", "price_with_tax")
+            .env("FAKE_DEPART", "Item,label")
             .output()
             .unwrap()
     };
@@ -301,6 +307,22 @@ fn migrating_python_translates_checks_and_compares() {
         report.contains("(function total) again") && report.contains("(function price_with_tax) again"),
         "{report}"
     );
+    let given_up = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["migrate", "--from", "python", "shop.py", "--model-command", &model, "--retries", "0"])
+        .args(["--out", &path("departed")])
+        .current_dir(&dir)
+        .env("DOVY_PYTHON", &python)
+        .env("NO_COLOR", "1")
+        .env("FAKE_DEPART", "Item")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&given_up.stderr).into_owned();
+    assert!(!given_up.status.success(), "{report}");
+    assert!(
+        report.contains("Item: the translation departs from the analyses: `Item` is a frozen dataclass"),
+        "{report}"
+    );
+    assert!(report.contains("departs from the analyses (above)"), "{report}");
     let given_up = retry("0", "given-up");
     assert!(!given_up.status.success());
     assert!(String::from_utf8_lossy(&given_up.stderr).contains("does not compile"));
@@ -317,8 +339,76 @@ fn migrating_python_translates_checks_and_compares() {
     ]);
     assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
     let prompts = listed(&work.join("dry/prompts"), |_| true);
-    assert_eq!(prompts, ["001-price_with_tax.txt", "002-total.txt", "003-describe.txt", "004-module.txt"]);
-    let describe = std::fs::read_to_string(work.join("dry/prompts/003-describe.txt")).unwrap();
+    assert_eq!(
+        prompts,
+        [
+            "001-Item.txt",
+            "002-price_with_tax.txt",
+            "003-total.txt",
+            "004-describe.txt",
+            "005-label.txt",
+            "006-restock.txt",
+            "007-module.txt"
+        ]
+    );
+    let describe = std::fs::read_to_string(work.join("dry/prompts/004-describe.txt")).unwrap();
     assert!(describe.contains("fun describe(name: String, prices: List<f64>): String"), "{describe}");
+    let label = std::fs::read_to_string(work.join("dry/prompts/005-label.txt")).unwrap();
+    assert!(label.contains("- `code` defaults to None: its type is nullable (`T?`)."), "{label}");
+    let restock = std::fs::read_to_string(work.join("dry/prompts/006-restock.txt")).unwrap();
+    assert!(restock.contains("- `stock` is changed in place (line 35)"), "{restock}");
     let _ = std::fs::remove_dir_all(&work);
+}
+
+/// The analyses of 16.3 read `tests/porting/migrate/analyses.py` with
+/// Python's `ast` and find, per unit, what the translation must keep.
+#[test]
+fn the_python_analyses_find_the_facts_of_16_3() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python 3");
+        return;
+    };
+    let out = Command::new(&python)
+        .arg("-I")
+        .arg(repo().join("crates/dovy_cli/src/py_units.py"))
+        .arg(repo().join("tests/porting/migrate/analyses.py"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let facts: Vec<String> = json["files"][0]["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| {
+            let found: Vec<String> = u["facts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| match f["name"].as_str() {
+                    Some(n) => format!("{} {n}", f["check"].as_str().unwrap()),
+                    None => f["check"].as_str().unwrap().to_string(),
+                })
+                .collect();
+            format!("{}: {}", u["name"].as_str().unwrap(), found.join(", "))
+        })
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            "Point: value",
+            "Counter: shared",
+            "Account: class, raises ValueError",
+            "find: nullable default",
+            "parse: raises KeyError",
+            "factorial: grows r",
+            "square: ",
+            "tag: inout tags",
+            "tagged: ",
+            "<module>: ",
+        ]
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("It raises `ValueError` (line 33), which the program catches"), "{text}");
+    assert!(text.contains("It raises `KeyError` (line 46), which nothing catches"), "{text}");
 }

@@ -1,0 +1,193 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cluster benchmarks: three nodes in one process over loopback, every
+// range replicated on all three (Raft majority of two), against one node
+// of the same engine with the same durability. Commits within one range
+// and across ranges (two-phase commit), from one fiber and from many,
+// point reads through range leaders, and an SQL aggregate folded on the
+// leaders. The numbers measure the protocol's round trips on one
+// machine, not a network.
+
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import dovydb.{Database, Isolation, beKey}
+import dovydb_sql.{Session}
+import dovydb_cluster.{ClusterDatabase, Layout}
+
+internal value ClusterLine(internal workload: String, internal size: Int, internal cluster: Int, internal single: Int?)
+
+internal fun clusterKey(i: Int): Bytes = "k${1000000 + i}".bytes()
+
+internal fun three(): (List<Cluster>, List<ClusterDatabase>) {
+    let a = must(cluster.join(ClusterConfig(name = "bench-a")), "join")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = must(cluster.join(ClusterConfig(name = "bench-b", seeds = [seed])), "join")
+    let c = must(cluster.join(ClusterConfig(name = "bench-c", seeds = [seed])), "join")
+    let nodes = [a, b, c]
+    while not nodes.all({ it.nodes().count == 3 }) {
+        sleep(Duration(20000000))
+    }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    // Four ranges: keys k1000000.. fall in the second, k2.. in the third.
+    let layout = Layout.spread(["k".bytes(), "k2".bytes(), "t".bytes()], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        dbs.add(must(ClusterDatabase.start(place("cluster-$i"), nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1)), "start"))
+    }
+    for r in layout.ranges {
+        while not dbs.any({ it.leads(r.id) }) {
+            sleep(Duration(20000000))
+        }
+    }
+    return (nodes, dbs)
+}
+
+// The node that leads range `range`.
+internal fun leaderOf(dbs: List<ClusterDatabase>, range: Int): ClusterDatabase {
+    for d in dbs {
+        if d.leads(range) {
+            return d
+        }
+    }
+    return dbs[0]
+}
+
+internal fun clusterCommits(db: ClusterDatabase, n: Int, across: Bool): Int {
+    let start = now()
+    for i in 0..<n {
+        let t = db.begin()
+        t.put(clusterKey(i), "v$i".bytes())
+        if across {
+            t.put("z$i".bytes(), "v$i".bytes())
+        }
+        _ = must(t.commit(), "commit")
+    }
+    return rate(n, now() - start)
+}
+
+internal fun clusterCommitsFromFibers(db: ClusterDatabase, fibers: Int, each: Int): Int {
+    let start = now()
+    let scope = TaskScope()
+    for f in 0..<fibers {
+        scope.spawn {
+            for i in 0..<each {
+                _ = must(db.transact<Unit> { t ->
+                    t.put(clusterKey(500000 + f * each + i), "v".bytes())
+                    Ok(Unit)
+                }, "commit")
+            }
+        }
+    }
+    scope.join()
+    scope.close()
+    return rate(fibers * each, now() - start)
+}
+
+internal fun singleCommits(db: Database, n: Int, base: Int): Int {
+    let start = now()
+    for i in 0..<n {
+        let t = db.begin()
+        _ = must(t.put(beKey(base + i), "v$i".bytes()), "put")
+        _ = must(t.commit(), "commit")
+    }
+    return rate(n, now() - start)
+}
+
+internal fun singleFromFibers(db: Database, fibers: Int, each: Int): Int {
+    let start = now()
+    let scope = TaskScope()
+    for f in 0..<fibers {
+        scope.spawn {
+            for i in 0..<each {
+                let t = db.begin()
+                _ = must(t.put(beKey(900000 + f * each + i), "v".bytes()), "put")
+                _ = must(t.commit(), "commit")
+            }
+        }
+    }
+    scope.join()
+    scope.close()
+    return rate(fibers * each, now() - start)
+}
+
+internal fun sqlSums(s: Session, runs: Int): Int {
+    let start = now()
+    for _ in 0..<runs {
+        _ = match s.execute("select g, count(*), sum(v) from facts where v >= 0 group by g") {
+            Ok(r) -> r
+            Err(e) -> fail(e.message)
+        }
+    }
+    return rate(runs, now() - start)
+}
+
+internal fun loadFacts(s: Session, rows: Int) {
+    _ = must(s.execute("create table facts (g int, v int)"), "create")
+    var i = 0
+    while i < rows {
+        var values = List<String>()
+        var j = 0
+        while j < 500 and i < rows {
+            values.add("(${i % 10}, $i)")
+            i += 1
+            j += 1
+        }
+        _ = must(s.execute("insert into facts values ${values.join(", ")}"), "insert")
+    }
+}
+
+internal fun clusterBench(scale: Int) {
+    let commits = 500 * scale
+    let reads = 2000 * scale
+    let rows = 20000 * scale
+    let (nodes, dbs) = three()
+    let single = must(Database.open(place("single")), "open")
+    var lines = List<ClusterLine>()
+    let home = leaderOf(dbs, 2)
+    lines.add(ClusterLine("Commits in one range, from its leader (commits/s)", commits, clusterCommits(home, commits, false), singleCommits(single, commits, 0)))
+    lines.add(ClusterLine("Commits across two ranges, two-phase (commits/s)", commits, clusterCommits(home, commits, true), null))
+    lines.add(ClusterLine("Commits from 16 fibers (commits/s)", commits, clusterCommitsFromFibers(home, 16, commits / 16), singleFromFibers(single, 16, commits / 16)))
+    // Point reads through the range's leader, from another node.
+    let other = if home.id == dbs[0].id { dbs[1] } else { dbs[0] }
+    var start = now()
+    for i in 0..<reads {
+        let t = other.begin()
+        _ = must(t.get(clusterKey(i % commits)), "get")
+        t.rollback()
+    }
+    let clusterReads = rate(reads, now() - start)
+    start = now()
+    for i in 0..<reads {
+        let t = single.begin(Isolation.ReadCommitted)
+        _ = must(t.get(beKey(i % commits)), "get")
+        t.rollback()
+    }
+    lines.add(ClusterLine("Point reads from a node that does not lead (reads/s)", reads, clusterReads, rate(reads, now() - start)))
+    // An aggregate over a table spread over the ranges.
+    let cs = Session(home)
+    let ss = Session(single)
+    loadFacts(cs, rows)
+    loadFacts(ss, rows)
+    lines.add(ClusterLine("SQL group-by sum, folded on the leaders (queries/s)", rows, sqlSums(cs, 10), sqlSums(ss, 10)))
+    for d in dbs {
+        d.close()
+    }
+    for n in nodes {
+        n.close()
+    }
+    single.close()
+    print("| Workload | Size | Cluster of 3 | One node | Ratio |")
+    print("|---|---|---|---|---|")
+    for l in lines {
+        let one = l.single
+        if one != null and one > 0 {
+            let hundredths = l.cluster * 100 / one
+            let frac = hundredths % 100
+            print("| ${l.workload} | ${l.size} | ${l.cluster} | $one | ${hundredths / 100}.${if frac < 10 { "0" } else { "" }}$frac x |")
+        } else {
+            print("| ${l.workload} | ${l.size} | ${l.cluster} | | |")
+        }
+    }
+}

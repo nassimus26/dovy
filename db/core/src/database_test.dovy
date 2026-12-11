@@ -531,3 +531,25 @@ test "a committer validates with prepare and applies the same writes on two data
     a.close()
     b.close()
 }
+
+test "a commit without its own sync is visible at once and durable after the next commit that syncs" {
+    let dir = ".dovy-build/db-test-lazy-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).must()
+    let t = db.begin()
+    t.put(k("lazy"), k("1")).must()
+    _ = t.commitWithoutSync().must()
+    let r = db.begin()
+    assert str(r.get(k("lazy")).must()) == "1"
+    r.rollback()
+    _ = db.applyWrites([Change(k("applied"), k("2"))], sync = false).must()
+    let u = db.begin()
+    u.put(k("synced"), k("3")).must()
+    _ = u.commit().must()
+    db.close()
+    let again = Database.open(dir).must()
+    let v = again.begin()
+    assert str(v.get(k("lazy")).must()) == "1" and str(v.get(k("applied")).must()) == "2" and str(v.get(k("synced")).must()) == "3"
+    v.rollback()
+    again.close()
+}

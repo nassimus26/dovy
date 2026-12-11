@@ -1068,6 +1068,12 @@ pub shared class ClusterDatabase(
 
     // Keep at most `keep` applied entries in each local range's log.
     internal fun compactLogs(keep: Int) {
+        // Applies are made durable lazily: sync them before any log entry
+        // they came from is dropped.
+        let t = local.begin(Isolation.ReadCommitted)
+        if t.put("Q/synced".bytes(), Bytes.empty()).ok() == null or t.commit().ok() == null {
+            return
+        }
         for r in layout().rangesOf(id) {
             let a = state.appliedOf(r.id)
             if a > keep {
@@ -1396,7 +1402,10 @@ internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Resul
             return Err(e)
         }
     }
-    t.commit()?
+    // The range's Raft log is durable, so the apply need not be: a crash
+    // loses at most the last applies, replayed from the log after the
+    // applied index that survived.
+    t.commitWithoutSync()?
     return Ok(vote)
 }
 

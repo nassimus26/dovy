@@ -1,4 +1,8 @@
+class Cart(var owner: String, var prices: List<f64>)
+
 class Item(var name: String, var price: f64, var tags: List<String>)
+
+class Money(var cents: Int)
 
 // app.py:7, 2 calls, in Item
 fun __init__(name: String, price: f64, tags: List<String>?)
@@ -30,4 +34,16 @@ fun point(p: (f64, f64)): Map<String, f64>
 // app.py:63, 1 call
 fun grow(n: Int): BigInt
 
-// 26 types seen as one static type, 2 left `dyn`; types seen only in profiles are assumptions for the report (16.1)
+// app.py:78, 2 calls, in Cart
+fun add(price: f64): Int
+
+// app.py:82, 1 call, in Cart
+fun clear()
+
+// app.py:85, 1 call, in Cart
+fun total(): f64
+
+// app.py:93, 1 call, in Money
+fun plus(other: Money): Money
+
+// 34 types seen as one static type, 2 left `dyn`; types seen only in profiles are assumptions for the report (16.1)

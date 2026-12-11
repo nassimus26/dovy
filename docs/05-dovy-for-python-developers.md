@@ -37,6 +37,21 @@ fun main() {
 
 Collections are values with copy-on-write: `let b = a` then changing `b` leaves `a` unchanged, unlike Python where both names share one list. Classes (`class`) keep Python's reference behaviour.
 
+So a Python function that changes a list or dict it was given, for its caller to see, takes it `inout`, and the caller passes its variable with `&`:
+
+```kotlin dovy
+fun restock(stock: inout Map<String, Int>, name: String) {
+    // Python: stock[name] = stock.get(name, 0) + 1
+    stock[name] = (stock[name] ?? 0) + 1
+}
+
+fun pensInStock(): Int {
+    var stock: Map<String, Int> = [:]
+    restock(&stock, "pen")
+    return stock["pen"] ?? 0
+}
+```
+
 Function parameters and results are typed; local types are inferred:
 
 ```kotlin dovy
