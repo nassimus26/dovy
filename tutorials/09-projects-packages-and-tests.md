@@ -70,10 +70,6 @@ When an `assert` fails, the report shows the expression, the values on each side
 
 `dovy fmt` formats every file in the one standard style, and `dovy fmt --check` fails when a file is not formatted, which is what continuous integration runs. There are no options to argue about.
 
-## Try it
-
-Add `fun withTax(cents: Int, percent: Int): Int` to `pricing` with two tests, one of them on an empty cart.
-
 Previous: [Closures and pipelines](08-closures-and-pipelines.md) · Next: [Dependencies](10-dependencies.md).
 
 ---

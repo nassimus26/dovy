@@ -92,10 +92,6 @@ An `enum` lists the forms a value can take, and each form may carry its own fiel
 
 An enum without fields, such as `Level`, is a simple list of choices.
 
-## Try it
-
-Add a `Triangle(base: f64, height: f64)` form to `Shape`. Build: the compiler shows you the `match` to complete.
-
 Previous: [Collections](04-collections.md) · Next: [Traits and generics](06-traits-and-generics.md).
 
 ---

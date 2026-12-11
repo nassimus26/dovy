@@ -68,10 +68,6 @@ A type followed by `?` may also hold `null`, and only such a type may. The compi
 
 So a `String` is never `null`, and there is no null-pointer error to chase at run time.
 
-## Try it
-
-Read a temperature as text with `"21.5".toFloat()`, convert it to Fahrenheit (`c * 9.0 / 5.0 + 32.0`), and print a default when the text is not a number.
-
 Previous: [Hello, Dovy](01-hello-dovy.md) · Next: [Functions and control flow](03-functions-and-control-flow.md).
 
 ---
