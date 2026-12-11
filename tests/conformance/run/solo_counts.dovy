@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program of Dovy code alone counts its strings without atomic steps
+// until a second thread starts (chapter 10.4): strings made before that
+// are then shared with tasks, and strings the tasks made come back.
+
+fun shout(words: List<String>, round: Int): String {
+    let out = StringBuilder()
+    for w in words {
+        out.append(w.upper())
+        out.append("$round")
+    }
+    return out.build()
+}
+
+fun main() {
+    // One thread: every count here is a plain word.
+    var made: List<String> = []
+    for i in 0..<200 {
+        made.add("w${i % 7}")
+    }
+    let words = made
+    let alone = shout(words, 0)
+    var seen: Map<String, Int> = Map()
+    for w in words {
+        seen[w] = (seen[w] ?? 0) + 1
+    }
+    print("${alone.byteCount} ${seen.count}")
+
+    // Tasks share the same strings, on as many threads as there are.
+    var tasks: List<Task<String>> = []
+    for round in 1..<17 {
+        tasks.add(async { shout(words, round) })
+    }
+    var total = 0
+    var same = 0
+    for t in tasks {
+        let s = await t
+        total += s.byteCount
+        if s.startsWith("W0") {
+            same += 1
+        }
+    }
+    print("$total $same")
+
+    // And the first strings are still whole.
+    print(shout(words, 0) == alone)
+    print(words[199])
+}

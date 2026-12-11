@@ -380,6 +380,8 @@ mod imp {
 
     /// Start a thread running `f(arg)`.
     pub fn thread_spawn(f: fn(*mut u8), arg: *mut u8) -> bool {
+        // From here on, counts that threads share are changed atomically.
+        crate::SOLO.store(false, core::sync::atomic::Ordering::SeqCst);
         let pair = alloc(core::mem::size_of::<(fn(*mut u8), *mut u8)>()).cast::<(fn(*mut u8), *mut u8)>();
         let mut t = 0usize;
         // SAFETY: `pair` is fresh memory for the pair; the thread frees it.
@@ -726,6 +728,8 @@ mod imp {
 
     /// Start a thread running `f(arg)`.
     pub fn thread_spawn(f: fn(*mut u8), arg: *mut u8) -> bool {
+        // From here on, counts that threads share are changed atomically.
+        crate::SOLO.store(false, core::sync::atomic::Ordering::SeqCst);
         let pair = alloc(core::mem::size_of::<(fn(*mut u8), *mut u8)>()).cast::<(fn(*mut u8), *mut u8)>();
         // SAFETY: `pair` is fresh memory for the pair; the thread frees it.
         unsafe {
