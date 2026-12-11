@@ -331,3 +331,8 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .side-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; margin: 0 0 18px; border: 1px solid var(--line); border-radius: 10px; }
 .side .side-tabs a { text-align: center; padding: 7px 0; border-left: 0; font-weight: 600; }
 .side .side-tabs a[aria-current="page"] { border-left: 0; }
+.platforms { display: flex; flex-wrap: wrap; gap: 8px; margin: -6px 0 22px; padding: 0; }
+.platforms span { font-size: .82rem; font-weight: 600; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.platforms span.soon { color: var(--ink-2); border-style: dashed; }
+#cross-platform .card-head { justify-content: space-between; }
+#cross-platform .card .pill { margin-bottom: 0; }
