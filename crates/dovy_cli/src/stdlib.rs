@@ -85,6 +85,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
     ("uuid", "uuid/uuid.dovy", include_str!("../../../std/uuid/uuid.dovy")),
     ("cli", "cli/cli.dovy", include_str!("../../../std/cli/cli.dovy")),
+    ("mail", "mail/mail.dovy", include_str!("../../../std/mail/mail.dovy")),
     ("parquet", "parquet/parquet.dovy", include_str!("../../../std/parquet/parquet.dovy")),
     ("parquet", "parquet/snappy.dovy", include_str!("../../../std/parquet/snappy.dovy")),
     ("parquet", "parquet/write.dovy", include_str!("../../../std/parquet/write.dovy")),
