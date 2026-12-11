@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Partial updates (24.2): JSON Merge Patch (RFC 7396), JSON Patch
-// (RFC 6902) with JSON Pointers (RFC 6901), and `Patch<T>`, a request body
+// (RFC 6902) with JSON Pointers (RFC 6901), and `Partial<T>`, a request body
 // that changes only the fields it names of a `T`.
 //
-// A `Patch<T>` reads any JSON: an object is a merge patch (members set,
+// A `Partial<T>` reads any JSON: an object is a merge patch (members set,
 // `null` removes, objects merged member by member), an array is a JSON
-// Patch (`add`, `remove`, `replace`, `move`, `copy`, `test`). `applyTo(x)`
+// Patch (`add`, `remove`, `replace`, `move`, `copy`, `test`). `applyPatch(x, p)`
 // writes `x` as JSON, applies the patch and reads a `T` back, checking the
 // constraints of 24.1, so a patch can never leave a value that a whole
 // body would have been refused for. A JSON Patch applies all of its
@@ -166,7 +166,7 @@ fun index(token: String, count: Int, adding: Bool): Int? {
     if adding and token == "-" {
         return count
     }
-    if token == "" or (token.count > 1 and token.startsWith("0")) {
+    if token == "" or (token.byteCount > 1 and token.startsWith("0")) {
         return null
     }
     let n = token.toInt() ?? return null
@@ -304,7 +304,7 @@ pub fun jsonEquals(a: JsonValue, b: JsonValue): Bool {
 
 // A partial update of a `T`, as a request body: a merge patch (an object)
 // or a JSON Patch (an array).
-pub value Patch<T>(pub body: JsonValue) {
+pub value Partial<T>(pub body: JsonValue) {
     // Whether it is a JSON Patch rather than a merge patch.
     pub get isJsonPatch: Bool = match body {
         JsonValue.Array(_) -> true
@@ -344,17 +344,17 @@ pub value Patch<T>(pub body: JsonValue) {
     pub fun applyToJson(x: JsonValue): Result<JsonValue, PatchError> =
         if isJsonPatch { jsonPatch(x, body) } else { Ok(mergePatch(x, body)) }
 
-    // `x` with this patch applied, read back as a `T` and checked against
-    // its constraints (24.1).
-    pub fun applyTo(x: T): Result<T, DecodeError> {
-        let changed = match applyToJson(toJson(x)) {
-            Ok(v) -> v
-            Err(e) -> return Err(DecodeError("", e.message))
-        }
-        let out: T = fromJson<T>(changed)?
-        return Ok(out)
-    }
-
     // A merge patch from its members.
-    pub static fun merge(members: List<JsonMember>): Patch<T> = Patch<T>(JsonValue.Object(members))
+    pub static fun merge(members: List<JsonMember>): Partial<T> = Partial<T>(JsonValue.Object(members))
+}
+
+// `x` with `p` applied, read back as a `T` and checked against its
+// constraints (24.1).
+pub fun applyPatch<T>(x: T, p: Partial<T>): Result<T, DecodeError> {
+    let changed = match p.applyToJson(toJson(x)) {
+        Ok(v) -> v
+        Err(e) -> return Err(DecodeError("", e.message))
+    }
+    let out: T = fromJson<T>(changed)?
+    return Ok(out)
 }
