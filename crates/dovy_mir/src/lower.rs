@@ -1260,6 +1260,9 @@ struct FnLower<'l, 'a> {
     cells: Vec<bool>,
     /// `let` bindings that borrow a `let` field (`borrows_field`).
     borrowed: Vec<hir::LocalId>,
+    /// The variables of `for x in list` loops: each reads an element of
+    /// the block the loop holds, which keeps it alive through the body.
+    lent: Vec<hir::LocalId>,
     /// While [`Self::place`] finds a place only to read it: a field of a
     /// list's element is then read in the list's block, without copying
     /// the element.
@@ -1418,6 +1421,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             params: body.params.clone(),
             cells: body.locals.iter().map(|x| x.boxed).collect(),
             borrowed: Vec::new(),
+            lent: Vec::new(),
             reading: false,
             cell_locals: HashSet::new(),
             handlers: HashMap::new(),
@@ -1854,8 +1858,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 // A parameter that nothing reassigns is the caller's to
                 // keep alive until this function returns: lending it on
                 // needs no reference of its own.
+                // So is the variable of a loop over a list, kept alive by
+                // the block the loop holds.
                 let lent = self.unchanging_local(e)
-                    && matches!(self.body.expr(e).kind, ExprKind::Local(root) if self.params.contains(&root));
+                    && matches!(self.body.expr(e).kind, ExprKind::Local(root)
+                        if self.params.contains(&root) || self.lent.contains(&root));
                 let pin = match call {
                     Some(all) => !lent && (all || (in_heap && !closed)),
                     None => false,
