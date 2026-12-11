@@ -4,9 +4,10 @@
 // Remote tasks (chapter 29.4): `on.run(node) { ... }` runs the block on
 // `node` and gives back its value as a `Result`. What the block captures
 // is copied there; the block reads the node's own state, here its disk;
-// a failure in it comes back as `Failed`, and a lost node as `NodeLost`.
+// a failure in it comes back as `Failed`, and a lost node as `NodeLost`;
+// a task stops once the node that started it is lost.
 import cluster
-import cluster.{RemoteErrorKind, Simulation}
+import cluster.{MemberState, RemoteErrorKind, Simulation}
 import fs
 
 value Shard(pub name: String, pub values: List<Int>)
@@ -47,7 +48,32 @@ fun main() {
         Ok(_) -> print("ran?")
         Err(e) -> print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
     }
+    // A task holds a lease from the node that started it: once that node
+    // is lost, the task is cancelled on the node it runs on.
+    let long = async {
+        c.run(b.node) {
+            var i = 0
+            while i < 400 {
+                fs.writeText("tick", "$i").ok() ?? fail("tick")
+                sleep(Duration(50000000))
+                i += 1
+            }
+            i
+        }
+    }
+    sleep(Duration(300000000))
     sim.crash(2)
+    tries = 0
+    while (b.stateOf(c.node) ?? MemberState.Alive) != MemberState.Lost and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    sleep(Duration(500000000))
+    let first = sim.run(1) { fs.readText("tick").ok() ?? "" }
+    sleep(Duration(500000000))
+    let second = sim.run(1) { fs.readText("tick").ok() ?? "" }
+    print("${first != ""} ${first == second}")
+    print((await long).ok() == null)
     let lost = a.run(c.node) { 1 }
     match lost {
         Ok(_) -> print("ran on a crashed node?")
