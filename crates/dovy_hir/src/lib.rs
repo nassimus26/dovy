@@ -1593,7 +1593,8 @@ pub enum Stmt {
 /// Check a package: every file of one directory.
 /// Declarations every package sees, such as the `Error` trait. The
 /// package checker adds it after the package's own files.
-pub const PRELUDE: &str = concat!(include_str!("prelude.dovy"), "\n", include_str!("unicode.dovy"));
+pub const PRELUDE: &str =
+    concat!(include_str!("prelude.dovy"), "\n", include_str!("unicode.dovy"), "\n", include_str!("seq.dovy"));
 
 /// The statements that bring the schema of `migrations` to the `@Table`
 /// types of `files` (`dovy db diff`).

@@ -841,7 +841,7 @@ impl Cx {
     }
 
     /// The default of the type parameter `p`, resolved the first time.
-    fn param_default(&mut self, p: ParamId) -> Option<Ty> {
+    pub(crate) fn param_default(&mut self, p: ParamId) -> Option<Ty> {
         if let Some(&(_, file, range)) = self.resolving_defaults.iter().find(|r| r.0 == p) {
             let name = self.hir.params[p.0 as usize].name.clone();
             self.error(file, range, format!("the default of `{name}` needs itself"), None);
