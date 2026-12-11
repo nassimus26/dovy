@@ -4,7 +4,8 @@
 // Reverse-mode automatic differentiation (chapter 27.8): the compiler
 // writes the derivatives of `@Differentiable` functions of `f64`
 // parameters; `grad`, `valueAndGrad` and `vjp` give them, checked here
-// against finite differences, with a pullback called twice.
+// against finite differences, with a pullback called twice, and
+// through `if` expressions, whose pullback follows the branch taken.
 
 import math.diff
 import math.diff.{grad, valueAndGrad, vjp}
@@ -25,6 +26,12 @@ fun smooth(x: f64, y: f64): f64 {
     return diff.tanh(r) * diff.log(1.0 + x) / (y - diff.cos(x))
 }
 
+@Differentiable
+fun piecewise(x: f64, k: f64): f64 {
+    let y = x * k
+    return if y > 1.0 { square(y) - k } else if y < -1.0 { 1.0 } else { diff.exp(x) * y }
+}
+
 fun close(a: f64, b: f64): Bool = a - b < 0.00001 and b - a < 0.00001
 
 fun main() {
@@ -40,4 +47,10 @@ fun main() {
     print("${close(value, smooth(0.7, 2.5))} ${close(hx, -2.0 * gx)} ${close(hy, -2.0 * gy)}")
     print(close(gx, (smooth(0.7 + h, 2.5) - smooth(0.7 - h, 2.5)) / (2.0 * h)))
     print(close(gy, (smooth(0.7, 2.5 + h) - smooth(0.7, 2.5 - h)) / (2.0 * h)))
+    for (x, k) in [(2.0, 1.5), (-3.0, 2.0), (0.3, 0.5)] {
+        let (px, pk) = grad(piecewise)(x, k)
+        let fx = (piecewise(x + h, k) - piecewise(x - h, k)) / (2.0 * h)
+        let fk = (piecewise(x, k + h) - piecewise(x, k - h)) / (2.0 * h)
+        print("$px $pk ${close(px, fx)} ${close(pk, fk)}")
+    }
 }
