@@ -43,4 +43,6 @@ message Test1 {
 service Shop {
   rpc Place (Order) returns (Order);
   rpc Watch (Customer) returns (stream Order);
+  rpc Collect (stream Order.Line) returns (Order);
+  rpc Echo (stream Test1) returns (stream Test1);
 }
