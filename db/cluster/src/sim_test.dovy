@@ -114,6 +114,7 @@ internal fun simulatedBank(seed: Int): String {
     }
 }
 
+@Serial
 test "a simulated cluster keeps the total through transfers, a backup and a move, and replays from its seed" {
     let one = simulatedBank(21)
     assert one.contains("transfers done")
@@ -234,8 +235,145 @@ internal fun simulatedChaos(seed: Int): String {
     }
 }
 
+internal fun simulatedLongChaos(seed: Int, rounds: Int): String {
+    return deterministic<String>(seed = seed, explore = true) {
+        let start = __monotonicNanos()
+        var log = List<String>()
+        let faults = Faults(drop = 0.02, delay = Duration(500000), jitter = Duration(2000000), seed = seed)
+        let sim = cluster.simulate(3, faults, disks = DiskFaults(tornWrites = true, seed = seed)).ok() ?? fail("simulate")
+        var nodes = List<Cluster>()
+        for i in 0..2 {
+            nodes.add(sim.at(i) ?? fail("node $i"))
+        }
+        assert soon { nodes.all({ it.nodes().count == 3 }) }
+        let peers = [RaftPeer(1, nodes[0].node), RaftPeer(2, nodes[1].node), RaftPeer(3, nodes[2].node)]
+        let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], 3)
+        var dbs = List<ClusterDatabase>()
+        for i in 0..2 {
+            let on = nodes[i]
+            dbs.add(sim.run(i) { ClusterDatabase.start("/cluster", on, i + 1, peers, layout, config = RaftConfig(seed = i + 1), resolveAfter = Duration(1000000000)).must() })
+        }
+        for r in layout.ranges {
+            assert soon { dbs.any({ it.leads(r.id) }) }
+        }
+        let accounts = ["ant", "bee", "hen", "jay", "owl", "pig", "yak", "zoo"]
+        let db0 = dbs[0]
+        _ = db0.transact<Unit> { t ->
+            for a in accounts {
+                t.put(ck(a), ck("100"))
+            }
+            Ok(Unit)
+        }.must()
+        let done = Channel<String>(capacity = 1000)
+        let scope = TaskScope()
+        for f in 0..1 {
+            let db = dbs[f]
+            scope.spawn {
+                var n = 0
+                while n < 40 + 30 * rounds {
+                    let from = accounts[(f + n) % 8]
+                    let to = accounts[(f * 3 + n + 1) % 8]
+                    if from != to {
+                        let r = db.transact<Unit>(attempts = 20) { t ->
+                            let a = cnum(t.get(ck(from))?)
+                            let b = cnum(t.get(ck(to))?)
+                            t.put(ck(from), ck("${a - 1}"))
+                            t.put(ck(to), ck("${b + 1}"))
+                            Ok(Unit)
+                        }
+                        match r {
+                            Ok(_) -> done.send("$from>$to")
+                            Err(e) -> if e.sqlState == "08007" { done.send("?$from>$to") }
+                        }
+                    }
+                    n += 1
+                    sleep(Duration(20000000))
+                }
+            }
+        }
+        // A schedule drawn from the seed: each round cuts one node off and
+        // heals, or crashes the third node and restarts it at a new
+        // address from what its disk kept.
+        var state = seed * 7919 + 17
+        var now = peers
+        sleep(Duration(100000000))
+        for round in 0..<rounds {
+            state = (state * 48271) % 2147483647
+            if (state / 7) % 3 == 0 {
+                sim.crash(2)
+                dbs[2].close()
+                sleep(Duration(200000000))
+                let back = sim.restart(2).ok() ?? fail("restart in round $round")
+                assert soon { back.nodes().count == 3 }
+                let again = RaftPeer(3, back.node)
+                dbs[0].addNode(again)
+                dbs[1].addNode(again)
+                now = [now[0], now[1], again]
+                let peersNow = now
+                dbs[2] = sim.run(2) { ClusterDatabase.start("/cluster", back, 3, peersNow, layout, config = RaftConfig(seed = 3), resolveAfter = Duration(1000000000)).must() }
+                log.add("round $round: node 3 crashed and restarted")
+            } else {
+                let cut = state % 3
+                sim.isolate(cut)
+                sleep(Duration(300000000))
+                sim.heal()
+                log.add("round $round: node ${cut + 1} cut off")
+            }
+            sleep(Duration(300000000))
+        }
+        scope.join()
+        scope.close()
+        assert soon { totalOf(dbs[1], accounts) == 800 }
+        // The restarted node holds every range again, caught up.
+        let third = dbs[2]
+        assert soon { accounts.all({ (third.localValue(ck(it))?.decodeUtf8() ?? "") == cv(dbs[1], it) }) }
+        done.close()
+        var expected = Map<String, Int>()
+        for a in accounts {
+            expected[a] = 100
+        }
+        var unknown = 0
+        var acked = 0
+        while true {
+            let d = done.receive() ?? break
+            if d.startsWith("?") {
+                unknown += 1
+                continue
+            }
+            acked += 1
+            let ends = d.split(">")
+            expected[ends[0]] = (expected[ends[0]] ?? 0) - 1
+            expected[ends[1]] = (expected[ends[1]] ?? 0) + 1
+        }
+        if unknown == 0 {
+            for a in accounts {
+                assert cv(dbs[1], a) == "${expected[a] ?? 0}"
+            }
+        }
+        log.add("$acked acknowledged, $unknown unknown, done at ${(__monotonicNanos() - start) / 1000}us")
+        for d in dbs {
+            d.close()
+        }
+        sim.close()
+        log.join(", ")
+    }
+}
+
+@Serial
 test "a simulated cluster keeps every acknowledged transfer through a partition, a crash and a restart" {
     let one = simulatedChaos(3)
     assert one.contains("acknowledged")
     assert simulatedChaos(3) == one
+}
+
+// Longer runs whose faults the seed chooses: several rounds of cut-off
+// nodes, any of the three, and crashes with restarts, each run checked
+// for every acknowledged transfer.
+@Serial
+@Timeout(600s)
+test "simulated clusters keep every acknowledged transfer through rounds of partitions and crashes chosen by the seed" {
+    for seed in 2..4 {
+        let run = simulatedLongChaos(seed, 4)
+        assert run.contains("acknowledged") or fail("seed $seed: $run")
+    }
 }

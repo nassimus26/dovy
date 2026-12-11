@@ -62,8 +62,12 @@ internal fun unsealBlock(ring: Keyring?, path: String, id: Int, at: Int, body: B
 internal fun bloomHashes(key: Bytes): (Int, Int) = (crc32c(key), crc32c(key, 0x9E3779B9) | 1)
 
 // Write `entries`, in internal-key order, as table `path`.
-internal fun writeTable(path: String, entries: List<Entry>, id: Int = 0, ring: Keyring? = null): Result<Unit, IoError> {
+// With `warm`, each block also goes into that cache as it is written, so
+// the first reads of a table just flushed find its blocks decoded.
+internal fun writeTable(path: String, entries: List<Entry>, id: Int = 0, ring: Keyring? = null, warm: BlockCache? = null): Result<Unit, IoError> {
     let out = ByteBuffer()
+    var blockEntries = List<Entry>()
+    var blockNumber = 0
     var index = ByteBuffer()
     var block = ByteBuffer()
     var last: Entry? = null
@@ -73,10 +77,18 @@ internal fun writeTable(path: String, entries: List<Entry>, id: Int = 0, ring: K
             keys.add(e.ikey.key)
         }
         putEntry(block, e)
+        if warm != null {
+            blockEntries.add(e)
+        }
         last = e
         if block.count >= BLOCK {
             let at = out.count
             sealBlock(out, block.toBytes(), ring, id)
+            if warm != null {
+                warm.put(id * 4294967296 + blockNumber, blockEntries, out.count - at)
+                blockEntries = List<Entry>()
+            }
+            blockNumber += 1
             let k = encodeIKey(e.ikey)
             putVarint(index, k.count)
             index.addBytes(k)
@@ -89,6 +101,9 @@ internal fun writeTable(path: String, entries: List<Entry>, id: Int = 0, ring: K
     if block.count > 0 and tail != null {
         let at = out.count
         sealBlock(out, block.toBytes(), ring, id)
+        if warm != null {
+            warm.put(id * 4294967296 + blockNumber, blockEntries, out.count - at)
+        }
         let k = encodeIKey(tail.ikey)
         putVarint(index, k.count)
         index.addBytes(k)

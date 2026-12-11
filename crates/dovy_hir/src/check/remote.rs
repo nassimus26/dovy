@@ -552,6 +552,8 @@ impl BodyCk<'_> {
         let name = match method {
             "count" => "countRemote",
             "join" => "joinRemote",
+            "leftJoin" => "leftJoinRemote",
+            "fullJoin" => "fullJoinRemote",
             _ => "collectRemote",
         };
         let Some(Item::Func(func)) = pkg.and_then(|p| self.cx.pkgs.items[p].get(name).copied()) else {
@@ -561,7 +563,7 @@ impl BodyCk<'_> {
         let mut args = vec![(0, recv)];
         let mut targs = vec![elem];
         // `left.join(right)` on `KeyedDistributed<K, A>` and `<K, B>`.
-        if method == "join" {
+        if matches!(method, "join" | "leftJoin" | "fullJoin") {
             let ExprKind::Call { args: cargs, .. } = self.kind(call).clone() else { return call };
             let Some(right) = cargs.iter().find(|(i, _)| *i == 0).map(|x| x.1) else { return call };
             let recv_args = self.cx.hir.adt_of(self.ty(recv)).map(|(_, a)| a.to_vec()).unwrap_or_default();
@@ -590,7 +592,7 @@ impl BodyCk<'_> {
             }
             let key = format!("t{}", self.cx.remote_tasks.len());
             let source = format!(
-                "fun __remoteTask_{key}(__args: List<Bytes>): Result<Bytes, String> = {bind}.joinStep<{}, {}, {}>(__args)\n",
+                "fun __remoteTask_{key}(__args: List<Bytes>): Result<Bytes, String> = {bind}.{method}Step<{}, {}, {}>(__args)\n",
                 shown[0], shown[1], shown[2]
             );
             let pkg_items = pkg.map(|p| &self.cx.pkgs.items[p]);

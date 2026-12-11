@@ -481,6 +481,19 @@ impl FnLower<'_, '_> {
                 self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Rehash), args: vec![p, old] });
                 Val::None
             }
+            // `bytes.__crc32c(seed)` on a `List<u8>`: its CRC-32C
+            // (Castagnoli), continuing from `seed`.
+            "__crc32c" => {
+                let p = current(self);
+                let seed = Operand::Copy(param(self, 0));
+                let out = self.temp(MTy::I64);
+                self.push(Stmt::Call {
+                    dest: Some(out),
+                    callee: Callee::Runtime(RuntimeFn::Crc32c),
+                    args: vec![p, seed],
+                });
+                Val::Op(Operand::Copy(out))
+            }
             // `bytes.__readBytes(at, size)` on a `List<u8>` holding them: the
             // `size` bytes from `at` as an unsigned little-endian number,
             // big-endian when `size` is negative.

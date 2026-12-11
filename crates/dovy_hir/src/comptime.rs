@@ -395,6 +395,19 @@ impl<'h> Interp<'h> {
                     }
                     V::Unit
                 }
+                "__crc32c" => {
+                    let mut c = !(arg1.as_ref().map_or(0, index) as u32);
+                    for b in list.iter() {
+                        c ^= match b {
+                            V::Int(x, _) => (*x & 0xFF) as u32,
+                            _ => 0,
+                        };
+                        for _ in 0..8 {
+                            c = if c & 1 != 0 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 };
+                        }
+                    }
+                    V::Int((!c) as i128, IntTy::I64)
+                }
                 "__readBytes" => {
                     let at_ = arg1.as_ref().map_or(0, index);
                     let size = arg2.as_ref().map_or(0, index);

@@ -1180,6 +1180,65 @@ pub unsafe extern "C" fn dovy_rt_sort_strs(block: *mut u8) {
     }
 }
 
+/// The CRC-32C tables for slicing by eight.
+const CRC32C: [[u32; 256]; 8] = {
+    let mut t = [[0u32; 256]; 8];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0x82F6_3B78 } else { c >> 1 };
+            k += 1;
+        }
+        t[0][i] = c;
+        i += 1;
+    }
+    let mut j = 1;
+    while j < 8 {
+        let mut i = 0;
+        while i < 256 {
+            let prev = t[j - 1][i];
+            t[j][i] = (prev >> 8) ^ t[0][(prev & 0xFF) as usize];
+            i += 1;
+        }
+        j += 1;
+    }
+    t
+};
+
+/// The CRC-32C of a list of bytes, continuing from `seed` (0 to start).
+///
+/// # Safety
+/// `block` is null (empty) or a list block of `u8`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_crc32c(block: *const u8, seed: i64) -> i64 {
+    let bytes: &[u8] = if block.is_null() {
+        &[]
+    } else {
+        // SAFETY: guaranteed by the caller: a count at 16, then the bytes.
+        unsafe { core::slice::from_raw_parts(block.add(32), *(block.add(16) as *const i64) as usize) }
+    };
+    let mut c = !(seed as u32);
+    let mut chunks = bytes.chunks_exact(8);
+    for w in &mut chunks {
+        let lo = u32::from_le_bytes([w[0], w[1], w[2], w[3]]) ^ c;
+        let hi = u32::from_le_bytes([w[4], w[5], w[6], w[7]]);
+        c = CRC32C[7][(lo & 0xFF) as usize]
+            ^ CRC32C[6][((lo >> 8) & 0xFF) as usize]
+            ^ CRC32C[5][((lo >> 16) & 0xFF) as usize]
+            ^ CRC32C[4][(lo >> 24) as usize]
+            ^ CRC32C[3][(hi & 0xFF) as usize]
+            ^ CRC32C[2][((hi >> 8) & 0xFF) as usize]
+            ^ CRC32C[1][((hi >> 16) & 0xFF) as usize]
+            ^ CRC32C[0][(hi >> 24) as usize];
+    }
+    for &b in chunks.remainder() {
+        c = CRC32C[0][((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+    }
+    (!c) as i64
+}
+
 /// The `|size|` bytes from `at` of a list of bytes as an unsigned number,
 /// little-endian, or big-endian when `size` is negative.
 ///

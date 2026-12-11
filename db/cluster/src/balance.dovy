@@ -72,20 +72,47 @@ internal shared class RangeLoad() {
     }
 }
 
-// The key a busy range splits at: the middle of its sampled keys, when it
-// lies strictly inside the range (a range busy on one key cannot split).
-internal fun busySplitKey(def: RangeDef, keys: List<Bytes>): Bytes? {
+// The keys a busy range splits at: the middle of its sampled keys, when it
+// lies strictly inside the range. When more than half the samples name
+// one key, that key is a hot spot no middle can divide: the range is cut
+// just before it and just after it, so the key has a range of its own,
+// which `rebalance` by load can move to a quiet node, and the rest of the
+// range's keys leave it.
+internal fun busySplitKeys(def: RangeDef, keys: List<Bytes>): List<Bytes> {
     if keys.count < 4 {
-        return null
+        return []
     }
     let sorted = keys.sortedWith({ a, b -> compareKeys(a, b) })
     let at = sorted[sorted.count / 2]
+    var same = 0
+    for k in sorted {
+        if compareKeys(k, at) == 0 {
+            same += 1
+        }
+    }
+    if same * 2 <= sorted.count {
+        return if inside(def, at) { [at] } else { [] }
+    }
+    let after = ByteBuffer()
+    after.addBytes(at)
+    after.add(u8(0))
+    let next = after.toBytes()
+    var out = List<Bytes>()
+    if inside(def, at) {
+        out.add(at)
+    }
+    if inside(def, next) {
+        out.add(next)
+    }
+    return out
+}
+
+// Whether `at` lies strictly inside the range: a split there leaves keys
+// on both sides.
+internal fun inside(def: RangeDef, at: Bytes): Bool {
     if compareKeys(at, def.start) <= 0 {
-        return null
+        return false
     }
     let end = def.end
-    if end != null and compareKeys(at, end) >= 0 {
-        return null
-    }
-    return at
+    return end == null or compareKeys(at, end) < 0
 }

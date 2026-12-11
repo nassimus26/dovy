@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The CRC-32C of bytes, from the start or continuing from a checksum.
+fun main() {
+    print("123456789".bytes().crc32c())
+    print(Bytes.empty().crc32c())
+    let a = "hello, ".bytes()
+    let b = "world".bytes()
+    print(b.crc32c(a.crc32c()) == "hello, world".bytes().crc32c())
+    print("a".bytes().crc32c(0x9E3779B9))
+}

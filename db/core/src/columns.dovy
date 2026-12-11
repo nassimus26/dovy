@@ -121,6 +121,66 @@ pub trait Kv {
     fun kvTableAggregate(table: Table, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError>? {
         return null
     }
+
+    // The rows of `left` joined to those of `right` on equal values of
+    // `leftColumn` and `rightColumn`, joined where the rows are when the
+    // store can (a cluster sends both tables' rows to its nodes by a hash
+    // of the join value, and each node joins its share); with `outer`, a
+    // left row that matches none comes back once with no right row. Null
+    // joins them here.
+    fun kvTableJoin(left: Table, right: Table, leftColumn: Int, rightColumn: Int, outer: Bool): Result<List<JoinedRow>, DbError>? {
+        return null
+    }
+}
+
+// A row of a join: the left row, and the right row's values, or null for
+// a left row an outer join kept without a match.
+pub value JoinedRow(pub left: Row, pub right: List<Datum>?)
+
+// The share, of `parts`, that a join value goes to: the same on every
+// node, so equal values meet. Nulls, which match nothing, go to share 0.
+pub fun joinPart(d: Datum, parts: Int): Int {
+    if d.isNull or parts <= 1 {
+        return 0
+    }
+    let out = ByteBuffer()
+    putDatum(out, d)
+    return crc32c(out.toBytes()) % parts
+}
+
+// The rows of `right` joined to each row of `left` (see `Kv.kvTableJoin`),
+// by a hash table of the right rows' join values.
+pub fun hashJoin(left: List<Row>, right: List<Row>, leftColumn: Int, rightColumn: Int, outer: Bool): List<JoinedRow> {
+    var byValue = Map<String, List<Int>>()
+    for (i, r) in right.indexed() {
+        let v = r.values[rightColumn]
+        if v.isNull {
+            continue
+        }
+        let out = ByteBuffer()
+        putDatum(out, v)
+        let h = out.toBytes().hex()
+        var bucket = byValue.remove(h) ?? []
+        bucket.add(i)
+        byValue[h] = bucket
+    }
+    var joined = List<JoinedRow>()
+    for l in left {
+        let v = l.values[leftColumn]
+        var matched = false
+        if not v.isNull {
+            let out = ByteBuffer()
+            putDatum(out, v)
+            for i in byValue[out.toBytes().hex()] ?? [] {
+                joined.add(JoinedRow(l, right[i].values))
+                matched = true
+            }
+        }
+        if outer and not matched {
+            joined.add(JoinedRow(l, null))
+        }
+    }
+    return joined
 }
 
 
@@ -327,6 +387,16 @@ internal fun readDatum(r: Reader): Datum {
         return Datum.B(tag == 5)
     }
     return Datum.Null
+}
+
+// Move past one encoded datum without decoding it.
+internal fun skipDatum(r: Reader) {
+    let tag = r.fixed(1)
+    if tag == 1 or tag == 2 {
+        r.skip(8)
+    } else if tag == 3 {
+        r.skip(r.varint())
+    }
 }
 
 internal fun encodeRow(values: List<Datum>): Bytes {
@@ -1077,23 +1147,58 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         let part = if storage == Storage.Rows { "" } else { "d/" }
         let rowKeyLength = prefix("").count + 8
         let rows = storage == Storage.Rows
+        // Each stored row is read column by column up to the last one the
+        // scan uses: unused columns are skipped without being decoded, and
+        // a row is dropped at the first column that fails a range.
+        var used = List<Bool>()
+        var last = -1
+        for c in 0..<columns.count {
+            var u = wanted.contains(c)
+            for r in ranges {
+                if r.column == c {
+                    u = true
+                }
+            }
+            used.add(u)
+            if u {
+                last = c
+            }
+        }
+        var slots = List<Datum>()
+        for _ in 0..<columns.count {
+            slots.add(Datum.Null)
+        }
         for (k, v) in kv.kvScan(prefix(part), after(prefix(part)))? {
             if rows and k.count != rowKeyLength {
                 continue
             }
             deltaRows += 1
-            let all = decodeRow(v)
+            let r = Reader(v)
+            let stored = r.varint()
             var keep = true
-            for r in ranges {
-                if not inRange(all[r.column], r) {
-                    keep = false
+            for c in 0..<(last + 1) {
+                if c >= stored {
+                    slots[c] = Datum.Null
+                } else if used[c] {
+                    slots[c] = readDatum(r)
+                } else {
+                    skipDatum(r)
+                    continue
+                }
+                for range in ranges {
+                    if range.column == c and not inRange(slots[c], range) {
+                        keep = false
+                        break
+                    }
+                }
+                if not keep {
                     break
                 }
             }
             if keep {
                 var values = List<Datum>()
                 for c in wanted {
-                    values.add(all[c])
+                    values.add(slots[c])
                 }
                 out.add(Row(fixedAt(k, k.count - 8, 8), values))
             }

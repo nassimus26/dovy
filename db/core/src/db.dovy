@@ -87,7 +87,10 @@ pub value Options(
     pub encryption: Encryption? = null,
     // Decoded table blocks kept in memory, in bytes of the blocks as
     // stored, for every table together.
-    pub blockCacheBytes: Int = 33554432
+    pub blockCacheBytes: Int = 33554432,
+    // Write the log with direct I/O, around the page cache (wal.dovy),
+    // where the file system allows it.
+    pub directLog: Bool = false
 )
 
 // A commit as the change feed gives it: its timestamp (the commit token),
@@ -250,7 +253,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 Err(e) -> return Err(io(e))
             }
         }
-        let wal = match Wal.create(dir, (if emptied > last { emptied } else { last }) + 1, fileRing) {
+        let wal = match Wal.create(dir, (if emptied > last { emptied } else { last }) + 1, fileRing, options.directLog) {
             Ok(w) -> w
             Err(e) -> {
                 return Err(io(e))
@@ -675,11 +678,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             entries.add(Entry(k, s.value))
         }
         let path = tableName(dir, id)
-        match writeTable(path, entries, id, fileRing) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        match writeTable(path, entries, id, fileRing, warm = blockCache) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         syncLog()?
         let old = wal
-        let fresh = match Wal.create(dir, old.number + 1, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        let fresh = match Wal.create(dir, old.number + 1, fileRing, options.directLog) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         tables.insert(0, table)
         wal = fresh
         // Segments finished by `rotateLog` before this one are in the
@@ -808,7 +811,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         syncLog()?
         match wal.sync() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let old = wal
-        let fresh = match Wal.create(dir, old.number + 1, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        let fresh = match Wal.create(dir, old.number + 1, fileRing, options.directLog) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
         wal = fresh
         old.close()
         archiveSegment(old.number)?

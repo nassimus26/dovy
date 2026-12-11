@@ -7,6 +7,7 @@
 
 import dovydb.*
 import fs
+import crypto
 
 internal fun Result<T, DbError>.done<T>(): T = match self {
     Ok(v) -> v
@@ -143,4 +144,56 @@ test "places commit and roll back with the rest" {
     assert geoIndex(geoModels(), r, "none").stateOf() == "42P01"
     r.commit().done()
     db.close()
+}
+
+test "an encrypted geo index answers the same queries and keeps ids and exact places off disk" {
+    let dir = ".dovy-build/geo-test-sealed-${__wallNanos()}"
+    let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
+    let db = Database.open(dir, Options(encryption = Encryption([master], files = false))).done()
+    let t = db.begin()
+    let index = createGeoIndex(geoModels(), t, "vault", encrypted = true).done()
+    cities(index, t)
+    _ = t.commit().done()
+    let r = db.begin()
+    let again = geoIndex(geoModels(), r, "vault").done()
+    let close = again.within(r, GeoPoint(48.8566, 2.3522), 400000.0).done()
+    assert idsOf(close) == ["paris", "brussels", "london", "lyon"]
+    assert (close[0].payload.decodeUtf8() ?? "") == "PARIS"
+    assert sortedIds(again.inBox(r, GeoBox(-25.0, 170.0, -10.0, -170.0)).done()) == ["apia", "suva"]
+    assert idsOf(again.nearest(r, GeoPoint(50.85, 4.35), 3).done()) == ["brussels", "amsterdam", "paris"]
+    let france = [GeoPoint(51.0, 2.5), GeoPoint(43.0, -1.5), GeoPoint(43.5, 7.5)]
+    assert sortedIds(again.inPolygon(r, france).done()) == ["lyon", "paris"]
+    assert (again.get(r, "suva").done() ?? fail("suva")).0.lat == -18.1248
+    again.put(r, "lyon", GeoPoint(43.2965, 5.3698)).done()
+    assert idsOf(again.within(r, GeoPoint(43.3, 5.37), 10000.0).done()) == ["lyon"]
+    assert again.remove(r, "lyon").done()
+    assert again.count(r).done() == 10
+    // Keys hold tokens and coarse cells only.
+    for (k, _) in r.scan("G/".bytes(), "G0".bytes()).done() {
+        assert not k.hex().contains("paris".bytes().hex()) and not k.hex().contains("sydney".bytes().hex())
+    }
+    _ = r.commit().done()
+    db.close()
+    assert not geoPlainIn(dir, "PARIS")
+    assert not geoPlainIn(dir, "sydney")
+    let precise = Database.open(".dovy-build/geo-test-precision-${__wallNanos()}", Options(encryption = Encryption([master], files = false))).done()
+    let p = precise.begin()
+    assert createGeoIndex(geoModels(), p, "bad", encrypted = true, precision = 0).stateOf() == "22023"
+    p.rollback()
+    precise.close()
+}
+
+internal fun geoPlainIn(dir: String, text: String): Bool {
+    let needle = text.bytes()
+    for name in fs.list(dir).ok() ?? [] {
+        let data = fs.readBytes("$dir/$name").ok() ?? Bytes.empty()
+        var i = 0
+        while i + needle.count <= data.count {
+            if data.slice(i, i + needle.count) == needle {
+                return true
+            }
+            i += 1
+        }
+    }
+    return false
 }

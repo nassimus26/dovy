@@ -8,7 +8,7 @@
 // through `if` expressions, whose pullback follows the branch taken,
 // and of tensors: broadcasting, matmul, reductions (along an axis too),
 // softmax, maxima and activations, and through `for` loops over `var`s,
-// with branches inside; a small network trained with the gradients.
+// with branches inside, nested, and `while` loops; a small network trained with the gradients.
 
 import math.diff
 import math.diff.{grad, valueAndGrad, vjp}
@@ -97,6 +97,53 @@ fun clipped(x: Tensor<f64>, k: f64): f64 {
     return total + x.max().item() + x.min(0, true).sum().item()
 }
 
+// Elements moved around: reshaped, transposed, sliced, made contiguous.
+@Differentiable
+fun rearranged(x: Tensor<f64>, w: Tensor<f64>): f64 {
+    let flat = x.reshaped([2, 4]).transposed(0, 1)
+    let top = flat.slice(0, 1, 3).contiguous()
+    let mixed = (top @ w.transposed()).tanh()
+    return (mixed * x.slice(1, 1, 2).reshaped([2, 2])).sum().item()
+}
+
+// A loop inside a loop, its range read from the outer index.
+@Differentiable
+fun grid(x: f64, y: f64): f64 {
+    var total = 0.0
+    var scale = y
+    for i in 0..<3 {
+        for j in 0..<i + 1 {
+            total += x * scale + f64(j) * total * 0.1
+            scale = scale * x * 0.5 + 0.2
+        }
+        total = total * y
+    }
+    return total
+}
+
+// `while` loops, one around a `for` over a tensor.
+@Differentiable
+fun halve(x: f64, k: f64): f64 {
+    var v = x
+    while v > 1.0 {
+        v = v * k
+    }
+    return v * x
+}
+
+@Differentiable
+fun rows(x: Tensor<f64>, w: Tensor<f64>): f64 {
+    var h = x
+    var steps = 0.0
+    while steps < 3.0 {
+        for _ in 0..<2 {
+            h = (h @ w).tanh()
+        }
+        steps += 1.0
+    }
+    return h.sum().item()
+}
+
 // A network of two layers and its mean squared error, as `ml` computes it.
 @Differentiable
 fun xorLoss(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>): f32 {
@@ -165,6 +212,16 @@ fun main() {
         let fk = (clipped(x, k + h) - clipped(x, k - h)) / (2.0 * h)
         print("${allClose(cx, numeric({ t -> clipped(t, k) }, x))} ${close(ck, fk)}")
     }
+    let rw2: Tensor<f64> = randn([2, 2], seed = 6)
+    let (ex, ew) = grad(rearranged)(x, rw2)
+    print("${allClose(ex, numeric({ t -> rearranged(t, rw2) }, x))} ${allClose(ew, numeric({ t -> rearranged(x, t) }, rw2))}")
+    let (nx, ny) = grad(grid)(0.8, 1.1)
+    print("${close(nx, (grid(0.8 + h, 1.1) - grid(0.8 - h, 1.1)) / (2.0 * h))} ${close(ny, (grid(0.8, 1.1 + h) - grid(0.8, 1.1 - h)) / (2.0 * h))}")
+    let (wx, wk) = grad(halve)(5.0, 0.6)
+    print("${close(wx, (halve(5.0 + h, 0.6) - halve(5.0 - h, 0.6)) / (2.0 * h))} ${close(wk, (halve(5.0, 0.6 + h) - halve(5.0, 0.6 - h)) / (2.0 * h))}")
+    let rx: Tensor<f64> = randn([2, 3], seed = 7)
+    let (qx, qw) = grad(rows)(rx, rw)
+    print("${allClose(qx, numeric({ t -> rows(t, rw) }, rx))} ${allClose(qw, numeric({ t -> rows(rx, t) }, rw))}")
     trainXor()
     let (aq, ak) = grad(attend)(x, w.t)
     print("${allClose(aq, numeric({ t -> attend(t, w.t) }, x))} ${allClose(ak, numeric({ t -> attend(x, t) }, w.t))}")

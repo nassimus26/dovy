@@ -1002,6 +1002,7 @@ pub enum RuntimeFn {
     CompareBytes,
     AppendBytes,
     ReadBytes,
+    Crc32c,
     /// Fill a list of `Int` with the places of a list's strings in sorted
     /// order, equal strings in the order they have: `(order, keys)`.
     OrderStrs,
@@ -1264,6 +1265,7 @@ impl RuntimeFn {
             RuntimeFn::CompareBytes => "dovy_rt_compare_bytes",
             RuntimeFn::AppendBytes => "dovy_rt_append_bytes",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
+            RuntimeFn::Crc32c => "dovy_rt_crc32c",
             RuntimeFn::OrderStrs => "dovy_rt_order_strs",
             RuntimeFn::StrCuts => "dovy_rt_str_cuts",
             RuntimeFn::SplitInto => "dovy_rt_split_into",
@@ -1395,6 +1397,7 @@ impl RuntimeFn {
             RuntimeFn::CompareBytes => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::AppendBytes => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
+            RuntimeFn::Crc32c => (&[Ptr, I64], Some(I64)),
             RuntimeFn::OrderStrs => (&[Ptr, Ptr], None),
             RuntimeFn::StrCuts => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::SplitInto => (&[Ptr, Ptr, Ptr], None),
