@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Projects, packages and tests" (tutorials/09-projects-packages-and-tests.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: shop/src/pricing/pricing.dovy
+// The prices of a cart, with discounts.
+
+pub value Item(pub name: String, pub cents: Int, pub quantity: Int = 1)
+
+pub fun total(items: List<Item>): Int = items.sumOf { it.cents * it.quantity }
+
+pub fun discounted(cents: Int, percent: Int): Int = cents - cents * percent / 100
+
+test "a total counts every unit" {
+    assert total([Item("pen", 150, 2), Item("book", 1200)]) == 1500
+}
+
+test "a discount takes a percentage off" {
+    assert discounted(1000, 15) == 850
+    assert discounted(0, 50) == 0
+}

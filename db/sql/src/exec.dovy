@@ -646,6 +646,12 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
     // The last value `nextval` gave this session, per sequence.
     internal var currvals = Map<String, Int>()
     internal var metaCache = Map<String, Checked>()
+    // `set constraints` in the open transaction: 0 as declared, 1 all
+    // deferred, 2 all immediate; then by name.
+    internal var deferAll = 0
+    internal var deferNames = Map<String, Bool>()
+    // Foreign key checks waiting for the end of the transaction.
+    internal var pending = List<DeferredCheck>()
 
     // Whether a transaction block is open: PostgreSQL's `T`, or `E` when
     // it has failed.
@@ -820,6 +826,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 txn = db.beginTxn(level ?? isolation)
                 failed = false
                 savepoints = []
+                endDeferred()
                 return Ok(ResultSet([], [], [], "BEGIN"))
             }
             Statement.Commit -> {
@@ -829,6 +836,13 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                     t.txnRollback()
                     failed = false
                     return Ok(ResultSet([], [], [], "ROLLBACK"))
+                }
+                match settle(t) {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        t.txnRollback()
+                        return Err(e)
+                    }
                 }
                 return match t.txnCommit() {
                     Ok(_) -> Ok(ResultSet([], [], [], "COMMIT"))
@@ -840,6 +854,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 if t != null {
                     t.txnRollback()
                 }
+                endDeferred()
                 txn = null
                 failed = false
                 return Ok(ResultSet([], [], [], "ROLLBACK"))
@@ -899,7 +914,16 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         while true {
             tries += 1
             let t = db.beginTxn(isolation)
-            let r = inTxn(t, statement, params)
+            endDeferred()
+            var r = inTxn(t, statement, params)
+            if r.ok() != null {
+                match settle(t) {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        r = Err(e)
+                    }
+                }
+            }
             let failure = match r {
                 Ok(rs) -> match t.txnCommit() {
                     Ok(_) -> return Ok(rs)
@@ -1083,6 +1107,29 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             Statement.CreateView(name, query, text, materialized) -> return createView(t, name, query, text, materialized)
             Statement.DropView(name, materialized) -> return dropView(t, name, materialized)
             Statement.Refresh(name) -> return refresh(t, name)
+            Statement.AlterConstraints(name, add, drop) -> return alterConstraints(t, name, add, drop)
+            Statement.Guarded(name, create, text) -> {
+                let there = lift(catalog.find(t, name))? != null or lift(catalog.find(t, matviewName(name)))? != null or (create and keyTable(t, name)? != null)
+                if there == create {
+                    // PostgreSQL's notice, as the result's tag.
+                    return Ok(ResultSet([], [], [], if create { "CREATE" } else { "DROP" }))
+                }
+                return inTxn(t, parse(text)?, params)
+            }
+            Statement.SetConstraints(names, deferred) -> {
+                if names.isEmpty {
+                    deferAll = if deferred { 1 } else { 2 }
+                    deferNames = Map()
+                } else {
+                    for n in names {
+                        deferNames[n] = deferred
+                    }
+                }
+                if not deferred {
+                    settleOnly(t, names)?
+                }
+                return Ok(ResultSet([], [], [], "SET CONSTRAINTS"))
+            }
             Statement.AlterReplicas(_, _) -> return Err(SqlError("alter table ... set replicas cannot run inside a transaction block", "25001"))
             Statement.AlterStorage(name, storage) -> {
                 if storage == Storage.Columns and not (indexesOf(t, name)?).isEmpty {
@@ -1128,6 +1175,13 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 return Ok(ResultSet([], [], [], "CREATE INDEX"))
             }
             Statement.DropIndex(name) -> {
+                // A unique index is a unique constraint of its table.
+                if lift(catalog.find(t, name))? == null {
+                    let table = keyTable(t, name)?
+                    if table != null {
+                        return alterConstraints(t, table, TableMeta(), [name])
+                    }
+                }
                 lift(catalog.drop(t, name))?
                 return Ok(ResultSet([], [], [], "DROP INDEX"))
             }
@@ -1945,6 +1999,103 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
     }
     // ---------------------------------------------------------------- constraints, sequences and views
 
+    // The key of the parent row that `vals` (in the order of
+    // `fk.columns`) point at; null when one of them is null.
+    internal fun parentKey(t: any StoreTxn, fk: ForeignKey, parent: Table, vals: List<Datum>): Result<Bytes?, SqlError> {
+        let pc = checkedFor(t, fk.table, parent)? ?? return Err(SqlError("there is no unique constraint matching given keys for referenced table \"${fk.table}\"", "42830"))
+        for (k, _) in pc.keys {
+            if sameNames(k.columns, fk.refColumns) {
+                // The values in the order of the parent's key.
+                var ordered = List<Datum>()
+                for kc in k.columns {
+                    for i in 0..<fk.refColumns.count {
+                        if fk.refColumns[i] == kc {
+                            ordered.add(coerce(parent.columns[columnAt(parent.columns, kc)], vals[i])?)
+                        }
+                    }
+                }
+                return Ok(pc.keyOf(k.name, ordered))
+            }
+        }
+        return Err(SqlError("there is no unique constraint matching given keys for referenced table \"${fk.table}\"", "42830"))
+    }
+
+    // The table with a unique constraint named `key`, or null.
+    internal fun keyTable(t: any StoreTxn, key: String): Result<String?, SqlError> {
+        for e in lift(catalog.list(t))? {
+            if e.model == "constraints" {
+                for k in decodeMeta(e.definition.decodeUtf8() ?? "").keys {
+                    if k.name == key {
+                        return Ok(e.name.__slice(12, e.name.byteCount))
+                    }
+                }
+            }
+        }
+        return Ok(null)
+    }
+
+    internal fun endDeferred() {
+        deferAll = 0
+        deferNames = Map()
+        pending = []
+    }
+
+    // Whether `fk` is checked at commit in this transaction.
+    internal fun isDeferred(fk: ForeignKey): Bool {
+        if fk.deferrable == 0 {
+            return false
+        }
+        let named = deferNames[fk.name]
+        if named != null {
+            return named
+        }
+        if deferAll != 0 {
+            return deferAll == 1
+        }
+        return fk.deferrable == 2
+    }
+
+    // Run the checks left to the end of the transaction.
+    internal fun settle(t: any StoreTxn): Result<Unit, SqlError> {
+        let r = settleOnly(t, [])
+        pending = []
+        return r
+    }
+
+    // Run the deferred checks of the keys `names` (all when empty) now.
+    internal fun settleOnly(t: any StoreTxn, names: List<String>): Result<Unit, SqlError> {
+        var left = List<DeferredCheck>()
+        let checks = pending
+        pending = []
+        for c in checks {
+            if not names.isEmpty and not names.contains(c.fk) {
+                left.add(c)
+                continue
+            }
+            let key = c.key
+            if c.columns.isEmpty and key != null {
+                if lift(t.kvGet(key))? == null {
+                    return Err(SqlError("insert or update on table \"${c.child}\" violates foreign key constraint \"${c.fk}\"", "23503"))
+                }
+            } else {
+                // A parent row gone: fine when one with its key is back.
+                if key != null and lift(t.kvGet(key))? != null {
+                    continue
+                }
+                let ctbl = tableNamed(t, c.child)?
+                let filter = equalities(c.columns, c.values)
+                let scope = scopeOf(ctbl, c.child)
+                for r in candidates(t, ctbl, c.child, c.child, filter, [])? {
+                    if truth(eval(filter, r.values, scope, [])?) {
+                        return Err(SqlError("update or delete on table \"${c.parent}\" violates foreign key constraint \"${c.fk}\" on table \"${c.child}\"", "23503"))
+                    }
+                }
+            }
+        }
+        pending = left
+        return Ok(Unit)
+    }
+
     // The columns `returning` gives, before the statement runs.
     internal fun describeReturning(t: any StoreTxn, name: String, items: List<SelectItem>): Result<(List<String>, List<ColumnType>), SqlError> {
         var labels = List<String>()
@@ -1983,7 +2134,14 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         if cached != null {
             return Ok(cached)
         }
-        let made = checkedOf(table, decodeMeta(text), tbl.columns)?
+        let meta = decodeMeta(text)
+        var blind = List<(String, FieldKey)>()
+        for k in meta.keys {
+            if blindKeyed(t, table, tbl, k)? {
+                blind.add((k.name, lift(fieldKey(t, constraintsName(table), k.name))?))
+            }
+        }
+        let made = checkedOf(table, meta, tbl.columns, blind)?
         metaCache[cacheKey] = made
         return Ok(made)
     }
@@ -2072,7 +2230,22 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
 
     // `create table` with its constraints: foreign keys resolved against
     // their tables' keys, sequences for serial and identity columns.
-    internal fun createTable(t: any StoreTxn, name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta): Result<ResultSet, SqlError> {
+    // Whether the unique constraint `k` of `table` holds encrypted data,
+    // so its keys hold tokens.
+    internal fun blindKeyed(t: any StoreTxn, table: String, tbl: Table, k: UniqueKey): Result<Bool, SqlError> {
+        for c in k.columns {
+            let at = columnAt(tbl.columns, c)
+            if at >= 0 and blindFor(t, table, tbl.columns[at])? {
+                return Ok(true)
+            }
+        }
+        return Ok(false)
+    }
+
+    // A table's constraints checked against its columns, with primary key
+    // columns made not null and foreign keys resolved against the keys of
+    // the tables they point at.
+    internal fun resolveMeta(t: any StoreTxn, name: String, columns: List<Column>, meta: TableMeta): Result<TableMeta, SqlError> {
         var primaries = 0
         for k in meta.keys {
             if k.primary {
@@ -2080,15 +2253,14 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             }
             for c in k.columns {
                 let at = columnAt(columns, c)
-                if at >= 0 and (encrypted or columns[at].sealing != Sealing.Plain) {
-                    return Err(SqlError("unique constraints on encrypted data are not supported yet: \"${k.name}\" names \"$c\"", "0A000"))
+                if at >= 0 and columns[at].sealing == Sealing.Randomized {
+                    return Err(SqlError("column \"$c\" is encrypted randomized, so equal values must not be findable: declare it `encrypted deterministic` to make \"${k.name}\" unique", "0A000"))
                 }
             }
         }
         if primaries > 1 {
             return Err(SqlError("multiple primary keys for table \"$name\" are not allowed", "42P16"))
         }
-        // Primary key columns are not null.
         var notNull = meta.notNull
         for k in meta.keys {
             if k.primary {
@@ -2135,19 +2307,171 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             if not found {
                 return Err(SqlError("there is no unique constraint matching given keys for referenced table \"${f.table}\"", "42830"))
             }
-            fks.add(ForeignKey(f.name, f.columns, f.table, refs, f.onDelete, f.onUpdate))
+            fks.add(ForeignKey(f.name, f.columns, f.table, refs, f.onDelete, f.onUpdate, f.deferrable))
         }
         let resolved = TableMeta(notNull, meta.defaults, meta.keys, meta.checks, fks, meta.sequences, meta.always)
-        // Fail on a bad name or expression before anything is created.
+        // Fail on a bad name or expression before anything changes.
         _ = checkedOf(name, resolved, columns)?
-        _ = lift(catalog.createTable(t, name, columns, storage, encrypted))?
+        return Ok(resolved)
+    }
+
+    // `create table` with its constraints, and sequences for its serial
+    // and identity columns.
+    internal fun createTable(t: any StoreTxn, name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta): Result<ResultSet, SqlError> {
+        let resolved = resolveMeta(t, name, columns, meta)?
+        let tbl = lift(catalog.createTable(t, name, columns, storage, encrypted))?
         for s in resolved.sequences {
             createSequence(t, s, 1, 1)?
         }
-        if not isEmptyMeta(resolved) {
-            _ = lift(catalog.create(t, constraintsName(name), "constraints", encodeMeta(resolved).bytes()))?
-        }
+        storeMeta(t, name, tbl, resolved)?
         return Ok(ResultSet([], [], [], "CREATE TABLE"))
+    }
+
+    // Write a table's constraints, with the tokens' keys of its blind
+    // unique constraints.
+    internal fun storeMeta(t: any StoreTxn, name: String, tbl: Table, meta: TableMeta): Result<Unit, SqlError> {
+        if isEmptyMeta(meta) {
+            return Ok(Unit)
+        }
+        _ = lift(catalog.create(t, constraintsName(name), "constraints", encodeMeta(meta).bytes()))?
+        for k in meta.keys {
+            if blindKeyed(t, name, tbl, k)? {
+                lift(createFieldKey(t, constraintsName(name), k.name))?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // `alter table t add/drop constraint, alter column`: the constraints
+    // rewritten and every row checked against them, the keys of unique
+    // constraints rebuilt, in the statement's transaction.
+    internal fun alterConstraints(t: any StoreTxn, name: String, add: TableMeta, drop: List<String>): Result<ResultSet, SqlError> {
+        writable(t, name)?
+        let tbl = tableNamed(t, name)?
+        _ = lift(t.txnLockTable(tbl.name, TableLock.AccessExclusive, LockWait.Block, null))?
+        let old = checkedFor(t, name, tbl)?
+        let current = if old == null { TableMeta() } else { old.meta }
+        var notNull = List<String>()
+        var defaults = List<Rule>()
+        var keys = List<UniqueKey>()
+        var checks = List<Rule>()
+        var fks = List<ForeignKey>()
+        var dropped = Set<String>()
+        for c in current.notNull {
+            if drop.contains("notnull:$c") {
+                var primary = false
+                for k in current.keys {
+                    if k.primary and k.columns.contains(c) {
+                        primary = true
+                    }
+                }
+                if primary {
+                    return Err(SqlError("column \"$c\" is in a primary key", "42P16"))
+                }
+                dropped.add("notnull:$c")
+            } else {
+                notNull.add(c)
+            }
+        }
+        for d in current.defaults {
+            if drop.contains("default:${d.name}") {
+                dropped.add("default:${d.name}")
+            } else {
+                defaults.add(d)
+            }
+        }
+        let refs = referencing(t, name)?
+        for k in current.keys {
+            if drop.contains(k.name) {
+                for (child, fk) in refs {
+                    if sameNames(fk.refColumns, k.columns) and child != name {
+                        return Err(SqlError("cannot drop constraint ${k.name} on table $name because constraint ${fk.name} on table $child depends on it", "2BP01"))
+                    }
+                }
+                dropped.add(k.name)
+            } else {
+                keys.add(k)
+            }
+        }
+        for c in current.checks {
+            if drop.contains(c.name) {
+                dropped.add(c.name)
+            } else {
+                checks.add(c)
+            }
+        }
+        for f in current.foreignKeys {
+            if drop.contains(f.name) {
+                dropped.add(f.name)
+            } else {
+                fks.add(f)
+            }
+        }
+        for d in drop {
+            // Dropping a default or a not-null that is not there is no error.
+            if not dropped.contains(d) and not d.startsWith("notnull:") and not d.startsWith("default:") {
+                return Err(SqlError("constraint \"$d\" of relation \"$name\" does not exist", "42704"))
+            }
+        }
+        var names = Set<String>()
+        for k in keys {
+            names.add(k.name)
+        }
+        for c in checks {
+            names.add(c.name)
+        }
+        for f in fks {
+            names.add(f.name)
+        }
+        for c in add.notNull {
+            if not notNull.contains(c) {
+                notNull.add(c)
+            }
+        }
+        defaults.addAll(add.defaults)
+        for k in add.keys {
+            if names.contains(k.name) {
+                return Err(SqlError("constraint \"${k.name}\" for relation \"$name\" already exists", "42710"))
+            }
+            names.add(k.name)
+            keys.add(k)
+        }
+        for c in add.checks {
+            var n = c.name
+            var i = 1
+            while names.contains(n) {
+                i += 1
+                n = "${c.name}_$i"
+            }
+            names.add(n)
+            checks.add(Rule(n, c.text))
+        }
+        for f in add.foreignKeys {
+            if names.contains(f.name) {
+                return Err(SqlError("constraint \"${f.name}\" for relation \"$name\" already exists", "42710"))
+            }
+            names.add(f.name)
+            fks.add(f)
+        }
+        let merged = resolveMeta(t, name, tbl.columns, TableMeta(notNull, defaults, keys, checks, fks, current.sequences, current.always))?
+        // Replace the definition: dropping it drops the keys, rebuilt below.
+        if old != null {
+            lift(catalog.drop(t, constraintsName(name)))?
+        }
+        storeMeta(t, name, tbl, merged)?
+        let checked = checkedFor(t, name, tbl)?
+        if checked != null {
+            let (rows, _) = lift(tbl.scan(t))?
+            for r in rows {
+                validateRow(t, name, tbl, checked, r.values)?
+                let clash = clashOf(t, name, checked, r.values, r.id)?
+                if clash != null {
+                    return Err(SqlError("could not create unique index \"${clash.0.name}\": key is duplicated", "23505"))
+                }
+                putKeys(t, name, checked, r.values, r.id)?
+            }
+        }
+        return Ok(ResultSet([], [], [], "ALTER TABLE"))
     }
 
     // `drop table`: refused while a foreign key of another table or a view
@@ -2250,27 +2574,11 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 }
             }
             let parent = tableNamed(t, fk.table)?
-            let pc = checkedFor(t, fk.table, parent)? ?? return Err(SqlError("there is no unique constraint matching given keys for referenced table \"${fk.table}\"", "42830"))
-            var keyName = ""
-            for (k, _) in pc.keys {
-                if sameNames(k.columns, fk.refColumns) {
-                    keyName = k.name
-                }
+            let key = parentKey(t, fk, parent, vals)? ?? continue
+            if isDeferred(fk) {
+                pending.add(DeferredCheck(fk.name, name, fk.table, key, [], []))
+                continue
             }
-            // The values in the order of the parent's key.
-            var ordered = List<Datum>()
-            for (k, kcols) in pc.keys {
-                if k.name == keyName {
-                    for kc in k.columns {
-                        for i in 0..<fk.refColumns.count {
-                            if fk.refColumns[i] == kc {
-                                ordered.add(coerce(parent.columns[columnAt(parent.columns, kc)], vals[i])?)
-                            }
-                        }
-                    }
-                }
-            }
-            let key = uniqueKeyOf(fk.table, keyName, ordered) ?? continue
             let at = lift(t.kvGet(key))? ?? return Err(SqlError("insert or update on table \"$name\" violates foreign key constraint \"${fk.name}\"", "23503"))
             // The parent row stays while this transaction runs: a delete
             // of it waits for this lock.
@@ -2282,7 +2590,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
     // The unique key of `values` that another row holds, with that row's id.
     internal fun clashOf(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>, own: Int): Result<(UniqueKey, Int)?, SqlError> {
         for (k, cols) in checked.keys {
-            let key = uniqueKeyOf(name, k.name, pick(values, cols)) ?? continue
+            let key = checked.keyOf(k.name, pick(values, cols)) ?? continue
             _ = lift(t.txnLockRow("u:$name", key, RowLock.Update, LockWait.Block, null))?
             let at = lift(t.kvGet(key))? ?? continue
             let id = rowIdOf(at)
@@ -2295,7 +2603,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
 
     internal fun putKeys(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>, id: Int): Result<Unit, SqlError> {
         for (k, cols) in checked.keys {
-            let key = uniqueKeyOf(name, k.name, pick(values, cols)) ?? continue
+            let key = checked.keyOf(k.name, pick(values, cols)) ?? continue
             lift(t.kvPut(key, beKey(id)))?
         }
         return Ok(Unit)
@@ -2303,7 +2611,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
 
     internal fun dropKeys(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>): Result<Unit, SqlError> {
         for (k, cols) in checked.keys {
-            let key = uniqueKeyOf(name, k.name, pick(values, cols)) ?? continue
+            let key = checked.keyOf(k.name, pick(values, cols)) ?? continue
             lift(t.kvDelete(key))?
         }
         return Ok(Unit)
@@ -2336,7 +2644,9 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             }
             let filter = equalities(fk.columns, old)
             let action = if after == null { fk.onDelete } else { fk.onUpdate }
-            if action == "restrict" {
+            if action == "restrict" and isDeferred(fk) {
+                pending.add(DeferredCheck(fk.name, child, name, parentKey(t, fk, tbl, old)?, fk.columns, old))
+            } else if action == "restrict" {
                 let ctbl = tableNamed(t, child)?
                 let scope = scopeOf(ctbl, child)
                 for r in candidates(t, ctbl, child, child, filter, [])? {

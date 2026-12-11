@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Errors and resources · Dovy tutorials</title>
+<meta name="description" content="Level 7 · Intermediate. Errors you expect, as values; bugs, as failures; and resources that close themselves.">
+<link rel="canonical" href="https://dovy.cc/tutorials/07-errors-and-resources.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Errors and resources · Dovy tutorials">
+<meta property="og:description" content="Level 7 · Intermediate. Errors you expect, as values; bugs, as failures; and resources that close themselves.">
+<meta property="og:url" content="https://dovy.cc/tutorials/07-errors-and-resources.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Errors and resources",
+  "description": "Level 7 · Intermediate. Errors you expect, as values; bugs, as failures; and resources that close themselves.",
+  "url": "https://dovy.cc/tutorials/07-errors-and-resources.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Intermediate"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Errors and resources", "item": "https://dovy.cc/tutorials/07-errors-and-resources.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Errors and resources</h1>
+<p class="lead"><strong>Level 7 · Intermediate.</strong> Errors you expect, as values; bugs, as failures; and resources that close themselves.</p>
+<p>Dovy separates two kinds of trouble. An <strong>error</strong> is something that can happen in a correct program: a file that is missing, text that is not a number. It is a value of type <code>Result</code>, which the caller must look at. A <strong>failure</strong> is a bug: an index out of range, a broken assumption. It stops the program with a stack trace, unless the code around it catches it on purpose.</p>
+<h2 id="errors-as-values">Errors as values</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum ParseError : Error {
+    Empty
+    NotANumber(text: String)
+    TooLarge(value: Int)
+
+    pub get message: String = match self {
+        Empty -&gt; "the input is empty"
+        NotANumber(t) -&gt; "'$t' is not a number"
+        TooLarge(v) -&gt; "$v is more than 100"
+    }
+}
+
+fun parsePercent(text: String): Result&lt;Int, ParseError&gt; {
+    if text.byteCount == 0 {
+        return Err(ParseError.Empty)
+    }
+    let n = text.toInt() ?? return Err(ParseError.NotANumber(text))
+    if n &gt; 100 {
+        return Err(ParseError.TooLarge(n))
+    }
+    return Ok(n)
+}
+
+fun average(texts: List&lt;String&gt;): Result&lt;Int, ParseError&gt; {
+    var total = 0
+    for t in texts {
+        total += parsePercent(t)?
+    }
+    return Ok(total / texts.count)
+}
+
+fun main() {
+    for input in ["42", "", "abc", "250"] {
+        match parsePercent(input) {
+            Ok(n) -&gt; print("ok: $n%")
+            Err(e) -&gt; print("error: ${e.message}")
+        }
+    }
+    print(average(["10", "20", "60"]))
+    print(average(["10", "oops"]))
+    let fallback = parsePercent("x").ok() ?? 0
+    print(fallback)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+ok: 42%
+error: the input is empty
+error: 'abc' is not a number
+error: 250 is more than 100
+Ok(30)
+Err(NotANumber(text=oops))
+0</div></div>
+<ul>
+<li><code>Result&lt;Int, ParseError&gt;</code> is either <code>Ok(value)</code> or <code>Err(error)</code>. An error type implements the trait <code>Error</code>, which asks for a <code>message</code>.</li>
+<li><code>?</code> after a <code>Result</code> gives its value, or returns its error from the current function at once. <code>average</code> stays as short as if nothing could go wrong, and every error still reaches the caller.</li>
+<li><code>?? return Err(...)</code> leaves a function early when a value is <code>null</code>.</li>
+<li><code>.ok()</code> turns a <code>Result</code> into a nullable value, dropping the error on purpose: <code>parsePercent("x").ok() ?? 0</code>.</li>
+<li>A <code>match</code> on a <code>Result</code> handles both cases explicitly.</li>
+</ul>
+<p>There are no exceptions: a function that can fail says so in its type, and the compiler makes sure every error is handled or passed on.</p>
+<h2 id="failures-and-resources">Failures and resources</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Connection(pub let name: String) : Closeable {
+    pub fun send(text: String) {
+        print("[$name] $text")
+    }
+
+    fun close() {
+        print("[$name] closed")
+    }
+}
+
+fun checkedDivide(a: Int, b: Int): Int {
+    if b == 0 {
+        fail("division by zero: $a / $b")
+    }
+    return a / b
+}
+
+fun main() {
+    use conn = Connection("db")
+    conn.send("hello")
+    print(checkedDivide(10, 2))
+    let caught = catchFailure { checkedDivide(1, 0) }
+    match caught {
+        Ok(v) -&gt; print("got $v")
+        Err(f) -&gt; print("caught a failure: ${f.message}")
+    }
+    print("still running")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[db] hello
+5
+caught a failure: division by zero: 1 / 0
+still running
+[db] closed</div></div>
+<ul>
+<li><code>fail(message)</code> stops the program: use it for situations that mean a bug. Index errors, overflows and divisions by zero fail the same way.</li>
+<li><code>catchFailure { ... }</code> runs a block and gives its failure as a <code>Result</code>, for the places that must survive a bug, such as a server handling one request.</li>
+<li><code>use conn = ...</code> closes <code>conn</code> when the enclosing block ends, however it ends: by returning, with an error, or with a failure. Any type that implements <code>Closeable</code> works with <code>use</code>.</li>
+</ul>
+<h2 id="try-it">Try it</h2>
+<p>Write <code>fun parseDate(text: String): Result&lt;(Int, Int, Int), DateError&gt;</code> for <code>"2026-12-11"</code>, with an error for each way the text can be wrong.</p>
+<p>Previous: <a href="06-traits-and-generics.html">Traits and generics</a> · Next: <a href="08-closures-and-pipelines.html">Closures and pipelines</a>.</p>
+<nav class="pager"><a href="06-traits-and-generics.html">← Traits and generics</a><a href="index.html">All</a><a href="08-closures-and-pipelines.html">Closures and pipelines →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

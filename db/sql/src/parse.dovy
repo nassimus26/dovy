@@ -204,7 +204,11 @@ pub value UniqueKey(pub name: String, pub columns: List<String>, pub primary: Bo
 // `foreign key (columns) references table (refColumns)`, with its actions:
 // `restrict`, `cascade`, `set null` or `set default` (`no action` reads
 // as `restrict`).
-pub value ForeignKey(pub name: String, pub columns: List<String>, pub table: String, pub refColumns: List<String>, pub onDelete: String = "restrict", pub onUpdate: String = "restrict")
+//
+// `deferrable` is 0 when the key is checked by each statement, 1 for
+// `deferrable initially immediate` and 2 for `deferrable initially
+// deferred`, checked at commit unless `set constraints` says otherwise.
+pub value ForeignKey(pub name: String, pub columns: List<String>, pub table: String, pub refColumns: List<String>, pub onDelete: String = "restrict", pub onUpdate: String = "restrict", pub deferrable: Int = 0)
 
 // A `check` or a `default`, kept as the SQL text it was written in.
 pub value Rule(pub name: String, pub text: String)
@@ -238,6 +242,10 @@ pub enum Statement {
     DropIndex(name: String)
     AlterStorage(name: String, storage: Storage)
     AlterReplicas(name: String, factor: Expr)
+    // `alter table t add constraint ..., drop constraint c, alter column
+    // c set not null ...`: the constraints added, and the names dropped
+    // (a constraint's, or `notnull:<column>`, `default:<column>`).
+    AlterConstraints(name: String, add: TableMeta, drop: List<String>)
     Insert(table: String, columns: List<String>, rows: List<List<Expr>>, conflict: OnConflict?, returning: List<SelectItem>)
     Query(select: Select)
     Update(table: String, sets: List<(String, Expr)>, filter: Expr?, returning: List<SelectItem>)
@@ -249,6 +257,13 @@ pub enum Statement {
     RollbackTo(name: String)
     Release(name: String)
     LockTable(name: String, mode: TableLock, wait: LockWait)
+    // `set constraints all | name, ... deferred | immediate`; no names
+    // means all.
+    SetConstraints(names: List<String>, deferred: Bool)
+    // `create ... if not exists name` (`create` true) or `drop ... if
+    // exists name`: the statement `text`, without the guard, runs only
+    // when `name` is missing, or there.
+    Guarded(name: String, create: Bool, text: String)
 }
 
 internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, internal starts: List<Int> = [], internal source: String = "") {
@@ -341,6 +356,10 @@ internal fun describe(t: Tok): String = match t {
 // Parse one statement.
 pub fun parse(sql: String): Result<Statement, SqlError> {
     let (toks, starts) = lexAt(sql)?
+    let guarded = guardOf(sql, toks, starts)
+    if guarded != null {
+        return Ok(guarded)
+    }
     let p = Parser(toks, 0, starts, sql)
     let s = statement(p)?
     if not p.ended() {
@@ -418,6 +437,15 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         return Ok(Statement.Refresh(p.name()?))
     }
     if p.eatWord("create") {
+        if p.eatWord("unique") {
+            p.expectWord("index")?
+            let name = p.name()?
+            p.expectWord("on")?
+            let table = p.name()?
+            p.expectSym("(")?
+            let cols = nameList(p)?
+            return Ok(Statement.AlterConstraints(table, TableMeta(keys = [UniqueKey(name, cols, false)]), []))
+        }
         if p.eatWord("index") {
             let name = p.name()?
             p.expectWord("on")?
@@ -540,9 +568,29 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         p.expectWord("table")?
         return Ok(Statement.DropTable(p.name()?))
     }
+    if p.isWord("set") and (match p.peekAt(1) { Tok.Word(w) -> w == "constraints"
+        else -> false }) {
+        _ = p.next()
+        _ = p.next()
+        var names = List<String>()
+        if not p.eatWord("all") {
+            names.add(p.name()?)
+            while p.eatSym(",") {
+                names.add(p.name()?)
+            }
+        }
+        let deferred = p.eatWord("deferred")
+        if not deferred {
+            p.expectWord("immediate")?
+        }
+        return Ok(Statement.SetConstraints(names, deferred))
+    }
     if p.eatWord("alter") {
         p.expectWord("table")?
         let name = p.name()?
+        if p.isWord("add") or p.isWord("drop") or p.isWord("alter") {
+            return alterConstraints(p, name)
+        }
         p.expectWord("set")?
         if p.eatWord("replicas") {
             _ = p.eatSym("=")
@@ -1152,7 +1200,27 @@ internal fun parenText(p: Parser): Result<String, SqlError> {
 // `on delete cascade on update set null`.
 internal fun referenceActions(p: Parser, fk: ForeignKey): Result<ForeignKey, SqlError> {
     var out = fk
-    while p.isWord("on") {
+    while true {
+        if p.eatWord("not") {
+            p.expectWord("deferrable")?
+            out = ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, out.onUpdate, 0)
+            continue
+        }
+        if p.eatWord("deferrable") {
+            out = ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, out.onUpdate, if out.deferrable == 2 { 2 } else { 1 })
+            continue
+        }
+        if p.eatWord("initially") {
+            let deferred = p.eatWord("deferred")
+            if not deferred {
+                p.expectWord("immediate")?
+            }
+            out = ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, out.onUpdate, if deferred { 2 } else { 1 })
+            continue
+        }
+        if not p.isWord("on") {
+            break
+        }
         _ = p.next()
         let delete = p.eatWord("delete")
         if not delete {
@@ -1174,7 +1242,7 @@ internal fun referenceActions(p: Parser, fk: ForeignKey): Result<ForeignKey, Sql
                 action = "set default"
             }
         }
-        out = if delete { ForeignKey(out.name, out.columns, out.table, out.refColumns, action, out.onUpdate) } else { ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, action) }
+        out = if delete { ForeignKey(out.name, out.columns, out.table, out.refColumns, action, out.onUpdate, out.deferrable) } else { ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, action, out.deferrable) }
     }
     return Ok(out)
 }
@@ -1288,4 +1356,93 @@ pub fun parseSelect(text: String): Result<Select, SqlError> {
         return Err(SqlError("syntax error at ${describe(p.peek())}"))
     }
     return Ok(s)
+}
+
+// The actions of `alter table t ...` on constraints, comma-separated.
+internal fun alterConstraints(p: Parser, table: String): Result<Statement, SqlError> {
+    var add = TableMeta()
+    var drop = List<String>()
+    while true {
+        if p.eatWord("add") {
+            if not tableConstraint(p, table, &add)? {
+                return Err(SqlError("syntax error: expected a constraint after ADD at ${describe(p.peek())}"))
+            }
+        } else if p.eatWord("drop") {
+            p.expectWord("constraint")?
+            drop.add(p.name()?)
+        } else {
+            p.expectWord("alter")?
+            _ = p.eatWord("column")
+            let c = p.name()?
+            if p.eatWord("set") {
+                if p.eatWord("not") {
+                    p.expectWord("null")?
+                    var nn = add.notNull
+                    nn.add(c)
+                    add = TableMeta(nn, add.defaults, add.keys, add.checks, add.foreignKeys, add.sequences, add.always)
+                } else {
+                    p.expectWord("default")?
+                    let from = p.at
+                    _ = expr(p)?
+                    var defaults = add.defaults
+                    defaults.add(Rule(c, p.textFrom(from)))
+                    add = TableMeta(add.notNull, defaults, add.keys, add.checks, add.foreignKeys, add.sequences, add.always)
+                    drop.add("default:$c")
+                }
+            } else {
+                p.expectWord("drop")?
+                if p.eatWord("not") {
+                    p.expectWord("null")?
+                    drop.add("notnull:$c")
+                } else {
+                    p.expectWord("default")?
+                    drop.add("default:$c")
+                }
+            }
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    return Ok(Statement.AlterConstraints(table, add, drop))
+}
+
+internal fun wordAt(toks: List<Tok>, i: Int): String = if i < toks.count { match toks[i] {
+    Tok.Word(w) -> w
+    else -> ""
+} } else { "" }
+
+// `create [unique | materialized] kind if not exists name ...` and `drop
+// [materialized] kind if exists name`, with the guard taken out.
+internal fun guardOf(sql: String, toks: List<Tok>, starts: List<Int>): Statement? {
+    let first = wordAt(toks, 0)
+    if first != "create" and first != "drop" {
+        return null
+    }
+    let create = first == "create"
+    for i in 1..<4 {
+        if wordAt(toks, i) != "if" {
+            continue
+        }
+        let words = if create { 3 } else { 2 }
+        if create and (wordAt(toks, i + 1) != "not" or wordAt(toks, i + 2) != "exists") {
+            return null
+        }
+        if not create and wordAt(toks, i + 1) != "exists" {
+            return null
+        }
+        let nameAt = i + words
+        if nameAt >= toks.count {
+            return null
+        }
+        let name = match toks[nameAt] {
+            Tok.Word(w) -> w
+            Tok.Quoted(w) -> w
+            else -> return null
+        }
+        let b = sql.bytes()
+        let text = (b.slice(0, starts[i]).decodeUtf8() ?? "") + (b.slice(starts[nameAt], b.count).decodeUtf8() ?? "")
+        return Statement.Guarded(name, create, text)
+    }
+    return null
 }

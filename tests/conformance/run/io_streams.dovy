@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// I/O streams (chapter 28.10): files as sequences of chunks and lines,
+// UTF-8 decoding across chunk boundaries, lines of text streams, and
+// `writeTo` from a sequence into a file.
+
+import fs
+import fs.{File, IoError, writeTo}
+fun main(): Result<Unit, IoError> {
+    let root = fs.join("/tmp", "dovy-io-streams-${__wallNanos()}")
+    fs.createDir(root)?
+    let path = fs.join(root, "in.txt")
+    let text = "héllo wörld\nsecond line\r\nthird 日本語\nlast"
+    fs.writeText(path, text)?
+
+    // Chunks of 3 bytes split the multi-byte characters; decodeUtf8 puts
+    // them back together, and lines() splits the text again.
+    use input = File.open(path)?
+    print(input.chunks(3).decodeUtf8().lines().tryToList()?)
+
+    use again = File.open(path)?
+    print(again.lines().tryToList()?)
+
+    use third = File.open(path)?
+    print(third.chunks(7).tryCountAll()?)
+
+    // Bytes that start no character read as U+FFFD, a cut-off one at the
+    // end too.
+    let bad = Seq.of([Bytes.of([0x61, 0xFF, 0x62]), Bytes.of([0xE6, 0x97])])
+    print(bad.decodeUtf8().toList())
+
+    // Lines of text that arrives in pieces.
+    print(Seq.of(["a", "b\nc", "", "\n", "d\n"]).lines().toList())
+    print(Seq.of(["x\r", "\ny"]).lines().toList())
+
+    // Sequences written to files.
+    let out = fs.join(root, "out.txt")
+    use sink = File.create(out)?
+    Seq.of(["one\n", "two\n"]).writeTo(sink)?
+    Seq.of(["thrée\n"]).encodeUtf8().writeTo(sink)?
+    sink.finish()?
+    sink.close()
+    print(fs.readText(out)?)
+
+    // A file copied chunk by chunk.
+    let copy = fs.join(root, "copy.txt")
+    use from = File.open(path)?
+    use to = File.create(copy)?
+    from.chunks(5).writeTo(to)?
+    to.finish()?
+    to.close()
+    print(fs.readText(copy)? == text)
+
+    for name in fs.list(root)? {
+        fs.remove(fs.join(root, name))?
+    }
+    fs.removeDir(root)?
+    return Ok(Unit)
+}

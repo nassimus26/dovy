@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// I/O streams over sockets (chapter 28.10): a TCP stream read as a
+// sequence of chunks, decoded and split into lines.
+
+import net.{TcpListener, TcpStream, NetError}
+
+// A socket read as a sequence: the server writes text in pieces that cut a
+// character in two, the client reads lines of the decoded chunks.
+fun socketLines(): Result<List<String>, NetError> {
+    let server = TcpListener.bind("127.0.0.1", 0)?
+    let port = (server.localAddress()?).port
+    let sent = async {
+        let conn = server.accept()?
+        let text = "first\nsecönd\nthird".bytes()
+        conn.write(text.take(9))?
+        conn.write(text.drop(9))?
+        conn.close()
+        let r: Result<Unit, NetError> = Ok(Unit)
+        r
+    }
+    let conn = TcpStream.connect("127.0.0.1", port)?
+    let lines = conn.chunks().decodeUtf8().lines().tryToList()?
+    conn.close()
+    (await sent)?
+    server.close()
+    return Ok(lines)
+}
+
+fun main(): Result<Unit, NetError> {
+    print(socketLines()?)
+    return Ok(Unit)
+}

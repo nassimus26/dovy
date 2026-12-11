@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Artificial intelligence · Dovy tutorials</title>
+<meta name="description" content="Level 13 · Advanced. Tensors, gradients the compiler writes, and training a network.">
+<link rel="canonical" href="https://dovy.cc/tutorials/13-artificial-intelligence.html">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Artificial intelligence · Dovy tutorials">
+<meta property="og:description" content="Level 13 · Advanced. Tensors, gradients the compiler writes, and training a network.">
+<meta property="og:url" content="https://dovy.cc/tutorials/13-artificial-intelligence.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Artificial intelligence",
+  "description": "Level 13 · Advanced. Tensors, gradients the compiler writes, and training a network.",
+  "url": "https://dovy.cc/tutorials/13-artificial-intelligence.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"},
+  "educationalLevel": "Advanced"
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Tutorials", "item": "https://dovy.cc/tutorials/index.html"}, {"@type": "ListItem", "position": 3, "name": "Artificial intelligence", "item": "https://dovy.cc/tutorials/13-artificial-intelligence.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html" aria-current="page">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Artificial intelligence</h1>
+<p class="lead"><strong>Level 13 · Advanced.</strong> Tensors, gradients the compiler writes, and training a network.</p>
+<div class="note"><strong>Under development.</strong> Dovy-AI, the AI half of Dovy, is being built now (Phase 5 of the roadmap). Tensors on the CPU, compiled automatic differentiation and the <code>ml</code> package work today and run below; GPU kernels, more layers and the benchmarks against PyTorch are coming. This page grows with them.</div>
+<p>Dovy's AI stack is written in Dovy and compiled ahead of time: no Python runtime, no framework to install. Tensors, gradients and training loops are ordinary Dovy code.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, tensor, matrix}
+import ml.{Sequential, Linear, Tanh, Adam, mse}
+import math.diff.{grad, valueAndGrad}
+
+// A line through noisy points: the loss of a slope and an intercept.
+@Differentiable
+fun lineLoss(w: Tensor&lt;f64&gt;, b: Tensor&lt;f64&gt;, x: Tensor&lt;f64&gt;, y: Tensor&lt;f64&gt;): f64 {
+    let error = x @ w + b - y
+    return (error * error).mean().item()
+}
+
+fun main() {
+    // Tensors: shapes, broadcasting and matrix products.
+    let a: Tensor&lt;f64&gt; = matrix([[1.0, 2.0], [3.0, 4.0]])
+    print(a.shape)
+    print((a @ a.t).toRows())
+    print((a + 10.0).sum(0).toList())
+
+    // Gradient descent with gradients the compiler writes.
+    let x: Tensor&lt;f64&gt; = matrix([[0.0], [1.0], [2.0], [3.0]])
+    let y: Tensor&lt;f64&gt; = matrix([[1.1], [2.9], [5.2], [6.8]])
+    var w: Tensor&lt;f64&gt; = matrix([[0.0]])
+    var b: Tensor&lt;f64&gt; = tensor([0.0], [1])
+    for step in 0..&lt;300 {
+        let (dw, db, _, _) = grad(lineLoss)(w, b, x, y)
+        w = w - dw * 0.05
+        b = b - db * 0.05
+    }
+    let (loss, _) = valueAndGrad(lineLoss)(w, b, x, y)
+    print("slope ${w.item() &gt; 1.9 and w.item() &lt; 2.0}, intercept ${b.item() &gt; 1.0 and b.item() &lt; 1.2}, loss ${loss &lt; 0.03}")
+
+    // A small network learns XOR with the ml package.
+    let bits: Tensor&lt;f32&gt; = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+    let xor: Tensor&lt;f32&gt; = tensor([f32(0), f32(1), f32(1), f32(0)], [4, 1])
+    let net = Sequential([Linear(2, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+    let adam = Adam(net.parameters(), rate = f32(0.05))
+    for epoch in 0..&lt;500 {
+        let loss = mse(net.forward(bits), xor)
+        net.backward(loss.grad)
+        adam.step()
+    }
+    print(net.forward(bits).map({ v -&gt; if v &gt; f32(0.5) { f32(1) } else { f32(0) } }).toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[2, 2]
+[[5, 11], [11, 25]]
+[24, 26]
+slope true, intercept true, loss true
+[0, 1, 1, 0]</div></div>
+<h2 id="tensors">Tensors</h2>
+<p><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>, from the <code>tensor</code> package. <code>matrix</code>, <code>tensor(values, shape)</code>, <code>zeros</code>, <code>ones</code> and <code>randn</code> make them. Arithmetic broadcasts like NumPy's (<code>a + 10.0</code> adds to every element), <code>@</code> is the matrix product, <code>.t</code> the transpose, and <code>sum</code>, <code>mean</code>, <code>max</code>, <code>softmax</code>, <code>relu</code>, <code>exp</code> and <code>tanh</code> do what their names say, on the whole tensor or along an axis.</p>
+<h2 id="gradients-the-compiler-writes">Gradients the compiler writes</h2>
+<p><code>@Differentiable</code> asks the compiler to write the derivatives of a function. <code>grad(lineLoss)</code> is then a function giving the gradient of the loss with respect to each parameter (here the data's too, which the loop ignores with <code>_</code>), and <code>valueAndGrad</code> gives the loss too. The derivatives are generated as Dovy code when the program is compiled, so they are type-checked and optimized like the rest, and they run through <code>if</code> expressions, <code>var</code>s and <code>for</code> loops. The loop above fits a line to four points by gradient descent.</p>
+<h2 id="the-ml-package">The <code>ml</code> package</h2>
+<p><code>ml</code> has the layers (<code>Linear</code>, <code>Conv2d</code>, <code>MultiHeadAttention</code>, <code>LayerNorm</code> and more), losses (<code>mse</code>, <code>crossEntropy</code>), optimizers (<code>SGD</code>, <code>Adam</code>, <code>AdamW</code>), mixed precision, data loading on fibers, and checkpoints in the safetensors format under PyTorch's names. Above, a network of two layers learns the XOR table.</p>
+<h2 id="coming-next">Coming next</h2>
+<p>GPU kernels with <code>@Kernel</code> for CUDA and Metal, more layers written as differentiable functions, and the reference models trained against PyTorch, with the results published, losses included. The <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a> tracks it.</p>
+<p>Previous: <a href="12-multithreading.html">Multithreading</a> · Next: <a href="14-user-interfaces.html">User interfaces with Dovy-UI</a>.</p>
+<nav class="pager"><a href="12-multithreading.html">← Multithreading</a><a href="index.html">All</a><a href="14-user-interfaces.html">User interfaces with Dovy-UI →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

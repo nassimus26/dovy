@@ -1,6 +1,6 @@
 # Getting started
 
-This guide shows how to build the `dovy` tool from source, create a project, and build, run, check and debug a program. It describes what the compiler on `main` does **today**. Dovy is in Phase 1 of the [roadmap](../spec/roadmap.md#implementation-status), so many features of the [specification](../SPEC.md) are not compiled yet; section 7 lists what works and what is coming.
+This guide shows how to build the `dovy` tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on `main` does **today**; the [implementation status](../spec/roadmap.md#implementation-status) tracks the rest of the [specification](../SPEC.md). To learn the language itself, follow the [tutorials](../tutorials/README.md).
 
 ## 1. Build the tool
 
@@ -101,9 +101,12 @@ failure: index out of range
 
 `dovy build --target <name>` selects a target. The names are `macos-arm64`, `macos-x64`, `linux-x64`, `linux-arm64`, `windows-x64`, `windows-arm64`, `linux-x64-musl`, `linux-arm64-musl`, `wasm32-wasi` and `wasm32-web`.
 
-**Today a build targets the machine it runs on.** All six native targets are built and tested in continuous integration, each on its own machine. Building for another target, cross-compilation and WebAssembly arrive later (Phase 1 to 4 of the roadmap), and asking for one now gives a clear error.
+`dovy targets` lists the targets and whether this `dovy` can build for each. A `dovy` built from source carries the runtime of the machine it was built on; to cross-compile, build it with the other targets' runtimes, for example `DOVY_RUNTIME_TARGETS=aarch64-unknown-linux-gnu cargo build`. All six native targets are built and tested in continuous integration.
 
-`--release` (the optimized LLVM build) arrives in Phase 2. Today every build is a dev build through Cranelift: fast to compile, unoptimized, and fully debuggable.
+| Build | Command | What you get |
+|---|---|---|
+| Dev | `dovy build` | Cranelift: fast to compile, unoptimized, fully debuggable |
+| Release | `dovy build --release` | LLVM: optimized, with `--cpu`, `--pgo` and `--explain` for performance work |
 
 ## 5. Debug
 
@@ -124,7 +127,7 @@ s = {variant = Circle, Circle = {radius = 1}}
 
 On Windows, open the executable in Visual Studio or WinDbg; the PDB sits next to it.
 
-**From an editor**: `dovy dap` speaks the Debug Adapter Protocol on standard input and output. It builds the program named in the `launch` request, then hands the session to LLVM's `lldb-dap`, which must be installed. It ships with LLVM's lldb, and with Xcode on macOS, and `DOVY_LLDB_DAP` points to it if it is not on the `PATH`. There is no Dovy editor extension yet, so configure your editor's generic DAP support to start `dovy dap` as the adapter, with a `launch` request such as:
+**From an editor**: `dovy dap` speaks the Debug Adapter Protocol on standard input and output. It builds the program named in the `launch` request, then hands the session to LLVM's `lldb-dap`, which must be installed. It ships with LLVM's lldb, and with Xcode on macOS, and `DOVY_LLDB_DAP` points to it if it is not on the `PATH`. The Dovy extensions for VS Code and IntelliJ start it for you. In another editor, configure its generic DAP support to start `dovy dap` as the adapter, with a `launch` request such as:
 
 ```json
 {
@@ -181,26 +184,30 @@ ada is 36
 
 More programs, each with its expected output, are in [`tests/conformance/run`](../tests/conformance/run): they are the most accurate list of what compiles today.
 
-## 7. What works today, and what is coming
+## 7. Test and format
 
-**Compiled today:**
+```bash
+dovy test                   # runs test blocks, *_test.dovy files and tests/
+dovy test --coverage        # also writes lcov.info
+dovy fmt                    # formats every file in the one style
+```
 
-- Primitives and their checks: integers of every width (overflow fails), floats (IEEE 754), `Bool`, `Char`, explicit conversions that fail when they would lose the value.
-- Strings with interpolation, `byteCount` and `charCount()`.
-- Functions with default and named arguments; `const`.
-- `value` types, classes, properties, `init` blocks, static functions, `weak var`, visibility (private by default, `internal`, `pub`).
-- `if`, `while`, `for` over ranges and lists, `match` with exhaustiveness checks.
-- Enums with fields, nullable types and `??`, `?.`, generics, traits (static dispatch and `any Trait`), `Result` with `?`, `ok()`, `orElse` and `orFail`, the `Error` trait.
-- `List`, `Map` and `Set`, with literals; reference counting and the cycle collector.
-- Failures with stack traces, `catchFailure`; debug information and the debug adapter.
-- Lambdas, closures and function types; the `List` operations that take lambdas (`map`, `filter`, `fold`, `reduce`, `find` and the others).
-- Fibers on all cores: `async` and `await`, cancellation and `timeout`, channels and `select`, `shared class`, deadlock detection, and `readLine()` on an I/O thread.
+## 8. Dependencies
 
-**Not yet** (the compiler says "not compiled yet" at the exact place rather than miscompiling): patterns as lambda parameters, extension functions and properties and `extend`, class inheritance and delegation, tuples, `inout`, `lazy` and variadic parameters, `main` with arguments or a result, `lazy let`, `set` blocks and field guards, `use`, operator overloading, annotations and `@Derive`, `dovy test` and `dovy fmt`, imports between packages and dependencies, interop, release builds, cross-compilation and WebAssembly. The [implementation status](../spec/roadmap.md#implementation-status) tracks them step by step.
+Dependencies come from Git repositories with semver tags, or from a local path, and are pinned in `dovy.lock`:
+
+```bash
+dovy add github.com/acme/orm@0.9
+dovy tree
+```
+
+See the [dependencies tutorial](../tutorials/10-dependencies.md) and the [dovy command reference](06-the-dovy-command.md).
 
 ## Next
 
-- [A tour of Dovy](../spec/00-tour.md): the whole language in fifteen minutes, including what is not compiled yet.
+- [Tutorials](../tutorials/README.md): fourteen short lessons, from the first program to concurrency and AI.
+- [The dovy command](06-the-dovy-command.md): every command and the `dovy.toml` manifest.
+- [A tour of Dovy](../spec/00-tour.md): the whole language in fifteen minutes.
 - [Working on Dovy](../CONTRIBUTING.md): the compiler's layout and conventions.
 
 ---

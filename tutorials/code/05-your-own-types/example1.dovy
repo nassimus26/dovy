@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Your own types" (tutorials/05-your-own-types.md), licensed like the documentation (LICENSE-DOCS).
+
+value Point(x: f64, y: f64) {
+    pub fun plus(other: Point): Point = Point(x + other.x, y + other.y)
+    pub get length: f64 = (x * x + y * y).sqrt()
+}
+
+class Account(pub let owner: String) {
+    pub var balance: Int = 0
+
+    pub fun deposit(amount: Int) {
+        balance += amount
+    }
+}
+
+enum Shape {
+    Circle(radius: f64)
+    Rect(width: f64, height: f64)
+    Dot
+}
+
+fun area(shape: Shape): f64 = match shape {
+    Circle(r) -> 3.14159 * r * r
+    Rect(w, h) -> w * h
+    Dot -> 0.0
+}
+
+enum Level {
+    Low
+    Medium
+    High
+}
+
+fun main() {
+    var p = Point(3.0, 4.0)
+    var q = p
+    q.x = 10.0
+    print("p = $p, q = $q, |p| = ${p.length}")
+    print(p.plus(Point(1.0, 1.0)))
+    print(p == Point(3.0, 4.0))
+
+    let a = Account("Ada")
+    let b = a
+    b.deposit(50)
+    a.deposit(25)
+    print("${a.owner} has ${a.balance}")
+
+    let shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0), Shape.Dot]
+    for s in shapes {
+        print("$s has area ${area(s)}")
+    }
+    let level = Level.Medium
+    print(match level {
+        Low -> "relax"
+        Medium -> "watch"
+        High -> "act"
+    })
+}
