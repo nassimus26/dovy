@@ -95,6 +95,17 @@ pub trait Kv {
     fun kvDelete(key: Bytes): Result<Unit, DbError>
     fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError>
 
+    // Each key in `low..<high` with its value, in order, given to `visit`
+    // until it gives false; a store that can streams them.
+    fun kvScanEach(low: Bytes, high: Bytes?, visit: (Bytes, Bytes) -> Bool): Result<Unit, DbError> {
+        for (k, v) in kvScan(low, high)? {
+            if not visit(k, v) {
+                break
+            }
+        }
+        return Ok(Unit)
+    }
+
     // The master keys the database was opened with, for encrypted objects.
     fun kvEncryption(): Encryption? {
         return null
@@ -848,6 +859,12 @@ pub fun rangeOfValues(column: Int, values: List<Datum>): Range? {
 
 // A table of either kind. It keeps no state of its own beyond the next
 // row id, which it hands out to every transaction that inserts.
+// What a row scan gathers while the store streams it the rows.
+internal class RowScan(internal var out: List<Row>) {
+    internal var slots = List<Datum>()
+    internal var rows = 0
+}
+
 pub shared class Table(pub name: String, pub columns: List<Column>, pub storage: Storage) {
     let ids = RowIds()
     // The start of every key of this table, made once: point reads build
@@ -1194,47 +1211,50 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 last = c
             }
         }
-        var slots = List<Datum>()
+        let acc = RowScan(out)
         for _ in 0..<columns.count {
-            slots.add(Datum.Null)
+            acc.slots.add(Datum.Null)
         }
-        // One reader, moved from row to row.
+        // One reader, moved from row to row; the rows are streamed where
+        // the store can.
         let r = Reader(Bytes.empty())
-        for (k, v) in kv.kvScan(prefix(part), after(prefix(part)))? {
-            if rows and k.count != rowKeyLength {
-                continue
-            }
-            deltaRows += 1
-            r.reset(v)
-            let stored = r.varint()
-            var keep = true
-            for c in 0..<(last + 1) {
-                if c >= stored {
-                    slots[c] = Datum.Null
-                } else if used[c] {
-                    slots[c] = readDatum(r)
-                } else {
-                    skipDatum(r)
-                    continue
-                }
-                for range in ranges {
-                    if range.column == c and not inRange(slots[c], range) {
-                        keep = false
+        kv.kvScanEach(prefix(part), after(prefix(part))) { k, v ->
+            if not rows or k.count == rowKeyLength {
+                acc.rows += 1
+                r.reset(v)
+                let stored = r.varint()
+                var keep = true
+                for c in 0..<(last + 1) {
+                    if c >= stored {
+                        acc.slots[c] = Datum.Null
+                    } else if used[c] {
+                        acc.slots[c] = readDatum(r)
+                    } else {
+                        skipDatum(r)
+                        continue
+                    }
+                    for range in ranges {
+                        if range.column == c and not inRange(acc.slots[c], range) {
+                            keep = false
+                            break
+                        }
+                    }
+                    if not keep {
                         break
                     }
                 }
-                if not keep {
-                    break
+                if keep {
+                    var values = List<Datum>()
+                    for c in wanted {
+                        values.add(acc.slots[c])
+                    }
+                    acc.out.add(Row(fixedAt(k, k.count - 8, 8), values))
                 }
             }
-            if keep {
-                var values = List<Datum>()
-                for c in wanted {
-                    values.add(slots[c])
-                }
-                out.add(Row(fixedAt(k, k.count - 8, 8), values))
-            }
-        }
+            true
+        }?
+        out = acc.out
+        deltaRows += acc.rows
         return Ok((out, ScanStats(read, skipped, deltaRows)))
     }
 
