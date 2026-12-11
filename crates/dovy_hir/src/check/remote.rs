@@ -270,6 +270,9 @@ impl BodyCk<'_> {
             crate::collect::Source::Generated { file: self.file, node: decl, at: range };
         self.cx.hir.funcs[entry.0 as usize].span.range = range;
         self.cx.remote_tasks.push((key.clone(), entry));
+        let captured = sent.iter().map(|(c, t)| (self.body.locals[c.0 as usize].name.clone(), *t)).collect();
+        let span = crate::Span { file: self.file, range };
+        self.cx.hir.remote_tasks.push(crate::RemoteTask { key: key.clone(), entry, captures: captured, ret, span });
         let before = self.cx.diags.len();
         super::ensure_body(self.cx, entry);
         if self.cx.diags.len() > before {

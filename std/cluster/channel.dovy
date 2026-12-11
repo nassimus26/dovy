@@ -1,0 +1,423 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Channels across machines (29.7). `cluster.channel<T>(on, name, capacity)`
+// makes a channel owned by the node `on`, which holds its buffer, and
+// `cluster.openChannel<T>(on, name)` gives an end of it on any node. Both
+// are `ClusterChannel<T>`: `send`, `receive`, `for item in channel`, and
+// the forms that tell a lost node apart from a normal close,
+// `sendResult` and `receiveResult`.
+//
+// Flow control is by credit: a sending end gets credit for free space in
+// the owner's buffer before it sends, and parks while it has none, so a
+// slow consumer slows its producers on other machines. Items from one
+// sending fiber arrive in the order sent. When the owner is lost, every
+// end sees the channel closed by `NodeLost`; `closedBy` says which.
+
+import encoding.binary
+
+// Why a channel is closed, as one of its ends sees it.
+pub enum ChannelClose { Open, Normal, NodeLost }
+
+// The buffer of a channel on its owner, with the space promised to
+// sending ends: an item sent with credit always finds room.
+internal shared class ChanState(capacity: Int) {
+    var items: List<Bytes> = []
+    var head = 0
+    var reserved = 0
+    var closed = false
+
+    // Up to `want` slots for a sending end: 0 when none is free now, -1
+    // once the channel is closed.
+    internal fun grant(want: Int): Int {
+        if closed {
+            return -1
+        }
+        let free = capacity - (items.count - head) - reserved
+        if free <= 0 {
+            return 0
+        }
+        let n = if want < free { want } else { free }
+        reserved += n
+        return n
+    }
+
+    // Gives back credit a sending end will not use.
+    internal fun refund(n: Int) {
+        reserved = if reserved > n { reserved - n } else { 0 }
+    }
+
+    // An item sent with credit: there is room for it.
+    internal fun putCredited(item: Bytes): Bool {
+        if reserved > 0 {
+            reserved -= 1
+        }
+        if closed {
+            return false
+        }
+        items.add(item)
+        return true
+    }
+
+    // An item sent on the owner's node: it waits for room.
+    internal fun put(item: Bytes): Bool {
+        waitUntil { closed or (items.count - head) + reserved < capacity }
+        if closed {
+            return false
+        }
+        items.add(item)
+        return true
+    }
+
+    // The next item, if one is waiting.
+    internal fun tryTake(): Bytes? {
+        if items.count == head {
+            return null
+        }
+        let item = items[head]
+        head += 1
+        if head == items.count {
+            items.clear()
+            head = 0
+        }
+        return item
+    }
+
+    // The next item, waiting for one; null once closed and drained.
+    internal fun take(): Bytes? {
+        waitUntil { closed or items.count > head }
+        if items.count == head {
+            return null
+        }
+        let item = items[head]
+        head += 1
+        if head == items.count {
+            items.clear()
+            head = 0
+        }
+        return item
+    }
+
+    internal fun isClosed(): Bool = closed
+
+    internal fun close() {
+        closed = true
+    }
+}
+
+// What a receiving end gets from the owner for one poll.
+internal enum Taken {
+    Item(data: Bytes),
+    Empty,
+    Closed,
+}
+
+// The credit a sending end holds, and how its channel ended.
+internal shared class EndState {
+    var credit = 0
+    var end = ChannelClose.Open
+    var prefetching = false
+
+    // True for the first call only: the end starts fetching ahead.
+    internal fun startPrefetch(): Bool {
+        if prefetching {
+            return false
+        }
+        prefetching = true
+        return true
+    }
+
+    internal fun isPrefetching(): Bool = prefetching
+
+    internal fun useCredit(): Bool {
+        if credit == 0 {
+            return false
+        }
+        credit -= 1
+        return true
+    }
+
+    internal fun addCredit(n: Int) {
+        credit += n
+    }
+
+    internal fun takeAll(): Int {
+        let n = credit
+        credit = 0
+        return n
+    }
+
+    internal fun closedAs(how: ChannelClose) {
+        if end == ChannelClose.Open {
+            end = how
+        }
+    }
+
+    internal fun closedBy(): ChannelClose = end
+}
+
+// How long the owner holds a poll for credit or an item before it
+// answers that there is none yet.
+const POLL_NANOS = 300000000
+
+// How much credit a sending end asks for at once.
+const CREDIT_BATCH = 16
+
+// An end of a channel whose buffer is on `owner`.
+pub shared class ClusterChannel<T>(
+    on: Cluster,
+    pub owner: Node,
+    pub name: String,
+    state: ChanState?,
+    encode: shared (T) -> Bytes,
+    decode: shared (Bytes) -> Result<T, String>,
+) {
+    // The items fetched ahead for `select`.
+    let buffer: Channel<T> = Channel<T>(1)
+    let end = EndState()
+
+    // Sends `item`, parking while the owner's buffer is full; fails if the
+    // channel is closed or its owner lost.
+    pub fun send(item: T) {
+        match sendResult(item) {
+            Ok(_) -> {}
+            Err(e) -> fail("send on channel `$name`: ${e.message}")
+        }
+    }
+
+    // Sends `item`; the error says why it could not be.
+    pub fun sendResult(item: T): Result<Unit, RemoteError> {
+        let data = encode(item)
+        let here = state
+        if here != null {
+            if here.put(data) {
+                return Ok(())
+            }
+            end.closedAs(ChannelClose.Normal)
+            return Err(RemoteError(RemoteErrorKind.Rejected, owner, "the channel is closed"))
+        }
+        while not end.useCredit() {
+            let reply = on.call(owner, "chan:$name:grant", binary.encode(CREDIT_BATCH))
+            let n = match reply {
+                Ok(b) -> binary.decode<Int>(b).ok() ?? -1
+                Err(e) -> return Err(lost(e))
+            }
+            if n < 0 {
+                end.closedAs(ChannelClose.Normal)
+                return Err(RemoteError(RemoteErrorKind.Rejected, owner, "the channel is closed"))
+            }
+            end.addCredit(n)
+        }
+        match on.call(owner, "chan:$name:put", data) {
+            Ok(b) -> if (b.decodeUtf8() ?? "") == "closed" {
+                end.closedAs(ChannelClose.Normal)
+                return Err(RemoteError(RemoteErrorKind.Rejected, owner, "the channel is closed"))
+            }
+            Err(e) -> return Err(lost(e))
+        }
+        return Ok(())
+    }
+
+    // Sends `item` if there is room now, without parking.
+    pub fun trySend(item: T): Bool {
+        let here = state
+        if here != null {
+            if here.grant(1) != 1 {
+                return false
+            }
+            return here.putCredited(encode(item))
+        }
+        if not end.useCredit() {
+            let n = match on.call(owner, "chan:$name:grant", binary.encode(1)) {
+                Ok(b) -> binary.decode<Int>(b).ok() ?? -1
+                Err(e) -> {
+                    _ = lost(e)
+                    -1
+                }
+            }
+            if n <= 0 {
+                return false
+            }
+        }
+        return sendCredited(encode(item))
+    }
+
+    fun sendCredited(data: Bytes): Bool = match on.call(owner, "chan:$name:put", data) {
+        Ok(b) -> (b.decodeUtf8() ?? "") != "closed"
+        Err(e) -> {
+            _ = lost(e)
+            false
+        }
+    }
+
+    // The next item, parking until one comes; null once the channel is
+    // closed and drained, or its owner lost: `closedBy` tells which.
+    pub fun receive(): T? = receiveResult().ok() ?? null
+
+    // The next item, null on a normal close, or the error that ended the
+    // channel for this end.
+    pub fun receiveResult(): Result<T?, RemoteError> {
+        if end.isPrefetching() {
+            let item = buffer.receive()
+            if item != null {
+                return Ok(item)
+            }
+            if end.closedBy() == ChannelClose.NodeLost {
+                return Err(RemoteError(RemoteErrorKind.NodeLost, owner, name))
+            }
+            return Ok(null)
+        }
+        return pull()
+    }
+
+    // The next item from the owner's buffer.
+    fun pull(): Result<T?, RemoteError> {
+        let here = state
+        if here != null {
+            let data = here.take() ?? return closedNormally()
+            return decoded(data)
+        }
+        while true {
+            let reply = match on.call(owner, "chan:$name:take", Bytes.empty()) {
+                Ok(b) -> b
+                Err(e) -> return Err(lost(e))
+            }
+            match binary.decode<Taken>(reply) {
+                Ok(Taken.Item(data)) -> return decoded(data)
+                Ok(Taken.Empty) -> {}
+                Ok(Taken.Closed) -> return closedNormally()
+                Err(e) -> return Err(RemoteError(RemoteErrorKind.Incompatible, owner, e.reason))
+            }
+        }
+        return closedNormally()
+    }
+
+    fun decoded(data: Bytes): Result<T?, RemoteError> = match decode(data) {
+        Ok(x) -> Ok(x)
+        Err(reason) -> Err(RemoteError(RemoteErrorKind.Incompatible, owner, reason))
+    }
+
+    fun closedNormally(): Result<T?, RemoteError> {
+        end.closedAs(ChannelClose.Normal)
+        return Ok(null)
+    }
+
+    // Notes a failed call: a lost owner closes the channel for this end.
+    fun lost(e: RemoteError): RemoteError {
+        if e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.Gone {
+            end.closedAs(if e.kind == RemoteErrorKind.Gone { ChannelClose.Normal } else { ChannelClose.NodeLost })
+        }
+        return e
+    }
+
+    // Why the channel is closed for this end, or `Open`.
+    pub fun closedBy(): ChannelClose = end.closedBy()
+
+    // On the owner, closes the channel for every end: the items already
+    // sent are still received. Elsewhere, closes this end, giving back the
+    // credit it holds.
+    pub fun close() {
+        let here = state
+        if here != null {
+            here.close()
+            return
+        }
+        let n = end.takeAll()
+        if n > 0 {
+            _ = on.call(owner, "chan:$name:refund", binary.encode(n))
+        }
+    }
+
+    // For `select` (11.7): once an end is selected on, it fetches the
+    // next item ahead into a local buffer of one, which pings the waiting
+    // `select`s; every receive of that end goes through the buffer from
+    // then on, so items keep their order.
+    pub fun watch(selector: Selector) {
+        if end.startPrefetch() {
+            let me = self
+            on.later {
+                me.prefetch()
+            }
+        }
+        buffer.watch(selector)
+    }
+
+    pub fun unwatch(selector: Selector) {
+        buffer.unwatch(selector)
+    }
+
+    // The item fetched ahead, if there is one.
+    pub fun tryReceive(): T? = buffer.tryReceive()
+
+    // Closed, and every item received.
+    pub get isDrained: Bool = buffer.isDrained
+
+    fun prefetch() {
+        while true {
+            let got = match pull() {
+                Ok(x) -> x
+                Err(_) -> null
+            }
+            let item = got ?? break
+            buffer.send(item)
+        }
+        buffer.close()
+    }
+
+    pub fun iterator(): ClusterChannel<T> = self
+
+    pub fun next(): T? = receive()
+}
+
+// Makes the channel `name` with its buffer of `capacity` items on `on`,
+// which owns it: its ends on other nodes come from `openChannel`.
+pub fun channel<T>(on: Cluster, name: String, capacity: Int = 16): ClusterChannel<T> {
+    let state = ChanState(if capacity > 0 { capacity } else { 1 })
+    on.handle("chan:$name:grant") { r ->
+        let want = binary.decode<Int>(r.payload).ok() ?? 1
+        var n = state.grant(want)
+        var waited = 0
+        while n == 0 and waited < POLL_NANOS {
+            sleep(Duration(2000000))
+            waited += 2000000
+            n = state.grant(want)
+        }
+        Ok(binary.encode(n))
+    }
+    on.handle("chan:$name:refund") { r ->
+        state.refund(binary.decode<Int>(r.payload).ok() ?? 0)
+        Ok(Bytes.empty())
+    }
+    on.handle("chan:$name:put") { r -> Ok((if state.putCredited(r.payload) { "ok" } else { "closed" }).bytes()) }
+    on.handle("chan:$name:take") { r ->
+        var item = state.tryTake()
+        var waited = 0
+        while item == null and not state.isClosed() and waited < POLL_NANOS {
+            sleep(Duration(2000000))
+            waited += 2000000
+            item = state.tryTake()
+        }
+        let got = item
+        let answer = if got != null { Taken.Item(got) } else if state.isClosed() { Taken.Closed } else { Taken.Empty }
+        Ok(binary.encode(answer))
+    }
+    return ClusterChannel<T>(on, on.node, name, state, { x -> binary.encode(x) }, { b -> decodeArg<T>(b) })
+}
+
+// An end of the channel `name`, found on this node or another live one.
+pub fun openChannel<T>(on: Cluster, name: String): Result<ClusterChannel<T>, RemoteError> {
+    for n in on.nodes() {
+        if n.id != on.node.id {
+            match on.call(n, "cluster.has", "chan:$name:take".bytes(), on.probeLimit()) {
+                Ok(b) -> if (b.decodeUtf8() ?? "") == "yes" {
+                    return Ok(ClusterChannel<T>(on, n, name, null, { x -> binary.encode(x) }, { b -> decodeArg<T>(b) }))
+                }
+                Err(_) -> {}
+            }
+        } else if on.serves("chan:$name:take") {
+            // The owner's own end goes through the same entry points.
+            return Ok(ClusterChannel<T>(on, n, name, null, { x -> binary.encode(x) }, { b -> decodeArg<T>(b) }))
+        }
+    }
+    return Err(RemoteError(RemoteErrorKind.Gone, null, name))
+}

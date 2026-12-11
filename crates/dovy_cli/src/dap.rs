@@ -194,6 +194,7 @@ fn build_for_debugging(path: Option<&Path>) -> Result<PathBuf, String> {
         timings: false,
         sbom: None,
         provenance: false,
+        cluster_manifest: false,
         group: None,
         package: None,
     };

@@ -30,6 +30,7 @@ pub mod incremental;
 mod inherit;
 mod init_cycles;
 pub mod inject;
+pub mod manifest;
 mod names;
 mod packages;
 mod reflect;
@@ -210,6 +211,17 @@ pub struct Repr {
     pub file: u32,
 }
 
+/// A block that runs on another node (chapter 29.4): the key it is sent
+/// under, its entry point, what it captures and what it gives back.
+#[derive(Debug, Clone)]
+pub struct RemoteTask {
+    pub key: String,
+    pub entry: FuncId,
+    pub captures: Vec<(String, Ty)>,
+    pub ret: Ty,
+    pub span: Span,
+}
+
 /// The checked package.
 #[derive(Debug, Default, Clone)]
 pub struct Hir {
@@ -343,6 +355,12 @@ pub struct Hir {
     pub derive_default: Vec<(AdtId, Span)>,
     /// Warnings, such as unused imports: they do not stop the build.
     pub warnings: Vec<Diagnostic>,
+    /// The remote tasks the compiler made, `on.run(node) { ... }`
+    /// (chapter 29.4), for the cluster manifest (29.8).
+    pub remote_tasks: Vec<RemoteTask>,
+    /// The classes other nodes can call once published (chapter 29.5),
+    /// with the methods a `Remote` reaches, for the cluster manifest.
+    pub remote_classes: Vec<(AdtId, Vec<(String, FuncId)>)>,
     /// The package of each file, by its dotted path (`""` for the root and
     /// the prelude), which symbols include (chapter 12.1).
     pub file_packages: Vec<String>,
