@@ -318,6 +318,54 @@ pub class AggFolder(pub query: AggQuery) {
         states[at] = row
     }
 
+    // Fold a row given as `values`, column c at `place[c]`: the same as
+    // `add`, without a function call per value, and without a group key to
+    // build when nothing is grouped.
+    pub fun addPlaced(values: List<Datum>, place: List<Int>) {
+        var at = 0
+        if query.groupBy.isEmpty and keys.count == 1 {
+            at = 0
+        } else {
+            var key = List<Datum>()
+            for c in query.groupBy {
+                key.add(values[place[c]])
+            }
+            at = slot(key)
+        }
+        var row = states[at]
+        states[at] = []
+        let specs = query.specs
+        var i = 0
+        while i < specs.count {
+            let spec = specs[i]
+            row[i] = foldValue(spec.kind, row[i], if spec.kind == AggKind.CountAll { Datum.Null } else { values[place[spec.column]] })
+            i += 1
+        }
+        states[at] = row
+    }
+
+    // Fold row `i` of decoded columns, column c in `columns[c]`.
+    pub fun addColumns(columns: List<List<Datum>>, i: Int) {
+        var at = 0
+        if not (query.groupBy.isEmpty and keys.count == 1) {
+            var key = List<Datum>()
+            for c in query.groupBy {
+                key.add(columns[c][i])
+            }
+            at = slot(key)
+        }
+        var row = states[at]
+        states[at] = []
+        let specs = query.specs
+        var j = 0
+        while j < specs.count {
+            let spec = specs[j]
+            row[j] = foldValue(spec.kind, row[j], if spec.kind == AggKind.CountAll { Datum.Null } else { columns[spec.column][i] })
+            j += 1
+        }
+        states[at] = row
+    }
+
     // Merge a partial group folded elsewhere.
     pub fun merge(group: AggGroup) {
         let at = slot(group.key)
@@ -881,6 +929,10 @@ pub fun rangeOfValues(column: Int, values: List<Datum>): Range? {
 
 // A table of either kind. It keeps no state of its own beyond the next
 // row id, which it hands out to every transaction that inserts.
+// Where a scan folds the rows that pass, and where each column's value is
+// in the values it gives the folder.
+internal class RowFold(internal folder: AggFolder, internal identity: List<Int>)
+
 // What a row scan gathers while the store streams it the rows.
 internal class RowScan(internal var out: List<Row>) {
     internal var slots = List<Datum>()
@@ -1014,14 +1066,26 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 needed.add(c)
             }
         }
-        var at = Map<Int, Int>()
+        var place = List<Int>()
+        for _ in 0..<columns.count {
+            place.add(0)
+        }
         for (j, c) in needed.indexed() {
-            at[c] = j
+            place[c] = j
+        }
+        let folder = AggFolder(query)
+        if columns.all({ it.sealing == Sealing.Plain }) {
+            // Folded while scanning, without building the rows.
+            var identity = List<Int>()
+            for c in 0..<columns.count {
+                identity.add(c)
+            }
+            _ = scanStored(kv, needed, ranges, fold = RowFold(folder, identity))?
+            return Ok(folder.groups())
         }
         let (rows, _) = scan(kv, needed, ranges)?
-        let folder = AggFolder(query)
         for r in rows {
-            folder.add({ c -> r.values[at[c] ?? 0] })
+            folder.addPlaced(r.values, place)
         }
         return Ok(folder.groups())
     }
@@ -1142,7 +1206,9 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
         return Ok(out)
     }
 
-    internal fun scanStored(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = []): Result<(List<Row>, ScanStats), DbError> {
+    // With `fold`, the rows that pass are folded into it instead of being
+    // returned: no row is built.
+    internal fun scanStored(kv: any Kv, select: List<Int>? = null, ranges: List<Range> = [], fold: RowFold? = null): Result<(List<Row>, ScanStats), DbError> {
         var wanted = List<Int>()
         for i in 0..<columns.count {
             if select == null or select.contains(i) {
@@ -1204,6 +1270,10 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                         }
                     }
                     if keep {
+                        if fold != null {
+                            fold.folder.addColumns(decoded, i)
+                            continue
+                        }
                         var values = List<Datum>()
                         for c in wanted {
                             values.add(decoded[c][i])
@@ -1266,11 +1336,15 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                     }
                 }
                 if keep {
-                    var values = List<Datum>()
-                    for c in wanted {
-                        values.add(acc.slots[c])
+                    if fold != null {
+                        fold.folder.addPlaced(acc.slots, fold.identity)
+                    } else {
+                        var values = List<Datum>()
+                        for c in wanted {
+                            values.add(acc.slots[c])
+                        }
+                        acc.out.add(Row(fixedAt(k, k.count - 8, 8), values))
                     }
-                    acc.out.add(Row(fixedAt(k, k.count - 8, 8), values))
                 }
             }
             true
