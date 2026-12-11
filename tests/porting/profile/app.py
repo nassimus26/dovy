@@ -100,3 +100,17 @@ cart.add(2.0)
 cart.total()
 cart.clear()
 Money(250).plus(Money(150))
+
+
+class Counter:
+    def __init__(self, start):
+        self.count = start
+
+    def bump(self, by):
+        self.count += by
+        return self.count
+
+
+counter = Counter(5)
+counter.bump(2)
+counter.bump(3)

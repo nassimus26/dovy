@@ -125,7 +125,27 @@ def record_fields(v):
         return [(f.name, getattr(v, f.name)) for f in fs]
     if isinstance(v, tuple) and hasattr(cls, "_fields"):
         return list(zip(cls._fields, v))
+    attrs = getattr(v, "__dict__", None)
+    if isinstance(attrs, dict) and id(v) in CONSTRUCTED:
+        return list(attrs.items())
     return None
+
+
+# Objects of the program's other classes, by id: the object, its
+# constructor call as Dovy source, and its attributes as literals when
+# `__init__` returned. Such an object is written as that constructor
+# call while its attributes are unchanged since.
+CONSTRUCTED = {}
+
+
+def plain_literal(v):
+    entry = CONSTRUCTED.get(id(v))
+    if entry is None or entry[0] is not v:
+        raise NoLiteral()
+    now = [(n, literal(x)) for n, x in vars(v).items()]
+    if now != entry[2]:
+        raise NoLiteral()
+    return entry[1]
 
 
 def literal(v, depth=0, result=False):
@@ -137,6 +157,11 @@ def literal(v, depth=0, result=False):
     if depth > DEPTH:
         raise NoLiteral()
     fields = record_fields(v)
+    if fields is not None and not dataclasses.is_dataclass(v) and not isinstance(v, tuple):
+        # A plain class compares by identity: never in a result.
+        if result:
+            raise NoLiteral()
+        return plain_literal(v)
     if fields is not None:
         params = getattr(type(v), "__dataclass_params__", None)
         if result and params is not None and not params.frozen:
@@ -276,6 +301,14 @@ def main():
         )
         return len(e["examples"]) < EXAMPLES and (len(parts) == 1 or method) and not e["generator"]
 
+    # Constructions in progress: the code of `__init__`, the object and
+    # its arguments as literals, or None.
+    inits = []
+
+    def is_init(code):
+        parts = code.co_qualname.split(".")
+        return len(parts) == 2 and parts[1] == "__init__" and code.co_argcount > 0 and code.co_varnames[0] == "self"
+
     def on_start(code, offset):
         if not ours(code):
             return mon.DISABLE
@@ -285,6 +318,12 @@ def main():
         if e["calls"] > 1000:
             return None
         local = frame.f_locals
+        if is_init(code) and len(CONSTRUCTED) < 1000:
+            try:
+                names = code.co_varnames[1 : code.co_argcount]
+                inits.append((code, local["self"], [literal(local[n]) for n in names]))
+            except (NoLiteral, KeyError, RecursionError):
+                inits.append((code, local.get("self"), None))
         for name, u in e["params"]:
             if name in local and name not in ("self", "cls"):
                 merge_into(u, describe(local[name]))
@@ -336,11 +375,22 @@ def main():
             obj = sys._getframe(1).f_locals.get("self")
             if obj is not None:
                 fields(obj)
+        if inits and inits[-1][0] is code:
+            _, obj, args = inits.pop()
+            cls = type(obj)
+            if args is not None and "." not in cls.__qualname__ and not dataclasses.is_dataclass(obj) and OURS(cls):
+                try:
+                    CONSTRUCTED[id(obj)] = (obj, cls.__qualname__ + "(" + ", ".join(args) + ")", [])
+                    CONSTRUCTED[id(obj)] = (obj, CONSTRUCTED[id(obj)][1], [(n, literal(x)) for n, x in vars(obj).items()])
+                except (NoLiteral, RecursionError, TypeError):
+                    CONSTRUCTED.pop(id(obj), None)
         return None
 
     def on_unwind(code, offset, exception):
         if pending and pending[-1][0] is code:
             pending.pop()
+        if inits and inits[-1][0] is code:
+            inits.pop()
         return None
 
     # The lines of the program's own files that ran, for the report's
