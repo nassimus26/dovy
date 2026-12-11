@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// OpenAPI 3.1 from a controller (chapter 24.5): its routes, parameters,
+// bodies and responses, with schemas from the types as JSON writes them,
+// constraints included; served by its router at `/openapi.json`.
+
+import http.{Request}
+import json
+import web
+import web.{Created, HttpStatus}
+
+enum Status { Open, Done }
+
+value TodoId(pub value: Int)
+
+value Todo(pub id: TodoId, pub title: String, pub status: Status = Status.Open, pub tags: Set<String> = Set(), pub parent: TodoId? = null)
+
+value NewTodo(@Length(1..40) pub title: String, @Range(0..5) pub priority: Int = 0, @Email pub owner: String? = null)
+
+@Controller("/todos")
+shared class TodoApi() {
+    @Get
+    fun list(@Query status: Status? = null, @Query limit: Int = 50): List<Todo> = []
+
+    @Get("/{id}")
+    fun find(id: Int): Result<Todo?, HttpStatus> = Ok(null)
+
+    @Post
+    fun add(@Body todo: NewTodo, @RequestHeader("x-user") user: String): Created<Todo> = Created(Todo(TodoId(1), todo.title))
+
+    @Delete("/{id}")
+    fun remove(id: Int) {
+    }
+
+    @Get("/counts")
+    fun counts(): Map<String, Int> = Map()
+
+    @Get("/hello/{name}")
+    fun hello(name: String): String = "hello $name"
+}
+
+fun main() {
+    let api = TodoApi()
+    print(api.openApi().text())
+    let served = api.router().handle(Request("GET", "/openapi.json"))
+    print("${served.status} ${served.headers.get("content-type") ?? ""} ${(served.bodyText().ok() ?? "") == api.openApi().text()}")
+    // The document reads back as JSON.
+    let doc = json.parse(api.openApi().text()).ok()
+    print(doc?.get("paths")?.get("/todos/{id}")?.get("get")?.get("operationId") != null)
+}

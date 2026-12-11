@@ -76,6 +76,7 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         .collect();
     methods.sort_by_key(|(_, f)| f.0);
     let mut routes: Vec<(String, String, String)> = Vec::new();
+    let mut operations = Vec::new();
     for (name, f) in methods {
         let Some((verb, method)) =
             VERBS.iter().find(|(v, _)| cx.hir.has_builtin(Annotated::Func(f), v)).map(|(v, m)| (*v, *m))
@@ -92,17 +93,86 @@ fn controller(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), 
         }
         let text = route(cx, &web, &name, f, &pattern)?;
         crate::derive::add_member(cx, id, file, at, &format!("__route_{name}"), &text, false);
+        operations.push(operation(cx, &web, &name, f, &pattern, method));
         routes.push((method.to_string(), pattern, name));
     }
+    let class = cx.hir.adts[id.0 as usize].name.clone();
+    let doc = format!(
+        "/// The OpenAPI 3.1 document of this controller's routes (24.5).\npub fun openApi(): {web}.OpenApi {{\n    let doc = {web}.OpenApi(\"{class}\")\n{}    return doc\n}}\n",
+        operations.concat()
+    );
+    crate::derive::add_member(cx, id, file, at, "openApi", &doc, false);
     let mut body = format!("pub fun router(): {web}.Router {{\n    return {web}.Router()");
     for (method, pattern, name) in &routes {
         body.push_str(&format!(
             "\n        .route(\"{method}\", \"{pattern}\") {{ request -> __route_{name}(request) }}"
         ));
     }
+    // The document is served too, unless a route of its own answers there.
+    if !routes.iter().any(|(m, p, _)| m == "GET" && p == "/openapi.json") {
+        body.push_str(&format!(
+            "\n        .route(\"GET\", \"/openapi.json\") {{ request -> {web}.openApiResponse(openApi()) }}"
+        ));
+    }
     body.push_str("\n}\n");
     crate::derive::add_member(cx, id, file, at, "router", &body, false);
     Ok(())
+}
+
+/// The statement adding route `name` to an OpenAPI document `doc`: its
+/// parameters and body as `route` reads them, its responses as `respond`
+/// and `failure` write them.
+fn operation(cx: &Cx, web: &str, name: &str, f: FuncId, pattern: &str, method: &str) -> String {
+    let def = cx.hir.funcs[f.0 as usize].clone();
+    let mut params = Vec::new();
+    let mut body = "null".to_string();
+    for (i, p) in def.params.iter().enumerate() {
+        let owner = Annotated::Param(f, i);
+        let ty = cx.hir.show(p.ty);
+        let nullable = cx.hir.inner(p.ty).is_some();
+        if cx.hir.has_builtin(owner, "Body") {
+            body = format!("{web}.openApiBody<{ty}>(doc)");
+        } else if cx.hir.has_builtin(owner, "Query") || cx.hir.has_builtin(owner, "RequestHeader") {
+            let (ann, at) =
+                if cx.hir.has_builtin(owner, "Query") { ("Query", "query") } else { ("RequestHeader", "header") };
+            let key = string_arg(cx, owner, ann).filter(|s| !s.is_empty()).unwrap_or(p.name.clone());
+            let required = p.default.is_none() && !nullable;
+            params.push(format!("{web}.openApiParameter<{ty}>(doc, \"{key}\", \"{at}\", {required})"));
+        } else {
+            params.push(format!("{web}.openApiParameter<{ty}>(doc, \"{}\", \"path\", true)", p.name));
+        }
+    }
+    let (ok, fallible) = match cx.hir.result_of(def.ret) {
+        Some((ok, _)) => (ok, true),
+        None => (def.ret, false),
+    };
+    let mut responses = Vec::new();
+    let created = cx.hir.adt_of(ok).filter(|(a, args)| cx.hir.adts[a.0 as usize].name == "Created" && args.len() == 1);
+    if let Some((_, args)) = created {
+        responses.push(format!("{web}.openApiResponseOf<{}>(doc, \"201\", \"Created\")", cx.hir.show(args[0])));
+    } else if ok == Ty::Unit {
+        responses.push(format!("{web}.openApiEmpty(\"204\", \"No content\")"));
+    } else if let Some(inner) = cx.hir.inner(ok) {
+        responses.push(format!("{web}.openApiResponseOf<{}>(doc, \"200\", \"OK\")", cx.hir.show(inner)));
+        responses.push(format!("{web}.openApiEmpty(\"404\", \"Not found\")"));
+    } else if cx.hir.show(ok) == "Response" {
+        responses.push(format!("{web}.openApiEmpty(\"200\", \"A response the route writes itself\")"));
+    } else {
+        responses.push(format!("{web}.openApiResponseOf<{}>(doc, \"200\", \"OK\")", cx.hir.show(ok)));
+    }
+    if !def.params.is_empty() {
+        responses.push(format!(
+            "{web}.openApiEmpty(\"400\", \"A parameter or the body cannot be read, or breaks a constraint\")"
+        ));
+    }
+    if fallible {
+        responses.push(format!("{web}.openApiEmpty(\"default\", \"An error, with its status and message\")"));
+    }
+    format!(
+        "    doc.operation(\"{method}\", \"{pattern}\", \"{name}\", [{}], {body}, [{}])\n",
+        params.join(", "),
+        responses.join(", ")
+    )
 }
 
 fn route(cx: &mut Cx, web: &str, name: &str, f: FuncId, pattern: &str) -> Result<String, String> {
