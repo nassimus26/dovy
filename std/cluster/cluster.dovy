@@ -15,6 +15,18 @@
 import net.{TcpListener, TcpStream}
 import sync.{ConcurrentMap}
 import encoding.binary
+import fs.{SimDisk}
+
+// Where a node's own work runs: in a simulation, on the node's disk.
+internal shared class NodeHome {
+    var disk: SimDisk? = null
+
+    internal fun set(d: SimDisk) {
+        disk = d
+    }
+
+    internal fun get(): SimDisk? = disk
+}
 
 // A member of the cluster: a running process of the program. `id` is
 // unique for the life of the process, so a node that was declared lost
@@ -289,6 +301,14 @@ internal shared class NodeState() {
     var closed = false
     var tasks = 0
 
+    var runningTasks = 0
+
+    internal fun started(n: Int) {
+        runningTasks += n
+    }
+
+    internal fun running(): Int = runningTasks
+
     // A number for the next remote task this node starts.
     internal fun nextTask(): Int {
         tasks += 1
@@ -348,6 +368,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     let handlers: ConcurrentMap<String, Handler> = ConcurrentMap()
     // The remote tasks running here that their callers cancelled.
     let cancelledTasks: ConcurrentMap<String, Bool> = ConcurrentMap()
+    let home: NodeHome = NodeHome()
     let peers: ConcurrentMap<String, Peer> = ConcurrentMap()
     let scope: TaskScope = TaskScope()
     let state: NodeState = NodeState()
@@ -389,6 +410,45 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     pub fun run<T>(target: Node, body: () -> T): Result<T, RemoteError> =
         Err(RemoteError(RemoteErrorKind.Rejected, target, "a remote task is compiled where it is called"))
 
+    // Starts `body` on `target` and lets it run (29.4): a remote task owned
+    // by `TaskScope.current`, cancelled where it runs when the scope closes,
+    // whose failure counts as a failure of a task of the scope. The block
+    // is compiled as for `run`.
+    pub fun spawn(target: Node, body: () -> Unit): Unit {
+        fail("a remote task is compiled where it is started")
+    }
+
+    // The live node, with `label` if one is given, running the fewest
+    // remote tasks; ties go to the first by id. This node counts too.
+    pub fun leastLoaded(label: String? = null): Node? {
+        var best: Node? = null
+        var lowest = 0
+        for n in nodes(label) {
+            let load = if n.id == node.id {
+                state.running()
+            } else {
+                match call(n, "cluster.load", Bytes.empty(), config.probeTimeout) {
+                    Ok(b) -> binary.decode<Int>(b).ok() ?? -1
+                    Err(_) -> -1
+                }
+            }
+            if load >= 0 and (best == null or load < lowest) {
+                best = n
+                lowest = load
+            }
+        }
+        return best
+    }
+
+    // Counts a remote task running here, for `leastLoaded`.
+    internal fun taskStarted() {
+        state.started(1)
+    }
+
+    internal fun taskEnded() {
+        state.started(-1)
+    }
+
     // Stops serving `name`: later calls fail with `Gone`.
     pub fun unhandle(name: String): Unit {
         _ = handlers.remove(name)
@@ -412,8 +472,30 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
 
     // Starts `body` in this node's scope, unless the node has stopped,
     // which drops it: a node that stops races with work it starts.
-    internal fun later(body: shared () -> Unit) {
-        _ = catchFailure { scope.spawn(body) }
+    internal fun later(body: shared () -> Unit): Bool {
+        let started = catchFailure { scope.spawn(body) }
+        return match started {
+            Ok(_) -> true
+            Err(_) -> false
+        }
+    }
+
+    // Gives this node a simulated disk, which its own work uses.
+    internal fun setDisk(d: SimDisk) {
+        home.set(d)
+    }
+
+    // Calls this node's entry point `name` on a fiber of the node's own,
+    // as a call from another node would run, not on the caller's fiber.
+    internal fun runHere(name: String, payload: Bytes): Result<Bytes, RemoteError> {
+        let ch = Channel<Result<Bytes, RemoteError>>(1)
+        let started = later {
+            ch.send(local(node, name, payload))
+        }
+        if not started {
+            return Err(RemoteError(RemoteErrorKind.NodeLost, node))
+        }
+        return ch.receive() ?? Err(RemoteError(RemoteErrorKind.NodeLost, node))
     }
 
     // A token naming a remote task this node starts, unique in the cluster.
@@ -478,7 +560,12 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // not the node.
     fun local(from: Node, name: String, payload: Bytes): Result<Bytes, RemoteError> {
         let h = handlers[name] ?? return Err(RemoteError(RemoteErrorKind.Gone, node, name))
-        let outcome = catchFailure { h.run(Request(from, payload)) }
+        let disk = home.get()
+        let outcome = if disk != null {
+            disk.run { catchFailure { h.run(Request(from, payload)) } }
+        } else {
+            catchFailure { h.run(Request(from, payload)) }
+        }
         return match outcome {
             Ok(Ok(b)) -> Ok(b)
             Ok(Err(m)) -> Err(refusal(node, name, m))
@@ -663,6 +750,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             Ok(table())
         }
         handle("cluster.task") { r -> runLeased(self, r) }
+        handle("cluster.load") { r -> Ok(binary.encode(state.running())) }
         handle("cluster.cancelTask") { r ->
             cancelledTasks[r.payload.decodeUtf8() ?? ""] = true
             Ok(Bytes.empty())

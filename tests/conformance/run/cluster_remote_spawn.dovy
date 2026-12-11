@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Long-lived remote work (chapter 29.4): `on.spawn(node) { ... }` starts a
+// remote task owned by the current `TaskScope`, here on the least loaded
+// node; closing the scope cancels the tasks where they run.
+import cluster
+import cluster.{Simulation}
+import fs
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun ticks(sim: Simulation, i: Int): String = sim.run(i) { fs.readText("ticks").ok() ?? "" }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let work = TaskScope()
+    var placed: List<String> = []
+    work.within {
+        for i in 0..<3 {
+            let node = a.leastLoaded() ?? fail("no node")
+            placed.add(node.id)
+            let label = "worker $i"
+            a.spawn(node) {
+                var n = 0
+                while true {
+                    fs.writeText("ticks", "$label $n").ok() ?? fail("write")
+                    sleep(Duration(20000000))
+                    n += 1
+                }
+            }
+            sleep(Duration(300000000))
+        }
+    }
+    // One task on each node: each was the least loaded when it started.
+    print(Set.of(placed).count)
+    print([0, 1, 2].all { ticks(sim, it) != "" })
+    work.close()
+    sleep(Duration(500000000))
+    let before = [0, 1, 2].map { ticks(sim, it) }
+    sleep(Duration(400000000))
+    let after = [0, 1, 2].map { ticks(sim, it) }
+    print(before == after)
+    print(a.leastLoaded() != null)
+    sim.close()
+}

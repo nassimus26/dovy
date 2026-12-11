@@ -271,6 +271,7 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
         let at = address(node)
         net.listen(at)
         let c = Cluster(node, ClusterConfig(name, "sim", port, seeds, config.labels, config.probeInterval, config.probeTimeout, config.suspectTimeout, config.callTimeout), Port(null, net, at))
+        c.setDisk(diskOf(index))
         // The node's fibers start here, and so use its disk.
         let joined = diskOf(index).run {
             c.start()
