@@ -26,6 +26,40 @@ pub value Remote<T>(pub on: Cluster, pub node: Node, pub name: String) {
 // A call of a method of a published object, as it crosses machines.
 internal value RemoteCallMsg(method: String, args: List<Bytes>)
 
+// The manifest of this build (29.8): its remote methods and tasks and the
+// shapes of the values they send. The compiler writes it in.
+internal fun buildManifest(): String = ""
+
+// Whether this build and `theirs` agree on `entry`, a line prefix such
+// as "method Book.place(": the entry itself, and every type both builds
+// send. Empty when they do, else why not.
+internal fun disagreement(theirs: String, entry: String): String {
+    let mine = buildManifest()
+    if theirs == mine {
+        return ""
+    }
+    let ours = mine.split("\n")
+    let others = theirs.split("\n")
+    let have = ours.find { it.startsWith(entry) }
+    let got = others.find { it.startsWith(entry) }
+    if have != null and got == null {
+        return "the other build has no `${entry.dropLast(1)}`"
+    }
+    if have != null and got != null and have != got {
+        return "`${have.split(" ").drop(1).join(" ")}` is `${got.split(" ").drop(1).join(" ")}` in the other build"
+    }
+    for line in ours {
+        if line.startsWith("type ") {
+            let name = line.split(" = ")[0]
+            let other = others.find { it.startsWith("$name = ") }
+            if other != null and other != line {
+                return "`${name.drop(5)}` has another shape in the other build"
+            }
+        }
+    }
+    return ""
+}
+
 // One argument or result in the binary format of 29.3.
 pub fun encodeArg<A>(x: A): Bytes = binary.encode(x)
 
@@ -38,6 +72,7 @@ pub fun decodeArg<A>(b: Bytes): Result<A, String> = match binary.decode<A>(b) {
 // Calls `method` of `remote` with its encoded arguments, parking until
 // the reply. Calls written on a `Remote<T>` come here.
 pub fun invokeRemote<T, R>(remote: Remote<T>, method: String, args: List<Bytes>): Result<R, RemoteError> {
+    remote.on.agrees(remote.node, "method ${T.name}.$method(")?
     let reply = remote.on.call(remote.node, "obj:${remote.name}", binary.encode(RemoteCallMsg(method, args)))?
     return match binary.decode<R>(reply) {
         Ok(r) -> Ok(r)
@@ -47,6 +82,7 @@ pub fun invokeRemote<T, R>(remote: Remote<T>, method: String, args: List<Bytes>)
 
 // `invokeRemote` for a method that returns nothing.
 pub fun invokeRemoteUnit<T>(remote: Remote<T>, method: String, args: List<Bytes>): Result<Unit, RemoteError> {
+    remote.on.agrees(remote.node, "method ${T.name}.$method(")?
     _ = remote.on.call(remote.node, "obj:${remote.name}", binary.encode(RemoteCallMsg(method, args)))?
     return Ok(())
 }
@@ -119,6 +155,7 @@ internal class TaskGuard(on: Cluster, node: Node, token: String) : Closeable {
 
 // Sends remote task `task` to `node` and parks until the reply.
 fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<Bytes, RemoteError> {
+    on.agrees(node, "task $task(")?
     let token = on.newTaskToken()
     use guard = TaskGuard(on, node, token)
     let payload = binary.encode(TaskMsg(task, args, token))

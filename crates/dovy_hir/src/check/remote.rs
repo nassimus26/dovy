@@ -335,10 +335,24 @@ impl BodyCk<'_> {
 /// node by its key: an arm for each entry point made in the build, before
 /// the arm that answers `gone`.
 pub(crate) fn remote_dispatch(cx: &mut crate::collect::Cx) {
+    let Some(pkg) = cx.pkgs.names.iter().position(|n| n == "std.cluster") else { return };
+    // `cluster.buildManifest()` gives the build's manifest (29.8), which
+    // nodes compare before they call each other.
+    if let Some(Item::Func(m)) = cx.pkgs.items[pkg].get("buildManifest").copied() {
+        let text = crate::manifest::cluster_manifest(&cx.hir);
+        if let Some(body) = cx.hir.funcs[m.0 as usize].body.as_mut() {
+            for e in &mut body.exprs {
+                if let ExprKind::Lit(Lit::Str(s)) = &mut e.kind
+                    && s.is_empty()
+                {
+                    *s = text.clone();
+                }
+            }
+        }
+    }
     if cx.remote_tasks.is_empty() {
         return;
     }
-    let Some(pkg) = cx.pkgs.names.iter().position(|n| n == "std.cluster") else { return };
     let Some(Item::Func(run)) = cx.pkgs.items[pkg].get("runTask").copied() else { return };
     let tasks = cx.remote_tasks.clone();
     let result_ty = cx.hir.funcs[run.0 as usize].ret;
