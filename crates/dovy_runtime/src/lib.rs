@@ -923,6 +923,53 @@ pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const 
     unsafe { out.write(s) };
 }
 
+/// `a + b` where the result takes `a`'s place in a local (`s += b`). When
+/// nothing else holds `a`'s block and the block has room after `a`'s
+/// bytes, `b` is copied there and the result is a second reference to the
+/// same block: `a` still reads its own bytes, which nothing changes, and
+/// the caller releases it next. Otherwise the result is a new block with
+/// room for as much again, so a loop of appends copies each byte a
+/// bounded number of times.
+///
+/// # Safety
+/// The pointers must point to valid strings; `out` to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_concat_grow(out: *mut Str, a: *const Str, b: *const Str) {
+    // SAFETY: guaranteed by the caller.
+    let (text, more) = unsafe { ((*a).bytes(), (*b).bytes()) };
+    let len = text.len() + more.len();
+    if !text.is_empty() && !more.is_empty() {
+        // SAFETY: a string that is not empty has its header 16 bytes
+        // before its bytes.
+        unsafe {
+            let block = (*a).ptr.sub(16).cast_mut();
+            let head = block.cast::<Header>();
+            let alone = load(head) & (STRONG | WEAK | IMMORTAL | BUFFERED) == 1 && (*head).info.is_null();
+            if alone && 16 + len <= pool::room(block) {
+                core::ptr::copy_nonoverlapping(more.as_ptr(), block.add(16 + text.len()), more.len());
+                dovy_rt_retain_str((*a).ptr);
+                out.write(Str { ptr: (*a).ptr, len });
+                return;
+            }
+        }
+    }
+    if len == 0 {
+        // SAFETY: guaranteed by the caller.
+        unsafe { out.write(Str { ptr: core::ptr::null(), len: 0 }) };
+        return;
+    }
+    let block = dovy_rt_alloc(16 + len + len.max(16), 8);
+    // SAFETY: `block` is a fresh allocation that holds the header and
+    // both texts.
+    unsafe {
+        block.cast::<Header>().write(Header { count: 1 | ATOMIC, info: core::ptr::null() });
+        let p = block.add(16);
+        core::ptr::copy_nonoverlapping(text.as_ptr(), p, text.len());
+        core::ptr::copy_nonoverlapping(more.as_ptr(), p.add(text.len()), more.len());
+        out.write(Str { ptr: p, len });
+    }
+}
+
 /// Counts bytes, then writes them: formatting needs no buffer of a fixed size.
 /// The texts joined in one new string.
 fn joined(parts: &[&[u8]]) -> Str {
