@@ -9,13 +9,19 @@
 //! dovy-cluster-manifest 1
 //! method OrderBook.place(order: Order) -> Int
 //! task t0(shard: Shard) -> Int
-//! type Order = value(item: String, quantity: Int)
+//! type Order = value(item: String, quantity: Int = default, urgent#7: Bool = default)
 //! type Status = enum(Open, Shipped(at: Int))
 //! ```
+//!
+//! Values cross machines in the wire format of chapter 29.3, field by
+//! field under ids: a field's `@Id` (written `name#id`), else one its name
+//! gives. A reader skips fields it does not know and gives a missing field
+//! its default (`= default`), so a type can change compatibly in one
+//! direction or both; an enum's variants are known by name.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{AdtKind, Hir, Ty};
+use crate::{AdtKind, Annotated, ExprKind, Hir, Lit, Ty};
 
 const HEADER: &str = "dovy-cluster-manifest 1";
 
@@ -89,10 +95,10 @@ fn shape_of(hir: &mut Hir, ty: Ty, shapes: &mut BTreeMap<String, String>) {
             // Taken before the fields, so that a recursive type ends.
             shapes.insert(name.clone(), String::new());
             let mut inner = Vec::new();
-            let mut field = |hir: &mut Hir, f: &crate::FieldDef| {
+            let mut field = |hir: &mut Hir, f: &crate::FieldDef, tag: &str, default: bool| {
                 let t = hir.subst(f.ty, &subst);
                 inner.push(t);
-                format!("{}: {}", f.name, hir.show(t))
+                format!("{}{tag}: {}{}", f.name, hir.show(t), if default { " = default" } else { "" })
             };
             let shape = if def.kind == AdtKind::Enum {
                 let variants: Vec<String> = def
@@ -102,14 +108,24 @@ fn shape_of(hir: &mut Hir, ty: Ty, shapes: &mut BTreeMap<String, String>) {
                         if v.fields.is_empty() {
                             v.name.clone()
                         } else {
-                            let fs: Vec<String> = v.fields.iter().map(|f| field(hir, f)).collect();
+                            let fs: Vec<String> = v.fields.iter().map(|f| field(hir, f, "", false)).collect();
                             format!("{}({})", v.name, fs.join(", "))
                         }
                     })
                     .collect();
                 format!("enum({})", variants.join(", "))
             } else {
-                let fs: Vec<String> = def.fields.iter().map(|f| field(hir, f)).collect();
+                let ctor = hir.funcs[def.ctor.0 as usize].params.clone();
+                let fs: Vec<String> = def
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        let tag = field_id(hir, id, i).map(|n| format!("#{n}")).unwrap_or_default();
+                        let default = ctor.iter().any(|p| p.name == f.name && p.default.is_some());
+                        field(hir, f, &tag, default)
+                    })
+                    .collect();
                 format!("value({})", fs.join(", "))
             };
             shapes.insert(name, shape);
@@ -118,6 +134,19 @@ fn shape_of(hir: &mut Hir, ty: Ty, shapes: &mut BTreeMap<String, String>) {
             }
         }
         _ => {}
+    }
+}
+
+/// The `@Id` written on field `index` of `adt`, if any.
+fn field_id(hir: &Hir, adt: crate::AdtId, index: usize) -> Option<i128> {
+    let u = hir
+        .annotations_on(Annotated::Field(adt, index))
+        .find(|u| hir.annotation_defs[u.ann.0 as usize].name == "Id")?;
+    let f = *u.args.first()?;
+    let body = hir.funcs[f.0 as usize].body.as_ref()?;
+    match &body.expr(body.root?).kind {
+        ExprKind::Lit(Lit::Int(n)) => Some(*n),
+        _ => None,
     }
 }
 
@@ -154,7 +183,7 @@ pub fn compare(old: &str, new: &str) -> Vec<String> {
             Some(after) if kind == "task" => out.push(format!(
                 "remote task `{name}` changed, from `{before}` to `{after}`: tasks are known by their place in the build, so mixed builds cannot run them; name the work with a published object"
             )),
-            Some(after) if kind == "type" => out.push(type_change(name, before, after)),
+            Some(after) if kind == "type" => out.extend(type_change(name, before, after)),
             Some(after) => out.push(format!(
                 "{kind} `{name}` changed, from `{before}` to `{after}`: incompatible both ways; add a new method, such as `{}V2`, instead",
                 name.rsplit('.').next().unwrap_or(name)
@@ -176,25 +205,94 @@ pub fn compare(old: &str, new: &str) -> Vec<String> {
     out
 }
 
-/// How a type's change breaks the exchange of its values.
-fn type_change(name: &str, before: &str, after: &str) -> String {
-    let variants = |s: &str| -> Option<Vec<String>> {
-        let inner = s.strip_prefix("enum(")?.strip_suffix(')')?;
-        Some(split_top(inner))
+/// How a type's change breaks the exchange of its values, in each
+/// direction; `None` when values still pass both ways.
+fn type_change(name: &str, before: &str, after: &str) -> Option<String> {
+    let old_to_new = readable(before, after);
+    let new_to_old = readable(after, before);
+    let line = match (old_to_new, new_to_old) {
+        (Ok(()), Ok(())) => return None,
+        (Ok(()), Err(why)) => format!(
+            "type `{name}` changed: old to new is compatible; new to old is not, since {why}: upgrade the readers first"
+        ),
+        (Err(why), Ok(())) => format!(
+            "type `{name}` changed: new to old is compatible; old to new is not, since {why}: upgrade the writers first"
+        ),
+        (Err(a), Err(b)) => format!(
+            "type `{name}` changed, from `{before}` to `{after}`: incompatible both ways: old to new, {a}; new to old, {b}"
+        ),
     };
-    if let (Some(b), Some(a)) = (variants(before), variants(after))
-        && a.len() > b.len()
-        && a[..b.len()] == b[..]
-    {
-        let added: Vec<String> = a[b.len()..].iter().map(|v| format!("`{v}`")).collect();
-        return format!(
-            "type `{name}` gained {}: old to new is compatible; new to old is not, since old nodes cannot read the new variants: upgrade the readers first",
-            added.join(", ")
-        );
+    Some(line)
+}
+
+/// Whether values written with shape `from` can be read with shape `to`:
+/// every field the reader needs is sent or has a default, fields both
+/// know have one type, and every variant sent is known to the reader.
+fn readable(from: &str, to: &str) -> Result<(), String> {
+    match (fields_of(from, "value("), fields_of(to, "value(")) {
+        (Some(sent), Some(read)) => return fields_readable(&sent, &read, ""),
+        (None, None) => {}
+        _ => return Err("one is a value and the other an enum".to_string()),
     }
-    format!(
-        "type `{name}` changed, from `{before}` to `{after}`: incompatible both ways, since values are sent field by field in declaration order"
-    )
+    let (Some(sent), Some(read)) = (fields_of(from, "enum("), fields_of(to, "enum(")) else {
+        return if from == to { Ok(()) } else { Err(format!("`{from}` is read as `{to}`")) };
+    };
+    let variant = |v: &str| -> (String, Vec<String>) {
+        match v.split_once('(') {
+            Some((n, rest)) => (n.trim().to_string(), split_top(rest.strip_suffix(')').unwrap_or(rest))),
+            None => (v.trim().to_string(), Vec::new()),
+        }
+    };
+    let read: BTreeMap<String, Vec<String>> = read.iter().map(|v| variant(v)).collect();
+    for v in &sent {
+        let (name, fields) = variant(v);
+        let Some(known) = read.get(&name) else {
+            return Err(format!("the reader does not know the variant `{name}`"));
+        };
+        fields_readable(&fields, known, &format!(" of `{name}`"))?;
+    }
+    Ok(())
+}
+
+/// The items of a shape `value(...)` or `enum(...)` with that prefix.
+fn fields_of(shape: &str, prefix: &str) -> Option<Vec<String>> {
+    Some(split_top(shape.strip_prefix(prefix)?.strip_suffix(')')?))
+}
+
+/// The fields of a value or variant, as written in the manifest, by their
+/// wire key (the `#id`, else the name): their type and whether they have a
+/// default.
+fn keyed(fields: &[String]) -> BTreeMap<String, (String, String, bool)> {
+    fields
+        .iter()
+        .filter_map(|f| {
+            let (head, rest) = f.split_once(": ")?;
+            let (ty, default) = match rest.strip_suffix(" = default") {
+                Some(t) => (t.to_string(), true),
+                None => (rest.to_string(), false),
+            };
+            let (name, key) = match head.split_once('#') {
+                Some((n, id)) => (n.to_string(), format!("#{id}")),
+                None => (head.to_string(), head.to_string()),
+            };
+            Some((key, (name, ty, default)))
+        })
+        .collect()
+}
+
+fn fields_readable(sent: &[String], read: &[String], of: &str) -> Result<(), String> {
+    let sent = keyed(sent);
+    for (key, (name, ty, default)) in keyed(read) {
+        match sent.get(&key) {
+            Some((_, t, _)) if *t != ty => {
+                return Err(format!("field `{name}`{of} is a `{t}` written and a `{ty}` read"));
+            }
+            Some(_) => {}
+            None if default => {}
+            None => return Err(format!("the reader needs field `{name}`{of}, which is not sent and has no default")),
+        }
+    }
+    Ok(())
 }
 
 /// The parts of `s` separated by commas outside parentheses and angle
@@ -230,9 +328,24 @@ mod tests {
         let found = compare(old, new);
         assert_eq!(found.len(), 4, "{found:#?}");
         assert!(found[0].starts_with("method `Book.total` is gone"));
-        assert!(found[1].starts_with("type `Order` changed"));
-        assert!(found[2].starts_with("type `Status` gained `Lost`"));
+        assert!(
+            found[1].starts_with("type `Order` changed: new to old is compatible; old to new is not"),
+            "{}",
+            found[1]
+        );
+        assert!(
+            found[2].starts_with("type `Status` changed: old to new is compatible; new to old is not"),
+            "{}",
+            found[2]
+        );
         assert!(found[3].starts_with("method `Book.count` is new"));
         assert!(compare(old, old).is_empty());
+        // A field with a default, a renamed field under a fixed id, and a
+        // field the reader skips: compatible both ways.
+        let a = "dovy-cluster-manifest 1\ntype Order = value(item: String, urgent#7: Bool = default, gone: Int = default)\n";
+        let b = "dovy-cluster-manifest 1\ntype Order = value(item: String, rush#7: Bool = default, note: String = default)\n";
+        assert!(compare(a, b).is_empty(), "{:#?}", compare(a, b));
+        let c = "dovy-cluster-manifest 1\ntype Order = value(item: Int)\n";
+        assert!(compare(a, c)[0].contains("incompatible both ways"), "{:#?}", compare(a, c));
     }
 }

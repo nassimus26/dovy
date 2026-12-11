@@ -72,7 +72,8 @@ fn manifests_compare_two_builds() {
     assert_eq!(lines.len(), 4, "{report}");
     assert!(lines[0].starts_with("method `Book.total` is gone in the new build"), "{report}");
     assert!(lines[1].starts_with("type `Order` changed"), "{report}");
-    assert!(lines[2].starts_with("type `Status` gained `Lost`: old to new is compatible"), "{report}");
+    assert!(lines[1].contains("old to new is not, since the reader needs field `rush`"), "{report}");
+    assert!(lines[2].starts_with("type `Status` changed: old to new is compatible"), "{report}");
     assert!(lines[3].starts_with("method `Book.count` is new"), "{report}");
 
     let out = dovy(dir, &["cluster", "check", "old.dovy", "old.manifest"]);
@@ -133,7 +134,8 @@ fun main(args: List<String>) {
 "#;
 
 /// Two builds of one program in a cluster: a call between them goes
-/// through only if they agree on its method and the values it sends.
+/// through only if they agree on its method and on the fields both know
+/// of the values it sends; a field one lacks is skipped or defaulted.
 #[test]
 fn builds_that_disagree_refuse_calls() {
     let tmp = tempfile::tempdir().unwrap();
@@ -148,7 +150,15 @@ fn builds_that_disagree_refuse_calls() {
         ),
     )
     .unwrap();
-    for name in ["server", "same", "changed"] {
+    std::fs::write(
+        dir.join("clash.dovy"),
+        CLIENT
+            .replace("value Order(item: String, quantity: Int)", "value Order(item: String, quantity: String)")
+            .replace("Order(\"pen\", 2)", "Order(\"pen\", \"2\")")
+            .replace("placed += order.quantity", "placed += 1"),
+    )
+    .unwrap();
+    for name in ["server", "same", "changed", "clash"] {
         let out = dovy(dir, &["build", &format!("{name}.dovy")]);
         assert!(out.status.success(), "{}", text(&out.stderr));
     }
@@ -176,8 +186,11 @@ fn builds_that_disagree_refuse_calls() {
     };
     let same = run("same");
     let changed = run("changed");
+    let clash = run("clash");
     std::fs::write(&stop_file, "").unwrap();
     let _ = server.wait();
     assert_eq!(same, "placed 2\n");
-    assert_eq!(changed, "true: `Order` has another shape in the other build\n");
+    // A field with a default is filled in by the reader: the builds agree.
+    assert_eq!(changed, "placed 4\n");
+    assert_eq!(clash, "true: `Order`: field `quantity` is a `Int` in the other build and a `String` here\n");
 }

@@ -1009,8 +1009,8 @@ pub value Endpoint<A, R>(pub name: String)
 // fails the call, not the node.
 pub fun serve<A, R>(on: Cluster, endpoint: Endpoint<A, R>, run: shared (A) -> R): Unit {
     on.handle(endpoint.name) { r ->
-        match binary.decode<A>(r.payload) {
-            Ok(arg) -> Ok(binary.encode(run(arg)))
+        match binary.decodeWire<A>(r.payload) {
+            Ok(arg) -> Ok(binary.encodeWire(run(arg)))
             Err(e) -> Err("incompatible: ${e.reason}")
         }
     }
@@ -1018,8 +1018,8 @@ pub fun serve<A, R>(on: Cluster, endpoint: Endpoint<A, R>, run: shared (A) -> R)
 
 // Calls `endpoint` on `node`, parking until the reply.
 pub fun request<A, R>(on: Cluster, node: Node, endpoint: Endpoint<A, R>, arg: A, limit: Duration? = null): Result<R, RemoteError> {
-    let reply = on.call(node, endpoint.name, binary.encode(arg), limit)?
-    return match binary.decode<R>(reply) {
+    let reply = on.call(node, endpoint.name, binary.encodeWire(arg), limit)?
+    return match binary.decodeWire<R>(reply) {
         Ok(r) -> Ok(r)
         Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, node, e.reason))
     }

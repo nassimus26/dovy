@@ -53,18 +53,109 @@ internal fun disagreement(theirs: String, entry: String): String {
             let name = line.split(" = ")[0]
             let other = others.find { it.startsWith("$name = ") }
             if other != null and other != line {
-                return "`${name.drop(5)}` has another shape in the other build"
+                let why = shapeClash(line.split(" = ").drop(1).join(" = "), other.split(" = ").drop(1).join(" = "))
+                if why != "" {
+                    return "`${name.drop(5)}`: $why"
+                }
             }
         }
     }
     return ""
 }
 
-// One argument or result in the binary format of 29.3.
-pub fun encodeArg<A>(x: A): Bytes = binary.encode(x)
+// What makes two shapes of one type unable to exchange values in the wire
+// format, "" when nothing does: fields are matched by id, so only a field
+// both know with two types, or a value read as an enum, is a clash. A
+// field one side lacks is skipped or given its default by the reader,
+// which refuses the value as `Incompatible` when it has none.
+fun shapeClash(mine: String, theirs: String): String {
+    if mine.startsWith("value(") != theirs.startsWith("value(") {
+        return "a value on one side and an enum on the other"
+    }
+    if mine.startsWith("value(") {
+        return fieldClash(splitTop(mine.drop(6).dropLast(1)), splitTop(theirs.drop(6).dropLast(1)), "")
+    }
+    if not mine.startsWith("enum(") {
+        return if mine == theirs { "" } else { "another shape in the other build" }
+    }
+    var others = Map<String, String>()
+    for v in splitTop(theirs.drop(5).dropLast(1)) {
+        others[v.split("(")[0]] = v
+    }
+    for v in splitTop(mine.drop(5).dropLast(1)) {
+        let vname = v.split("(")[0]
+        let o = others[vname] ?? continue
+        let why = fieldClash(variantFields(v), variantFields(o), " of `$vname`")
+        if why != "" {
+            return why
+        }
+    }
+    return ""
+}
+
+fun variantFields(v: String): List<String> {
+    let parts = v.split("(")
+    if parts.count < 2 {
+        return []
+    }
+    return splitTop(parts.drop(1).join("(").dropLast(1))
+}
+
+// A field both sides know, by its `#id` or name, with two types.
+fun fieldClash(mine: List<String>, theirs: List<String>, of: String): String {
+    var types = Map<String, String>()
+    for f in theirs {
+        types[fieldKey(f)] = fieldType(f)
+    }
+    for f in mine {
+        let t = types[fieldKey(f)] ?? continue
+        if t != fieldType(f) {
+            return "field `${f.split(": ")[0].split("#")[0]}`$of is a `${t}` in the other build and a `${fieldType(f)}` here"
+        }
+    }
+    return ""
+}
+
+fun fieldKey(f: String): String {
+    let head = f.split(": ")[0]
+    let parts = head.split("#")
+    return if parts.count > 1 { "#${parts[1]}" } else { head }
+}
+
+fun fieldType(f: String): String {
+    let t = f.split(": ").drop(1).join(": ")
+    return if t.endsWith(" = default") { t.dropLast(10) } else { t }
+}
+
+// The parts of `s` between commas outside brackets.
+fun splitTop(s: String): List<String> {
+    var out = List<String>()
+    var depth = 0
+    var part = ""
+    for c in s.chars() {
+        if c == '(' or c == '<' or c == '[' {
+            depth += 1
+        } else if c == ')' or c == '>' or c == ']' {
+            depth -= 1
+        }
+        if c == ',' and depth == 0 {
+            out.add(part.trim())
+            part = ""
+        } else {
+            part = part + "$c"
+        }
+    }
+    if part.trim() != "" {
+        out.add(part.trim())
+    }
+    return out
+}
+
+// One argument or result in the wire format of 29.3, with field ids.
+pub fun encodeArg<A>(x: A): Bytes = binary.encodeWire(x)
 
 // The argument or result `b` holds, or why the builds disagree.
-pub fun decodeArg<A>(b: Bytes): Result<A, String> = match binary.decode<A>(b) {
+pub fun decodeArg<A>(b: Bytes): Result<A, String> = match binary.decodeWire<A>(b) {
     Ok(x) -> Ok(x)
     Err(e) -> Err("incompatible: ${e.reason}")
 }
@@ -74,7 +165,7 @@ pub fun decodeArg<A>(b: Bytes): Result<A, String> = match binary.decode<A>(b) {
 pub fun invokeRemote<T, R>(remote: Remote<T>, method: String, args: List<Bytes>): Result<R, RemoteError> {
     remote.on.agrees(remote.node, "method ${T.name}.$method(")?
     let reply = remote.on.call(remote.node, "obj:${remote.name}", binary.encode(RemoteCallMsg(method, args)))?
-    return match binary.decode<R>(reply) {
+    return match binary.decodeWire<R>(reply) {
         Ok(r) -> Ok(r)
         Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, remote.node, e.reason))
     }
@@ -181,7 +272,7 @@ fun sendTask(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<B
 // until its value comes back. `on.run(node) { ... }` comes here.
 pub fun runRemote<R>(on: Cluster, node: Node, task: String, args: List<Bytes>): Result<R, RemoteError> {
     let reply = sendTask(on, node, task, args)?
-    return match binary.decode<R>(reply) {
+    return match binary.decodeWire<R>(reply) {
         Ok(r) -> Ok(r)
         Err(e) -> Err(RemoteError(RemoteErrorKind.Incompatible, node, e.reason))
     }
