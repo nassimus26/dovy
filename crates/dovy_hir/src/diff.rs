@@ -94,6 +94,11 @@ struct Writer<'a> {
     vars: Vec<String>,
     locals: HashMap<String, Operand>,
     next: usize,
+    /// Inside a branch of an `if`: temporaries are declared before the
+    /// forward pass (in `hoisted`) and assigned where they are computed,
+    /// so the pullback can read them.
+    depth: usize,
+    hoisted: Vec<String>,
 }
 
 type Fail = (TextRange, String);
@@ -102,9 +107,94 @@ impl Writer<'_> {
     fn temp(&mut self, value: String) -> String {
         self.next += 1;
         let t = format!("__t{}", self.next);
-        self.forward.push(format!("let {t} = {value}"));
+        self.bind(&t, "0.0", value);
         self.vars.push(t.clone());
         t
+    }
+
+    /// `let name = value`, or, inside a branch, an assignment to a
+    /// variable declared before the forward pass with `initial`.
+    fn bind(&mut self, name: &str, initial: &str, value: String) {
+        if self.depth == 0 {
+            self.forward.push(format!("let {name} = {value}"));
+        } else {
+            self.hoisted.push(format!("var {name} = {initial}"));
+            self.forward.push(format!("{name} = {value}"));
+        }
+    }
+
+    /// The text of a condition, its names replaced by the values they
+    /// stand for in the forward pass.
+    fn condition(&self, e: &SyntaxNode) -> Result<String, Fail> {
+        let base = usize::from(e.text_range().start());
+        let mut text = e.text().to_string();
+        let mut names: Vec<(TextRange, String)> = Vec::new();
+        for n in e.descendants().filter(|n| n.kind() == SyntaxKind::PATH_EXPR) {
+            let name = n.text().to_string().trim().to_string();
+            match self.locals.get(&name) {
+                Some(op) => names.push((n.text_range(), format!("({})", op.text()))),
+                None => {
+                    return Err((n.text_range(), format!("`{name}` is not a parameter or a `let` of this function")));
+                }
+            }
+        }
+        for (r, with) in names.iter().rev() {
+            text.replace_range(usize::from(r.start()) - base..usize::from(r.end()) - base, with);
+        }
+        Ok(text)
+    }
+
+    /// `if cond { a } else { b }`: the branch taken is kept in the forward
+    /// pass, and the pullback goes back through that branch only.
+    fn branch(&mut self, e: &SyntaxNode) -> Result<Operand, Fail> {
+        use SyntaxKind::*;
+        let mut kids = e.children();
+        let (Some(cond), Some(then)) = (kids.next(), kids.next()) else {
+            return Err((e.text_range(), "an `if` without a condition and a block".into()));
+        };
+        let Some(other) = e.children().find(|c| c.kind() == ELSE_BRANCH).and_then(|b| b.children().next()) else {
+            return Err((e.text_range(), "an `if` used as a value needs an `else`".into()));
+        };
+        let cond = self.condition(&cond)?;
+        self.next += 1;
+        let c = format!("__c{}", self.next);
+        self.bind(&c, "false", cond);
+        let r = format!("__t{}", self.next);
+        self.hoisted.push(format!("var {r} = 0.0"));
+        self.vars.push(r.clone());
+        let saved = std::mem::take(&mut self.backward);
+        self.depth += 1;
+        self.forward.push(format!("if {c} {{"));
+        let a = self.arm(&then)?;
+        self.forward.push(format!("{r} = {}", a.text()));
+        self.add(&a, Self::adj(&r));
+        let then_back = std::mem::take(&mut self.backward);
+        self.forward.push("} else {".into());
+        let b = if other.kind() == IF_EXPR { self.expr(&other)? } else { self.arm(&other)? };
+        self.forward.push(format!("{r} = {}", b.text()));
+        self.add(&b, Self::adj(&r));
+        let else_back = std::mem::take(&mut self.backward);
+        self.forward.push("}".into());
+        self.depth -= 1;
+        self.backward = saved;
+        let rev = |v: Vec<String>| v.into_iter().rev().collect::<Vec<_>>().join("\n");
+        self.backward.push(format!("if {c} {{\n{}\n}} else {{\n{}\n}}", rev(then_back), rev(else_back)));
+        Ok(Operand::Var(r))
+    }
+
+    /// The value of a block that is one expression.
+    fn arm(&mut self, block: &SyntaxNode) -> Result<Operand, Fail> {
+        let stmts: Vec<SyntaxNode> = block.children().collect();
+        match stmts.as_slice() {
+            [st] if st.kind() == SyntaxKind::EXPR_STMT => match st.children().next() {
+                Some(e) => self.expr(&e),
+                None => Err((st.text_range(), "an empty branch".into())),
+            },
+            _ => Err((
+                block.text_range(),
+                "a branch of an `if` in a @Differentiable function must be one expression yet".into(),
+            )),
+        }
     }
 
     fn adj(v: &str) -> String {
@@ -207,6 +297,7 @@ impl Writer<'_> {
                 Ok(Operand::Var(r))
             }
             CALL_EXPR => self.call(e),
+            IF_EXPR => self.branch(e),
             _ => fail("use this kind of expression"),
         }
     }
@@ -233,7 +324,22 @@ impl Writer<'_> {
             self.next += 1;
             let (t, pb) = (format!("__t{}", self.next), format!("__pb{}", self.next));
             let list = ops.iter().map(|o| o.text().to_string()).collect::<Vec<_>>().join(", ");
-            self.forward.push(format!("let ({t}, {pb}) = {path}__vjp({list})"));
+            if self.depth == 0 {
+                self.forward.push(format!("let ({t}, {pb}) = {path}__vjp({list})"));
+            } else {
+                let n = sig.params.len();
+                let (ty, zero) = if n == 1 {
+                    ("f64".to_string(), "0.0".to_string())
+                } else {
+                    (format!("({})", vec!["f64"; n].join(", ")), format!("({})", vec!["0.0"; n].join(", ")))
+                };
+                let whole = format!("__r{}", self.next);
+                self.hoisted.push(format!("var {t} = 0.0"));
+                self.hoisted.push(format!("var {pb}: (f64) -> {ty} = {{ __s: f64 -> {zero} }}"));
+                self.forward.push(format!("let {whole} = {path}__vjp({list})"));
+                self.forward.push(format!("{t} = {whole}.0"));
+                self.forward.push(format!("{pb} = {whole}.1"));
+            }
             self.vars.push(t.clone());
             // Written reversed: the adjoints added, after the pullback's call.
             let g = format!("__g{}", self.next);
@@ -302,6 +408,8 @@ fn derivatives(f: &SyntaxNode, sigs: &HashMap<String, Signature>) -> Result<Stri
         vars: Vec::new(),
         locals: params.iter().map(|(p, _)| (p.clone(), Operand::Var(p.clone()))).collect(),
         next: 0,
+        depth: 0,
+        hoisted: Vec::new(),
     };
     let body = f.children().find(|c| c.kind() == FUN_BODY).ok_or((range, format!("`{name}` has no body")))?;
     let result = match body.children().next() {
@@ -362,7 +470,7 @@ fn derivatives(f: &SyntaxNode, sigs: &HashMap<String, Signature>) -> Result<Stri
         if params.len() == 1 { "f64".to_string() } else { format!("({})", vec!["f64"; params.len()].join(", ")) };
     let mut out = String::new();
     writeln!(out, "\n{vis} fun {name}__vjp({sig}): (f64, (f64) -> {grads_ty}) {{").unwrap();
-    for l in &w.forward {
+    for l in w.hoisted.iter().chain(&w.forward) {
         writeln!(out, "    {l}").unwrap();
     }
     writeln!(out, "    return ({}, {{ __seed: f64 ->", result.text()).unwrap();
