@@ -181,6 +181,11 @@ fun main() {
             <button type="button" data-metric="seconds" aria-pressed="true">Time</button>
             <button type="button" data-metric="mib" aria-pressed="false">Peak memory</button>
           </div>
+          <div class="seg" role="radiogroup" aria-label="Programs">
+            <button type="button" data-group="all" aria-pressed="true">All programs</button>
+            <button type="button" data-group="apps" aria-pressed="false">App-shaped</button>
+            <button type="button" data-group="kernels" aria-pressed="false">Kernels</button>
+          </div>
           <div class="seg" role="radiogroup" aria-label="View">
             <button type="button" data-view="overall" aria-pressed="true">Overall</button>
             <button type="button" data-view="bench" aria-pressed="false">Per program</button>

@@ -19,7 +19,7 @@
   --wip: #c27a00;
   --plan: #6a4ce2;
   /* Chart series, in their validated order. */
-  --s-C: #257de0; --s-Rust: #f47230; --s-Go: #00b894; --s-Java: #f2a600;
+  --s-C: #257de0; --s-Rust: #f47230; --s-Go: #00b894; --s-Java: #f2a600; --s-CSharp: #9c5a2c;
   --s-JavaScript: #ee7fac; --s-PHP: #008a17; --s-Python: #6a4ce2;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
@@ -38,7 +38,7 @@
     --done: #3bc45a;
     --wip: #f0a630;
     --plan: #9887ef;
-    --s-C: #338ced; --s-Rust: #e76624; --s-Go: #00a888; --s-Java: #d28e05;
+    --s-C: #338ced; --s-Rust: #e76624; --s-Go: #00a888; --s-Java: #d28e05; --s-CSharp: #c98a5a;
     --s-JavaScript: #e24d8b; --s-PHP: #0aac23; --s-Python: #9887ef;
   }
 :root[data-theme="light"] {
@@ -60,7 +60,7 @@
   --wip: #c27a00;
   --plan: #6a4ce2;
   /* Chart series, in their validated order. */
-  --s-C: #257de0; --s-Rust: #f47230; --s-Go: #00b894; --s-Java: #f2a600;
+  --s-C: #257de0; --s-Rust: #f47230; --s-Go: #00b894; --s-Java: #f2a600; --s-CSharp: #9c5a2c;
   --s-JavaScript: #ee7fac; --s-PHP: #008a17; --s-Python: #6a4ce2;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
