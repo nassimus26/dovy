@@ -4,6 +4,9 @@
 // Constraints, sequences, views, RETURNING and ON CONFLICT
 // (db/docs/sql-reference.md), with PostgreSQL's error codes.
 
+import dovydb.*
+import crypto
+
 test "not null, defaults and checks" {
     let db = open("constraints")
     let s = Session(db)
@@ -216,5 +219,107 @@ test "a parent row cannot be deleted while a transaction inserts a child pointin
     ok(a, "commit")
     assert await other == "23503"
     assert q(a, "select count(*) from parents") == ["1"]
+    db.close()
+}
+
+test "alter table adds and drops constraints, checking the rows there" {
+    let db = open("alter")
+    let s = Session(db)
+    ok(s, "create table people (id int, email text, age int)")
+    ok(s, "insert into people values (1, 'a@x', 30), (2, 'b@x', null), (3, 'a@x', 40)")
+    assert code(s, "alter table people add constraint email_key unique (email)") == "23505"
+    assert code(s, "alter table people alter column age set not null") == "23502"
+    assert code(s, "alter table people add check (age > 35)") == "23514"
+    ok(s, "update people set email = 'c@x' where id = 3")
+    ok(s, "alter table people add primary key (id), add constraint email_key unique (email), add check (age > 0)")
+    assert code(s, "insert into people values (1, 'd@x', 5)") == "23505"
+    assert code(s, "insert into people values (4, 'a@x', 5)") == "23505"
+    assert code(s, "insert into people values (4, 'd@x', -5)") == "23514"
+    assert code(s, "alter table people add constraint email_key unique (age)") == "42710"
+    ok(s, "alter table people alter column age set default 18")
+    ok(s, "insert into people (id, email) values (5, 'e@x')")
+    assert q(s, "select age from people where id = 5") == ["18"]
+    ok(s, "alter table people alter column age drop default")
+    ok(s, "insert into people (id, email) values (6, 'f@x')")
+    assert q(s, "select age from people where id = 6") == ["null"]
+    ok(s, "create table posts (id int primary key, author int references people)")
+    ok(s, "insert into posts values (1, 1)")
+    assert code(s, "alter table people drop constraint people_pkey") == "2BP01"
+    ok(s, "alter table posts drop constraint posts_author_fkey")
+    ok(s, "alter table people drop constraint people_pkey, drop constraint email_key")
+    ok(s, "insert into people values (1, 'a@x', 1)")
+    assert code(s, "alter table people drop constraint nope") == "42704"
+    assert code(s, "alter table posts add foreign key (author) references people (id)") == "42830"
+    db.close()
+}
+
+test "unique constraints on encrypted columns use tokens" {
+    let dir = ".dovy-build/sql-test-unique-encrypted-${__wallNanos()}"
+    let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
+    let db = match Database.open(dir, Options(encryption = Encryption([master], files = false))) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+    let s = Session(db)
+    ok(s, "create table cards (id int primary key, pan text encrypted deterministic unique, note text) with (encrypted = true)")
+    ok(s, "insert into cards values (1, '4111', 'a'), (2, '4242', 'b')")
+    assert code(s, "insert into cards values (3, '4111', 'c')") == "23505"
+    assert code(s, "insert into cards values (2, '5555', 'c')") == "23505"
+    assert q(s, "insert into cards values (3, '4111', 'c') on conflict (pan) do update set note = 'again' returning id, note") == ["1|again"]
+    ok(s, "create table owners (card int references cards, name text)")
+    ok(s, "insert into owners values (2, 'ada')")
+    assert code(s, "insert into owners values (9, 'bo')") == "23503"
+    // No key holds a card number in plain.
+    let raw = db.beginTxn(Isolation.ReadCommitted)
+    let prefix = "U/constraints:cards/cards_pan_key/".bytes()
+    var tokens = 0
+    for (k, _) in raw.kvScan(prefix, after(prefix)).ok() ?? [] {
+        // A 16-byte token, not the length-prefixed value.
+        assert k.count == prefix.count + 16
+        tokens += 1
+    }
+    assert tokens == 2
+    raw.txnRollback()
+    assert code(s, "create table bad (id int, pan text encrypted unique)") == "0A000"
+    db.close()
+}
+
+test "deferrable foreign keys are checked at commit" {
+    let db = open("deferred")
+    let s = Session(db)
+    ok(s, "create table nodes (id int primary key, next int references nodes deferrable initially deferred)")
+    ok(s, "create table edges (id int primary key, node int references nodes deferrable)")
+    // A cycle written in either order.
+    ok(s, "begin")
+    ok(s, "insert into nodes values (1, 2)")
+    ok(s, "insert into nodes values (2, 1)")
+    ok(s, "commit")
+    assert q(s, "select count(*) from nodes") == ["2"]
+    // Still missing at commit: the transaction rolls back.
+    ok(s, "begin")
+    ok(s, "insert into nodes values (3, 9)")
+    assert code(s, "commit") == "23503"
+    assert q(s, "select count(*) from nodes") == ["2"]
+    // Initially immediate, deferred by set constraints.
+    assert code(s, "insert into edges values (1, 7)") == "23503"
+    ok(s, "begin")
+    ok(s, "set constraints edges_node_fkey deferred")
+    ok(s, "insert into edges values (1, 7)")
+    ok(s, "insert into nodes values (7, 1)")
+    ok(s, "commit")
+    // A parent removed and put back in one transaction.
+    ok(s, "begin")
+    ok(s, "set constraints all deferred")
+    ok(s, "delete from nodes where id = 7")
+    ok(s, "insert into nodes values (7, 2)")
+    ok(s, "commit")
+    // set constraints immediate checks what was deferred so far.
+    ok(s, "begin")
+    ok(s, "insert into nodes values (4, 8)")
+    assert code(s, "set constraints all immediate") == "23503"
+    ok(s, "rollback")
+    // Outside a block, a deferred key is checked at the statement's end.
+    assert code(s, "insert into nodes values (5, 6)") == "23503"
+    ok(s, "insert into nodes values (5, 5)")
     db.close()
 }
