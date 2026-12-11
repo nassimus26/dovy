@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Performance · Dovy documentation</title>
-<meta name="description" content="Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This page is about m…">
+<meta name="description" content="Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This guide is about…">
 <link rel="canonical" href="https://dovy.cc/docs/18-performance.html">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Performance">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Performance · Dovy documentation">
-<meta property="og:description" content="Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This page is about m…">
+<meta property="og:description" content="Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This guide is about…">
 <meta property="og:url" content="https://dovy.cc/docs/18-performance.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -21,7 +21,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Performance",
-  "description": "Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This page is about m…",
+  "description": "Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This guide is about…",
   "url": "https://dovy.cc/docs/18-performance.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -100,40 +100,195 @@
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
 <h1>Performance</h1>
-<p class="hero-lead">Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This page is about making your own programs fast. The <a href="https://dovy.cc/#benchmarks">benchmarks</a> show the measured results.</p>
+<p class="hero-lead">Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%. This guide is about making your own programs fast: how to measure, what the compiler does for you, what it tells you, the costs to know, and the traps to avoid. The <a href="https://dovy.cc/#benchmarks">benchmarks</a> show the measured results.</p>
 </header>
-<h2 id="dev-and-release-builds">Dev and release builds</h2>
+<p>The timings on this page were measured on a 4-core cloud container, with release builds; the programs themselves are part of the compiler's test suite and print what is shown.</p>
+<h2 id="measure-first-and-measure-release-builds">Measure first, and measure release builds</h2>
 <div class="table"><table>
 <tr><th>Build</th><th>Command</th><th>Backend</th><th>For</th></tr>
 <tr><td>---|---|---|---</td></tr>
-<tr><td>Dev</td><td><code>dovy build</code>, <code>dovy run</code></td><td>Cranelift</td><td>Fast compiles, full debug information</td></tr>
+<tr><td>Dev</td><td><code>dovy build</code>, <code>dovy run</code></td><td>Cranelift</td><td>Fast compiles, full debug information, extra checks</td></tr>
 <tr><td>Release</td><td><code>dovy build --release</code></td><td>LLVM</td><td>Speed: inlining, vectorization, link-time optimization</td></tr>
 </table></div>
-<p>Always measure release builds: <code>dovy build --release app.dovy -o app</code> then <code>time ./app</code>.</p>
-<h2 id="tools-for-speed">Tools for speed</h2>
+<p>A dev build can be ten times slower than a release build, so never time one. Build once, then time the binary, so the compile time is not counted:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release app.dovy -o app
+time ./app &lt; typical-input.txt</code></pre></div>
+<p>Run it a few times and take the best: the first run pays for a cold disk cache. Compare against <code>DOVY_THREADS=1</code> to see how much parallelism helps, and measure with the input sizes production sees, since a quadratic algorithm hides behind small inputs.</p>
+<h2 id="what-the-optimizer-did-explain">What the optimizer did: <code>--explain</code></h2>
+<p><code>--explain</code> writes, by source line, what the optimizer did and what it left: calls inlined, loops vectorized, and the checks, reference-count operations and allocations left inside loops, each with the reason.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun saxpy(a: f32, x: List&lt;f32&gt;, y: List&lt;f32&gt;): List&lt;f32&gt; {
+    var out = y
+    for i in 0..&lt;x.count {
+        out[i] = a * x[i] + out[i]
+    }
+    return out
+}
+
+fun sumSquares(xs: List&lt;Int&gt;): Int {
+    var sum = 0
+    for x in xs {
+        sum += x * x
+    }
+    return sum
+}
+
+fun main() {
+    var x: List&lt;f32&gt; = []
+    var n: List&lt;Int&gt; = []
+    for i in 0..&lt;1024 {
+        x.add(f32(i))
+        n.add(i)
+    }
+    print(saxpy(2.0, x, x)[10])
+    print(sumSquares(n))
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release --explain saxpy.dovy -o saxpy
+What the optimizer did to `f2`, by source line (chapter 27.3).
+5 calls inlined, 3 loops or blocks vectorized.
+Left in loops: 5 checks, 0 reference-count operations, 2 allocations.
+
+f2.dovy:4  in saxpy
+    left in a loop: index check
+f2.dovy:11  in sumSquares
+    left in a loop: overflow check
+f2.dovy:12  in sumSquares
+    left in a loop: overflow check
+f2.dovy:21  in main
+    inlined `List.add&lt;f32&gt;` into `main`
+    left in a loop: list growth, which may allocate (in `List.add&lt;f32&gt;`)
+    left in a loop: overflow check (in `List.add&lt;f32&gt;`)
+f2.dovy:22  in main
+    inlined `List.add&lt;Int&gt;` into `main`
+    left in a loop: list growth, which may allocate (in `List.add&lt;Int&gt;`)
+    left in a loop: overflow check (in `List.add&lt;Int&gt;`)
+f2.dovy:24  in main
+    inlined `saxpy` into `main`
+    inlined `List.get&lt;f32&gt;` into `main`
+f2.dovy:25  in main
+    inlined `sumSquares` into `main`
+(no source line)  in main
+    vectorized: vectorized loop (vectorization width: 4, interleaved count: 1)
+    vectorized: vectorized loop (vectorization width: 4, interleaved count: 2)
+    vectorized: vectorized loop (vectorization width: 2, interleaved count: 2)</code></pre></div>
+<p>Reading it:</p>
+<ul>
+<li><strong>Vectorized</strong> loops process 2 to 8 elements per instruction. The <code>saxpy</code> loop and the integer sum of squares were vectorized.</li>
+<li><strong>Left in a loop: overflow check</strong> is the price of integer overflow failing instead of wrapping. In sums, the compiler checks a block of elements at once, so the loop still vectorizes; in other loops it costs a compare and a branch.</li>
+<li><strong>Left in a loop: index check</strong> means the compiler could not prove <code>out[i]</code> is in range. Loops over <code>0..&lt;x.count</code> where only <code>x</code> is indexed are proven; here <code>out</code> is another list, so its index stays checked.</li>
+<li><strong>List growth, which may allocate</strong> in a building loop is expected; it is amortized, each list doubling when full.</li>
+<li>A floating-point sum (<code>sum += a[i] * b[i]</code> over <code>f64</code>) is <strong>not</strong> vectorized: floats must be added in the order written, or the result changes. Use <code>Simd&lt;f64, N&gt;</code> lanes (<a href="13-ai-and-numbers.html">AI and numbers</a>) when you accept a different rounding.</li>
+</ul>
+<h2 id="the-other-build-options">The other build options</h2>
 <div class="table"><table>
 <tr><th>Option</th><th>What it does</th></tr>
 <tr><td>---|---</td></tr>
 <tr><td><code>--cpu native</code></td><td>Uses every instruction of this machine; <code>x86-64-v3</code>, <code>armv9</code>, <code>apple-m1</code> and others name a baseline for the machines you ship to</td></tr>
 <tr><td><code>--pgo record</code>, then <code>--pgo &lt;dir&gt;</code></td><td>Profile-guided optimization: build a program that records a profile as it runs, then build with that profile</td></tr>
-<tr><td><code>--explain</code></td><td>Writes, line by line, what the optimizer did (inlining, vectorization, unrolling) and why it did not</td></tr>
 <tr><td><code>--size-report</code></td><td>Lists what the binary contains, by package and function, and what made each part reachable</td></tr>
 <tr><td><code>--timings</code></td><td>Says how long each phase of the build took</td></tr>
 </table></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">dovy build --release --pgo record app.dovy      # the program writes its profile into app.pgo/
 ./app &lt; typical-input.txt
 dovy build --release --pgo app.pgo app.dovy</code></pre></div>
+<p>PGO helps most where the hot paths depend on the data (parsers, interpreters, routers), by laying out and inlining for the paths the profile saw. <code>--cpu native</code> helps numeric loops most, by letting them use AVX2 or AVX-512; do not use it for binaries you ship to other machines.</p>
+<h2 id="costs-to-know">Costs to know</h2>
+<div class="table"><table>
+<tr><th>Operation</th><th>Cost</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td>A <code>value</code> (struct)</td><td>Inline: no allocation, copied by value. Building a list of 10,000 small values and summing a field took 1 to 2 ms here, against 8 to 13 ms for the same with <code>class</code> instances, which are each allocated and counted</td></tr>
+<tr><td><code>List</code>, <code>Map</code>, <code>Set</code> passed or assigned</td><td>Free until one side changes it (copy on write); then one copy</td></tr>
+<tr><td>A class instance</td><td>One allocation and a reference count; counts are removed where ownership does not change</td></tr>
+<tr><td><code>s += x</code> on a <code>String</code></td><td><strong>Copies the whole string</strong>: see the trap below</td></tr>
+<tr><td>A function call</td><td>Usually inlined in release builds; a call through <code>any Trait</code> is an indirect call</td></tr>
+<tr><td>A fiber (<code>async</code>)</td><td>About a microsecond to start; parking and waking a few microseconds</td></tr>
+<tr><td>A <code>Channel</code> send or receive that does not wait</td><td>About 20 ns; 65 ns per item between two fibers (<a href="21-producer-consumer.html#performance">Producers and consumers</a>)</td></tr>
+<tr><td>An object lock (<code>shared class</code> method)</td><td>An uncontended atomic operation; contended, a park</td></tr>
+<tr><td>Integer overflow and index checks</td><td>A compare and a branch each, often hoisted or vectorized away</td></tr>
+</table></div>
+<h2 id="trap-building-strings-with">Trap: building strings with <code>+=</code></h2>
+<p>Strings are immutable values, and <code>s += x</code> makes a new string with a copy of <code>s</code>. In a loop, that copies the growing string on every step: time grows with the square of the length. Appending 200,000 short parts took <strong>32 seconds</strong> with <code>+=</code>, and <strong>8 milliseconds</strong> with a <code>StringBuilder</code>, which grows one buffer in place. Use a builder, or collect the parts in a list and <code>join</code> them once:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Row(id: Int, name: String, total: Int)
+
+// Builds a CSV report in one buffer: each append adds to the end, so the
+// whole report costs one pass, however many rows it has.
+fun report(rows: List&lt;Row&gt;): String {
+    let out = StringBuilder()
+    _ = out.append("id,name,total\n")
+    for r in rows {
+        _ = out.append("${r.id},${r.name},${r.total}\n")
+    }
+    return out.build()
+}
+
+fun main() {
+    var rows: List&lt;Row&gt; = []
+    for i in 1..50000 {
+        rows.add(Row(i, "customer$i", i * 3 % 1000))
+    }
+    let csv = report(rows)
+    print("${csv.byteCount} bytes")
+    print(csv.split("\n").take(3))
+    // A list of parts and one join is the other linear way.
+    let names = rows.take(5).map { it.name }
+    print(names.join(";"))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+1172302 bytes
+[id,name,total, 1,customer1,3, 2,customer2,6]
+customer1;customer2;customer3;customer4;customer5</div></div>
+<p>A few <code>+=</code> on short strings are fine; the trap is a loop whose string keeps growing. An in-place append for strings that only one variable holds is on the compiler's list, after which <code>+=</code> in a loop will be linear too.</p>
+<h2 id="using-every-core">Using every core</h2>
+<p><code>parMap</code> spreads independent work over the cores. Counting the primes below 4,000,000 in 64 chunks with <code>parMap</code> took 0.30 s on 4 cores, against 1.09 s with <code>DOVY_THREADS=1</code>: 3.7 times faster. The rules that make parallelism pay:</p>
+<ul>
+<li><strong>Chunks big enough to outweigh starting a fiber</strong>: at least tens of microseconds of work each. Split a million small items into a few hundred chunks, not a million tasks.</li>
+<li><strong>More chunks than cores</strong>, so a core that finishes early takes another chunk (the scheduler steals work).</li>
+<li><strong>No shared hot spot.</strong> Workers that all update one <code>shared class</code> serialize on its lock; return results and combine them, or use a <code>Counter</code> (<a href="22-thread-safe-collections.html">Thread-safe collections</a>).</li>
+<li><strong>I/O-bound work scales with fibers, not cores</strong>: <code>parMap(limit = 50)</code> for 50 requests in flight.</li>
+</ul>
 <h2 id="writing-fast-code">Writing fast code</h2>
 <ul>
-<li><strong>Values are cheap.</strong> A <code>value</code> lives inline, with no allocation; <code>List</code>, <code>Map</code> and <code>Set</code> copy on write, so passing them costs nothing until one side changes them.</li>
-<li><strong>Reference counting is mostly removed.</strong> The compiler cancels counts that do not change ownership, and moves values instead of copying them. A loop over a list borrows its elements.</li>
-<li><strong>Loops vectorize.</strong> Plain loops over lists of numbers compile to SIMD instructions; <code>--explain</code> shows which did. For control, <code>Simd&lt;T, N&gt;</code> is portable SIMD on every target (<a href="13-ai-and-numbers.html">AI and numbers</a>).</li>
-<li><strong>Pipelines fuse.</strong> <code>xs.filter { }.map { }.sum()</code> runs as one loop, without lists in between.</li>
-<li><strong>Parallelism is one call away.</strong> <code>parMap</code> uses every core, and fibers make waiting free (<a href="09-concurrency.html">Concurrency</a>).</li>
-<li><strong>No pauses.</strong> There is no garbage collector, so latency does not jump when memory fills.</li>
+<li><strong>Prefer values for data.</strong> <code>value</code> types live inline in lists and on the stack. Use a <code>class</code> when the object has an identity or is shared and changed in place.</li>
+<li><strong>Let pipelines fuse.</strong> <code>xs.filter { }.map { }.sum()</code> runs as one loop, without lists in between, when its lambdas only compute; <code>--explain</code> shows chains that did not fuse.</li>
+<li><strong>Index steadily.</strong> A loop <code>for i in 0..&lt;xs.count</code> that reads <code>xs[i]</code> has its index check removed; one that indexes several lists by <code>i</code> or <code>i + k</code> is checked once before the loop.</li>
+<li><strong>Reserve when you know the size.</strong> A list that grows to a known size can be built with <code>map</code> over another list of that size, or with <code>StringBuilder(capacity = n)</code> for text, which allocates once.</li>
+<li><strong>Avoid needless conversions.</strong> Formatting numbers and parsing text cost hundreds of instructions; keep data in its typed form until the edge of the program.</li>
+<li><strong>Use the right collection.</strong> A <code>Map</code> lookup is O(1); a <code>List.indexOf</code> is O(n). A <code>SortedMap</code> gives ordered iteration and range queries in O(log n).</li>
+<li><strong>No pauses.</strong> There is no garbage collector, so latency does not jump when memory fills; a long chain of objects released at once is freed by the thread that releases it, so drop huge structures off the request path if their size matters.</li>
 </ul>
 <h2 id="memory">Memory</h2>
-<p><code>DOVY_CHECK_LEAKS=1</code> makes a program report anything still allocated at exit. Memory budgets (<code>memory.Budget</code>) cap what a part of a program may hold, such as a cache or a query, and refuse to grow past it. The <a href="02-memory-model.html">memory model</a> explains how memory is managed.</p>
+<p><code>DOVY_CHECK_LEAKS=1</code> makes a program report anything still allocated at exit, and the cycle collector frees cycles of class instances that are no longer reachable. A memory <strong>budget</strong> caps what a part of a program may hold (a cache, a query, the uploads in progress) and refuses to grow past it, so a burst of large requests is refused instead of exhausting the machine. Budgets nest: a child refuses when either it or its parent would exceed its limit.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import memory.{Budget}
+
+// Each upload may hold at most 1 MB while it is processed, and all of them
+// together at most 2 MB: a burst of large uploads is refused, not run out of memory.
+fun handle(all: Budget, name: String, size: Int): String {
+    let upload = all.child(1_000_000, name)
+    use lease = upload.reserve(size).ok() ?? return "$name: refused ($size bytes)"
+    return "$name: accepted, ${all.usedBytes} bytes in use"
+}
+
+fun main() {
+    let uploads = Budget(2_000_000, "uploads")
+    print(handle(uploads, "a.csv", 400_000))
+    print(handle(uploads, "b.csv", 1_500_000))
+    // Two uploads in progress hold 1.8 MB between them.
+    let first = uploads.reserve(900_000).ok() ?? fail("reserve")
+    let second = uploads.reserve(900_000).ok() ?? fail("reserve")
+    print(handle(uploads, "c.csv", 400_000))
+    first.close()
+    second.close()
+    print(handle(uploads, "c.csv", 400_000))
+    print(uploads)
+    print("refusals ${uploads.refusals}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+a.csv: accepted, 400000 bytes in use
+b.csv: refused (1500000 bytes)
+c.csv: refused (400000 bytes)
+c.csv: accepted, 400000 bytes in use
+uploads: 0 of 2000000 bytes (peak 1800000)
+refusals 1</div></div>
+<p><code>memory.stats()</code> reports what the allocator holds, by size class, and what each budget uses. The <a href="02-memory-model.html">memory model</a> explains reference counting, copy on write, weak references and the cycle collector.</p>
+<h2 id="a-checklist-before-you-optimize">A checklist before you optimize</h2>
+<p>1. Profile a release build with realistic input; find the one loop that matters. 2. Read <code>--explain</code> for that loop: vectorized? checks left? allocations left? 3. Look for quadratic patterns: <code>+=</code> on strings, <code>indexOf</code> or <code>contains</code> on lists inside loops, <code>insert(0, x)</code>. 4. Turn classes that are only data into values. 5. Split independent work with <code>parMap</code>, in chunks. 6. Only then try <code>--cpu</code>, PGO, <code>Simd</code>, or a lower-level rewrite.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -142,10 +297,15 @@ dovy build --release --pgo app.pgo app.dovy</code></pre></div>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
-<li><a href="#dev-and-release-builds">Dev and release builds</a></li>
-<li><a href="#tools-for-speed">Tools for speed</a></li>
+<li><a href="#measure-first-and-measure-release-builds">Measure first, and measure release builds</a></li>
+<li><a href="#what-the-optimizer-did-explain">What the optimizer did: <code>--explain</code></a></li>
+<li><a href="#the-other-build-options">The other build options</a></li>
+<li><a href="#costs-to-know">Costs to know</a></li>
+<li><a href="#trap-building-strings-with">Trap: building strings with <code>+=</code></a></li>
+<li><a href="#using-every-core">Using every core</a></li>
 <li><a href="#writing-fast-code">Writing fast code</a></li>
 <li><a href="#memory">Memory</a></li>
+<li><a href="#a-checklist-before-you-optimize">A checklist before you optimize</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
