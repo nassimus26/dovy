@@ -217,37 +217,70 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // range's whole span is marked read. Null when this transaction wrote
     // to the table, so the scan must see its own writes.
     internal fun onLeaders(table: Table, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery?): Result<List<TableScanReply>, DbError>? {
-        let prefix = "${if table.storage == Storage.Rows { "R" } else { "C" }}/${table.name}/".bytes()
+        if wroteTo(table) {
+            return null
+        }
+        let got = match node.onLeaders(table, select, ranges, aggregate) {
+            Ok(v) -> v
+            Err(e) -> return Err(e)
+        }
+        var replies = List<TableScanReply>()
+        for (ask, reply) in got {
+            // The whole span was read, whatever rows passed.
+            markRead(ask.range, ask.start, ask.end, reply.at)
+            replies.add(reply)
+        }
+        return Ok(replies)
+    }
+
+    internal fun wroteTo(table: Table): Bool {
+        let prefix = tablePrefix(table)
         let end = after(prefix)
         for (_, w) in writes {
             if compareKeys(w.key, prefix) >= 0 and compareKeys(w.key, end) < 0 {
-                return null
+                return true
             }
         }
-        var asks = List<TableScanRequest>()
-        for r in node.layout().ranges {
-            if overlaps(r, prefix, end) {
-                asks.add(TableScanRequest(r.id, if compareKeys(prefix, r.start) > 0 { prefix } else { r.start }, upper(end, r.end), table.name, table.columns, table.storage, select, ranges, aggregate))
-            }
+        return false
+    }
+
+    internal fun markRead(range: Int, start: Bytes, end: Bytes?, at: Int) {
+        var marks = spans.remove(range) ?? []
+        marks.add(SpanMark(start, end, at))
+        spans[range] = marks
+    }
+
+    // A join on column equality runs on the cluster's nodes: each takes
+    // the rows of both tables whose join value hashes to its share, from
+    // every range's leader, and joins them, so neither table comes whole
+    // to this node. Every span the shares read is marked read here.
+    override fun kvTableJoin(left: Table, right: Table, leftColumn: Int, rightColumn: Int, outer: Bool): Result<List<JoinedRow>, DbError>? {
+        if wroteTo(left) or wroteTo(right) {
+            return null
         }
-        let answers = Channel<ScanPart>(capacity = asks.count + 1)
+        let targets = node.joinNodes()
+        if targets.count < 2 {
+            return null
+        }
+        let answers = Channel<ScanPart>(capacity = targets.count + 1)
         let scope = TaskScope()
         let cluster = node
-        for i in 0..<asks.count {
-            let ask = asks[i]
+        for i in 0..<targets.count {
+            let ask = JoinPartRequest(left.name, left.columns, left.storage, right.name, right.columns, right.storage, leftColumn, rightColumn, outer, i, targets.count)
+            let target = targets[i]
             scope.spawn {
-                answers.send(match cluster.callLeader(ask.range, "dovydb.tablescan", binary.encode(ask)) {
+                answers.send(match cluster.callNode(target, "dovydb.joinpart", binary.encode(ask)) {
                     Ok(bytes) -> ScanPart(i, bytes, null)
                     Err(e) -> ScanPart(i, Bytes.empty(), e)
                 })
             }
         }
         var parts = List<Bytes?>()
-        for _ in 0..<asks.count {
+        for _ in 0..<targets.count {
             parts.add(null)
         }
         var failure: DbError? = null
-        for _ in 0..<asks.count {
+        for _ in 0..<targets.count {
             let part = answers.receive() ?? break
             if part.error != null {
                 failure = part.error
@@ -260,24 +293,24 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         if f != null {
             return Err(f)
         }
-        var replies = List<TableScanReply>()
-        for i in 0..<asks.count {
-            let ask = asks[i]
-            let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
-            let reply = binary.decode<TableScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+        var joined = List<JoinedRow>()
+        for i in 0..<targets.count {
+            let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "node ${targets[i]} did not answer its share of the join"))
+            let reply = binary.decode<JoinPartReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
             if reply.error == PENDING {
                 return Err(conflict())
             }
             if reply.error != "" {
                 return Err(DbError(DbErrorKind.Io, reply.error))
             }
-            // The whole span was read, whatever rows passed.
-            var marks = spans.remove(ask.range) ?? []
-            marks.add(SpanMark(ask.start, ask.end, reply.at))
-            spans[ask.range] = marks
-            replies.add(reply)
+            for sp in reply.spans {
+                markRead(sp.range, sp.start, sp.end, sp.at)
+            }
+            for k in 0..<reply.lefts.count {
+                joined.add(JoinedRow(reply.lefts[k], if reply.matched[k] { reply.rights[k].values } else { null }))
+            }
         }
-        return Ok(replies)
+        return Ok(joined)
     }
 
     // As a `StoreTxn`, it runs SQL sessions. Every transaction across
