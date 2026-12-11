@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fencing tokens (29.4): work done under a lease carries the lease's
+// token, which grows with each new holder, to every system it writes
+// to; a system that has seen a token refuses writes with an older one,
+// so a node that lost its lease without knowing, paused or cut off,
+// cannot overwrite the work of the node that holds it now.
+//
+//     let f = jobs.fence() ?? return            // this node holds `jobs`
+//     cluster.fenced(f) {
+//         on.run(worker) { store.write(cluster.fence(), row) }
+//     }
+
+/// The fencing token of lease `name`: `token` grows with each new holder.
+pub value Fence(pub name: String, pub token: Int)
+
+// The fence of the innermost `fenced` block; it goes with remote tasks.
+lazy let currentFence: ContextKey<Fence> = travelling<Fence>("cluster.fence")
+
+/// Runs `body` under fence `f`: the remote tasks started inside take it
+/// to the node they run on, where `cluster.fence()` gives it.
+pub fun fenced<R>(f: Fence, body: () -> R): R = currentFence.with(f, body)
+
+/// The fence of the innermost `fenced` block around the caller, on this
+/// node or on the node that sent the remote task running here; null
+/// outside any.
+pub fun fence(): Fence? = currentFence.get()
+
+/// What guards a system against stale writes: for each lease name, the
+/// newest token it has admitted. A write under an older token is
+/// refused; one under the same or a newer token goes through.
+pub shared class FenceGate() {
+    var newest: Map<String, Int> = [:]
+
+    /// Admits a write under `f`, remembering its token; false if a newer
+    /// token of the same lease was admitted before.
+    pub fun admit(f: Fence): Bool {
+        let seen = newest[f.name] ?? return remember(f)
+        if f.token < seen {
+            return false
+        }
+        return remember(f)
+    }
+
+    /// The newest token admitted for lease `name`, null before any.
+    pub fun newestToken(name: String): Int? = newest[name]
+
+    fun remember(f: Fence): Bool {
+        newest[f.name] = f.token
+        return true
+    }
+}

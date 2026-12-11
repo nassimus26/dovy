@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fencing tokens (chapter 29.4): a node holding a lease runs remote tasks
+// under the lease's fence, which they carry to the node they run on; a
+// store guarded by a `FenceGate` takes writes under the newest token and
+// refuses the late write of a node whose lease another node took since.
+import cluster
+import cluster.{ClusterConfig, FenceGate}
+import cluster.consensus
+import cluster.consensus.{fence, fenced}
+
+lazy let gate: FenceGate = FenceGate()
+
+lazy let rows: Rows = Rows()
+
+shared class Rows() {
+    var written: List<String> = []
+
+    pub fun add(row: String) {
+        written.add(row)
+    }
+
+    pub fun all(): List<String> = written
+}
+
+// The store, on whichever node runs the task: a write goes through only
+// under a fence the gate admits.
+fun write(row: String): Bool {
+    let f = cluster.fence() ?? return false
+    if not gate.admit(f) {
+        return false
+    }
+    rows.add("$row@${f.token}")
+    return true
+}
+
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(25000000))
+        tries += 1
+    }
+    return false
+}
+
+fun main() {
+    let a = cluster.join(ClusterConfig(name = "a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "c", seeds = [seed])).ok() ?? fail("c")
+    print(waitFor { a.nodes().count == 3 and b.nodes().count == 3 and c.nodes().count == 3 })
+    let ttl = Duration(300000000)
+    let leaseA = consensus.lease(a, "jobs", ttl).ok() ?? fail("lease a")
+    let leaseB = consensus.lease(b, "jobs", ttl).ok() ?? fail("lease b")
+    let target = c.node
+
+    // Outside any fenced block there is no fence, and nothing is written.
+    print(cluster.fence() == null)
+    print(a.run(target) { write("none") }.ok() ?? false)
+
+    // a holds the lease: its task carries the fence to c.
+    let refused = leaseA.fenced { 1 }
+    print(refused.ok() == null)
+    let _ = leaseA.acquire().ok() ?? fail("acquire")
+    let old = leaseA.fence() ?? fail("a's fence")
+    print(old.name)
+    let first = leaseA.fenced { a.run(target) { write("from a") } }.ok() ?? fail("fenced")
+    print(first.ok() ?? false)
+
+    // b takes the lease once a's has run out, with a newer token.
+    print(waitFor { (leaseB.acquire().ok() ?? null) != null })
+    let newer = leaseB.fence() ?? fail("b's fence")
+    print(newer.token > old.token)
+    print(leaseA.fence() == null)
+    let second = cluster.fenced(newer) { b.run(target) { write("from b") } }
+    print(second.ok() ?? false)
+
+    // a's late write, under the token it held before, is refused.
+    let late = cluster.fenced(old) { a.run(target) { write("late from a") } }
+    print(late.ok() ?? true)
+    print(rows.all().map { it.split("@")[0] })
+    print((gate.newestToken("jobs") ?? 0) == newer.token)
+    leaseB.release()
+    leaseA.close()
+    leaseB.close()
+    a.close()
+    b.close()
+    c.close()
+}
