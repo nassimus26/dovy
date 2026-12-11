@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The translation of app.py's plain functions, checked by the tests
+// The translation of app.py's plain functions and dataclasses, checked by the tests
 // `dovy migrate profile --tests` records from a run of app.py.
 
 fun mixed(x: dyn): dyn = x
@@ -11,5 +11,22 @@ fun scale(values: List<f64>, factor: Int): List<f64> = values.map { it * f64(fac
 fun label(name: String, n: Int): String = "${name}:${n}"
 
 fun point(p: (f64, f64)): Map<String, f64> = ["x": p.0, "y": p.1]
+
+class Cart(pub var owner: String, pub var prices: List<f64>) {
+    fun add(price: f64): Int {
+        prices.add(price)
+        prices.count
+    }
+
+    fun clear() {
+        prices = []
+    }
+
+    fun total(): f64 = prices.fold(0.0) { acc, p -> acc + p }
+}
+
+value Money(pub cents: Int) {
+    fun plus(other: Money): Money = Money(cents + other.cents)
+}
 
 fun main() {}
