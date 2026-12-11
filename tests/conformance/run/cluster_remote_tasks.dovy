@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Remote tasks (chapter 29.4): `on.run(node) { ... }` runs the block on
+// `node` and gives back its value as a `Result`. What the block captures
+// is copied there; the block reads the node's own state, here its disk;
+// a failure in it comes back as `Failed`, and a lost node as `NodeLost`.
+import cluster
+import cluster.{RemoteErrorKind, Simulation}
+import fs
+
+value Shard(pub name: String, pub values: List<Int>)
+
+fun analyse(shard: Shard): Int = shard.values.fold(0) { sum, v -> sum + v * v }
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+
+    let shard = Shard("s1", [1, 2, 3])
+    print(a.run(b.node) { analyse(shard) })
+    let factor = 10
+    print(a.run(c.node) { shard.values.map { it * factor } })
+    // A task that returns nothing, and one that reads what it wrote: it
+    // runs with the disk of the node it runs on.
+    print(a.run(b.node) { fs.writeText("seen.txt", shard.name).ok() ?? fail("write") })
+    print(a.run(b.node) { fs.readText("seen.txt").ok() ?? "" })
+    print(a.run(c.node) { fs.exists("seen.txt") })
+    // On the caller's own node too.
+    print(a.run(a.node) { "${shard.name} at home" })
+    // Many at once, from tasks of the caller.
+    let parts = [Shard("x", [1]), Shard("y", [2, 2]), Shard("z", [3, 3, 3])]
+    let tasks = parts.map { p -> async { a.run(c.node) { analyse(p) } } }
+    print(tasks.map { (await it).ok() ?? -1 })
+
+    let failed = a.run(b.node) { if shard.values.count > 2 { fail("too big: ${shard.name}") } else { 0 } }
+    match failed {
+        Ok(_) -> print("ran?")
+        Err(e) -> print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+    }
+    sim.crash(2)
+    let lost = a.run(c.node) { 1 }
+    match lost {
+        Ok(_) -> print("ran on a crashed node?")
+        Err(e) -> print(e.isTransient)
+    }
+    sim.close()
+}

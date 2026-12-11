@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A remote task copies what it captures to the other node, and its value
+// comes back: both must be able to cross machines (29.3, 29.4).
+import cluster
+import cluster.{Cluster, Node}
+
+class Counter(pub var n: Int)
+
+fun work(on: Cluster, node: Node) {
+    let counter = Counter(0)
+    let a = on.run(node) { counter.n }
+    var total = 1
+    let b = on.run(node) { total + 1 }
+    let c = on.run(node) { Counter(1) }
+    let d: Result<Int, cluster.RemoteError> = on.run(node) { "text" }
+    let f: () -> Int = { 1 }
+    let e = on.run(node, f)
+}
+
+fun main() {}

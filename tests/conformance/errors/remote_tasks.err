@@ -1,0 +1,34 @@
+error: a remote task cannot capture `counter`: its type cannot cross machines
+  --> remote_tasks.dovy:13:26
+   |
+13 |     let a = on.run(node) { counter.n }
+   |                          ^^^^^^^^^^^^^
+   |
+help: a remote task copies what it captures to the other node: capture values of the types of 29.3
+error: a remote task cannot capture `total`, a `var`
+  --> remote_tasks.dovy:15:26
+   |
+15 |     let b = on.run(node) { total + 1 }
+   |                          ^^^^^^^^^^^^^
+   |
+help: the task gets a copy, which the `var` would not follow: `let copy = total` first
+error: a remote task cannot return `Counter`: it cannot cross machines
+  --> remote_tasks.dovy:16:26
+   |
+16 |     let c = on.run(node) { Counter(1) }
+   |                          ^^^^^^^^^^^^^^
+   |
+help: return a value of the types of 29.3
+error: expected `Int`, found `String`
+  --> remote_tasks.dovy:17:62
+   |
+17 |     let d: Result<Int, cluster.RemoteError> = on.run(node) { "text" }
+   |                                                              ^^^^^^
+error: the work of a remote task is written at the call
+  --> remote_tasks.dovy:19:16
+   |
+19 |     let e = on.run(node, f)
+   |                ^^^
+   |
+help: give it as a trailing block: `on.run(node) { ... }`
+error: could not compile `remote_tasks`: 5 errors
