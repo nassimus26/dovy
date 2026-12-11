@@ -1240,6 +1240,18 @@ shared class RowIds() {
 // The first key after every key that starts with `p`.
 pub fun after(p: Bytes): Bytes {
     var bytes = p.toList()
+    // Trailing 0xFF bytes carry: `ab\xFF` is followed by `ac`.
+    while not bytes.isEmpty and Int(bytes[bytes.count - 1]) == 255 {
+        _ = bytes.removeAt(bytes.count - 1)
+    }
+    if bytes.isEmpty {
+        // Every key that starts with 0xFF bytes: past them all.
+        var high = p.toList()
+        for _ in 0..<8 {
+            high.add(u8(255))
+        }
+        return Bytes(high)
+    }
     bytes[bytes.count - 1] = u8(Int(bytes[bytes.count - 1]) + 1)
     return Bytes(bytes)
 }

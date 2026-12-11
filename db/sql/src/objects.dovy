@@ -69,7 +69,7 @@ internal fun encodeMeta(m: TableMeta): String {
         lines.add("check\t${c.name}\t${oneLine(c.text)}")
     }
     for f in m.foreignKeys {
-        lines.add("fk\t${f.name}\t${f.columns.join(",")}\t${f.table}\t${f.refColumns.join(",")}\t${f.onDelete}\t${f.onUpdate}")
+        lines.add("fk\t${f.name}\t${f.columns.join(",")}\t${f.table}\t${f.refColumns.join(",")}\t${f.onDelete}\t${f.onUpdate}\t${f.deferrable}")
     }
     for s in m.sequences {
         lines.add("seq\t$s")
@@ -106,7 +106,7 @@ internal fun decodeMeta(text: String): TableMeta {
         } else if kind == "check" and f.count >= 3 {
             checks.add(Rule(f[1], f[2]))
         } else if kind == "fk" and f.count >= 7 {
-            fks.add(ForeignKey(f[1], f[2].split(","), f[3], f[4].split(","), f[5], f[6]))
+            fks.add(ForeignKey(f[1], f[2].split(","), f[3], f[4].split(","), f[5], f[6], if f.count >= 8 { f[7].toInt() ?? 0 } else { 0 }))
         } else if kind == "seq" {
             sequences.add(f[1])
         } else if kind == "always" {
@@ -149,10 +149,26 @@ internal class Checked(
     internal let checks: List<(String, Expr)>,
     internal let keys: List<(UniqueKey, List<Int>)>,
     internal let fks: List<(ForeignKey, List<Int>)>,
-    internal let always: List<Int>
-)
+    internal let always: List<Int>,
+    // The keys of unique constraints on encrypted data, by constraint:
+    // their keys hold tokens of the values, as a blind index does.
+    internal let blind: List<(String, FieldKey)> = []
+) {
+    internal fun blindKey(key: String): FieldKey? {
+        for (n, k) in blind {
+            if n == key {
+                return k
+            }
+        }
+        return null
+    }
 
-internal fun checkedOf(table: String, meta: TableMeta, columns: List<Column>): Result<Checked, SqlError> {
+    // The key of `values` under the unique constraint `key`; null when
+    // one of them is null, as nulls never clash.
+    internal fun keyOf(key: String, values: List<Datum>): Bytes? = uniqueKeyOf(table, key, values, blindKey(key))
+}
+
+internal fun checkedOf(table: String, meta: TableMeta, columns: List<Column>, blind: List<(String, FieldKey)> = []): Result<Checked, SqlError> {
     var notNull = List<Int>()
     for c in meta.notNull {
         notNull.add((positionsOf(columns, [c], table)?)[0])
@@ -177,23 +193,26 @@ internal fun checkedOf(table: String, meta: TableMeta, columns: List<Column>): R
     for a in meta.always {
         always.add((positionsOf(columns, [a], table)?)[0])
     }
-    return Ok(Checked(table, meta, notNull, defaults, checks, keys, fks, always))
+    return Ok(Checked(table, meta, notNull, defaults, checks, keys, fks, always, blind))
 }
 
 // The key of `values` under the unique constraint `key` of `table`; null
 // when one of them is null, as nulls never clash.
-internal fun uniqueKeyOf(table: String, key: String, values: List<Datum>): Bytes? {
-    let out = ByteBuffer()
-    out.addText("U/${constraintsName(table)}/$key/")
+internal fun uniqueKeyOf(table: String, key: String, values: List<Datum>, blind: FieldKey? = null): Bytes? {
+    let plain = ByteBuffer()
     for v in values {
         if v.isNull {
             return null
         }
         let b = indexBytes(v)
-        out.addBytes(beKey(b.count, 4))
-        out.addBytes(b)
+        plain.addBytes(beKey(b.count, 4))
+        plain.addBytes(b)
     }
-    return out.toBytes()
+    let prefix = "U/${constraintsName(table)}/$key/".bytes()
+    if blind == null {
+        return prefix.add(plain.toBytes())
+    }
+    return prefix.add(blind.token(plain.toBytes(), "unique $table $key".bytes()))
 }
 
 internal fun pick(values: List<Datum>, at: List<Int>): List<Datum> {
@@ -244,3 +263,9 @@ internal fun equalities(columns: List<String>, values: List<Datum>): Expr {
 internal fun rowIdOf(b: Bytes): Int = b.readI64(0, bigEndian = true)
 
 internal fun quoteText(s: String): String = "'${s.replace("'", "''")}'"
+
+// A foreign key check left to the end of the transaction: that the key
+// `key` of `parent` exists (a row pointing at it was written), or, with
+// `key` null, that no row of `child` holds `values` in `columns` (the
+// row it pointed at went away).
+internal value DeferredCheck(fk: String, child: String, parent: String, key: Bytes?, columns: List<String>, values: List<Datum>)
