@@ -103,6 +103,8 @@ fun main(): Result<Unit, HttpError> {
     show(g.execute("{ todos { author { name } } }", maxDepth = 2))
     show(g.execute("{ a: todos { id } b: todos { id } }", maxCost = 3))
     print(TodoGraph.graphqlSchema())
+    show(g.execute("{ __schema { queryType { name } types { name kind } } }"))
+    show(g.execute("{ __type(name: \"Todo\") { name fields { name args { name defaultValue } type { kind name ofType { kind name } } } } }"))
     let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
     let serving = async { server.serve(g.graphqlRouter(), connections = 2) }
     let posted = http.send("POST", "http://127.0.0.1:${server.port}/graphql", "{\"query\": \"{ todo(id: 1) { title } }\"}".bytes(), http.Headers().with("Content-Type", "application/json"))?
