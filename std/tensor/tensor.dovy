@@ -403,6 +403,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if axis == null {
             return Tensor([total(toList(), kind.zero)], whole(keep), whole(keep), 0, kind)
         }
+        if isContiguous {
+            return foldContiguous(axis, keep, 0)
+        }
         return reduce(axis, keep, kind.zero, { a, b -> a + b })
     }
 
@@ -584,6 +587,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if dims[self.axis(axis)] == 0 {
             fail("max() and min() along an empty axis")
         }
+        if isContiguous {
+            return foldContiguous(axis, keep, if largest { 1 } else { 2 })
+        }
         return reduce(axis, keep, kind.zero, pick)
     }
 
@@ -606,6 +612,56 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             index.advance()
         }
         var shape = outer
+        if not keep {
+            shape.removeAt(a)
+        }
+        return Tensor(out, shape, rowMajor(shape), 0, kind)
+    }
+
+    // A sum (`how` 0), maximum (1) or minimum (2) along `along` of a
+    // contiguous tensor, without a closure per element: the axis splits
+    // the storage into `outer` blocks of `n` rows of `inner` elements, and
+    // each row is folded into one output row while reading in order.
+    fun foldContiguous(along: Int, keep: Bool, how: Int): Tensor<T> {
+        let a = axis(along)
+        let n = dims[a]
+        var outer = 1
+        for d in 0..<a {
+            outer *= dims[d]
+        }
+        var inner = 1
+        for d in a + 1..<dims.count {
+            inner *= dims[d]
+        }
+        var out: List<T> = []
+        out.reserve(outer * inner)
+        for o in 0..<outer {
+            let block = start + o * n * inner
+            let row = out.count
+            if n == 0 {
+                for _ in 0..<inner {
+                    out.add(kind.zero)
+                }
+            } else {
+                for j in 0..<inner {
+                    out.add(data[block + j])
+                }
+            }
+            for i in 1..<n {
+                let from = block + i * inner
+                for j in 0..<inner {
+                    let x = data[from + j]
+                    let acc = out[row + j]
+                    if how == 0 {
+                        out[row + j] = acc + x
+                    } else if (if how == 1 { x > acc } else { x < acc }) {
+                        out[row + j] = x
+                    }
+                }
+            }
+        }
+        var shape = dims
+        shape[a] = 1
         if not keep {
             shape.removeAt(a)
         }
