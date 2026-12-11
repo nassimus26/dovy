@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A distributed collection read from files on the nodes (chapter 29.10):
+// `on.textFiles(files)` makes a partition of each file's lines, read on
+// the node that has the file, where the stages before the first exchange
+// run too.
+import cluster
+import cluster.{FileAt, JobErrorKind, Simulation}
+import fs
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun hereId(): String = cluster.here()?.node?.id ?? "?"
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    // Each node keeps its own file on its own disk.
+    var files: List<FileAt> = []
+    var ids: List<String> = []
+    for i in 0..<3 {
+        let text = "n$i tea cake\nn$i tea\n"
+        sim.run(i) { fs.writeText("sales.txt", text).ok() ?? fail("write") }
+        let node = (sim.at(i) ?? fail("node")).node
+        files.add(FileAt(node, "sales.txt"))
+        ids.add(node.id)
+    }
+    let d = a.textFiles(files)
+    print(d.partitions)
+    print(d.collect().ok() ?? [])
+
+    // Each line is read and mapped on the node that has its file.
+    let seen = d.map { line -> "${line.take(2)}@${hereId()}" }.collect().ok() ?? []
+    var local = true
+    for s in seen {
+        let i = s.drop(1).take(1).toInt() ?? -1
+        if s.drop(3) != ids[i] {
+            local = false
+        }
+    }
+    print("${seen.count} $local")
+
+    // Words counted across the nodes.
+    let counts = d.flatMap { it.split(" ") }.filter { not it.startsWith("n") }
+        .groupBy { it }
+        .map { g -> "${g.key}=${g.items.count}" }
+        .collect()
+    print((counts.ok() ?? []).sorted())
+
+    // A file that is not there fails the job.
+    let missing = a.textFiles([FileAt(a.node, "nothing.txt")])
+    match missing.collect() {
+        Ok(v) -> print("read? $v")
+        Err(e) -> print("${e.kind == JobErrorKind.Failed} ${e.message.contains("nothing.txt")}")
+    }
+    sim.close()
+}
