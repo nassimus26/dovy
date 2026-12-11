@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Python's string methods where Dovy's differ (16.4): positions are
+// counted in characters (code points) and a missing substring is -1, a
+// count does not overlap, and `strip`, `zfill`, `title`, `partition` and
+// `rsplit` keep Python's rules.
+
+// `s.find(sub)`: the character position of the first `sub`, or -1.
+pub fun find(s: String, sub: String): Int {
+    let at = s.indexOf(sub) ?? return -1
+    return s.slice(s.startIndex, at).charCount()
+}
+
+// `s.rfind(sub)`: the character position of the last `sub`, or -1.
+pub fun rfind(s: String, sub: String): Int {
+    let at = s.lastIndexOf(sub) ?? return -1
+    return s.slice(s.startIndex, at).charCount()
+}
+
+// `s.count(sub)`: occurrences that do not overlap; an empty `sub` counts
+// the places between characters.
+pub fun count(s: String, sub: String): Int {
+    if sub.isEmpty {
+        return s.charCount() + 1
+    }
+    return s.split(sub).count - 1
+}
+
+// `s.partition(sep)`: before the first `sep`, `sep`, and after it; the
+// whole string and two empty ones when `sep` is missing.
+pub fun partition(s: String, sep: String): (String, String, String) {
+    let at = s.indexOf(sep) ?? return (s, "", "")
+    let rest = s.slice(at)
+    return (s.slice(s.startIndex, at), sep, rest.drop(sep.charCount()))
+}
+
+// `s.rpartition(sep)`: around the last `sep`; two empty strings and the
+// whole string when it is missing.
+pub fun rpartition(s: String, sep: String): (String, String, String) {
+    let at = s.lastIndexOf(sep) ?? return ("", "", s)
+    let rest = s.slice(at)
+    return (s.slice(s.startIndex, at), sep, rest.drop(sep.charCount()))
+}
+
+// `s.rsplit(sep, maxsplit)`: at most `maxsplit` splits, from the right.
+pub fun rsplit(s: String, sep: String, maxsplit: Int = -1): List<String> {
+    let parts = s.split(sep)
+    if maxsplit < 0 or parts.count - 1 <= maxsplit {
+        return parts
+    }
+    let keep = parts.count - maxsplit
+    var head = ""
+    for (i, p) in parts.indexed() {
+        if i < keep {
+            head = if i == 0 { p } else { "${head}${sep}${p}" }
+        }
+    }
+    var out = [head]
+    for (i, p) in parts.indexed() {
+        if i >= keep {
+            out.add(p)
+        }
+    }
+    return out
+}
+
+// `s.strip(chars)`, `lstrip` and `rstrip`: removes any of `chars` from
+// the ends; whitespace when `chars` is null.
+pub fun strip(s: String, chars: String? = null): String = rstrip(lstrip(s, chars), chars)
+
+pub fun lstrip(s: String, chars: String? = null): String {
+    let set = chars ?? return s.trimStart()
+    var skip = 0
+    for c in s.chars() {
+        if not set.contains("${c}") {
+            break
+        }
+        skip += 1
+    }
+    return s.drop(skip)
+}
+
+pub fun rstrip(s: String, chars: String? = null): String {
+    let set = chars ?? return s.trimEnd()
+    var keep = 0
+    var n = 0
+    for c in s.chars() {
+        n += 1
+        if not set.contains("${c}") {
+            keep = n
+        }
+    }
+    return s.take(keep)
+}
+
+// `s.zfill(width)`: zeros after the sign up to `width` characters.
+pub fun zfill(s: String, width: Int): String {
+    let n = s.charCount()
+    if n >= width {
+        return s
+    }
+    let zeros = "0".repeat(width - n)
+    if s.startsWith("-") or s.startsWith("+") {
+        return "${s.take(1)}${zeros}${s.drop(1)}"
+    }
+    return "${zeros}${s}"
+}
+
+// `s.title()`: each run of cased characters starts upper case and goes on
+// lower case.
+pub fun title(s: String): String {
+    var out = ""
+    var inWord = false
+    for c in s.chars() {
+        let cased = c.upper() != c.lower()
+        if cased {
+            out = "${out}${if inWord { c.lower() } else { c.upper() }}"
+        } else {
+            out = "${out}${c}"
+        }
+        inWord = cased
+    }
+    return out
+}
+
+// `s.isdigit()`: not empty, and every character a decimal digit.
+pub fun isdigit(s: String): Bool {
+    if s.isEmpty {
+        return false
+    }
+    for c in s.chars() {
+        if not c.isDigit {
+            return false
+        }
+    }
+    return true
+}
+
+// `s.splitlines()`: lines without their endings, `\r` alone included.
+pub fun splitlines(s: String): List<String> = s.replace("\r\n", "\n").replace("\r", "\n").lines()

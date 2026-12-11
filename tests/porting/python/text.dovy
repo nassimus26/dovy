@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// text.py translated: Python's string methods whose rules differ from
+// Dovy's own come from `compat.py` (character positions and -1, counting,
+// partition, rsplit, strip with characters, zfill, title, isdigit,
+// splitlines); `replace`, `upper` and `split` are Dovy's own.
+
+import compat.py
+
+fun main() {
+    let text = "Dovy compiles ahead of time.\r\nPython runs a VM.\n\nBoth are fun."
+    let lines = py.splitlines(text)
+    print("${lines.count} ${py.repr(lines.filter { not it.isEmpty })}")
+    print("${py.count(text, "o")} ${py.find(text, "ahead")} ${py.find(text, "zzz")} ${py.rfind("ünïcode ü", "ü")}")
+    let replaced = py.splitlines(text.replace("fun", "useful"))
+    print(replaced[replaced.count - 1])
+    let (head, sep, tail) = py.partition("key=value=more", "=")
+    let none = py.partition("none", "=")
+    print("${head} ${sep} ${tail} ${py.rpartition("key=value=more", "=").2} ${py.repr(none == ("none", "", ""))}")
+    print("${py.repr(py.rsplit("a-b-c", "-", 1))} ${py.repr(py.rsplit("a-b-c", "-"))}")
+    print("${py.repr(py.isdigit("42"))} ${py.repr(py.isdigit("4a"))} ${py.repr(py.isdigit(""))}")
+    print("${py.zfill("x", 3)} ${py.zfill("7", 3)} ${py.zfill("-7", 4)} ${py.zfill("12345", 3)}")
+    print("${py.strip("--trim--", "-")} ${py.lstrip("xxhixx", "x")} ${py.rstrip("xxhixx", "x")} ${py.strip("  pad  ")}")
+    print("${py.title("hello world")} ${py.title("it's o'neil 3rd")} ${"Ünïcode".upper()}")
+}

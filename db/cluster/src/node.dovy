@@ -426,10 +426,20 @@ pub shared class ClusterDatabase(
 
     // --- served for other nodes ---
 
+    // This node's id when it may answer a read of `range` now: it leads
+    // the range (by lease, or by a round a majority acknowledged) and has
+    // applied everything committed before the read. Otherwise the leader
+    // it knows of, 0 when none, so the caller asks there.
+    internal fun readLeader(range: Int): Int {
+        let index = service.read(range, limit = Duration(1000000000)) ?? return service.status(range)?.leader ?? 0
+        state.waitFor(range, index)
+        return id
+    }
+
     internal fun serveGet(r: Request): Result<Bytes, String> {
         let req = binary.decode<GetRequest>(r.payload).ok() ?? return Err("not a get request")
         load.record(req.range, req.key)
-        let leader = service.status(req.range)?.leader ?? 0
+        let leader = readLeader(req.range)
         if leader != id {
             return Ok(binary.encode(GetReply(leader, false, false, Bytes.empty(), 0)))
         }
@@ -452,7 +462,7 @@ pub shared class ClusterDatabase(
     internal fun serveScan(r: Request): Result<Bytes, String> {
         let req = binary.decode<ScanRequest>(r.payload).ok() ?? return Err("not a scan request")
         load.record(req.range, req.start)
-        let leader = service.status(req.range)?.leader ?? 0
+        let leader = readLeader(req.range)
         if leader != id {
             return Ok(binary.encode(ScanReply(leader, false, [], [], 0)))
         }
@@ -472,7 +482,7 @@ pub shared class ClusterDatabase(
     internal fun serveTableScan(r: Request): Result<Bytes, String> {
         let req = binary.decode<TableScanRequest>(r.payload).ok() ?? return Err("not a table scan request")
         load.record(req.range, null)
-        let leader = service.status(req.range)?.leader ?? 0
+        let leader = readLeader(req.range)
         let none = ScanStats(0, 0, 0)
         if leader != id {
             return Ok(binary.encode(TableScanReply(leader, false, [], none, 0)))
@@ -548,7 +558,7 @@ pub shared class ClusterDatabase(
 
     internal fun serveStatus(r: Request): Result<Bytes, String> {
         let req = binary.decode<StatusRequest>(r.payload).ok() ?? return Err("not a status request")
-        let leader = service.status(req.range)?.leader ?? 0
+        let leader = readLeader(req.range)
         if leader != id {
             return Ok(binary.encode(StatusReply(leader, false, "")))
         }
