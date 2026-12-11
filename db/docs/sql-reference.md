@@ -10,8 +10,9 @@ create table t (c type [column constraint ...], ... [, table constraint ...])
 alter table t set storage = rows | columns
 alter table t add table-constraint | drop constraint c
   | alter [column] c set not null | drop not null | set default e | drop default, ...
-create index i on t (c)
-drop table t
+create [unique] index [if not exists] i on t (c, ...)
+create table if not exists t (...)
+drop table | view | sequence | index [if exists] name
 drop index i
 create sequence s [start [with] n] [increment [by] n]
 drop sequence s
@@ -56,6 +57,8 @@ Column constraints: `not null`, `null`, `default e`, `primary key`, `unique`, `c
 `nextval('s')`, `currval('s')` (the last value this session took, 55000 before any) and `setval('s', n)` work in `values`, defaults, `set` and a `select` without `from`. A sequence's value belongs to the transaction that took it: unlike PostgreSQL, a rolled-back `nextval` gives its value again, and two transactions taking values wait for each other.
 
 A view runs its query each time it is read and can be joined, filtered and read by other views; it cannot be written. A materialized view keeps the rows its query gave when it was created or last refreshed; `refresh materialized view` replaces them in one transaction. A table or view that a view reads, or a table another table's foreign key points at, cannot be dropped (2BP01).
+
+`create unique index i on t (c, ...)` is a unique constraint named `i` (multi-column; a plain index takes one column), and `drop index i` drops it. `if not exists` and `if exists` skip the statement when the object is already there, or missing.
 
 `on conflict` acts on a unique or primary key: with columns, only that key's conflict is handled; `excluded.c` names the proposed row in `do update`. `returning` gives the rows written, after defaults, constraints and updates.
 

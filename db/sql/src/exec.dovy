@@ -1108,6 +1108,14 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             Statement.DropView(name, materialized) -> return dropView(t, name, materialized)
             Statement.Refresh(name) -> return refresh(t, name)
             Statement.AlterConstraints(name, add, drop) -> return alterConstraints(t, name, add, drop)
+            Statement.Guarded(name, create, text) -> {
+                let there = lift(catalog.find(t, name))? != null or lift(catalog.find(t, matviewName(name)))? != null or (create and keyTable(t, name)? != null)
+                if there == create {
+                    // PostgreSQL's notice, as the result's tag.
+                    return Ok(ResultSet([], [], [], if create { "CREATE" } else { "DROP" }))
+                }
+                return inTxn(t, parse(text)?, params)
+            }
             Statement.SetConstraints(names, deferred) -> {
                 if names.isEmpty {
                     deferAll = if deferred { 1 } else { 2 }
@@ -1167,6 +1175,13 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 return Ok(ResultSet([], [], [], "CREATE INDEX"))
             }
             Statement.DropIndex(name) -> {
+                // A unique index is a unique constraint of its table.
+                if lift(catalog.find(t, name))? == null {
+                    let table = keyTable(t, name)?
+                    if table != null {
+                        return alterConstraints(t, table, TableMeta(), [name])
+                    }
+                }
                 lift(catalog.drop(t, name))?
                 return Ok(ResultSet([], [], [], "DROP INDEX"))
             }
@@ -2003,6 +2018,20 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             }
         }
         return Err(SqlError("there is no unique constraint matching given keys for referenced table \"${fk.table}\"", "42830"))
+    }
+
+    // The table with a unique constraint named `key`, or null.
+    internal fun keyTable(t: any StoreTxn, key: String): Result<String?, SqlError> {
+        for e in lift(catalog.list(t))? {
+            if e.model == "constraints" {
+                for k in decodeMeta(e.definition.decodeUtf8() ?? "").keys {
+                    if k.name == key {
+                        return Ok(e.name.__slice(12, e.name.byteCount))
+                    }
+                }
+            }
+        }
+        return Ok(null)
     }
 
     internal fun endDeferred() {

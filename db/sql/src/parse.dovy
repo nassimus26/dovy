@@ -260,6 +260,10 @@ pub enum Statement {
     // `set constraints all | name, ... deferred | immediate`; no names
     // means all.
     SetConstraints(names: List<String>, deferred: Bool)
+    // `create ... if not exists name` (`create` true) or `drop ... if
+    // exists name`: the statement `text`, without the guard, runs only
+    // when `name` is missing, or there.
+    Guarded(name: String, create: Bool, text: String)
 }
 
 internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, internal starts: List<Int> = [], internal source: String = "") {
@@ -352,6 +356,10 @@ internal fun describe(t: Tok): String = match t {
 // Parse one statement.
 pub fun parse(sql: String): Result<Statement, SqlError> {
     let (toks, starts) = lexAt(sql)?
+    let guarded = guardOf(sql, toks, starts)
+    if guarded != null {
+        return Ok(guarded)
+    }
     let p = Parser(toks, 0, starts, sql)
     let s = statement(p)?
     if not p.ended() {
@@ -429,6 +437,15 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         return Ok(Statement.Refresh(p.name()?))
     }
     if p.eatWord("create") {
+        if p.eatWord("unique") {
+            p.expectWord("index")?
+            let name = p.name()?
+            p.expectWord("on")?
+            let table = p.name()?
+            p.expectSym("(")?
+            let cols = nameList(p)?
+            return Ok(Statement.AlterConstraints(table, TableMeta(keys = [UniqueKey(name, cols, false)]), []))
+        }
         if p.eatWord("index") {
             let name = p.name()?
             p.expectWord("on")?
@@ -1388,4 +1405,44 @@ internal fun alterConstraints(p: Parser, table: String): Result<Statement, SqlEr
         }
     }
     return Ok(Statement.AlterConstraints(table, add, drop))
+}
+
+internal fun wordAt(toks: List<Tok>, i: Int): String = if i < toks.count { match toks[i] {
+    Tok.Word(w) -> w
+    else -> ""
+} } else { "" }
+
+// `create [unique | materialized] kind if not exists name ...` and `drop
+// [materialized] kind if exists name`, with the guard taken out.
+internal fun guardOf(sql: String, toks: List<Tok>, starts: List<Int>): Statement? {
+    let first = wordAt(toks, 0)
+    if first != "create" and first != "drop" {
+        return null
+    }
+    let create = first == "create"
+    for i in 1..<4 {
+        if wordAt(toks, i) != "if" {
+            continue
+        }
+        let words = if create { 3 } else { 2 }
+        if create and (wordAt(toks, i + 1) != "not" or wordAt(toks, i + 2) != "exists") {
+            return null
+        }
+        if not create and wordAt(toks, i + 1) != "exists" {
+            return null
+        }
+        let nameAt = i + words
+        if nameAt >= toks.count {
+            return null
+        }
+        let name = match toks[nameAt] {
+            Tok.Word(w) -> w
+            Tok.Quoted(w) -> w
+            else -> return null
+        }
+        let b = sql.bytes()
+        let text = (b.slice(0, starts[i]).decodeUtf8() ?? "") + (b.slice(starts[nameAt], b.count).decodeUtf8() ?? "")
+        return Statement.Guarded(name, create, text)
+    }
+    return null
 }

@@ -323,3 +323,25 @@ test "deferrable foreign keys are checked at commit" {
     ok(s, "insert into nodes values (5, 5)")
     db.close()
 }
+
+test "if not exists, if exists and unique indexes" {
+    let db = open("guards")
+    let s = Session(db)
+    ok(s, "create table if not exists kv (k text primary key, v text)")
+    ok(s, "create table if not exists kv (k text primary key, v text)")
+    assert code(s, "create table kv (k text)") == "42P07"
+    ok(s, "create sequence if not exists ids")
+    ok(s, "create sequence if not exists ids")
+    ok(s, "insert into kv values ('a', 'x')")
+    ok(s, "create unique index kv_v on kv (v)")
+    assert code(s, "insert into kv values ('b', 'x')") == "23505"
+    ok(s, "create unique index if not exists kv_v on kv (v)")
+    ok(s, "drop index kv_v")
+    ok(s, "insert into kv values ('b', 'x')")
+    assert code(s, "create unique index kv_v on kv (v)") == "23505"
+    ok(s, "drop table if exists nothing")
+    ok(s, "drop view if exists nothing")
+    ok(s, "drop table if exists kv")
+    assert code(s, "drop table kv") == "42P01"
+    db.close()
+}
