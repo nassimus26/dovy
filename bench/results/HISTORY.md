@@ -161,3 +161,13 @@ Geometric means over sixteen programs: C 1.25x, Rust 1.36x, Go 1.80x.
 What changed (10.4): a method that returns `self`, called as a statement, runs a version of itself that counts no reference for the result, which was a third of each `append`; short strings are compared by their two ends without a library call. `words` is at 230 M instructions for 300 000 words (291 M this morning, C 185 M).
 
 Geometric means over sixteen programs: C 1.27x, Rust 1.38x, Go 1.83x.
+
+## 2026-12-11, a regular expression benchmark
+
+`regex` is new: a text of 200 000 pieces (addresses, dates, phone numbers, plain words; 5.4 MB), then every match of `[a-z0-9]+@[a-z0-9]+\.[a-z.]+`, of `([0-9]{4})-([0-9]{2})-([0-9]{2})` with its groups, and of `(lorem|dolor|amet) ([0-9]+)`. It ran alone in every language and was merged into `2026-12-11-languages-linux-x64.json`: Dovy 0.113 s, C 0.239 s (2.12x), Go 0.901 s (7.99x), Java 0.394 s (3.49x), JavaScript 0.189 s (1.68x), PHP 0.087 s (0.77x), Python 0.373 s (3.31x). C uses the POSIX expressions of its library (`regcomp`, with `REG_STARTEND`); there is no Rust program, since Rust's standard library has no regular expressions. Dovy keeps every match with its groups in a list (35 MiB at the peak, C 7.5 MiB, which keeps none). The gate against C, at 1 000 000 pieces: 0.46x.
+
+What made it (17.4): a probe of the same kind had Dovy at 1.69 s where Python took 0.33 s and Go 0.49 s, because the matcher tried every place of the text with a list of group marks per thread. A search now reads the text once through an automaton over bytes that is built as the text asks (one state per set of places in the pattern, assertions read as holding), which says where a match may be and where nothing is under way; a short stretch between two such places is decided by steps with a table of tried places, a long one by the thread matcher, whose marks are in one flat list. 150 000 random patterns over random texts gave the same matches as the matcher before. PHP stays ahead: PCRE compiles a pattern to machine code. `hashmap` was run again twice in the same hour and stayed at 0.91x and 0.92x of C, so its number was left as it was.
+
+Also since the last entry: reading and writing JSON (a probe, not a published program) went from 0.49 s to 0.34 s for 15.5 MB, by returning a string without escapes as one piece of the text.
+
+Geometric means over seventeen programs: C 1.30x, Rust 1.38x (sixteen programs), Go 1.99x.
