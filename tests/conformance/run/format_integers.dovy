@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Integers print digit for digit at every width and sign, and an
+// interpolation of any number of parts is the parts in order (17.4).
+
+fun main() {
+    let values = [0, 1, 9, 10, 11, 99, 100, 101, 999, 1000, 12345, 9223372036854775807, -1, -9, -10, -100, -12345]
+    for v in values {
+        print("<$v> [${v}|${v + 0}] a${v}b${v}c${v}d${v}e${v}f")
+    }
+    let low = -9223372036854775807 - 1
+    print(low)
+    let u: u64 = 18446744073709551615
+    print("$u ${u8(255)} ${i8(-128)} ${u32(4000000000)}")
+    let name = "x"
+    print("$name")
+    print("$name$name")
+    print("$name-$name-$name")
+    print("${name}1${name}2${name}3${name}4${name}5${name}6${name}7${name}8")
+    print("")
+    print("${1.5} ${true} ${'c'}")
+}
