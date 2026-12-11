@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Remote objects (chapter 29.5): a `shared class` of a file that imports
+// `cluster` is published on one node and found from another by name; its
+// methods are called through the `Remote<T>` as if it were local, each
+// call a `Result` of what the method returns. The object stays where it
+// was published: every node sees the same orders.
+import cluster
+import cluster.{Remote, RemoteErrorKind}
+
+value Order(pub item: String, pub quantity: Int)
+
+shared class OrderBook {
+    var orders: List<Order> = []
+
+    pub fun place(order: Order): Int {
+        orders.add(order)
+        return orders.count
+    }
+
+    pub fun total(item: String): Int = orders.filter { it.item == item }.fold(0) { sum, o -> sum + o.quantity }
+
+    pub fun items(): List<String> = orders.map { it.item }
+
+    pub fun clear() {
+        orders = []
+    }
+
+    pub fun check(quantity: Int): Int {
+        if quantity < 0 {
+            fail("negative quantity $quantity")
+        }
+        return quantity
+    }
+}
+
+fun converged(sim: cluster.Simulation): Bool = sim.running().all { it.nodes().count == 3 }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+    var tries = 0
+    while not converged(sim) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let book = OrderBook()
+    cluster.publish(b, "orders", book)
+
+    // Found from another node, and from the node that serves it.
+    let fromA: Remote<OrderBook> = cluster.lookup<OrderBook>(a, "orders").ok() ?? fail("lookup")
+    print(fromA.node.id == b.node.id)
+    let fromB = cluster.lookup<OrderBook>(b, "orders").ok() ?? fail("lookup on b")
+    print(fromB.node.id == b.node.id)
+
+    print(fromA.place(Order("apple", 3)))
+    print(fromA.place(Order("pear", 2)).ok())
+    let fromC = cluster.lookup<OrderBook>(c, "orders").ok() ?? fail("lookup from c")
+    print(fromC.place(Order("apple", 4)))
+    print(fromC.total("apple"))
+    print(fromA.items().ok())
+    // The object itself sees every call.
+    print(book.total("apple"))
+
+    // A failure in the method fails the call, not the node.
+    match fromA.check(-1) {
+        Ok(_) -> print("checked?")
+        Err(e) -> print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+    }
+    print(fromA.check(5))
+    print(fromA.clear().ok() != null)
+    print(book.items())
+
+    // No such object.
+    match cluster.lookup<OrderBook>(a, "missing") {
+        Ok(_) -> print("found?")
+        Err(e) -> print(e.kind == RemoteErrorKind.Gone)
+    }
+    // Unpublished: the remote still names it, and its calls are gone.
+    cluster.unpublish(b, "orders")
+    match fromA.total("apple") {
+        Ok(_) -> print("still there?")
+        Err(e) -> print(e.kind == RemoteErrorKind.Gone)
+    }
+    sim.close()
+}

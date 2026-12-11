@@ -312,6 +312,25 @@ pub value Request(pub from: Node, pub payload: Bytes)
 // failure.
 internal value Handler(run: shared (Request) -> Result<Bytes, String>)
 
+// What an entry point's refusal `text` means: no such entry point or
+// object, builds that disagree, or a failure.
+fun refusal(target: Node, name: String, text: String): RemoteError {
+    if text.startsWith("gone:") {
+        return RemoteError(RemoteErrorKind.Gone, target, name)
+    }
+    if text.startsWith("incompatible: ") {
+        return RemoteError(RemoteErrorKind.Incompatible, target, text.drop(14))
+    }
+    return RemoteError(RemoteErrorKind.Failed, target, text)
+}
+
+// The text that `refusal` reads back on the calling node.
+fun refusalText(e: RemoteError, name: String): String = match e.kind {
+    RemoteErrorKind.Gone -> "gone:$name"
+    RemoteErrorKind.Incompatible -> "incompatible: ${e.detail}"
+    else -> e.detail
+}
+
 // A node of the cluster: the handle `cluster.join` gives. Closing it
 // leaves the cluster.
 pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Closeable {
@@ -351,6 +370,17 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         handlers[name] = Handler(run)
     }
 
+    // Stops serving `name`: later calls fail with `Gone`.
+    pub fun unhandle(name: String): Unit {
+        _ = handlers.remove(name)
+    }
+
+    // Whether this node serves `name`.
+    internal fun serves(name: String): Bool = handlers[name] != null
+
+    // The time to wait for a quick question to a member.
+    internal fun probeLimit(): Duration = config.probeTimeout
+
     // Calls `name` on `target` with `payload`, parking until the reply.
     pub fun call(target: Node, name: String, payload: Bytes, limit: Duration? = null): Result<Bytes, RemoteError> {
         if target.id == node.id {
@@ -379,11 +409,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             forget(target)
             return Err(RemoteError(RemoteErrorKind.NodeLost, target))
         }
-        let text = frame.payload.decodeUtf8() ?? ""
-        if text.startsWith("gone:") {
-            return Err(RemoteError(RemoteErrorKind.Gone, target, name))
-        }
-        return Err(RemoteError(RemoteErrorKind.Failed, target, text))
+        return Err(refusal(target, name, frame.payload.decodeUtf8() ?? ""))
     }
 
     // Runs an entry point of this node; a failure in it fails the call,
@@ -393,7 +419,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         let outcome = catchFailure { h.run(Request(from, payload)) }
         return match outcome {
             Ok(Ok(b)) -> Ok(b)
-            Ok(Err(m)) -> Err(RemoteError(RemoteErrorKind.Failed, node, m))
+            Ok(Err(m)) -> Err(refusal(node, name, m))
             Err(f) -> Err(RemoteError(RemoteErrorKind.Failed, node, f.message))
         }
     }
@@ -453,7 +479,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             scope.spawn {
                 let reply = match local(caller, f.name, f.payload) {
                     Ok(b) -> Frame(REPLY, f.id, "", b)
-                    Err(e) -> Frame(FAILED, f.id, "", (if e.kind == RemoteErrorKind.Gone { "gone:${f.name}" } else { e.detail }).bytes())
+                    Err(e) -> Frame(FAILED, f.id, "", refusalText(e, f.name).bytes())
                 }
                 _ = writer.send(reply)
             }
@@ -574,6 +600,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             merge(r.payload)
             Ok(table())
         }
+        handle("cluster.has") { r -> Ok((if serves(r.payload.decodeUtf8() ?? "") { "yes" } else { "no" }).bytes()) }
         handle("cluster.pingReq") { r -> Ok(pingFor(r.payload.decodeUtf8() ?? "")) }
         handle("cluster.leave") { r ->
             merge(r.payload)

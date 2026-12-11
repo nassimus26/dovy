@@ -1705,6 +1705,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     if files.iter().any(|p| p.syntax().descendants().any(|n| n.kind() == DYN_TYPE)) {
         crate::derive::dyn_calls(&mut cx, &shown);
     }
+    crate::derive::remote_calls(&mut cx, &adts);
     if let Some(Item::Adt(id)) = &cx.prelude_item("TypeKind") {
         cx.hir.type_kind = Some(*id);
     }
