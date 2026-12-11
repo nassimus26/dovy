@@ -4,7 +4,7 @@
 // Writing Parquet files: a row group per `rowGroupRows` rows, and in each
 // a dictionary page (for text with few distinct values) and one data page
 // of version 1 per column, values PLAIN or RLE_DICTIONARY, definition
-// levels RLE.
+// levels RLE; a list column as a three-level LIST with repetition levels.
 
 import compress
 
@@ -26,22 +26,51 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
     out.addText("PAR1")
     let meta = ThriftOut()
     meta.i32(1, 1)
-    meta.listHeader(2, table.columns.count + 1, 12)
+    var elements = table.columns.count + 1
+    for c in table.columns {
+        if c.field.repeated {
+            elements += 2
+        }
+    }
+    meta.listHeader(2, elements, 12)
     meta.element()
     meta.string(4, "schema")
     meta.i32(5, table.columns.count)
     meta.end()
     for c in table.columns {
         let f = c.field
+        if f.repeated {
+            // A three-level LIST: the list, its repeated group, the element.
+            meta.element()
+            meta.i32(3, if f.optional { 1 } else { 0 })
+            meta.string(4, f.name)
+            meta.i32(5, 1)
+            meta.i32(6, 3)
+            meta.begin(10)
+            meta.begin(3)
+            meta.end()
+            meta.end()
+            meta.end()
+            meta.element()
+            meta.i32(3, 2)
+            meta.string(4, "list")
+            meta.i32(5, 1)
+            meta.end()
+        }
         meta.element()
         meta.i32(1, physicalOf(f.kind))
         if f.kind == ParquetType.FixedBinary {
             meta.i32(2, f.length)
         }
-        meta.i32(3, if f.optional { 1 } else { 0 })
-        meta.string(4, f.name)
+        let optional = if f.repeated { f.elementOptional } else { f.optional }
+        meta.i32(3, if optional { 1 } else { 0 })
+        meta.string(4, if f.repeated { "element" } else { f.name })
         if f.kind == ParquetType.Text {
             meta.i32(6, 0)
+            meta.begin(10)
+            meta.begin(1)
+            meta.end()
+            meta.end()
         }
         meta.end()
     }
@@ -70,10 +99,17 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
             for e in w.encodings {
                 meta.item(e)
             }
-            meta.listHeader(3, 1, 8)
-            meta.itemText(c.field.name)
+            if c.field.repeated {
+                meta.listHeader(3, 3, 8)
+                meta.itemText(c.field.name)
+                meta.itemText("list")
+                meta.itemText("element")
+            } else {
+                meta.listHeader(3, 1, 8)
+                meta.itemText(c.field.name)
+            }
             meta.i32(4, codec)
-            meta.i64(5, n)
+            meta.i64(5, w.levels)
             meta.i64(6, w.rawSize)
             meta.i64(7, w.size)
             meta.i64(9, w.dataOffset)
@@ -96,7 +132,7 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
     return out.toBytes()
 }
 
-value Written(first: Int, dataOffset: Int, dictionaryOffset: Int, size: Int, rawSize: Int, encodings: List<Int>)
+value Written(first: Int, dataOffset: Int, dictionaryOffset: Int, size: Int, rawSize: Int, encodings: List<Int>, levels: Int)
 
 fun physicalOf(kind: ParquetType): Int = match kind {
     ParquetType.Boolean -> 0
@@ -115,9 +151,38 @@ fun chunkOf(c: Column, start: Int, until: Int, codec: Int, out: ByteBuffer): Wri
     let f = c.field
     var present: List<Int> = []
     var levels: List<Int> = []
+    var reps: List<Int> = []
+    let listDef = if f.optional { 1 } else { 0 }
+    let maxDef = if f.repeated { listDef + 1 + (if f.elementOptional { 1 } else { 0 }) } else { listDef }
     var k = start
     while k < until {
-        if c.isNull(k) {
+        if f.repeated {
+            if c.isNullRow(k) {
+                if not f.optional {
+                    fail("parquet: column `${f.name}` has null lists, and is not optional")
+                }
+                reps.add(0)
+                levels.add(0)
+            } else if c.offsets[k] == c.offsets[k + 1] {
+                reps.add(0)
+                levels.add(listDef)
+            } else {
+                var i = c.offsets[k]
+                while i < c.offsets[k + 1] {
+                    reps.add(if i == c.offsets[k] { 0 } else { 1 })
+                    if c.isNull(i) {
+                        if not f.elementOptional {
+                            fail("parquet: column `${f.name}` has null elements, and its elements are not optional")
+                        }
+                        levels.add(listDef + 1)
+                    } else {
+                        levels.add(maxDef)
+                        present.add(i)
+                    }
+                    i += 1
+                }
+            }
+        } else if c.isNull(k) {
             levels.add(0)
         } else {
             levels.add(1)
@@ -131,7 +196,16 @@ fun chunkOf(c: Column, start: Int, until: Int, codec: Int, out: ByteBuffer): Wri
     var rawSize = 0
     var encodings: List<Int> = [0, 3]
     let page = ByteBuffer()
-    if f.optional {
+    if f.repeated {
+        let rl = ByteBuffer()
+        rleRuns(reps, 1, rl)
+        page.addU32(rl.count)
+        page.addBytes(rl.toBytes())
+        let l = ByteBuffer()
+        rleRuns(levels, 2, l)
+        page.addU32(l.count)
+        page.addBytes(l.toBytes())
+    } else if f.optional {
         let l = ByteBuffer()
         rleRuns(levels, 1, l)
         page.addU32(l.count)
@@ -253,7 +327,7 @@ fun chunkOf(c: Column, start: Int, until: Int, codec: Int, out: ByteBuffer): Wri
     h.i32(2, raw.count)
     h.i32(3, body.count)
     h.begin(5)
-    h.i32(1, until - start)
+    h.i32(1, levels.count)
     h.i32(2, encoding)
     h.i32(3, 3)
     h.i32(4, 3)
@@ -265,7 +339,7 @@ fun chunkOf(c: Column, start: Int, until: Int, codec: Int, out: ByteBuffer): Wri
     out.addBytes(body)
     size += hb.count + body.count
     rawSize += hb.count + raw.count
-    return Written(first, dataOffset, dictionaryOffset, size, rawSize, encodings)
+    return Written(first, dataOffset, dictionaryOffset, size, rawSize, encodings, levels.count)
 }
 
 fun compressed(raw: Bytes, codec: Int): Bytes = if codec == 1 { snappyEncode(raw) } else if codec == 2 { compress.gzip(raw) } else { raw }

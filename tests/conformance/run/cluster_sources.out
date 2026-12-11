@@ -1,5 +1,5 @@
 3 30 true
-Sale(country=DE, amount=Cents(value=1), channel=Web, note=n1, rate=0.5)
+Sale(country=DE, amount=Cents(value=1), channel=Web, note=n1, rate=0.5, tags=[t0], marks=[Cents(value=1), null])
 30 true
 [DE=2190/20, FR=945/10]
 [DE=2190/20, FR=945/10]

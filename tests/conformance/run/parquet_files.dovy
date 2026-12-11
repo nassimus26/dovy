@@ -5,7 +5,8 @@
 // with dictionary pages, pages of version 2, Snappy and zstd, optional
 // columns and the delta and byte-stream-split encodings; rows written by
 // `encode` come back equal from `decode`, by row group, with Snappy, gzip
-// or none.
+// or none. List columns (Parquet's LIST) are read and written, with
+// null lists, empty lists and null elements.
 
 import parquet
 import parquet.{Compression, Values}
@@ -25,19 +26,26 @@ value Delta(id: Int, name: String?, tag: String, w: f64, k: Int)
 
 value Word(id: Int, word: String, w: f64)
 
+value Listed(a: String?, e: List<Int>?)
+
+value Basket(id: Int, tags: List<String>, scores: List<Int?>?, weights: List<f64>)
+
 fun main() {
     let typed: List<Typed> = parquet.decode<Typed>(dictionaryFile()).orFail("dictionary")
     print(typed)
     let v2 = parquet.read(pagesV2()).orFail("v2")
-    print(v2.fields.map { f -> "${f.name}: ${f.kind.name}${if f.optional { "?" } else { "" }}" })
+    print(v2.fields.map { f -> "${f.name}: ${if f.repeated { "[" } else { "" }}${f.kind.name}${if f.repeated { "]" } else { "" }}${if f.optional { "?" } else { "" }}" })
     for c in v2.columns {
-        print("${c.field.name} ${c.values} ${c.nulls}")
+        print("${c.field.name} ${c.values} ${c.nulls}${if c.field.repeated { " ${c.offsets} ${c.listNulls}" } else { "" }}")
     }
+    let listed: List<Listed> = parquet.decode<Listed>(pagesV2()).orFail("listed")
+    print(listed.map { l -> "${l.a ?? "-"} ${l.e}" }.join(", "))
     let deltas: List<Delta> = parquet.decode<Delta>(deltaFile()).orFail("deltas")
     print(deltas.map { d -> "${d.id} ${d.name ?? "-"} ${d.tag} ${d.w} ${d.k}" }.join(", "))
     let words: List<Word> = parquet.decode<Word>(zstdFile()).orFail("zstd")
     print("${words.count} ${words[0]} ${words[19]}")
     roundTrips()
+    lists()
     errors()
 }
 
@@ -69,6 +77,37 @@ fun roundTrips() {
     let raw = text.bytes()
     let packed = parquet.snappyEncode(raw)
     print("${raw.count} ${packed.count < raw.count / 10} ${parquet.snappyDecode(packed).orFail("snappy") == raw}")
+}
+
+fun lists() {
+    var baskets: List<Basket> = []
+    var i = 0
+    while i < 500 {
+        var tags: List<String> = []
+        var t = 0
+        while t < i % 4 {
+            tags.add(if t % 2 == 0 { "red" } else { "tag$i" })
+            t += 1
+        }
+        var scores: List<Int?>? = null
+        if i % 3 != 0 {
+            var s: List<Int?> = []
+            var k = 0
+            while k < i % 5 {
+                s.add(if (i + k) % 4 == 0 { null } else { i * k - 7 })
+                k += 1
+            }
+            scores = s
+        }
+        baskets.add(Basket(i, tags, scores, [f64(i) / 4.0]))
+        i += 1
+    }
+    for c in [Compression.Uncompressed, Compression.Snappy, Compression.Gzip] {
+        let bytes = parquet.encode(baskets, c, 128)
+        let back: List<Basket> = parquet.decode<Basket>(bytes).orFail("lists")
+        print("lists $c ${back == baskets} ${parquet.info(bytes).orFail("info").fields.map { f -> "${f.name}:${f.repeated}:${f.optional}:${f.elementOptional}" }}")
+    }
+    print(baskets.take(6).map { b -> "${b.tags} ${b.scores}" }.join(", "))
 }
 
 fun errors() {

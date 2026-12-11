@@ -33,6 +33,7 @@ const BOOL: Int = 13
 const TEXT: Int = 14
 const BINARY: Int = 15
 const VARIANT: Int = 16
+const LIST: Int = 17
 
 class ShapeBuilder {
     internal var steps = List<Int>()
@@ -63,6 +64,9 @@ internal fun shapeOf<T>(): List<FieldShape> {
 fun stepsOf<T>(b: ShapeBuilder) {
     comptime if T.kind == Nullable {
         b.steps.add(NULLABLE)
+        stepsOf<T.inner>(b)
+    } else if T.name == "List" {
+        b.steps.add(LIST)
         stepsOf<T.inner>(b)
     } else if T.kind == Enum {
         b.steps.add(VARIANT)
@@ -187,7 +191,7 @@ fun wireRows(s: Source, columns: List<Column?>, from: Int, until: Int): Result<B
             if c == null {
                 field.add(u8(0))
             } else {
-                putCell(c, r, shape, 0, 0, field)?
+                putCell(c, r, shape, 0, 0, false, field)?
             }
             putText(field.toBytes(), out)
             k += 1
@@ -197,26 +201,44 @@ fun wireRows(s: Source, columns: List<Column?>, from: Int, until: Int): Result<B
     return Ok(out.toBytes())
 }
 
-fun putCell(c: Column, r: Int, shape: FieldShape, step: Int, wrap: Int, out: ByteBuffer): Result<Unit, String> {
+// Writes row `r` of a column, or when `element` its value `r` (an element
+// of a list), as the wire form of the type left at `step` of `shape`.
+fun putCell(c: Column, r: Int, shape: FieldShape, step: Int, wrap: Int, element: Bool, out: ByteBuffer): Result<Unit, String> {
     let kind = shape.steps[step]
+    let isNull = if element { c.isNull(r) } else { c.isNullRow(r) }
     if kind == NULLABLE {
-        if c.isNull(r) {
+        if isNull {
             out.add(u8(0))
             return Ok(Unit)
         }
         out.add(u8(1))
-        return putCell(c, r, shape, step + 1, wrap, out)
+        return putCell(c, r, shape, step + 1, wrap, element, out)
     }
-    if c.isNull(r) {
-        return Err("row $r of `${shape.column}` is null, and the field is not nullable")
+    if isNull {
+        return Err("${if element { "an element in" } else { "row $r of" }} `${shape.column}` is null, and the field is not nullable")
     }
     if kind == WRAP {
         putCount(1, out)
         putCount(shape.wraps[wrap], out)
         let inner = ByteBuffer()
-        putCell(c, r, shape, step + 1, wrap + 1, inner)?
+        putCell(c, r, shape, step + 1, wrap + 1, element, inner)?
         putText(inner.toBytes(), out)
         return Ok(Unit)
+    }
+    if kind == LIST {
+        if element or not c.field.repeated {
+            return Err("column `${shape.column}` does not hold lists")
+        }
+        putCount(c.offsets[r + 1] - c.offsets[r], out)
+        var i = c.offsets[r]
+        while i < c.offsets[r + 1] {
+            putCell(c, i, shape, step + 1, wrap, true, out)?
+            i += 1
+        }
+        return Ok(Unit)
+    }
+    if c.field.repeated and not element {
+        return Err("column `${shape.column}` holds lists")
     }
     let wrong = "column `${shape.column}` is ${c.field.kind.name}"
     match c.values {

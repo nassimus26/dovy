@@ -5,7 +5,8 @@
 // (chapter 29.10): `on.parquetFiles<T>(files)` reads each file's rows as
 // `T`s on the node that has it; `on.dataset<T>(store, pattern)` lists the
 // Parquet objects of a bucket whose keys match and reads each on a node,
-// and `on.textObjects` reads objects of lines.
+// and `on.textObjects` reads objects of lines. List columns become `List`
+// fields, with null lists and null elements.
 import cluster
 import cluster.{FileAt, JobErrorKind, Simulation}
 import fs
@@ -20,7 +21,7 @@ enum Channel {
 
 value Cents(value: Int)
 
-value Sale(country: String, amount: Cents, channel: Channel, note: String?, rate: f64)
+value Sale(country: String, amount: Cents, channel: Channel, note: String?, rate: f64, tags: List<String>, marks: List<Cents?>?)
 
 // The columns a reader of fewer fields takes, and one the files lack.
 value Slim(country: String, rate: f64, coupon: String?)
@@ -51,11 +52,19 @@ fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes(
 
 fun hereId(): String = cluster.here()?.node?.id ?? "?"
 
+fun tagsOf(k: Int): List<String> {
+    var out: List<String> = []
+    for t in 0..<(k % 3) {
+        out.add("t$t")
+    }
+    return out
+}
+
 fun salesOf(i: Int): List<Sale> {
     var out: List<Sale> = []
     for k in 0..<10 {
         let country = if (i + k) % 3 == 0 { "FR" } else { "DE" }
-        out.add(Sale(country, Cents(100 * i + k), if k % 2 == 0 { Channel.Shop } else { Channel.Web }, if k % 4 == 0 { null } else { "n$k" }, 0.5))
+        out.add(Sale(country, Cents(100 * i + k), if k % 2 == 0 { Channel.Shop } else { Channel.Web }, if k % 4 == 0 { null } else { "n$k" }, 0.5, tagsOf(k), if k % 3 == 0 { null } else { [Cents(k), null] }))
     }
     return out
 }
