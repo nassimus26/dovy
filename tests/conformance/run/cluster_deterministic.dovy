@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A simulated cluster inside `deterministic { }` (chapters 19.9, 29.11):
+// its nodes, network, failure detection and timers all run on one carrier
+// with a virtual clock and in a fixed order, so a run with the same seed
+// happens the same way to the nanosecond, and seconds of cluster time
+// pass in milliseconds.
+import cluster
+import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node}
+
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    return false
+}
+
+fun lost(on: Cluster, node: Node): Bool = (on.stateOf(node) ?? MemberState.Lost) == MemberState.Lost
+
+fun config(): ClusterConfig = ClusterConfig(
+    probeInterval = Duration(50000000),
+    probeTimeout = Duration(100000000),
+    suspectTimeout = Duration(400000000),
+    callTimeout = Duration(1000000000),
+)
+
+fun scenario(seed: Int): String {
+    return deterministic<String>(seed = seed) {
+        let start = __monotonicNanos()
+        var log = List<String>()
+        let sim = cluster.simulate(nodes = 5, faults = Faults(drop = 0.05, delay = Duration(1000000), jitter = Duration(5000000), seed = seed), config = config()).ok() ?? fail("start")
+        _ = waitFor { sim.running().all { it.nodes().count == 5 } }
+        log.add("converged at ${(__monotonicNanos() - start) / 1000000}ms")
+        let a = sim.at(0) ?? fail("a")
+        let d = sim.at(4) ?? fail("d")
+        sim.isolate(4)
+        _ = waitFor { lost(a, d.node) }
+        log.add("lost at ${(__monotonicNanos() - start) / 1000000}ms")
+        sim.close()
+        log.join(", ")
+    }
+}
+
+fun main() {
+    let one = scenario(3)
+    let two = scenario(3)
+    // The same seed replays the same run, to the millisecond.
+    print("converged and lost: ${one.contains("converged at") and one.contains("lost at")}")
+    print("replayed: ${two == one}")
+    print("another seed, another run: ${scenario(4) != one}")
+}

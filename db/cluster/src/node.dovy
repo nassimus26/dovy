@@ -490,6 +490,9 @@ pub shared class ClusterDatabase(
         if not (layout().range(req.range)?.covers(req.start, req.end) ?? false) {
             return Ok(binary.encode(ScanReply(id, true, [], [], 0, MOVED)))
         }
+        if not settleSpan(req.range, req.start, req.end) {
+            return Ok(binary.encode(ScanReply(id, true, [], [], 0, PENDING)))
+        }
         let t = local.begin(Isolation.ReadCommitted)
         let reply = scanIn(t, req)
         t.rollback()
@@ -510,6 +513,9 @@ pub shared class ClusterDatabase(
         }
         if not (layout().range(req.range)?.covers(req.start, req.end) ?? false) {
             return Ok(binary.encode(TableScanReply(id, true, [], none, 0, MOVED)))
+        }
+        if not settleSpan(req.range, req.start, req.end) {
+            return Ok(binary.encode(TableScanReply(id, true, [], none, 0, PENDING)))
         }
         let t = local.begin(Isolation.RepeatableRead)
         let raw = t.get(appliedKey(req.range)).ok() ?? null
@@ -621,6 +627,29 @@ pub shared class ClusterDatabase(
         }
         let d = DecideEntry(i.txn, state == "C", range == i.anchor, [], [key])
         _ = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, RangeEntry(2, decide = d)))).ok() ?? return false
+        return true
+    }
+
+    // Settles every other transaction's intent on a key from `start` to
+    // `end` in `range`, as `settle` does one; false while any is undecided.
+    internal fun settleSpan(range: Int, start: Bytes, end: Bytes?): Bool {
+        let t = local.begin(Isolation.ReadCommitted)
+        let low = "Q/i/${start.hex()}".bytes()
+        let high = match end {
+            null -> upTo("Q/i/".bytes())
+            e -> "Q/i/${e.hex()}".bytes()
+        }
+        var keys = List<Bytes>()
+        for (_, v) in t.scan(low, high).ok() ?? [] {
+            let i = binary.decode<Intent>(v).ok() ?? continue
+            keys.add(i.change.key)
+        }
+        t.rollback()
+        for k in keys {
+            if not settle(range, k) {
+                return false
+            }
+        }
         return true
     }
 
@@ -1137,9 +1166,24 @@ pub shared class ClusterDatabase(
         }
         let t = local.begin(Isolation.ReadCommitted)
         // What this node held of the range goes first.
+        // Both what the local bounds and the copied bounds cover: keys a
+        // dropped copy left behind must not outlive the new one.
+        var defs = List<RangeDef>()
         let raw = t.get(boundsKey(range)).ok() ?? null
-        let def = if raw != null { binary.decode<RangeDef>(raw).ok() } else { null }
-        if def != null {
+        let mine = if raw != null { binary.decode<RangeDef>(raw).ok() } else { null }
+        if mine != null {
+            defs.add(mine)
+        }
+        let bk = boundsKey(range)
+        for i in 0..<snap.keys.count {
+            if snap.keys[i] == bk {
+                let theirs = binary.decode<RangeDef>(snap.values[i]).ok()
+                if theirs != null {
+                    defs.add(theirs)
+                }
+            }
+        }
+        for def in defs {
             for span in rangeSpans(def) {
                 for (k, _) in t.scan(span.0, span.1).ok() ?? [] {
                     _ = t.delete(k)
@@ -1538,6 +1582,11 @@ internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Resul
 }
 
 internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes): Result<Bool, DbError> {
+    // A range dropped from this node: entries its group still delivered
+    // must not leave intents behind for a later copy to keep.
+    if t.get(boundsKey(range))? == null {
+        return Ok(false)
+    }
     // Versions go on from the range this one was split from.
     let version = baseOf(t, range)? + index
     let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {

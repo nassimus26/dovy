@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The wire format of chapter 29.3: values cross machines field by field
+// under ids, so two builds whose types differ still exchange them. A
+// reader skips a field it does not know, gives a missing field its
+// default, and refuses a value missing a field without one, or a variant
+// it does not know. `@Id` keeps a field's id when it is renamed.
+import encoding.binary
+import encoding.binary.{Id}
+
+// The same type in an older and a newer build.
+value OrderV1(item: String, quantity: Int, @Id(7) rush: Bool = false)
+value OrderV2(quantity: Int, item: String, note: String = "none", @Id(7) urgent: Bool = false)
+value Needy(item: String, code: Int)
+enum Status { Open, Shipped(at: Int), Lost }
+enum StatusV2 { Returned, Open, Shipped(at: Int), Lost }
+
+fun main() {
+    // Old to new: the new field gets its default, the renamed one keeps
+    // its value under its id.
+    let old = binary.encodeWire(OrderV1("tea", 3, true))
+    print(binary.decodeWire<OrderV2>(old).ok()?.show() ?? "refused")
+    // New to old: the field the old build does not know is skipped.
+    print(binary.decodeWire<OrderV1>(binary.encodeWire(OrderV2(5, "milk", "hi", false))).ok()?.show() ?? "refused")
+    // A field without a default cannot be made up.
+    match binary.decodeWire<Needy>(old) {
+        Ok(n) -> print(n.show())
+        Err(e) -> print(e.message)
+    }
+    // Variants are known by name, wherever they are declared.
+    print(binary.decodeWire<StatusV2>(binary.encodeWire(Status.Shipped(4))).ok()?.show() ?? "refused")
+    match binary.decodeWire<Status>(binary.encodeWire(StatusV2.Returned)) {
+        Ok(s) -> print(s.show())
+        Err(e) -> print(e.message)
+    }
+    // Inside lists and nullables too.
+    let list: List<OrderV1>? = [OrderV1("a", 1)]
+    match binary.decodeWire<List<OrderV2>?>(binary.encodeWire(list)) {
+        Ok(l) -> print(l?.show() ?? "null")
+        Err(e) -> print(e.message)
+    }
+}

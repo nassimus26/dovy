@@ -1,0 +1,6 @@
+OrderV2(quantity=3, item=tea, note=none, urgent=true)
+OrderV1(item=milk, quantity=5, rush=false)
+cannot decode the value: a `Needy` comes without its field `code`
+Shipped(at=4)
+cannot decode the value: variant 115888286 of `Status` is not known to this build
+[OrderV2(quantity=1, item=a, note=none, urgent=false)]

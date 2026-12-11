@@ -401,7 +401,7 @@ pub fun channel<T>(on: Cluster, name: String, capacity: Int = 16): ClusterChanne
         let answer = if got != null { Taken.Item(got) } else if state.isClosed() { Taken.Closed } else { Taken.Empty }
         Ok(binary.encode(answer))
     }
-    return ClusterChannel<T>(on, on.node, name, state, { x -> binary.encode(x) }, { b -> decodeArg<T>(b) })
+    return ClusterChannel<T>(on, on.node, name, state, { x -> binary.encodeWire(x) }, { b -> decodeArg<T>(b) })
 }
 
 // An end of the channel `name`, found on this node or another live one.
@@ -410,13 +410,13 @@ pub fun openChannel<T>(on: Cluster, name: String): Result<ClusterChannel<T>, Rem
         if n.id != on.node.id {
             match on.call(n, "cluster.has", "chan:$name:take".bytes(), on.probeLimit()) {
                 Ok(b) -> if (b.decodeUtf8() ?? "") == "yes" {
-                    return Ok(ClusterChannel<T>(on, n, name, null, { x -> binary.encode(x) }, { b -> decodeArg<T>(b) }))
+                    return Ok(ClusterChannel<T>(on, n, name, null, { x -> binary.encodeWire(x) }, { b -> decodeArg<T>(b) }))
                 }
                 Err(_) -> {}
             }
         } else if on.serves("chan:$name:take") {
             // The owner's own end goes through the same entry points.
-            return Ok(ClusterChannel<T>(on, n, name, null, { x -> binary.encode(x) }, { b -> decodeArg<T>(b) }))
+            return Ok(ClusterChannel<T>(on, n, name, null, { x -> binary.encodeWire(x) }, { b -> decodeArg<T>(b) }))
         }
     }
     return Err(RemoteError(RemoteErrorKind.Gone, null, name))

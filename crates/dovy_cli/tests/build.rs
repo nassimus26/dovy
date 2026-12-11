@@ -445,6 +445,37 @@ fn dovy_test_runs_tests_with_test_access() {
 }
 
 #[test]
+fn dovy_test_race_finds_and_replays_a_schedule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"racy\"\n"),
+            (
+                "src/main.dovy",
+                "shared class Counter() {\n    var n = 0\n\n    fun get(): Int = n\n\n    fun put(v: Int) {\n        n = v\n    }\n}\n\nfun main() {\n    print(\"racy\")\n}\n\ntest \"two increments count two\" {\n    let c = Counter()\n    let a = async {\n        c.put(c.get() + 1)\n    }\n    let b = async {\n        let v = c.get()\n        sleep(Duration(0))\n        c.put(v + 1)\n    }\n    await a\n    await b\n    assert c.get() == 2\n}\n",
+            ),
+        ],
+    );
+    // In order, the lost update does not happen; one of the explored
+    // schedules makes it, and its seed replays it.
+    let plain = dovy(root, &["test", "--schedule", "0"]);
+    assert!(plain.status.success() || stderr(&plain).contains("under schedule 0"), "{}", stderr(&plain));
+    let race = dovy(root, &["test", "--race"]);
+    let err = stderr(&race);
+    assert!(!race.status.success(), "{err}");
+    assert!(err.contains("assertion failed: c.get() == 2"), "{err}");
+    let seed = err.split("dovy test --schedule ").nth(1).and_then(|r| r.split('`').next()).expect("a seed").to_string();
+    let again = dovy(root, &["test", "--schedule", &seed]);
+    assert!(
+        !again.status.success() && stderr(&again).contains(&format!("under schedule {seed}")),
+        "{}",
+        stderr(&again)
+    );
+}
+
+#[test]
 fn dovy_fmt_formats_and_checks() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
