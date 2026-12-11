@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A loop whose indices are its variable plus a value that stays the same
+// is tested once before it runs and then runs without index checks
+// (chapter 27.4). When the test does not hold the loop runs as written:
+// it fails at the same turn, after the same effects.
+
+fun multiply(a: List<f64>, b: List<f64>, n: Int): List<f64> {
+    var c: List<f64> = []
+    for _ in 0..<n * n {
+        c.add(0.0)
+    }
+    for i in 0..<n {
+        for k in 0..<n {
+            let x = a[i * n + k]
+            for j in 0..<n {
+                c[i * n + j] = c[i * n + j] + x * b[k * n + j]
+            }
+        }
+    }
+    return c
+}
+
+// Writes until the index leaves the list: the turns before it are done.
+fun fill(xs: List<Int>, base: Int, from: Int, to: Int): List<Int> {
+    var out = xs
+    let r = catchFailure {
+        for j in from..<to {
+            out[base + j] = j * 10
+        }
+        0
+    }
+    print(r.ok() ?? -1)
+    return out
+}
+
+fun smooth(xs: List<Int>): List<Int> {
+    var out = xs
+    for j in 1..<xs.count - 1 {
+        out[j] = xs[j - 1] + xs[j] + xs[j + 1]
+    }
+    return out
+}
+
+fun running(xs: List<Int>): List<Int> {
+    var out = xs
+    for j in 1..<out.count {
+        out[j] = out[j - 1] + out[j]
+    }
+    return out
+}
+
+fun guarded(xs: List<Int>, n: Int): Int {
+    var sum = 0
+    for j in 0..<n {
+        if j < xs.count {
+            sum += xs[j + 0]
+        }
+    }
+    return sum
+}
+
+fun pairs(n: Int): Int {
+    var ps: List<(Int, Int)> = []
+    for j in 0..<n {
+        ps.add((j, j * j))
+    }
+    let shift = 1
+    for j in 0..<n - 1 {
+        ps[j] = (ps[j + shift].0, ps[j].1 + ps[j + shift].1)
+    }
+    var sum = 0
+    for p in ps {
+        sum += p.0 * 3 + p.1
+    }
+    return sum
+}
+
+fun main() {
+    let n = 5
+    var a: List<f64> = []
+    var b: List<f64> = []
+    for i in 0..<n * n {
+        a.add(f64(i % 7) + 0.5)
+        b.add(f64(i % 5) - 1.25)
+    }
+    print(multiply(a, b, n))
+
+    let ten = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    print(fill(ten, 0, 0, 10))
+    print(fill(ten, 2, 0, 8))
+    // Leaves the list at the end, then at the start.
+    print(fill(ten, 2, 0, 9))
+    print(fill(ten, -3, 1, 6))
+    print(fill(ten, -1, 1, 4))
+    // An empty range reads nothing, whatever the base is.
+    print(fill(ten, 1000, 5, 5))
+    print(fill(ten, -1000, 7, 3))
+    // A base beyond anything a list holds, and one whose sum with the
+    // variable leaves Int.
+    print(fill(ten, 4611686018427387904, 0, 3))
+    print(fill(ten, 9223372036854775800, 5, 9))
+
+    print(smooth([1, 2, 3, 4, 5, 6]))
+    print(running([1, 2, 3, 4, 5, 6]))
+    // The index is only read when it is in range.
+    print(guarded([1, 2, 3], 10))
+    print(pairs(6))
+
+    // A product that leaves Int fails as written, in the first turn.
+    let big = 4611686018427387904
+    let r = catchFailure {
+        var sum = 0
+        for j in 0..<3 {
+            sum += ten[big * 4 + j]
+        }
+        sum
+    }
+    print(r.ok() ?? -1)
+
+    // The list a loop writes is its own: a copy made before keeps its
+    // values.
+    var grid = [1, 2, 3, 4]
+    let before = grid
+    let offset = 1
+    for j in 0..<3 {
+        grid[j + offset] = before[j] * 2
+    }
+    print(grid)
+    print(before)
+}

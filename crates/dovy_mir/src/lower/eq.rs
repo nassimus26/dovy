@@ -158,6 +158,7 @@ impl<'a> Lower<'a> {
             elem_ranges: None,
             list_counts: HashMap::new(),
             in_place: Vec::new(),
+            proven: Vec::new(),
         };
         let r = f.new_local(ret);
         f.func.ret_local = Some(r);

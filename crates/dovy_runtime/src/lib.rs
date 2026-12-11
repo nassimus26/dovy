@@ -1028,18 +1028,26 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
     }
     let first = needle[0];
     if needle.len() == 1 {
-        // One byte, usually found a few bytes on (a separator): a plain
-        // loop, with no set-up, for the first stretch.
+        // One byte, usually found a few bytes on (a separator): no
+        // set-up for the first stretch.
+        // Eight bytes at a time: a byte equal to `first` is a zero byte
+        // of the word with `first` taken out of each byte, and the lowest
+        // mark is exact.
+        const ONES: u64 = 0x0101_0101_0101_0101;
+        let pattern = ONES * u64::from(first);
         let near = hay.len().min(from + 24);
         let mut i = from;
-        while i < near {
-            if hay[i] == first {
-                return i as i64;
+        while i + 8 <= near {
+            // SAFETY: the eight bytes from `i` are within `hay`.
+            let w = u64::from_le(unsafe { hay.as_ptr().add(i).cast::<u64>().read_unaligned() }) ^ pattern;
+            let found = w.wrapping_sub(ONES) & !w & TOPS;
+            if found != 0 {
+                return (i + found.trailing_zeros() as usize / 8) as i64;
             }
-            i += 1;
+            i += 8;
         }
-        return match hay[near..].iter().position(|b| *b == first) {
-            Some(k) => (near + k) as i64,
+        return match hay[i..].iter().position(|b| *b == first) {
+            Some(k) => (i + k) as i64,
             None => -1,
         };
     }
