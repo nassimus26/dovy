@@ -342,6 +342,7 @@ internal class Sst(
     // the cached blocks, until `visit` gives false.
     internal fun each(low: Bytes, high: Bytes?, visit: (Entry) -> Bool): Result<Unit, any Error> {
         let start = IKey(low, 9223372036854775807)
+        let top = high ?? Bytes.empty()
         var i = firstBlock(start)
         var first = true
         while i < blocks.count {
@@ -359,10 +360,12 @@ internal class Sst(
                 }
                 first = false
             }
+            // A block that ends below `high` needs no check per entry.
+            let bounded = high != null and entries.count > 0 and compareBytes(entries[entries.count - 1].ikey.key, top) >= 0
             while j < entries.count {
                 let e = entries[j]
                 j += 1
-                if high != null and compareBytes(e.ikey.key, high) >= 0 {
+                if bounded and compareBytes(e.ikey.key, top) >= 0 {
                     return Ok(Unit)
                 }
                 if not visit(e) {
