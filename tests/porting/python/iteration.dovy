@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// iteration.py translated: a generator consumed whole becomes a function
+// returning a `List` (a `Seq` where it is consumed lazily); `zip`, `any`,
+// `all`, `minBy`, `maxBy` and `reversed` keep Python's results, including
+// the first of equal minimums.
+
+import compat.py
+
+fun evens(limit: Int): List<Int> {
+    var out = List<Int>()
+    var n = 0
+    while n < limit {
+        out.add(n)
+        n += 2
+    }
+    out
+}
+
+fun main() {
+    let squares = evens(10).map { it * it }
+    print("${py.repr(squares)} ${squares.sum()}")
+    let names = ["ada", "grace", "linus"]
+    let years = [1815, 1906, 1969]
+    for (name, year) in names.zip(years) {
+        print("${name.take(1).upper()}${name.drop(1)} ${year}")
+    }
+    print("${py.repr(years.any { it > 1950 })} ${py.repr(years.all { it > 1800 })}")
+    let shortest = names.minBy { it.charCount() } ?? ""
+    let latest = names.zip(years).maxBy { it.1 } ?? ("", 0)
+    print("${shortest} ${py.repr(latest)}")
+    print("${py.repr(names.reversed())} ${py.repr(evens(7).filter { it % 3 == 0 })}")
+    var total = 0
+    for (i, n) in evens(20).indexed() {
+        if n > 12 {
+            break
+        }
+        total += i * n
+    }
+    print(total)
+}
