@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A Python list where its reference behaviour is observable (16.3, 16.4):
+// an object keeps a list it was given and changes it, and the caller
+// reads the change. Dovy's `List` is a value, so the migrated code passes
+// one `PyList` that every holder shares. `dovy migrate --refine` turns it
+// back into a `List` where no second holder reads it.
+pub class PyList<T>(pub var items: List<T>) {
+    pub get count: Int = items.count
+
+    // `lst.append(x)`
+    pub fun append(x: T) {
+        items.add(x)
+    }
+
+    // `lst.extend(xs)` (`extend` is a Dovy keyword)
+    pub fun addAll(xs: List<T>) {
+        items.addAll(xs)
+    }
+
+    // `lst[i]`, a negative `i` counting from the end.
+    pub fun get(i: Int): T = items[if i < 0 { items.count + i } else { i }]
+
+    // `lst[i] = x`
+    pub fun set(i: Int, x: T) {
+        items[if i < 0 { items.count + i } else { i }] = x
+    }
+
+    // `lst.pop()`: removes and returns the last element.
+    pub fun pop(): T {
+        let last = items[items.count - 1]
+        items = slice(items, 0, items.count - 1)
+        last
+    }
+
+    // `lst.clear()`
+    pub fun clear() {
+        items = []
+    }
+
+    // `for x in lst`, over the elements as they are when the loop starts.
+    pub fun iterator(): ListIterator<T> = items.iterator()
+}
+
+// `list(xs)`: a new list, which no other holder shares.
+pub fun pyList<T>(items: List<T>): PyList<T> = PyList(items)

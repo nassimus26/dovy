@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// sharing.py translated: Dovy's lists and maps are values, so a function
+// that changes its argument for the caller takes it `inout` (passed with
+// `&`), and a list that an object keeps and changes while the caller
+// still reads it is one `py.PyList` that both hold. A copy is a plain
+// `List`, which never shares.
+
+import compat.py
+
+fun restock(stock: inout Map<String, Int>, name: String, n: Int = 1) {
+    stock[name] = (stock[name] ?? 0) + n
+}
+
+fun tagAll(items: inout List<String>, tag: String) {
+    for i in 0..<items.count {
+        items[i] = items[i] + tag
+    }
+}
+
+class Order(pub lines: py.PyList<String>) {
+    pub fun add(line: String) {
+        lines.append(line)
+    }
+}
+
+fun main() {
+    var stock: Map<String, Int> = [:]
+    restock(&stock, "pen")
+    restock(&stock, "pen", 2)
+    print(py.repr(stock))
+    var names = ["a", "b"]
+    tagAll(&names, "!")
+    print(py.repr(names))
+    let lines = py.pyList(["tea"])
+    let order = Order(lines)
+    order.add("cake")
+    print("${py.repr(lines.items)} ${order.lines.count}")
+    var copy = lines.items
+    copy.add("jam")
+    print("${py.repr(lines.items)} ${py.repr(copy)}")
+}
