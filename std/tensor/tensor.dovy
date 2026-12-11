@@ -334,6 +334,74 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return Tensor(out, d, rowMajor(d), 0, kind)
     }
 
+    // This tensor and `other` joined along `along`; every other axis
+    // must agree. Copied.
+    pub fun concatenated(other: Tensor<T>, along: Int = 0): Tensor<T> {
+        let a = axis(along)
+        if other.rank != rank {
+            fail("cannot join ${dims} and ${other.shape}")
+        }
+        for i in 0..<rank {
+            if i != a and dims[i] != other.shape[i] {
+                fail("cannot join ${dims} and ${other.shape} along ${a}")
+            }
+        }
+        let x = toList()
+        let y = other.toList()
+        var outer = 1
+        for i in 0..<a {
+            outer *= dims[i]
+        }
+        let first = if outer == 0 { 0 } else { count / outer }
+        let second = if outer == 0 { 0 } else { other.count / outer }
+        var out: List<T> = []
+        out.reserve(count + other.count)
+        for o in 0..<outer {
+            for k in 0..<first {
+                out.add(x[o * first + k])
+            }
+            for k in 0..<second {
+                out.add(y[o * second + k])
+            }
+        }
+        var d = dims
+        d[a] = dims[a] + other.shape[a]
+        return Tensor(out, d, rowMajor(d), 0, kind)
+    }
+
+    // The gradient of `concatenated` split back: the part for a tensor
+    // of `shape` joined first along `along`, and the rest.
+    pub fun concatParts(shape: List<Int>, along: Int): (Tensor<T>, Tensor<T>) {
+        let a = axis(along)
+        let size = shape[a]
+        return (slice(a, 0, size).contiguous(), slice(a, size, dims[a]).contiguous())
+    }
+
+    // The gradient of `row(i)` for a tensor of `shape`: this one where
+    // the row was, zeros elsewhere.
+    pub fun placedRow(shape: List<Int>, i: Int): Tensor<T> {
+        var one = [1]
+        for d in dims {
+            one.add(d)
+        }
+        return reshaped(one).placedIn(shape, 0, i)
+    }
+
+    // The gradient of `rows(indices)` for a tensor of `shape`: each row of
+    // this one added back where it was read from (a row read twice gets
+    // both).
+    pub fun addedRows(indices: List<Int>, shape: List<Int>): Tensor<T> {
+        let c = toList()
+        var out = repeated(kind.zero, product(shape))
+        let size = if shape[0] == 0 { 0 } else { out.count / shape[0] }
+        for (k, i) in indices.indexed() {
+            for j in 0..<size {
+                out[i * size + j] = out[i * size + j] + c[k * size + j]
+            }
+        }
+        return Tensor(out, shape, rowMajor(shape), 0, kind)
+    }
+
     // --- Element-wise ---
 
     // `f` applied to every element.
