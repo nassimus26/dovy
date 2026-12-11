@@ -1,0 +1,48 @@
+# Publish site/ to dovy.cc (OVH) from GitHub. Run it from the Actions tab.
+# Secrets: OVH_FTP_USER, OVH_FTP_PASSWORD (optional OVH_FTP_HOST).
+name: deploy-site
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['site/**', 'assets/logo/**', 'bench/results/**', 'deploy.sh', '.github/workflows/deploy-site.yml']
+permissions:
+  contents: read
+concurrency: deploy-site
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the secrets
+        env:
+          U: ${{ secrets.OVH_FTP_USER }}
+          P: ${{ secrets.OVH_FTP_PASSWORD }}
+        run: '[ -n "$U" ] && [ -n "$P" ] || { echo "Add OVH_FTP_USER and OVH_FTP_PASSWORD repository secrets" >&2; exit 1; }'
+      - name: Stage the site
+        run: ./deploy.sh --dry-run
+      - name: Upload to OVH
+        env:
+          DOVY_DEPLOY_USER: ${{ secrets.OVH_FTP_USER }}
+          LFTP_PASSWORD: ${{ secrets.OVH_FTP_PASSWORD }}
+          HOST_SECRET: ${{ secrets.OVH_FTP_HOST }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq lftp dnsutils >/dev/null
+          hosts="$HOST_SECRET"
+          ip="$(dig +short A dovy.cc | tail -1)"
+          cluster="$(dig +short -x "$ip" | grep -o 'cluster[0-9]*' | head -1 || true)"
+          [ -n "$cluster" ] && hosts="$hosts ftp.$cluster.hosting.ovh.net"
+          hosts="$hosts ftp.dovy.cc dovy.cc"
+          echo "Candidate hosts: $hosts"
+          for h in $hosts; do
+            for proto in sftp ftp; do
+              port=22; [ "$proto" = ftp ] && port=21
+              echo "Trying $proto://$h:$port"
+              if lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$port" "$proto://$h" -e "
+                  set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
+                  mirror --reverse --delete --verbose --exclude-glob .DS_Store target/site www; bye"; then
+                echo "Deployed via $proto://$h"; exit 0
+              fi
+            done
+          done
+          echo "All hosts failed" >&2; exit 1
