@@ -277,6 +277,9 @@ fn migrating_python_translates_checks_and_compares() {
     let written = std::fs::read_to_string(work.join("out/migration-report.txt")).unwrap();
     assert!(written.contains("Recorded tests            10 of 10 passing"), "{written}");
     assert!(written.contains("Same output               yes"), "{written}");
+    assert!(written.contains("Lines executed            100.0 %"), "{written}");
+    assert!(written.contains("Types   value 1   class 0   shared class 0"), "{written}");
+    assert!(written.contains("Run time") && written.contains("Peak memory"), "{written}");
     let main = std::fs::read_to_string(work.join("out/src/main.dovy")).unwrap();
     assert!(main.starts_with("// Translated by `dovy migrate` from shop.py"), "{main}");
     assert!(main.find("priceWithTax").unwrap() < main.find("fun total").unwrap(), "{main}");
