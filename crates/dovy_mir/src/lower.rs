@@ -64,6 +64,7 @@ pub fn lower(
         nullables: HashMap::new(),
         funcs: HashMap::new(),
         boxed_funcs: HashMap::new(),
+        self_returning: HashMap::new(),
         queue: VecDeque::new(),
         locate,
         dyn_layout: None,
@@ -218,6 +219,10 @@ struct Shim {
     /// A member the trait declares returning this trait type, implemented
     /// returning a concrete type: the result boxed into it.
     ret: Option<Ty>,
+    /// Not a table entry: a method whose every `return` gives `self`,
+    /// as called where the result is dropped. It counts nothing for the
+    /// reference it would return, and returns null (chapter 10.4).
+    quiet: bool,
 }
 
 /// A function to make, in the order of the ids given out.
@@ -275,6 +280,8 @@ struct Lower<'a> {
     funcs: HashMap<(hir::FuncId, Vec<Ty>), FuncId>,
     /// The [`Work::Boxed`] versions of methods.
     boxed_funcs: HashMap<(hir::FuncId, Vec<Ty>, Shim), FuncId>,
+    /// What [`Lower::returns_self`] found, by method.
+    self_returning: HashMap<hir::FuncId, bool>,
     /// Functions given an id and not made yet, in the order of their ids.
     queue: VecDeque<Work>,
     next_func: u32,
@@ -347,6 +354,50 @@ impl<'a> Lower<'a> {
         let id = self.new_func(Work::Hir(f, targs.clone()));
         self.funcs.insert((f, targs), id);
         id
+    }
+
+    /// The version of the method `f` that returns null in place of
+    /// `self` (see [`Shim::quiet`]).
+    fn quiet_id(&mut self, f: hir::FuncId, targs: Vec<Ty>) -> FuncId {
+        let shim = Shim { quiet: true, ..Shim::default() };
+        let key = (f, targs, shim);
+        if let Some(id) = self.boxed_funcs.get(&key) {
+            return *id;
+        }
+        let id = self.new_func(Work::Boxed(key.0, key.1.clone(), shim));
+        self.boxed_funcs.insert(key, id);
+        id
+    }
+
+    /// Whether `f` is a method of a class whose body is statements and
+    /// whose every `return` gives `self`, with no lambda that could hold
+    /// a `return` of its own.
+    fn returns_self(&mut self, f: hir::FuncId) -> bool {
+        if let Some(known) = self.self_returning.get(&f) {
+            return *known;
+        }
+        let def = self.hir.func(f);
+        let known = matches!(def.kind, FuncKind::Method { .. })
+            && def.body.as_ref().is_some_and(|body| {
+                let own = body.params.first().copied().filter(|p| body.local(*p).is_self);
+                let statements = body.root.is_some_and(|r| match &body.expr(r).kind {
+                    ExprKind::Block { tail: None, .. } => true,
+                    ExprKind::Block { tail: Some(t), .. } => matches!(body.expr(*t).kind, ExprKind::Return(_)),
+                    _ => false,
+                });
+                let mut returns = 0;
+                let all = body.exprs.iter().all(|e| match &e.kind {
+                    ExprKind::Return(Some(v)) => {
+                        returns += 1;
+                        matches!(body.expr(*v).kind, ExprKind::Local(l) if Some(l) == own)
+                    }
+                    ExprKind::Return(None) | ExprKind::Lambda { .. } => false,
+                    _ => true,
+                });
+                own.is_some() && statements && all && returns > 0
+            });
+        self.self_returning.insert(f, known);
+        known
     }
 
     fn new_func(&mut self, work: Work) -> FuncId {
@@ -691,7 +742,7 @@ impl<'a> Lower<'a> {
             };
             let ret = (declared != actual && self.tys.dyn_of(declared).is_some() && self.tys.dyn_of(actual).is_none())
                 .then_some(declared);
-            let shim = Shim { recv: scalar, ret };
+            let shim = Shim { recv: scalar, ret, quiet: false };
             if shim != Shim::default() {
                 let key = (f, t, shim);
                 let id = match self.boxed_funcs.get(&key) {
@@ -1325,6 +1376,12 @@ struct FnLower<'l, 'a> {
     /// Set while the copy of a loop whose integers were shown to stay
     /// small is written: its `Int` operations are not checked.
     wrap: bool,
+    /// This function is the version of a method returning `self` that
+    /// is called where the result is dropped (see [`Shim::quiet`]).
+    quiet: bool,
+    /// The receiver of the call that the statement being lowered is: its
+    /// result is dropped.
+    dropped: Option<ExprId>,
 }
 
 impl<'a> Lower<'a> {
@@ -1399,6 +1456,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             });
             let symbol = if k == 0 { symbol } else { format!("{symbol}${k}") };
             match (shim.recv, shim.ret.is_some()) {
+                (false, false) if shim.quiet => format!("{symbol}$quiet"),
                 (false, false) => symbol,
                 (true, false) => format!("{symbol}$boxed"),
                 (false, true) => format!("{symbol}$dyn"),
@@ -1466,6 +1524,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_place: Vec::new(),
             proven: Vec::new(),
             wrap: false,
+            quiet: false,
+            dropped: None,
         };
         f.loc = f.func.loc;
         if def.span.file == f.l.hir.prelude_file && def.name.rsplit('.').next() == Some("dotAccumulate") {
@@ -1478,8 +1538,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let r = f.new_local(t);
             f.func.ret_local = Some(r);
             let rt = shim.ret.unwrap_or(f.ret_ty);
-            f.func.ret_refs = f.l.refs_of(rt);
-            f.note_refs(r, rt);
+            if shim.quiet {
+                // Null comes back: no reference for the caller to give up.
+                f.quiet = true;
+            } else {
+                f.func.ret_refs = f.l.refs_of(rt);
+                f.note_refs(r, rt);
+            }
         }
         f.ret_dyn = shim.ret;
         if shim.recv
@@ -2159,7 +2224,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 Val::None
             }
             ExprKind::Return(value) => {
-                if let Some(v) = value {
+                if self.quiet {
+                    // `return self` to a caller that drops it.
+                    if let Some(r) = self.func.ret_local {
+                        let null = self.int(0, MTy::Ptr);
+                        self.store(Place::local(r, MTy::Ptr), Val::Op(null));
+                    }
+                } else if let Some(v) = value {
                     let v = self.expr(*v);
                     self.store_ret(v);
                 }
@@ -2516,6 +2587,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
         ret_ty: Ty,
         direct: bool,
     ) -> Val {
+        // Whether this is the call a statement is made of.
+        let dropped = receiver.is_some() && self.dropped == receiver;
+        if dropped {
+            self.dropped = None;
+        }
         // A trait member called on a trait type goes through the table.
         let dyn_slot = match self.l.hir.func(func).kind {
             FuncKind::Trait { trait_, index } => {
@@ -2706,13 +2782,26 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.assign(flag, Rvalue::Use(one));
             join
         });
+        // A method that returns `self`, called for what it does: the
+        // version that counts no reference for a result nothing reads.
+        let quiet = dropped
+            && indirect.is_none()
+            && boxed_as.is_none()
+            && join.is_none()
+            && !by_ref
+            && dest.is_some_and(|d| d.ty == MTy::Ptr)
+            && self.l.returns_self(func);
         let callee = match indirect {
             Some(slot) => Callee::Indirect(slot),
+            None if quiet => Callee::Func(self.l.quiet_id(func, targs)),
             None => Callee::Func(self.l.func_id(func, targs)),
         };
         self.push(Stmt::Call { dest, callee, args: operands });
         if let Some(join) = join {
             self.term_to(Terminator::Goto(join), join);
+        }
+        if quiet {
+            return Val::None;
         }
         let v = self.result_of(dest);
         let v = self.own(v, ret_ty);
@@ -3907,7 +3996,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.add_var(l, self.ty(*e));
             }
             hir::Stmt::Expr(e) => {
+                if let ExprKind::Call { receiver: Some(r), .. } = self.body.expr(*e).kind {
+                    self.dropped = Some(r);
+                }
                 self.expr(*e);
+                self.dropped = None;
             }
             hir::Stmt::Assign { target, value } => {
                 let p = self.place(*target);

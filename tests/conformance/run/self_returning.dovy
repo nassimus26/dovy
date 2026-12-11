@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A method whose every `return` gives `self` is often called for what it
+// does, its result dropped: `text.append(word)`. Such a call counts no
+// reference for the result nobody reads (chapter 10.4). Where the result
+// is read, chained, kept or reached through a class that may replace the
+// method, nothing changes.
+
+open class Tally(pub var total: Int = 0, pub var steps: List<String> = []) {
+    pub fun add(n: Int): Tally {
+        if n < 0 {
+            steps.add("skip")
+            return self
+        }
+        if n > 1000 {
+            fail("too big: $n")
+        }
+        total += n
+        steps.add("+$n")
+        return self
+    }
+
+    pub open fun mark(what: String): Tally {
+        steps.add(what)
+        return self
+    }
+
+    pub fun shown(): String = "$total [${steps.join(" ")}]"
+}
+
+class Loud() : Tally() {
+    pub override fun mark(what: String): Tally {
+        steps.add(what.upper())
+        return self
+    }
+}
+
+fun dropped(): String {
+    let t = Tally()
+    t.add(1)
+    t.add(-5)
+    for i in 2..<5 {
+        t.add(i)
+    }
+    t.mark("end")
+    return t.shown()
+}
+
+fun chained(): String {
+    let t = Tally()
+    t.add(1).add(2).mark("two")
+    let same = t.add(3)
+    same.add(4)
+    let again = if same.total > 5 { t.add(5) } else { t }
+    again.mark("done")
+    return "${t.shown()} ${same.total} ${again.total}"
+}
+
+fun replaced(): String {
+    let l: Tally = Loud()
+    l.mark("quiet")
+    l.add(7)
+    l.mark("x").mark("y")
+    return l.shown()
+}
+
+fun failing(): String {
+    let t = Tally()
+    t.add(10)
+    let r = catchFailure { t.add(5000) }
+    t.add(20)
+    let text = match r {
+        Ok(_) -> "ok"
+        Err(e) -> e.message
+    }
+    return "${t.shown()} $text"
+}
+
+fun built(): String {
+    let b = StringBuilder()
+    for i in 0..<5 {
+        b.append("w$i")
+        b.append(" ")
+    }
+    b.append("end").append("!")
+    return b.build()
+}
+
+fun main() {
+    print(dropped())
+    print(chained())
+    print(replaced())
+    print(failing())
+    print(built())
+}

@@ -160,6 +160,8 @@ impl<'a> Lower<'a> {
             in_place: Vec::new(),
             proven: Vec::new(),
             wrap: false,
+            quiet: false,
+            dropped: None,
         };
         let r = f.new_local(ret);
         f.func.ret_local = Some(r);
