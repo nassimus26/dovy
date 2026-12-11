@@ -1,0 +1,560 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sequences (chapters 8.6 and 28.6): `Seq<T, E>`, the one lazy, pull-based
+// stream for data made on demand, in memory, by a computation or from I/O.
+// Part of the prelude.
+
+/// A lazy, single-pass stream of `T` that may end with an error `E`
+/// (chapter 28.6). Nothing runs until something pulls: `for`, `toList`,
+/// `fold`, `first`, `forEach`, `countAll`. A producer runs only when its
+/// consumer asks for the next element, so no buffer grows without bound.
+/// A source holding a resource lets go of it when the sequence ends,
+/// fails, or is closed early, as `take` and `break` do.
+pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Iterable<T>, Closeable {
+    var over = false
+
+    /// The next element, null once the sequence has ended, or the error
+    /// that ended it. After the end or an error it gives null.
+    pub fun next(): Result<T?, E> {
+        if over {
+            return Ok(null)
+        }
+        let r = pull()
+        let ended = match r {
+            Ok(x) -> x == null
+            Err(_) -> true
+        }
+        if ended {
+            end()
+        }
+        return r
+    }
+
+    /// Ends the sequence early, letting go of what its source holds.
+    pub fun close() {
+        end()
+    }
+
+    /// Whether the sequence has ended, by its end, an error or `close`.
+    pub get isOver: Bool = over
+
+    fun end() {
+        if not over {
+            over = true
+            finish()
+        }
+    }
+
+    /// A cursor for `for`: an error of the sequence fails the loop.
+    pub fun iterator(): SeqIterator<T, E> = SeqIterator<T, E>(self)
+
+    /// Each element through `transform`.
+    pub fun map<U>(transform: (T) -> U): Seq<U, E> {
+        let up = self
+        return Seq<U, E>({ -> up.mapNext(transform) }, { -> up.close() })
+    }
+
+    internal fun mapNext<U>(transform: (T) -> U): Result<U?, E> {
+        let x = next()?
+        let v = x ?? return Ok(null)
+        return Ok(transform(v))
+    }
+
+    /// The elements `predicate` keeps.
+    pub fun filter(predicate: (T) -> Bool): Seq<T, E> {
+        let up = self
+        return Seq<T, E>({ -> up.filterNext(predicate) }, { -> up.close() })
+    }
+
+    internal fun filterNext(predicate: (T) -> Bool): Result<T?, E> {
+        while true {
+            let x = next()?
+            let v = x ?? return Ok(null)
+            if predicate(v) {
+                return Ok(v)
+            }
+        }
+        return Ok(null)
+    }
+
+    internal fun tryMapNext<U>(transform: (T) -> Result<U, E>): Result<U?, E> {
+        let x = next()?
+        let v = x ?? return Ok(null)
+        let u = transform(v)?
+        return Ok(u)
+    }
+
+    /// The elements of the sequence each element gives, one after another.
+    pub fun flatMap<U>(transform: (T) -> Seq<U, E>): Seq<U, E> {
+        let up = self
+        let inner = SeqSlot<U, E>()
+        return Seq<U, E>({ -> up.flatNext(transform, inner) }, {
+            ->
+            inner.close()
+            up.close()
+        })
+    }
+
+    internal fun flatNext<U>(transform: (T) -> Seq<U, E>, inner: SeqSlot<U, E>): Result<U?, E> {
+        while true {
+            let current = inner.seq
+            if current != null {
+                let y = current.next()?
+                if y != null {
+                    return Ok(y)
+                }
+                inner.seq = null
+            }
+            let x = next()?
+            let v = x ?? return Ok(null)
+            inner.seq = transform(v)
+        }
+        return Ok(null)
+    }
+
+    /// The same elements, with errors turned into `F` by `transform`.
+    pub fun mapError<F>(transform: (E) -> F): Seq<T, F> {
+        let up = self
+        return Seq<T, F>({ -> up.mapErrorNext(transform) }, { -> up.close() })
+    }
+
+    internal fun mapErrorNext<F>(transform: (E) -> F): Result<T?, F> = match next() {
+        Ok(x) -> Ok(x)
+        Err(e) -> Err(transform(e))
+    }
+
+    /// The first `n` elements; the source is let go of once they are read.
+    pub fun take(n: Int): Seq<T, E> {
+        let up = self
+        let left = SeqCount(n)
+        return Seq<T, E>({ -> up.takeNext(left) }, { -> up.close() })
+    }
+
+    internal fun takeNext(left: SeqCount): Result<T?, E> {
+        if left.n <= 0 {
+            close()
+            return Ok(null)
+        }
+        left.n -= 1
+        return next()
+    }
+
+    /// The elements before the first one `predicate` refuses.
+    pub fun takeWhile(predicate: (T) -> Bool): Seq<T, E> {
+        let up = self
+        return Seq<T, E>({ -> up.takeWhileNext(predicate) }, { -> up.close() })
+    }
+
+    internal fun takeWhileNext(predicate: (T) -> Bool): Result<T?, E> {
+        let x = next()?
+        let v = x ?? return Ok(null)
+        if predicate(v) {
+            return Ok(v)
+        }
+        close()
+        return Ok(null)
+    }
+
+    /// The elements after the first `n`.
+    pub fun drop(n: Int): Seq<T, E> {
+        let up = self
+        let left = SeqCount(n)
+        return Seq<T, E>({ -> up.dropNext(left) }, { -> up.close() })
+    }
+
+    internal fun dropNext(left: SeqCount): Result<T?, E> {
+        while left.n > 0 {
+            left.n -= 1
+            let x = next()?
+            if x == null {
+                return Ok(null)
+            }
+        }
+        return next()
+    }
+
+    /// The elements from the first one `predicate` refuses.
+    pub fun dropWhile(predicate: (T) -> Bool): Seq<T, E> {
+        let up = self
+        let dropping = SeqCount(1)
+        return Seq<T, E>({ -> up.dropWhileNext(predicate, dropping) }, { -> up.close() })
+    }
+
+    internal fun dropWhileNext(predicate: (T) -> Bool, dropping: SeqCount): Result<T?, E> {
+        while true {
+            let x = next()?
+            let v = x ?? return Ok(null)
+            if dropping.n == 0 or not predicate(v) {
+                dropping.n = 0
+                return Ok(v)
+            }
+        }
+        return Ok(null)
+    }
+
+    /// Each element, after `action` sees it.
+    pub fun onEach(action: (T) -> Unit): Seq<T, E> {
+        let up = self
+        return Seq<T, E>({ -> up.onEachNext(action) }, { -> up.close() })
+    }
+
+    internal fun onEachNext(action: (T) -> Unit): Result<T?, E> {
+        let x = next()?
+        let v = x ?? return Ok(null)
+        action(v)
+        return Ok(v)
+    }
+
+    /// The same elements; `action` runs once when the sequence ends, fails
+    /// or is closed.
+    pub fun onEnd(action: () -> Unit): Seq<T, E> {
+        let up = self
+        return Seq<T, E>({ -> up.next() }, {
+            ->
+            up.close()
+            action()
+        })
+    }
+
+    /// Pairs of elements of this sequence and `other`, ending with the
+    /// shorter.
+    pub fun zip<U>(other: Seq<U, E>): Seq<(T, U), E> {
+        let up = self
+        return Seq<(T, U), E>({ -> up.zipNext(other) }, {
+            ->
+            up.close()
+            other.close()
+        })
+    }
+
+    internal fun zipNext<U>(other: Seq<U, E>): Result<(T, U)?, E> {
+        let x = next()?
+        let a = x ?? return Ok(null)
+        let y = other.next()?
+        let b = y ?? return Ok(null)
+        return Ok((a, b))
+    }
+
+    /// The elements of this sequence, then those of `other`.
+    pub fun concat(other: Seq<T, E>): Seq<T, E> {
+        let up = self
+        return Seq<T, E>({ -> up.concatNext(other) }, {
+            ->
+            up.close()
+            other.close()
+        })
+    }
+
+    internal fun concatNext(other: Seq<T, E>): Result<T?, E> {
+        if not over {
+            let x = next()?
+            if x != null {
+                return Ok(x)
+            }
+        }
+        return other.next()
+    }
+
+    /// Lists of `size` elements, the last one shorter if they run out.
+    pub fun chunked(size: Int): Seq<List<T>, E> {
+        if size < 1 {
+            fail("chunked needs a size of 1 or more, not $size")
+        }
+        let up = self
+        return Seq<List<T>, E>({ -> up.chunkNext(size) }, { -> up.close() })
+    }
+
+    internal fun chunkNext(size: Int): Result<List<T>?, E> {
+        var out = List<T>()
+        while out.count < size {
+            let x = next()?
+            let v = x ?? break
+            out.add(v)
+        }
+        if out.count == 0 {
+            return Ok(null)
+        }
+        return Ok(out)
+    }
+
+    /// The running results of `combine`, starting from `initial` (not
+    /// itself given).
+    pub fun scan<A>(initial: A, combine: (A, T) -> A): Seq<A, E> {
+        let up = self
+        let acc = SeqSlot<A, E>()
+        acc.value = initial
+        return Seq<A, E>({ -> up.scanNext(acc, combine) }, { -> up.close() })
+    }
+
+    internal fun scanNext<A>(acc: SeqSlot<A, E>, combine: (A, T) -> A): Result<A?, E> {
+        let x = next()?
+        let v = x ?? return Ok(null)
+        let a = acc.value ?? return Ok(null)
+        let r = combine(a, v)
+        acc.value = r
+        return Ok(r)
+    }
+
+    // This sequence, which cannot fail, as one of any error type.
+    internal fun neverFails<F>(): Seq<T, F> {
+        let up = self
+        return Seq<T, F>({ -> up.neverNext<F>() }, { -> up.close() })
+    }
+
+    internal fun neverNext<F>(): Result<T?, F> = match next() {
+        Ok(x) -> Ok(x)
+        Err(_) -> fail("unreachable")
+    }
+
+    /// The sequence `stage` makes of this one: codecs and stages of your
+    /// own compose like the operators above.
+    pub fun pipe<U>(stage: (Seq<T, E>) -> Seq<U, E>): Seq<U, E> = stage(self)
+
+    /// Every element, or the first error.
+    pub fun tryToList(): Result<List<T>, E> {
+        var out = List<T>()
+        while true {
+            let x = next()?
+            let v = x ?? break
+            out.add(v)
+        }
+        return Ok(out)
+    }
+
+    /// `combine` over every element from `initial`, or the first error.
+    pub fun tryFold<A>(initial: A, combine: (A, T) -> A): Result<A, E> {
+        var acc = initial
+        while true {
+            let x = next()?
+            let v = x ?? break
+            acc = combine(acc, v)
+        }
+        return Ok(acc)
+    }
+
+    /// The first element, null if there is none, or the error; the rest
+    /// of the sequence is let go of.
+    pub fun tryFirst(): Result<T?, E> {
+        let x = next()
+        close()
+        return x
+    }
+
+    /// Runs `action` on every element, or stops at the first error.
+    pub fun tryForEach(action: (T) -> Unit): Result<Unit, E> {
+        while true {
+            let x = next()?
+            let v = x ?? break
+            action(v)
+        }
+        return Ok(())
+    }
+
+    /// How many elements there are, or the first error.
+    pub fun tryCountAll(): Result<Int, E> {
+        var n = 0
+        while true {
+            let x = next()?
+            if x == null {
+                break
+            }
+            n += 1
+        }
+        return Ok(n)
+    }
+
+    /// A sequence of the elements of `items`.
+    pub static fun of(items: List<T>): Seq<T> = items.lazy()
+
+    /// A sequence with no elements.
+    pub static fun empty(): Seq<T> = Seq<T, Never>({ -> Ok(null) }, { -> })
+
+    /// The values `make` gives, until it gives null.
+    pub static fun generate(make: () -> T?): Seq<T> = Seq<T, Never>({ -> Ok(make()) }, { -> })
+
+    /// `seed`, then each value `step` makes of the one before.
+    pub static fun iterate(seed: T, step: (T) -> T): Seq<T> {
+        let at = SeqSlot<T, Never>()
+        return Seq<T, Never>({ -> Ok(at.advance(seed, step)) }, { -> })
+    }
+
+    /// A sequence pulling from `source`: `Ok(null)` ends it, `Err` fails
+    /// it; `finish` runs once when it ends, fails or is closed.
+    pub static fun pulling(source: () -> Result<T?, E>, finish: () -> Unit = { -> }): Seq<T, E> = Seq<T, E>(source, finish)
+
+    /// The elements `body` sends to its `Emitter`, run in a task of its
+    /// own that parks until the consumer asks for more: a producer of any
+    /// pace, such as a socket, written as a loop. The task ends when the
+    /// body returns, and is cancelled when the sequence is closed early.
+    pub static fun produce(body: shared (Emitter<T>) -> Unit): Seq<T> {
+        let out = Channel<SeqItem<T, Never>>(1)
+        let scope = TaskScope()
+        scope.spawn {
+            let failure = runCaught { body(Emitter<T, Never>(out)) }
+            if failure != null {
+                if failure.message != "cancelled" {
+                    out.trySend(SeqItem<T, Never>(null, failure.message))
+                }
+            }
+            out.close()
+        }
+        return Seq<T, Never>({ -> producedNext<T, Never>(out) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// As `produce`, for a body that may end with an error `E`, which ends
+    /// the sequence.
+    pub static fun tryProduce(body: shared (Emitter<T, E>) -> Result<Unit, E>): Seq<T, E> {
+        let out = Channel<SeqItem<T, E>>(1)
+        let scope = TaskScope()
+        scope.spawn {
+            let failure = runCaught {
+                match body(Emitter<T, E>(out)) {
+                    Ok(_) -> {}
+                    Err(e) -> out.send(SeqItem<T, E>(null, null, Err(e)))
+                }
+            }
+            if failure != null {
+                if failure.message != "cancelled" {
+                    out.trySend(SeqItem<T, E>(null, failure.message))
+                }
+            }
+            out.close()
+        }
+        return Seq<T, E>({ -> producedNext<T, E>(out) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+}
+
+// One element of a produced sequence on its way to the consumer: a value,
+// a failure of the producer, or its error.
+value SeqItem<T, E>(item: T?, failure: String? = null, outcome: Result<Unit, E> = Ok(()))
+
+fun producedNext<T, E>(out: Channel<SeqItem<T, E>>): Result<T?, E> {
+    let got = out.receive() ?? return Ok(null)
+    let f = got.failure
+    if f != null {
+        fail(f)
+    }
+    got.outcome?
+    return Ok(got.item)
+}
+
+/// What a `Seq.produce` body sends its elements to; `emit` parks until the
+/// consumer asks for the next element.
+pub class Emitter<T, E = Never>(out: Channel<SeqItem<T, E>>) {
+    pub fun emit(item: T) {
+        out.send(SeqItem<T, E>(item))
+    }
+}
+
+/// The cursor of a `for` loop over a `Seq`.
+pub class SeqIterator<T, E>(seq: Seq<T, E>) : Iterator<T> {
+    pub fun next(): T? = match seq.next() {
+        Ok(x) -> x
+        Err(_) -> fail("a sequence ended with an error: read it with `toList()?` or `next()` to see it")
+    }
+}
+
+// What an operator remembers between pulls.
+class SeqSlot<T, E>() {
+    internal var seq: Seq<T, E>? = null
+    internal var value: T? = null
+
+    internal fun advance(seed: T, step: (T) -> T): T {
+        let v = value
+        let next = if v == null { seed } else { step(v) }
+        value = next
+        return next
+    }
+
+    internal fun close() {
+        let s = seq ?? return
+        s.close()
+    }
+}
+
+class SeqCount(start: Int) {
+    internal var n = start
+}
+
+/// A lazy sequence of the list's elements (chapter 8.6): `map` and
+/// `filter` on it run element by element.
+pub fun List<T>.lazy<T>(): Seq<T> {
+    let items = self
+    let at = SeqCount(0)
+    return Seq<T, Never>({ -> Ok(listNext(items, at)) }, { -> })
+}
+
+fun listNext<T>(items: List<T>, at: SeqCount): T? {
+    if at.n >= items.count {
+        return null
+    }
+    at.n += 1
+    return items[at.n - 1]
+}
+
+/// The channel's elements as they arrive, until it is closed and drained.
+pub fun Channel<T>.seq<T>(): Seq<T> {
+    let ch = self
+    return Seq<T, Never>({ -> Ok(ch.receive()) }, { -> })
+}
+
+/// Every element.
+pub fun Seq<T, Never>.toList<T>(): List<T> = noError(tryToList())
+
+/// Every element, or the first error.
+pub fun Seq<T, E>.toList<T, E>(): Result<List<T>, E> = tryToList()
+
+/// `combine` over every element from `initial`.
+pub fun Seq<T, Never>.fold<T, A>(initial: A, combine: (A, T) -> A): A = noError(tryFold(initial, combine))
+
+/// `combine` over every element from `initial`, or the first error.
+pub fun Seq<T, E>.fold<T, E, A>(initial: A, combine: (A, T) -> A): Result<A, E> = tryFold(initial, combine)
+
+/// The first element, null if there is none.
+pub fun Seq<T, Never>.first<T>(): T? = noError(tryFirst())
+
+/// The first element, null if there is none, or the error.
+pub fun Seq<T, E>.first<T, E>(): Result<T?, E> = tryFirst()
+
+/// Runs `action` on every element.
+pub fun Seq<T, Never>.forEach<T>(action: (T) -> Unit) {
+    noError(tryForEach(action))
+}
+
+/// Runs `action` on every element, or stops at the first error.
+pub fun Seq<T, E>.forEach<T, E>(action: (T) -> Unit): Result<Unit, E> = tryForEach(action)
+
+/// How many elements there are.
+pub fun Seq<T, Never>.countAll<T>(): Int = noError(tryCountAll())
+
+/// How many elements there are, or the first error.
+pub fun Seq<T, E>.countAll<T, E>(): Result<Int, E> = tryCountAll()
+
+/// Each element through `transform`, which may fail: an `Err` ends the
+/// sequence with that error.
+pub fun Seq<T, Never>.tryMap<T, U, F>(transform: (T) -> Result<U, F>): Seq<U, F> {
+    let up = neverFails<F>()
+    return Seq<U, F>({ -> up.tryMapNext(transform) }, { -> up.close() })
+}
+
+/// Each element through `transform`, which may fail with the sequence's
+/// own error type: an `Err` ends the sequence with that error.
+pub fun Seq<T, E>.tryMap<T, E, U>(transform: (T) -> Result<U, E>): Seq<U, E> {
+    let up = self
+    return Seq<U, E>({ -> up.tryMapNext(transform) }, { -> up.close() })
+}
+
+// The value of a result that cannot be an error.
+fun noError<T>(r: Result<T, Never>): T = match r {
+    Ok(v) -> v
+    Err(_) -> fail("unreachable")
+}
