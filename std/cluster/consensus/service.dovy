@@ -38,6 +38,7 @@ internal enum ServiceCommand {
     Tick
     Propose(group: Int, data: Bytes, term: Int, reply: Channel<Proposed>)
     Status(group: Int, reply: Channel<RaftStatus?>)
+    Read(group: Int, reply: Channel<Int>)
     Members(group: Int, voters: List<Int>, learners: List<Int>, reply: Channel<Proposed>)
     Peers(peers: List<RaftPeer>)
     Cut(ids: List<Int>)
@@ -115,6 +116,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         var cut = List<Int>()
         var waiting = List<(Int, Int, Channel<Proposed>)>()
         var stopping = false
+        // Linearizable reads waiting for their index, by read id.
+        var reading = Map<Int, Channel<Int>>()
+        var readIds = 0
+        // The index of the last command handed to the program, per group:
+        // a read waits for that, since other entries change nothing there.
+        var lastCommand = Map<Int, Int>()
         while true {
             // Every command already waiting is taken before the groups are
             // made ready, so concurrent proposals share one append, one
@@ -170,6 +177,29 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         }
                     }
                     ServiceCommand.Status(group, reply) -> reply.send(host.group(group)?.status())
+                    ServiceCommand.Read(group, reply) -> {
+                        let raft = host.group(group)
+                        if raft == null {
+                            reply.close()
+                        } else {
+                            readIds += 1
+                            match raft.readIndex(readIds) {
+                                Ok(_) -> {
+                                    // Reads a lost leadership never answers
+                                    // are dropped now and then; their
+                                    // callers have given up already.
+                                    if reading.count >= 4096 {
+                                        for old in reading.values {
+                                            old.close()
+                                        }
+                                        reading = Map()
+                                    }
+                                    reading[readIds] = reply
+                                }
+                                Err(_) -> reply.close()
+                            }
+                        }
+                    }
                     ServiceCommand.Peers(list) -> { peers = list }
                     ServiceCommand.Members(group, voters, learners, reply) -> {
                         let raft = host.group(group)
@@ -216,10 +246,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 let snap = g.ready.snapshot
                 if snap != null {
                     committed.send(Committed(g.group, snap.index, snap.data, snapshot = true))
+                    lastCommand[g.group] = snap.index
                 }
                 for e in g.ready.committed {
                     if e.kind == EntryKind.Command {
                         committed.send(Committed(g.group, e.index, e.data))
+                        lastCommand[g.group] = e.index
                     }
                     // A proposal is answered once it is committed and applied.
                     var still = List<(Int, Int, Channel<Proposed>)>()
@@ -232,6 +264,14 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     }
                     waiting = still
                 }
+                // Every command up to a read's index was handed over above.
+                for rs in g.ready.reads {
+                    let reply = reading.remove(rs.id)
+                    if reply != null {
+                        let upTo = lastCommand[g.group] ?? 0
+                        reply.send(if rs.index < upTo { rs.index } else { upTo })
+                    }
+                }
             }
             sendBatches(on, ready.batches, peers, cut, false)
         }
@@ -243,11 +283,15 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             match left {
                 ServiceCommand.Propose(_, _, _, reply) -> reply.close()
                 ServiceCommand.Status(_, reply) -> reply.close()
+                ServiceCommand.Read(_, reply) -> reply.close()
                 ServiceCommand.Members(_, _, _, reply) -> reply.close()
                 else -> {}
             }
         }
         for (_, _, reply) in waiting {
+            reply.close()
+        }
+        for reply in reading.values {
             reply.close()
         }
         finished.close()
@@ -285,6 +329,21 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         }
         let got = timeout(limit) { reply.receive() ?? Proposed(0, "the service stopped") }
         return got ?? Proposed(0, "no agreement within $limit", unknown = true)
+    }
+
+    // A linearizable read of `group` on its leader: the index the state
+    // machine must have applied before it answers. At once while the
+    // leader holds its lease, else after a round a majority acknowledged;
+    // null when this node does not lead the group or no majority answered
+    // within `limit`.
+    pub fun read(group: Int, limit: Duration = Duration(1000000000)): Int? {
+        let reply = Channel<Int>(capacity = 1)
+        if not post(inbox, ServiceCommand.Read(group, reply)) {
+            return null
+        }
+        let got = timeout(limit) { reply.receive() ?? -1 }
+        let index = got ?? return null
+        return if index < 0 { null } else { index }
     }
 
     // Fault injection for tests: drop every message to and from the nodes

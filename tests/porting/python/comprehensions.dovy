@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// comprehensions.py translated: a dict comprehension builds a `Map` (in
+// insertion order, as Python's dicts), a set comprehension a `Set`; set
+// operators become filters over the elements, `sorted` on a set sorts
+// its elements, and a compound sort key becomes a comparison.
+
+import compat.py
+
+fun reversed(w: String): String {
+    var out = ""
+    for c in w.chars() {
+        out = "${c}${out}"
+    }
+    return out
+}
+
+fun main() {
+    let words = ["apple", "bob", "kayak", "level", "dovy", "apple"]
+    var lengths: Map<String, Int> = [:]
+    for w in words {
+        lengths[w] = w.charCount()
+    }
+    print(py.repr(lengths))
+    var palindromes = Set<String>()
+    for w in words {
+        if w == reversed(w) {
+            palindromes.add(w)
+        }
+    }
+    print(py.repr(palindromes.elements.sorted()))
+    let a: Set<Int> = Set.of([1, 2, 3, 4])
+    let b: Set<Int> = Set.of([3, 4, 5])
+    var union = a
+    for x in b {
+        union.add(x)
+    }
+    let both = a.elements.filter { b.contains(it) }
+    let onlyA = a.elements.filter { not b.contains(it) }
+    print("${py.repr(union.elements.sorted())} ${py.repr(both.sorted())} ${py.repr(onlyA.sorted())} ${py.repr(a.contains(3))} ${py.repr(b.contains(9))}")
+    var distinct = Set<String>()
+    for w in words {
+        distinct.add(w)
+    }
+    var byLen: Map<Int, List<String>> = [:]
+    for w in distinct.elements.sorted() {
+        var group = byLen[w.charCount()] ?? []
+        group.add(w)
+        byLen[w.charCount()] = group
+    }
+    print(py.repr(byLen))
+    let original: Map<String, Int> = ["x": 1, "y": 2]
+    var inverted: Map<Int, String> = [:]
+    for k in original.keys {
+        inverted[original[k] ?? 0] = k
+    }
+    print(py.repr(inverted))
+    let ordered = words.sortedWith { x, y ->
+        if x.charCount() != y.charCount() { y.charCount() - x.charCount() } else { x.compare(y) }
+    }
+    print(py.repr(ordered))
+    var counts: Map<String, Int> = [:]
+    for c in "banana".chars() {
+        let key = "${c}"
+        counts[key] = (counts[key] ?? 0) + 1
+    }
+    let most = counts.keys.maxBy { counts[it] ?? 0 } ?? ""
+    print("${py.repr(counts)} ${most}")
+}
