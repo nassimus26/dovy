@@ -9,9 +9,9 @@
 // answers each request when its stream ends, through the same `Router`
 // that serves HTTP/1.1 and HTTP/2. Server push is never enabled.
 
-import quic.{QuicConnection, QuicServer, QuicError}
-import quic
-import tls.{TlsConfig, TlsServerConfig}
+import net.quic.{QuicConnection, QuicServer, QuicError}
+import net.quic
+import net.tls.{TlsConfig, TlsServerConfig}
 
 // Frame types (RFC 9114, 7.2).
 const H3_DATA: Int = 0x00

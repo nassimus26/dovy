@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tensors of f16 and bf16: element-wise arithmetic in the type, products
+// and sums accumulated in f32 (4096 ones sum to 4096, which f16 alone
+// cannot reach), and conversions rounded to nearest even.
+
+import tensor.{tensor}
+
+fun main() {
+    let a = tensor([f16(1), f16(2), f16(3), f16(4)], [2, 2])
+    let b = tensor([bf16(0.5), bf16(1.5), bf16(2), bf16(3)], [2, 2])
+    print(a @ a)
+    print(b * b + b)
+    print(a.sum())
+    var xs = List<f16>()
+    for i in 0..<4096 {
+        xs.add(f16(1))
+    }
+    let v = tensor(xs, [1, 4096])
+    let w = tensor(xs, [4096, 1])
+    print(v @ w)
+    print(v.sum())
+    print(v.mean())
+    let f = tensor([f32(1.0009765625), f32(3.14159)], [2])
+    print(f.toF16())
+    print(f.toBf16())
+    print(f.toBf16().toF32())
+}

@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data-parallel training gives the losses of one model trained on the
+// whole batch, with the batch split over 4 workers, and over more workers
+// than rows.
+
+import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
+import tensor.{tensor}
+
+fun net(): any Layer = Sequential([Linear(3, 8, seed = 1), ReLU(), Linear(8, 1, seed = 2)])
+
+fun main() {
+    var xs = List<f32>()
+    var ys = List<f32>()
+    for i in 0..<64 {
+        let a = f32(i % 7) / f32(7)
+        let b = f32(i % 5) / f32(5)
+        let c = f32(i % 3) / f32(3)
+        xs.addAll([a, b, c])
+        ys.add(a * f32(2) - b + c * c)
+    }
+    let x = tensor(xs, [64, 3])
+    let y = tensor(ys, [64, 1])
+    // One model on the whole batch.
+    let single = net()
+    let sgd = SGD(single.parameters(), rate = f32(0.1))
+    var singleLosses = List<f32>()
+    for step in 0..<20 {
+        for p in single.parameters() {
+            p.zeroGrad()
+        }
+        let l = mse(single.forward(x), y)
+        single.backward(l.grad)
+        sgd.step()
+        singleLosses.add(l.value)
+    }
+    // The same training split over 4 workers.
+    var parallelLosses = List<f32>()
+    dataParallel({ -> net() }, { p, t -> mse(p, t) }, workers = 4) { dp ->
+        let opt = SGD(dp.model.parameters(), rate = f32(0.1))
+        for step in 0..<20 {
+            for p in dp.model.parameters() {
+                p.zeroGrad()
+            }
+            parallelLosses.add(dp.step(x, y))
+            opt.step()
+        }
+    }
+    var worst: f32 = f32(0)
+    for i in 0..<20 {
+        let raw = singleLosses[i] - parallelLosses[i]
+        let d = if raw < f32(0) { -raw } else { raw }
+        if d > worst {
+            worst = d
+        }
+    }
+    print("${singleLosses[0]} ${worst < f32(1e-5)}")
+    // Three rows over eight workers: three workers get a row each.
+    let few = x.slice(0, 0, 3).contiguous()
+    let fewTargets = y.slice(0, 0, 3).contiguous()
+    let one = net()
+    let expected = mse(one.forward(few), fewTargets).value
+    dataParallel({ -> net() }, { p, t -> mse(p, t) }, workers = 8) { dp ->
+        let got = dp.step(few, fewTargets)
+        let raw = got - expected
+        let d = if raw < f32(0) { -raw } else { raw }
+        print("${dp.workers} ${d < f32(1e-6)}")
+    }
+}

@@ -1,25 +1,25 @@
 error: `findByAuthorNmae`: `Article` has no field `authorNmae`; did you mean `authorName`?
-  --> document_repositories.dovy:20:9
+  --> src/document_repositories.dovy:20:9
    |
 20 |     fun findByAuthorNmae(name: String): Result<List<Article>>
    |         ^^^^^^^^^^^^^^^^
 error: `findByTitleLike`: a document store has no `Like`; use `Containing`, `StartingWith` or `EndingWith`
-  --> document_repositories.dovy:21:9
+  --> src/document_repositories.dovy:21:9
    |
 21 |     fun findByTitleLike(pattern: String): Result<List<Article>>
    |         ^^^^^^^^^^^^^^^
 error: `findByTagsContaining`: the parameter `tag` has the type `Int`, and `Containing` on `tags` takes a `String`
-  --> document_repositories.dovy:22:9
+  --> src/document_repositories.dovy:22:9
    |
 22 |     fun findByTagsContaining(tag: Int): Result<List<Article>>
    |         ^^^^^^^^^^^^^^^^^^^^
 error: `countByViewsGreaterThan`: a `count` query returns `Result<Int>`, not `Result<List<Article>>`
-  --> document_repositories.dovy:23:9
+  --> src/document_repositories.dovy:23:9
    |
 23 |     fun countByViewsGreaterThan(views: Int): Result<List<Article>>
    |         ^^^^^^^^^^^^^^^^^^^^^^^
 error: the repository `RowRepo`: `Row` is a `@Table` type, and a `DocumentRepository` is for a `@Document` type
-  --> document_repositories.dovy:31:7
+  --> src/document_repositories.dovy:31:7
    |
 31 | trait RowRepo : DocumentRepository<Row, Int> {
    |       ^^^^^^^

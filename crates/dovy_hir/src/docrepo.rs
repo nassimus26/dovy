@@ -288,14 +288,17 @@ pub(crate) fn repository(
     errors: &mut Vec<(TextRange, String)>,
 ) -> Result<String, String> {
     let text = parse.syntax().text().to_string();
-    for pkg in ["docs", "mongo"] {
+    // The generated code names `docs.` and `mongo.`: the MongoDB driver
+    // and its `docs` package, from the `db-drivers` group.
+    for pkg in ["mongo.docs", "mongo"] {
         if !text.lines().any(|l| {
             let l = l.trim();
-            l == format!("import {pkg}")
-                || l.starts_with(&format!("import {pkg}."))
-                || l.starts_with(&format!("import {pkg} "))
+            l == format!("import {pkg}") || l.starts_with(&format!("import {pkg} //"))
         }) {
-            return Err("import `docs` and `mongo`, whose functions its generated code calls".to_string());
+            return Err(
+                "import `mongo` and `mongo.docs` (the MongoDB driver of the `db-drivers` group), whose functions its generated code calls"
+                    .to_string(),
+            );
         }
     }
     let rd = decl_named(files, row)

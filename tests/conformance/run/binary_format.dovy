@@ -4,7 +4,7 @@
 // The binary format of chapter 29.3: values, enums, collections and
 // nullables, and enums with fields, go through bytes and come back equal; the encoding is
 // canonical, and damaged bytes are an error, never a crash.
-import binary
+import encoding.binary
 
 enum Color { Red, Green, Blue }
 

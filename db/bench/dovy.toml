@@ -11,3 +11,4 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 dovydb = { path = "../core" }
 dovydb_sql = { path = "../sql" }
+sqlite = { path = "../../db-drivers/sqlite" }

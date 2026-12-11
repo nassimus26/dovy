@@ -8,8 +8,8 @@
 // client sent no share the server takes; certificates read from DER and
 // PEM.
 
-import tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError, TlsGroup, TrustStore, Certificate}
-import tls
+import net.tls.{TlsStream, TlsConfig, TlsServerConfig, TlsError, TlsGroup, TrustStore, Certificate}
+import net.tls
 import crypto.{SigningKey, SignatureAlgorithm}
 import net.{TcpListener}
 import net

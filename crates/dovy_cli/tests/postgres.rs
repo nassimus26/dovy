@@ -9,10 +9,29 @@
 //! for MD5 passwords (`password_encryption = md5`, `md5` in `pg_hba.conf`),
 //! over which the types read in the binary format are checked. Without
 //! them the tests say so and pass; the
-//! conformance test `run/postgres_wire.dovy` speaks the protocol to a
+//! check `db-drivers/postgres/checks/postgres_wire.dovy` speaks the protocol to a
 //! server of its own.
 
 use std::process::Command;
+
+/// A project in a temporary directory that depends on the `postgres` driver of
+/// `db-drivers` by path, with `program` as its `src/main.dovy`.
+fn project(program: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let driver =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../db-drivers/postgres").canonicalize().unwrap();
+    let path = driver.display().to_string().replace('\\', "/");
+    std::fs::write(
+        tmp.path().join("dovy.toml"),
+        format!(
+            "[package]\nname = \"check\"\nversion = \"0.1.0\"\n\n[dependencies]\npostgres = {{ path = \"{path}\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
+    std::fs::write(tmp.path().join("src/main.dovy"), program).unwrap();
+    tmp
+}
 
 const PROGRAM: &str = r#"import sql
 import sql.{Crud, SqlValue}
@@ -109,10 +128,9 @@ fn the_driver_talks_to_a_real_server() {
         eprintln!("DOVY_POSTGRES_URL is not set: no PostgreSQL server to test against");
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("main.dovy"), PROGRAM.replace("URL", &url)).unwrap();
+    let tmp = project(&PROGRAM.replace("URL", &url));
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .args(["run", "main.dovy"])
+        .args(["run"])
         .current_dir(tmp.path())
         .env("NO_COLOR", "1")
         .output()
@@ -143,10 +161,9 @@ fn md5_passwords_and_binary_formats() {
         eprintln!("DOVY_POSTGRES_MD5_URL is not set: no PostgreSQL server with MD5 passwords to test against");
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("main.dovy"), TYPES.replace("URL", &url)).unwrap();
+    let tmp = project(&TYPES.replace("URL", &url));
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .args(["run", "main.dovy"])
+        .args(["run"])
         .current_dir(tmp.path())
         .env("NO_COLOR", "1")
         .output()
