@@ -91,3 +91,7 @@ At 300000 words the program runs 452 M instructions, down from 490 M after the f
 
 Geometric means: C 1.25x, Rust 1.26x, Go 1.67x, Java 2.74x, JavaScript 3.92x, PHP 14.7x, Python 35.3x. Over the eleven programs of the fifth run alone the means are within the runs' spread of that run; the drop from 1.39x and 1.34x is the string program. Hash map: 0.85x of C in this run, 1.00x in the fifth, with the same compiler output (medians 0.174 s and 0.161 s, spreads 7% and 12%). Channels: the best run is 0.049 s as before, but one of the five took 0.16 s (spread 131%).
 
+## 2026-12-11, counting a chain over strings
+
+Not a run of the comparison. `words.map { it.upper() }.filter { it.startsWith("KA") }.count` is now one loop that builds no list (28.5), and a search for one byte and the ASCII case mapping take one short pass each. The word-count program at two million words, best of five: 0.385 s became 0.305 s (C: 0.20 s).
+
