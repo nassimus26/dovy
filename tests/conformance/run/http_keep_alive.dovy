@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A connection kept alive is served past the point where the server moves
+// what it has read to the front of its buffer (chapter 17.5): 130 requests
+// of about 600 bytes each on one connection, every one answered.
+
+import http.{Server, Router, Response, HttpError}
+import net.{TcpStream, NetError}
+
+fun ask(port: Int, requests: Int): Result<Int, NetError> {
+    let conn = TcpStream.connect("127.0.0.1", port)?
+    let filler = "x".repeat(560)
+    var i = 0
+    while i < requests {
+        let last = if i == requests - 1 { "Connection: close\r\n" } else { "" }
+        conn.writeText("GET /n/$i HTTP/1.1\r\nHost: x\r\nX-Filler: $filler\r\n$last\r\n")?
+        i += 1
+    }
+    let text = conn.readText()?
+    conn.close()
+    let answered = text.split("HTTP/1.1 200 OK").count - 1
+    if not text.contains("request 129 with 560") {
+        return Ok(-1)
+    }
+    return Ok(answered)
+}
+
+fun main(): Result<Unit, HttpError> {
+    let router = Router().get("/n/{i}") { req -> Response.text("request ${req.param("i") ?? "?"} with ${(req.header("X-Filler") ?? "").byteCount}") }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 1) }
+    match ask(port, 130) {
+        Ok(n) -> print("answered: $n")
+        Err(err) -> print("failed: ${err.message}")
+    }
+    (await serving)?
+    return Ok(Unit)
+}
