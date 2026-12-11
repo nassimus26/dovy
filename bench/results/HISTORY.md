@@ -81,3 +81,13 @@ Not a run of the comparison. Two programs outside the suite were measured to loo
 | parameters lent on without a reference (10.4) | 0.41 s |
 
 At 300000 words the program runs 452 M instructions, down from 490 M after the first change. What is left is the price of a string per word: one allocation and copy in `split`, one in `upper()`, and about eight count changes per word across the four loops.
+
+## 2026-12-11, sixth run, with words and fannkuch
+
+`2026-12-11-languages-linux-x64.json` (it replaces the fifth run's file of the same day, which is in the repository's history at 5c865f9): thirteen programs. The two new ones are in every language.
+
+- `words` (500000 words): Dovy 0.101 s, C 0.049 s (0.49x), Rust 0.070 s (0.70x), Go 0.064 s (0.63x), Java 2.1x, PHP 1.4x, Python 2.7x. Peak memory 56 MiB against 27 for C and 31 for Rust. A loss, published as it is; before this day's work on strings the program took 5.8x C's time.
+- `fannkuch` (n = 10): Dovy 0.178 s, C 0.229 s (1.29x), Rust 0.225 s (1.26x), Go 1.16x.
+
+Geometric means: C 1.25x, Rust 1.26x, Go 1.67x, Java 2.74x, JavaScript 3.92x, PHP 14.7x, Python 35.3x. Over the eleven programs of the fifth run alone the means are within the runs' spread of that run; the drop from 1.39x and 1.34x is the string program. Hash map: 0.85x of C in this run, 1.00x in the fifth, with the same compiler output (medians 0.174 s and 0.161 s, spreads 7% and 12%). Channels: the best run is 0.049 s as before, but one of the five took 0.16 s (spread 131%).
+
