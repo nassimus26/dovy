@@ -17,6 +17,8 @@
 
 // How much a record matters, least first. `Off` as a threshold logs
 // nothing.
+import encoding.binary
+
 pub enum Level { Trace, Debug, Info, Warn, Error, Off }
 
 // The lower-case name of a level: `info`.
@@ -291,7 +293,8 @@ pub fun error(message: lazy String, fields: List<Field> = []) {
 }
 
 // The fields of the `withFields` blocks around the caller.
-lazy let contextFields: ContextKey<List<Field>> = ContextKey<List<Field>>()
+// They go with remote tasks to the node they run on (29.4).
+lazy let contextFields: ContextKey<List<Field>> = __travellingKey<List<Field>>("log.fields", { v -> binary.encodeWire(v) }, { a -> binary.decodeWire<List<Field>>(a.data).ok() })
 
 // Runs `body` with `fields` added to every record logged inside it, in
 // this fiber and in the tasks started there (chapter 11.9): a request's
