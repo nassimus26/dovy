@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A cluster inside one process over the simulated network (chapter 29.11):
+// five nodes find each other through the first and keep their membership
+// although messages are lost and delayed; a node cut off from the others
+// is declared lost on both sides and stays lost after the cut heals; a
+// crashed node is found out by failure detection, and comes back as a new
+// node.
+import cluster
+import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node, RemoteErrorKind, Simulation}
+
+// Waits up to twenty seconds for `ready`, polling.
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 400 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    return false
+}
+
+fun lost(on: Cluster, node: Node): Bool = (on.stateOf(node) ?? MemberState.Alive) == MemberState.Lost
+
+// Whether every running node sees `count` live members.
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun config(): ClusterConfig = ClusterConfig(
+    probeInterval = Duration(50000000),
+    probeTimeout = Duration(100000000),
+    suspectTimeout = Duration(400000000),
+    callTimeout = Duration(1000000000),
+)
+
+fun main() {
+    let sim = cluster.simulate(nodes = 5, faults = Faults(drop = 0.02, delay = Duration(1000000), jitter = Duration(5000000), seed = 7), config = config()).ok() ?? fail("start")
+    print(waitFor { converged(sim, 5) })
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    b.handle("echo") { r -> Ok(r.payload) }
+    // A call can be lost with its message: try a few times.
+    var echoed = false
+    for _ in 0..<5 {
+        if (a.call(b.node, "echo", "hi".bytes()).ok()?.decodeUtf8() ?? "") == "hi" {
+            echoed = true
+            break
+        }
+    }
+    print(echoed)
+
+    // Node 4 is cut off: each side declares the other lost.
+    let d = sim.at(4) ?? fail("d")
+    sim.isolate(4)
+    print(waitFor { lost(a, d.node) and lost(b, d.node) and lost(d, a.node) })
+    print(waitFor { a.nodes().count == 4 and d.nodes().count == 1 })
+    match a.call(d.node, "echo", Bytes.empty()) {
+        Ok(_) -> print("reached?")
+        Err(e) -> print("${e.kind == RemoteErrorKind.NodeLost} ${e.isTransient}")
+    }
+    sim.heal()
+    sleep(Duration(300000000))
+    print("${lost(a, d.node)} ${a.nodes().count}")
+    sim.crash(4)
+
+    // Node 3 crashes without a word; the others find out, and a restart
+    // is a new node.
+    let c = sim.at(3) ?? fail("c")
+    sim.crash(3)
+    print(sim.at(3) == null)
+    print(waitFor { lost(a, c.node) and lost(b, c.node) })
+    let again = sim.restart(3).ok() ?? fail("restart")
+    print(again.node.id != c.node.id)
+    print(waitFor { converged(sim, 4) })
+    print(lost(a, c.node))
+    sim.close()
+}
