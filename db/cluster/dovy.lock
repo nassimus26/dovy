@@ -15,3 +15,7 @@ source   = "path+/home/user/dovy/db/cluster/../server"
 [[package]]
 name     = "dovydb_sql"
 source   = "path+/home/user/dovy/db/cluster/../sql"
+
+[[package]]
+name     = "postgres"
+source   = "path+/home/user/dovy/db/cluster/../../db-drivers/postgres"
