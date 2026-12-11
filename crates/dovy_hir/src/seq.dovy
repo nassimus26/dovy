@@ -383,6 +383,71 @@ pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Ite
         })
     }
 
+    /// Lists of the elements that come within each `period`, the first
+    /// period starting at the first element; empty periods give nothing.
+    pub fun windowed(period: Duration): Seq<List<T>, E> {
+        let out = Channel<SeqItem<T, E>>(64)
+        let scope = TaskScope()
+        pump(self, out, scope, SeqLive(1))
+        return Seq<List<T>, E>({ -> batchNext<T, E>(out, 9223372036854775807, period) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// An element, then none of those that come within `period` after it:
+    /// at most one element each `period`, the first of each.
+    pub fun throttle(period: Duration): Seq<T, E> {
+        let out = Channel<SeqItem<T, E>>(1)
+        let scope = TaskScope()
+        pump(self, out, scope, SeqLive(1))
+        let clock = SeqCount(0)
+        return Seq<T, E>({ -> throttleNext<T, E>(out, period, clock) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// An element once `period` has passed with no newer one, and the last
+    /// element at the end: bursts give their last element.
+    pub fun debounce(period: Duration): Seq<T, E> {
+        let out = Channel<SeqItem<T, E>>(1)
+        let scope = TaskScope()
+        pump(self, out, scope, SeqLive(1))
+        let held = SeqHeld<T>()
+        return Seq<T, E>({ -> debounceNext<T, E>(out, period, held) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// The latest element of each `period`, for periods that had one, and
+    /// the latest one at the end.
+    pub fun sample(period: Duration): Seq<T, E> {
+        let out = Channel<SeqItem<T, E>>(1)
+        let scope = TaskScope()
+        pump(self, out, scope, SeqLive(1))
+        let held = SeqHeld<T>()
+        let clock = SeqCount(0)
+        return Seq<T, E>({ -> sampleNext<T, E>(out, period, held, clock) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// `combine` of the latest elements of both sequences, each time either
+    /// gives one once both have: the two run in tasks of their own.
+    pub fun combineLatest<U, R>(other: Seq<U, E>, combine: (T, U) -> R): Seq<R, E> {
+        let both = map { SeqSide<T, U>([it], []) }.merge(other.map { SeqSide<T, U>([], [it]) })
+        let last = SeqSide<T, U>([], [])
+        let latest = SeqLatest<T, U>(last)
+        return Seq<R, E>({ -> combineNext(both, latest, combine) }, { -> both.close() })
+    }
+
     /// The sequence `stage` makes of this one: codecs and stages of your
     /// own compose like the operators above.
     pub fun pipe<U>(stage: (Seq<T, E>) -> Seq<U, E>): Seq<U, E> = stage(self)
@@ -860,6 +925,150 @@ fun batchNext<T, E>(out: Channel<SeqItem<T, E>>, size: Int, maxWait: Duration): 
     return Ok(items)
 }
 
+fun throttleNext<T, E>(out: Channel<SeqItem<T, E>>, period: Duration, clock: SeqCount): Result<T?, E> {
+    while true {
+        let got = out.receive() ?? return Ok(null)
+        let x = itemResult(got)?
+        let v = x ?? return Ok(null)
+        let now = __monotonicNanos()
+        if clock.n == 0 or now >= clock.n {
+            clock.n = now + period.nanos
+            return Ok(v)
+        }
+    }
+    return Ok(null)
+}
+
+// One element held back by `debounce` or `sample`, and whether the
+// upstream has ended.
+class SeqHeld<T>() {
+    internal var items = List<T>()
+    internal var ended = false
+
+    internal fun take(): T? {
+        if items.isEmpty {
+            return null
+        }
+        let v = items[0]
+        items = List<T>()
+        return v
+    }
+
+    internal fun hold(v: T) {
+        items = [v]
+    }
+}
+
+fun debounceNext<T, E>(out: Channel<SeqItem<T, E>>, period: Duration, held: SeqHeld<T>): Result<T?, E> {
+    while true {
+        if held.ended {
+            return Ok(held.take())
+        }
+        if held.items.isEmpty {
+            let got = out.receive() ?? return Ok(null)
+            let x = itemResult(got)?
+            held.hold(x ?? return Ok(null))
+            continue
+        }
+        let waited = timeout(period) { SeqGot<T, E>(out.receive()) } ?? return Ok(held.take())
+        let got = waited.item
+        if got == null {
+            held.ended = true
+            continue
+        }
+        let x = itemResult(got)?
+        if x == null {
+            held.ended = true
+            continue
+        }
+        held.hold(x)
+    }
+    return Ok(null)
+}
+
+fun sampleNext<T, E>(out: Channel<SeqItem<T, E>>, period: Duration, held: SeqHeld<T>, clock: SeqCount): Result<T?, E> {
+    if clock.n == 0 {
+        clock.n = __monotonicNanos() + period.nanos
+    }
+    while true {
+        if held.ended {
+            return Ok(held.take())
+        }
+        let left = clock.n - __monotonicNanos()
+        if left <= 0 {
+            clock.n += period.nanos * (1 - left / period.nanos)
+            let v = held.take()
+            if v != null {
+                return Ok(v)
+            }
+            continue
+        }
+        let waited = timeout(Duration(left)) { SeqGot<T, E>(out.receive()) } ?? continue
+        let got = waited.item
+        if got == null {
+            held.ended = true
+            continue
+        }
+        let x = itemResult(got)?
+        if x == null {
+            held.ended = true
+            continue
+        }
+        held.hold(x)
+    }
+    return Ok(null)
+}
+
+// An element of one side of `combineLatest`, as a list of one.
+value SeqSide<T, U>(left: List<T>, right: List<U>)
+
+class SeqLatest<T, U>(internal var last: SeqSide<T, U>)
+
+fun combineNext<T, U, R, E>(both: Seq<SeqSide<T, U>, E>, latest: SeqLatest<T, U>, combine: (T, U) -> R): Result<R?, E> {
+    while true {
+        let x = both.next()?
+        let side = x ?? return Ok(null)
+        let l = if side.left.isEmpty { latest.last.left } else { side.left }
+        let r = if side.right.isEmpty { latest.last.right } else { side.right }
+        latest.last = SeqSide<T, U>(l, r)
+        if not l.isEmpty and not r.isEmpty {
+            return Ok(combine(l[0], r[0]))
+        }
+    }
+    return Ok(null)
+}
+
+/// Each element through `transform`, with up to `n` calls at once, in the
+/// elements' order; an `Err` ends the sequence with it.
+pub fun Seq<T, Never>.tryMapConcurrent<T, U, F>(n: Int, transform: shared (T) -> Result<U, F>): Seq<U, F> =
+    mapConcurrent(n, transform).tryMap { it }
+
+/// Each element through `transform`, with up to `n` calls at once, in the
+/// elements' order; an `Err` ends the sequence with it.
+pub fun Seq<T, E>.tryMapConcurrent<T, E, U>(n: Int, transform: shared (T) -> Result<U, E>): Seq<U, E> =
+    mapConcurrent(n, transform).tryMap { it }
+
+/// `tryMapConcurrent` with the results as they come.
+pub fun Seq<T, Never>.tryMapUnordered<T, U, F>(n: Int, transform: shared (T) -> Result<U, F>): Seq<U, F> =
+    mapUnordered(n, transform).tryMap { it }
+
+/// `tryMapConcurrent` with the results as they come.
+pub fun Seq<T, E>.tryMapUnordered<T, E, U>(n: Int, transform: shared (T) -> Result<U, E>): Seq<U, E> =
+    mapUnordered(n, transform).tryMap { it }
+
+/// The elements `predicate` keeps; an `Err` ends the sequence with it.
+pub fun Seq<T, Never>.tryFilter<T, F>(predicate: (T) -> Result<Bool, F>): Seq<T, F> =
+    tryMap { x -> keptBy(predicate, x) }.filter { not it.isEmpty }.map { it[0] }
+
+/// The elements `predicate` keeps; an `Err` ends the sequence with it.
+pub fun Seq<T, E>.tryFilter<T, E>(predicate: (T) -> Result<Bool, E>): Seq<T, E> =
+    tryMap { x -> keptBy(predicate, x) }.filter { not it.isEmpty }.map { it[0] }
+
+fun keptBy<T, F>(predicate: (T) -> Result<Bool, F>, x: T): Result<List<T>, F> {
+    let keep = predicate(x)?
+    return Ok(if keep { [x] } else { [] })
+}
+
 // The value of a result that cannot be an error.
 fun noError<T>(r: Result<T, Never>): T = match r {
     Ok(v) -> v
@@ -1014,35 +1223,78 @@ shared class SubBuffer<T>(capacity: Int, overflow: Overflow) {
 /// `update` change it, and `changes()` is a `Seq` of the current value and
 /// then each change, skipping values a slow reader missed. Closing it ends
 /// those sequences.
-pub shared class Signal<T>(initial: T) : Closeable {
+pub shared class Signal<T>(initial: T, internal view: SignalView<T>? = null) : Closeable {
     let state: SignalState<T> = SignalState<T>(initial)
 
-    /// The current value.
-    pub get value: T = state.read()
+    /// The current value; of a derived signal, computed from its inputs.
+    pub get value: T = current()
 
-    /// Makes `v` the current value.
+    fun current(): T {
+        let v = view
+        if v != null {
+            return v.read(SignalAsk())
+        }
+        return state.read()
+    }
+
+    /// Makes `v` the current value. A derived signal changes only with its
+    /// inputs, so setting one fails.
     pub fun set(v: T) {
+        settable()
         state.write(v)
     }
 
     /// Makes `transform` of the current value the current value.
     pub fun update(transform: (T) -> T) {
+        settable()
         state.write(transform(state.read()))
+    }
+
+    fun settable() {
+        if view != null {
+            fail("a derived Signal changes with its inputs, not by set or update")
+        }
     }
 
     /// The current value, then each later one as it is set; a reader that
     /// is slower than the changes sees only the latest.
     pub fun changes(): Seq<T> {
+        let v = view
+        if v != null {
+            return v.follow(SignalAsk())
+        }
         let s = state
         let seen = SeqCount(-1)
         return Seq<T, Never>({ -> Ok(s.newer(seen)) }, { -> })
     }
 
-    /// Ends every `changes()` sequence after its next value.
+    /// A signal whose value is `transform` of this one's, changing with it.
+    pub fun map<U>(transform: shared (T) -> U): Signal<U> {
+        let src = self
+        let view = SignalView<U>({ ask -> transform(src.value) }, { ask -> src.changes().map(transform) })
+        return Signal<U>(transform(current()), view)
+    }
+
+    /// A signal whose value is `combine` of the values of `a` and `b`,
+    /// changing when either does.
+    pub static fun combine<A, B>(a: Signal<A>, b: Signal<B>, combine: shared (A, B) -> T): Signal<T> {
+        let view = SignalView<T>({ ask -> combine(a.value, b.value) }, { ask -> a.changes().combineLatest(b.changes(), combine) })
+        return Signal<T>(combine(a.value, b.value), view)
+    }
+
+    /// Ends every `changes()` sequence after its next value; a derived
+    /// signal's sequences end with their inputs'.
     pub fun close() {
         state.close()
     }
 }
+
+// What a derived signal reads: its value and its changes, from its inputs.
+// The calls take a `SignalAsk` so that the lock proofs tell them apart from
+// other functions of their shape.
+shared class SignalView<T>(internal read: shared (SignalAsk) -> T, internal follow: shared (SignalAsk) -> Seq<T>)
+
+value SignalAsk()
 
 shared class SignalState<T>(initial: T) {
     var current: T = initial
