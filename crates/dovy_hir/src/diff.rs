@@ -6,7 +6,7 @@
 //! parameters, or tensors of them, whose bodies are `let`s and a `return`
 //! of arithmetic (`+ - * /`, unary `-`, `@`), `if` expressions on
 //! scalars, the elementary functions of `math.diff`, the tensor methods
-//! `sum` and `mean` (along an axis too), `softmax`, `item`, `relu`, `exp`, `log`, `tanh`, `sqrt`, `neg`,
+//! `sum`, `mean`, `max` and `min` (along an axis too), `softmax`, `item`, `relu`, `exp`, `log`, `tanh`, `sqrt`, `neg`,
 //! `matmul` and `.t`, and calls to other `@Differentiable` functions.
 //! A tensor's adjoint is a tensor of its shape; where an operation
 //! broadcast an operand, its adjoint is summed back (`sumTo`).
@@ -124,6 +124,9 @@ impl Operand {
 
 struct Writer<'a> {
     sigs: &'a HashMap<String, Signature>,
+    /// Every top-level function, and whether it returns a tensor: a call
+    /// whose arguments are constants is a constant.
+    returns: &'a HashMap<String, bool>,
     /// The element type: `f64` or `f32`.
     elem: String,
     forward: Vec<String>,
@@ -167,7 +170,7 @@ impl Writer<'_> {
         }
         self.next += 1;
         let t = format!("__t{}", self.next);
-        if self.frame.is_some() {
+        if self.frame.is_some() && self.depth == 0 {
             let ty = self.ty(tensor);
             self.forward.push(format!("let {t} = {value}"));
             self.record(&t, ty, Some(tensor));
@@ -175,7 +178,9 @@ impl Writer<'_> {
         }
         let elem = self.elem.clone();
         self.bind(&t, &elem, "0.0", value);
-        self.vars.push((t.clone(), tensor));
+        if self.frame.is_none() {
+            self.vars.push((t.clone(), tensor));
+        }
         Ok(Operand::var(t, tensor))
     }
 
@@ -417,8 +422,10 @@ impl Writer<'_> {
         let mut names: Vec<(TextRange, String)> = Vec::new();
         for n in e.descendants().filter(|n| n.kind() == SyntaxKind::PATH_EXPR) {
             let name = n.text().to_string().trim().to_string();
+            let callee = n.parent().is_some_and(|p| p.kind() == SyntaxKind::CALL_EXPR) && n.prev_sibling().is_none();
             match self.locals.get(&name) {
                 Some(op) => names.push((n.text_range(), format!("({})", op.text()))),
+                None if callee && matches!(name.as_str(), "f64" | "f32" | "Int") => {}
                 None => {
                     return Err((n.text_range(), format!("`{name}` is not a parameter or a `let` of this function")));
                 }
@@ -441,20 +448,21 @@ impl Writer<'_> {
         let Some(other) = e.children().find(|c| c.kind() == ELSE_BRANCH).and_then(|b| b.children().next()) else {
             return Err((e.text_range(), "an `if` used as a value needs an `else`".into()));
         };
-        if self.frame.is_some() {
-            return Err((
-                e.text_range(),
-                "an `if` inside a loop of a @Differentiable function is not differentiated yet".into(),
-            ));
-        }
+        // In a loop, what the branches declare goes before the `if`, in
+        // the loop's body, and is kept for each iteration after it.
+        let in_loop = self.frame.is_some() && self.depth == 0;
+        let marks = (self.hoisted.len(), self.forward.len());
         let cond = self.condition(&cond)?;
         self.next += 1;
         let c = format!("__c{}", self.next);
         self.bind(&c, "Bool", "false", cond);
         let r = format!("__t{}", self.next);
         self.hoisted.push(format!("var {r}: {} = 0.0", self.elem));
-        self.vars.push((r.clone(), false));
+        if self.frame.is_none() {
+            self.vars.push((r.clone(), false));
+        }
         let saved = std::mem::take(&mut self.backward);
+        let marks = (marks.0, self.forward.len().max(marks.1));
         self.depth += 1;
         self.forward.push(format!("if {c} {{"));
         let a = self.arm(&then)?;
@@ -474,6 +482,17 @@ impl Writer<'_> {
         self.backward = saved;
         let rev = |v: Vec<String>| v.into_iter().rev().collect::<Vec<_>>().join("\n");
         self.backward.push(format!("if {c} {{\n{}\n}} else {{\n{}\n}}", rev(then_back), rev(else_back)));
+        if in_loop {
+            let decls = self.hoisted.split_off(marks.0);
+            self.record(&c, "Bool".into(), None);
+            for d in &decls {
+                let Some((name, rest)) = d.trim_start_matches("var ").split_once(": ") else { continue };
+                let Some((ty, _)) = rest.split_once(" = ") else { continue };
+                let adjoint = (!name.starts_with("__pb") && !name.starts_with("__c")).then_some(false);
+                self.record(name, ty.to_string(), adjoint);
+            }
+            self.forward.splice(marks.1..marks.1, decls);
+        }
         Ok(Operand::var(r, false))
     }
 
@@ -703,7 +722,7 @@ impl Writer<'_> {
             let b = self.expr(&arg)?;
             return self.matmul(&a, &b, at);
         }
-        if matches!(name, "sum" | "mean") && !args.is_empty() || name == "softmax" {
+        if matches!(name, "sum" | "mean") && !args.is_empty() || matches!(name, "softmax" | "max" | "min") {
             return self.along(&a, name, args, at);
         }
         if !args.is_empty() {
@@ -715,7 +734,7 @@ impl Writer<'_> {
             return Err((
                 at,
                 format!(
-                    "`.{name}()` is not differentiated (sum, mean, softmax, item, relu, exp, log, tanh, sqrt, \
+                    "`.{name}()` is not differentiated (sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, \
                      neg and matmul are)"
                 ),
             ));
@@ -763,6 +782,17 @@ impl Writer<'_> {
             return Ok(r);
         }
         let (axis, keep) = (&values[0], &values[1]);
+        if matches!(name, "max" | "min") {
+            let (forward, along, all) = if axis.is_empty() {
+                (String::new(), "0", "true")
+            } else {
+                (format!("{axis}, {keep}"), axis.as_str(), "false")
+            };
+            let r = self.temp(format!("{ta}.{name}({forward})"), true, at)?;
+            let (dr, tr) = (Self::adj(&r.text), r.text.clone());
+            self.add(a, format!("{ta}.extremeGrad({tr}, {dr}, {along}, {all})"));
+            return Ok(r);
+        }
         if axis.is_empty() {
             return Err((at, format!("`.{name}(keep = ...)` needs an axis")));
         }
@@ -815,7 +845,7 @@ impl Writer<'_> {
             self.next += 1;
             let (t, pb) = (format!("__t{}", self.next), format!("__pb{}", self.next));
             let list = ops.iter().map(|o| o.text().to_string()).collect::<Vec<_>>().join(", ");
-            if self.frame.is_some() {
+            if self.frame.is_some() && self.depth == 0 {
                 let grads = if sig.params.len() == 1 {
                     sig.params[0].text()
                 } else {
@@ -857,6 +887,21 @@ impl Writer<'_> {
             self.backward.push(format!("let {g} = {pb}({})", Self::adj(&t)));
             return Ok(Operand::var(t, sig.ret.tensor));
         }
+        if let Some(&tensor) = self.returns.get(&path).filter(|_| ops.iter().all(|o| !o.var)) {
+            let list = ops.iter().map(|o| o.text().to_string()).collect::<Vec<_>>().join(", ");
+            let value = format!("{path}({list})");
+            if self.depth > 0 {
+                return Ok(Operand { text: value, var: false, tensor });
+            }
+            self.next += 1;
+            let k = format!("__k{}", self.next);
+            self.forward.push(format!("let {k} = {value}"));
+            if self.frame.is_some() {
+                let ty = self.ty(tensor);
+                self.record(&k, ty, None);
+            }
+            return Ok(Operand { text: k, var: false, tensor });
+        }
         if ops.len() != 1 {
             return Err((e.text_range(), format!("`{path}` is not @Differentiable")));
         }
@@ -897,7 +942,11 @@ impl Writer<'_> {
 }
 
 /// The derivatives of one function, or why it has none.
-fn derivatives(f: &SyntaxNode, sigs: &HashMap<String, Signature>) -> Result<String, Fail> {
+fn derivatives(
+    f: &SyntaxNode,
+    sigs: &HashMap<String, Signature>,
+    returns: &HashMap<String, bool>,
+) -> Result<String, Fail> {
     use SyntaxKind::*;
     let name = name_of(f).unwrap_or_default();
     let range = f.text_range();
@@ -928,6 +977,7 @@ fn derivatives(f: &SyntaxNode, sigs: &HashMap<String, Signature>) -> Result<Stri
     }
     let mut w = Writer {
         sigs,
+        returns,
         elem: ret.elem.clone(),
         forward: Vec::new(),
         backward: Vec::new(),
@@ -1053,6 +1103,11 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
         return None;
     }
     let sigs = signatures(files);
+    let returns: HashMap<String, bool> = files
+        .iter()
+        .flat_map(|p| p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL).collect::<Vec<_>>())
+        .filter_map(|f| Some((name_of(&f)?, ret_of(&f).contains("Tensor<"))))
+        .collect();
     if sigs.is_empty() {
         return None;
     }
@@ -1066,7 +1121,7 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             errors.extend(wrong.into_iter().map(|e| (i, e)));
             let mut extra = String::new();
             for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL && differentiable(n)) {
-                match derivatives(&f, &sigs) {
+                match derivatives(&f, &sigs, &returns) {
                     Ok(text) => extra.push_str(&text),
                     Err(e) => errors.push((i, e)),
                 }

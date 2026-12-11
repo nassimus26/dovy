@@ -240,6 +240,13 @@ fn ensure_body(cx: &mut Cx, id: FuncId) {
         reads.sort_by_key(|g| g.0);
         reads.dedup();
         reads.retain(|g| *g != id);
+        // A body read before its turn, such as a constructor whose field a
+        // method read, is checked now, so its facts are there to compare.
+        for g in reads.clone() {
+            if cx.checked[g.0 as usize] == Progress::NotStarted && !generic_only(cx, g) {
+                ensure_body(cx, g);
+            }
+        }
         let source = &cx.sources[i];
         let (file, extent) = incremental::extent(source, cx.hir.funcs[i].span);
         // A body read while it was still being checked (a cycle, which is
@@ -4306,11 +4313,12 @@ impl<'a> BodyCk<'a> {
     }
 
     /// `r.ok()`, `r.orElse(default)` and `r.orFail(message)` on a `Result`:
-    /// the words that drop its error (chapter 9.3).
+    /// the words that drop its error (chapter 9.3); `r.isOk()` and
+    /// `r.isErr()` test which it holds.
     fn result_method(&mut self, recv: ExprId, rt: Ty, name: &str, args: &[ast::Arg], range: TextRange) -> ExprId {
         let (ok, _) = self.cx.hir.result_of(rt).unwrap();
         let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
-        let want = usize::from(name != "ok");
+        let want = usize::from(!matches!(name, "ok" | "isOk" | "isErr"));
         if exprs.len() != want || args.iter().any(|a| a.name().is_some() || a.is_spread()) {
             let s = if want == 1 { "" } else { "s" };
             self.error(range, format!("`{name}` takes {want} argument{s}"));
@@ -4320,6 +4328,15 @@ impl<'a> BodyCk<'a> {
             return self.error_expr(range);
         }
         match name {
+            "isOk" | "isErr" => {
+                let adt = self.cx.hir.result.expect("a Result type");
+                let variant = if name == "isOk" { "Ok" } else { "Err" };
+                let index =
+                    self.cx.hir.adts[adt.0 as usize].variants.iter().position(|v| v.name == variant).unwrap_or(0);
+                let tag = self.alloc(ExprKind::Builtin(Builtin::Tag, vec![recv]), Ty::INT, range);
+                let want = self.alloc(ExprKind::Lit(Lit::Int(index as i128)), Ty::INT, range);
+                self.alloc(ExprKind::Binary(BinOp::Eq, tag, want), Ty::Bool, range)
+            }
             "ok" => {
                 let ty = self.cx.hir.nullable(ok);
                 let default = self.alloc(ExprKind::Lit(Lit::Null), Ty::Null, range);
@@ -5051,7 +5068,9 @@ impl<'a> BodyCk<'a> {
             }
         }
         match self.ty(recv) {
-            t if self.cx.hir.result_of(t).is_some() && matches!(name.as_str(), "ok" | "orElse" | "orFail") => {
+            t if self.cx.hir.result_of(t).is_some()
+                && matches!(name.as_str(), "ok" | "orElse" | "orFail" | "isOk" | "isErr") =>
+            {
                 self.result_method(recv, t, &name, args, range)
             }
             t if let Some((adt, _)) = self.cx.hir.adt_of(t) => {
@@ -6114,6 +6133,63 @@ impl<'a> BodyCk<'a> {
         self.cx.pkgs.file_pkg.get(self.file).is_some_and(|p| self.cx.pkgs.names[*p].starts_with("std."))
     }
 
+    /// `embed("path")`: the file's text; `embedBytes("path")`: its bytes
+    /// (chapter 13.4). The `dovy` command read the file before the check.
+    fn embed_call(&mut self, name: &str, exprs: &[SyntaxNode], range: TextRange) -> ExprId {
+        if exprs.len() != 1 {
+            self.error(range, format!("`{name}` takes the path of a file"));
+            return self.error_expr(range);
+        }
+        let arg = self.expr(&exprs[0], Expect::Ty(Ty::Str));
+        let arange = self.range(arg);
+        let ExprKind::Lit(Lit::Str(path)) = self.kind(arg).clone() else {
+            self.error_help(
+                arange,
+                format!("`{name}` needs the path written as a string literal"),
+                "the file is read when the program is built, so its path cannot be computed".to_string(),
+            );
+            return self.error_expr(range);
+        };
+        let bytes = match crate::embed::embedded(self.file, &path) {
+            Some(Ok(b)) => b,
+            Some(Err(why)) => {
+                self.error(arange, format!("cannot embed `{path}`: {why}"));
+                return self.error_expr(range);
+            }
+            None => {
+                self.error_help(
+                    arange,
+                    format!("the file `{path}` was not read"),
+                    "`embed` is compiled by the `dovy` command, which reads the file".to_string(),
+                );
+                return self.error_expr(range);
+            }
+        };
+        if name == "embed" {
+            let Ok(text) = String::from_utf8(bytes) else {
+                self.error_help(
+                    arange,
+                    format!("`{path}` is not UTF-8 text"),
+                    format!("embed its bytes: `embedBytes(\"{path}\")`"),
+                );
+                return self.error_expr(range);
+            };
+            return self.alloc(ExprKind::Lit(Lit::Str(text)), Ty::Str, range);
+        }
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let Some(Item::Func(make)) = self.cx.prelude_item("__embeddedBytes") else { return self.error_expr(range) };
+        let ret = self.cx.hir.funcs[make.0 as usize].ret;
+        let lit = self.alloc(ExprKind::Lit(Lit::Str(hex)), Ty::Str, range);
+        let call = ExprKind::Call {
+            func: make,
+            receiver: None,
+            args: vec![(0, lit)],
+            defaults: Vec::new(),
+            targs: Vec::new(),
+        };
+        self.alloc(call, ret, range)
+    }
+
     fn builtin_call(&mut self, name: &str, name_range: TextRange, args: &[ast::Arg], range: TextRange) -> ExprId {
         let exprs: Vec<SyntaxNode> = args.iter().filter_map(|a| a.expr()).collect();
         // `wire<T>(with = [...])` (chapter 24.4): replacements for bindings.
@@ -6269,12 +6345,13 @@ impl<'a> BodyCk<'a> {
                 }
                 self.alloc(ExprKind::Builtin(Builtin::Tag, vec![e]), Ty::INT, range)
             }
+            "embed" | "embedBytes" => self.embed_call(name, &exprs, range),
             // `a.compare(b)` on any type, for the ordered collections of the
             // standard library (chapter 28.3), which take an order or use
             // the type's own: the call is to `Ord.compare`, sent to the
             // type's implementation when the type is known, and failing
             // there for a type with no order.
-            "__compare" if self.in_std() => {
+            "__compare" if self.in_std() || self.cx.pkgs.pkg_of(self.file) == self.cx.pkgs.prelude => {
                 if !arity(self, 2, 2) {
                     return self.error_expr(range);
                 }
@@ -6431,7 +6508,11 @@ impl<'a> BodyCk<'a> {
     /// `ty` has a member `name` of its own, which wins over any extension.
     fn has_own_member(&mut self, ty: Ty, name: &str) -> bool {
         match ty {
-            t if self.cx.hir.result_of(t).is_some() && matches!(name, "ok" | "orElse" | "orFail") => true,
+            t if self.cx.hir.result_of(t).is_some()
+                && matches!(name, "ok" | "orElse" | "orFail" | "isOk" | "isErr") =>
+            {
+                true
+            }
             t if let Some((adt, _)) = self.cx.hir.adt_of(t) => self.cx.members[adt.0 as usize].contains_key(name),
             t @ Ty::Dyn(_) => self.dyn_member(t, name).is_some(),
             Ty::Param(p) => self.bound_member(p, name).is_some(),

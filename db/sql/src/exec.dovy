@@ -1278,6 +1278,26 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 }
             }
         }
+        // As PostgreSQL: the columns named must be those of a unique key,
+        // and `do update` must name them.
+        if conflict != null {
+            if conflict.columns.isEmpty and conflict.sets != null {
+                return Err(SqlError("ON CONFLICT DO UPDATE requires inference specification or constraint name", "42601"))
+            }
+            if not conflict.columns.isEmpty {
+                var matched = false
+                if checked != null {
+                    for (k, _) in checked.keys {
+                        if sameNames(conflict.columns, k.columns) {
+                            matched = true
+                        }
+                    }
+                }
+                if not matched {
+                    return Err(SqlError("there is no unique or exclusion constraint matching the ON CONFLICT specification", "42P10"))
+                }
+            }
+        }
         let empty = Scope([])
         var written = List<List<Datum>>()
         var count = 0

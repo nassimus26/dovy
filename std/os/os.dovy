@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `os` package (chapter 17): what the running process learns from the
+// operating system it runs on.
+
+/// The environment variable `name`, or null when it is not set.
+pub fun env(name: String): String? {
+    let v = __fs(21, name, "")
+    return if __fsStatus() == 0 { v } else { null }
+}
+
+/// The absolute path of the running executable, with links and `..`
+/// resolved; null where the system does not tell it.
+pub fun executablePath(): String? {
+    let v = __fs(26, "", "")
+    return if __fsStatus() == 0 and v != "" { v } else { null }
+}

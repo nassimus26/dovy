@@ -7,11 +7,13 @@
 // against finite differences, with a pullback called twice, and
 // through `if` expressions, whose pullback follows the branch taken,
 // and of tensors: broadcasting, matmul, reductions (along an axis too),
-// softmax and activations, and through `for` loops over `var`s.
+// softmax, maxima and activations, and through `for` loops over `var`s,
+// with branches inside; a small network trained with the gradients.
 
 import math.diff
 import math.diff.{grad, valueAndGrad, vjp}
 import tensor.{Tensor, tensor, matrix, vector, randn}
+import ml.{Sequential, Linear, Tanh, mse}
 
 @Differentiable
 fun square(x: f64): f64 = x * x
@@ -84,6 +86,28 @@ fun recurrent(h0: Tensor<f64>, w: Tensor<f64>, b: Tensor<f64>): f64 {
     return h.sum().item()
 }
 
+// A branch inside a loop, and maxima and minima.
+@Differentiable
+fun clipped(x: Tensor<f64>, k: f64): f64 {
+    var total = 0.0
+    for i in 0..<3 {
+        let m = x.max(1).sum().item() * k
+        total += if m > f64(i) { m * k - total } else { square(m) + 1.0 }
+    }
+    return total + x.max().item() + x.min(0, true).sum().item()
+}
+
+// A network of two layers and its mean squared error, as `ml` computes it.
+@Differentiable
+fun xorLoss(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>): f32 {
+    let hidden = (x @ w1.t + b1).tanh()
+    let diff = hidden @ w2.t + b2 - xorTargets()
+    return (diff * diff).mean().item()
+}
+
+fun xorInputs(): Tensor<f32> = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+fun xorTargets(): Tensor<f32> = tensor([f32(0), f32(1), f32(1), f32(0)], [4, 1])
+
 @Differentiable
 fun squares(x: Tensor<f32>): f32 = (x * x).sum().item()
 
@@ -136,6 +160,12 @@ fun main() {
     let (rh, rww, rb) = grad(recurrent)(h0, rw, b)
     print(allClose(rh, numeric({ t -> recurrent(t, rw, b) }, h0)))
     print("${allClose(rww, numeric({ t -> recurrent(h0, t, b) }, rw))} ${allClose(rb, numeric({ t -> recurrent(h0, rw, t) }, b))}")
+    for k in [0.3, 2.0] {
+        let (cx, ck) = grad(clipped)(x, k)
+        let fk = (clipped(x, k + h) - clipped(x, k - h)) / (2.0 * h)
+        print("${allClose(cx, numeric({ t -> clipped(t, k) }, x))} ${close(ck, fk)}")
+    }
+    trainXor()
     let (aq, ak) = grad(attend)(x, w.t)
     print("${allClose(aq, numeric({ t -> attend(t, w.t) }, x))} ${allClose(ak, numeric({ t -> attend(x, t) }, w.t))}")
 }
@@ -158,6 +188,42 @@ fun allClose(a: Tensor<f64>, b: Tensor<f64>): Bool {
     let (l, r) = (a.toList(), b.toList())
     for i in 0..<l.count {
         if not close(l[i], r[i]) {
+            return false
+        }
+    }
+    return a.shape == b.shape
+}
+
+// The compiled gradients of `xorLoss` against `ml`'s hand-written
+// backward pass, then a few steps of gradient descent with them.
+fun trainXor() {
+    let net = Sequential([Linear(2, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+    let loss = mse(net.forward(xorInputs()), xorTargets())
+    net.backward(loss.grad)
+    let p = net.parameters()
+    var (w1, b1, w2, b2) = (p[0].value, p[1].value, p[2].value, p[3].value)
+    let (value, g) = valueAndGrad(xorLoss)(xorInputs(), w1, b1, w2, b2)
+    let same = [near(g.1, p[0].grad), near(g.2, p[1].grad), near(g.3, p[2].grad), near(g.4, p[3].grad)]
+    print("${near(scalarF32(value), scalarF32(loss.value))} $same")
+    var losses: List<f32> = []
+    for _ in 0..<200 {
+        let (l, d) = valueAndGrad(xorLoss)(xorInputs(), w1, b1, w2, b2)
+        losses.add(l)
+        w1 = w1 - d.1 * f32(0.1)
+        b1 = b1 - d.2 * f32(0.1)
+        w2 = w2 - d.3 * f32(0.1)
+        b2 = b2 - d.4 * f32(0.1)
+    }
+    print("${losses[0] > f32(1)} ${losses[losses.count - 1] < f32(0.01)}")
+}
+
+fun scalarF32(v: f32): Tensor<f32> = tensor([v], [1])
+
+fun near(a: Tensor<f32>, b: Tensor<f32>): Bool {
+    let (l, r) = (a.toList(), b.toList())
+    for i in 0..<l.count {
+        let d = f64(l[i]) - f64(r[i])
+        if d > 0.00001 or d < -0.00001 {
             return false
         }
     }

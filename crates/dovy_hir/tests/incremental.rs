@@ -300,24 +300,26 @@ fn a_changed_member_signature_checks_only_the_bodies_that_name_it() {
 
 #[test]
 fn a_changed_field_type_checks_only_the_bodies_that_name_it_or_its_type() {
-    let before = "class Pt(pub x: Int, pub y: Int)\n\nfun getX(p: Pt): Int = p.x\n\nfun pass(p: Pt): Pt = p\n\nfun make(): Pt = Pt(1, 2)\n\nfun main() {\n    print(getX(pass(make())))\n}\n";
+    let before = "class Pt(pub px: Int, pub py: Int)\n\nfun getX(p: Pt): Int = p.px\n\nfun pass(p: Pt): Pt = p\n\nfun make(): Pt = Pt(1, 2)\n\nfun main() {\n    print(getX(pass(make())))\n}\n";
     let mut s = Session::new();
     let (_, diags) = s.check(&[before]);
     assert!(diags.is_empty(), "{diags:?}");
-    // `x` is a `String` now: `getX` (names it) and `make` (names `Pt`)
+    // A body is checked again when it names a changed field, so the field
+    // has a name no prelude body uses (`x` is common there). `px` is a
+    // `String` now: `getX` (names it) and `make` (names `Pt`)
     // are checked again, with the constructor and the members generated
     // for `Pt` (`show`, equality); `pass` and `main` are not, and of the
     // prelude only the reflective functions of `dyn` and of views
     // (`__toDyn`, `__dynConvert`, `__viewAlign`, the `dyn` indexer and the
     // bodies that call them), which read every type, and `__setEquals`.
-    let changed = before.replace("pub x: Int,", "pub x: String,");
+    let changed = before.replace("pub px: Int,", "pub px: String,");
     let (_, diags) = s.check(&[&changed]);
     let st = s.stats();
     assert!(!st.items_changed && st.signatures_changed == 1, "{st:?}");
     assert!(st.checked <= 22 && st.reused > 100, "{st:?}");
     let (_, scratch) = s.check_from_scratch(&[&changed]);
     assert_eq!(diags.len(), scratch.len());
-    assert!(!diags.is_empty(), "`p.x` gives a String for an Int");
+    assert!(!diags.is_empty(), "`p.px` gives a String for an Int");
 }
 
 #[test]

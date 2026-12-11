@@ -23,6 +23,7 @@ mod diff;
 mod docquery;
 mod docrepo;
 mod effects;
+pub mod embed;
 mod exhaust;
 pub mod facts;
 pub mod foreign;

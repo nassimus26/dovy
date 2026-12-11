@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Integers written and read in bases 2 to 36.
+fun main() {
+    print(255.toString(radix = 16))
+    print((-255).toString(radix = 2))
+    print(0.toString(radix = 36))
+    print((-9223372036854775807 - 1).toString(radix = 16))
+    print(35.toString(radix = 36))
+    print(1234.toString())
+    print("001d".toInt(radix = 16))
+    print("-ff".toInt(radix = 16))
+    print("zz".toInt(radix = 36))
+    print("12".toInt(radix = 2))
+    print("-8000000000000000".toInt(radix = 16))
+    print("8000000000000000".toInt(radix = 16))
+    print("".toInt(radix = 10))
+    print("0x1f".toInt())
+}

@@ -59,6 +59,8 @@ const MEMORY: i64 = 24;
 /// hugePages = true)`): `a` is the list block's address and the byte
 /// count, in decimal; the result is "1" when the system took the advice.
 const HUGE_PAGES: i64 = 25;
+/// The path of the running executable (`os.executablePath()`).
+const EXE_PATH: i64 = 26;
 
 /// Flags added to an operation, in thousands: bytes rather than text, and
 /// direct I/O, whose transfers go through a buffer aligned to
@@ -372,6 +374,11 @@ mod imp {
         fn readlink(path: *const c_char, buf: *mut c_char, size: usize) -> isize;
         fn getenv(name: *const c_char) -> *const c_char;
         fn strlen(s: *const c_char) -> usize;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        fn _NSGetExecutablePath(buf: *mut c_char, size: *mut u32) -> c_int;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "realpath$DARWIN_EXTSN")]
+        fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char;
         fn rename(from: *const c_char, to: *const c_char) -> c_int;
         fn opendir(path: *const c_char) -> *mut c_void;
         fn readdir(dir: *mut c_void) -> *const u8;
@@ -760,6 +767,40 @@ mod imp {
                         return;
                     }
                     job.push(&buf[..n as usize]);
+                }
+                EXE_PATH => {
+                    let mut buf = [0u8; 4096];
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    {
+                        let mut size = buf.len() as u32;
+                        if _NSGetExecutablePath(buf.as_mut_ptr().cast(), &mut size) != 0 {
+                            job.status = OTHER * 10000;
+                            return;
+                        }
+                        // The path the program was started by may hold
+                        // links and `..`: give the file itself.
+                        let mut real = [0u8; 4096];
+                        let found = if realpath(buf.as_ptr().cast(), real.as_mut_ptr().cast()).is_null() {
+                            &buf
+                        } else {
+                            &real
+                        };
+                        let n = strlen(found.as_ptr().cast());
+                        job.push(&found[..n]);
+                    }
+                    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                    {
+                        #[cfg(target_os = "freebsd")]
+                        let link = c"/proc/curproc/file";
+                        #[cfg(not(target_os = "freebsd"))]
+                        let link = c"/proc/self/exe";
+                        let n = readlink(link.as_ptr(), buf.as_mut_ptr().cast(), buf.len());
+                        if n < 0 {
+                            job.status = failed();
+                            return;
+                        }
+                        job.push(&buf[..n as usize]);
+                    }
                 }
                 ENV => {
                     let v = getenv(a);

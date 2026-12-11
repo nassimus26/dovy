@@ -1,0 +1,15 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Integers read from bytes in either order and size.
+fun main() {
+    let b = Bytes.of([u8(1), u8(2), u8(3), u8(4), u8(255), u8(255), u8(255), u8(255), u8(128)])
+    print(b.readU8(4))
+    print(b.readI8(4))
+    print(b.readI16(0))
+    print(b.readI16(0, bigEndian = true))
+    print(b.readI32(0))
+    print(b.readI64(0))
+    print(b.readI64(1, bigEndian = true))
+    print(b.readI64(1))
+}
