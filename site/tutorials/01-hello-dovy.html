@@ -57,9 +57,43 @@
     </div>
   </nav>
 </header>
-<main class="doc wrap">
+<div class="docs-shell">
+<aside class="side" aria-label="tutorials">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html" aria-current="page">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Tutorials</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Beginner</p>
+<ul>
+<li><a href="01-hello-dovy.html" aria-current="page">Hello, Dovy</a></li>
+<li><a href="02-values-and-types.html">Values and types</a></li>
+<li><a href="03-functions-and-control-flow.html">Functions and control flow</a></li>
+<li><a href="04-collections.html">Collections</a></li>
+</ul>
+<p class="side-group">Intermediate</p>
+<ul>
+<li><a href="05-your-own-types.html">Your own types</a></li>
+<li><a href="06-traits-and-generics.html">Traits and generics</a></li>
+<li><a href="07-errors-and-resources.html">Errors and resources</a></li>
+<li><a href="08-closures-and-pipelines.html">Closures and pipelines</a></li>
+<li><a href="09-projects-packages-and-tests.html">Projects, packages and tests</a></li>
+<li><a href="10-dependencies.html">Dependencies</a></li>
+</ul>
+<p class="side-group">Advanced</p>
+<ul>
+<li><a href="11-concurrency.html">Concurrency</a></li>
+<li><a href="12-multithreading.html">Multithreading</a></li>
+<li><a href="13-artificial-intelligence.html">Artificial intelligence</a></li>
+<li><a href="14-user-interfaces.html">User interfaces with Dovy-UI</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Tutorials</a></p>
 <h1>Hello, Dovy</h1>
-<p class="lead"><strong>Level 1 · Beginner.</strong> You install the <code>dovy</code> tool, create a project, run your first program, and learn how a Dovy program starts.</p>
+<p class="hero-lead"><strong>Level 1 · Beginner.</strong> You install the <code>dovy</code> tool, create a project, run your first program, and learn how a Dovy program starts.</p>
+</header>
 <h2 id="install-the-tool">Install the tool</h2>
 <p>There are no prebuilt releases yet, so <code>dovy</code> is built from its repository. You need Rust (<code>rustup update stable</code>) and your platform's linker: the Xcode command line tools on macOS, a C toolchain (<code>build-essential</code>) on Linux, or the Visual Studio Build Tools on Windows.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">git clone https://github.com/nassimus26/dovy.git
@@ -117,8 +151,21 @@ help: did you mean `name`?</code></pre></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a href="index.html">All</a><a href="02-values-and-types.html">Values and types →</a></nav>
+<nav class="pager"><span></span><a class="next" href="02-values-and-types.html"><small>Next</small>Values and types</a></nav>
 </main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#install-the-tool">Install the tool</a></li>
+<li><a href="#create-a-project">Create a project</a></li>
+<li><a href="#what-you-just-wrote">What you just wrote</a></li>
+<li><a href="#the-commands-you-will-use-every-day">The commands you will use every day</a></li>
+<li><a href="#when-something-is-wrong">When something is wrong</a></li>
+<li><a href="#try-it">Try it</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
 <footer class="foot">
   <div class="wrap foot-grid">
     <div>
