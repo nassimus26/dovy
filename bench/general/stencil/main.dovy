@@ -16,6 +16,8 @@ fun main() {
     for i in 0..<n {
         var row: List<f64> = []
         var blank: List<f64> = []
+        row.reserve(n)
+        blank.reserve(n)
         for j in 0..<n {
             row.add(f64((i * 31 + j * 17) % 10))
             blank.add(0.0)
