@@ -753,3 +753,86 @@ test "a cluster grows from 3 nodes to 6 and back under load, losing no commit" {
     assert total == 800
     stop(r)
 }
+
+test "transfers under repeated partitions of every node keep the total and every acknowledged commit" {
+    let r = ring("chaos", factor = 3)
+    let accounts = ["ant", "bee", "hen", "jay", "owl", "pig", "yak", "zoo"]
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        for a in accounts {
+            t.put(ck(a), ck("100"))
+        }
+        Ok(Unit)
+    }.must()
+    let flag = StopFlag()
+    let acked = Channel<String>(capacity = 100000)
+    let load = TaskScope()
+    for f in 0..2 {
+        let db = r.dbs[f]
+        load.spawn {
+            var n = 0
+            while not flag.isStopped() {
+                let from = accounts[(f + n) % 8]
+                let to = accounts[(f * 3 + n + 1) % 8]
+                let key = "c-$f-$n"
+                let done = db.transact<Unit>(attempts = 5) { t ->
+                    let a = cnum(t.get(ck(from))?)
+                    let b = cnum(t.get(ck(to))?)
+                    t.put(ck(from), ck("${a - 1}"))
+                    t.put(ck(to), ck("${b + 1}"))
+                    t.put(ck(key), ck("$n"))
+                    Ok(Unit)
+                }
+                if done.ok() != null {
+                    acked.send(key)
+                }
+                n += 1
+                sleep(Duration(3000000))
+            }
+        }
+    }
+    // Each round cuts one node off from the other two, in a fixed but
+    // irregular order, then heals.
+    var seed = 7
+    for _ in 0..<9 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let cut = seed % 3
+        var others = List<Int>()
+        for i in 0..2 {
+            if i != cut {
+                others.add(i + 1)
+            }
+        }
+        r.dbs[cut].partition(others)
+        for i in 0..2 {
+            if i != cut {
+                r.dbs[i].partition([cut + 1])
+            }
+        }
+        sleep(Duration(250000000 + (seed % 5) * 50000000))
+        for d in r.dbs {
+            d.partition([])
+        }
+        sleep(Duration(150000000))
+    }
+    flag.stop()
+    load.join()
+    load.close()
+    acked.close()
+    var keys = List<String>()
+    while true {
+        keys.add(acked.receive() ?? break)
+    }
+    assert keys.count > 20
+    for reader in r.dbs {
+        for k in keys {
+            assert soon { cv(reader, k) == k.split("-")[2] }
+        }
+        var total = 0
+        for a in accounts {
+            total += cv(reader, a).toInt() ?? 0
+        }
+        assert total == 800
+    }
+    stop(r)
+}
