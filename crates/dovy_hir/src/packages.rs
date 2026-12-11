@@ -274,8 +274,16 @@ impl Packages {
     /// A name `file` imports, marking the import used.
     pub fn imported(&self, file: usize, name: &str) -> Option<Item> {
         let imports = &self.imports[file];
+        // Importing a `@Differentiable` function imports the derivatives
+        // the compiler wrote for it (chapter 27.8).
+        let derived =
+            ["__vjp", "__grad", "__valueAndGrad"].iter().find_map(|s| name.strip_suffix(s).map(|base| (base, *s)));
         let found = imports.iter().enumerate().find_map(|(k, i)| match i.kind {
             ImportKind::Name if i.bind == name => self.import_item(file, i.pkg, &i.name).map(|item| (k, item)),
+            ImportKind::Name if derived.is_some_and(|(base, _)| i.bind == base) => {
+                let suffix = derived.map(|(_, s)| s).unwrap_or_default();
+                self.import_item(file, i.pkg, &format!("{}{suffix}", i.name)).map(|item| (k, item))
+            }
             _ => None,
         });
         let found = found.or_else(|| {

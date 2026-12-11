@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The `ml` package (chapters 17.2 and 27.8), first stage: layers, losses
-// and optimizers over `Tensor<f32>` on the CPU. Until `@Differentiable` is
-// compiled, each layer writes its own backward pass: `forward` keeps what
-// `backward` reads, and `backward` adds the gradients of its parameters
-// and returns the gradient of its input. No tape is recorded; the
-// compiled derivatives of 27.8 replace these hand-written ones later,
-// behind the same layers.
+// and optimizers over `Tensor<f32>` on the CPU. Each layer class writes
+// its own backward pass: `forward` keeps what `backward` reads, and
+// `backward` adds the gradients of its parameters and returns the
+// gradient of its input. No tape is recorded. `functional.dovy` gives the
+// same layers and losses as `@Differentiable` functions, whose backward
+// passes the compiler writes (27.8); the tests check both agree.
 
 import tensor.{Tensor, zeros, ones, randn, uniform, tensor, tanhOf, cosOf, expOf, logOf, halfToFloat, floatToHalf, floatToBf16, openNpy}
 import fs

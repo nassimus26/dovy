@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Layers and losses as `@Differentiable` functions (chapter 27.8): the
+// compiler writes their backward passes, so a model written with them
+// needs none of its own. `grad`, `valueAndGrad` and `vjp` of a function
+// calling them give the gradients of its parameters. Weights follow
+// PyTorch's layout: a linear layer's `weight` is `[out, in]`.
+
+import tensor.{Tensor}
+
+// `x @ weight.t + bias`: `x` is `[rows, in]`.
+@Differentiable
+pub fun linear(x: Tensor<f32>, weight: Tensor<f32>, bias: Tensor<f32>): Tensor<f32> = x @ weight.t + bias
+
+// GELU, with the tanh approximation PyTorch's `approximate="tanh"` uses.
+@Differentiable
+pub fun gelu(x: Tensor<f32>): Tensor<f32> {
+    let inner = (x + x * x * x * f32(0.044715)) * f32(0.7978845608028654)
+    return x * (inner.tanh() + f32(1)) * f32(0.5)
+}
+
+// The logistic function, `1 / (1 + exp(-x))`, written through `tanh`.
+@Differentiable
+pub fun sigmoid(x: Tensor<f32>): Tensor<f32> = (x * f32(0.5)).tanh() * f32(0.5) + f32(0.5)
+
+// Each row of `x` normalized over its last axis, then scaled and shifted.
+@Differentiable
+pub fun layerNorm(x: Tensor<f32>, weight: Tensor<f32>, bias: Tensor<f32>): Tensor<f32> {
+    let centered = x - x.mean(-1, true)
+    let variance = (centered * centered).mean(-1, true)
+    return centered / (variance + f32(0.00001)).sqrt() * weight + bias
+}
+
+// Attention of each query row over the key rows, scaled by `scale`
+// (usually `1 / sqrt(width)`).
+@Differentiable
+pub fun attention(q: Tensor<f32>, k: Tensor<f32>, v: Tensor<f32>, scale: f32): Tensor<f32> =
+    ((q @ k.t) * scale).softmax(-1) @ v
+
+// The mean of the squared differences.
+@Differentiable
+pub fun mseLoss(prediction: Tensor<f32>, target: Tensor<f32>): f32 {
+    let diff = prediction - target
+    return (diff * diff).mean().item()
+}
+
+// Cross-entropy of `logits` (`[rows, classes]`) against one-hot
+// `targets`, averaged over the rows.
+@Differentiable
+pub fun crossEntropyLoss(logits: Tensor<f32>, targets: Tensor<f32>): f32 =
+    -((targets * logits.softmax(-1).log()).sum(-1).mean().item())
