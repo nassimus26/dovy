@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// patterns.py translated: `re.compile` is `Regex` (RE2 syntax, linear
+// time: no backreferences inside patterns), `fullmatch` is `matches`,
+// `search` is `find`, `(?P<name>...)` is `(?<name>...)`, `finditer` is
+// `findAll`, `\g<day>` and `\2` in a replacement are `${day}` and `$2`,
+// `sub` with a function is a loop over the matches joining the text
+// between them, and `start()` and `end()` are `StrIndex` byte offsets,
+// equal to Python's character offsets on ASCII text.
+
+import compat.py
+
+fun doubled(text: String, r: Regex): String {
+    var out = ""
+    var at = StrIndex(0)
+    for m in r.findAll(text) {
+        out = out + text.slice(at, m.start) + "${(py.int(m.value).ok() ?? 0) * 2}"
+        at = m.end
+    }
+    return out + text.slice(at)
+}
+
+fun main() {
+    let date = Regex(r"(\d{4})-(\d{2})-(?<day>\d{2})")
+    print("${py.repr(date.matches("2026-12-11"))} ${py.repr(date.matches("2026-12-1"))}")
+    let text = "due 2026-12-11, paid 2027-01-02"
+    let m = date.find(text) ?? return
+    print("${m.value} ${m.group(1) ?? ""} ${m.named("day") ?? ""} ${m.start.byte} ${m.end.byte}")
+    print(py.repr(date.findAll(text).map { it.value }))
+    print(py.repr(Regex(r"\b\w{5}\b").findAll("the quick brown foxes jumped").map { it.value }))
+    print(date.replace("on 2026-12-11.", "\${day}/\$2/\$1"))
+    print(doubled("a1 b22 c333", Regex(r"\d+")))
+    print(py.repr(Regex(r",\s*").split("a, b,c,   d")))
+    print("${py.repr(Regex(r"(?i)hello").containsMatchIn("Say HELLO"))} ${py.repr(Regex(r"z").find("abc") == null)}")
+}
