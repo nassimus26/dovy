@@ -1580,6 +1580,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         var rows = List<List<Datum>>()
         var ids = List<Int>()
         var base: Table? = null
+        var joinedAlready = false
         let from = s.from
         let view = if from != null and s.fromArgs == null { viewQuery(t, from)? } else { null }
         if from == null {
@@ -1632,17 +1633,34 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 names.add((s.alias, c.name))
                 types.add(c.type)
             }
-            // The index and chunk statistics apply only without joins,
-            // where the filter names this table alone.
-            let pushed = if s.joins.isEmpty { s.filter } else { null }
-            // A plan folded the rows already.
-            let scanned = if plan == null { candidates(t, tbl, from, s.alias, pushed, params)? } else { [] }
-            for r in scanned {
-                rows.add(r.values)
-                ids.add(r.id)
+            // One join of two tables on column equality runs where the
+            // rows are when the store can (a cluster joins on its nodes).
+            let joinedThere = if plan == null and s.lock == null { joinWhereStored(t, tbl, s, names)? } else { null }
+            if joinedThere != null {
+                let (j, right, rows2, ids2) = joinedThere
+                for c in right.columns {
+                    names.add((j.alias, c.name))
+                    types.add(c.type)
+                }
+                rows = rows2
+                ids = ids2
+            } else {
+                // The index and chunk statistics apply only without joins,
+                // where the filter names this table alone.
+                let pushed = if s.joins.isEmpty { s.filter } else { null }
+                // A plan folded the rows already.
+                let scanned = if plan == null { candidates(t, tbl, from, s.alias, pushed, params)? } else { [] }
+                for r in scanned {
+                    rows.add(r.values)
+                    ids.add(r.id)
+                }
             }
+            joinedAlready = joinedThere != null
         }
         for j in s.joins {
+            if joinedAlready {
+                break
+            }
             var rightColumns = List<Column>()
             var rightRows = List<List<Datum>>()
             let jargs = j.args
@@ -2747,6 +2765,43 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
     }
 
     // The query of the plain view `name`, or null.
+    // `s`'s one join, when it joins `left` to a plain table on equal
+    // columns of one type, run by the store where the rows are: the join,
+    // the right table, and the joined rows with their left row ids. Null
+    // when the join is of another kind or the store joins nothing itself.
+    internal fun joinWhereStored(t: any StoreTxn, left: Table, s: Select, names: List<(String, String)>): Result<(Join, Table, List<List<Datum>>, List<Int>)?, SqlError> {
+        if s.joins.count != 1 {
+            return Ok(null)
+        }
+        let j = s.joins[0]
+        if j.args != null or (viewQuery(t, j.table)?) != null or (collectionNamed(t, j.table)?) != null {
+            return Ok(null)
+        }
+        let right = tableNamed(t, j.table)?
+        let (lc, rc) = joinKeys(j.on, Scope(names), j.alias, right.columns) ?? return Ok(null)
+        if left.columns[lc].type != right.columns[rc].type {
+            return Ok(null)
+        }
+        let got = t.kvTableJoin(left, right, lc, rc, j.left) ?? return Ok(null)
+        let joined = lift(got)?
+        var rows = List<List<Datum>>()
+        var ids = List<Int>()
+        for jr in joined {
+            var combined = jr.left.values
+            let rv = jr.right
+            if rv != null {
+                combined.addAll(rv)
+            } else {
+                for _ in right.columns {
+                    combined.add(Datum.Null)
+                }
+            }
+            rows.add(combined)
+            ids.add(jr.left.id)
+        }
+        return Ok((j, right, rows, ids))
+    }
+
     internal fun viewQuery(t: any StoreTxn, name: String): Result<Select?, SqlError> {
         let e = lift(catalog.find(t, name))? ?? return Ok(null)
         if e.model != "view" {

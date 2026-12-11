@@ -393,7 +393,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 7. Usable 0.x | 2 to 4 weeks | ⬜ 0% | WebAssembly, embedded targets, package registry, Rust and JavaScript interop, stable APIs, outside users |
 | 8. User interfaces: Dovy-UI | 3 to 5 weeks | ⬜ 0% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 9. Stable release: every platform | 2 to 4 weeks | 🔄 2% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 1.0, code complete** | **about 4 to 5 months** | **about 44%** | Outside users and an outside security review set the final date |
+| **Total to 1.0, code complete** | **about 4 to 5 months** | **about 45%** | Outside users and an outside security review set the final date |
 
 Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 

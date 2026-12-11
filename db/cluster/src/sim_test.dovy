@@ -114,6 +114,7 @@ internal fun simulatedBank(seed: Int): String {
     }
 }
 
+@Serial
 test "a simulated cluster keeps the total through transfers, a backup and a move, and replays from its seed" {
     let one = simulatedBank(21)
     assert one.contains("transfers done")
@@ -358,6 +359,7 @@ internal fun simulatedLongChaos(seed: Int, rounds: Int): String {
     }
 }
 
+@Serial
 test "a simulated cluster keeps every acknowledged transfer through a partition, a crash and a restart" {
     let one = simulatedChaos(3)
     assert one.contains("acknowledged")
@@ -367,6 +369,7 @@ test "a simulated cluster keeps every acknowledged transfer through a partition,
 // Longer runs whose faults the seed chooses: several rounds of cut-off
 // nodes, any of the three, and crashes with restarts, each run checked
 // for every acknowledged transfer.
+@Serial
 @Timeout(600s)
 test "simulated clusters keep every acknowledged transfer through rounds of partitions and crashes chosen by the seed" {
     for seed in 2..4 {

@@ -121,6 +121,66 @@ pub trait Kv {
     fun kvTableAggregate(table: Table, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError>? {
         return null
     }
+
+    // The rows of `left` joined to those of `right` on equal values of
+    // `leftColumn` and `rightColumn`, joined where the rows are when the
+    // store can (a cluster sends both tables' rows to its nodes by a hash
+    // of the join value, and each node joins its share); with `outer`, a
+    // left row that matches none comes back once with no right row. Null
+    // joins them here.
+    fun kvTableJoin(left: Table, right: Table, leftColumn: Int, rightColumn: Int, outer: Bool): Result<List<JoinedRow>, DbError>? {
+        return null
+    }
+}
+
+// A row of a join: the left row, and the right row's values, or null for
+// a left row an outer join kept without a match.
+pub value JoinedRow(pub left: Row, pub right: List<Datum>?)
+
+// The share, of `parts`, that a join value goes to: the same on every
+// node, so equal values meet. Nulls, which match nothing, go to share 0.
+pub fun joinPart(d: Datum, parts: Int): Int {
+    if d.isNull or parts <= 1 {
+        return 0
+    }
+    let out = ByteBuffer()
+    putDatum(out, d)
+    return crc32c(out.toBytes()) % parts
+}
+
+// The rows of `right` joined to each row of `left` (see `Kv.kvTableJoin`),
+// by a hash table of the right rows' join values.
+pub fun hashJoin(left: List<Row>, right: List<Row>, leftColumn: Int, rightColumn: Int, outer: Bool): List<JoinedRow> {
+    var byValue = Map<String, List<Int>>()
+    for (i, r) in right.indexed() {
+        let v = r.values[rightColumn]
+        if v.isNull {
+            continue
+        }
+        let out = ByteBuffer()
+        putDatum(out, v)
+        let h = out.toBytes().hex()
+        var bucket = byValue.remove(h) ?? []
+        bucket.add(i)
+        byValue[h] = bucket
+    }
+    var joined = List<JoinedRow>()
+    for l in left {
+        let v = l.values[leftColumn]
+        var matched = false
+        if not v.isNull {
+            let out = ByteBuffer()
+            putDatum(out, v)
+            for i in byValue[out.toBytes().hex()] ?? [] {
+                joined.add(JoinedRow(l, right[i].values))
+                matched = true
+            }
+        }
+        if outer and not matched {
+            joined.add(JoinedRow(l, null))
+        }
+    }
+    return joined
 }
 
 

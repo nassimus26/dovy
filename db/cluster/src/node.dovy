@@ -60,7 +60,20 @@ internal value SpanIntent(anchor: Int, wall: Int, spans: List<SpanMark>)
 internal value ScanRequest(range: Int, start: Bytes, end: Bytes?)
 
 // A table scan run on a range's leader: the table, and what to keep.
-internal value TableScanRequest(range: Int, start: Bytes, end: Bytes?, name: String, columns: List<Column>, storage: Storage, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery? = null)
+internal value TableScanRequest(range: Int, start: Bytes, end: Bytes?, name: String, columns: List<Column>, storage: Storage, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery? = null, part: Int = 0, parts: Int = 1, partColumn: Int = -1)
+
+// A node's share of a join: the rows of both tables whose join value
+// hashes to `part` of `parts`, read from every range's leader and joined
+// on this node.
+internal value JoinPartRequest(left: String, leftColumns: List<Column>, leftStorage: Storage, right: String, rightColumns: List<Column>, rightStorage: Storage, leftColumn: Int, rightColumn: Int, outer: Bool, part: Int, parts: Int)
+
+// A span a join's scans read, at the range's applied index, for the
+// transaction's serializable check.
+internal value ReadSpan(range: Int, start: Bytes, end: Bytes?, at: Int)
+
+// The joined rows of one share: left rows, each with its right row, or an
+// empty right row and `matched` false for an outer join's unmatched row.
+internal value JoinPartReply(lefts: List<Row>, rights: List<Row>, matched: List<Bool>, spans: List<ReadSpan>, error: String = "")
 
 internal value TableScanReply(leader: Int, served: Bool, rows: List<Row>, stats: ScanStats, at: Int, error: String = "", groups: List<AggGroup> = [])
 
@@ -353,6 +366,7 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
         on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
+        on.handle("dovydb.joinpart") { r -> node.serveJoinPart(r) }
         on.handle("dovydb.stats") { r -> node.serveStats(r) }
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter, keepRecords) }
         node.applier.every(compactEvery) { node.compactLogs(keepEntries) }
@@ -549,9 +563,103 @@ pub shared class ClusterDatabase(
         let got = table.scan(view, req.select, req.ranges)
         t.rollback()
         return Ok(binary.encode(match got {
-            Ok(v) -> TableScanReply(id, true, v.0, v.1, at)
+            Ok(v) -> {
+                // A join's share: only the rows whose join value hashes to it.
+                let rows = if req.parts > 1 { v.0.filter({ joinPart(it.values[req.partColumn], req.parts) == req.part }) } else { v.0 }
+                TableScanReply(id, true, rows, v.1, at)
+            }
             Err(e) -> TableScanReply(id, true, [], none, 0, e.message)
         }))
+    }
+
+    // Ask the leader of every range `table`'s keys are in to scan its part
+    // (or fold it by `aggregate`, or keep only one share of a join); each
+    // request with its reply, in range order.
+    internal fun onLeaders(table: Table, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery?, part: Int = 0, parts: Int = 1, partColumn: Int = -1): Result<List<(TableScanRequest, TableScanReply)>, DbError> {
+        let prefix = tablePrefix(table)
+        let end = after(prefix)
+        var asks = List<TableScanRequest>()
+        for r in layout().ranges {
+            if overlaps(r, prefix, end) {
+                asks.add(TableScanRequest(r.id, if compareKeys(prefix, r.start) > 0 { prefix } else { r.start }, upper(end, r.end), table.name, table.columns, table.storage, select, ranges, aggregate, part, parts, partColumn))
+            }
+        }
+        let answers = Channel<ScanPart>(capacity = asks.count + 1)
+        let scope = TaskScope()
+        let cluster = self
+        for i in 0..<asks.count {
+            let ask = asks[i]
+            scope.spawn {
+                answers.send(match cluster.callLeader(ask.range, "dovydb.tablescan", binary.encode(ask)) {
+                    Ok(bytes) -> ScanPart(i, bytes, null)
+                    Err(e) -> ScanPart(i, Bytes.empty(), e)
+                })
+            }
+        }
+        var parts = List<Bytes?>()
+        for _ in 0..<asks.count {
+            parts.add(null)
+        }
+        var failure: DbError? = null
+        for _ in 0..<asks.count {
+            let part = answers.receive() ?? break
+            if part.error != null {
+                failure = part.error
+            }
+            parts[part.index] = part.bytes
+        }
+        scope.join()
+        scope.close()
+        let f = failure
+        if f != null {
+            return Err(f)
+        }
+        var replies = List<(TableScanRequest, TableScanReply)>()
+        for i in 0..<asks.count {
+            let ask = asks[i]
+            let bytes = parts[i] ?? return Err(DbError(DbErrorKind.Io, "range ${ask.range} did not answer"))
+            let reply = binary.decode<TableScanReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            if reply.error == PENDING {
+                return Err(conflict())
+            }
+            if reply.error != "" {
+                return Err(DbError(DbErrorKind.Io, reply.error))
+            }
+            replies.add((ask, reply))
+        }
+        return Ok(replies)
+    }
+
+    // This node's share of a join (see `JoinPartRequest`).
+    internal fun serveJoinPart(r: Request): Result<Bytes, String> {
+        let req = binary.decode<JoinPartRequest>(r.payload).ok() ?? return Err("not a join request")
+        let left = Table(req.left, req.leftColumns, req.leftStorage)
+        let right = Table(req.right, req.rightColumns, req.rightStorage)
+        var spans = List<ReadSpan>()
+        var sides = List<List<Row>>()
+        for (table, column) in [(left, req.leftColumn), (right, req.rightColumn)] {
+            match onLeaders(table, null, [], null, req.part, req.parts, column) {
+                Ok(replies) -> {
+                    var rows = List<Row>()
+                    for (ask, reply) in replies {
+                        rows.addAll(reply.rows)
+                        spans.add(ReadSpan(ask.range, ask.start, ask.end, reply.at))
+                    }
+                    sides.add(rows)
+                }
+                Err(e) -> return Ok(binary.encode(JoinPartReply([], [], [], [], if e.kind == DbErrorKind.Conflict { PENDING } else { e.message })))
+            }
+        }
+        var lefts = List<Row>()
+        var rights = List<Row>()
+        var matched = List<Bool>()
+        for j in hashJoin(sides[0], sides[1], req.leftColumn, req.rightColumn, req.outer) {
+            lefts.add(j.left)
+            let rv = j.right
+            rights.add(Row(0, rv ?? []))
+            matched.add(rv != null)
+        }
+        return Ok(binary.encode(JoinPartReply(lefts, rights, matched, spans)))
     }
 
     internal fun scanIn(t: Transaction, req: ScanRequest): Result<ScanReply, DbError> {
@@ -1333,6 +1441,31 @@ pub shared class ClusterDatabase(
 
     internal fun nodeOf(id: Int): Node? = known.all().find({ it.id == id })?.node
 
+    // The nodes that take a share of a join: those that hold ranges and
+    // are not leaving, in id order.
+    internal fun joinNodes(): List<Int> {
+        var ids = List<Int>()
+        let placeable = known.placeable()
+        for r in layout().ranges {
+            for n in r.replicas {
+                if placeable.contains(n) and not ids.contains(n) {
+                    ids.add(n)
+                }
+            }
+        }
+        return ids.sorted()
+    }
+
+    // Call `name` on node `id`, which does work of its own for this one
+    // (a share of a join), waiting up to the commit time limit.
+    internal fun callNode(id: Int, name: String, payload: Bytes): Result<Bytes, DbError> {
+        let target = nodeOf(id) ?? return Err(DbError(DbErrorKind.Io, "no node $id", "08006"))
+        return match on.call(target, name, payload, limit) {
+            Ok(bytes) -> Ok(bytes)
+            Err(e) -> Err(DbError(DbErrorKind.Io, "node $id did not answer: ${e.message}", "08006"))
+        }
+    }
+
     // Call `name` on the leader of `range`, finding it: the hinted leader
     // first, then each replica, following redirects, for up to the commit
     // time limit.
@@ -1374,6 +1507,10 @@ pub shared class ClusterDatabase(
 }
 
 internal value Hint(leader: Int, served: Bool, moved: Bool = false)
+
+// Where a table's keys start: `R/<name>/` for row tables, `C/<name>/` for
+// column tables.
+internal fun tablePrefix(table: Table): Bytes = "${if table.storage == Storage.Rows { "R" } else { "C" }}/${table.name}/".bytes()
 
 internal value StatusRequest(range: Int, txn: String)
 
