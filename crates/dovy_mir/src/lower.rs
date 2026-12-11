@@ -1382,6 +1382,11 @@ struct FnLower<'l, 'a> {
     /// The receiver of the call that the statement being lowered is: its
     /// result is dropped.
     dropped: Option<ExprId>,
+    /// The `s + x` whose result goes back into the local `s`, a String:
+    /// its text may be joined in the room left in `s`'s block.
+    growing: Option<ExprId>,
+    /// Set for the one concatenation that `growing` names.
+    grow: bool,
 }
 
 impl<'a> Lower<'a> {
@@ -1526,6 +1531,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             wrap: false,
             quiet: false,
             dropped: None,
+            growing: None,
+            grow: false,
         };
         f.loc = f.func.loc;
         if def.span.file == f.l.hir.prelude_file && def.name.rsplit('.').next() == Some("dotAccumulate") {
@@ -2182,7 +2189,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let vals = self.eval_list(&[*a, *b]);
                 let operand_ty = self.ty(*a);
                 let site = self.site(e);
-                self.binary(site, *op, operand_ty, vals[0], vals[1])
+                self.grow = self.growing == Some(e);
+                let r = self.binary(site, *op, operand_ty, vals[0], vals[1]);
+                self.grow = false;
+                r
             }
             ExprKind::Logic(op, a, b) => self.logic(*op, *a, *b),
             ExprKind::Block { stmts, tail } => {
@@ -2331,7 +2341,23 @@ impl<'l, 'a> FnLower<'l, 'a> {
     }
 
     fn concat(&mut self, a: Place, b: Place) -> Place {
+        if std::mem::take(&mut self.grow) {
+            let out = self.temp(MTy::Agg(STRING));
+            let args = vec![Operand::Addr(out), Operand::Addr(a), Operand::Addr(b)];
+            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::ConcatGrow), args });
+            self.own(Val::Mem(out), Ty::Str);
+            return out;
+        }
         self.concat_all(&[a, b])
+    }
+
+    /// Whether `target` is a String local of this function alone: not
+    /// captured, not shared with a caller. `target += x` and `target =
+    /// target + x` then join in place when the string has room (27.4).
+    fn grows(&self, target: ExprId) -> bool {
+        let ExprKind::Local(l) = self.body.expr(target).kind else { return false };
+        let d = self.body.local(l);
+        self.ty(target) == Ty::Str && !d.boxed && !d.inout && !self.cells[l.0 as usize]
     }
 
     /// Two, three or four texts joined in one new string.
@@ -4004,7 +4030,14 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             hir::Stmt::Assign { target, value } => {
                 let p = self.place(*target);
+                if let ExprKind::Binary(hir::BinOp::Add, a, _) = self.body.expr(*value).kind
+                    && self.grows(*target)
+                    && matches!((&self.body.expr(a).kind, &self.body.expr(*target).kind), (ExprKind::Local(x), ExprKind::Local(y)) if x == y)
+                {
+                    self.growing = Some(*value);
+                }
                 let v = self.expr(*value);
+                self.growing = None;
                 let weak = match self.body.expr(*target).kind {
                     ExprKind::Field { base, index } => self.l.is_weak(self.ty(base), index),
                     _ => false,
@@ -4021,7 +4054,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let current = if self.may_write(*value) { self.snapshot(current) } else { current };
                 let v = self.expr(*value);
                 let site = self.site(*value);
+                self.grow = *op == hir::BinOp::Add && self.grows(*target);
                 let r = self.binary(site, *op, self.ty(*target), current, v);
+                self.grow = false;
                 self.replace(p, r, self.ty(*target));
             }
         }
