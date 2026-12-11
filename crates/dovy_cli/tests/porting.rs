@@ -140,3 +140,34 @@ fn the_python_guide_examples_compile() {
         String::from_utf8_lossy(&check.stderr)
     );
 }
+
+/// `dovy migrate profile` runs `tests/porting/profile/app.py` under its
+/// tracer and prints the signatures in `app.signatures`.
+#[test]
+fn profiling_python_suggests_dovy_signatures() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python 3");
+        return;
+    };
+    let dir = repo().join("tests/porting/profile");
+    let out = std::env::temp_dir().join(format!("dovy-profile-{}.json", std::process::id()));
+    let run = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["migrate", "profile", "--from", "python", "--out"])
+        .arg(&out)
+        .arg("app.py")
+        .current_dir(&dir)
+        .env("DOVY_PYTHON", &python)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    if stderr.contains("3.12 or newer") {
+        eprintln!("skipped: {stderr}");
+        return;
+    }
+    assert!(run.status.success(), "{stderr}");
+    let want = std::fs::read_to_string(dir.join("app.signatures")).unwrap().replace("\r\n", "\n");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"), want);
+    let profile = std::fs::read_to_string(&out).unwrap();
+    assert!(profile.contains("\"functions\""));
+    let _ = std::fs::remove_file(&out);
+}
