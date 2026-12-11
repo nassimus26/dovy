@@ -11,9 +11,10 @@
 // A file is read whole from `Bytes`: its footer, then the pages of each
 // column asked for. Required and optional columns of every physical type
 // are read, at the top or inside groups (structs, named by their path,
-// `home.city`), and LIST and MAP columns of primitives; lists of lists and
-// lists or maps inside groups are skipped unless asked for by name, which is an
-// error. Pages are data pages of
+// `home.city`), and LIST columns of primitives; columns nested any deeper
+// (lists of lists, lists of groups, maps, lists and maps inside groups)
+// keep Parquet's definition and repetition levels, from which `decode`
+// assembles typed rows and into which `encode` shreds them. Pages are data pages of
 // version 1 or 2 and dictionary pages, encoded PLAIN, RLE_DICTIONARY
 // (PLAIN_DICTIONARY), RLE booleans, DELTA_BINARY_PACKED,
 // DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY or BYTE_STREAM_SPLIT, and
@@ -49,12 +50,36 @@ pub enum ParquetType {
 // `elementOptional`; `optional` then says the list itself may be null.
 // A column of a group (a struct) is named by its path (`address.city`),
 // and `groups` says of each enclosing group, outermost first, whether it
-// may be null. A MAP is two repeated columns, `name.key` and
-// `name.value`, marked `inMap`.
-pub value Field(pub name: String, pub kind: ParquetType, pub optional: Bool = false, pub length: Int = 0, pub repeated: Bool = false, pub elementOptional: Bool = false, pub groups: List<Bool> = [], pub inMap: Bool = false) {
+// may be null. Maps are always columns with paths (below).
+//
+// A column nested in ways these flags do not say (lists of lists, lists
+// or maps inside groups, groups inside lists) has its `path` instead: the
+// schema's elements from the top-level field down to the column, and its
+// name is their names joined by dots (`orders.list.element.items.list.element`).
+pub value Field(pub name: String, pub kind: ParquetType, pub optional: Bool = false, pub length: Int = 0, pub repeated: Bool = false, pub elementOptional: Bool = false, pub groups: List<Bool> = [], pub path: List<Node> = []) {
     // The definition level of a present value.
-    pub get maxDef: Int = groups.fold(0) { n, g -> if g { n + 1 } else { n } } + (if optional { 1 } else { 0 })
+    pub get maxDef: Int = if path.count > 0 {
+        path.fold(0) { n, e -> if e.repetition == Repetition.Required { n } else { n + 1 } }
+    } else {
+        groups.fold(0) { n, g -> if g { n + 1 } else { n } } + (if optional { 1 } else { 0 })
+    }
+
+    // The repetition level of a value that is not its list's first.
+    pub get maxRep: Int = if path.count > 0 {
+        path.fold(0) { n, e -> if e.repetition == Repetition.Repeated { n + 1 } else { n } }
+    } else if repeated { 1 } else { 0 }
 }
+
+// Whether a schema element is always there, may be missing, or repeats.
+pub enum Repetition {
+    Required
+    Optional
+    Repeated
+}
+
+// An element of a nested column's path: a group, annotated as a LIST or
+// a MAP or neither, or (last) the column itself.
+pub value Node(pub name: String, pub repetition: Repetition, pub list: Bool = false, pub map: Bool = false)
 
 // The values of a column, one per row; a null row holds a zero, `false`
 // or an empty value here, and is marked in the column's `nulls`.
@@ -75,9 +100,13 @@ pub enum Values {
 // `offsets[r + 1]`, and `listNulls` flags the rows whose list is null.
 // Under groups that may be null, `levels` has each row's definition
 // level: how many of the optional groups, then the value, are present.
-pub value Column(pub field: Field, pub values: Values, pub nulls: List<Bool>, pub offsets: List<Int> = [], pub listNulls: List<Bool> = [], pub levels: List<Int> = []) {
+// A column with a `path` keeps Parquet's own levels: a definition and a
+// repetition level per entry in `defs` and `reps`, a row starting at
+// each repetition level 0, and in `values` only the entries defined to
+// the column's `maxDef`.
+pub value Column(pub field: Field, pub values: Values, pub nulls: List<Bool>, pub offsets: List<Int> = [], pub listNulls: List<Bool> = [], pub levels: List<Int> = [], pub defs: List<Int> = [], pub reps: List<Int> = []) {
     // How many rows.
-    pub get count: Int = if field.repeated { offsets.count - 1 } else { valueCount }
+    pub get count: Int = if field.path.count > 0 { reps.countWhere { r -> r == 0 } } else if field.repeated { offsets.count - 1 } else { valueCount }
 
     // How many values (in a repeated column, elements).
     pub get valueCount: Int = match values {
@@ -228,6 +257,7 @@ pub fun read(data: Bytes, columns: List<String>? = null, rowGroups: List<Int>? =
 // what that field reads.
 pub fun decode<T>(data: Bytes, rowGroups: List<Int>? = null): Result<List<T>, ParquetError> {
     let wanted = fieldNames<T>()
+    let tops = topNames<T>()
     let fi = info(data)?
     var present: List<String> = []
     for n in wanted {
@@ -235,6 +265,11 @@ pub fun decode<T>(data: Bytes, rowGroups: List<Int>? = null): Result<List<T>, Pa
             if f.name == n and not present.contains(n) {
                 present.add(n)
             }
+        }
+    }
+    for f in fi.fields {
+        if f.path.count > 0 and tops.contains(f.path[0].name) and not present.contains(f.name) {
+            present.add(f.name)
         }
     }
     let table = read(data, present, rowGroups)?
@@ -245,15 +280,20 @@ pub fun decode<T>(data: Bytes, rowGroups: List<Int>? = null): Result<List<T>, Pa
 pub fun rows<T>(table: Table): Result<List<T>, ParquetError> {
     var index = Map<String, Int>()
     var k = 0
+    var paths = false
     for c in table.columns {
         index[c.field.name] = k
+        if c.field.path.count > 0 {
+            paths = true
+        }
         k += 1
     }
+    let nest = if paths { nestingOf(table) } else { Nesting() }
     var out: List<T> = []
     out.reserve(table.rowCount)
     var r = 0
     while r < table.rowCount {
-        let item: T = row(table, index, r)?
+        let item: T = topRow(table, index, nest, r)?
         out.add(item)
         r += 1
     }
@@ -272,16 +312,29 @@ pub fun encode<T>(items: List<T>, compression: Compression = Compression.Snappy,
 // The table of the rows, as `encode` writes it.
 pub fun table<T>(items: List<T>): Table {
     let builders = Builders()
-    groupBuilders<T>("", [], builders)
+    comptime for f in T.fields {
+        comptime if needsPath<f.type>(false) {
+            pathBuilders<f.type>([], f.name, builders)
+        } else {
+            fieldBuilders<f.type>(f.name, [], builders)
+        }
+    }
     for x in items {
         builders.at = 0
-        pushGroup(builders, x, 0)
+        comptime for f in T.fields {
+            comptime if needsPath<f.type>(false) {
+                shred(builders, x.get(f), builders.at, 0, 0, 0)
+                builders.at += leafCount<f.type>()
+            } else {
+                pushField(builders, x.get(f), 0)
+            }
+        }
     }
     return Table(builders.items.map { b -> b.column() })
 }
 
 // The builders of the columns of a row, in order, and the next to fill.
-class Builders {
+internal class Builders {
     internal var items = List<Builder>()
     internal var at = 0
 
@@ -317,20 +370,9 @@ fun fieldBuilders<T>(name: String, groups: List<Bool>, out: Builders) {
         var inner = groups
         inner.add(false)
         groupBuilders<T>("$name.", inner, out)
-    } else if T.name == "Map" {
-        let sample: T = Map()
-        mapBuilders(name, groups, sample, false, out)
     } else {
         leafBuilder<T>(name, groups, out)
     }
-}
-
-fun mapBuilders<K: Hash, V>(name: String, groups: List<Bool>, sample: Map<K, V>, optional: Bool, out: Builders) {
-    if groups.count > 0 {
-        fail("parquet: `$name` is a map inside a group, which is not written yet")
-    }
-    out.items.add(Builder(Field("$name.key", kindOf<K>(), optional, 0, true, false, [], true)))
-    out.items.add(Builder(Field("$name.value", kindOf<V>(), optional, 0, true, optionalOf<V>(), [], true)))
 }
 
 fun nullableBuilders<T>(name: String, groups: List<Bool>, out: Builders) {
@@ -338,9 +380,6 @@ fun nullableBuilders<T>(name: String, groups: List<Bool>, out: Builders) {
         var inner = groups
         inner.add(true)
         groupBuilders<T>("$name.", inner, out)
-    } else if T.name == "Map" {
-        let sample: T = Map()
-        mapBuilders(name, groups, sample, true, out)
     } else {
         leafBuilder<T?>(name, groups, out)
     }
@@ -365,21 +404,8 @@ fun pushField<T>(bs: Builders, x: T, def: Int) {
         pushNullable<T.inner>(bs, x, def)
     } else if T.kind == Value and T.fields.count > 1 and T.name != "Map" {
         pushGroup(bs, x, def)
-    } else if T.name == "Map" {
-        pushMap(bs, x)
     } else {
         pushLeaf(bs, x, def)
-    }
-}
-
-fun pushMap<K: Hash, V>(bs: Builders, m: Map<K, V>) {
-    let kb = bs.next()
-    let vb = bs.next()
-    kb.startList(false)
-    vb.startList(false)
-    for (k, v) in m.entries {
-        pushValue(kb, k)
-        pushValue(vb, v)
     }
 }
 
@@ -390,14 +416,6 @@ fun pushNullable<T>(bs: Builders, x: T?, def: Int) {
         } else {
             let inner: T = x
             pushGroup(bs, inner, def + 1)
-        }
-    } else if T.name == "Map" {
-        if x == null {
-            bs.next().startList(true)
-            bs.next().startList(true)
-        } else {
-            let inner: T = x
-            pushMap(bs, inner)
         }
     } else {
         pushLeaf(bs, x, def)
@@ -450,9 +468,6 @@ fun fieldLeafNames<T>(name: String, out: Names) {
         fieldLeafNames<T.inner>(name, out)
     } else if T.kind == Value and T.fields.count > 1 and T.name != "Map" {
         leafNames<T>("$name.", out)
-    } else if T.name == "Map" {
-        out.items.add("$name.key")
-        out.items.add("$name.value")
     } else {
         out.items.add(name)
     }
@@ -464,7 +479,37 @@ fun fieldNames<T>(): List<String> {
     return out.items
 }
 
-fun row<T>(table: Table, index: Map<String, Int>, r: Int): Result<T, ParquetError> = groupValue<T>(table, index, "", 0, r)
+// Row `r` as a `T`: a field with columns that have paths is assembled
+// from their levels, the others read as their columns' flat forms say.
+fun topRow<T>(table: Table, index: Map<String, Int>, nest: Nesting, r: Int): Result<T, ParquetError> {
+    return Ok(T.construct { f ->
+        let root = nest.root(f.name)
+        comptime if f.hasDefault {
+            if root != null {
+                nestedRow<f.type>(nest, root, r)?
+            } else if hasColumns(index, f.name) {
+                fieldValue<f.type>(table, index, f.name, 0, r)?
+            } else {
+                f.default
+            }
+        } else {
+            if root != null {
+                nestedRow<f.type>(nest, root, r)?
+            } else {
+                fieldValue<f.type>(table, index, f.name, 0, r)?
+            }
+        }
+    })
+}
+
+// The names of `T`'s fields.
+fun topNames<T>(): List<String> {
+    var out: List<String> = []
+    comptime for f in T.fields {
+        out.add(f.name)
+    }
+    return out
+}
 
 // Row `r` of the group of columns under `prefix` as a `T`, `depth` the
 // group's place among the groups of its columns.
@@ -500,40 +545,9 @@ fun fieldValue<T>(table: Table, index: Map<String, Int>, name: String, depth: In
         return nullableValue<T.inner>(table, index, name, depth, r)
     } else if T.kind == Value and T.fields.count > 1 and T.name != "Map" {
         return groupValue(table, index, "$name.", depth + 1, r)
-    } else if T.name == "Map" {
-        if index["$name.key"] == null {
-            return Err(ParquetError("no column `$name.key`"))
-        }
-        let c = table.columns[index["$name.key"] ?? 0]
-        if c.isNullRow(r) {
-            return Err(ParquetError("row $r of `$name` is null, and the field is not nullable"))
-        }
-        return mapValue<T>(table, index, name, r)
     } else {
         return leafValue<T>(table, index, name, r)
     }
-}
-
-fun mapValue<T>(table: Table, index: Map<String, Int>, name: String, r: Int): Result<T, ParquetError> {
-    let kc = table.columns[index["$name.key"] ?? return Err(ParquetError("no column `$name.key`"))]
-    let vc = table.columns[index["$name.value"] ?? return Err(ParquetError("no column `$name.value`"))]
-    if not kc.field.repeated or not vc.field.repeated {
-        return Err(ParquetError("`$name` is not a map"))
-    }
-    let empty: T = Map()
-    return fillMap(empty, kc, vc, kc.offsets[r], kc.offsets[r + 1])
-}
-
-fun fillMap<K: Hash, V>(empty: Map<K, V>, kc: Column, vc: Column, from: Int, until: Int): Result<Map<K, V>, ParquetError> {
-    var out = empty
-    var i = from
-    while i < until {
-        let k: K = at(kc, i)?
-        let v: V = at(vc, i)?
-        out.set(k, v)
-        i += 1
-    }
-    return Ok(out)
 }
 
 fun nullableValue<T>(table: Table, index: Map<String, Int>, name: String, depth: Int, r: Int): Result<T?, ParquetError> {
@@ -549,13 +563,6 @@ fun nullableValue<T>(table: Table, index: Map<String, Int>, name: String, depth:
             return Ok(null)
         }
         let inner: T = groupValue(table, index, "$name.", depth + 1, r)?
-        return Ok(inner)
-    } else if T.name == "Map" {
-        let at = index["$name.key"] ?? -1
-        if at < 0 or table.columns[at].isNullRow(r) {
-            return Ok(null)
-        }
-        let inner: T = mapValue(table, index, name, r)?
         return Ok(inner)
     } else {
         return leafValue<T?>(table, index, name, r)
@@ -605,7 +612,7 @@ fun cell<T>(c: Column, r: Int): Result<T, ParquetError> {
 }
 
 // Value `r` of a column (in a repeated column, element `r`) as a `T`.
-fun at<T>(c: Column, r: Int): Result<T, ParquetError> {
+internal fun at<T>(c: Column, r: Int): Result<T, ParquetError> {
     comptime if T.kind == Nullable {
         if c.isNull(r) {
             return Ok(null)
@@ -669,6 +676,9 @@ fun at<T>(c: Column, r: Int): Result<T, ParquetError> {
                 Values.Booleans(xs) -> { return Ok(xs[r]) }
                 else -> {}
             }
+        } else if T.kind == Value or T.name == "List" {
+            // Read from the levels of nested columns instead.
+            return Err(ParquetError("column `${c.field.name}` holds single values, not a `${T.name}`"))
         } else {
             compileError("a Parquet column does not hold a `${T.name}`")
         }
@@ -676,7 +686,7 @@ fun at<T>(c: Column, r: Int): Result<T, ParquetError> {
     }
 }
 
-fun kindOf<T>(): ParquetType {
+internal fun kindOf<T>(): ParquetType {
     comptime if T.kind == Nullable {
         return kindOf<T.inner>()
     } else if T.name == "List" {
@@ -707,7 +717,7 @@ fun kindOf<T>(): ParquetType {
     }
 }
 
-fun optionalOf<T>(): Bool {
+internal fun optionalOf<T>(): Bool {
     comptime if T.kind == Nullable {
         return true
     } else {
@@ -759,7 +769,7 @@ fun push<T>(b: Builder, x: T) {
 }
 
 // Adds a value (in a repeated column, an element).
-fun pushValue<T>(b: Builder, x: T) {
+internal fun pushValue<T>(b: Builder, x: T) {
     comptime if T.kind == Nullable {
         if x == null {
             b.addNull()
@@ -809,8 +819,11 @@ fun familyOf(kind: ParquetType): Int = match kind {
     else -> 4
 }
 
-class Builder(internal let field: Field) {
+internal class Builder(internal let field: Field) {
     internal var levels = List<Int>()
+    // Parquet's own levels, for a column with a path.
+    internal var defs = List<Int>()
+    internal var reps = List<Int>()
     internal let keepsLevels = field.groups.contains(true)
     internal var offsets = List<Int>()
     internal var listNulls = List<Bool>()
@@ -886,6 +899,9 @@ class Builder(internal let field: Field) {
             Values.Texts(texts)
         } else {
             Values.Binaries(blobs)
+        }
+        if field.path.count > 0 {
+            return Column(field, values, [], [], [], [], defs, reps)
         }
         if field.repeated {
             var ends = offsets
@@ -970,13 +986,6 @@ fun walk(schema: List<Thrift>, at: Int, nested: Bool, depth: Int, leaves: Leaves
     let children = tint(e, 5) ?? 0
     if children > 0 {
         if not nested {
-            let mapped = mapColumns(schema, at, e, name, repetition)?
-            if mapped != null {
-                let found: Mapped = mapped
-                leaves.items.add(found.key)
-                leaves.items.add(found.value)
-                return Ok(found.next)
-            }
             let listed = listColumn(schema, at, e, name, repetition)?
             if listed != null {
                 let found: Listed = listed
@@ -986,6 +995,7 @@ fun walk(schema: List<Thrift>, at: Int, nested: Bool, depth: Int, leaves: Leaves
             if repetition != 2 and plainGroup(schema, at, 0)? {
                 return walkGroup(schema, at, "", [], 0, leaves)
             }
+            return walkPath(schema, at, [], 0, leaves)
         }
         var next = at + 1
         var c = 0
@@ -1007,37 +1017,37 @@ fun walk(schema: List<Thrift>, at: Int, nested: Bool, depth: Int, leaves: Leaves
     return Ok(at + 1)
 }
 
-value Listed(leaf: Leaf, next: Int)
-
-value Mapped(key: Leaf, value: Leaf, next: Int)
-
-// The key and value leaves of a top-level MAP of primitives at `at`, or
-// null.
-fun mapColumns(schema: List<Thrift>, at: Int, e: Map<Int, Thrift>, name: String, repetition: Int): Result<Mapped?, ParquetError> {
+// The leaves under the element at `at`, each with its path from the
+// top-level field (`path` the elements above `at`).
+fun walkPath(schema: List<Thrift>, at: Int, path: List<Node>, depth: Int, leaves: Leaves): Result<Int, ParquetError> {
+    if at >= schema.count or depth > 64 {
+        return Err(ParquetError("the schema's element counts do not add up"))
+    }
+    let e = tstruct(schema[at])
+    let repetition = tint(e, 3) ?? 0
+    let name = tbinary(e, 4)?.decodeUtf8() ?? ""
+    let children = tint(e, 5) ?? 0
     let converted = tint(e, 6) ?? -1
     let logical = tstruct(e[10] ?? Thrift.TStruct(Map()))
-    if (converted != 1 and converted != 2 and logical[2] == null) or (tint(e, 5) ?? 0) != 1 or repetition == 2 or at + 3 >= schema.count {
-        return Ok(null)
+    let r = if repetition == 0 { Repetition.Required } else if repetition == 1 { Repetition.Optional } else { Repetition.Repeated }
+    var inner = path
+    inner.add(Node(name, r, converted == 3 or logical[3] != null, converted == 1 or converted == 2 or logical[2] != null))
+    if children == 0 {
+        let full = inner.map { n -> n.name }.join(".")
+        let f = leafField(e, full, repetition == 1, false, false, [], inner)?
+        leaves.items.add(Leaf(f, false, f.maxDef, tint(e, 1) ?? -1, f.maxRep, 0))
+        return Ok(at + 1)
     }
-    let middle = tstruct(schema[at + 1])
-    if (tint(middle, 3) ?? 0) != 2 or (tint(middle, 5) ?? 0) != 2 {
-        return Ok(null)
+    var next = at + 1
+    var c = 0
+    while c < children {
+        next = walkPath(schema, next, inner, depth + 1, leaves)?
+        c += 1
     }
-    let key = tstruct(schema[at + 2])
-    let value = tstruct(schema[at + 3])
-    if (tint(key, 5) ?? 0) > 0 or (tint(value, 5) ?? 0) > 0 or (tint(key, 3) ?? 0) == 2 or (tint(value, 3) ?? 0) == 2 {
-        return Ok(null)
-    }
-    let mapOptional = repetition == 1
-    let listDef = if mapOptional { 1 } else { 0 }
-    let valueOptional = (tint(value, 3) ?? 0) == 1
-    let kf = leafField(key, "$name.key", mapOptional, true, false, [], true)?
-    let vf = leafField(value, "$name.value", mapOptional, true, valueOptional, [], true)?
-    return Ok(Mapped(
-        Leaf(kf, false, listDef + 1, tint(key, 1) ?? -1, 1, listDef),
-        Leaf(vf, false, listDef + 1 + (if valueOptional { 1 } else { 0 }), tint(value, 1) ?? -1, 1, listDef),
-        at + 4))
+    return Ok(next)
 }
+
+value Listed(leaf: Leaf, next: Int)
 
 // Whether the group at `at` holds only groups and primitives, none
 // repeated or annotated as a list or map.
@@ -1135,7 +1145,7 @@ fun listColumn(schema: List<Thrift>, at: Int, e: Map<Int, Thrift>, name: String,
 }
 
 // The field of primitive schema element `e`, named `name`.
-fun leafField(e: Map<Int, Thrift>, name: String, optional: Bool, repeated: Bool, elementOptional: Bool, groups: List<Bool> = [], inMap: Bool = false): Result<Field, ParquetError> {
+fun leafField(e: Map<Int, Thrift>, name: String, optional: Bool, repeated: Bool, elementOptional: Bool, groups: List<Bool> = [], path: List<Node> = []): Result<Field, ParquetError> {
     let physical = tint(e, 1) ?? -1
     let converted = tint(e, 6) ?? -1
     let logical = tstruct(e[10] ?? Thrift.TStruct(Map()))
@@ -1159,7 +1169,7 @@ fun leafField(e: Map<Int, Thrift>, name: String, optional: Bool, repeated: Bool,
     } else {
         return Err(ParquetError("column `$name` has unknown type $physical"))
     }
-    return Ok(Field(name, kind, optional, tint(e, 2) ?? 0, repeated, elementOptional, groups, inMap))
+    return Ok(Field(name, kind, optional, tint(e, 2) ?? 0, repeated, elementOptional, groups, path))
 }
 
 // ---------------------------------------------------------------------
@@ -1255,7 +1265,7 @@ fun readChunk(data: Bytes, leaf: Leaf, chunk: Chunk, into: Builder): Result<Unit
 value Levels(reps: List<Int>, defs: List<Int>)
 
 // Bits of the levels up to `max`.
-fun bitWidth(max: Int): Int {
+internal fun bitWidth(max: Int): Int {
     var w = 0
     while (1 << w) <= max {
         w += 1
@@ -1346,7 +1356,27 @@ fun values(r: Cursor, leaf: Leaf, encoding: Int, n: Int, given: Levels, dictiona
     if got.count < count {
         return Err(ParquetError("a page of `${leaf.field.name}` has ${got.count} values, not $count"))
     }
-    if leaf.maxRep > 0 {
+    if leaf.field.path.count > 0 {
+        // Nested past what the flat forms say: the levels as they are.
+        if (leaf.maxRep > 0 and given.reps.count != n) or (leaf.maxDef > 0 and levels.count != n) {
+            return Err(ParquetError("a page of `${leaf.field.name}` has levels for ${given.reps.count} of $n values"))
+        }
+        if leaf.maxRep > 0 and n > 0 and given.reps[0] != 0 and into.reps.count == 0 {
+            return Err(ParquetError("a page of `${leaf.field.name}` starts inside a list"))
+        }
+        var k = 0
+        var j = 0
+        while j < n {
+            let l = if leaf.maxDef > 0 { levels[j] } else { 0 }
+            into.defs.add(l)
+            into.reps.add(if leaf.maxRep > 0 { given.reps[j] } else { 0 })
+            if l == leaf.maxDef {
+                into.addFrom(got, k)
+                k += 1
+            }
+            j += 1
+        }
+    } else if leaf.maxRep > 0 {
         if given.reps.count != n or levels.count != n {
             return Err(ParquetError("a page of `${leaf.field.name}` has levels for ${given.reps.count} of $n values"))
         }

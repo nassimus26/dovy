@@ -20,13 +20,23 @@ lists Snappy true [id:false:false:false, tags:true:false:false, scores:true:true
 lists Gzip true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
 lists Zstd true [id:false:false:false, tags:true:false:false, scores:true:true:true, weights:true:false:false]
 [] null, [red] [-7], [red, tag2] [-7, -5], [red, tag3, red] null, [] [null, -3, 1, 5], [red] []
+nested Uncompressed true
+nested Snappy true
+nested Zstd true
+[id:0:0, lines.list.element.sku:1:1, lines.list.element.qty:1:1, lines.list.element.tags.list.element:2:2, grid.list.element.list.element:2:2, maybe.list.element.list.element:5:2, byName.key_value.key:1:1, byName.key_value.value.list.element:2:2, info.notes.list.element:2:1, info.attrs.key_value.key:3:1, info.attrs.key_value.value:3:1, info.at.x:2:0, info.at.y:3:0]
+Order(id=4, lines=[Item(sku=s40, qty=4, tags=[])], grid=[[4], [], [1, 2, 3]], maybe=[[a, null], null, []], byName=[:], info=Info(notes=[note4], attrs=null, at=Point(x=4, y=0.5)))
+[2, 1, 2, 2, 2, 0, 2, 1, 2, 2, 2, 0, 2, 1, 2, 2, 2, 0, 2, 1, 2, 2, 2] [0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2] Ints(items=[0, 1, 2, 3, 2, 1, 2, 3, 4, 1, 2, 3, 6, 1, 2, 3])
+Small(id=1, lines=[Line(sku=a, qty=2, tags=[x, y]), Line(sku=b, qty=1, tags=[])], grid=[[1, 2], [], [3]], byName=[k: [7, 8], e: []])
+Small(id=2, lines=[], grid=[], byName=[:])
+Small(id=3, lines=null, grid=[[null, 4]], byName=null)
+parquet: a value of `lines` is null, and the field is not nullable
 groups Uncompressed true
 groups Zstd true
 [id[], name[], home.city[true], home.at.x[true, true], home.at.y[true, true]?, home.zip[true]?, work.city[false], work.at.x[false, true], work.at.y[false, true]?, work.zip[false]?]
 null, Address(city=c1, at=Point(x=1, y=0.5), zip=75001), Address(city=c2, at=Point(x=2, y=1), zip=null), Address(city=c3, at=null, zip=75003)
 300 Slim(id=1, home=Address(city=c1, at=Point(x=1, y=0.5), zip=75001))
 [0, 3, 3, 1, 2, 0] true true false
-[id:false, counts.key:true, counts.value:true, prices.key:true, prices.value:true]
+[id:0:0, counts.key_value.key:1:1, counts.key_value.value:1:1, prices.key_value.key:2:1, prices.key_value.value:3:1]
 maps true
 [:] null, [s0: 0] [0: 0.25], [s0: 0, s1: 2] [0: 0.5, 1: 0.75], [s0: 0, s1: 3, s2: 6] null, [:] [0: null, 1: 1.25, 2: 1.5, 3: 1.75]
 parquet: not a Parquet file
