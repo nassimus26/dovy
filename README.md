@@ -378,13 +378,13 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
 | 2. Services | 3 to 5 days | 🔄 89% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
 | 3. Tools and plugins | 1 to 2 days | 🔄 97% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
-| 4. Database proof of concept: Dovy-DB | 2 to 3 weeks | 🔄 93% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
+| 4. Database proof of concept: Dovy-DB | 2 to 3 weeks | 🔄 95% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 5. AI proof of concept: Dovy-AI | 2 to 4 weeks | 🔄 16% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
 | 7. Usable 0.x | 2 to 4 weeks | ⬜ 0% | WebAssembly, embedded targets, package registry, Rust and JavaScript interop, stable APIs, outside users |
 | 8. User interfaces: Dovy-UI | 3 to 5 weeks | ⬜ 0% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 9. Stable release: every platform | 2 to 4 weeks | ⬜ 0% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 1.0, code complete** | **about 4 to 5 months** | **about 42%** | Outside users and an outside security review set the final date |
+| **Total to 1.0, code complete** | **about 4 to 5 months** | **about 43%** | Outside users and an outside security review set the final date |
 
 Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
