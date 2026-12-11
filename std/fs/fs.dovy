@@ -86,22 +86,20 @@ fun failure(status: Int, path: String): IoError {
 }
 
 fun done(op: Int, path: String, other: String = ""): Result<Unit, IoError> {
-    __fs(op, path, other)
-    let status = __fsStatus()
-    if status != 0 {
-        return Err(failure(status, path))
+    let r = fsCall(op, path, other)
+    if r.status != 0 {
+        return Err(failure(r.status, path))
     }
     return Ok(Unit)
 }
 
 // Run `op` and give back its text, or the failure named after `path`.
 fun answer(op: Int, a: String, b: String, path: String): Result<String, IoError> {
-    let text = __fs(op, a, b)
-    let status = __fsStatus()
-    if status != 0 {
-        return Err(failure(status, path))
+    let r = fsCall(op, a, b)
+    if r.status != 0 {
+        return Err(failure(r.status, path))
     }
-    return Ok(text)
+    return Ok(r.text)
 }
 
 // An open file. Read it as text in chunks or lines, write text to it, read
@@ -328,11 +326,11 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // abandoned: its target is left as it was.
     fun close() {
         if fd >= 0 {
-            __fs(CLOSE, "$fd", "")
+            let _ = fsCall(CLOSE, "$fd", "")
             fd = -1
         }
         if staging != "" and not finished {
-            __fs(REMOVE, staging, "")
+            let _ = fsCall(REMOVE, staging, "")
         }
     }
 }
@@ -341,22 +339,11 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
 pub fun syncDir(path: String): Result<Unit, IoError> = done(SYNC_DIR, path)
 
 // The whole file as text.
-pub fun readText(path: String): Result<String, IoError> {
-    let text = __fs(READ, path, "")
-    let status = __fsStatus()
-    if status != 0 {
-        return Err(failure(status, path))
-    }
-    return Ok(text)
-}
+pub fun readText(path: String): Result<String, IoError> = answer(READ, path, "", path)
 
 // The whole file as bytes.
 pub fun readBytes(path: String): Result<Bytes, IoError> {
-    let data = __fs(READ + BINARY, path, "")
-    let status = __fsStatus()
-    if status != 0 {
-        return Err(failure(status, path))
-    }
+    let data = answer(READ + BINARY, path, "", path)?
     return Ok(data.bytes())
 }
 
@@ -384,17 +371,12 @@ pub fun appendText(path: String, text: String): Result<Unit, IoError> = done(APP
 
 // Whether something exists at the path.
 pub fun exists(path: String): Bool {
-    __fs(EXISTS, path, "")
-    return __fsStatus() == 0
+    return fsCall(EXISTS, path, "").status == 0
 }
 
 // What the path names.
 pub fun info(path: String): Result<FileInfo, IoError> {
-    let text = __fs(INFO, path, "")
-    let status = __fsStatus()
-    if status != 0 {
-        return Err(failure(status, path))
-    }
+    let text = answer(INFO, path, "", path)?
     if text == "d" {
         return Ok(FileInfo(true))
     }
@@ -443,11 +425,7 @@ pub fun createDir(path: String, parents: Bool = false): Result<Unit, IoError> {
 
 // The names in a directory, sorted, without `.` and `..`.
 pub fun list(path: String): Result<List<String>, IoError> {
-    let text = __fs(LIST, path, "")
-    let status = __fsStatus()
-    if status != 0 {
-        return Err(failure(status, path))
-    }
+    let text = answer(LIST, path, "", path)?
     var names: List<String> = []
     for name in text.split("\u{0}") {
         if name != "" {

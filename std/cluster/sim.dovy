@@ -12,10 +12,15 @@
 // and `restart` brings a crashed node back as a new node, since a lost
 // node is never readmitted under its old identity (29.2).
 //
+// Each node has a simulated disk of its own (`fs.SimDisk`), which every
+// call of `fs` on the node's fibers uses, and which outlives its crashes:
+// a crash drops what the node had not synced, and a restart finds the rest.
+//
 // The nodes run on the program's carriers and clocks: a run with faults
 // is shaped by its seed but not replayed exactly; the deterministic
 // scheduler and virtual clock of 19.9 come later.
 
+import fs.{SimDisk, DiskFaults}
 import sync.{ConcurrentMap}
 
 // What the simulated network does to messages: `drop` is the chance that
@@ -168,9 +173,29 @@ pub shared class SimNet(pub faults: Faults) : Closeable {
 fun address(n: Node): String = "${n.host}:${n.port}"
 
 // A cluster in this process: `size` nodes over one simulated network.
-pub shared class Simulation(pub net: SimNet, config: ClusterConfig) : Closeable {
+pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: DiskFaults) : Closeable {
     let handles: ConcurrentMap<Int, Cluster> = ConcurrentMap()
+    let disks: ConcurrentMap<Int, SimDisk> = ConcurrentMap()
     let counter: SimState = SimState(1)
+
+    // The disk of the node at `index`, made when the node first starts.
+    pub fun disk(index: Int): SimDisk? = disks[index]
+
+    // Runs `body` as code of the node at `index`: its `fs` calls use the
+    // node's disk.
+    pub fun run<R>(index: Int, body: () -> R): R {
+        let d = diskOf(index)
+        return d.run(body)
+    }
+
+    fun diskOf(index: Int): SimDisk {
+        let have = disks[index]
+        if have != null {
+            return have
+        }
+        let made = SimDisk(DiskFaults(diskFaults.readError, diskFaults.writeError, diskFaults.capacity, diskFaults.tornWrites, diskFaults.latency, diskFaults.seed + index))
+        return disks.putIfAbsent(index, made) ?? made
+    }
 
     // The running node at `index`, or null after a crash.
     pub fun at(index: Int): Cluster? = handles[index]
@@ -222,6 +247,7 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig) : Closeable 
         let c = handles.remove(index) ?? return
         net.down(c.node)
         c.stop(false)
+        diskOf(index).crash()
     }
 
     // Starts a new node in place of the crashed one at `index`, joined
@@ -245,8 +271,12 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig) : Closeable 
         let at = address(node)
         net.listen(at)
         let c = Cluster(node, ClusterConfig(name, "sim", port, seeds, config.labels, config.probeInterval, config.probeTimeout, config.suspectTimeout, config.callTimeout), Port(null, net, at))
-        c.start()
-        if not c.contactSeeds() {
+        // The node's fibers start here, and so use its disk.
+        let joined = diskOf(index).run {
+            c.start()
+            c.contactSeeds()
+        }
+        if not joined {
             c.close()
             return Err(ClusterError("no seed answered: ${seeds.join(", ")}"))
         }
@@ -268,9 +298,10 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig) : Closeable 
 }
 
 // Starts `nodes` nodes over a simulated network with `faults`, each
-// joined through the first; `config` gives their labels and timing.
-pub fun simulate(nodes: Int, faults: Faults = Faults(), config: ClusterConfig = ClusterConfig()): Result<Simulation, ClusterError> {
-    let sim = Simulation(SimNet(faults), config)
+// joined through the first and with a simulated disk that has the faults
+// of `disks`; `config` gives their labels and timing.
+pub fun simulate(nodes: Int, faults: Faults = Faults(), config: ClusterConfig = ClusterConfig(), disks: DiskFaults = DiskFaults()): Result<Simulation, ClusterError> {
+    let sim = Simulation(SimNet(faults), config, disks)
     var seeds: List<String> = []
     for i in 0..<nodes {
         let c = match sim.start(i, seeds) {

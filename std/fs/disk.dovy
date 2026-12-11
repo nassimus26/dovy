@@ -1,0 +1,531 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A simulated disk (19.9, 29.11): inside `disk.run { }`, every call of
+// this package, in the fiber and in the tasks it starts, reads and writes
+// a file system held in memory instead of the real one. It keeps apart
+// what was written and what reached stable storage, as a real disk does:
+// a file's data is durable once the file is synced (`sync`, `syncData`,
+// `finish`), and a create, rename or delete once its directory is
+// (`syncDir`). `crash()` drops everything else, so recovery code meets
+// what a real crash leaves. Faults come from a seeded policy: reads and
+// writes that fail, a disk that fills up, writes torn at a sector by the
+// crash, and a slow device.
+//
+// The simulated cluster gives each node a disk of its own, which outlives
+// the node's crash (`Simulation.disk`, `Simulation.run`).
+
+// What a simulated disk does wrong: the chance that a read or a write
+// fails, its capacity in bytes (0: no limit), whether a crash tears the
+// unsynced writes of a file at sector boundaries instead of dropping them
+// whole, and the time each call takes. `seed` starts the random source.
+pub value DiskFaults(
+    pub readError: f64 = 0.0,
+    pub writeError: f64 = 0.0,
+    pub capacity: Int = 0,
+    pub tornWrites: Bool = false,
+    pub latency: Duration = Duration(0),
+    pub seed: Int = 1,
+)
+
+// The size of a sector, the unit a torn write keeps or loses.
+pub const SECTOR: Int = 512
+
+// An open file of a simulated disk: the file, how it was opened, and the
+// cursor.
+value OpenFile(inode: Int, append: Bool, readable: Bool, writable: Bool, cursor: Int)
+
+// The status codes of the real calls: kind * 10000 + errno.
+const NOT_FOUND: Int = 10002
+const EXISTS_ALREADY: Int = 30017
+const NOT_DIRECTORY: Int = 40020
+const IS_DIRECTORY: Int = 50021
+const NOT_EMPTY: Int = 60039
+const EIO: Int = 90005
+const NO_SPACE: Int = 90028
+const BAD_FD: Int = 90009
+
+// The answer of one call: its text and its status, 0 for success.
+internal value FsReply(text: String, status: Int)
+
+fun reply(text: String): FsReply = FsReply(text, 0)
+
+fun failed(status: Int): FsReply = FsReply("", status)
+
+// The directory holding `path`: "" at the top.
+fun parentOf(path: String): String {
+    var at = -1
+    var from = path.__find("/", 0)
+    while from >= 0 {
+        at = from
+        from = path.__find("/", from + 1)
+    }
+    if at < 0 {
+        return ""
+    }
+    if at == 0 {
+        return "/"
+    }
+    return path.__slice(0, at)
+}
+
+fun isRoot(dir: String): Bool = dir == "" or dir == "/" or dir == "."
+
+fun textOf(b: Bytes): String = __string(b.toList())
+
+// How many more bytes complete the UTF-8 character cut at the end of `b`.
+fun missingTail(b: Bytes): Int {
+    var back = 0
+    while back < 4 and back < b.count {
+        let c = b.readU8(b.count - 1 - back)
+        if c < 0x80 {
+            return 0
+        }
+        if c >= 0xc0 {
+            let need = if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else { 2 }
+            let have = back + 1
+            return if need > have { need - have } else { 0 }
+        }
+        back += 1
+    }
+    return 0
+}
+
+pub shared class SimDisk(pub faults: DiskFaults = DiskFaults()) {
+    // What changes, apart: a method of this class that reads no `var`
+    // holds no lock, so `run` can park.
+    let state: DiskState = DiskState(faults)
+
+    // Runs `body` with this disk in place of the real file system, for the
+    // fiber and the tasks it starts.
+    pub fun run<R>(body: () -> R): R = simulatedDisk.with(self, body)
+
+    // The bytes the files hold now.
+    pub fun used(): Int = state.used()
+
+    // How many times the disk crashed.
+    pub fun crashCount(): Int = state.crashCount()
+
+    // A crash: the files and directories go back to what reached stable
+    // storage, with torn sectors of unsynced writes when the policy says
+    // so, and every open file is closed.
+    pub fun crash() {
+        state.crash()
+    }
+
+    internal fun apply(op: Int, a: String, b: String): FsReply = state.apply(op, a, b)
+}
+
+// The files of a simulated disk.
+internal shared class DiskState(faults: DiskFaults) {
+    // Path to file number, as the directories are now and as they last
+    // reached stable storage.
+    var names: Map<String, Int> = [:]
+    var durableNames: Map<String, Int> = [:]
+    var dirs: Set<String> = Set()
+    var durableDirs: Set<String> = Set()
+    // Each file's data now, and as it last reached stable storage.
+    var data: Map<Int, Bytes> = [:]
+    var synced: Map<Int, Bytes> = [:]
+    var open: Map<Int, OpenFile> = [:]
+    var lastInode = 0
+    var lastFd = 2
+    var random: u64 = u64(0x9e3779b97f4a7c15) ^ u64(faults.seed & 0x7fffffffffffffff)
+    var crashes = 0
+
+    internal fun used(): Int {
+        var total = 0
+        for b in data.values {
+            total += b.count
+        }
+        return total
+    }
+
+    internal fun crashCount(): Int = crashes
+
+    internal fun crash() {
+        crashes += 1
+        var kept: Map<Int, Bytes> = [:]
+        for (_, inode) in durableNames {
+            let now = data[inode] ?? Bytes.empty()
+            let before = synced[inode] ?? Bytes.empty()
+            kept[inode] = if faults.tornWrites and now != before { torn(before, now) } else { before }
+        }
+        names = durableNames
+        dirs = durableDirs
+        data = kept
+        synced = kept
+        open = [:]
+    }
+
+    // `before` with some of the sectors of `now` written over it, and a
+    // length between the two.
+    fun torn(before: Bytes, now: Bytes): Bytes {
+        let out = ByteBuffer()
+        let longest = if now.count > before.count { now.count } else { before.count }
+        var at = 0
+        while at < longest {
+            let end = if at + SECTOR < longest { at + SECTOR } else { longest }
+            let fromNow = next(2) == 0
+            let source = if fromNow { now } else { before }
+            if at < source.count {
+                let _ = out.addBytes(source.slice(at, if end < source.count { end } else { source.count }))
+            } else {
+                break
+            }
+            at = end
+        }
+        return out.toBytes()
+    }
+
+    fun next(bound: Int): Int {
+        var x = random
+        x = x ^ (x << u64(13))
+        x = x ^ (x >> u64(7))
+        x = x ^ (x << u64(17))
+        random = x
+        return Int((x >> u64(1)) % u64(bound))
+    }
+
+    fun chance(p: f64): Bool = p > 0.0 and f64(next(1000000)) < p * 1000000.0
+
+    fun isDir(path: String): Bool = isRoot(path) or dirs.contains(path)
+
+    fun parentExists(path: String): Bool = isDir(parentOf(path))
+
+    fun hasChildren(dir: String): Bool {
+        for p in names.keys {
+            if parentOf(p) == dir {
+                return true
+            }
+        }
+        for d in dirs {
+            if parentOf(d) == dir {
+                return true
+            }
+        }
+        return false
+    }
+
+    // A new empty file at `path`.
+    fun create(path: String): Int {
+        lastInode += 1
+        names[path] = lastInode
+        data[lastInode] = Bytes.empty()
+        return lastInode
+    }
+
+    // Writes `b` into file `inode` at `offset`, growing it with zeros.
+    fun put(inode: Int, offset: Int, b: Bytes): Int {
+        let now = data[inode] ?? Bytes.empty()
+        let end = offset + b.count
+        if faults.capacity > 0 and end > now.count and used() + (end - now.count) > faults.capacity {
+            return NO_SPACE
+        }
+        if chance(faults.writeError) {
+            return EIO
+        }
+        let out = ByteBuffer()
+        let _ = out.addBytes(now.slice(0, if offset < now.count { offset } else { now.count }))
+        if offset > now.count {
+            let _ = out.addBytes(Bytes.zeros(offset - now.count))
+        }
+        let _ = out.addBytes(b)
+        if end < now.count {
+            let _ = out.addBytes(now.slice(end, now.count))
+        }
+        data[inode] = out.toBytes()
+        return 0
+    }
+
+    // `count` bytes of file `inode` from `offset`; text reads end on a
+    // whole character.
+    fun get(inode: Int, offset: Int, count: Int, binary: Bool): Bytes {
+        let now = data[inode] ?? Bytes.empty()
+        if offset >= now.count {
+            return Bytes.empty()
+        }
+        var end = if offset + count < now.count { offset + count } else { now.count }
+        var b = now.slice(offset, end)
+        if not binary {
+            let more = missingTail(b)
+            if more > 0 {
+                end = if end + more < now.count { end + more } else { now.count }
+                b = now.slice(offset, end)
+            }
+        }
+        return b
+    }
+
+    // One call of the package, as `__fs` takes it.
+    internal fun apply(op: Int, a: String, b: String): FsReply {
+        let base = op % 1000
+        let binary = op >= 1000
+        return match base {
+            0 -> {
+                let inode = names[a] ?? return failed(if isDir(a) { IS_DIRECTORY } else { NOT_FOUND })
+                if chance(faults.readError) {
+                    return failed(EIO)
+                }
+                reply(textOf(data[inode] ?? Bytes.empty()))
+            }
+            1 | 2 -> {
+                if isDir(a) {
+                    return failed(IS_DIRECTORY)
+                }
+                if not parentExists(a) {
+                    return failed(NOT_FOUND)
+                }
+                let inode = names[a] ?? create(a)
+                let now = data[inode] ?? Bytes.empty()
+                if base == 1 {
+                    data[inode] = Bytes.empty()
+                }
+                let at = if base == 1 { 0 } else { now.count }
+                let s = put(inode, at, b.bytes())
+                if s != 0 { failed(s) } else { reply("") }
+            }
+            3 -> if names[a] != null or isDir(a) { reply("") } else { failed(NOT_FOUND) }
+            4 -> {
+                if isDir(a) {
+                    return failed(IS_DIRECTORY)
+                }
+                let inode = names.remove(a) ?? return failed(NOT_FOUND)
+                let held = open.values.any { it.inode == inode }
+                if not durableNames.values.contains(inode) and not held {
+                    let _ = data.remove(inode)
+                }
+                reply("")
+            }
+            5 -> {
+                if isDir(a) or names[a] != null {
+                    return failed(EXISTS_ALREADY)
+                }
+                if not parentExists(a) {
+                    return failed(NOT_FOUND)
+                }
+                dirs.add(a)
+                reply("")
+            }
+            6 -> {
+                if not isDir(a) {
+                    return failed(if names[a] != null { NOT_DIRECTORY } else { NOT_FOUND })
+                }
+                var out: List<String> = []
+                for p in names.keys {
+                    if parentOf(p) == a {
+                        out.add(p.__slice(a.byteCount + (if a == "/" or a == "" { 0 } else { 1 }), p.byteCount))
+                    }
+                }
+                for d in dirs {
+                    if parentOf(d) == a {
+                        out.add(d.__slice(a.byteCount + (if a == "/" or a == "" { 0 } else { 1 }), d.byteCount))
+                    }
+                }
+                reply(out.map { "$it\u{0}" }.join(""))
+            }
+            7 -> rename(a, b)
+            8 -> {
+                if isDir(a) {
+                    return reply("d")
+                }
+                let inode = names[a] ?? return failed(NOT_FOUND)
+                reply("f${(data[inode] ?? Bytes.empty()).count}")
+            }
+            9 -> {
+                if not dirs.contains(a) {
+                    return failed(if names[a] != null { NOT_DIRECTORY } else { NOT_FOUND })
+                }
+                if hasChildren(a) {
+                    return failed(NOT_EMPTY)
+                }
+                let _ = dirs.remove(a)
+                reply("")
+            }
+            10 -> openFile(a, b)
+            18 -> {
+                if not isDir(a) {
+                    return failed(NOT_FOUND)
+                }
+                syncDir(a)
+                reply("")
+            }
+            23 -> {
+                if isDir(a) {
+                    return reply("d 1 0 0")
+                }
+                let inode = names[a] ?? return failed(NOT_FOUND)
+                reply("f 1 $inode ${(data[inode] ?? Bytes.empty()).count}")
+            }
+            _ -> onFile(base, binary, a, b)
+        }
+    }
+
+    fun rename(from: String, to: String): FsReply {
+        if dirs.contains(from) {
+            if names[to] != null {
+                return failed(NOT_DIRECTORY)
+            }
+            if dirs.contains(to) and hasChildren(to) {
+                return failed(NOT_EMPTY)
+            }
+            let prefix = "$from/"
+            var moved: Map<String, Int> = [:]
+            for (p, inode) in names {
+                moved[if p.startsWith(prefix) { "$to/${p.__slice(prefix.byteCount, p.byteCount)}" } else { p }] = inode
+            }
+            var movedDirs: Set<String> = Set()
+            for d in dirs {
+                movedDirs.add(if d == from { to } else if d.startsWith(prefix) { "$to/${d.__slice(prefix.byteCount, d.byteCount)}" } else { d })
+            }
+            names = moved
+            dirs = movedDirs
+            return reply("")
+        }
+        let inode = names[from] ?? return failed(NOT_FOUND)
+        if isDir(to) {
+            return failed(IS_DIRECTORY)
+        }
+        if not parentExists(to) {
+            return failed(NOT_FOUND)
+        }
+        let _ = names.remove(from)
+        names[to] = inode
+        return reply("")
+    }
+
+    // Makes the entries of `dir` durable as they are now.
+    fun syncDir(dir: String) {
+        var kept: Map<String, Int> = [:]
+        for (p, inode) in durableNames {
+            if parentOf(p) != dir {
+                kept[p] = inode
+            }
+        }
+        for (p, inode) in names {
+            if parentOf(p) == dir {
+                kept[p] = inode
+                if synced[inode] == null {
+                    synced[inode] = Bytes.empty()
+                }
+            }
+        }
+        durableNames = kept
+        var keptDirs: Set<String> = Set()
+        for d in durableDirs {
+            if parentOf(d) != dir {
+                keptDirs.add(d)
+            }
+        }
+        for d in dirs {
+            if parentOf(d) == dir {
+                keptDirs.add(d)
+            }
+        }
+        durableDirs = keptDirs
+    }
+
+    fun openFile(path: String, mode: String): FsReply {
+        if isDir(path) {
+            return failed(IS_DIRECTORY)
+        }
+        let m = if mode == "" { "r" } else { mode.__slice(0, 1) }
+        let existing = names[path]
+        if m == "r" and existing == null {
+            return failed(NOT_FOUND)
+        }
+        if m == "x" and existing != null {
+            return failed(EXISTS_ALREADY)
+        }
+        if existing == null and not parentExists(path) {
+            return failed(NOT_FOUND)
+        }
+        let inode = existing ?? create(path)
+        if m == "w" {
+            data[inode] = Bytes.empty()
+        }
+        lastFd += 1
+        open[lastFd] = OpenFile(inode, m == "a", m == "r" or m == "u", m != "r", 0)
+        return reply("$lastFd")
+    }
+
+    // The calls on an open file: `a` is the descriptor and one number.
+    fun onFile(op: Int, binary: Bool, a: String, b: String): FsReply {
+        let parts = a.split(" ")
+        let fd = parts[0].toInt() ?? return failed(BAD_FD)
+        let x = if parts.count > 1 { parts[1].toInt() ?? 0 } else { 0 }
+        let f = open[fd] ?? return failed(BAD_FD)
+        return match op {
+            11 -> {
+                let _ = open.remove(fd)
+                reply("")
+            }
+            12 | 14 -> {
+                if not f.readable {
+                    return failed(BAD_FD)
+                }
+                if chance(faults.readError) {
+                    return failed(EIO)
+                }
+                let nums = b.split(" ")
+                let first = nums[0].toInt() ?? 0
+                let at = if op == 12 { f.cursor } else { first }
+                let count = if op == 12 { first } else { if nums.count > 1 { nums[1].toInt() ?? 0 } else { 0 } }
+                let got = get(f.inode, at, count, binary)
+                if op == 12 {
+                    open[fd] = OpenFile(f.inode, f.append, f.readable, f.writable, f.cursor + got.count)
+                }
+                reply(textOf(got))
+            }
+            13 | 15 -> {
+                if not f.writable {
+                    return failed(BAD_FD)
+                }
+                let bytes = b.bytes()
+                let at = if op == 15 { x } else if f.append { (data[f.inode] ?? Bytes.empty()).count } else { f.cursor }
+                let s = put(f.inode, at, bytes)
+                if s != 0 {
+                    return failed(s)
+                }
+                if op == 13 {
+                    open[fd] = OpenFile(f.inode, f.append, f.readable, f.writable, at + bytes.count)
+                }
+                reply("")
+            }
+            22 -> {
+                let length = b.toInt() ?? 0
+                let now = data[f.inode] ?? Bytes.empty()
+                if x + length > now.count {
+                    let s = put(f.inode, now.count, Bytes.zeros(x + length - now.count))
+                    if s != 0 {
+                        return failed(s)
+                    }
+                }
+                reply("")
+            }
+            16 | 17 -> {
+                synced[f.inode] = data[f.inode] ?? Bytes.empty()
+                reply("")
+            }
+            19 -> reply("${(data[f.inode] ?? Bytes.empty()).count}")
+            _ -> failed(80000)
+        }
+    }
+}
+
+// The simulated disk in force around the calling code, if any.
+lazy let simulatedDisk: ContextKey<SimDisk> = ContextKey<SimDisk>()
+
+// One call of the package: to the simulated disk around the caller, or to
+// the system.
+internal fun fsCall(op: Int, a: String, b: String): FsReply {
+    let disk = simulatedDisk.get()
+    if disk != null {
+        if disk.faults.latency.nanos > 0 {
+            sleep(disk.faults.latency)
+        }
+        return disk.apply(op, a, b)
+    }
+    let text = __fs(op, a, b)
+    return FsReply(text, __fsStatus())
+}

@@ -6,9 +6,12 @@
 // although messages are lost and delayed; a node cut off from the others
 // is declared lost on both sides and stays lost after the cut heals; a
 // crashed node is found out by failure detection, and comes back as a new
-// node.
+// node. Each node has a disk of its own, which keeps across a crash only
+// what was synced.
 import cluster
 import cluster.{Cluster, ClusterConfig, Faults, MemberState, Node, RemoteErrorKind, Simulation}
+import fs
+import fs.{File}
 
 // Waits up to twenty seconds for `ready`, polling.
 fun waitFor(ready: () -> Bool): Bool {
@@ -51,6 +54,22 @@ fun main() {
     }
     print(echoed)
 
+    // An entry point runs on its node, with its node's disk.
+    b.handle("note") { r ->
+        match fs.writeText("note.txt", r.payload.decodeUtf8() ?? "") {
+            Ok(_) -> Ok(Bytes.empty())
+            Err(e) -> Err(e.message)
+        }
+    }
+    var noted = false
+    for _ in 0..<5 {
+        if a.call(b.node, "note", "on b".bytes()).ok() != null {
+            noted = true
+            break
+        }
+    }
+    print("$noted ${sim.run(1) { fs.readText("note.txt").ok() }} ${sim.run(0) { fs.exists("note.txt") }}")
+
     // Node 4 is cut off: each side declares the other lost.
     let d = sim.at(4) ?? fail("d")
     sim.isolate(4)
@@ -68,11 +87,20 @@ fun main() {
     // Node 3 crashes without a word; the others find out, and a restart
     // is a new node.
     let c = sim.at(3) ?? fail("c")
+    sim.run(3) {
+        use f = File.update("state").ok() ?? fail("state")
+        f.writeAt(0, "durable").ok() ?? fail("write state")
+        f.sync().ok() ?? fail("sync state")
+        fs.syncDir("").ok() ?? fail("sync dir")
+        f.writeAt(0, "LOST").ok() ?? fail("overwrite state")
+        fs.writeText("scratch", "lost too").ok() ?? fail("scratch")
+    }
     sim.crash(3)
     print(sim.at(3) == null)
     print(waitFor { lost(a, c.node) and lost(b, c.node) })
     let again = sim.restart(3).ok() ?? fail("restart")
     print(again.node.id != c.node.id)
+    print(sim.run(3) { "${fs.readText("state").ok()} ${fs.exists("scratch")}" })
     print(waitFor { converged(sim, 4) })
     print(lost(a, c.node))
     sim.close()
