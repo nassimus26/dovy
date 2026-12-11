@@ -1101,6 +1101,25 @@ pub unsafe extern "C" fn dovy_rt_str_cmp(a: *const Str, b: *const Str) -> i32 {
     }
 }
 
+/// Sort the strings of a list's block by their bytes, where they are.
+/// Equal strings cannot be told apart, so the order among them is free;
+/// each string keeps its count, since it only changes places.
+///
+/// # Safety
+/// `block` must be null or a list block of strings that nothing else uses.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dovy_rt_sort_strs(block: *mut u8) {
+    if block.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller: a count at 16, then the strings.
+    unsafe {
+        let n = *(block.add(16) as *const i64) as usize;
+        let items = core::slice::from_raw_parts_mut(block.add(32) as *mut Str, n);
+        items.sort_unstable_by(|a, b| a.bytes().cmp(b.bytes()));
+    }
+}
+
 /// `s.count`: the number of characters.
 ///
 /// # Safety

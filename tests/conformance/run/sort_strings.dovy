@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A list of strings is sorted by the strings' bytes, where it is: the
+// strings change places and none is counted (10.4).
+
+fun made(n: Int): List<String> {
+    var out: List<String> = []
+    var x = 7
+    for i in 0..<n {
+        x = x * 48271 % 2147483647
+        out.add("k${x % 1000}")
+    }
+    return out
+}
+
+fun ordered(xs: List<String>): Bool {
+    for i in 1..<xs.count {
+        if xs[i - 1] > xs[i] {
+            return false
+        }
+    }
+    return true
+}
+
+fun main() {
+    let words = ["pear", "apple", "", "fig", "apple", "Fig", "figs", "été", "zoo", "a"]
+    let sorted = words.sorted()
+    print(sorted.join(","))
+    // The list it came from keeps its order.
+    print(words.join(","))
+    var mine = words
+    mine = mine.sorted()
+    print(mine == sorted)
+    print(words[0])
+    let none: List<String> = []
+    print(none.sorted().count)
+    print(["one"].sorted()[0])
+    let many = made(5000)
+    let sortedMany = many.sorted()
+    print("${ordered(many)} ${ordered(sortedMany)} ${sortedMany.count} ${sortedMany[0]} ${sortedMany[4999]}")
+    var total = 0
+    for s in sortedMany {
+        total += s.byteCount
+    }
+    var before = 0
+    for s in many {
+        before += s.byteCount
+    }
+    print(total == before)
+}

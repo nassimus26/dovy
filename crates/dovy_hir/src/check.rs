@@ -2368,6 +2368,49 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// Whether the `mut fun` `f` can be called on `recv`: on what can be
+    /// assigned, and on a list that is an element of such a list, which
+    /// it changes where it is (chapter 4.3).
+    fn changeable(&self, recv: ExprId, f: FuncId) -> Result<(), (String, Option<String>)> {
+        if !self.row_of_rows(recv) {
+            return self.assignable(recv);
+        }
+        // The element is found after the arguments are evaluated, and
+        // nothing else may run until the call ends: no lambda.
+        if self.cx.hir.funcs[f.0 as usize].params.iter().any(|p| matches!(p.ty, Ty::Fn(_) | Ty::Dyn(_))) {
+            return Err((
+                "it takes a function, which could change the list this element is in while it runs".into(),
+                Some("take the element out into a `var`, change it and store it back".into()),
+            ));
+        }
+        let mut at = recv;
+        while self.row_of_rows(at) {
+            let ExprKind::Call { receiver: Some(r), .. } = *self.kind(at) else { unreachable!() };
+            at = r;
+        }
+        match self.kind(at) {
+            ExprKind::Local(_) | ExprKind::Field { .. } | ExprKind::Error => self.assignable(at),
+            _ => Err(("this changes an element of a temporary list, which is then lost".into(), None)),
+        }
+    }
+
+    /// Whether `e` is `rows[i]`, read by the list's own `get`, with
+    /// elements that are lists themselves.
+    fn row_of_rows(&self, e: ExprId) -> bool {
+        let ExprKind::Call { func, receiver: Some(r), ref args, ref defaults, .. } = *self.kind(e) else {
+            return false;
+        };
+        let def = &self.cx.hir.funcs[func.0 as usize];
+        let list = self.cx.hir.list;
+        let is_list = |t: Ty| self.cx.hir.adt_of(t).is_some_and(|(a, _)| Some(a) == list);
+        matches!(def.kind, FuncKind::Method { adt, mutates: false } if Some(adt) == list)
+            && def.name.rsplit('.').next() == Some("get")
+            && args.len() == 1
+            && defaults.is_empty()
+            && is_list(self.ty(r))
+            && is_list(self.ty(e))
+    }
+
     fn assignable(&self, target: ExprId) -> Result<(), (String, Option<String>)> {
         match *self.kind(target) {
             ExprKind::Error => Ok(()),
@@ -4883,7 +4926,7 @@ impl<'a> BodyCk<'a> {
                     Some(Member::Method(f)) => {
                         self.check_vis(adt, &name, name_range);
                         if matches!(self.cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { mutates: true, .. })
-                            && let Err((msg, help)) = self.assignable(recv)
+                            && let Err((msg, help)) = self.changeable(recv, f)
                         {
                             let msg = match self.kind(recv) {
                                 ExprKind::Local(l) if !self.body.locals[l.0 as usize].is_self => {

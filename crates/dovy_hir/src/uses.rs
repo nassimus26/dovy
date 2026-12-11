@@ -31,10 +31,17 @@ pub fn only(
                 if !ok(def, args) {
                     return false;
                 }
-            } else if let Some(r) = receiver
-                && !only(hir, body, *r, x, reads, ok)
-            {
-                return false;
+            } else if let Some(r) = receiver {
+                // A `mut fun` on an element of `x`, `x[i].add(v)`, changes
+                // what `x` holds.
+                if matches!(def.kind, crate::FuncKind::Method { mutates: true, .. } | crate::FuncKind::Trait { .. })
+                    && element_of(body, *r, x)
+                {
+                    return false;
+                }
+                if !only(hir, body, *r, x, reads, ok) {
+                    return false;
+                }
             }
             // `&x` given to an `inout` parameter changes it.
             args.iter().all(|(p, a)| {
@@ -92,6 +99,17 @@ pub fn only(
                         && only(hir, body, *value, x, reads, ok)
                 }
             }) && tail.is_none_or(|t| only(hir, body, t, x, reads, ok))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `e` is reached from the variable `x` through calls on it:
+/// `x[i]`, `x[i][j]`.
+fn element_of(body: &Body, e: ExprId, x: LocalId) -> bool {
+    match &body.expr(e).kind {
+        ExprKind::Call { receiver: Some(r), .. } => {
+            matches!(body.expr(*r).kind, ExprKind::Local(l) if l == x) || element_of(body, *r, x)
         }
         _ => false,
     }

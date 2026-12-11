@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A list that is an element of a list can be changed where it is only
+// when the list around it can be changed (4.3).
+
+fun rows(): List<List<Int>> = [[1], [2]]
+
+fun change(given: List<List<Int>>) {
+    given[0][0] = 1
+    given[0].add(2)
+}
+
+fun main() {
+    let fixed: List<List<Int>> = [[1], [2]]
+    fixed[0][0] = 3
+    fixed[1].add(4)
+    rows()[0][0] = 5
+    var free: List<List<Int>> = [[1], [2]]
+    free[0].removeWhere { it > free[1][0] }
+    free[0][0] = 6
+    free[1].add(7)
+}
