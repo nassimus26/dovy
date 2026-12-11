@@ -6,13 +6,20 @@
 // `flatMap`, `groupBy` and `reduce` are written as on a list, each block an
 // entry point of the build, and `collect` runs the job.
 import cluster
-import cluster.{JobErrorKind, Simulation}
+import cluster.{Idempotent, JobErrorKind, Simulation}
 
 value Sale(country: String, product: String, amount: Int)
 
 value Product(id: String, price: Int)
 
 fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+// Waits, so a stage calling it may park; marked idempotent, it may run again.
+@Idempotent
+fun settle(x: Int): Int {
+    sleep(Duration(1000))
+    return x
+}
 
 fun hereId(): String = cluster.here()?.node?.id ?? "?"
 
@@ -78,6 +85,9 @@ fun main() {
         Ok(v) -> print(v)
         Err(e) -> print("doubled: $e")
     }
+    // A stage that may park only in an `@Idempotent` function runs again
+    // too; the next job, which parks, shows the node was still a member.
+    print(d.map { settle(it.amount) }.collect().ok() ?? [])
     let slow = d.map { s ->
         sleep(Duration(1000))
         s.amount
