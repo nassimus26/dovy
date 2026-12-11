@@ -674,6 +674,45 @@ pub fun load(model: any Layer, path: String): Result<Unit> {
     return Ok(())
 }
 
+// Reads a checkpoint PyTorch wrote (`torch.save` of a state dict converted
+// to safetensors) into `model`: names are converted by `fromTorch` first.
+pub fun loadTorch(model: any Layer, path: String): Result<Unit> {
+    let tensors = fromTorch(loadTensors(path)?)
+    for (name, p) in state(model) {
+        let t = tensors[name] ?? return Err(CheckpointError("${path} has no tensor for `${name}`"))
+        if t.shape != p.value.shape {
+            return Err(CheckpointError("`${name}` has shape ${t.shape} in ${path}, and the model's is ${p.value.shape}"))
+        }
+        p.value = t
+        p.zeroGrad()
+    }
+    return Ok(())
+}
+
+// PyTorch's names for `ml`'s (16.6): `nn.MultiheadAttention`'s packed
+// `in_proj_weight` `[3 * size, size]` and `in_proj_bias` split into
+// `query`, `key` and `value`, and its `out_proj` renamed `output`. Other
+// names are the same in both.
+pub fun fromTorch(tensors: Map<String, Tensor<f32>>): Map<String, Tensor<f32>> {
+    var out: Map<String, Tensor<f32>> = [:]
+    for name in tensors.keys {
+        let t = tensors[name] ?? continue
+        if name.endsWith("in_proj_weight") or name.endsWith("in_proj_bias") {
+            let prefix = name.dropLast(if name.endsWith("in_proj_weight") { 14 } else { 12 })
+            let kind = if name.endsWith("in_proj_weight") { "weight" } else { "bias" }
+            let size = t.shape[0] / 3
+            for (i, part) in ["query", "key", "value"].indexed() {
+                out["${prefix}${part}.${kind}"] = t.slice(0, i * size, (i + 1) * size).contiguous()
+            }
+        } else if name.contains("out_proj.") {
+            out[name.replace("out_proj.", "output.")] = t
+        } else {
+            out[name] = t
+        }
+    }
+    return out
+}
+
 // The parameters and then the buffers of `model`.
 fun state(model: any Layer): List<(String, Parameter)> {
     var out = model.named()
