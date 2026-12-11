@@ -36,6 +36,10 @@ pub enum MigrateAction {
         /// script's directory.
         #[arg(long)]
         root: Option<PathBuf>,
+        /// Also write Dovy tests to this file: each calls a function with
+        /// arguments a run saw and expects the result the original gave.
+        #[arg(long)]
+        tests: Option<PathBuf>,
         /// The script to run.
         script: PathBuf,
         /// Arguments for the script, after `--`.
@@ -123,7 +127,7 @@ pub fn run(action: &MigrateAction) -> Result<(), String> {
             println!("wrote the {} porting kit ({} files) to {}", from.to_lowercase(), files.len(), out.display());
             Ok(())
         }
-        MigrateAction::Profile { from, out, root, script, args } => {
+        MigrateAction::Profile { from, out, root, tests, script, args } => {
             if !matches!(from.to_lowercase().as_str(), "python" | "py") {
                 return Err(format!(
                     "profiling is for Python (and PHP, later); `{from}` is typed already or not supported"
@@ -153,6 +157,11 @@ pub fn run(action: &MigrateAction) -> Result<(), String> {
             let profile: serde_json::Value =
                 serde_json::from_str(&text).map_err(|e| format!("{}: {e}", out.display()))?;
             print!("{}", signatures(&profile));
+            if let Some(path) = tests {
+                let (text, n) = recorded_tests(&profile);
+                std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                eprintln!("wrote {n} recorded test{} to {}", if n == 1 { "" } else { "s" }, path.display());
+            }
             eprintln!("recorded types in {}", out.display());
             if !status.success() {
                 return Err(format!("the profiled program ended with {status}"));
@@ -219,6 +228,41 @@ fn single(n: &serde_json::Value) -> String {
         }
         _ => "dyn".into(),
     }
+}
+
+/// Dovy tests from the calls a profile recorded (16.1): each calls the
+/// translated function, by its `camelCase` name, with arguments the
+/// original saw, and expects the result it gave. Returns the text and the
+/// number of tests.
+pub(crate) fn recorded_tests(profile: &serde_json::Value) -> (String, usize) {
+    let mut out = String::from(
+        "// Recorded by `dovy migrate profile`: each test calls a translated function\n\
+         // with arguments a run of the original saw, and expects its result (16.1).\n",
+    );
+    let mut n = 0;
+    for f in profile["functions"].as_array().into_iter().flatten() {
+        let name = camel(f["name"].as_str().unwrap_or("_"));
+        for (i, e) in f["examples"].as_array().into_iter().flatten().enumerate() {
+            let args: Vec<&str> = e["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
+            let result = e["result"].as_str().unwrap_or("null");
+            let call = format!("{name}({})", args.join(", "));
+            let check = if result == "null" {
+                format!("{call} == null")
+            } else if e["text"].as_bool() == Some(true) {
+                format!("\"${{{call}}}\" == \"${{{result}}}\"")
+            } else {
+                format!("{call} == {result}")
+            };
+            out.push_str(&format!(
+                "\ntest \"{name}, {}:{}, call {}\" {{\n    assert {check}\n}}\n",
+                f["file"].as_str().unwrap_or("?"),
+                f["line"],
+                i + 1
+            ));
+            n += 1;
+        }
+    }
+    (out, n)
 }
 
 /// The signatures a profile suggests, as Dovy text with the source line

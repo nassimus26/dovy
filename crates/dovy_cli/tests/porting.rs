@@ -171,3 +171,45 @@ fn profiling_python_suggests_dovy_signatures() {
     assert!(profile.contains("\"functions\""));
     let _ = std::fs::remove_file(&out);
 }
+
+/// `--tests` turns the calls a run recorded into Dovy tests, and those
+/// pass against `tests/porting/profile/app.dovy`, the translation.
+#[test]
+fn recorded_calls_check_a_translation() {
+    let Some(python) = python() else {
+        eprintln!("skipped: no Python 3");
+        return;
+    };
+    let dir = repo().join("tests/porting/profile");
+    let work = std::env::temp_dir().join(format!("dovy-recorded-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::write(work.join("dovy.toml"), "[package]\nname = \"recorded\"\nversion = \"0.1.0\"\nedition = \"2027\"\n")
+        .unwrap();
+    let tests = work.join("recorded.dovy");
+    let run = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["migrate", "profile", "--from", "python", "--out"])
+        .arg(work.join("profile.json"))
+        .arg("--tests")
+        .arg(&tests)
+        .arg("app.py")
+        .current_dir(&dir)
+        .env("DOVY_PYTHON", &python)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    if stderr.contains("3.12 or newer") {
+        eprintln!("skipped: {stderr}");
+        return;
+    }
+    assert!(run.status.success(), "{stderr}");
+    assert!(stderr.contains("wrote 6 recorded tests"), "{stderr}");
+    let recorded = std::fs::read_to_string(&tests).unwrap();
+    let translation = std::fs::read_to_string(dir.join("app.dovy")).unwrap();
+    std::fs::write(work.join("src/main.dovy"), format!("{translation}\n{recorded}")).unwrap();
+    let test =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).arg("test").current_dir(&work).env("NO_COLOR", "1").output().unwrap();
+    let report = format!("{}{}", String::from_utf8_lossy(&test.stdout), String::from_utf8_lossy(&test.stderr));
+    assert!(test.status.success() && report.contains("6 passed"), "{report}");
+    let _ = std::fs::remove_dir_all(&work);
+}
