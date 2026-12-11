@@ -67,6 +67,9 @@ pub value ClusterConfig(
     pub probeTimeout: Duration = Duration(150000000),
     pub suspectTimeout: Duration = Duration(1000000000),
     pub callTimeout: Duration = Duration(10000000000),
+    // The longest a caller waits for a remote task; past it, the task is
+    // cancelled where it runs.
+    pub taskTimeout: Duration = Duration(3600000000000),
 )
 
 // What a node knows of a member: `incarnation` increases when the member
@@ -284,6 +287,13 @@ internal shared class PeerState() {
 internal shared class NodeState() {
     var incarnation = 0
     var closed = false
+    var tasks = 0
+
+    // A number for the next remote task this node starts.
+    internal fun nextTask(): Int {
+        tasks += 1
+        return tasks
+    }
 
     internal fun current(): Int = incarnation
 
@@ -336,6 +346,8 @@ fun refusalText(e: RemoteError, name: String): String = match e.kind {
 pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Closeable {
     let members: ConcurrentMap<String, Member> = ConcurrentMap()
     let handlers: ConcurrentMap<String, Handler> = ConcurrentMap()
+    // The remote tasks running here that their callers cancelled.
+    let cancelledTasks: ConcurrentMap<String, Bool> = ConcurrentMap()
     let peers: ConcurrentMap<String, Peer> = ConcurrentMap()
     let scope: TaskScope = TaskScope()
     let state: NodeState = NodeState()
@@ -384,6 +396,49 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
 
     // Whether this node serves `name`.
     internal fun serves(name: String): Bool = handlers[name] != null
+
+    // Whether the work `from` asked for must stop: its node was declared
+    // lost, so the lease it ran under is over (29.4), or this node stops.
+    internal fun leaseOver(from: Node): Bool {
+        if state.isClosed() {
+            return true
+        }
+        if from.id == node.id {
+            return false
+        }
+        let m = members[from.id] ?? return false
+        return m.state == MemberState.Lost
+    }
+
+    // Starts `body` in this node's scope, unless the node has stopped,
+    // which drops it: a node that stops races with work it starts.
+    internal fun later(body: shared () -> Unit) {
+        _ = catchFailure { scope.spawn(body) }
+    }
+
+    // A token naming a remote task this node starts, unique in the cluster.
+    internal fun newTaskToken(): String = "${node.id}#${state.nextTask()}"
+
+    // Tells `target` to cancel the remote task `token`, without waiting:
+    // the caller that asks may itself be cancelled.
+    internal fun cancelRemote(target: Node, token: String) {
+        if state.isClosed() {
+            return
+        }
+        later {
+            _ = call(target, "cluster.cancelTask", token.bytes(), config.probeTimeout)
+        }
+    }
+
+    // Whether the caller of remote task `token` cancelled it; a yes is
+    // given once.
+    internal fun taskCancelled(token: String): Bool = cancelledTasks.remove(token) != null
+
+    // The longest a caller waits for a remote task.
+    internal fun taskLimit(): Duration = config.taskTimeout
+
+    // How often a running remote task checks its lease.
+    internal fun leaseCheck(): Duration = config.probeInterval
 
     // The time to wait for a quick question to a member.
     internal fun probeLimit(): Duration = config.probeTimeout
@@ -448,7 +503,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         if old != null {
             old.close()
         }
-        scope.spawn {
+        later {
             readReplies(peer)
         }
         return peer
@@ -483,7 +538,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
                 continue
             }
             let caller = from
-            scope.spawn {
+            later {
                 let reply = match local(caller, f.name, f.payload) {
                     Ok(b) -> Frame(REPLY, f.id, "", b)
                     Err(e) -> Frame(FAILED, f.id, "", refusalText(e, f.name).bytes())
@@ -607,7 +662,11 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             merge(r.payload)
             Ok(table())
         }
-        handle("cluster.task") { r -> runTaskMessage(r.payload) }
+        handle("cluster.task") { r -> runLeased(self, r) }
+        handle("cluster.cancelTask") { r ->
+            cancelledTasks[r.payload.decodeUtf8() ?? ""] = true
+            Ok(Bytes.empty())
+        }
         handle("cluster.has") { r -> Ok((if serves(r.payload.decodeUtf8() ?? "") { "yes" } else { "no" }).bytes()) }
         handle("cluster.pingReq") { r -> Ok(pingFor(r.payload.decodeUtf8() ?? "")) }
         handle("cluster.leave") { r ->
@@ -617,7 +676,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         scope.spawn {
             while true {
                 let s = port.accept() ?? break
-                scope.spawn {
+                later {
                     serve(s)
                 }
             }
@@ -686,6 +745,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         // The entry points capture this node: let them go, or the node
         // and they keep each other alive.
         handlers.clear()
+        cancelledTasks.clear()
         peers.clear()
         members.clear()
     }

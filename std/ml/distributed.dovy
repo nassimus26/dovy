@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data-parallel training across the machines of a cluster (29.10), over
+// remote tasks (29.4): for each step, the main node ships its parameter
+// values and a run of the batch's rows to each worker node in a remote
+// task, which builds the model there, loads the values, runs forward and
+// backward, and ships back its gradients; `gather` adds them to the main
+// copy weighted by rows, in worker order, as `dataParallel` does on one
+// machine's cores. Tensors cross machines as `Shipment`s, a shape and its
+// values in the binary format of 29.3.
+
+import tensor.{Tensor, tensor}
+
+// A tensor as it crosses machines.
+pub value Shipment(pub shape: List<Int>, pub values: List<f32>) {
+    pub fun unpacked(): Tensor<f32> = tensor(values, shape)
+}
+
+// `t` packed to cross machines.
+pub fun ship(t: Tensor<f32>): Shipment = Shipment(t.shape, t.toList())
+
+// Rows `from..<to` of `t`, packed.
+pub fun shipRows(t: Tensor<f32>, from: Int, to: Int): Shipment = ship(t.slice(0, from, to).contiguous())
+
+// The parameter values of `model`, in the order of `parameters()`.
+pub fun shipParameters(model: any Layer): List<Shipment> = model.parameters().map { ship(it.value) }
+
+// What a worker node sends back for its rows.
+pub value WorkerResult(pub rows: Int, pub loss: f32, pub grads: List<Shipment>)
+
+// On a worker node, inside the remote task: loads `values` into `model`
+// (built there, with the same shape as the main copy), runs forward and
+// backward on the rows `x`, `y`, and gives back the loss and gradients.
+pub fun workerStep(
+    model: any Layer,
+    values: List<Shipment>,
+    x: Shipment,
+    y: Shipment,
+    loss: (Tensor<f32>, Tensor<f32>) -> Loss,
+): WorkerResult {
+    let parameters = model.parameters()
+    if parameters.count != values.count {
+        fail("the worker's model has ${parameters.count} parameters and the main copy ${values.count}")
+    }
+    for (i, p) in parameters.indexed() {
+        p.value = values[i].unpacked()
+        p.zeroGrad()
+    }
+    let l = loss(model.forward(x.unpacked()), y.unpacked())
+    model.backward(l.grad)
+    return WorkerResult(x.shape[0], l.value, parameters.map { ship(it.grad) })
+}
+
+// On the main node: adds the workers' gradients to `model`'s, each
+// weighted by its share of the rows and summed in the order given, and
+// returns the batch's loss, weighted the same way; the optimizer then
+// steps as usual.
+pub fun gather(model: any Layer, results: List<WorkerResult>): f32 {
+    let rows = results.fold(0) { n, r -> n + r.rows }
+    let parameters = model.parameters()
+    var loss = f32(0)
+    for r in results {
+        let share = f32(r.rows) / f32(rows)
+        loss += r.loss * share
+        for (i, p) in parameters.indexed() {
+            p.accumulate(r.grads[i].unpacked() * share)
+        }
+    }
+    return loss
+}
+
+// How `rows` rows split over `workers` workers: the first `rows % workers`
+// get one more, as `dataParallel` splits them.
+pub fun splitRows(rows: Int, workers: Int): List<(Int, Int)> {
+    var out: List<(Int, Int)> = []
+    var from = 0
+    for w in 0..<workers {
+        let size = rows / workers + (if w < rows % workers { 1 } else { 0 })
+        out.add((from, from + size))
+        from += size
+    }
+    return out
+}
