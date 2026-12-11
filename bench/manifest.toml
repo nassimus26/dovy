@@ -228,6 +228,18 @@ start = "cold"
 precision = { float = "none", relative = 0.0 }
 
 [[bench]]
+name = "append"
+suite = "general"
+dir = "general/append"
+size = 2000000
+quick_size = 1000
+compare_size = 2000000
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
 name = "sort"
 suite = "general"
 dir = "general/sort"
