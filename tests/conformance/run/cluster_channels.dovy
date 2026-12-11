@@ -5,7 +5,8 @@
 // with ends on the others. A producer on another node parks while the
 // owner's buffer is full, so the consumer sets the pace; items from one
 // producer arrive in order; a normal close ends the loops, and a lost
-// owner is told apart from it by `closedBy` and `receiveResult`.
+// owner is told apart from it by `closedBy` and `receiveResult`; `select`
+// waits on ends of channels owned elsewhere as on local ones.
 import cluster
 import cluster.{ChannelClose, RemoteErrorKind, Simulation}
 
@@ -64,6 +65,44 @@ fun main() {
     done.close()
     print(await reader)
     print(done.trySend("late"))
+
+    // `select` over ends on other nodes and a local channel together.
+    let left = cluster.channel<Int>(b, "left", capacity = 4)
+    let right = cluster.channel<Int>(c, "right", capacity = 4)
+    let lefts = cluster.openChannel<Int>(a, "left").ok() ?? fail("left")
+    let rights = cluster.openChannel<Int>(a, "right").ok() ?? fail("right")
+    let local = Channel<Int>(4)
+    let feeder = async {
+        for i in 1..3 {
+            left.send(i)
+            right.send(10 * i)
+        }
+        local.send(100)
+        left.close()
+        right.close()
+        local.close()
+    }
+    var total = 0
+    var arms = 0
+    while true {
+        let got = select {
+            x from lefts -> x
+            y from rights -> y
+            z from local -> z
+        } ?? break
+        total += got
+        arms += 1
+    }
+    await feeder
+    print("$arms $total")
+    let idle = cluster.channel<Int>(b, "idle")
+    let idles = cluster.openChannel<Int>(a, "idle").ok() ?? fail("idle")
+    let waited = select {
+        x from idles -> "got $x"
+        after Duration(100000000) -> "idle"
+    }
+    print(waited)
+    idle.close()
 
     // A lost owner is not the end of the data.
     let feed = cluster.channel<Int>(c, "feed", capacity = 8)

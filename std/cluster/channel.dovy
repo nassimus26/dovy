@@ -116,6 +116,18 @@ internal enum Taken {
 internal shared class EndState {
     var credit = 0
     var end = ChannelClose.Open
+    var prefetching = false
+
+    // True for the first call only: the end starts fetching ahead.
+    internal fun startPrefetch(): Bool {
+        if prefetching {
+            return false
+        }
+        prefetching = true
+        return true
+    }
+
+    internal fun isPrefetching(): Bool = prefetching
 
     internal fun useCredit(): Bool {
         if credit == 0 {
@@ -160,6 +172,8 @@ pub shared class ClusterChannel<T>(
     encode: shared (T) -> Bytes,
     decode: shared (Bytes) -> Result<T, String>,
 ) {
+    // The items fetched ahead for `select`.
+    let buffer: Channel<T> = Channel<T>(1)
     let end = EndState()
 
     // Sends `item`, parking while the owner's buffer is full; fails if the
@@ -243,6 +257,21 @@ pub shared class ClusterChannel<T>(
     // The next item, null on a normal close, or the error that ended the
     // channel for this end.
     pub fun receiveResult(): Result<T?, RemoteError> {
+        if end.isPrefetching() {
+            let item = buffer.receive()
+            if item != null {
+                return Ok(item)
+            }
+            if end.closedBy() == ChannelClose.NodeLost {
+                return Err(RemoteError(RemoteErrorKind.NodeLost, owner, name))
+            }
+            return Ok(null)
+        }
+        return pull()
+    }
+
+    // The next item from the owner's buffer.
+    fun pull(): Result<T?, RemoteError> {
         let here = state
         if here != null {
             let data = here.take() ?? return closedNormally()
@@ -297,6 +326,42 @@ pub shared class ClusterChannel<T>(
         if n > 0 {
             _ = on.call(owner, "chan:$name:refund", binary.encode(n))
         }
+    }
+
+    // For `select` (11.7): once an end is selected on, it fetches the
+    // next item ahead into a local buffer of one, which pings the waiting
+    // `select`s; every receive of that end goes through the buffer from
+    // then on, so items keep their order.
+    pub fun watch(selector: Selector) {
+        if end.startPrefetch() {
+            let me = self
+            on.later {
+                me.prefetch()
+            }
+        }
+        buffer.watch(selector)
+    }
+
+    pub fun unwatch(selector: Selector) {
+        buffer.unwatch(selector)
+    }
+
+    // The item fetched ahead, if there is one.
+    pub fun tryReceive(): T? = buffer.tryReceive()
+
+    // Closed, and every item received.
+    pub get isDrained: Bool = buffer.isDrained
+
+    fun prefetch() {
+        while true {
+            let got = match pull() {
+                Ok(x) -> x
+                Err(_) -> null
+            }
+            let item = got ?? break
+            buffer.send(item)
+        }
+        buffer.close()
     }
 
     pub fun iterator(): ClusterChannel<T> = self

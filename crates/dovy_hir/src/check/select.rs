@@ -18,6 +18,10 @@
 //! takes no arm, and its value is null: `select { ... } ?? break` ends a
 //! loop over channels.
 //!
+//! Any type with the members a `Channel` uses here (`watch`, `unwatch`,
+//! `tryReceive` and `isDrained`) can be selected on, such as a channel
+//! across machines (chapter 29.7).
+//!
 //! It is rewritten here into code over the prelude's `Selector`: the
 //! channels ping it when they change, and the waiting loop runs no code of
 //! the arms, whose bodies come after it, so `break`, `continue` and
@@ -46,6 +50,9 @@ use crate::collect::{Item, name_of};
 
 struct ChannelArm {
     name: Option<(String, TextRange)>,
+    /// The channel's type: `Channel`, or another with the same members
+    /// (a channel across machines, 29.7).
+    adt: AdtId,
     channel: LocalId,
     channel_ty: Ty,
     elem: Ty,
@@ -54,6 +61,22 @@ struct ChannelArm {
 }
 
 impl BodyCk<'_> {
+    /// The item type of `adt<args>` when it can be selected on like a
+    /// `Channel`: it has `watch`, `unwatch`, `tryReceive` and `isDrained`.
+    fn channel_like(&mut self, adt: AdtId, args: &[Ty]) -> Option<Ty> {
+        let members = &self.cx.members[adt.0 as usize];
+        let has = |n: &str| matches!(members.get(n), Some(Member::Method(_) | Member::Getter(_)));
+        if !(has("watch") && has("unwatch") && has("isDrained")) {
+            return None;
+        }
+        let Some(Member::Method(f)) = members.get("tryReceive").copied() else { return None };
+        let generics = self.cx.hir.adts[adt.0 as usize].generics.clone();
+        let subst: Vec<_> = generics.into_iter().zip(args.iter().copied()).collect();
+        let ret = self.cx.hir.funcs[f.0 as usize].ret;
+        let ret = self.cx.hir.subst(ret, &subst);
+        self.cx.hir.inner(ret)
+    }
+
     pub(super) fn select_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
         let range = node.text_range();
         let adt = |ck: &Self, name: &str| match ck.cx.prelude_item(name) {
@@ -102,8 +125,11 @@ impl BodyCk<'_> {
             };
             let c = self.expr(source, Expect::Infer);
             let cty = self.ty(c);
-            let elem = match self.cx.hir.adt_of(cty) {
-                Some((a, args)) if a == channel => args[0],
+            let found = self.cx.hir.adt_of(cty).map(|(a, args)| (a, args.to_vec()));
+            let like = found.as_ref().and_then(|(a, args)| self.channel_like(*a, args));
+            let elem = match &found {
+                Some((a, args)) if *a == channel => args[0],
+                Some(_) if like.is_some() => like.unwrap_or(Ty::Error),
                 _ if cty == Ty::Error => Ty::Error,
                 _ => {
                     let shown = self.show(cty);
@@ -118,7 +144,16 @@ impl BodyCk<'_> {
             stmts.push(Stmt::Let { local, init: Some(c) });
             let item_ty = if elem == Ty::Error { Ty::Error } else { self.cx.hir.nullable(elem) };
             let item = self.temp(item_ty);
-            arms.push(ChannelArm { name, channel: local, channel_ty: cty, elem, item, body: kids.get(2).cloned() });
+            let adt = found.map(|(a, _)| a).unwrap_or(channel);
+            arms.push(ChannelArm {
+                name,
+                adt,
+                channel: local,
+                channel_ty: cty,
+                elem,
+                item,
+                body: kids.get(2).cloned(),
+            });
         }
         if arms.iter().any(|a| a.elem == Ty::Error) {
             return self.error_expr(range);
@@ -149,7 +184,7 @@ impl BodyCk<'_> {
 
         for a in &arms {
             let s = local(self, sel);
-            let watch = call(self, channel, a.channel, a.channel_ty, "watch", vec![s], Ty::Unit);
+            let watch = call(self, a.adt, a.channel, a.channel_ty, "watch", vec![s], Ty::Unit);
             stmts.push(Stmt::Expr(watch));
         }
         let deadline = after.as_ref().map(|(d, _, _)| {
@@ -195,7 +230,7 @@ impl BodyCk<'_> {
             None => {
                 let mut drained: Option<ExprId> = None;
                 for a in &arms {
-                    let d = call(self, channel, a.channel, a.channel_ty, "isDrained", Vec::new(), Ty::Bool);
+                    let d = call(self, a.adt, a.channel, a.channel_ty, "isDrained", Vec::new(), Ty::Bool);
                     drained = Some(match drained {
                         None => d,
                         Some(prev) => self.alloc(ExprKind::Logic(Logic::And, prev, d), Ty::Bool, range),
@@ -213,7 +248,7 @@ impl BodyCk<'_> {
         };
         for (i, a) in arms.iter().enumerate().rev() {
             let item_ty = self.body.locals[a.item.0 as usize].ty;
-            let received = call(self, channel, a.channel, a.channel_ty, "tryReceive", Vec::new(), item_ty);
+            let received = call(self, a.adt, a.channel, a.channel_ty, "tryReceive", Vec::new(), item_ty);
             let target = local(self, a.item);
             let item = local(self, a.item);
             let got = self.alloc(ExprKind::IsNull { value: item, negated: true }, Ty::Bool, range);
@@ -231,7 +266,7 @@ impl BodyCk<'_> {
         stmts.push(Stmt::Expr(looped));
         for a in &arms {
             let s = local(self, sel);
-            let unwatch = call(self, channel, a.channel, a.channel_ty, "unwatch", vec![s], Ty::Unit);
+            let unwatch = call(self, a.adt, a.channel, a.channel_ty, "unwatch", vec![s], Ty::Unit);
             stmts.push(Stmt::Expr(unwatch));
         }
 
