@@ -1143,8 +1143,36 @@ pub extern "C" fn dovy_rt_fmt_char(out: *mut Str, v: u32) {
 /// The pointers must point to valid strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_str_eq(a: *const Str, b: *const Str) -> u8 {
-    // SAFETY: guaranteed by the caller.
-    unsafe { ((*a).bytes() == (*b).bytes()) as u8 }
+    // SAFETY: guaranteed by the caller; every read is within the `n`
+    // bytes both strings have.
+    unsafe {
+        let (a, b) = (&*a, &*b);
+        let n = a.len;
+        if n != b.len {
+            return 0;
+        }
+        let (p, q) = (a.ptr, b.ptr);
+        if n == 0 || p == q {
+            return 1;
+        }
+        // Short texts, a map's keys mostly, by their two ends, which
+        // overlap: no call.
+        if n > 16 {
+            return (a.bytes() == b.bytes()) as u8;
+        }
+        if n >= 8 {
+            let first = p.cast::<u64>().read_unaligned() ^ q.cast::<u64>().read_unaligned();
+            let last = p.add(n - 8).cast::<u64>().read_unaligned() ^ q.add(n - 8).cast::<u64>().read_unaligned();
+            return (first | last == 0) as u8;
+        }
+        if n >= 4 {
+            let first = p.cast::<u32>().read_unaligned() ^ q.cast::<u32>().read_unaligned();
+            let last = p.add(n - 4).cast::<u32>().read_unaligned() ^ q.add(n - 4).cast::<u32>().read_unaligned();
+            return (first | last == 0) as u8;
+        }
+        // One to three bytes: the first, the middle and the last.
+        ((*p ^ *q) | (*p.add(n / 2) ^ *q.add(n / 2)) | (*p.add(n - 1) ^ *q.add(n - 1)) == 0) as u8
+    }
 }
 
 /// Order of strings by code point, which for UTF-8 is the order of bytes.
