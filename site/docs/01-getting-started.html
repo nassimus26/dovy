@@ -6,6 +6,7 @@
 <title>Getting started · Dovy documentation</title>
 <meta name="description" content="This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on main does today; the implementation status tracks the rest of the specification. To learn the language itself, follow the tutorials.">
 <link rel="canonical" href="https://dovy.cc/docs/01-getting-started.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Getting started · Dovy documentation">
@@ -57,7 +58,7 @@
 </header>
 <main class="doc wrap">
 <h1>Getting started</h1>
-<p>This guide shows how to build the <code>dovy</code> tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on <code>main</code> does <strong>today</strong>; the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md#implementation-status">implementation status</a> tracks the rest of the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. To learn the language itself, follow the <a href="https://github.com/nassimus26/dovy/blob/main/tutorials/README.md">tutorials</a>.</p>
+<p>This guide shows how to build the <code>dovy</code> tool from source, create a project, and build, run, test and debug a program. It describes what the compiler on <code>main</code> does <strong>today</strong>; the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md#implementation-status">implementation status</a> tracks the rest of the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. To learn the language itself, follow the <a href="../tutorials/index.html">tutorials</a>.</p>
 <h2 id="1-build-the-tool">1. Build the tool</h2>
 <p>There are no prebuilt releases yet, so <code>dovy</code> is built from this repository.</p>
 <p><strong>You need:</strong></p>
@@ -186,15 +187,19 @@ dovy fmt                    # formats every file in the one style</code></pre></
 <p>Dependencies come from Git repositories with semver tags, or from a local path, and are pinned in <code>dovy.lock</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add github.com/acme/orm@0.9
 dovy tree</code></pre></div>
-<p>See the <a href="https://github.com/nassimus26/dovy/blob/main/tutorials/10-dependencies.md">dependencies tutorial</a> and the <a href="06-the-dovy-command.html">dovy command reference</a>.</p>
+<p>See the <a href="../tutorials/10-dependencies.html">dependencies tutorial</a> and the <a href="06-the-dovy-command.html">dovy command reference</a>.</p>
 <h2 id="next">Next</h2>
 <ul>
-<li><a href="https://github.com/nassimus26/dovy/blob/main/tutorials/README.md">Tutorials</a>: fourteen short lessons, from the first program to concurrency and AI.</li>
+<li><a href="08-language-guide.html">Language guide</a>: the whole language on one page.</li>
+<li><a href="../tutorials/index.html">Tutorials</a>: fourteen short lessons, from the first program to concurrency and AI.</li>
 <li><a href="06-the-dovy-command.html">The dovy command</a>: every command and the <code>dovy.toml</code> manifest.</li>
 <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/00-tour.md">A tour of Dovy</a>: the whole language in fifteen minutes.</li>
 <li><a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Working on Dovy</a>: the compiler's layout and conventions.</li>
 </ul>
-<nav class="pager"><a href="index.html">All</a><a href="02-memory-model.html">Memory without a garbage collector →</a></nav>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a href="index.html">All</a><a href="08-language-guide.html">Language guide →</a></nav>
 </main>
 <footer class="foot">
   <div class="wrap foot-grid">

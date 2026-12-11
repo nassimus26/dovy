@@ -6,6 +6,7 @@
 <title>Memory without a garbage collector · Dovy documentation</title>
 <meta name="description" content="This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular. It is a guide, not the specification: the normative rules are in chapter 10, 3.4, 9.7 and chapter 11.">
 <link rel="canonical" href="https://dovy.cc/docs/02-memory-model.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Memory without a garbage collector · Dovy documentation">
@@ -146,7 +147,10 @@
 <tr><td>Graphs, callbacks, shared mutable state</td><td>Need restructuring or <code>Rc&lt;RefCell&lt;_&gt;&gt;</code></td><td>Written directly</td></tr>
 <tr><td>Cost</td><td>Zero by construction</td><td>Near zero after optimization, and checked: hot loops must contain no count updates (27.4)</td></tr>
 </table></div>
-<nav class="pager"><a href="01-getting-started.html">← Getting started</a><a href="index.html">All</a><a href="03-building-by-module.html">Building by module →</a></nav>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a href="04-collections.html">← Collections</a><a href="index.html">All</a><a href="05-dovy-for-python-developers.html">Dovy for Python developers →</a></nav>
 </main>
 <footer class="foot">
   <div class="wrap foot-grid">

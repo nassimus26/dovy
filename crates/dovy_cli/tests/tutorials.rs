@@ -161,6 +161,19 @@ fn href(target: &str, dir: &str) -> String {
         }
     }
     let joined = parts.join("/");
+    // Pages of the site link to each other on the site.
+    for section in ["tutorials", "docs"] {
+        if let Some(rest) = joined.strip_prefix(&format!("{section}/"))
+            && !rest.contains('/')
+        {
+            if rest == "README.md" || rest.is_empty() {
+                return format!("../{section}/index.html{anchor}");
+            }
+            if let Some(stem) = rest.strip_suffix(".md") {
+                return format!("../{section}/{stem}.html{anchor}");
+            }
+        }
+    }
     let kind = if Path::new(&repo().join(&joined)).is_dir() { "tree" } else { "blob" };
     format!("{}{joined}{anchor}", GITHUB.replace("/blob/", &format!("/{kind}/")))
 }
@@ -422,6 +435,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> St
 <title>{title} · Dovy {section_name}</title>
 <meta name="description" content="{description}">
 <link rel="canonical" href="{url}">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="{title} · Dovy {section_name}">
@@ -458,7 +472,10 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo) -> St
 </header>
 <main class="doc wrap">
 <h1>{title}</h1>
-{content}{pager}</main>
+{content}<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+{pager}</main>
 <footer class="foot">
   <div class="wrap foot-grid">
     <div>
@@ -549,12 +566,63 @@ fn pages(dir: &str) -> Vec<Page> {
         .collect()
 }
 
+/// The documentation's pages in reading order, under the headings of its
+/// index; a page not listed goes last, under "More".
+const DOC_GROUPS: &[(&str, &[&str])] = &[
+    ("Start here", &["01-getting-started", "08-language-guide", "06-the-dovy-command", "07-standard-library"]),
+    (
+        "Guides",
+        &[
+            "09-concurrency",
+            "10-web-services",
+            "11-application-services",
+            "12-data-and-repositories",
+            "13-ai-and-numbers",
+            "14-testing",
+            "15-interoperability",
+            "16-distributed-systems",
+            "17-security",
+            "18-performance",
+            "19-user-interfaces",
+        ],
+    ),
+    ("In depth", &["04-collections", "02-memory-model", "05-dovy-for-python-developers", "03-building-by-module"]),
+];
+
+fn group_of(file: &str) -> (usize, usize) {
+    for (g, (_, files)) in DOC_GROUPS.iter().enumerate() {
+        if let Some(i) = files.iter().position(|f| *f == file) {
+            return (g, i);
+        }
+    }
+    (DOC_GROUPS.len(), 0)
+}
+
 fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, String)> {
-    let pages = pages(dir);
+    let mut pages = pages(dir);
+    let grouped = section == "docs";
+    if grouped {
+        pages.sort_by_key(|p| (group_of(&p.file), p.file.clone()));
+    }
     let served = if section == "tutorials" { "tutorials" } else { "docs" };
     let mut out = Vec::new();
-    let mut list = String::from("<ol class=\"toc\">\n");
+    let mut list = String::new();
+    let mut open_group: Option<usize> = None;
+    if !grouped {
+        list.push_str("<ol class=\"toc\">\n");
+    }
     for (i, p) in pages.iter().enumerate() {
+        if grouped {
+            let g = group_of(&p.file).0;
+            if open_group != Some(g) {
+                if open_group.is_some() {
+                    list.push_str("</ol>\n");
+                }
+                let name = DOC_GROUPS.get(g).map_or("More", |(n, _)| n);
+                list.push_str(&format!("<h2>{name}</h2>\n<ol class=\"toc\">\n"));
+                open_group = Some(g);
+            }
+        }
         let mut pager = String::from("<nav class=\"pager\">");
         if i > 0 {
             let prev = &pages[i - 1];
@@ -613,7 +681,7 @@ fn generated() -> Vec<(String, String)> {
         "docs",
         "docs",
         "Documentation",
-        "Guides and references for working with Dovy today. The full language \
+        "Everything you need to write Dovy: start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language \
          <a href=\"https://github.com/nassimus26/dovy/blob/main/SPEC.md\">specification</a> is on GitHub.",
     );
     for (name, text) in docs {
@@ -739,6 +807,25 @@ fn keep_code(stem: &str, title: &str, mut code: Vec<(String, String)>) {
     );
 }
 
+/// A conformance program (tests/conformance/run) whose code, without its
+/// header comments, is the example: the suite already runs it, so its
+/// expected output is the one to show.
+fn conformance_output(body: &str) -> Option<String> {
+    let dir = repo().join("tests/conformance/run");
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.extension().is_none_or(|x| x != "dovy") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let code: Vec<&str> = text.lines().skip_while(|l| l.starts_with("//") || l.trim().is_empty()).collect();
+        if code.join("\n").trim() == body.trim() {
+            return std::fs::read_to_string(path.with_extension("out")).ok();
+        }
+    }
+    None
+}
+
 fn run_tutorial(file: &Path) {
     let md = std::fs::read_to_string(file).unwrap();
     let blocks = parse(&md);
@@ -764,6 +851,15 @@ fn run_tutorial(file: &Path) {
             let want = body.split_once('\n').map(|(_, r)| r).unwrap_or("");
             assert_eq!(lines(&got), lines(want), "{}: `{project}$ {cmd}`", file.display());
             examples += 1;
+        } else if standalone(lang, body)
+            && let Some(out) = conformance_output(body)
+        {
+            if let Some(Block::Code { lang: l, body: want }) = blocks.get(i + 1)
+                && l == "text"
+            {
+                assert_eq!(lines(&out), lines(want), "{}: the conformance example at block {i}", file.display());
+            }
+            examples += 1;
         } else if standalone(lang, body) {
             let src = work.path().join(format!("example{i}.dovy"));
             std::fs::write(&src, body).unwrap();
@@ -780,14 +876,15 @@ fn run_tutorial(file: &Path) {
     // A page about what is not compiled yet shows its examples as
     // previews (`kotlin dovy preview`), which are not run.
     let previews = blocks.iter().any(|b| matches!(b, Block::Code { lang, .. } if lang == "kotlin dovy preview"));
-    assert!(examples > 0 || previews, "{} has no example that runs", file.display());
+    let tutorial = file.parent().is_some_and(|d| d.ends_with("tutorials"));
+    assert!(examples > 0 || previews || !tutorial, "{} has no example that runs", file.display());
     for p in &projects {
         let mut files = Vec::new();
         files_under(&work.path().join(p), work.path(), &mut files);
         code.extend(files);
     }
     let stem = file.file_stem().unwrap().to_string_lossy().to_string();
-    if !code.is_empty() {
+    if !code.is_empty() && file.parent().is_some_and(|d| d.ends_with("tutorials")) {
         keep_code(&stem, &title(&blocks), code);
     }
 }
@@ -829,4 +926,26 @@ fn the_home_page_service_runs_as_shown() {
     let got = dovy(&dir, &["run", "todo.dovy"]);
     std::fs::remove_dir_all(&dir).ok();
     assert_eq!(lines(&got), lines(&shown));
+}
+
+/// The guides of the documentation (docs/08 onwards) show only examples
+/// that run: conformance programs, or programs run here.
+#[test]
+fn every_guide_example_runs_as_shown() {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(repo().join("docs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            p.extension().is_some_and(|e| e == "md") && name.as_str() >= "08"
+        })
+        .collect();
+    files.sort();
+    let only = std::env::var("DOVY_TUTORIAL_ONLY").ok();
+    for f in &files {
+        if only.as_deref().is_some_and(|o| !f.to_string_lossy().contains(o)) {
+            continue;
+        }
+        run_tutorial(f);
+    }
 }

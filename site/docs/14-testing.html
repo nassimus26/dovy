@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Testing · Dovy documentation</title>
+<meta name="description" content="Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested.">
+<link rel="canonical" href="https://dovy.cc/docs/14-testing.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Testing · Dovy documentation">
+<meta property="og:description" content="Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested.">
+<meta property="og:url" content="https://dovy.cc/docs/14-testing.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Testing",
+  "description": "Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested.",
+  "url": "https://dovy.cc/docs/14-testing.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Testing", "item": "https://dovy.cc/docs/14-testing.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<main class="doc wrap">
+<h1>Testing</h1>
+<p>Tests are part of the language: a <code>test</code> block sits next to the code it checks, and <code>dovy test</code> finds, builds and runs every test in parallel. Test code sees the private members of its own package, so nothing has to be made public to be tested.</p>
+<h2 id="writing-tests">Writing tests</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">pub fun discounted(cents: Int, percent: Int): Int = cents - cents * percent / 100
+
+test "a discount takes a percentage off" {
+    assert discounted(1000, 15) == 850
+    assert discounted(0, 50) == 0
+}
+
+@Timeout(30ms)
+@Tag("slow")
+test "answers quickly" {
+    assert lookup("ada") == 5
+}
+
+@Ignore("waiting for the new tax rules")
+test "VAT on books" {
+    assert false
+}</code></pre></div>
+<p>Tests live in three places, and none of them is part of a normal build:</p>
+<ul>
+<li><code>test</code> blocks in any source file;</li>
+<li>files whose names end in <code>_test.dovy</code>;</li>
+<li>the <code>tests/</code> directory of the project, for tests that use the package from outside.</li>
+</ul>
+<p>When <code>assert a == b</code> fails, the message shows the expression and both sides.</p>
+<h2 id="running-them">Running them</h2>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>dovy test</code></td><td>Runs every test, in parallel, one per core</td></tr>
+<tr><td><code>dovy test --fail-fast</code></td><td>Stops at the first failure</td></tr>
+<tr><td><code>dovy test --jobs 2</code></td><td>Runs at most two tests at once</td></tr>
+<tr><td><code>dovy test --tag slow</code> / <code>--skip-tag slow</code></td><td>Only, or all but, the tests with a tag</td></tr>
+<tr><td><code>dovy test --changed</code></td><td>Only the tests affected by uncommitted changes</td></tr>
+<tr><td><code>dovy test --release</code></td><td>Runs the tests against the optimized build</td></tr>
+<tr><td><code>dovy test --coverage</code></td><td>Measures line coverage and writes <code>target/test/lcov.info</code></td></tr>
+<tr><td><code>dovy test --coverage-min 80</code></td><td>Fails when coverage is below 80%</td></tr>
+<tr><td><code>dovy test --format teamcity</code></td><td>Reports in the format IDE test trees read</td></tr>
+</table></div>
+<p><code>@Serial</code> runs a test alone, after the parallel ones, and <code>@Timeout</code> sets its time limit (60 seconds by default).</p>
+<h2 id="time-disks-and-clusters-you-control">Time, disks and clusters you control</h2>
+<p>Code that sleeps, waits, retries or schedules is hard to test against a real clock. Inside <code>TestClock().run { }</code>, <code>sleep</code>, <code>timeout</code>, <code>Instant.now()</code>, cache expiry, retry back-off, rate limits, circuit breakers and scheduled jobs all read a clock that moves only when the test advances it: hours pass in milliseconds, and every run does the same thing.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let clock = TestClock()
+clock.run {
+    let job = async {
+        sleep(3h)
+        "done"
+    }
+    clock.advance(3h)
+    assert await job == "done"
+}</code></pre></div>
+<p>The <code>fs</code> package has a simulated disk that can lose what was not synced, and <code>cluster.simulate(nodes = 5)</code> runs a whole cluster inside one process over a simulated network that loses, delays and cuts messages, deterministically from a seed. See <a href="16-distributed-systems.html">Distributed systems</a>.</p>
+<h2 id="testing-services">Testing services</h2>
+<p>A controller's router answers requests without a network (<code>router.handle(Request("GET", "/todos"))</code>), <code>sql.memory()</code> gives a database for tests, and dependency injection replaces a component for one test. The <a href="10-web-services.html">web services</a> and <a href="12-data-and-repositories.html">data</a> guides show both.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a href="13-ai-and-numbers.html">← AI and numerical computing</a><a href="index.html">All</a><a href="15-interoperability.html">Interoperability: Python and C →</a></nav>
+</main>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
