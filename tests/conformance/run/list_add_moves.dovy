@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `add` on a list variable of references is written where it is called
+// (chapter 27.4): a value just made moves into the list, a value that is
+// kept elsewhere is shared, and a copy of the list still gets its own
+// block.
+
+class Box(pub let name: String)
+
+fun build(n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add("w$i")
+    }
+    return out
+}
+
+fun main() {
+    var xs = build(5)
+    let first = xs[0]
+    xs.add(first)
+    xs.add(xs[1])
+    xs.add("lit")
+    var ys = xs
+    ys.add(xs[2].upper())
+    print(xs)
+    print(ys)
+    var boxes: List<Box> = []
+    let b = Box("kept")
+    boxes.add(b)
+    boxes.add(Box("made"))
+    boxes.add(b)
+    print(boxes.map { it.name })
+    var nested: List<List<String>> = []
+    nested.add(xs)
+    nested.add(build(2))
+    xs.add("after")
+    print(nested)
+    print(xs.count)
+    var opt: List<String?> = []
+    opt.add(null)
+    opt.add("some")
+    print(opt)
+}
