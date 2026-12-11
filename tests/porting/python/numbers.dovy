@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// numbers.py translated: each Python operator whose result differs from
+// Dovy's native one goes through `compat.py`.
+
+import compat.py
+
+fun describe(values: List<String>): List<String> = py.orValue(values, ["(none)"])
+
+fun main() {
+    print("${describe([]).join(" ")} ${describe(["a"]).join(" ")}")
+    print("${py.floorDiv(-7, 2)} ${py.floorDiv(7, -2)} ${py.mod(-7, 2)} ${py.mod(7, -2)}")
+    print("${py.str(py.floorDivFloat(-7.5, 2.0))} ${py.str(py.modFloat(-7.5, 2.0))}")
+    print("${py.round(2.5)} ${py.round(3.5)} ${py.round(-2.5)}")
+    print("${py.str(4.0)} ${py.str(1e-05)} ${py.str(1e16)} ${py.str(0.1 + 0.2)}")
+}
