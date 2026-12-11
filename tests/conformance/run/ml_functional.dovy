@@ -1,0 +1,132 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ml`'s layers and losses as `@Differentiable` functions (chapter
+// 27.8): the gradients the compiler writes for them equal the layers'
+// hand-written backward passes; a classifier written with them alone
+// trains on the compiled gradients.
+
+import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
+import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
+import tensor.{Tensor, tensor, randn}
+
+@Differentiable
+fun twoLayers(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>, y: Tensor<f32>): f32 =
+    mseLoss(linear(linear(x, w1, b1).tanh(), w2, b2), y)
+
+@Differentiable
+fun normalized(x: Tensor<f32>, g: Tensor<f32>, b: Tensor<f32>, seed: Tensor<f32>): f32 =
+    (layerNorm(x, g, b) * seed).sum().item()
+
+@Differentiable
+fun attended(q: Tensor<f32>, k: Tensor<f32>, v: Tensor<f32>): f32 = (attention(q, k, v, f32(0.5)) * q).sum().item()
+
+@Differentiable
+fun classify(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>, y: Tensor<f32>): f32 =
+    crossEntropyLoss(linear(gelu(linear(x, w1, b1)), w2, b2), y)
+
+fun main() {
+    let x: Tensor<f32> = randn([4, 3], seed = 1)
+    let y: Tensor<f32> = randn([4, 2], seed = 2)
+    let model = Sequential([Linear(3, 5, seed = 3), Tanh(), Linear(5, 2, seed = 4)])
+    let loss = mse(model.forward(x), y)
+    model.backward(loss.grad)
+    let p = model.parameters()
+    let (value, g) = valueAndGrad(twoLayers)(x, p[0].value, p[1].value, p[2].value, p[3].value, y)
+    print("mlp ${near(value, loss.value)} ${same(g.1, p[0].grad)} ${same(g.2, p[1].grad)} ${same(g.3, p[2].grad)} ${same(g.4, p[3].grad)}")
+
+    let seed: Tensor<f32> = randn([4, 3], seed = 5)
+    let gelus = GELU()
+    let (gv, gelusBack) = vjp(gelu)(x)
+    print("gelu ${same(gv, gelus.forward(x))} ${same(gelusBack(seed), gelus.backward(seed))}")
+    let sigmoids = Sigmoid()
+    let (sv, sigmoidsBack) = vjp(sigmoid)(x)
+    print("sigmoid ${same(sv, sigmoids.forward(x))} ${same(sigmoidsBack(seed), sigmoids.backward(seed))}")
+
+    let norm = LayerNorm(3)
+    norm.forward(x)
+    let dx = norm.backward(seed)
+    let (nx, ng, nb, _) = grad(normalized)(x, norm.weight.value, norm.bias.value, seed)
+    print("layerNorm ${same(nx, dx)} ${same(ng, norm.weight.grad)} ${same(nb, norm.bias.grad)}")
+
+    let logits: Tensor<f32> = randn([4, 3], seed = 6)
+    let ce = crossEntropy(logits, [0, 2, 1, 2])
+    let (cv, (cl, _)) = valueAndGrad(crossEntropyLoss)(logits, oneHot([0, 2, 1, 2], 3))
+    print("crossEntropy ${near(cv, ce.value)} ${same(cl, ce.grad)}")
+
+    let k: Tensor<f32> = randn([5, 3], seed = 7)
+    let v: Tensor<f32> = randn([5, 3], seed = 8)
+    let (aq, ak, av) = grad(attended)(x, k, v)
+    print("attention ${same(aq, numeric(0, x, k, v))} ${same(ak, numeric(1, x, k, v))} ${same(av, numeric(2, x, k, v))}")
+
+    train()
+}
+
+// Four points of two classes each side of a line, learned by a network
+// of two layers written with the functions alone.
+fun train() {
+    let x: Tensor<f32> = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+    let y = oneHot([0, 1, 1, 0], 2)
+    var w1: Tensor<f32> = randn([8, 2], seed = 11)
+    var b1: Tensor<f32> = randn([8], seed = 12)
+    var w2: Tensor<f32> = randn([2, 8], seed = 13)
+    var b2: Tensor<f32> = randn([2], seed = 14)
+    var first = f32(0)
+    var last = f32(0)
+    for step in 0..<300 {
+        let (l, d) = valueAndGrad(classify)(x, w1, b1, w2, b2, y)
+        if step == 0 {
+            first = l
+        }
+        last = l
+        w1 = w1 - d.1 * f32(0.5)
+        b1 = b1 - d.2 * f32(0.5)
+        w2 = w2 - d.3 * f32(0.5)
+        b2 = b2 - d.4 * f32(0.5)
+    }
+    print("trained ${first > f32(0.5)} ${last < f32(0.05)}")
+}
+
+fun oneHot(labels: List<Int>, classes: Int): Tensor<f32> {
+    var out: List<f32> = []
+    for l in labels {
+        for c in 0..<classes {
+            out.add(if c == l { f32(1) } else { f32(0) })
+        }
+    }
+    return tensor(out, [labels.count, classes])
+}
+
+// The gradient of `attended` for its argument `which`, by central
+// differences in `f64` around the `f32` values.
+fun numeric(which: Int, q: Tensor<f32>, k: Tensor<f32>, v: Tensor<f32>): Tensor<f32> {
+    let h = f32(0.001)
+    let at = [q, k, v][which]
+    var out: List<f32> = []
+    for i in 0..<at.count {
+        var up = at.toList()
+        var down = at.toList()
+        up[i] = up[i] + h
+        down[i] = down[i] - h
+        let args = { t: Tensor<f32> -> if which == 0 { attended(t, k, v) } else if which == 1 { attended(q, t, v) } else { attended(q, k, t) } }
+        let d = f64(args(tensor(up, at.shape))) - f64(args(tensor(down, at.shape)))
+        out.add(f32(d / (2.0 * f64(h))))
+    }
+    return tensor(out, at.shape)
+}
+
+fun near(a: f32, b: f32): Bool {
+    let d = f64(a) - f64(b)
+    let scale = if f64(b) < 0.0 { 1.0 - f64(b) } else { 1.0 + f64(b) }
+    return d < 0.001 * scale and d > -0.001 * scale
+}
+
+fun same(a: Tensor<f32>, b: Tensor<f32>): Bool {
+    let (l, r) = (a.toList(), b.toList())
+    for i in 0..<l.count {
+        if not near(l[i], r[i]) {
+            return false
+        }
+    }
+    return a.shape == b.shape
+}
