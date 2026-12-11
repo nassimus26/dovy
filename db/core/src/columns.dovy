@@ -265,6 +265,57 @@ internal fun foldValue(kind: AggKind, state: AggState, v: Datum): AggState {
     }
 }
 
+// One aggregate's fold changed in place, as `foldValue` folds an
+// `AggState`.
+internal class AggCell {
+    internal var count = 0
+    internal var isum = 0
+    internal var fsum = 0.0
+    internal var ints = true
+    internal var best = Datum.Null
+
+    internal fun add(kind: AggKind, v: Datum) {
+        if kind == AggKind.CountAll {
+            count += 1
+            return
+        }
+        if v.isNull {
+            return
+        }
+        if kind == AggKind.Sum {
+            match v {
+                Datum.F(f) -> {
+                    count += 1
+                    fsum += f
+                    ints = false
+                }
+                Datum.I(i) -> {
+                    count += 1
+                    isum += i
+                    fsum += f64(i)
+                }
+                else -> {}
+            }
+            return
+        }
+        if kind == AggKind.Sum {
+            return
+        }
+        count += 1
+        if kind == AggKind.Min {
+            if best.isNull or compareDatums(v, best) < 0 {
+                best = v
+            }
+        } else if kind == AggKind.Max {
+            if best.isNull or compareDatums(v, best) > 0 {
+                best = v
+            }
+        }
+    }
+
+    internal fun state(): AggState = AggState(count, isum, fsum, ints, best)
+}
+
 internal fun mergeStates(kind: AggKind, a: AggState, b: AggState): AggState {
     if b.count == 0 {
         return a
@@ -282,6 +333,7 @@ internal fun mergeStates(kind: AggKind, a: AggState, b: AggState): AggState {
 
 // Groups of one aggregate query, in the order their keys first came.
 pub class AggFolder(pub query: AggQuery) {
+    internal var cells = List<AggCell>()
     internal var keys = List<List<Datum>>()
     internal var states = List<List<AggState>>()
     internal var index = Map<String, Int>()
@@ -322,6 +374,23 @@ pub class AggFolder(pub query: AggQuery) {
     // `add`, without a function call per value, and without a group key to
     // build when nothing is grouped.
     pub fun addPlaced(values: List<Datum>, place: List<Int>) {
+        if query.groupBy.isEmpty {
+            // One group: folded into cells changed in place.
+            if cells.isEmpty {
+                for _ in query.specs {
+                    cells.add(AggCell())
+                }
+                _ = slot([])
+            }
+            let specs = query.specs
+            var j = 0
+            while j < specs.count {
+                let spec = specs[j]
+                cells[j].add(spec.kind, if spec.kind == AggKind.CountAll { Datum.Null } else { values[place[spec.column]] })
+                j += 1
+            }
+            return
+        }
         var at = 0
         if query.groupBy.isEmpty and keys.count == 1 {
             at = 0
@@ -378,6 +447,15 @@ pub class AggFolder(pub query: AggQuery) {
     }
 
     pub fun groups(): List<AggGroup> {
+        if not cells.isEmpty {
+            // The cells hold the one group's folds since its slot was made.
+            var row = states[0]
+            for (j, spec) in query.specs.indexed() {
+                row[j] = mergeStates(spec.kind, row[j], cells[j].state())
+            }
+            states[0] = row
+            cells = []
+        }
         var out = List<AggGroup>()
         for i in 0..<keys.count {
             out.add(AggGroup(keys[i], states[i]))
@@ -777,6 +855,51 @@ internal fun encodeColumn(type: ColumnType, values: List<Datum>): Bytes {
     return out.toBytes()
 }
 
+// A column chunk's values as plain integers (a real's bits, a boolean's 0
+// or 1) when it holds no null; null otherwise.
+internal fun plainInts(b: Bytes, count: Int): List<Int>? {
+    let r = Reader(b)
+    if r.varint() > 0 {
+        return null
+    }
+    return decodeInts(b.drop(r.at), count)
+}
+
+// Value `i` of a column held as plain integers or as values.
+internal fun cell(type: ColumnType, isRaw: Bool, raw: List<Int>, decoded: List<Datum>, i: Int): Datum {
+    if not isRaw {
+        return decoded[i]
+    }
+    let x = raw[i]
+    return match type {
+        ColumnType.Integer -> Datum.I(x)
+        ColumnType.Float -> Datum.F(__f64FromBits(x))
+        ColumnType.Boolean -> Datum.B(x == 1)
+        else -> Datum.I(x)
+    }
+}
+
+internal fun intBound(d: Datum): Bool = match d {
+    Datum.Null -> true
+    Datum.I(_) -> true
+    else -> false
+}
+
+// Whether integer `x` is within a range whose bounds are integers or none.
+internal fun intWithin(x: Int, r: Range): Bool {
+    let lowOk = match r.low {
+        Datum.I(l) -> x >= l
+        else -> true
+    }
+    if not lowOk {
+        return false
+    }
+    return match r.high {
+        Datum.I(h) -> x <= h
+        else -> true
+    }
+}
+
 internal fun decodeColumn(type: ColumnType, b: Bytes, count: Int): List<Datum> {
     let r = Reader(b)
     let nulls = r.varint()
@@ -931,7 +1054,10 @@ pub fun rangeOfValues(column: Int, values: List<Datum>): Range? {
 // row id, which it hands out to every transaction that inserts.
 // Where a scan folds the rows that pass, and where each column's value is
 // in the values it gives the folder.
-internal class RowFold(internal folder: AggFolder, internal identity: List<Int>)
+internal class RowFold(internal folder: AggFolder, internal identity: List<Int>) {
+    // The values of the row being folded, by column.
+    internal var slots = List<Datum>()
+}
 
 // What a row scan gathers while the store streams it the rows.
 internal class RowScan(internal var out: List<Row>) {
@@ -1080,7 +1206,11 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             for c in 0..<columns.count {
                 identity.add(c)
             }
-            _ = scanStored(kv, needed, ranges, fold = RowFold(folder, identity))?
+            let fold = RowFold(folder, identity)
+            for _ in 0..<columns.count {
+                fold.slots.add(Datum.Null)
+            }
+            _ = scanStored(kv, needed, ranges, fold = fold)?
             return Ok(folder.groups())
         }
         let (rows, _) = scan(kv, needed, ranges)?
@@ -1241,8 +1371,12 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                     deleted.add(fixedAt(mk, mk.count - 4, 4))
                 }
                 // Decode the filtered columns and the selected ones, once,
-                // each into its slot by column position.
+                // each into its slot by column position: integers, reals
+                // and booleans with no null as plain integers, made values
+                // only for the rows that pass.
                 var decoded = List<List<Datum>>()
+                var raw = List<List<Int>>()
+                var isRaw = List<Bool>()
                 for c in 0..<columns.count {
                     var used = wanted.contains(c)
                     for r in ranges {
@@ -1250,12 +1384,30 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                             used = true
                         }
                     }
+                    let type = columns[c].storedType
                     if used {
-                        let raw = kv.kvGet(columnKey(chunk, c))? ?? Bytes.empty()
-                        decoded.add(decodeColumn(columns[c].storedType, raw, meta.rows))
+                        let bytes = kv.kvGet(columnKey(chunk, c))? ?? Bytes.empty()
+                        let plain = if type == ColumnType.Text { null } else { plainInts(bytes, meta.rows) }
+                        if plain != null {
+                            raw.add(plain)
+                            isRaw.add(true)
+                            decoded.add([])
+                        } else {
+                            raw.add([])
+                            isRaw.add(false)
+                            decoded.add(decodeColumn(type, bytes, meta.rows))
+                        }
                     } else {
+                        raw.add([])
+                        isRaw.add(false)
                         decoded.add([])
                     }
+                }
+                // Ranges on plain integer columns with integer bounds are
+                // checked on the integers.
+                var intRange = List<Bool>()
+                for r in ranges {
+                    intRange.add(isRaw[r.column] and columns[r.column].storedType == ColumnType.Integer and r.values == null and intBound(r.low) and intBound(r.high))
                 }
                 let anyDeleted = not deleted.isEmpty
                 for i in 0..<meta.rows {
@@ -1263,20 +1415,27 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                         continue
                     }
                     var keep = true
-                    for r in ranges {
-                        if not inRange(decoded[r.column][i], r) {
+                    var n = 0
+                    while n < ranges.count {
+                        let r = ranges[n]
+                        let ok = if intRange[n] { intWithin(raw[r.column][i], r) } else { inRange(cell(columns[r.column].storedType, isRaw[r.column], raw[r.column], decoded[r.column], i), r) }
+                        if not ok {
                             keep = false
                             break
                         }
+                        n += 1
                     }
                     if keep {
                         if fold != null {
-                            fold.folder.addColumns(decoded, i)
+                            for c in wanted {
+                                fold.slots[c] = cell(columns[c].storedType, isRaw[c], raw[c], decoded[c], i)
+                            }
+                            fold.folder.addPlaced(fold.slots, fold.identity)
                             continue
                         }
                         var values = List<Datum>()
                         for c in wanted {
-                            values.add(decoded[c][i])
+                            values.add(cell(columns[c].storedType, isRaw[c], raw[c], decoded[c], i))
                         }
                         out.add(Row(ids[i], values))
                     }
