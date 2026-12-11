@@ -343,6 +343,23 @@ def main():
             pending.pop()
         return None
 
+    # The lines of the program's own files that ran, for the report's
+    # lines executed; each location reports once, then is disabled.
+    lines = {}
+    files = {}
+
+    def on_line(code, line):
+        f = files.get(code.co_filename)
+        if f is None:
+            name = code.co_filename
+            real = os.path.realpath(name)
+            f = "" if name.startswith("<") or not real.startswith(root + os.sep) else os.path.relpath(real, root).replace(os.sep, "/")
+            files[code.co_filename] = f
+        if not f:
+            return mon.DISABLE
+        lines.setdefault(f, set()).add(line)
+        return mon.DISABLE
+
     def on_yield(code, offset, value):
         if not ours(code):
             return mon.DISABLE
@@ -356,7 +373,10 @@ def main():
     mon.register_callback(tool, mon.events.PY_RETURN, on_return)
     mon.register_callback(tool, mon.events.PY_YIELD, on_yield)
     mon.register_callback(tool, mon.events.PY_UNWIND, on_unwind)
-    mon.set_events(tool, mon.events.PY_START | mon.events.PY_RETURN | mon.events.PY_YIELD | mon.events.PY_UNWIND)
+    mon.register_callback(tool, mon.events.LINE, on_line)
+    mon.set_events(
+        tool, mon.events.PY_START | mon.events.PY_RETURN | mon.events.PY_YIELD | mon.events.PY_UNWIND | mon.events.LINE
+    )
     status = 0
     try:
         runpy.run_path(script, run_name="__main__")
@@ -380,6 +400,7 @@ def main():
                 }
                 for e in sorted(functions.values(), key=lambda e: (e["file"], e["line"]))
             ],
+            "lines": {f: sorted(ls) for f, ls in sorted(lines.items())},
             "classes": [
                 {"name": c, "fields": [{"name": f, "seen": as_json(u)} for f, u in sorted(fs.items())]}
                 for c, fs in sorted(classes.items())

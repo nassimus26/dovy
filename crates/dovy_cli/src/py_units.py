@@ -236,8 +236,28 @@ def units_of(path):
     return units
 
 
+def statements(path):
+    """The lines where a statement with code starts, the denominator of the
+    report's lines executed (docstrings, `pass`, `global` and `nonlocal`
+    have no code of their own)."""
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read(), filename=path)
+    lines = set()
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.stmt) or isinstance(n, (ast.Pass, ast.Global, ast.Nonlocal)):
+            continue
+        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+            continue
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.decorator_list:
+            # The definition runs at its first decorator's line.
+            lines.add(n.decorator_list[0].lineno)
+            continue
+        lines.add(n.lineno)
+    return sorted(lines)
+
+
 def main():
-    out = [{"file": path, "units": units_of(path)} for path in sys.argv[1:]]
+    out = [{"file": path, "units": units_of(path), "statements": statements(path)} for path in sys.argv[1:]]
     # Uses are kept only for names some unit of these files defines.
     defined = {u["name"] for f in out for u in f["units"]}
     for f in out:
