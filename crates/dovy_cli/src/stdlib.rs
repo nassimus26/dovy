@@ -93,6 +93,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("term", "term/term.dovy", include_str!("../../../std/term/term.dovy")),
     ("parquet", "parquet/parquet.dovy", include_str!("../../../std/parquet/parquet.dovy")),
     ("parquet", "parquet/snappy.dovy", include_str!("../../../std/parquet/snappy.dovy")),
+    ("parquet", "parquet/nested.dovy", include_str!("../../../std/parquet/nested.dovy")),
     ("parquet", "parquet/write.dovy", include_str!("../../../std/parquet/write.dovy")),
     ("math", "math/bigint.dovy", include_str!("../../../std/math/bigint.dovy")),
     ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),

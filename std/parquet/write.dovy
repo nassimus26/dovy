@@ -27,15 +27,14 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
     out.addText("PAR1")
     let meta = ThriftOut()
     meta.i32(1, 1)
-    let paths = table.columns.map { c -> pathOf(c.field) }
-    var elements = table.columns.count + 1
+    let nodes = table.columns.map { c -> nodesOf(c.field) }
+    let paths = nodes.map { ns -> ns.map { n -> n.name } }
+    var elements = 1
     var k = 0
     while k < paths.count {
-        if table.columns[k].field.repeated and not table.columns[k].field.inMap {
-            elements += 2
-        }
-        // The groups this column opens: those the one before is not in.
-        elements += paths[k].count - 1 - shared(paths, k)
+        // The groups this column opens (those the one before is not in),
+        // then the column.
+        elements += paths[k].count - shared(paths, k)
         k += 1
     }
     meta.listHeader(2, elements, 12)
@@ -46,63 +45,33 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
     k = 0
     for c in table.columns {
         let f = c.field
-        let path = paths[k]
+        let path = nodes[k]
         var d = shared(paths, k)
-        if f.inMap and d < 2 {
-            // A MAP: the map, its repeated key_value group, then the key
-            // and value columns.
-            meta.element()
-            meta.i32(3, if f.optional { 1 } else { 0 })
-            meta.string(4, path[0])
-            meta.i32(5, 1)
-            meta.i32(6, 1)
-            meta.begin(10)
-            meta.begin(2)
-            meta.end()
-            meta.end()
-            meta.end()
-            meta.element()
-            meta.i32(3, 2)
-            meta.string(4, "key_value")
-            meta.i32(5, 2)
-            meta.end()
-            d = path.count
-        }
         while d < path.count - 1 {
+            let g = path[d]
             meta.element()
-            meta.i32(3, if f.groups[d] { 1 } else { 0 })
-            meta.string(4, path[d])
+            meta.i32(3, repetitionOf(g.repetition))
+            meta.string(4, g.name)
             meta.i32(5, childrenOf(paths, k, d + 1))
+            if g.list or g.map {
+                meta.i32(6, if g.list { 3 } else { 1 })
+                meta.begin(10)
+                meta.begin(if g.list { 3 } else { 2 })
+                meta.end()
+                meta.end()
+            }
             meta.end()
             d += 1
         }
         k += 1
-        if f.repeated and not f.inMap {
-            // A three-level LIST: the list, its repeated group, the element.
-            meta.element()
-            meta.i32(3, if f.optional { 1 } else { 0 })
-            meta.string(4, f.name)
-            meta.i32(5, 1)
-            meta.i32(6, 3)
-            meta.begin(10)
-            meta.begin(3)
-            meta.end()
-            meta.end()
-            meta.end()
-            meta.element()
-            meta.i32(3, 2)
-            meta.string(4, "list")
-            meta.i32(5, 1)
-            meta.end()
-        }
+        let leaf = path[path.count - 1]
         meta.element()
         meta.i32(1, physicalOf(f.kind))
         if f.kind == ParquetType.FixedBinary {
             meta.i32(2, f.length)
         }
-        let optional = if f.repeated { f.elementOptional } else { f.optional }
-        meta.i32(3, if optional { 1 } else { 0 })
-        meta.string(4, if f.repeated and not f.inMap { "element" } else { path[path.count - 1] })
+        meta.i32(3, repetitionOf(leaf.repetition))
+        meta.string(4, leaf.name)
         if f.kind == ParquetType.Text {
             meta.i32(6, 0)
             meta.begin(10)
@@ -112,6 +81,8 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
         }
         meta.end()
     }
+    // Where each row starts in the levels of a column with a path.
+    let spans = table.columns.map { c -> spansOf(c) }
     meta.i64(3, rows)
     var starts: List<Int> = []
     var at = 0
@@ -126,8 +97,9 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
         meta.element()
         meta.listHeader(1, table.columns.count, 12)
         var total = 0
+        var j = 0
         for c in table.columns {
-            let w = chunkOf(c, start, until, codec, out)
+            let w = chunkOf(c, spans[j], start, until, codec, out)
             total += w.size
             meta.element()
             meta.i64(2, w.first)
@@ -137,18 +109,11 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
             for e in w.encodings {
                 meta.item(e)
             }
-            if c.field.repeated and not c.field.inMap {
-                meta.listHeader(3, 3, 8)
-                meta.itemText(c.field.name)
-                meta.itemText("list")
-                meta.itemText("element")
-            } else {
-                let path = pathOf(c.field)
-                meta.listHeader(3, path.count, 8)
-                for part in path {
-                    meta.itemText(part)
-                }
+            meta.listHeader(3, paths[j].count, 8)
+            for part in paths[j] {
+                meta.itemText(part)
             }
+            j += 1
             meta.i32(4, codec)
             meta.i64(5, w.levels)
             meta.i64(6, w.rawSize)
@@ -173,12 +138,65 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
     return out.toBytes()
 }
 
+// The schema's elements from the top-level field to the column.
+fun nodesOf(f: Field): List<Node> {
+    if f.path.count > 0 {
+        return f.path
+    }
+    let names = pathOf(f)
+    var out: List<Node> = []
+    if f.repeated {
+        // A three-level LIST: the list, its repeated group, the element.
+        out.add(Node(f.name, if f.optional { Repetition.Optional } else { Repetition.Required }, true, false))
+        out.add(Node("list", Repetition.Repeated))
+        out.add(Node("element", if f.elementOptional { Repetition.Optional } else { Repetition.Required }))
+        return out
+    }
+    var d = 0
+    while d < names.count - 1 {
+        out.add(Node(names[d], if f.groups[d] { Repetition.Optional } else { Repetition.Required }))
+        d += 1
+    }
+    out.add(Node(names[names.count - 1], if f.optional { Repetition.Optional } else { Repetition.Required }))
+    return out
+}
+
+fun repetitionOf(r: Repetition): Int = match r {
+    Repetition.Required -> 0
+    Repetition.Optional -> 1
+    Repetition.Repeated -> 2
+}
+
+// For a column with a path, the entry and the value each row starts at,
+// and after them the counts of both.
+value Spans(entries: List<Int>, values: List<Int>)
+
+fun spansOf(c: Column): Spans {
+    var entries: List<Int> = []
+    var values: List<Int> = []
+    if c.field.path.count == 0 {
+        return Spans(entries, values)
+    }
+    let maxDef = c.field.maxDef
+    var seen = 0
+    var i = 0
+    while i < c.reps.count {
+        if c.reps[i] == 0 {
+            entries.add(i)
+            values.add(seen)
+        }
+        if c.defs[i] == maxDef {
+            seen += 1
+        }
+        i += 1
+    }
+    entries.add(c.reps.count)
+    values.add(seen)
+    return Spans(entries, values)
+}
+
 // The names from the outermost group to the column.
 fun pathOf(f: Field): List<String> {
-    if f.inMap {
-        let parts = f.name.split(".")
-        return [parts.take(parts.count - 1).join("."), "key_value", parts[parts.count - 1]]
-    }
     if f.groups.count == 0 {
         return [f.name]
     }
@@ -236,14 +254,28 @@ fun physicalOf(kind: ParquetType): Int = match kind {
 }
 
 // Writes the pages of rows `start` until `until` of a column.
-fun chunkOf(c: Column, start: Int, until: Int, codec: Int, out: ByteBuffer): Written {
+fun chunkOf(c: Column, spans: Spans, start: Int, until: Int, codec: Int, out: ByteBuffer): Written {
     let f = c.field
     var present: List<Int> = []
     var levels: List<Int> = []
     var reps: List<Int> = []
     let listDef = if f.optional { 1 } else { 0 }
-    let maxDef = if f.repeated { listDef + 1 + (if f.elementOptional { 1 } else { 0 }) } else { f.maxDef }
-    var k = start
+    let maxDef = if f.path.count > 0 { f.maxDef } else if f.repeated { listDef + 1 + (if f.elementOptional { 1 } else { 0 }) } else { f.maxDef }
+    let maxRep = f.maxRep
+    if f.path.count > 0 {
+        var i = spans.entries[start]
+        var v = spans.values[start]
+        while i < spans.entries[until] {
+            reps.add(c.reps[i])
+            levels.add(c.defs[i])
+            if c.defs[i] == maxDef {
+                present.add(v)
+                v += 1
+            }
+            i += 1
+        }
+    }
+    var k = if f.path.count > 0 { until } else { start }
     while k < until {
         if f.repeated {
             if c.isNullRow(k) {
@@ -289,18 +321,15 @@ fun chunkOf(c: Column, start: Int, until: Int, codec: Int, out: ByteBuffer): Wri
     var rawSize = 0
     var encodings: List<Int> = [0, 3]
     let page = ByteBuffer()
-    if f.repeated {
+    if maxRep > 0 {
         let rl = ByteBuffer()
-        rleRuns(reps, 1, rl)
+        rleRuns(reps, bitWidth(maxRep), rl)
         page.addU32(rl.count)
         page.addBytes(rl.toBytes())
+    }
+    if maxDef > 0 {
         let l = ByteBuffer()
-        rleRuns(levels, 2, l)
-        page.addU32(l.count)
-        page.addBytes(l.toBytes())
-    } else if maxDef > 0 {
-        let l = ByteBuffer()
-        rleRuns(levels, 1, l)
+        rleRuns(levels, bitWidth(maxDef), l)
         page.addU32(l.count)
         page.addBytes(l.toBytes())
     }
