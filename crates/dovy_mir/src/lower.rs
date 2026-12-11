@@ -1510,13 +1510,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
                 _ => f.intrinsic(&def.name),
             }
-        } else if body.root.is_none()
-            && let FuncKind::Trait { trait_, index } = def.kind
+        } else if let FuncKind::Trait { trait_, index } = def.kind
             && let Some((slot, key)) = f.forward_slot(trait_, index)
         {
-            // A required member made for a trait object `Self`: what a
-            // trait object of a trait extending it is called through when
-            // it is passed as this trait (chapter 5.2).
+            // A member made for a trait object `Self`: what a trait object
+            // of a trait extending it is called through when it is passed
+            // as this trait (chapter 5.2). A default too, which the object's
+            // own type may replace.
             f.forward_to_table(slot, key);
         } else if let Some(root) = body.root {
             f.poll();

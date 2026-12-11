@@ -523,8 +523,8 @@ internal fun typeOf(d: Datum): ColumnType = match d {
 }
 
 // One connection's session.
-pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation: Isolation = Isolation.ReadCommitted, pub functions: List<any TableFunction> = []) {
-    internal var txn: Transaction? = null
+pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolation: Isolation = Isolation.ReadCommitted, pub functions: List<any TableFunction> = []) {
+    internal var txn: (any StoreTxn)? = null
     internal var failed = false
     internal var savepoints = List<(String, Mark)>()
     internal let catalog = Catalog([Tables(), Buckets(), Indexes(), Documents()])
@@ -560,15 +560,15 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
     // runs (the wire protocol's `Describe`).
     pub fun describe(statement: Statement): Result<Description, SqlError> {
         let open = txn
-        let t = open ?? db.begin(isolation)
+        let t = open ?? db.beginTxn(isolation)
         let r = describeIn(t, statement)
         if open == null {
-            t.rollback()
+            t.txnRollback()
         }
         return r
     }
 
-    internal fun describeIn(t: Transaction, statement: Statement): Result<Description, SqlError> {
+    internal fun describeIn(t: any StoreTxn, statement: Statement): Result<Description, SqlError> {
         match statement {
             Statement.Query(s) -> {
                 var names = List<(String, String)>()
@@ -696,7 +696,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 if txn != null {
                     return Ok(ResultSet([], [], [], "BEGIN"))
                 }
-                txn = db.begin(level ?? isolation)
+                txn = db.beginTxn(level ?? isolation)
                 failed = false
                 savepoints = []
                 return Ok(ResultSet([], [], [], "BEGIN"))
@@ -705,11 +705,11 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 let t = txn ?? return Ok(ResultSet([], [], [], "COMMIT"))
                 txn = null
                 if failed {
-                    t.rollback()
+                    t.txnRollback()
                     failed = false
                     return Ok(ResultSet([], [], [], "ROLLBACK"))
                 }
-                return match t.commit() {
+                return match t.txnCommit() {
                     Ok(_) -> Ok(ResultSet([], [], [], "COMMIT"))
                     Err(e) -> Err(sqlErr(e))
                 }
@@ -717,7 +717,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             Statement.Rollback -> {
                 let t = txn
                 if t != null {
-                    t.rollback()
+                    t.txnRollback()
                 }
                 txn = null
                 failed = false
@@ -725,7 +725,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             }
             Statement.Savepoint(name) -> {
                 let t = txn ?? return Err(SqlError("SAVEPOINT can only be used in transaction blocks", "25P01"))
-                savepoints.add((name, t.savepoint()))
+                savepoints.add((name, t.txnSavepoint()))
                 return Ok(ResultSet([], [], [], "SAVEPOINT"))
             }
             Statement.RollbackTo(name) -> {
@@ -734,7 +734,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 while i >= 0 {
                     let (n, mark) = savepoints[i]
                     if n == name {
-                        t.rollbackTo(mark)
+                        t.txnRollbackTo(mark)
                         savepoints = savepoints.take(i + 1)
                         failed = false
                         return Ok(ResultSet([], [], [], "ROLLBACK"))
@@ -768,15 +768,15 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             return r
         }
         // Autocommit.
-        let t = db.begin(isolation)
+        let t = db.beginTxn(isolation)
         let r = inTxn(t, statement, params)
         match r {
-            Ok(rs) -> match t.commit() {
+            Ok(rs) -> match t.txnCommit() {
                 Ok(_) -> return Ok(rs)
                 Err(e) -> return Err(sqlErr(e))
             }
             Err(e) -> {
-                t.rollback()
+                t.txnRollback()
                 return Err(e)
             }
         }
@@ -793,7 +793,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
 
     // Runs a table function with its arguments, which may not name
     // columns.
-    internal fun callFunction(t: Transaction, name: String, args: List<Expr>, params: List<Datum>): Result<(List<Column>, List<List<Datum>>), SqlError> {
+    internal fun callFunction(t: any StoreTxn, name: String, args: List<Expr>, params: List<Datum>): Result<(List<Column>, List<List<Datum>>), SqlError> {
         let f = function(name)?
         var values = List<Datum>()
         for a in args {
@@ -807,7 +807,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
     // something else.
     // `insert into collection (doc) values ('{...}')`: each value is a JSON
     // object, stored as a document; an `_id` member is kept as its id.
-    internal fun insertDocuments(t: Transaction, coll: Collection, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
+    internal fun insertDocuments(t: any StoreTxn, coll: Collection, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
         if not (columns.isEmpty or (columns.count == 1 and columns[0] == "doc")) {
             return Err(SqlError("a collection of documents takes one column, doc", "42703"))
         }
@@ -832,7 +832,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         return Ok(ResultSet([], [], [], "INSERT 0 $count"))
     }
 
-    internal fun collectionNamed(t: Transaction, name: String): Result<Collection?, SqlError> {
+    internal fun collectionNamed(t: any StoreTxn, name: String): Result<Collection?, SqlError> {
         let entry = lift(catalog.find(t, name))? ?? return Ok(null)
         if entry.model != "collection" {
             return Ok(null)
@@ -843,14 +843,14 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
 
     // The columns `name` shows to SQL: a table's, or for a collection of
     // documents `id` and `doc`, the document as JSON text.
-    internal fun relationColumns(t: Transaction, name: String): Result<List<Column>, SqlError> {
+    internal fun relationColumns(t: any StoreTxn, name: String): Result<List<Column>, SqlError> {
         if (collectionNamed(t, name)?) != null {
             return Ok(documentColumns())
         }
         return Ok((tableNamed(t, name)?).columns)
     }
 
-    internal fun tableNamed(t: Transaction, name: String): Result<Table, SqlError> {
+    internal fun tableNamed(t: any StoreTxn, name: String): Result<Table, SqlError> {
         let entry = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))
         if entry.model != "table" {
             return Err(SqlError("\"$name\" is not a table", "42809"))
@@ -864,7 +864,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         return Ok(schema.cached(opened.name) ?? opened)
     }
 
-    internal fun indexesOf(t: Transaction, table: String): Result<List<IndexDef>, SqlError> {
+    internal fun indexesOf(t: any StoreTxn, table: String): Result<List<IndexDef>, SqlError> {
         var out = List<IndexDef>()
         let tbl = tableNamed(t, table)?
         for e in lift(catalog.list(t))? {
@@ -888,7 +888,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
     }
 
     // Whether an index on `column` of `table` must be blind.
-    internal fun blindFor(t: Transaction, table: String, column: Column): Result<Bool, SqlError> {
+    internal fun blindFor(t: any StoreTxn, table: String, column: Column): Result<Bool, SqlError> {
         let entry = lift(catalog.find(t, table))?
         return Ok((entry?.encrypted ?? false) or column.sealing != Sealing.Plain)
     }
@@ -903,7 +903,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         return "I/${ix.name}/".bytes().add(part)
     }
 
-    internal fun inTxn(t: Transaction, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
+    internal fun inTxn(t: any StoreTxn, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
         match statement {
             Statement.CreateTable(name, columns, storage, encrypted) -> {
                 _ = lift(catalog.createTable(t, name, columns, storage, encrypted))?
@@ -965,7 +965,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             }
             Statement.LockTable(name, mode, wait) -> {
                 let tbl = tableNamed(t, name)?
-                _ = lift(t.lockTable(tbl.name, mode, wait))?
+                _ = lift(t.txnLockTable(tbl.name, mode, wait, null))?
                 return Ok(ResultSet([], [], [], "LOCK TABLE"))
             }
             Statement.Insert(name, columns, rows) -> return insert(t, name, columns, rows, params)
@@ -1007,7 +1007,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         }
     }
 
-    internal fun insert(t: Transaction, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
+    internal fun insert(t: any StoreTxn, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
         let coll = collectionNamed(t, name)?
         if coll != null {
             return insertDocuments(t, coll, name, columns, rows, params)
@@ -1056,7 +1056,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
 
     // The rows of one table that `filter` may keep, through an index or
     // with the ranges column tables skip chunks by.
-    internal fun candidates(t: Transaction, tbl: Table, tableName: String, alias: String, filter: Expr?, params: List<Datum>): Result<List<Row>, SqlError> {
+    internal fun candidates(t: any StoreTxn, tbl: Table, tableName: String, alias: String, filter: Expr?, params: List<Datum>): Result<List<Row>, SqlError> {
         var conjuncts = List<Expr>()
         if filter != null {
             flatten(filter, &conjuncts)
@@ -1070,7 +1070,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                     if ix.column == col {
                         let low = indexPrefix(ix, value)
                         var out = List<Row>()
-                        for (k, _) in lift(t.scan(low, after(low)))? {
+                        for (k, _) in lift(t.kvScan(low, after(low)))? {
                             let id = k.slice(k.count - 8, k.count).readI64(0, bigEndian = true)
                             let values = lift(tbl.get(t, id))? ?? continue
                             out.add(Row(id, values))
@@ -1089,7 +1089,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         return Ok(rows)
     }
 
-    internal fun update(t: Transaction, name: String, sets: List<(String, Expr)>, filter: Expr?, params: List<Datum>): Result<ResultSet, SqlError> {
+    internal fun update(t: any StoreTxn, name: String, sets: List<(String, Expr)>, filter: Expr?, params: List<Datum>): Result<ResultSet, SqlError> {
         let tbl = tableNamed(t, name)?
         let indexes = indexesOf(t, name)?
         let scope = scopeOf(tbl, name)
@@ -1102,7 +1102,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             if filter != null and not truth(eval(filter, r.values, scope, params)?) {
                 continue
             }
-            _ = lift(t.lockRow("t:${tbl.name}", beKey(r.id), RowLock.NoKeyUpdate))?
+            _ = lift(t.txnLockRow("t:${tbl.name}", beKey(r.id), RowLock.NoKeyUpdate, LockWait.Block, null))?
             // Under the lock, the row as last committed: another
             // transaction may have changed it while this one waited.
             let current = if tbl.storage == Storage.Rows { lift(tbl.get(t, r.id))? ?? continue } else { r.values }
@@ -1123,7 +1123,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         return Ok(ResultSet([], [], [], "UPDATE $count"))
     }
 
-    internal fun delete(t: Transaction, name: String, filter: Expr?, params: List<Datum>): Result<ResultSet, SqlError> {
+    internal fun delete(t: any StoreTxn, name: String, filter: Expr?, params: List<Datum>): Result<ResultSet, SqlError> {
         let tbl = tableNamed(t, name)?
         let indexes = indexesOf(t, name)?
         let scope = scopeOf(tbl, name)
@@ -1132,7 +1132,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
             if filter != null and not truth(eval(filter, r.values, scope, params)?) {
                 continue
             }
-            _ = lift(t.lockRow("t:${tbl.name}", beKey(r.id), RowLock.Update))?
+            _ = lift(t.txnLockRow("t:${tbl.name}", beKey(r.id), RowLock.Update, LockWait.Block, null))?
             if tbl.storage == Storage.Rows {
                 let current = lift(tbl.get(t, r.id))? ?? continue
                 if filter != null and not truth(eval(filter, current, scope, params)?) {
@@ -1157,7 +1157,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
         return Scope(names)
     }
 
-    internal fun query(t: Transaction, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
+    internal fun query(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
         var names = List<(String, String)>()
         var types = List<ColumnType>()
         var rows = List<List<Datum>>()
@@ -1459,7 +1459,7 @@ pub class Session(pub db: Database, pub schema: Schema = Schema(), pub isolation
                 if kept.count >= limit {
                     break
                 }
-                if lift(t.lockRow("t:${tbl.name}", beKey(outIds[i]), lock, s.wait))? {
+                if lift(t.txnLockRow("t:${tbl.name}", beKey(outIds[i]), lock, s.wait, null))? {
                     kept.add(output[i])
                 }
             }

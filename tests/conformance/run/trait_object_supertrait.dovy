@@ -12,6 +12,10 @@ trait Named {
 trait Kv : Named {
     fun get(k: Int): Int
     fun pairs(): List<(Int, String)>
+    // A default the class replaces and the value keeps.
+    fun kind(): String {
+        return "plain"
+    }
 }
 trait Txn : Kv {
     fun commit(): Int
@@ -22,6 +26,7 @@ class T(var n: Int, let label: String) : Txn {
     fun get(k: Int): Int = k + n
     fun pairs(): List<(Int, String)> = [(1, label), (n, "n")]
     fun commit(): Int = n
+    override fun kind(): String = "class"
 }
 value V(let x: Int) : Txn {
     fun name(): String = "v$x"
@@ -30,7 +35,7 @@ value V(let x: Int) : Txn {
     fun pairs(): List<(Int, String)> = []
     fun commit(): Int = x
 }
-fun useKv(kv: any Kv): String = "${kv.get(1)} ${kv.pairs().count} ${kv.name()}"
+fun useKv(kv: any Kv): String = "${kv.get(1)} ${kv.pairs().count} ${kv.name()} ${kv.kind()}"
 fun useNamed(n: any Named): String = n.greet("bob", 2)
 fun main() {
     let ts: List<any Txn> = [T(5, "five"), V(3)]

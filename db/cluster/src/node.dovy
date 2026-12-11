@@ -157,7 +157,7 @@ pub shared class ClusterDatabase(
     internal known: PeerList,
     internal leaders: Leaders,
     internal limit: Duration,
-) : Closeable {
+) : Closeable, Store {
     let applier = TaskScope()
     let ids = TxnIds()
 
@@ -231,6 +231,10 @@ pub shared class ClusterDatabase(
         }
         return Ok(node)
     }
+
+    // As a `Store`, a cluster runs SQL sessions: every transaction is
+    // serializable, whatever level is asked.
+    fun beginTxn(isolation: Isolation): any StoreTxn = begin()
 
     // Start a transaction, run from this node over every range.
     pub fun begin(): ClusterTransaction = ClusterTransaction(self, "${id}-${ids.take()}")

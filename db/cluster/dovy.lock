@@ -7,3 +7,7 @@ source   = "path+/home/user/dovy/db/cluster/../core"
 [[package]]
 name     = "dovydb_documents"
 source   = "path+/home/user/dovy/db/cluster/../documents"
+
+[[package]]
+name     = "dovydb_sql"
+source   = "path+/home/user/dovy/db/cluster/../sql"

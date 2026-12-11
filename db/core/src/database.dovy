@@ -74,7 +74,7 @@ shared class Hooks() {
     internal fun get(): (shared (Transaction) -> Result<Int, DbError>)? = committer
 }
 
-pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null) : Closeable {
+pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null) : Closeable, Store {
     let ids = Counter()
     let hooks = Hooks()
     let scope = TaskScope()
@@ -102,6 +102,8 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     }
 
     // Start a transaction.
+    fun beginTxn(isolation: Isolation): any StoreTxn = begin(isolation)
+
     pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction {
         let id = ids.take()
         _ = ask(Call(Op.Begin, id, isolation, reply = Channel<Answer>(capacity = 1)))
@@ -445,11 +447,33 @@ internal fun serve(db: Db, calls: Channel<Call>) {
 }
 
 // A savepoint of a `Transaction`: its writes and its locks so far.
-pub value Mark(internal writes: Int, internal locks: Int)
+pub value Mark(internal writes: Int, internal locks: Int) {
+    // A savepoint of another kind of transaction, by its own number.
+    pub static fun at(point: Int): Mark = Mark(point, 0)
+
+    pub get point: Int = writes
+}
+
+// What runs SQL: a store that starts transactions, one database or a
+// cluster of them.
+pub trait Store {
+    fun beginTxn(isolation: Isolation): any StoreTxn
+}
+
+// A transaction of a `Store`: its keys, PostgreSQL's row and table locks,
+// savepoints, and its end.
+pub trait StoreTxn : Kv {
+    fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
+    fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError>
+    fun txnSavepoint(): Mark
+    fun txnRollbackTo(mark: Mark)
+    fun txnCommit(): Result<Int, DbError>
+    fun txnRollback()
+}
 
 // A transaction of a `Database`. It is usually used by one fiber, and
 // may be handed to others: each call waits for its own answer.
-pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation) : Kv {
+pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation) : StoreTxn {
     internal fun call(op: Op, key: Bytes = Bytes.empty(), high: Bytes? = null, value: Bytes = Bytes.empty(), point: Int = 0): Answer =
         db.ask(Call(op, id, isolation, key, high, value, point, reply = Channel<Answer>(capacity = 1)))
 
@@ -521,6 +545,22 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
             Ok(b) -> Ok(b)
             Err(e) -> Err(locked(e))
         }
+    }
+
+    fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> = lockRow(table, key, mode, wait, limit)
+
+    fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> = lockTable(table, mode, wait, limit)
+
+    fun txnSavepoint(): Mark = savepoint()
+
+    fun txnRollbackTo(mark: Mark) {
+        rollbackTo(mark)
+    }
+
+    fun txnCommit(): Result<Int, DbError> = commit()
+
+    fun txnRollback() {
+        rollback()
     }
 
     // `savepoint`: what `rollbackTo` returns to.

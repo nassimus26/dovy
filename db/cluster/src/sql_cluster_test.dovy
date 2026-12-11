@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// SQL sessions over the cluster: each node runs its own session on the
+// same tables, which live in ranges across the nodes.
+
+import dovydb.*
+import dovydb_sql.{Session}
+import dovydb_documents
+
+internal fun show(d: Datum): String = match d {
+    Datum.Null -> "null"
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "$v"
+    Datum.S(v) -> v
+    Datum.B(v) -> if v { "t" } else { "f" }
+}
+
+internal fun q(s: Session, sql: String): List<String> = match s.execute(sql) {
+    Ok(rs) -> {
+        var out = List<String>()
+        for r in rs.rows {
+            var parts = List<String>()
+            for v in r {
+                parts.add(show(v))
+            }
+            out.add(parts.join("|"))
+        }
+        out
+    }
+    Err(e) -> ["error ${e.code}"]
+}
+
+internal fun ok(s: Session, sql: String) {
+    match s.execute(sql) {
+        Ok(_) -> {}
+        Err(e) -> fail("$sql: ${e.code} ${e.message}")
+    }
+}
+
+internal fun code(s: Session, sql: String): String = match s.execute(sql) {
+    Ok(_) -> "ok"
+    Err(e) -> e.code
+}
+
+test "SQL sessions on every node share tables spread over the ranges" {
+    let r = ring("sql1")
+    let a = Session(r.dbs[0])
+    let b = Session(r.dbs[1])
+    let c = Session(r.dbs[2])
+    ok(a, "create table customers (id int, name text, city text)")
+    ok(a, "create index customers_city on customers (city)")
+    ok(b, "insert into customers values (1, 'Ada', 'London'), (2, 'Alan', 'London'), (3, 'Grace', 'New York')")
+    ok(c, "create table orders (customer int, amount int) with (storage = columns)")
+    ok(c, "insert into orders values (1, 10), (1, 20), (2, 5), (3, 7)")
+    assert q(a, "select name from customers where city = 'London' order by name") == ["Ada", "Alan"]
+    assert q(b, "select c.name, sum(o.amount) from customers c join orders o on o.customer = c.id group by c.name order by c.name") == ["Ada|30", "Alan|5", "Grace|7"]
+    ok(c, "update customers set city = 'Paris' where id = 2")
+    assert q(a, "select count(*) from customers where city = 'London'") == ["1"]
+    ok(a, "delete from orders where amount < 8")
+    assert q(b, "select count(*), sum(amount) from orders") == ["2|30"]
+    stop(r)
+}
+
+test "transaction blocks and savepoints on the cluster, and a conflict between two nodes" {
+    let r = ring("sql2")
+    let a = Session(r.dbs[0])
+    let b = Session(r.dbs[1])
+    ok(a, "create table t (n int)")
+    ok(a, "begin")
+    ok(a, "insert into t values (1)")
+    ok(a, "savepoint s")
+    ok(a, "insert into t values (2)")
+    ok(a, "rollback to savepoint s")
+    ok(a, "insert into t values (3)")
+    ok(a, "commit")
+    assert q(b, "select n from t order by n") == ["1", "3"]
+    ok(a, "begin")
+    ok(a, "insert into t values (9)")
+    ok(a, "rollback")
+    assert q(b, "select count(*) from t") == ["2"]
+    // Two blocks that read the table and write it: one commits, the
+    // other fails with a serialization failure.
+    ok(a, "begin")
+    ok(b, "begin")
+    assert q(a, "select count(*) from t") == ["2"]
+    assert q(b, "select count(*) from t") == ["2"]
+    ok(a, "insert into t values (10)")
+    ok(b, "insert into t values (20)")
+    let first = code(a, "commit")
+    let second = code(b, "commit")
+    assert [first, second].countWhere({ it == "ok" }) == 1
+    assert [first, second].countWhere({ it == "40001" }) == 1
+    assert q(Session(r.dbs[2]), "select count(*) from t") == ["3"]
+    stop(r)
+}
+
+test "documents through SQL on the cluster" {
+    let r = ring("sql3")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        let catalog = Catalog([Tables(), Buckets(), dovydb_documents.Documents()])
+        _ = dovydb_documents.createCollection(catalog, t, "people")?
+        Ok(Unit)
+    }.must()
+    let a = Session(r.dbs[1])
+    ok(a, "insert into people (doc) values ('{\"_id\": \"ada\", \"name\": \"Ada\", \"age\": 36}'), ('{\"_id\": \"alan\", \"name\": \"Alan\", \"age\": 41}')")
+    let c = Session(r.dbs[2])
+    assert q(c, "select id, doc->>'name' from people where (doc->>'age')::int > 40") == ["alan|Alan"]
+    stop(r)
+}

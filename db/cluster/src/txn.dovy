@@ -20,7 +20,7 @@
 import binary
 import dovydb.*
 
-pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : Kv {
+pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : StoreTxn {
     internal var reads = Map<String, ReadMark>()
     internal var writes = Map<String, Change>()
     // Keys in the order first used, by their hex form.
@@ -31,6 +31,8 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     // Tests only: stop like a coordinator that is lost after the prepares
     // (1) or after the anchor's decision (2).
     internal var crashAfter = 0
+    // Savepoints: the writes and keys as they were.
+    internal var marks = List<(Map<String, Change>, List<String>)>()
 
     // The value of `key`, null when it has none.
     pub fun get(key: Bytes): Result<Bytes?, DbError> {
@@ -128,6 +130,39 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
     }
 
     override fun kvNode(): Int = node.id
+
+    // As a `StoreTxn`, it runs SQL sessions. Every transaction across
+    // ranges is serializable and takes no locks: the rows a statement
+    // locks are rows it read, so a concurrent write to them makes one of
+    // the two commits fail with 40001 instead of waiting.
+    fun txnLockRow(table: String, key: Bytes, mode: RowLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> {
+        return Ok(true)
+    }
+
+    fun txnLockTable(table: String, mode: TableLock, wait: LockWait, limit: Duration?): Result<Bool, DbError> = Ok(true)
+
+    fun txnSavepoint(): Mark {
+        marks.add((writes, order))
+        return Mark.at(marks.count - 1)
+    }
+
+    fun txnRollbackTo(mark: Mark) {
+        let (w, o) = marks[mark.point]
+        writes = w
+        order = o
+        while marks.count > mark.point + 1 {
+            _ = marks.removeLast()
+        }
+    }
+
+    fun txnCommit(): Result<Int, DbError> {
+        commit()?
+        return Ok(0)
+    }
+
+    fun txnRollback() {
+        rollback()
+    }
 
     pub fun rollback() {
         done = true
