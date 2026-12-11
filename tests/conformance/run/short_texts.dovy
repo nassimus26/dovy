@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Short texts are copied, searched and freed by the runtime's short
+// paths: every length around a word's size gives what the long path
+// gives (10.4).
+
+fun digits(n: Int): String {
+    var out = ""
+    for i in 0..<n {
+        out = out + "${i % 10}"
+    }
+    return out
+}
+
+fun copies() {
+    var sum = 0
+    for n in 0..<40 {
+        let text = digits(n)
+        let joined = "<$text|$text>"
+        let ok = joined.byteCount == 2 * n + 3 and joined.startsWith("<$text") and joined.endsWith("$text>")
+        let cut = text.split("5")
+        var back = 0
+        for part in cut {
+            back += part.byteCount
+        }
+        if ok and back + cut.count - 1 == n {
+            sum += 1
+        }
+    }
+    print(sum)
+}
+
+fun finds() {
+    // One byte, at every place of texts of every short length, from
+    // every start.
+    var found = 0
+    var missed = 0
+    for n in 1..<30 {
+        for at in 0..<n {
+            var text = ""
+            for i in 0..<n {
+                text = text + (if i == at { ":" } else { "a" })
+            }
+            for from in 0..<n + 1 {
+                let parts = text.split(":")
+                let first = parts[0].byteCount
+                if first == at {
+                    found += 1
+                }
+                let rest = text.__find(":", from)
+                if (from <= at and rest == at) or (from > at and rest == -1) {
+                    missed += 1
+                }
+            }
+        }
+    }
+    print("$found $missed")
+    print("no colon here".split(":").count)
+    print("a:b::c:".split(":").count)
+    print("x".split("x").count)
+}
+
+fun frees() {
+    var kept: List<List<String>> = []
+    for i in 0..<200 {
+        let line = "item-$i:${i * 7 % 1000}:tail"
+        let fields = line.split(":")
+        if i % 50 == 0 {
+            kept.add(fields)
+        }
+    }
+    var total = 0
+    for fields in kept {
+        total += fields.count + fields[1].byteCount
+    }
+    print(total)
+}
+
+fun main() {
+    copies()
+    finds()
+    frees()
+}
