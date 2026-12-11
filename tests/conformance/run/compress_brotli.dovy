@@ -5,6 +5,9 @@
 // read: English text at quality 11, whose words come from the static
 // dictionary with transforms (upper-casing, suffixes), noise stored in
 // uncompressed meta-blocks, and short repeats; broken streams are refused.
+// Streams written by `encode` come back equal, smaller for repetitive
+// data, and the small ones are the bytes the reference decoder was
+// checked to read.
 
 import compress
 import compress.brotli
@@ -24,6 +27,31 @@ fun main() {
         }
     }
     print(brotli.decode(Bytes.fromHex("3b") ?? fail("hex")).orFail("empty").count)
+    written(text.bytes(), noise, rep)
+}
+
+fun written(text: Bytes, noise: Bytes, rep: Bytes) {
+    var words = ""
+    var k = 0
+    while k < 3000 {
+        words = words + "word${k % 37} and ${k * 7 % 101} "
+        k += 1
+    }
+    var spread = ByteBuffer()
+    var x = 12345
+    while spread.count < 300000 {
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+        spread.add(u8((x >> 16) & 7))
+    }
+    let long = (words + words + words + words).bytes()
+    let inputs: List<Bytes> = [Bytes.empty(), "a".bytes(), text, noise, rep, words.bytes(), spread.toBytes(), long]
+    for d in inputs {
+        let e = brotli.encode(d)
+        let back = brotli.decode(e).orFail("back")
+        print("${d.count} ${e.count < d.count / 2} ${back == d}")
+    }
+    print(brotli.encode("x".repeat(1000).bytes()).hex())
+    print(brotli.encode("hello hello hello hello hello".bytes()).hex())
 }
 
 fun textBr(): Bytes = Bytes.fromHex([
