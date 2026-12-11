@@ -490,13 +490,41 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
                 }
             }
         }
+        var out = List<(Bytes, Bytes)>()
+        var lastKey: Bytes? = null
+        var decided = false
+        // One source with entries, as after a flush or a compaction: its
+        // entries are in order already, so no merge is needed.
+        var only = -1
+        var nonEmpty = 0
+        for (i, src) in sources.indexed() {
+            if src.count > 0 {
+                only = i
+                nonEmpty += 1
+            }
+        }
+        if nonEmpty == 1 {
+            for e in sources[only] {
+                let prev = lastKey
+                if prev == null or compareBytes(prev, e.ikey.key) != 0 {
+                    lastKey = e.ikey.key
+                    decided = false
+                }
+                if decided or e.ikey.ts > ts {
+                    continue
+                }
+                decided = true
+                let v = e.value
+                if v != null {
+                    out.add((e.ikey.key, v))
+                }
+            }
+            return Ok(out)
+        }
         var at = List<Int>()
         for _ in sources {
             at.add(0)
         }
-        var out = List<(Bytes, Bytes)>()
-        var lastKey: Bytes? = null
-        var decided = false
         while true {
             // The smallest entry at the heads of the sources.
             var best = -1
@@ -956,6 +984,11 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
             scans.add((low, high))
         }
         let base = db.scan(low, high, snapshot())?
+        // Nothing of its own to merge and nothing sealed to open: the
+        // engine's rows are the answer as they are.
+        if writes.count == 0 and db.objectKeys.entries.isEmpty {
+            return Ok(base)
+        }
         var own = List<(Bytes, Slot)>()
         if writes.count > 0 {
             for (k, s) in writes.tailMap(low).entries {

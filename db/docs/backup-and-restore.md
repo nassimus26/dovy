@@ -67,7 +67,14 @@ writeClusterIncrement(db.backupSince(base)?, "/backups/orders-inc-1")?
 db.restore(base.plus(readClusterIncrement("/backups/orders-inc-1")?)?)?
 ```
 
-An increment still reads every range at its point, since the ranges keep no record of the keys deleted since a time; only what it stores and sends is smaller. For now a cluster backup is held in memory and written as one file, and a restore runs in transactions of `batch` keys while no one else writes. Archiving of each range's log, for point-in-time recovery of a cluster, comes later.
+An increment still reads every range at its point, since the ranges keep no record of the keys deleted since a time; only what it stores and sends is smaller. For now a cluster backup is held in memory and written as one file, and a restore runs in transactions of `batch` keys while no one else writes. Point-in-time recovery of a cluster: start each node with `archive = dir` and it keeps, in the same local transaction that applies it, a record of every transaction its ranges commit (the transaction, the wall-clock time of its decision, the version it wrote at, its writes on that range), and moves the records into a checksummed file in `dir` every `archiveEvery` (or at once with `db.archiveNow()`). Every replica archives what it applies, so a record is usually in several archives, and `readClusterArchive(dirs)` keeps one copy of each. `base.rolledForward(records, t)` is the cluster as of wall-clock time `t`: the backup with the transactions decided after it and at or before `t`, the newest version of each key standing. Every range of a transaction across ranges records the same decision time, so `t` never splits one.
+
+```dovy
+let records = readClusterArchive(["/archive/node-1", "/archive/node-2", "/archive/node-3"])?
+db.restore(readClusterBackup("/backups/orders-full")?.rolledForward(records, at))?
+```
+
+Recovery is as exact as the nodes' clocks agree: transactions decided within the clocks' skew of `t` may fall on either side.
 
 ---
 

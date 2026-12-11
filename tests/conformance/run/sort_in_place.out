@@ -2,5 +2,6 @@
 [3, 1, 2]
 [3, 2, 1]
 [apple, fig, pear]
+[pear, fig, apple]
 [-1, 0, 2.5]
 0
