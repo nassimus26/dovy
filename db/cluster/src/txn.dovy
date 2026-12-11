@@ -39,7 +39,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
         if own != null {
             return Ok(own.value)
         }
-        let range = node.layout.rangeOf(key)
+        let range = node.layout().rangeOf(key)
         let bytes = node.callLeader(range.id, "dovydb.get", binary.encode(GetRequest(range.id, key)))?
         let reply = binary.decode<GetReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
         if reply.error != "" {
@@ -58,7 +58,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
     // wrote, inserted or deleted a key in it since.
     pub fun scan(start: Bytes, end: Bytes? = null): Result<List<KeyValue>, DbError> {
         var out = List<KeyValue>()
-        for r in node.layout.ranges {
+        for r in node.layout().ranges {
             if not overlaps(r, start, end) {
                 continue
             }
@@ -126,7 +126,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) {
             let w = writes[k]
             let r = reads[k]
             let key = if w != null { w.key } else { (r ?? fail("a key neither read nor written")).key }
-            let id = node.layout.rangeOf(key).id
+            let id = node.layout().rangeOf(key).id
             if not ranges.contains(id) {
                 ranges.add(id)
             }

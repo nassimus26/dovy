@@ -269,3 +269,49 @@ test "a writer into a span a prepared transaction scanned is refused until it de
     assert soon { tryWrite(r.dbs[1], "kiwi", "k") }
     stop(r)
 }
+
+test "a split range keeps its rows, serves both halves, and every node learns the new layout" {
+    let r = ring("split1")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        for k in ["hat", "ink", "jam", "kiwi", "lime", "mango"] {
+            t.put(ck(k), ck("v-$k"))
+        }
+        Ok(Unit)
+    }.must()
+    // Range 2 holds g..n.
+    let newId = r.dbs[1].split(2, ck("k")).must() ?? fail("the split was refused")
+    assert soon { r.dbs.all({ it.layout().range(newId) != null }) }
+    let right = r.dbs[2].layout().range(newId) ?? fail("no new range")
+    assert (right.start.decodeUtf8() ?? "") == "k" and (right.end?.decodeUtf8() ?? "") == "n"
+    assert soon { r.dbs.any({ it.leads(newId) }) }
+    // Every row is still there, read and written through either half.
+    for db in r.dbs {
+        assert cv(db, "hat") == "v-hat" and cv(db, "kiwi") == "v-kiwi"
+    }
+    let db2 = r.dbs[2]
+    _ = db2.transact<Unit> { t ->
+        t.put(ck("ink"), ck("2"))
+        t.put(ck("lime"), ck("2"))
+        Ok(Unit)
+    }.must()
+    assert cv(r.dbs[0], "ink") == "2" and cv(r.dbs[1], "lime") == "2"
+    let keys = r.dbs[0].begin().scan(ck("h"), ck("n")).must().map({ it.key.decodeUtf8() ?? "" })
+    assert keys == ["hat", "ink", "jam", "kiwi", "lime", "mango"]
+    // A split point outside the range is refused.
+    assert r.dbs[0].split(2, ck("z")).must() == null
+    stop(r)
+}
+
+test "a split waits while a transaction holds intents in the part that moves" {
+    let r = quickRing("split2")
+    let t = r.dbs[0].begin()
+    t.put(ck("apple"), ck("a"))
+    t.put(ck("kiwi"), ck("k"))
+    t.crashAfter = 1
+    assert t.commit().ok() == null
+    assert r.dbs[1].split(2, ck("k")).must() == null
+    // Once the lost transaction is resolved, the split goes through.
+    assert soon { (r.dbs[1].split(2, ck("k")).ok() ?? null) != null }
+    stop(r)
+}
