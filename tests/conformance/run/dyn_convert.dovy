@@ -31,6 +31,11 @@ fun main() {
     for x in empty {
         print("never")
     }
+    // A typed default for a `dyn?` value becomes `dyn`.
+    let options: Map<String, dyn> = ["name": "crate"]
+    let name: dyn = options["name"] ?? ""
+    let size: dyn = options["size"] ?? 0
+    print("${name} ${size}")
     let door: dyn = Door("front")
     use opened = door
     print("inside")
