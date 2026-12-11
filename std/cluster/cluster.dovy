@@ -491,6 +491,14 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     pub fun distributed<T>(items: List<T>, partitions: Int = 0, placement: any Placement = any()): Distributed<T> =
         distribute(self, items, partitions, placement)
 
+    /// The lines of each of `files` as a distributed collection, a
+    /// partition each, read on the node that has the file, where the
+    /// stages before the first exchange run too; the later ones run on the
+    /// nodes `placement` picks (29.10). A file whose node is lost fails
+    /// the job.
+    pub fun textFiles(files: List<FileAt>, placement: any Placement = any()): Distributed<String> =
+        linesOf(self, files, placement)
+
     /// What `target` reports of its load, or null when it does not answer.
     pub fun loadOf(target: Node): LoadReport? {
         if target.id == node.id {
