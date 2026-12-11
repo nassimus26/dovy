@@ -2302,7 +2302,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
             callee: Callee::Runtime(rt),
             args: vec![Operand::Addr(out), o, Operand::Addr(room)],
         });
-        self.own(Val::Mem(out), Ty::Str);
+        // Not owned: the text lies in this function's memory, and its
+        // header says that no count is kept, so there is nothing to
+        // release.
         out
     }
 

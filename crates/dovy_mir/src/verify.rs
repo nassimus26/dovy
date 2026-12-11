@@ -1803,8 +1803,6 @@ impl<'a> Prover<'a> {
             | R::Concat4
             | R::FmtI64
             | R::FmtU64
-            | R::FmtI64In
-            | R::FmtU64In
             | R::FmtHex
             | R::FmtF64
             | R::FmtF32
@@ -1813,6 +1811,12 @@ impl<'a> Prover<'a> {
             | R::FmtBool
             | R::FmtChar => {
                 string_out(self, st, vals[0]);
+            }
+            // Text in the caller's own memory: a string nothing owns.
+            R::FmtI64In | R::FmtU64In => {
+                if let Av::Ptr(r, off) = vals[0] {
+                    self.clobber(st, r, off, self.size(MTy::Agg(STRING)));
+                }
             }
             R::FailureText => string_out(self, st, vals[2]),
             R::FromC | R::ArgAt | R::Fs => string_out(self, st, vals[0]),
