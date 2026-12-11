@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Counting what a chain of `map` and `filter` leaves runs as one loop and
+// builds no list, for strings as for numbers (chapter 28.5). Each result
+// is checked against the same chain with its lists built.
+
+fun built(words: List<String>, prefix: String): Int {
+    let upper = words.map { it.upper() }
+    let kept = upper.filter { it.startsWith(prefix) }
+    return kept.count
+}
+
+fun main() {
+    let words = "ka to Kato mi kare su KAli  née Ünder".split(" ")
+    let prefix = "KA"
+    print(words.map { it.upper() }.filter { it.startsWith(prefix) }.count == built(words, prefix))
+    print(words.map { it.upper() }.filter { it.startsWith("KA") }.count)
+    print(words.filter { it.startsWith("ka") }.map { it.upper() }.countWhere { it.endsWith("E") })
+    print(words.filter { it.lower() == it }.count)
+    print(words.map { it }.filter { it.isEmpty }.count)
+    print(words.map { if it.isEmpty { "none" } else { it.trim().upper() } }.filter { it.contains("N") }.count)
+    print(words.map { it.upper() }.map { it.lower() }.filter { it.contains("é") or it.contains("ü") }.count)
+    print(words.filter { it.upper() == "KALI" }.map { it.lower() }.countWhere { it == "kali" })
+    let none: List<String> = []
+    print(none.map { it.trim() }.filter { not it.isEmpty }.count)
+    let xs = [1, 2, 3, 4, 5, 6]
+    print(xs.map { it * 3 }.filter { it % 2 == 0 }.count)
+    // Many rounds: nothing is kept from one element to the next.
+    var total = 0
+    for _ in 0..<200 {
+        total += words.map { it.upper() }.filter { it.startsWith("K") }.count
+    }
+    print(total)
+}
