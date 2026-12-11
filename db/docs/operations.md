@@ -45,7 +45,7 @@ A commit is acknowledged once its log record is synced: on one node, by the node
 
 ## Not built yet
 
-Metrics and traces exported to the observability stack of chapter 24, configuration from files and the environment with `dovydb` keys, a command-line tool for these operations, online changes of `Options`, backups of a whole cluster consistent at one instant, and direct I/O for the log.
+Metrics and traces exported to the observability stack of chapter 24, configuration from files and the environment with `dovydb` keys, a command-line tool for these operations, online changes of `Options`, incremental backups of a cluster, and direct I/O for the log.
 
 ---
 
