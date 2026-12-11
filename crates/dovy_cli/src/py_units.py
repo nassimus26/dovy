@@ -226,6 +226,34 @@ def grows(node):
     return None
 
 
+def default_text(d):
+    """A parameter's default as Dovy source, for the bridge's stubs: a
+    constant, or None when there is no default; anything else is `?`."""
+    if d is None:
+        return None
+    if isinstance(d, ast.Constant):
+        v = d.value
+        if v is None:
+            return "null"
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, (int, float)):
+            return repr(v)
+        if isinstance(v, str):
+            return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("\n", "\\n") + '"'
+    if isinstance(d, ast.UnaryOp) and isinstance(d.op, ast.USub) and isinstance(d.operand, ast.Constant):
+        return "-" + repr(d.operand.value)
+    return "?"
+
+
+def imports_of(path):
+    """The module's top-level imports, as source."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    tree = ast.parse(text, filename=path)
+    return "".join(ast.get_source_segment(text, n) + "\n" for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)))
+
+
 def units_of(path):
     with open(path, encoding="utf-8") as f:
         text = f.read()
@@ -247,9 +275,16 @@ def units_of(path):
                 for m in node.body:
                     if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         facts += [dict(f, text=f"In `{m.name}`: " + f["text"]) for f in function_facts(m, caught) if f["check"] != "nullable_result"]
+            params = []
+            if kind == "function":
+                a = node.args
+                defaults = [None] * (len(a.args) - len(a.defaults)) + a.defaults
+                for arg, d in zip(a.args, defaults):
+                    params.append({"name": arg.arg, "default": default_text(d)})
             units.append({
                 "name": node.name,
                 "kind": kind,
+                "params": params,
                 "start": start,
                 "end": end,
                 "source": source,
@@ -295,7 +330,10 @@ def statements(path):
 
 
 def main():
-    out = [{"file": path, "units": units_of(path), "statements": statements(path)} for path in sys.argv[1:]]
+    out = [
+        {"file": path, "units": units_of(path), "statements": statements(path), "imports": imports_of(path)}
+        for path in sys.argv[1:]
+    ]
     # Uses are kept only for names some unit of these files defines.
     defined = {u["name"] for f in out for u in f["units"]}
     for f in out:

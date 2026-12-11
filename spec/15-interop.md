@@ -155,6 +155,7 @@ Calls into Python run on a dedicated thread holding the interpreter lock, so the
 
 - Implemented:
   - `import py "module"` and `import py "module" as name`. The name is the module as `dyn`, imported when it is first used, and a missing module fails the program with Python's error.
+  - The project's own Python modules live in `python/` beside `src/`: the program finds them first, from the project when it is built for development and from `lib/python` beside the executable, where a release build ships them with the packages of `[python-dependencies]`.
   - Member access, calls, indexing and operators on Python objects, forwarded through `dyn` (2.15). Code that imports Python gets no `dyn` warning, because its values are dynamic by design.
     - Operators `+ - * / %` and comparisons are applied by Python when either side is a Python object.
     - Named arguments are passed as keyword arguments.
