@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// files.py translated: a `Path` is a `String` joined with `fs.join`;
+// `mkdir(parents=True, exist_ok=True)` is `createDir(parents = true)`;
+// `write_text`, `open("a")` and `read_text` are `writeText`,
+// `appendText` and `readText` (or `readLines`), each a `Result` whose
+// `IoError` kind replaces the exception classes, so `FileNotFoundError`
+// is `IoErrorKind.NotFound`; `iterdir` is `list`, `stat().st_size` is
+// `size`, `rename`, `unlink` and `rmdir` are `rename`, `remove` and
+// `removeDir`; `suffix` and `stem` come from the name's last dot.
+
+import fs
+import fs.{IoErrorKind}
+import compat.py
+
+fun names(dir: String): List<String> = (fs.list(dir).ok() ?? []).sorted()
+
+fun main() {
+    let root = "files-pair.tmp"
+    let notes = fs.join(root, "notes")
+    fs.createDir(notes, parents = true).orFail("cannot make ${notes}")
+    let todo = fs.join(notes, "todo.txt")
+    fs.writeText(todo, "buy ink\n").orFail("cannot write ${todo}")
+    fs.appendText(todo, "fix pen\n").orFail("cannot append to ${todo}")
+    fs.appendText(todo, "send mail\n").orFail("cannot append to ${todo}")
+    for (i, line) in (fs.readLines(todo).ok() ?? []).indexed() {
+        print("${i + 1} ${line}")
+    }
+    fs.writeText(fs.join(notes, "done.txt"), "nothing yet\n").orFail("cannot write done.txt")
+    print("${py.repr(names(notes))} ${fs.size(todo).ok() ?? -1} ${py.repr(fs.exists(todo))}")
+    match fs.readText(fs.join(notes, "missing.txt")) {
+        Ok(_) -> print("found")
+        Err(e) -> if e.kind == IoErrorKind.NotFound { print("missing.txt not found") } else { print(e.message) }
+    }
+    fs.rename(todo, fs.join(notes, "later.txt")).orFail("cannot rename ${todo}")
+    let name = "todo.txt"
+    let (stem, dot, ext) = py.rpartition(name, ".")
+    print("${py.repr(names(notes))} ${py.repr(fs.exists(todo))} ${dot}${ext} ${stem}")
+    for n in names(notes) {
+        fs.remove(fs.join(notes, n)).orFail("cannot remove ${n}")
+    }
+    fs.removeDir(notes).orFail("cannot remove ${notes}")
+    fs.removeDir(root).orFail("cannot remove ${root}")
+    print(py.repr(fs.exists(root)))
+}

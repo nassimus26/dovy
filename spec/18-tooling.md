@@ -164,6 +164,14 @@ import openapi "api/payments.yaml" as pay    // a typed HTTP client, or controll
 import sql "migrations/"                     // the schema used to check queries
 ```
 
+`import openapi "file" as name` reads an OpenAPI 3.0 or 3.1 document, in JSON or YAML, found next to the importing file or under the project. The package it binds holds:
+
+- each schema of `components.schemas` as a value (a class when it refers to itself), an enum when it is a string enum whose values are variant names, or a one-field value for any other type; objects written inline get names from where they are (`NewTodoOwner`). Properties keep their names on the wire through `@Name` and get Dovy names (`due_at` is `dueAt`); a property that is not required is `T? = null`, and a one-property object is `@AsObject`, so JSON writes it as the document does;
+- `Api`, an `@HttpClient` trait with a method per operation, named by its `operationId`, so `ApiClient(base)` calls the service. A 404 response makes the result nullable;
+- `ApiService`, the same operations as a server answers them (`web.Created<T>` for a 201, `Unit` for a 204, a `Result` with `web.HttpStatus` when the document lists error responses), and `ApiController<S: ApiService>(service)`, a controller serving the document's routes by calling it.
+
+Status: `import openapi` is implemented (`run/openapi_import.dovy`). Not read yet: `allOf` of several schemas, `oneOf` of several, constraints (`minLength`, `pattern`, ...) as 24.1 annotations, cookie parameters, bodies other than JSON, and YAML anchors. `import proto` and `import sql` are not implemented.
+
 ## 18.9 Profiling
 
 `dovy profile cpu`, `memory`, `locks` and `tasks` run a program under a profiler, or attach to a running one by process id. Every program carries an always-on flight recorder, recordings export to pprof and OTLP, and production recordings feed profile-guided optimization. The full requirements are in [20.9](20-debugging.md#209-profiling).

@@ -386,7 +386,7 @@ fn foreign_import(
         python_import(cx, file, f, range);
         return;
     }
-    if f.lang != "c" {
+    if f.lang != "c" && f.lang != "openapi" {
         let what = match f.lang.as_str() {
             "java" => "Java",
             "js" => "JavaScript",
@@ -397,7 +397,7 @@ fn foreign_import(
                     file,
                     range,
                     format!("Dovy does not import from `{}`", f.lang),
-                    Some("the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15)".into()),
+                    Some("the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15), and schemas are imported with `openapi` (chapter 18.8)".into()),
                 );
                 return;
             }
@@ -411,7 +411,7 @@ fn foreign_import(
             file,
             f.target_range,
             format!("`{}` does not give a name to import it as", f.target),
-            Some("name it: `import c \"...\" as name`".into()),
+            Some(format!("name it: `import {} \"...\" as name`", f.lang)),
         );
         return;
     }
@@ -422,7 +422,11 @@ fn foreign_import(
                 cx.pkgs.foreign.insert(
                     pkg,
                     Foreign {
-                        shown: format!("the C header \"{}\"", f.target),
+                        shown: if f.lang == "c" {
+                            format!("the C header \"{}\"", f.target)
+                        } else {
+                            format!("the OpenAPI document \"{}\"", f.target)
+                        },
                         unbound: unbound(&text.unwrap_or_default()),
                     },
                 );
@@ -436,6 +440,12 @@ fn foreign_import(
                 public,
             })
         }
+        None if f.lang == "openapi" => cx.error(
+            file,
+            f.target_range,
+            format!("the OpenAPI document `{}` was not read", f.target),
+            Some("`import openapi` is compiled by the `dovy` command, which reads the document".into()),
+        ),
         None => cx.error(
             file,
             f.target_range,

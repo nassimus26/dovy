@@ -372,7 +372,9 @@ unsafe fn destroy_one(block: *mut u8, list: Option<*mut cycles::Blocks>, mut poo
         let info = (*h).info;
         if !info.is_null() {
             if let Some(close) = (*info).close {
+                fiber::shield(1);
                 close(h);
+                fiber::shield(-1);
                 effect_gone();
                 // `close` may park the fiber (on a lock, on I/O), and it may
                 // resume on another carrier: free into that carrier's pool,

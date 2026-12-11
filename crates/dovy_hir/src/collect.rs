@@ -468,12 +468,16 @@ impl Cx {
             }
             t = match self.hir.inner(t) {
                 Some(i) => i,
+                // A list's or a set's element, a map's value.
                 None => {
                     let (adt, args) = self.hir.adt_of(t)?;
-                    if Some(adt) != self.hir.list {
+                    if Some(adt) == self.hir.list || Some(adt) == self.hir.set {
+                        *args.first()?
+                    } else if Some(adt) == self.hir.map {
+                        *args.get(1)?
+                    } else {
                         return None;
                     }
-                    *args.first()?
                 }
             };
         }

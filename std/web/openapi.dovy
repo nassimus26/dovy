@@ -1,0 +1,273 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// OpenAPI 3.1 documents of controllers (chapter 24.5). A `@Controller`
+// class gets a generated `openApi()` method describing its routes, and its
+// router serves the document at `/openapi.json`. The schemas come from
+// the types by compile-time reflection, as JSON writes them (24.2):
+// field names after `@Name` and `@Naming`, `@Skip` fields left out, a
+// value of one field as that field, `T?` as the `T` or `null`, and the
+// constraints of 24.1 (`@Range`, `@Length`, `@Pattern`, `@Email`, `@Url`,
+// `@NotBlank`) as JSON Schema keywords. A named object type is described
+// once, under `components.schemas`, and referred to by `$ref`.
+
+import json
+import json.{JsonValue, JsonMember}
+import http.{Response}
+
+// A document being built: its operations by path, and the object types
+// they use.
+pub class OpenApi(pub title: String, pub version: String = "1.0.0") {
+    internal var paths = List<PathItem>()
+    internal var schemas = List<JsonMember>()
+    internal var described = Set<String>()
+    internal var ids = Set<String>()
+
+    // Add an operation: `method` on `path`, with its parameters, request
+    // body, and responses.
+    // An `id` taken by another operation gets a number, as ids are unique
+    // in a document.
+    pub fun operation(method: String, path: String, id: String, parameters: List<JsonValue>, body: JsonValue?, responses: List<JsonMember>) {
+        var unique = id
+        var n = 2
+        while ids.contains(unique) {
+            unique = "$id$n"
+            n += 1
+        }
+        ids.add(unique)
+        var op = [JsonMember("operationId", JsonValue.Str(unique))]
+        if not parameters.isEmpty {
+            op.add(JsonMember("parameters", JsonValue.Array(parameters)))
+        }
+        if body != null {
+            op.add(JsonMember("requestBody", body))
+        }
+        op.add(JsonMember("responses", JsonValue.Object(responses)))
+        let entry = JsonMember(method.lower(), JsonValue.Object(op))
+        for i in 0..<paths.count {
+            if paths[i].path == path {
+                var ops = paths[i].operations
+                ops.add(entry)
+                paths[i] = PathItem(path, ops)
+                return
+            }
+        }
+        paths.add(PathItem(path, [entry]))
+    }
+
+    // Whether the object type `name` is described yet; marks it as being
+    // described, so a type that contains itself refers to itself.
+    internal fun claim(name: String): Bool {
+        if described.contains(name) {
+            return false
+        }
+        described.add(name)
+        return true
+    }
+
+    internal fun define(name: String, schema: JsonValue) {
+        schemas.add(JsonMember(name, schema))
+    }
+
+    // The document as a JSON tree.
+    pub fun document(): JsonValue {
+        var root = [
+            JsonMember("openapi", JsonValue.Str("3.1.0")),
+            JsonMember("info", JsonValue.Object([JsonMember("title", JsonValue.Str(title)), JsonMember("version", JsonValue.Str(version))])),
+            JsonMember("paths", JsonValue.Object(paths.map({ JsonMember(it.path, JsonValue.Object(it.operations)) }))),
+        ]
+        if not schemas.isEmpty {
+            root.add(JsonMember("components", JsonValue.Object([JsonMember("schemas", JsonValue.Object(schemas))])))
+        }
+        return JsonValue.Object(root)
+    }
+
+    // The document as JSON text.
+    pub fun text(): String = json.encode(document())
+}
+
+internal value PathItem(path: String, operations: List<JsonMember>)
+
+// The document served at `/openapi.json`.
+pub fun openApiResponse(doc: OpenApi): Response = Response.jsonText(doc.text())
+
+// A parameter of an operation: in the path, the query or a header.
+pub fun openApiParameter<T>(doc: OpenApi, name: String, at: String, required: Bool): JsonValue = JsonValue.Object([
+    JsonMember("name", JsonValue.Str(name)),
+    JsonMember("in", JsonValue.Str(at)),
+    JsonMember("required", JsonValue.Bool(required)),
+    JsonMember("schema", schemaOf<T>(doc)),
+])
+
+// A request body of JSON.
+pub fun openApiBody<T>(doc: OpenApi): JsonValue = JsonValue.Object([
+    JsonMember("required", JsonValue.Bool(true)),
+    JsonMember("content", JsonValue.Object([JsonMember("application/json", JsonValue.Object([JsonMember("schema", schemaOf<T>(doc))]))])),
+])
+
+// A response with status `status`, and a body of a `T` in JSON or as text.
+pub fun openApiResponseOf<T>(doc: OpenApi, status: String, description: String): JsonMember {
+    comptime if T.name == "String" {
+        return JsonMember(status, described(description, "text/plain", schemaOf<T>(doc)))
+    } else {
+        return JsonMember(status, described(description, "application/json", schemaOf<T>(doc)))
+    }
+}
+
+// A response without a body, or with one this document does not describe.
+pub fun openApiEmpty(status: String, description: String): JsonMember =
+    JsonMember(status, JsonValue.Object([JsonMember("description", JsonValue.Str(description))]))
+
+fun described(description: String, media: String, schema: JsonValue): JsonValue = JsonValue.Object([
+    JsonMember("description", JsonValue.Str(description)),
+    JsonMember("content", JsonValue.Object([JsonMember(media, JsonValue.Object([JsonMember("schema", schema)]))])),
+])
+
+fun typed(name: String, format: String = ""): JsonValue {
+    var ms = [JsonMember("type", JsonValue.Str(name))]
+    if format != "" {
+        ms.add(JsonMember("format", JsonValue.Str(format)))
+    }
+    return JsonValue.Object(ms)
+}
+
+fun integer(format: String, min: Int, max: Int): JsonValue = JsonValue.Object([
+    JsonMember("type", JsonValue.Str("integer")),
+    JsonMember("format", JsonValue.Str(format)),
+    JsonMember("minimum", JsonValue.Integer(min)),
+    JsonMember("maximum", JsonValue.Integer(max)),
+])
+
+// The JSON Schema of a `T`, as JSON writes it; object types go to the
+// document's components and are referred to.
+pub fun schemaOf<T>(doc: OpenApi): JsonValue {
+    comptime if T.name == "JsonValue" {
+        return JsonValue.Object([])
+    } else if T.kind == Nullable {
+        let inner = schemaOf<T.inner>(doc)
+        return JsonValue.Object([JsonMember("anyOf", JsonValue.Array([inner, typed("null")]))])
+    } else if T.kind == Primitive {
+        comptime if T.name == "Int" or T.name == "i64" {
+            return typed("integer", "int64")
+        } else if T.name == "i32" {
+            return typed("integer", "int32")
+        } else if T.name == "i16" {
+            return integer("int32", -32768, 32767)
+        } else if T.name == "i8" {
+            return integer("int32", -128, 127)
+        } else if T.name == "u32" {
+            return integer("int64", 0, 4294967295)
+        } else if T.name == "u16" {
+            return integer("int32", 0, 65535)
+        } else if T.name == "u8" {
+            return integer("int32", 0, 255)
+        } else if T.name == "f64" {
+            return typed("number", "double")
+        } else if T.name == "f32" {
+            return typed("number", "float")
+        } else if T.name == "Bool" {
+            return typed("boolean")
+        } else if T.name == "Char" {
+            return JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("minLength", JsonValue.Integer(1)), JsonMember("maxLength", JsonValue.Integer(1))])
+        } else {
+            return typed("string")
+        }
+    } else if T.name == "String" {
+        return typed("string")
+    } else if T.name == "List" {
+        return JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("items", schemaOf<T.inner>(doc))])
+    } else if T.name == "Set" {
+        return JsonValue.Object([JsonMember("type", JsonValue.Str("array")), JsonMember("uniqueItems", JsonValue.Bool(true)), JsonMember("items", schemaOf<T.inner>(doc))])
+    } else if T.name == "Map" {
+        return JsonValue.Object([JsonMember("type", JsonValue.Str("object")), JsonMember("additionalProperties", schemaOf<T.inner>(doc))])
+    } else if T.kind == Enum {
+        var names = List<JsonValue>()
+        comptime for variant in T.variants {
+            comptime if not variant.hasFields {
+                names.add(JsonValue.Str(variant.name))
+            }
+        }
+        return JsonValue.Object([JsonMember("type", JsonValue.Str("string")), JsonMember("enum", JsonValue.Array(names))])
+    } else if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
+        // Written as its one field.
+        comptime for f in T.fields {
+            return constrained<f.type>(doc, schemaOf<f.type>(doc), f.annotation<Range>()?.min, f.annotation<Range>()?.max, f.annotation<Length>()?.min, f.annotation<Length>()?.max)
+        }
+        return JsonValue.Object([])
+    } else if T.kind == Value or T.kind == Class {
+        let ref = JsonValue.Object([JsonMember("\$ref", JsonValue.Str("#/components/schemas/${T.name}"))])
+        if not doc.claim(T.name) {
+            return ref
+        }
+        var properties = List<JsonMember>()
+        var required = List<JsonValue>()
+        comptime for f in T.fields {
+            comptime if f.annotation<Skip>() == null {
+                let key = json.fieldName<T>(f.annotation<Name>()?.name ?? f.name)
+                var s = constrained<f.type>(doc, schemaOf<f.type>(doc), f.annotation<Range>()?.min, f.annotation<Range>()?.max, f.annotation<Length>()?.min, f.annotation<Length>()?.max)
+                comptime if f.annotation<Pattern>() != null {
+                    s = withMember(s, "pattern", JsonValue.Str(f.annotation<Pattern>()?.regex ?? ""))
+                }
+                comptime if f.annotation<Email>() != null {
+                    s = withMember(s, "format", JsonValue.Str("email"))
+                }
+                comptime if f.annotation<Url>() != null {
+                    s = withMember(s, "format", JsonValue.Str("uri"))
+                }
+                comptime if f.annotation<NotBlank>() != null {
+                    s = withMember(s, "pattern", JsonValue.Str("\\S"))
+                }
+                properties.add(JsonMember(key, s))
+                comptime if not f.hasDefault and f.type.kind != Nullable {
+                    required.add(JsonValue.Str(key))
+                }
+            }
+        }
+        var ms = [JsonMember("type", JsonValue.Str("object")), JsonMember("properties", JsonValue.Object(properties))]
+        if not required.isEmpty {
+            ms.add(JsonMember("required", JsonValue.Array(required)))
+        }
+        doc.define(T.name, JsonValue.Object(ms))
+        return ref
+    } else {
+        // Described only as JSON of any shape.
+        return JsonValue.Object([])
+    }
+}
+
+// `s` with the bounds of `@Range` and `@Length` that apply to a `T`.
+fun constrained<T>(doc: OpenApi, s: JsonValue, min: Int?, max: Int?, minLength: Int?, maxLength: Int?): JsonValue {
+    var out = s
+    if min != null {
+        out = withMember(out, "minimum", JsonValue.Integer(min))
+    }
+    if max != null {
+        out = withMember(out, "maximum", JsonValue.Integer(max))
+    }
+    comptime if T.name == "List" or T.name == "Set" {
+        if minLength != null {
+            out = withMember(out, "minItems", JsonValue.Integer(minLength))
+        }
+        if maxLength != null {
+            out = withMember(out, "maxItems", JsonValue.Integer(maxLength))
+        }
+    } else {
+        if minLength != null {
+            out = withMember(out, "minLength", JsonValue.Integer(minLength))
+        }
+        if maxLength != null {
+            out = withMember(out, "maxLength", JsonValue.Integer(maxLength))
+        }
+    }
+    return out
+}
+
+// An object schema with member `key` set to `value`.
+fun withMember(s: JsonValue, key: String, value: JsonValue): JsonValue = match s {
+    JsonValue.Object(members) -> {
+        var ms = members.filter({ it.key != key })
+        ms.add(JsonMember(key, value))
+        JsonValue.Object(ms)
+    }
+    else -> s
+}

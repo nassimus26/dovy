@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `parMap` and `race` across machines (chapter 29.4): `on.parMap(items,
+// placement) { item -> ... }` runs the block for each item as a remote
+// task on the node the placement picks, all at once, and gives the values
+// in order; `on.race(nodes) { ... }` runs the block on every node and
+// gives the first value back, cancelling the others where they run.
+import cluster
+import cluster.{Cluster, Node, RemoteErrorKind, Simulation}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun square(n: Int): Int = n * n
+
+fun hereId(): String = cluster.here()?.node?.id ?? "?"
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let c = sim.at(2) ?? fail("c")
+    mapping(a)
+    racing(a, b, c)
+    sim.close()
+}
+
+fun mapping(a: Cluster) {
+    // Each item on a node of its own, round the members; values in order.
+    let offset = 100
+    let squares = a.parMap([1, 2, 3, 4, 5, 6], cluster.any()) { n -> square(n) + offset }
+    print(squares.ok() ?? List<Int>())
+    let placed = a.parMap(["x", "y", "z"], cluster.any()) { s -> hereId() }
+    let places = placed.ok() ?? List<String>()
+    print(Set.of(places).count)
+    // The first error in the items' order is the call's.
+    let failed = a.parMap([1, 2, 3], cluster.any()) { n -> if n >= 2 { fail("bad $n") } else { n } }
+    match failed {
+        Ok(_) -> print("no error?")
+        Err(e) -> print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+    }
+    let none = a.parMap(List<Int>(), cluster.any()) { n -> n }
+    print(none.ok() ?? [-1])
+}
+
+fun racing(a: Cluster, b: Cluster, c: Cluster) {
+    // The fastest node wins; the others are cancelled where they run.
+    let nodes = [b.node, c.node]
+    let winner = a.race(nodes) {
+        let me = hereId()
+        if me == nodes[0].id {
+            sleep(Duration(20000000))
+        } else {
+            sleep(Duration(2000000000))
+        }
+        me
+    }
+    print((winner.ok() ?? "") == b.node.id)
+    sleep(Duration(100000000))
+    print(c.remoteTasks())
+    // An error wins only when every node gives one.
+    let survivor = a.race(nodes) {
+        if hereId() == nodes[0].id { fail("down") } else { "up" }
+    }
+    print(survivor.ok() ?? "none")
+    let lost = a.race<String>(nodes) { fail("all down") }
+    match lost {
+        Ok(_) -> print("won?")
+        Err(e) -> print("${e.kind == RemoteErrorKind.Failed} ${e.detail}")
+    }
+}

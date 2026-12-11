@@ -4864,7 +4864,7 @@ impl<'a> BodyCk<'a> {
         {
             return self.dyn_call(recv, &name, args, range);
         }
-        if (name == "run" || name == "spawn")
+        if matches!(name.as_str(), "run" | "spawn" | "parMap" | "race")
             && self.is_cluster(rt)
             && let Some((adt, _)) = self.cx.hir.adt_of(rt)
             && let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get(&name).copied()

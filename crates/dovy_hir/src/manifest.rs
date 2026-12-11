@@ -116,10 +116,18 @@ fn shape_of(hir: &mut Hir, ty: Ty, shapes: &mut BTreeMap<String, String>) {
                 format!("enum({})", variants.join(", "))
             } else {
                 let ctor = hir.funcs[def.ctor.0 as usize].params.clone();
+                // The fields a build keeps without knowing them travel as
+                // the others' ids, not as a field of their own.
+                let kept: Vec<bool> = def
+                    .fields
+                    .iter()
+                    .map(|f| hir.adt_of(f.ty).is_none_or(|(a, _)| hir.adts[a.0 as usize].name != "UnknownFields"))
+                    .collect();
                 let fs: Vec<String> = def
                     .fields
                     .iter()
                     .enumerate()
+                    .filter(|(i, _)| kept[*i])
                     .map(|(i, f)| {
                         let tag = field_id(hir, id, i).map(|n| format!("#{n}")).unwrap_or_default();
                         let default = ctor.iter().any(|p| p.name == f.name && p.default.is_some());

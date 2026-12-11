@@ -444,10 +444,26 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // Starts `body` on `target` and lets it run (29.4): a remote task owned
     // by `TaskScope.current`, cancelled where it runs when the scope closes,
     // whose failure counts as a failure of a task of the scope. The block
-    // is compiled as for `run`.
-    pub fun spawn(target: Node, body: () -> Unit): Unit {
+    // is compiled as for `run`. The `RemoteTask` it gives tells the task's
+    // state, as far as this node can know it.
+    pub fun spawn(target: Node, body: () -> Unit): RemoteTask {
         fail("a remote task is compiled where it is started")
     }
+
+    /// Runs `body` on each item, each as a remote task on the node
+    /// `placement` picks for it, all at once, and gives the values in the
+    /// items' order (29.4, the distributed form of `parMap`). The block is
+    /// compiled as for `run`, and its item crosses machines too. The first
+    /// error, in the items' order, is the call's, once every task ended.
+    pub fun parMap<T, R>(items: List<T>, placement: any Placement, body: (T) -> R): Result<List<R>, RemoteError> =
+        Err(RemoteError(RemoteErrorKind.Rejected, null, "a remote task is compiled where it is called"))
+
+    /// Runs `body` on every node of `nodes` at once and gives the first
+    /// value to come back; the other tasks are cancelled where they run
+    /// and settled before the call returns (29.4, the distributed form of
+    /// `race`). An error wins only when every node gives one: the last.
+    pub fun race<T>(nodes: List<Node>, body: () -> T): Result<T, RemoteError> =
+        Err(RemoteError(RemoteErrorKind.Rejected, null, "a remote task is compiled where it is called"))
 
     // The live node, with `label` if one is given, running the fewest
     // remote tasks; ties go to the first by id. This node counts too.
@@ -570,12 +586,17 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // settled (29.4): "acknowledged" once its node says it stopped, or
     // "lease expired" once its lease ran out unrenewed, after which its
     // node has stopped it. Its renewals stop at once.
-    internal fun settle(target: Node, token: String): String {
+    internal fun settle(target: Node, token: String, seen: RemoteTask? = null): String {
         let first = leasesOut[token] ?? return "acknowledged"
         leasesOut[token] = LeaseOut(first.node, first.renewed, true)
         cancelRemote(target, token)
         while not state.isClosed() {
             let out = leasesOut[token] ?? return "acknowledged"
+            if seen != null and (stateOf(target) ?? MemberState.Lost) == MemberState.Lost {
+                // Lost before it answered: whether it stopped is known only
+                // once the lease runs out.
+                seen.mark(RemoteTaskState.CompletionUnknown)
+            }
             let asked = call(target, "cluster.taskState", token.bytes(), config.probeTimeout)
             if (asked.ok()?.decodeUtf8() ?? "") == "done" {
                 _ = leasesOut.remove(token)
