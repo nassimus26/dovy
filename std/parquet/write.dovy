@@ -6,6 +6,8 @@
 // of version 1 per column, values PLAIN or RLE_DICTIONARY, definition
 // levels RLE.
 
+import compress
+
 // The file of a table. Every column must have as many rows as the first.
 pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGroupRows: Int = 65536): Bytes {
     let rows = table.rowCount
@@ -18,6 +20,7 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
     let codec = match compression {
         Compression.Uncompressed -> 0
         Compression.Snappy -> 1
+        Compression.Gzip -> 2
     }
     let out = ByteBuffer()
     out.addText("PAR1")
@@ -265,7 +268,7 @@ fun chunkOf(c: Column, start: Int, until: Int, codec: Int, out: ByteBuffer): Wri
     return Written(first, dataOffset, dictionaryOffset, size, rawSize, encodings)
 }
 
-fun compressed(raw: Bytes, codec: Int): Bytes = if codec == 1 { snappyEncode(raw) } else { raw }
+fun compressed(raw: Bytes, codec: Int): Bytes = if codec == 1 { snappyEncode(raw) } else if codec == 2 { compress.gzip(raw) } else { raw }
 
 // Runs of equal values of the hybrid encoding.
 fun rleRuns(values: List<Int>, width: Int, out: ByteBuffer) {
