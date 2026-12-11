@@ -10,6 +10,8 @@ import cluster.{JobErrorKind, Simulation}
 
 value Sale(country: String, product: String, amount: Int)
 
+value Product(id: String, price: Int)
+
 fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
 
 fun hereId(): String = cluster.here()?.node?.id ?? "?"
@@ -45,6 +47,18 @@ fun main() {
     print(a.distributed(List<Int>()).reduce { x, y -> x + y }.ok())
     let repeat = 2
     print(d.flatMap { s -> [s.product, "$repeat"] }.count().ok() ?? -1)
+
+    // Sorted across partitions, ties in partition order.
+    print(d.sortBy { it.amount % 5 }.map { it.amount }.collect().ok() ?? [])
+    let byCountry = d.sortBy { it.country }.map { "${it.country}${it.amount}" }.collect()
+    print(byCountry.ok() ?? [])
+
+    // Joined by key: every pair with equal keys, in the left side's order.
+    let products = a.distributed([Product("tea", 2), Product("cake", 4), Product("bread", 1)], partitions = 2)
+    let priced = d.keyBy { it.product }.join(products.keyBy { it.id })
+        .map { j -> "${j.key}:${j.left.amount * j.right.price}" }
+        .collect()
+    print(priced.ok() ?? [])
 
     // Partitions run on every node.
     let places = d.map { s -> hereId() }.collect().ok() ?? []

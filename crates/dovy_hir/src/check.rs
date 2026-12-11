@@ -4983,12 +4983,19 @@ impl<'a> BodyCk<'a> {
         {
             return self.remote_task(recv, f, name_range, args, range, expect);
         }
-        if matches!(name.as_str(), "map" | "filter" | "flatMap" | "groupBy" | "reduce")
+        if matches!(name.as_str(), "map" | "filter" | "flatMap" | "groupBy" | "reduce" | "sortBy" | "keyBy")
             && self.is_distributed(rt)
             && let Some((adt, _)) = self.cx.hir.adt_of(rt)
             && let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get(&name).copied()
         {
             return self.distributed_stage(recv, f, &name, name_range, args, range, expect);
+        }
+        if name == "join"
+            && self.is_cluster_adt(rt, "KeyedDistributed")
+            && let Some((adt, _)) = self.cx.hir.adt_of(rt)
+            && let Some(Member::Method(f)) = self.cx.members[adt.0 as usize].get(&name).copied()
+        {
+            return self.distributed_terminal(recv, f, &name, args, range, expect);
         }
         if matches!(name.as_str(), "collect" | "count")
             && self.is_distributed(rt)

@@ -511,9 +511,21 @@ impl BodyCk<'_> {
 
     /// Whether `ty` is the cluster's `Distributed<T>`.
     pub(super) fn is_distributed(&self, ty: Ty) -> bool {
-        let Some(pkg) = self.cx.pkgs.names.iter().position(|n| n == "std.cluster") else { return false };
-        let Some(Item::Adt(c)) = self.cx.pkgs.items[pkg].get("Distributed").copied() else { return false };
+        self.is_cluster_adt(ty, "Distributed")
+    }
+
+    /// Whether `ty` is the type `name` of the `cluster` package.
+    pub(super) fn is_cluster_adt(&self, ty: Ty, name: &str) -> bool {
+        let Some(c) = self.cluster_adt(name) else { return false };
         self.cx.hir.adt_of(ty).is_some_and(|(a, _)| a == c)
+    }
+
+    fn cluster_adt(&self, name: &str) -> Option<crate::AdtId> {
+        let pkg = self.cx.pkgs.names.iter().position(|n| n == "std.cluster")?;
+        match self.cx.pkgs.items[pkg].get(name).copied() {
+            Some(Item::Adt(c)) => Some(c),
+            _ => None,
+        }
     }
 
     /// `d.collect()` and `d.count()` of a distributed collection: calls of
@@ -537,16 +549,31 @@ impl BodyCk<'_> {
             return self.error_expr(range);
         };
         let pkg = self.cx.pkgs.names.iter().position(|n| n == "std.cluster");
-        let name = if method == "count" { "countRemote" } else { "collectRemote" };
+        let name = match method {
+            "count" => "countRemote",
+            "join" => "joinRemote",
+            _ => "collectRemote",
+        };
         let Some(Item::Func(func)) = pkg.and_then(|p| self.cx.pkgs.items[p].get(name).copied()) else {
             return self.error_expr(range);
         };
         let ty = self.ty(call);
-        let args = vec![(0, recv)];
-        let kind = match self.expand(func, &[elem], range) {
+        let mut args = vec![(0, recv)];
+        let mut targs = vec![elem];
+        // `left.join(right)` on `KeyedDistributed<K, A>` and `<K, B>`.
+        if method == "join" {
+            let ExprKind::Call { args: cargs, .. } = self.kind(call).clone() else { return call };
+            let Some(right) = cargs.iter().find(|(i, _)| *i == 0).map(|x| x.1) else { return call };
+            let recv_args = self.cx.hir.adt_of(self.ty(recv)).map(|(_, a)| a.to_vec()).unwrap_or_default();
+            let right_args = self.cx.hir.adt_of(self.ty(right)).map(|(_, a)| a.to_vec()).unwrap_or_default();
+            let ([k, a], [_, b]) = (recv_args.as_slice(), right_args.as_slice()) else { return self.error_expr(range) };
+            targs = vec![*k, *a, *b];
+            args.push((1, right));
+        }
+        let kind = match self.expand(func, &targs, range) {
             Some(Some(x)) => ExprKind::Call { func: x, receiver: None, args, defaults: Vec::new(), targs: Vec::new() },
             Some(None) => return self.error_expr(range),
-            None => ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs: vec![elem] },
+            None => ExprKind::Call { func, receiver: None, args, defaults: Vec::new(), targs },
         };
         self.alloc(kind, ty, range)
     }
@@ -604,9 +631,14 @@ impl BodyCk<'_> {
             Some(Item::Func(f)) => Some(f),
             _ => None,
         };
-        let (Some(encode), Some(stage), Some(group), Some(reduce)) =
-            (fun("encodeArg"), fun("stageRemote"), fun("groupRemote"), fun("reduceRemote"))
-        else {
+        let (Some(encode), Some(stage), Some(group), Some(reduce), Some(sort), Some(keyed)) = (
+            fun("encodeArg"),
+            fun("stageRemote"),
+            fun("groupRemote"),
+            fun("reduceRemote"),
+            fun("sortRemote"),
+            fun("keyRemote"),
+        ) else {
             return self.error_expr(range);
         };
         let Some(bind) = crate::web::alias(self.cx, self.file, "std.cluster") else {
@@ -622,7 +654,7 @@ impl BodyCk<'_> {
         let out = match method {
             "map" => Some(block_ret),
             "flatMap" => self.cx.hir.adt_of(block_ret).and_then(|(_, a)| a.first().copied()),
-            "groupBy" => Some(block_ret),
+            "groupBy" | "keyBy" => Some(block_ret),
             _ => Some(elem),
         };
         let Some(out) = out else { return self.error_expr(range) };
@@ -643,12 +675,17 @@ impl BodyCk<'_> {
         }
         let key = format!("t{}", self.cx.remote_tasks.len());
         let t = self.show(elem);
-        // `Group` made by `groupBy` is written through the package when this
-        // file does not import it by name.
-        let named = self.cx.pkgs.imports[self.file]
-            .iter()
-            .any(|i| matches!(i.kind, crate::packages::ImportKind::Name) && i.bind == "Group");
-        let t = if named { t } else { qualify(&t, "Group", &bind) };
+        // The values the stages make (`Group`, `Keyed`, `Joined`) are written
+        // through the package where this file does not import them by name.
+        let mut t = t;
+        for name in ["Group", "Keyed", "Joined"] {
+            let named = self.cx.pkgs.imports[self.file]
+                .iter()
+                .any(|i| matches!(i.kind, crate::packages::ImportKind::Name) && i.bind == name);
+            if !named {
+                t = qualify(&t, name, &bind);
+            }
+        }
         let n = sent.len();
         let body = text.text();
         let op = match method {
@@ -656,6 +693,8 @@ impl BodyCk<'_> {
             "filter" => format!("__part.filter({body})"),
             "flatMap" => format!("__part.flatMap({body})"),
             "groupBy" => format!("{bind}.groupPart(__part, {body})"),
+            "keyBy" => format!("{bind}.keyPart(__part, {body})"),
+            "sortBy" => format!("__part.sortedBy({body})"),
             _ => format!("{bind}.oneOrNone(__part.reduce({body}))"),
         };
         let source = format!(
@@ -663,8 +702,17 @@ impl BodyCk<'_> {
             n + 1,
             n + 1
         );
+        // The element type of what the entry point gives.
+        let sent_elem = match method {
+            "reduce" | "sortBy" | "filter" => elem,
+            "keyBy" => match self.cluster_adt("Keyed") {
+                Some(k) => self.cx.hir.app(k, vec![block_ret, elem]),
+                None => return self.error_expr(range),
+            },
+            _ => self.cx.hir.adt_of(self.ty(call)).and_then(|(_, a)| a.first().copied()).unwrap_or(out),
+        };
         let list_ty = match self.cx.hir.list {
-            Some(l) => self.cx.hir.app(l, vec![out]),
+            Some(l) => self.cx.hir.app(l, vec![sent_elem]),
             None => return self.error_expr(range),
         };
         let Some(entry) = self.task_entry(&key, &source, &sent, list_ty, range) else { return self.error_expr(range) };
@@ -676,6 +724,11 @@ impl BodyCk<'_> {
         let mut args = vec![(0, recv), (1, key), (2, list), (3, pure)];
         let (func, targs) = match method {
             "groupBy" => (group, vec![elem, out]),
+            "keyBy" => (keyed, vec![elem, block_ret]),
+            "sortBy" => {
+                args.push((4, given));
+                (sort, vec![elem, block_ret])
+            }
             "reduce" => {
                 args.push((4, given));
                 (reduce, vec![elem])
