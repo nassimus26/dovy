@@ -42,7 +42,8 @@ pub value ReadMark(pub key: Bytes, pub version: Int)
 internal value PrepareEntry(txn: String, anchor: Bool, reads: List<ReadMark>, writes: List<Change>, anchorRange: Int = 0, wall: Int = 0, spans: List<SpanMark> = [])
 
 // Keys from `start` to `end` (excluded; null for the range's end) scanned
-// when the range had applied entry `at`: a prepare votes no when a key in
+// when the range had applied entry `at` (below 0: a fence that checks
+// nothing): a prepare votes no when a key in
 // it was written after `at`, and its intent keeps writers out of it.
 internal value SpanMark(start: Bytes, end: Bytes?, at: Int) {
     internal fun holds(key: Bytes): Bool {
@@ -1671,6 +1672,10 @@ internal fun valid(t: Transaction, p: PrepareEntry): Result<Bool, DbError> {
         }
     }
     for m in p.spans {
+        if m.at < 0 {
+            // A fence (a frozen read): it only holds writers off.
+            continue
+        }
         let high = match m.end {
             null -> upTo("U/".bytes())
             e -> dataKey(e)

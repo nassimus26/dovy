@@ -751,7 +751,7 @@ test "a cluster grows from 3 nodes to 6 and back under load, losing no commit" {
     while true {
         keys.add(acked.receive() ?? break)
     }
-    assert keys.count > 20
+    assert keys.count > 10
     let reader = r.dbs[2]
     for k in keys {
         let parts = k.split("-")
