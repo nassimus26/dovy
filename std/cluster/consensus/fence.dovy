@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fences from leases and locks (29.4, 29.9): the fencing token of a lease
+// this node holds, as a `cluster.Fence` to pass to `cluster.fenced`.
+
+import cluster
+import cluster.{Fence, RemoteError, RemoteErrorKind}
+
+/// The fence of this lease while this node holds it, else null.
+pub fun Lease.fence(): Fence? {
+    let t = token() ?? return null
+    return Fence(name, t)
+}
+
+/// Runs `body` under this lease's fence (`cluster.fenced`), so the remote
+/// tasks it starts carry the token; `Rejected` while this node does not
+/// hold the lease.
+pub fun Lease.fenced<R>(body: () -> R): Result<R, RemoteError> {
+    let f = fence() ?? return Err(RemoteError(RemoteErrorKind.Rejected, on.node, "the lease $name is not held here"))
+    return Ok(cluster.fenced(f, body))
+}
+
+/// The fence of this lock while this node holds it, else null.
+pub fun ClusterLock.fence(): Fence? = lease.fence()
