@@ -637,3 +637,119 @@ test "rebalance by size spreads the ranges that hold the most bytes" {
     }
     stop(r)
 }
+
+internal shared class StopFlag() {
+    var stopped = false
+
+    internal fun stop() {
+        stopped = true
+    }
+
+    internal fun isStopped(): Bool = stopped
+}
+
+test "a cluster grows from 3 nodes to 6 and back under load, losing no commit" {
+    let r = ring("grow6")
+    let accounts = ["ant", "bee", "hen", "jay", "owl", "pig", "yak", "zoo"]
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        for a in accounts {
+            t.put(ck(a), ck("100"))
+        }
+        Ok(Unit)
+    }.must()
+    // Writers on two of the first nodes: transfers that keep the total,
+    // and a new key per commit, recorded once acknowledged.
+    let flag = StopFlag()
+    let acked = Channel<String>(capacity = 100000)
+    let load = TaskScope()
+    for f in 0..1 {
+        let db = r.dbs[f]
+        load.spawn {
+            var n = 0
+            while not flag.isStopped() {
+                let from = accounts[(f + n) % 8]
+                let to = accounts[(f * 3 + n + 1) % 8]
+                let key = "w-$f-$n"
+                let done = db.transact<Unit> { t ->
+                    let a = cnum(t.get(ck(from))?)
+                    let b = cnum(t.get(ck(to))?)
+                    t.put(ck(from), ck("${a - 1}"))
+                    t.put(ck(to), ck("${b + 1}"))
+                    t.put(ck(key), ck("$n"))
+                    Ok(Unit)
+                }
+                if done.ok() != null {
+                    acked.send(key)
+                }
+                n += 1
+                sleep(Duration(5000000))
+            }
+        }
+    }
+    // Three nodes join and take their share.
+    let seed = "127.0.0.1:${r.nodes[0].node.port}"
+    var peers = List<RaftPeer>()
+    for i in 0..2 {
+        peers.add(RaftPeer(i + 1, r.nodes[i].node))
+    }
+    var extraNodes = List<Cluster>()
+    for i in 3..5 {
+        let n = cluster.join(ClusterConfig(name = "grow6-$i", seeds = [seed])).ok() ?? fail("join $i")
+        extraNodes.add(n)
+        peers.add(RaftPeer(i + 1, n.node))
+    }
+    assert soon { extraNodes.all({ it.nodes().count == 6 }) }
+    var extra = List<ClusterDatabase>()
+    for i in 3..5 {
+        let dir = ".dovy-build/cluster-test-grow6-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        extra.add(ClusterDatabase.start(dir, extraNodes[i - 3], i + 1, peers, db0.layout(), config = RaftConfig(seed = i + 1)).must())
+    }
+    for db in r.dbs {
+        for p in peers {
+            db.addNode(p)
+        }
+    }
+    assert db0.rebalance(Balance.Ranges).must() >= 1
+    let grown = db0.layout()
+    var counts = List<Int>()
+    for n in 1..6 {
+        counts.add(grown.rangesOf(n).count)
+    }
+    let most = counts.fold(0, { m, c -> if c > m { c } else { m } })
+    let least = counts.fold(100, { m, c -> if c < m { c } else { m } })
+    assert most - least <= 1 and least >= 1
+    // And leave again, drained first.
+    for n in 4..6 {
+        _ = db0.drain(n).must()
+    }
+    assert soon { [4, 5, 6].all({ db0.layout().rangesOf(it).isEmpty }) }
+    flag.stop()
+    load.join()
+    load.close()
+    acked.close()
+    for db in extra {
+        db.close()
+    }
+    for n in extraNodes {
+        n.close()
+    }
+    // Every acknowledged commit is there, and the total is kept.
+    var keys = List<String>()
+    while true {
+        keys.add(acked.receive() ?? break)
+    }
+    assert keys.count > 20
+    let reader = r.dbs[2]
+    for k in keys {
+        let parts = k.split("-")
+        assert soon { cv(reader, k) == parts[2] }
+    }
+    var total = 0
+    for a in accounts {
+        total += cv(reader, a).toInt() ?? 0
+    }
+    assert total == 800
+    stop(r)
+}
