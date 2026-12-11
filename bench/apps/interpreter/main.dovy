@@ -1,0 +1,266 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// interpreter: writes a program of some 130 statements in a small language
+// (integers, variables, + * / %, < and ==, if/else, while), reads it into
+// tokens, parses the tokens into a tree, and runs the tree, whose outer
+// loop goes round SIZE times. It prints the number of tokens and a sum of
+// the variables at the end.
+
+const SIZE: Int = 1000
+
+class Env(pub var slots: List<Int>)
+
+trait Expr {
+    fun eval(env: Env): Int
+}
+
+trait Stmt {
+    fun run(env: Env)
+}
+
+class Num(let value: Int) : Expr {
+    fun eval(env: Env): Int = value
+}
+
+class Var(let slot: Int) : Expr {
+    fun eval(env: Env): Int = env.slots[slot]
+}
+
+class Bin(let op: Char, let left: any Expr, let right: any Expr) : Expr {
+    fun eval(env: Env): Int {
+        let a = left.eval(env)
+        let b = right.eval(env)
+        return match op {
+            '+' -> a + b
+            '*' -> a * b
+            '/' -> a / b
+            '%' -> a % b
+            '<' -> if a < b { 1 } else { 0 }
+            _ -> if a == b { 1 } else { 0 }
+        }
+    }
+}
+
+class Assign(let slot: Int, let value: any Expr) : Stmt {
+    fun run(env: Env) {
+        env.slots[slot] = value.eval(env)
+    }
+}
+
+class If(let test: any Expr, let yes: List<any Stmt>, let otherwise: List<any Stmt>) : Stmt {
+    fun run(env: Env) {
+        if test.eval(env) != 0 {
+            for s in yes {
+                s.run(env)
+            }
+        } else {
+            for s in otherwise {
+                s.run(env)
+            }
+        }
+    }
+}
+
+class While(let test: any Expr, let body: List<any Stmt>) : Stmt {
+    fun run(env: Env) {
+        while test.eval(env) != 0 {
+            for s in body {
+                s.run(env)
+            }
+        }
+    }
+}
+
+// A token: a number (kind 0), a name (1), a symbol (2) or the end (3).
+class Token(pub let kind: Int, pub let text: String, pub let value: Int)
+
+fun tokens(source: String): List<Token> {
+    let chars = source.chars().toList()
+    var out: List<Token> = []
+    var i = 0
+    while i < chars.count {
+        let c = chars[i]
+        if c == ' ' or c == '\n' {
+            i += 1
+        } else if c.isDigit {
+            var value = 0
+            while i < chars.count and chars[i].isDigit {
+                value = value * 10 + (Int(chars[i]) - 48)
+                i += 1
+            }
+            out.add(Token(0, "", value))
+        } else if c >= 'a' and c <= 'z' {
+            let start = i
+            while i < chars.count and ((chars[i] >= 'a' and chars[i] <= 'z') or chars[i].isDigit) {
+                i += 1
+            }
+            // The program is ASCII, so a character's place is its byte's.
+            out.add(Token(1, source.slice(StrIndex(start), StrIndex(i)), 0))
+        } else if c == '=' and i + 1 < chars.count and chars[i + 1] == '=' {
+            out.add(Token(2, "==", 0))
+            i += 2
+        } else {
+            out.add(Token(2, "$c", 0))
+            i += 1
+        }
+    }
+    out.add(Token(3, "", 0))
+    return out
+}
+
+class Parser(let tokens: List<Token>) {
+    var at: Int = 0
+    pub var names: Map<String, Int> = Map()
+
+    fun slot(name: String): Int {
+        let known = names[name]
+        if known != null {
+            return known
+        }
+        let made = names.count
+        names[name] = made
+        return made
+    }
+
+    fun symbol(text: String): Bool = tokens[at].kind == 2 and tokens[at].text == text
+
+    fun skip(text: String) {
+        assert(symbol(text))
+        at += 1
+    }
+
+    fun primary(): any Expr {
+        let t = tokens[at]
+        at += 1
+        if t.kind == 0 {
+            return Num(t.value)
+        }
+        if t.kind == 1 {
+            return Var(slot(t.text))
+        }
+        let inner = comparison()
+        skip(")")
+        return inner
+    }
+
+    fun product(): any Expr {
+        var left = primary()
+        while symbol("*") or symbol("/") or symbol("%") {
+            let op = tokens[at].text.chars().toList()[0]
+            at += 1
+            left = Bin(op, left, primary())
+        }
+        return left
+    }
+
+    fun sum(): any Expr {
+        var left = product()
+        while symbol("+") {
+            at += 1
+            left = Bin('+', left, product())
+        }
+        return left
+    }
+
+    fun comparison(): any Expr {
+        let left = sum()
+        if symbol("<") {
+            at += 1
+            return Bin('<', left, sum())
+        }
+        if symbol("==") {
+            at += 1
+            return Bin('=', left, sum())
+        }
+        return left
+    }
+
+    fun block(): List<any Stmt> {
+        skip("{")
+        var out: List<any Stmt> = []
+        while not symbol("}") {
+            out.add(statement())
+        }
+        skip("}")
+        return out
+    }
+
+    fun statement(): any Stmt {
+        let t = tokens[at]
+        at += 1
+        if t.text == "while" {
+            let test = comparison()
+            return While(test, block())
+        }
+        if t.text == "if" {
+            let test = comparison()
+            let yes = block()
+            var otherwise: List<any Stmt> = []
+            if tokens[at].kind == 1 and tokens[at].text == "else" {
+                at += 1
+                otherwise = block()
+            }
+            return If(test, yes, otherwise)
+        }
+        let target = slot(t.text)
+        skip("=")
+        let value = comparison()
+        skip(";")
+        return Assign(target, value)
+    }
+
+    pub fun program(): List<any Stmt> {
+        var out: List<any Stmt> = []
+        while tokens[at].kind != 3 {
+            out.add(statement())
+        }
+        return out
+    }
+}
+
+fun source(size: Int): String {
+    let text = StringBuilder()
+    for v in 0..<16 {
+        text.append("v$v = ${v + 1};\n")
+    }
+    text.append("n = 0;\nwhile n < $size {\n")
+    var x = 1
+    for _ in 0..<120 {
+        x = x * 48271 % 2147483647
+        let a = x % 16
+        let b = x / 16 % 16
+        let c = x / 256 % 16
+        let k = x / 4096 % 97 + 2
+        match x / 1048576 % 4 {
+            0 -> { text.append("v$a = (v$b * $k + v$c) % 9973;\n") }
+            1 -> {
+                let test = if k % 2 == 0 { "<" } else { "==" }
+                text.append("if v$b $test v$c { v$a = (v$a + $k) % 9973; } else { v$a = (v$a * 3 + v$b) % 9973; }\n")
+            }
+            2 -> { text.append("v$a = (v$b + v$c * v$c + $k) % 9973;\n") }
+            _ -> { text.append("t = 0; while t < ${k % 5 + 1} { t = t + 1; v$a = (v$a + v$b / (t + 1) + t) % 9973; }\n") }
+        }
+    }
+    text.append("n = n + 1;\n}\n")
+    return text.build()
+}
+
+fun main() {
+    let all = tokens(source(SIZE))
+    let parser = Parser(all)
+    let program = parser.program()
+    var slots: List<Int> = []
+    for _ in 0..<parser.names.count {
+        slots.add(0)
+    }
+    let env = Env(slots)
+    for s in program {
+        s.run(env)
+    }
+    var sum = 0
+    for v in 0..<16 {
+        sum = (sum * 31 + env.slots[parser.names["v$v"] ?? 0]) % 1000000007
+    }
+    print("${all.count} $sum")
+}
