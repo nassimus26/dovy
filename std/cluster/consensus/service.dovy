@@ -27,7 +27,11 @@ pub value Proposed(pub index: Int, pub error: String? = null, pub unknown: Bool 
 
 // A committed command of `group`, at `index`, in the order of the group's
 // log. An entry with empty `data` from `propose` is delivered too.
-pub value Committed(pub group: Int, pub index: Int, pub data: Bytes)
+// A committed command; or, with `snapshot`, a snapshot the leader sent
+// in place of entries it compacted away: the program's state of the group
+// as of `index` must be taken from elsewhere (`data` is what `compact`
+// was given).
+pub value Committed(pub group: Int, pub index: Int, pub data: Bytes, pub snapshot: Bool = false)
 
 internal enum ServiceCommand {
     Step(batch: Batch)
@@ -39,6 +43,7 @@ internal enum ServiceCommand {
     Cut(ids: List<Int>)
     Open(group: Int, voters: List<Int>)
     Drop(group: Int)
+    Compact(group: Int, index: Int, data: Bytes)
     Stop
 }
 
@@ -119,6 +124,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 }
                 ServiceCommand.Cut(ids) -> { cut = ids }
                 ServiceCommand.Drop(group) -> host.close(group)
+                ServiceCommand.Compact(group, index, data) -> {
+                    let raft = host.group(group)
+                    if raft != null {
+                        _ = raft.compact(index, data)
+                    }
+                }
                 ServiceCommand.Open(group, voters) -> {
                     if host.group(group) == null {
                         let dir = logs
@@ -175,6 +186,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 }
             }
             for g in ready.groups {
+                let snap = g.ready.snapshot
+                if snap != null {
+                    committed.send(Committed(g.group, snap.index, snap.data, snapshot = true))
+                }
                 for e in g.ready.committed {
                     if e.kind == EntryKind.Command {
                         committed.send(Committed(g.group, e.index, e.data))
@@ -252,6 +267,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // member; its log stays where it is.
     pub fun drop(group: Int) {
         inbox.send(ServiceCommand.Drop(group))
+    }
+
+    // Drop group `group`'s log up to `index`, which the program has
+    // applied; a replica that needs those entries later gets a snapshot.
+    pub fun compact(group: Int, index: Int, data: Bytes = Bytes.empty()) {
+        inbox.send(ServiceCommand.Compact(group, index, data))
     }
 
     pub fun setPeers(peers: List<RaftPeer>) {

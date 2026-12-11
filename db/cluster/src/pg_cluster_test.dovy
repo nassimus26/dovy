@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The PostgreSQL server on cluster nodes: a driver connected to one node
+// sees what a driver connected to another wrote.
+
+import dovydb_server.{PgServer}
+import postgres
+import sql
+
+internal fun pgClient(server: PgServer): sql.Database =
+    match postgres.connect(postgres.Config(host = "127.0.0.1", port = server.port, tls = postgres.TlsMode.Disable)) {
+        Ok(c) -> c
+        Err(e) -> fail(e.message)
+    }
+
+internal fun pgRows(c: sql.Database, text: String): List<String> = match c.query(text, []) {
+    Ok(rows) -> {
+        var out = List<String>()
+        for r in rows.rows {
+            var parts = List<String>()
+            for v in r {
+                parts.add(match v {
+                    sql.SqlValue.Null -> "null"
+                    sql.SqlValue.Integer(n) -> "$n"
+                    sql.SqlValue.Text(s) -> s
+                    else -> "?"
+                })
+            }
+            out.add(parts.join("|"))
+        }
+        out
+    }
+    Err(e) -> ["error ${e.message}"]
+}
+
+test "PostgreSQL drivers connected to two nodes share the cluster's tables" {
+    let r = ring("pg")
+    let one = match PgServer.start(r.dbs[0]) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    let three = match PgServer.start(r.dbs[2]) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    let a = pgClient(one)
+    let c = pgClient(three)
+    _ = a.execute("create table items (id int, name text)", []).ok() ?? fail("create")
+    _ = a.execute("insert into items values (?, ?), (?, ?)", [sql.SqlValue.Integer(1), sql.SqlValue.Text("pen"), sql.SqlValue.Integer(2), sql.SqlValue.Text("ink")]).ok() ?? fail("insert")
+    assert pgRows(c, "select id, name from items order by id") == ["1|pen", "2|ink"]
+    _ = c.execute("update items set name = 'cap' where id = 1", []).ok() ?? fail("update")
+    assert pgRows(a, "select name from items where id = 1") == ["cap"]
+    one.close()
+    three.close()
+    stop(r)
+}

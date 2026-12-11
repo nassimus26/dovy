@@ -7,6 +7,10 @@
 import dovydb.*
 import dovydb_sql.{Session}
 import dovydb_documents
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import fs
 
 internal fun show(d: Datum): String = match d {
     Datum.Null -> "null"
@@ -107,5 +111,148 @@ test "documents through SQL on the cluster" {
     ok(a, "insert into people (doc) values ('{\"_id\": \"ada\", \"name\": \"Ada\", \"age\": 36}'), ('{\"_id\": \"alan\", \"name\": \"Alan\", \"age\": 41}')")
     let c = Session(r.dbs[2])
     assert q(c, "select id, doc->>'name' from people where (doc->>'age')::int > 40") == ["alan|Alan"]
+    stop(r)
+}
+
+test "a table's replication factor set through SQL" {
+    let r = ring("sql4")
+    let a = Session(r.dbs[0])
+    ok(a, "create table audit (id int, what text)")
+    ok(a, "create index audit_what on audit (what)")
+    ok(a, "insert into audit values (1, 'login'), (2, 'logout')")
+    ok(a, "alter table audit set replicas = 3")
+    let rows = r.dbs[0].layout().rangeOf("R/audit/".bytes())
+    assert rows.replicas.count == 3
+    assert r.dbs[0].layout().rangeOf("I/audit_what/".bytes()).replicas.count == 3
+    assert r.dbs[0].layout().rangeOf("S/catalog/audit".bytes()).replicas.count == 2
+    assert q(Session(r.dbs[2]), "select what from audit where what = 'login'") == ["login"]
+    ok(a, "begin")
+    assert code(a, "alter table audit set replicas = 2") == "25001"
+    ok(a, "rollback")
+    assert code(a, "alter table audit set replicas = 9") == "22023"
+    stop(r)
+}
+
+test "a gateway node that holds no range serves SQL over the others" {
+    let r = ring("gateway")
+    let a = Session(r.dbs[0])
+    ok(a, "create table t (n int)")
+    ok(a, "insert into t values (1), (2), (3)")
+    let seed = "127.0.0.1:${r.nodes[0].node.port}"
+    let g = cluster.join(ClusterConfig(name = "gateway-g", seeds = [seed])).ok() ?? fail("g")
+    assert soon { g.nodes().count == 4 }
+    var peers = r.dbs.map({ RaftPeer(it.id, r.nodes[it.id - 1].node) })
+    peers.add(RaftPeer(4, g.node))
+    let dir = ".dovy-build/cluster-test-gateway-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let gateway = ClusterDatabase.start(dir, g, 4, peers, r.dbs[0].layout(), config = RaftConfig(seed = 4)).must()
+    assert gateway.layout().rangesOf(4).isEmpty
+    let s = Session(gateway)
+    assert q(s, "select sum(n) from t") == ["6"]
+    ok(s, "insert into t values (4)")
+    assert q(a, "select count(*) from t") == ["4"]
+    gateway.close()
+    g.close()
+    stop(r)
+}
+
+test "a filtered query over a table split across ranges runs on the ranges' leaders" {
+    let r = ring("pushdown")
+    let a = Session(r.dbs[0])
+    ok(a, "create table nums (n int, sq int)")
+    ok(a, "create table nums_col (n int) with (storage = columns)")
+    var i = 0
+    while i < 120 {
+        ok(a, "insert into nums values ($i, ${i * i})")
+        ok(a, "insert into nums_col values ($i)")
+        i += 1
+    }
+    // The table's rows in three ranges.
+    let mid = r.dbs[0].begin().scan("R/nums/".bytes(), "R/nums0".bytes()).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(mid[40].key).id, mid[40].key).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(mid[80].key).id, mid[80].key).must()
+    let b = Session(r.dbs[2])
+    var want = 0
+    for x in 30..89 {
+        want += x * x
+    }
+    assert q(b, "select count(*), sum(sq) from nums where n >= 30 and n < 90") == ["60|$want"]
+    assert q(b, "select n from nums where n > 117 order by n") == ["118", "119"]
+    assert q(b, "select count(*) from nums_col where n < 10") == ["10"]
+    // With writes of its own to the table, a block sees them.
+    ok(b, "begin")
+    ok(b, "insert into nums values (500, 0)")
+    assert q(b, "select count(*) from nums where n > 100") == ["20"]
+    ok(b, "rollback")
+    // Two blocks that each read a filtered span and write: one fails.
+    ok(a, "begin")
+    ok(b, "begin")
+    assert q(a, "select count(*) from nums where n < 5") == ["5"]
+    assert q(b, "select count(*) from nums where n < 5") == ["5"]
+    ok(a, "insert into nums values (-1, 1)")
+    ok(b, "insert into nums values (-2, 4)")
+    let codes = [code(a, "commit"), code(b, "commit")]
+    assert codes.countWhere({ it == "ok" }) == 1
+    stop(r)
+}
+
+test "aggregates over a table split across ranges are folded on the ranges' leaders" {
+    let r = ring("folded")
+    let a = Session(r.dbs[0])
+    ok(a, "create table sales (shop int, item text, qty int)")
+    var i = 0
+    while i < 150 {
+        let qty = if i % 9 == 0 { "null" } else { "${i % 13}" }
+        ok(a, "insert into sales values (${i % 5}, 'i${i % 4}', $qty)")
+        i += 1
+    }
+    let keys = r.dbs[0].begin().scan("R/sales/".bytes(), "R/sales0".bytes()).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(keys[50].key).id, keys[50].key).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(keys[100].key).id, keys[100].key).must()
+    let b = Session(r.dbs[1])
+    assert q(b, "select count(*), count(qty) from sales") == ["150|133"]
+    for sql in [
+        "select shop, count(*), sum(qty), avg(qty), min(item), max(qty) from sales group by shop order by shop",
+        "select item, shop, sum(qty) from sales where qty >= 3 group by item, shop having count(*) > 2 order by item, shop",
+        "select max(qty), min(qty) from sales where shop = 4",
+    ] {
+        // `and 1 = 1` keeps the query from being folded on the leaders.
+        let unfolded = if sql.contains(" where ") { sql.replace(" where ", " where 1 = 1 and ") } else { sql.replace(" from sales", " from sales where 1 = 1") }
+        let want = q(b, unfolded)
+        assert want.count > 0 and not want[0].startsWith("error")
+        assert q(b, sql) == want
+    }
+    // Folded reads are serializable: two blocks that each count a span
+    // and write into it cannot both commit.
+    ok(a, "begin")
+    ok(b, "begin")
+    assert q(a, "select count(*) from sales where shop = 0") == ["30"]
+    assert q(b, "select count(*) from sales where shop = 0") == ["30"]
+    ok(a, "insert into sales values (0, 'x', 1)")
+    ok(b, "insert into sales values (0, 'y', 1)")
+    let codes = [code(a, "commit"), code(b, "commit")]
+    assert codes.countWhere({ it == "ok" }) == 1
+    stop(r)
+}
+
+test "a join over tables split across ranges asks each range only for the rows that can match" {
+    let r = ring("joins")
+    let a = Session(r.dbs[0])
+    ok(a, "create table people (id int, name text)")
+    ok(a, "create table visits (who int, place text) with (storage = columns)")
+    var i = 0
+    while i < 60 {
+        ok(a, "insert into people values ($i, 'p$i')")
+        ok(a, "insert into visits values (${(i * 5) % 70}, 'v$i')")
+        i += 1
+    }
+    let keys = r.dbs[0].begin().scan("R/people/".bytes(), "R/people0".bytes()).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(keys[30].key).id, keys[30].key).must()
+    let b = Session(r.dbs[2])
+    let fast = q(b, "select p.name, v.place from people p join visits v on v.who = p.id where p.id <= 20 order by v.place")
+    let plain = q(b, "select p.name, v.place from people p join visits v on v.who = p.id and 1 = 1 where p.id <= 20 order by v.place")
+    assert fast.count > 5 and fast == plain
+    assert q(b, "select count(*) from people where id in (1, 31, 59, 99)") == ["3"]
+    assert q(b, "select p.name from people p left join visits v on v.who = p.id where p.id = 1 and v.place is null") == ["p1"]
     stop(r)
 }
