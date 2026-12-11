@@ -274,6 +274,9 @@ fn migrating_python_translates_checks_and_compares() {
     let report = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "{report}");
     assert!(report.contains("the recorded tests pass; it prints what the original prints"), "{report}");
+    let written = std::fs::read_to_string(work.join("out/migration-report.txt")).unwrap();
+    assert!(written.contains("Recorded tests            6 of 6 passing"), "{written}");
+    assert!(written.contains("Same output               yes"), "{written}");
     let main = std::fs::read_to_string(work.join("out/src/main.dovy")).unwrap();
     assert!(main.starts_with("// Translated by `dovy migrate` from shop.py"), "{main}");
     assert!(main.find("priceWithTax").unwrap() < main.find("fun total").unwrap(), "{main}");
