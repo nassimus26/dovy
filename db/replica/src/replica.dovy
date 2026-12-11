@@ -21,7 +21,7 @@
 
 import cluster.{Cluster, Node, Request}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Proposed, Committed}
-import binary
+import encoding.binary
 import dovydb.*
 
 // The Raft group that holds the whole database.
