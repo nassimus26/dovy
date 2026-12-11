@@ -69,6 +69,21 @@ Second run (2026-12-10, after a lock table indexed by resource, merged scans, on
 
 What is left is mostly above the engine: a scan still builds a list of every row and decodes each into values, and the SQL path evaluates row by row. Next: streaming scans, aggregates pushed into the column scan, and a batch call for many reads in one round trip to the engine.
 
+Third run (2026-12-11, release build of main 19e6093: rows skip unused columns, integers read eight bytes at a time and packed columns unpacked through a bit buffer, flushed blocks kept in the block cache, table keys built in one buffer, and flushes that leave out deletions with nothing under them, which a column table's moved delta rows used to leave for every scan to step over):
+
+| Workload (rows) | Dovy-DB | SQLite | Ratio |
+|---|---|---|---|
+| Durable commits, one writer (2000) | 6689/s | 13799/s | 0.5x |
+| Durable commits, 16 fibers, group commit (2000) | 28932/s | | 2.1x SQLite's single writer |
+| Bulk load, row table (100000) | 161535 rows/s | 1036137 rows/s | 0.16x |
+| Bulk load, column table (100000) | 103600 rows/s | 1036137 rows/s | 0.1x |
+| Point reads by key (50000) | 341124/s | 437403/s | 0.78x |
+| Range scan and sum, row table (100000) | 24/s | 326/s | 0.07x |
+| Range scan and sum, column table (100000) | 159/s | 326/s | 0.49x |
+| SQL sum with a range, column table (100000) | 89/s | 326/s | 0.27x |
+
+A point read now costs about 16,000 instructions, of which about 6,000 are the round trip to the engine's fiber and 3,800 the lookup itself. Row scans still pay for a list of entries per table and a reference count per value; streaming scans are the next step for them.
+
 ## When to revisit
 
 - If point-read latency stays far behind a B-tree after the block cache and leveled compaction land, add a read-optimised layer (a B-tree index over the newest level) rather than replace the engine.
