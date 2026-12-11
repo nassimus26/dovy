@@ -5,7 +5,9 @@
 {"data":{"addTodo":{"id":3,"title":"bread","tags":["shop"]}}}
 {"errors":[{"message":"ids are positive","path":["todo"]}],"data":{"todo":null,"todos":[{"id":1}]}}
 {"errors":[{"message":"internal error","path":["broken"]}],"data":{"broken":null}}
-{"errors":[{"message":"`Todo` has no field `nope`","path":["todos",0]}],"data":{"todos":null}}
+{"errors":[{"message":"`Todo` has no field `nope`","path":["todos",0,"nope"]},{"message":"`Todo` has no field `nope`","path":["todos",1,"nope"]},{"message":"`Todo` has no field `nope`","path":["todos",2,"nope"]}],"data":{"todos":[{"nope":null},{"nope":null},{"nope":null}]}}
+{"data":{"todos":[{"id":1,"owner":{"name":"ana (owner)"},"shout":"TEATEA"},{"id":2,"owner":{"name":"bo (owner)"},"shout":"MILKMILK"},{"id":3,"owner":{"name":"ana (owner)"},"shout":"BREADBREAD"}]}}
+{"errors":[{"message":"times is never negative","path":["todo","shout"]}],"data":{"batchCount":1,"todo":{"shout":null}}}
 {"errors":[{"message":"a selection that does not end"}]}
 {"errors":[{"message":"the query is 3 fields deep, more than the 2 allowed"}]}
 {"errors":[{"message":"the query selects 4 fields, more than the 3 allowed"}]}
@@ -13,20 +15,21 @@ type Query {
   todos(state: State = null, first: Int! = 50): [Todo!]!
   todo(id: Int!): Todo
   broken: Int!
+  batchCount: Int!
 }
 
 type Mutation {
   addTodo(input: NewTodoInput!): Todo!
 }
 
-enum State {
-  Open
-  Done
-}
-
 type User {
   id: Int!
   name: String!
+}
+
+enum State {
+  Open
+  Done
 }
 
 type Todo {
@@ -35,6 +38,8 @@ type Todo {
   state: State!
   author: User!
   tags: [String!]!
+  owner: User
+  shout(times: Int!): String!
 }
 
 input NewTodoInput {

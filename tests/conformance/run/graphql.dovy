@@ -45,6 +45,36 @@ shared class TodoGraph() {
     @Query
     fun broken(): Result<Int> = Err(json.DecodeError("a secret", ""))
 
+    var batches = 0
+
+    // A field of `Todo` computed here: one call for every todo of a level.
+    @Field
+    @Batch
+    fun owner(todos: List<Todo>): Map<Int, User> {
+        batches += 1
+        var out = Map<Int, User>()
+        for t in todos {
+            out.set(t.id, User(t.author.id * 10, "${t.author.name} (owner)"))
+        }
+        return out
+    }
+
+    // One call per todo, with an argument.
+    @Field
+    fun shout(todo: Todo, times: Int = 1): Result<String> {
+        if times < 0 {
+            return Err(graphql.GraphQLFailure("times is never negative"))
+        }
+        var out = ""
+        for i in 0..<times {
+            out = out + todo.title.upper()
+        }
+        return Ok(out)
+    }
+
+    @Query
+    fun batchCount(): Int = batches
+
     @Mutation
     fun addTodo(input: NewTodo): Todo {
         let t = Todo(items.count + 1, input.title, State.Open, User(7, "ana"), input.tags)
@@ -67,6 +97,8 @@ fun main(): Result<Unit, HttpError> {
     show(g.execute("{ todo(id: -1) { id } todos(first: 1) { id } }"))
     show(g.execute("{ broken }"))
     show(g.execute("{ todos { nope } }"))
+    show(g.execute("{ todos { id owner { name } shout(times: 2) } }"))
+    show(g.execute("{ batchCount todo(id: 1) { shout(times: -1) } }"))
     show(g.execute("{ todos { id }"))
     show(g.execute("{ todos { author { name } } }", maxDepth = 2))
     show(g.execute("{ a: todos { id } b: todos { id } }", maxCost = 3))
