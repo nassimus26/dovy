@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data-parallel training across the nodes of a cluster (29.10): each step
+// ships the parameters and a run of rows to two worker nodes in remote
+// tasks, gathers their gradients weighted by rows, and steps the main
+// copy; the losses match training the whole batch on one model.
+import cluster
+import cluster.{Simulation}
+import tensor.{randn}
+import ml.{Layer, Shipment, Sequential, Linear, Tanh, Adam, mse, ship, shipRows, shipParameters, workerStep, gather, splitRows, WorkerResult}
+
+fun makeNet(): any Layer = Sequential([Linear(3, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 3) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let main = sim.at(0) ?? fail("main")
+    let workers = [sim.at(1) ?? fail("w1"), sim.at(2) ?? fail("w2")]
+    let x = randn<f32>([10, 3], seed = 7)
+    let y = x.sum(1, keep = true).map({ v -> v * f32(0.5) })
+
+    let net = makeNet()
+    let adam = Adam(net.parameters(), rate = f32(0.05))
+    let alone = makeNet()
+    let single = Adam(alone.parameters(), rate = f32(0.05))
+    var same = true
+    var first = f32(0)
+    var last = f32(0)
+    for step in 0..<20 {
+        let values = shipParameters(net)
+        var results: List<WorkerResult> = []
+        for (w, (from, to)) in splitRows(10, workers.count).indexed() {
+            let xs = shipRows(x, from, to)
+            let ys = shipRows(y, from, to)
+            let r = main.run(workers[w].node) { workerStep(makeNet(), values, xs, ys, { p, t -> mse(p, t) }) }
+            results.add(r.ok() ?? fail("worker ${w} failed"))
+        }
+        let loss = gather(net, results)
+        adam.step()
+        let l = mse(alone.forward(x), y)
+        alone.backward(l.grad)
+        single.step()
+        let gap = loss - l.value
+        same = same and gap < f32(0.0001) and gap > f32(-0.0001)
+        if step == 0 {
+            first = loss
+        }
+        last = loss
+    }
+    print(same)
+    print(last < first)
+    print(ship(net.forward(x)).values.count)
+    sim.close()
+}

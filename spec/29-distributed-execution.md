@@ -307,6 +307,8 @@ Tensors are transferable, and the `tensor` and `ml` modules of [chapter 14](14-n
 - Collectives (`allReduce`, `allGather`, `reduceScatter`, `broadcast`) go over the fastest path available: the vendor's collective library between GPUs (NCCL, RCCL), RDMA between hosts where it is present, the cluster transport otherwise.
 - Data-parallel, tensor-parallel and pipeline-parallel training are strategies of the `ml` module over a `Mesh`, with checkpoints written so that a job restarts on a different number of nodes.
 
+**Status:** data-parallel training runs over remote tasks (29.4): the `ml` module packs parameters and rows as `Shipment`s, `workerStep` computes a worker's gradients on its node, and `gather` weights them by rows in worker order, giving the same result as one model on the whole batch ([14.9](14-numerics-and-ai.md)). `Mesh`, sharded tensors, the collectives and tensor- and pipeline-parallel training come later.
+
 ## 29.11 Observability, debugging and testing
 
 - **Tracing.** Every remote call, task and channel hop carries the trace context, so a request is one trace across every node it touched ([24.8](24-conveniences.md#248-observability)).
