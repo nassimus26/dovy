@@ -162,6 +162,38 @@ fun scientific(x: f64): String {
     return "${if negative { "-" } else { "" }}${mantissa}e${sign}${padded}"
 }
 
+// `repr(x)`, as `print` shows a value inside a list: strings quoted,
+// `True` and `False`, floats as `str` writes them, lists in brackets and
+// tuples in parentheses.
+pub fun repr<T>(x: T): String {
+    comptime if T.name == "String" {
+        let escaped = x.replace("\\", "\\\\")
+        return if escaped.contains("'") and not escaped.contains("\"") {
+            "\"${escaped}\""
+        } else {
+            "'${escaped.replace("'", "\\'")}'"
+        }
+    } else if T.name == "Bool" {
+        return if x { "True" } else { "False" }
+    } else if T.name == "f64" {
+        return str(x)
+    } else if T.name == "Int" {
+        return "${x}"
+    } else if T.kind == Tuple {
+        var parts: List<String> = []
+        comptime for f in T.fields {
+            parts.add(repr(x.get(f)))
+        }
+        return if parts.count == 1 { "(${parts[0]},)" } else { "(${parts.join(", ")})" }
+    } else {
+        var parts: List<String> = []
+        for e in x {
+            parts.add(repr(e))
+        }
+        return "[${parts.join(", ")}]"
+    }
+}
+
 fun bound(i: Int, n: Int, low: Int, high: Int): Int {
     let j = if i < 0 { i + n } else { i }
     return if j < low { low } else if j > high { high } else { j }
