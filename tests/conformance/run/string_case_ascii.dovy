@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// upper() and lower() take a short way through ASCII text (chapter 17.4)
+// and must agree with the Unicode tables on everything else.
+
+const SHOUT: String = "compile time".upper()
+
+fun main() {
+    print("Hello, World 123".upper())
+    print("Hello, World 123".lower())
+    print("ALREADY".upper())
+    print("straße ǆ İ".upper())
+    print("ΟΔΥΣΣΕΥΣ Abc".lower())
+    print("".upper())
+    print(SHOUT)
+    print('a'.upper())
+    print('Z'.lower())
+    print('é'.upper())
+    print('1'.upper())
+}

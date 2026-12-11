@@ -1289,6 +1289,28 @@ impl<'p> Machine<'p> {
                 let v = std::str::from_utf8(&t).ok().and_then(|t| t.parse::<f64>().ok());
                 Some(v.unwrap_or(f64::NAN).to_bits())
             }
+            R::StrAsciiState => {
+                let t = self.str_bytes(arg(0)?)?;
+                let upper = arg(1)? == 0;
+                let changes = |b: &u8| if upper { b.is_ascii_lowercase() } else { b.is_ascii_uppercase() };
+                Some(if !t.is_ascii() {
+                    0
+                } else if t.iter().any(changes) {
+                    1
+                } else {
+                    2
+                })
+            }
+            R::StrAsciiCase => {
+                let mut t = self.str_bytes(arg(1)?)?;
+                if arg(2)? == 0 {
+                    t.make_ascii_uppercase();
+                } else {
+                    t.make_ascii_lowercase();
+                }
+                self.new_str(arg(0)?, &t)?;
+                None
+            }
             R::StrFromBytes => {
                 let n = arg(2)? as usize;
                 let t = if n == 0 { Vec::new() } else { self.bytes(arg(1)?, n)?.to_vec() };

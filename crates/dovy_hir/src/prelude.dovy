@@ -3949,6 +3949,15 @@ pub fun String.__slice(start: Int, end: Int): String = intrinsic()
 /// Where `needle` first starts at or after byte `from`, or -1.
 pub fun String.__find(needle: String, from: Int): Int = intrinsic()
 
+/// What changing the case of the text takes (`which`: 0 upper, otherwise
+/// lower): 0 when a byte is not ASCII, so that the tables decide; 1 when
+/// all are ASCII and a letter changes; 2 when all are and none does.
+pub fun String.__asciiState(which: Int): Int = intrinsic()
+
+/// The text, all ASCII, with its letters in the other case (`which` as
+/// above).
+pub fun String.__asciiCased(which: Int): String = intrinsic()
+
 /// A string of the bytes, which the caller has checked are UTF-8.
 pub fun __string(bytes: List<u8>): String = intrinsic()
 
@@ -4110,13 +4119,33 @@ fun __caseChanges(one: String, long: String, c: Int): Bool =
 fun __mapCase(s: String, which: Int): String {
     let one = if which == 0 { __ucdUpper() } else if which == 1 { __ucdLower() } else { __ucdFold() }
     let long = if which == 0 { __ucdUpperLong() } else if which == 1 { __ucdLowerLong() } else { __ucdFoldLong() }
+    // Text that is all ASCII, the usual case, needs no table and no
+    // builder: one pass to see, one to write.
+    let ascii = s.__asciiState(which)
+    if ascii == 2 {
+        return s
+    }
+    if ascii == 1 {
+        return s.__asciiCased(which)
+    }
+    // An ASCII byte among others: only its letters change, by 32.
+    let first = if which == 0 { 0x61 } else { 0x41 }
+    let shift = if which == 0 { -32 } else { 32 }
     var i = 0
     while i < s.byteCount {
+        let b = s.__byte(i)
+        if b < 0x80 {
+            if b >= first and b < first + 26 {
+                break
+            }
+            i += 1
+            continue
+        }
         let c = __decodeAt(s, i)
         if __caseChanges(one, long, c) {
             break
         }
-        i += __utf8Width(s.__byte(i))
+        i += __utf8Width(b)
     }
     if i == s.byteCount {
         return s
@@ -4124,13 +4153,19 @@ fun __mapCase(s: String, which: Int): String {
     let out = StringBuilder(s.byteCount + 8)
     out.append(s.__slice(0, i))
     while i < s.byteCount {
+        let b = s.__byte(i)
+        if b < 0x80 {
+            out.appendChar(Char(if b >= first and b < first + 26 { b + shift } else { b }))
+            i += 1
+            continue
+        }
         let c = __decodeAt(s, i)
         if which == 1 and c == 0x3A3 and __finalSigma(s, i) {
             out.appendChar(Char(0x3C2))
         } else {
             __caseInto(out, one, long, c)
         }
-        i += __utf8Width(s.__byte(i))
+        i += __utf8Width(b)
     }
     return out.build()
 }
@@ -5381,9 +5416,21 @@ extend Char {
     pub get isDigit: Bool = self >= '0' and self <= '9'
 
     /// The simple, one-character case mappings.
-    pub fun upper(): Char = Char(__caseOne(__ucdUpper(), Int(self)))
+    pub fun upper(): Char {
+        let c = Int(self)
+        if c < 0x80 {
+            return if c >= 0x61 and c <= 0x7A { Char(c - 32) } else { self }
+        }
+        return Char(__caseOne(__ucdUpper(), c))
+    }
 
-    pub fun lower(): Char = Char(__caseOne(__ucdLower(), Int(self)))
+    pub fun lower(): Char {
+        let c = Int(self)
+        if c < 0x80 {
+            return if c >= 0x41 and c <= 0x5A { Char(c + 32) } else { self }
+        }
+        return Char(__caseOne(__ucdLower(), c))
+    }
 }
 
 // ---------------------------------------------------------------------

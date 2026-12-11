@@ -450,6 +450,24 @@ impl<'h> Interp<'h> {
                 };
                 V::Int(found.map_or(-1, |k| k as i128), IntTy::I64)
             }
+            "String.__asciiState" => {
+                let s = text(args.first()).unwrap_or_default();
+                let upper = int(args.get(1)) == 0;
+                let changes = |b: u8| if upper { b.is_ascii_lowercase() } else { b.is_ascii_uppercase() };
+                let state = if !s.is_ascii() {
+                    0
+                } else if s.bytes().any(changes) {
+                    1
+                } else {
+                    2
+                };
+                V::Int(state, IntTy::I64)
+            }
+            "String.__asciiCased" => {
+                let s = text(args.first()).unwrap_or_default();
+                let cased = if int(args.get(1)) == 0 { s.to_ascii_uppercase() } else { s.to_ascii_lowercase() };
+                V::Str(cased.as_str().into())
+            }
             "__string" => {
                 let Some(V::List(l)) = args.first() else {
                     return self.fail(at, "text from something else than bytes");
