@@ -338,6 +338,42 @@ internal class Sst(
         return Ok(out)
     }
 
+    // Each entry with a key in `low..<high`, in order, read in place from
+    // the cached blocks, until `visit` gives false.
+    internal fun each(low: Bytes, high: Bytes?, visit: (Entry) -> Bool): Result<Unit, any Error> {
+        let start = IKey(low, 9223372036854775807)
+        var i = firstBlock(start)
+        var first = true
+        while i < blocks.count {
+            let entries = block(i)?
+            var j = 0
+            if first {
+                var hi = entries.count
+                while j < hi {
+                    let mid = (j + hi) / 2
+                    if compareIKeys(entries[mid].ikey, start) < 0 {
+                        j = mid + 1
+                    } else {
+                        hi = mid
+                    }
+                }
+                first = false
+            }
+            while j < entries.count {
+                let e = entries[j]
+                j += 1
+                if high != null and compareBytes(e.ikey.key, high) >= 0 {
+                    return Ok(Unit)
+                }
+                if not visit(e) {
+                    return Ok(Unit)
+                }
+            }
+            i += 1
+        }
+        return Ok(Unit)
+    }
+
     internal fun close() {
         file.close()
     }

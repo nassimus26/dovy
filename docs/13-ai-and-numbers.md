@@ -126,7 +126,7 @@ Weights saved by PyTorch load into a Dovy model with `ml.loadTorch(model, "model
 
 ## Gradients the compiler writes
 
-`@Differentiable` asks the compiler to write the reverse-mode derivative of a function, as Dovy code generated at compile time. `grad(f)` gives the gradient with respect to each parameter, `valueAndGrad(f)` the value too, and `vjp(f)` the pullback for tensor results. Derivatives run through `if` expressions, `var`s and `for` loops, and through tensor operations: broadcasting, matrix products, reductions, `softmax` and activations.
+`@Differentiable` asks the compiler to write the reverse-mode derivative of a function, as Dovy code generated at compile time. `grad(f)` gives the gradient with respect to each parameter, `valueAndGrad(f)` the value too, and `vjp(f)` the pullback for tensor results. Derivatives run through `if` expressions, `var`s and `for` loops, and through tensor operations: broadcasting, matrix products, reductions, `softmax` and activations. Package `ml` gives its layers and losses as `@Differentiable` functions as well (`linear`, `gelu`, `sigmoid`, `layerNorm`, `attention`, `mseLoss`, `crossEntropyLoss`), so a model written with them gets its gradients from `grad` with no backward pass of its own; importing such a function brings its derivatives along.
 
 ```kotlin dovy
 import math.diff

@@ -1,0 +1,7 @@
+mlp true true true true true
+gelu true true
+sigmoid true true
+layerNorm true true true
+crossEntropy true true
+attention true true true
+trained true true

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import fs
+
 // Data-parallel work on a cluster (29.10). `on.distributed(items)` splits
 // a list into partitions; `map`, `filter`, `flatMap`, `groupBy` and
 // `reduce` are written as on a list, and `collect` runs the job. The
@@ -12,8 +14,11 @@
 // partitions (by key, or by key range for a sort) and keeps the buckets,
 // and each partition of the next phase is made on a node that fetches its
 // bucket from every node of the phase before, so the data goes from node
-// to node and only the results come back. A job's buckets are dropped
-// when it ends.
+// to node and only the results come back. Phases do not wait for each
+// other: every task of a job up to a sort starts at once, and a partition
+// fetches each bucket as soon as the node that makes it is done, asking
+// the job's caller which node that is. A job's buckets are dropped when
+// it ends.
 //
 // When a node is lost, its partitions run again on another node from
 // their inputs, if no stage of the job may park (I/O, waiting, which the
@@ -83,21 +88,41 @@ const JOIN: Int = 3
 internal value JobStep(kind: Int, stage: StageRef, merge: List<StageRef>, side: List<SidePlan>)
 
 // The other side of a join: its partitions and steps, and its bucketing.
-internal class SidePlan(internal parts: List<Bytes>, internal steps: List<JobStep>, internal bucket: StageRef)
+internal class SidePlan(internal parts: List<Bytes>, internal origin: Origin, internal steps: List<JobStep>, internal bucket: StageRef)
 
 // A partition of a phase bucketed on a node, with what the bucketing gave
 // back besides the buckets it kept (the samples of a sort).
 internal value MapDone(node: Node, reply: Bytes)
 
 // Where a phase ended: its partitions and the stages left to run on them.
-internal value Phase(inputs: List<PartInput>, stages: List<StageRef>)
+internal value Phase(inputs: List<PartInput>, homes: List<Node>, stages: List<StageRef>, pending: List<Launch>)
+
+// Where the first partitions of a job come from: sent with their tasks
+// (`INLINE`), or read on their node from a file of lines whose path is
+// the partition (`LINES`); `homes` are the nodes that hold them, if any.
+internal value Origin(read: Int, homes: List<Node>)
+
+const INLINE: Int = 0
+const LINES: Int = 1
+
+/// A file on a node, a partition of `on.textFiles`.
+pub value FileAt(pub node: Node, pub path: String) {
+    pub fun show(): String = "$path on $node"
+}
+
+// The tasks of one phase, ready to start: each partition's node and
+// arguments, and, for a phase whose buckets the next one fetches, the
+// slots under which each partition's node is told to the next phase's
+// tasks once its buckets are made.
+internal value Launch(task: String, nodes: List<Node>, args: List<List<Bytes>>, slots: String, pinned: Bool)
 
 // Where a partition of a phase comes from: the encoded partition, or the
 // buckets to fetch and the merge that makes them one partition.
-internal value PartInput(inline: List<Bytes>, fetch: List<BucketAt>, merge: List<StageRef>)
+internal value PartInput(inline: List<Bytes>, fetch: List<BucketAt>, merge: List<StageRef>, read: Int)
 
-// A bucket kept on a node.
-internal value BucketAt(node: Node, key: String)
+// A bucket kept on a node; with a `slot`, `node` is the caller of the job,
+// which tells which node keeps it once that node made it.
+internal value BucketAt(node: Node, key: String, slot: String)
 
 // A distributed collection: partitions of encoded elements, and the steps
 // they go through when a job runs. Each operator gives a new one; nothing
@@ -109,6 +134,7 @@ pub class Distributed<T>(
     internal placement: any Placement,
     internal pure: Bool,
     internal failed: JobError?,
+    internal origin: Origin,
 ) {
     // How many partitions the job runs.
     pub get partitions: Int = parts.count
@@ -158,14 +184,27 @@ internal fun distribute<T>(on: Cluster, items: List<T>, partitions: Int, placeme
     let live = on.nodes().count
     let n = if partitions > 0 { partitions } else if live > 0 { live } else { 1 }
     let parts = cut(items, n)
-    return Distributed<T>(on, parts, [], placement, true, null)
+    return Distributed<T>(on, parts, [], placement, true, null, Origin(INLINE, []))
+}
+
+// `on.textFiles(files)`: the lines of each file, a partition each, read on
+// the node that has the file, where the stages before the first exchange
+// run too.
+internal fun linesOf(on: Cluster, files: List<FileAt>, placement: any Placement): Distributed<String> {
+    var parts: List<Bytes> = []
+    var homes: List<Node> = []
+    for f in files {
+        parts.add(encodeArg(f.path))
+        homes.add(f.node)
+    }
+    return Distributed<String>(on, parts, [], placement, true, null, Origin(LINES, homes))
 }
 
 // A stage of `map`, `filter` or `flatMap`, added to the job.
 pub fun stageRemote<T, U>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool): Distributed<U> {
     var steps = d.steps
     steps.add(JobStep(STAGE, StageRef(task, args), [], []))
-    return Distributed<U>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed)
+    return Distributed<U>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed, d.origin)
 }
 
 // `groupBy`: an exchange added to the job, bucketing by `task` and merging
@@ -173,7 +212,7 @@ pub fun stageRemote<T, U>(d: Distributed<T>, task: String, args: List<Bytes>, pu
 pub fun groupRemote<T, K: Hash>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool, merge: String): Distributed<Group<K, T>> {
     var steps = d.steps
     steps.add(JobStep(GROUP, StageRef(task, args), [StageRef(merge, [])], []))
-    return Distributed<Group<K, T>>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed)
+    return Distributed<Group<K, T>>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed, d.origin)
 }
 
 // `collect`: every element, partition after partition.
@@ -207,7 +246,7 @@ pub fun sortRemote<T>(d: Distributed<T>, task: String, args: List<Bytes>, pure: 
     var steps = d.steps
     let merge = [StageRef(task, withMode(args, 3)), StageRef(task, withMode(args, 1)), StageRef(task, withMode(args, 2))]
     steps.add(JobStep(SORT, StageRef(task, withMode(args, 0)), merge, []))
-    return Distributed<T>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed)
+    return Distributed<T>(d.on, d.parts, steps, d.placement, d.pure and pure, d.failed, d.origin)
 }
 
 // `left.join(right)`: an exchange that buckets both sides by key into as
@@ -228,10 +267,10 @@ pub fun fullJoinRemote<K: Hash, A, B>(left: KeyedDistributed<K, A>, right: Keyed
 
 fun joinPlan<R, X, Y>(l: Distributed<X>, r: Distributed<Y>, task: String): Distributed<R> {
     var steps = l.steps
-    let side = SidePlan(r.parts, r.steps, StageRef(task, [encodeArg(1)]))
+    let side = SidePlan(r.parts, r.origin, r.steps, StageRef(task, [encodeArg(1)]))
     steps.add(JobStep(JOIN, StageRef(task, [encodeArg(0)]), [StageRef(task, [encodeArg(2)])], [side]))
     let failed = l.failed ?? r.failed
-    return Distributed<R>(l.on, l.parts, steps, l.placement, l.pure and r.pure, failed)
+    return Distributed<R>(l.on, l.parts, steps, l.placement, l.pure and r.pure, failed, l.origin)
 }
 
 fun withMode(args: List<Bytes>, mode: Int): List<Bytes> {
@@ -584,7 +623,7 @@ fun runJob<T>(d: Distributed<T>): Result<List<Bytes>, JobError> {
     if failed != null {
         return Err(failed)
     }
-    if d.steps.isEmpty {
+    if d.steps.isEmpty and d.origin.read == INLINE {
         return Ok(d.parts)
     }
     var tries = 0
@@ -595,6 +634,7 @@ fun runJob<T>(d: Distributed<T>): Result<List<Bytes>, JobError> {
         let exchanged = d.steps.any { it.kind != STAGE }
         if exchanged {
             dropBuckets(d.on, job, used.all())
+            directory.drop("$job/")
         }
         match r {
             Ok(outs) -> return Ok(outs)
@@ -621,20 +661,29 @@ fun dropBuckets(on: Cluster, job: String, nodes: List<Node>) {
 }
 
 fun runPhases<T>(d: Distributed<T>, job: String, used: JobNodes): Result<List<Bytes>, JobError> {
-    let last = runSteps(d, d.parts, d.steps, job, "", used)?
+    let last = runSteps(d, d.parts, d.origin, d.steps, job, "", [], used)?
     let args = phaseArgs(last.inputs, last.stages, "", [])
-    return runTasks(d, "__pipeline", args, used)
+    var launches = last.pending
+    launches.add(Launch("__pipeline", placeOn(d, last.homes, args.count)?, args, "", not last.homes.isEmpty))
+    let outs = runLaunches(d, launches, used)?
+    return Ok(outs[outs.count - 1])
 }
 
 // The phases of `steps` from `parts` up to the last exchange, each
 // exchange's buckets kept under `job/tag<phase>`; gives the partitions of
-// the last phase with the stages left to run.
-fun runSteps<T>(d: Distributed<T>, parts: List<Bytes>, steps: List<JobStep>, job: String, tag: String, used: JobNodes): Result<Phase, JobError> {
+// the last phase with the stages left to run, and the tasks of the phases
+// before it not started yet. A phase does not wait for the one before:
+// its partitions fetch each bucket as soon as the node that makes it
+// says so, so every phase up to a sort runs at once. A sort waits for
+// the samples of every partition before it.
+fun runSteps<T>(d: Distributed<T>, parts: List<Bytes>, origin: Origin, steps: List<JobStep>, job: String, tag: String, before: List<Launch>, used: JobNodes): Result<Phase, JobError> {
     var inputs: List<PartInput> = []
     for p in parts {
-        inputs.add(PartInput([p], [], []))
+        inputs.add(PartInput([p], [], [], origin.read))
     }
+    var homes = origin.homes
     var stages: List<StageRef> = []
+    var pending = before
     var phase = 0
     for step in steps {
         if step.kind == STAGE {
@@ -645,29 +694,32 @@ fun runSteps<T>(d: Distributed<T>, parts: List<Bytes>, steps: List<JobStep>, job
         let prefix = "$job/$tag$phase"
         var next: List<PartInput> = []
         if step.kind == GROUP {
-            let done = mapPhase(d, inputs, stages, prefix, step.stage, count, used)?
+            pending.add(mapLaunch(d, inputs, homes, stages, prefix, step.stage, count)?)
             for j in 0..<count {
-                next.add(PartInput([], fetchAll(done, prefix, "$j"), step.merge))
+                next.add(PartInput([], announced(d, inputs.count, prefix, "$j"), step.merge, INLINE))
             }
         } else if step.kind == SORT {
-            next = sortPhase(d, inputs, stages, prefix, step, used)?
+            next = sortPhase(d, inputs, homes, stages, prefix, step, pending, used)?
+            pending = []
         } else {
             let side = step.side[0]
-            let other = runSteps(d, side.parts, side.steps, job, "$tag${phase}s", used)?
-            let lefts = mapPhase(d, inputs, stages, prefix, step.stage, count, used)?
-            let rights = mapPhase(d, other.inputs, other.stages, "${prefix}s", side.bucket, count, used)?
+            let other = runSteps(d, side.parts, side.origin, side.steps, job, "$tag${phase}s", pending, used)?
+            pending = other.pending
+            pending.add(mapLaunch(d, inputs, homes, stages, prefix, step.stage, count)?)
+            pending.add(mapLaunch(d, other.inputs, other.homes, other.stages, "${prefix}s", side.bucket, count)?)
             let m = step.merge[0]
             for j in 0..<count {
-                var fetch = fetchAll(lefts, prefix, "$j")
-                fetch.addAll(fetchAll(rights, "${prefix}s", "$j"))
-                next.add(PartInput([], fetch, [joinMerge(m, lefts.count)]))
+                var fetch = announced(d, inputs.count, prefix, "$j")
+                fetch.addAll(announced(d, other.inputs.count, "${prefix}s", "$j"))
+                next.add(PartInput([], fetch, [joinMerge(m, inputs.count)], INLINE))
             }
         }
         inputs = next
+        homes = []
         stages = []
         phase += 1
     }
-    return Ok(Phase(inputs, stages))
+    return Ok(Phase(inputs, homes, stages, pending))
 }
 
 // The pairing of a join's buckets, told how many come from the left side.
@@ -677,29 +729,59 @@ fun joinMerge(m: StageRef, lefts: Int): StageRef = StageRef(m.task, withMode(m.a
 fun fetchAll(done: List<MapDone>, prefix: String, j: String): List<BucketAt> {
     var out: List<BucketAt> = []
     for i in 0..<done.count {
-        out.add(BucketAt(done[i].node, "$prefix/$i/$j"))
+        out.add(BucketAt(done[i].node, "$prefix/$i/$j", ""))
     }
     return out
 }
 
-// The partitions of a phase through their stages and bucketed by
-// `bucket` into `count` buckets kept on their nodes.
-fun mapPhase<T>(d: Distributed<T>, inputs: List<PartInput>, stages: List<StageRef>, prefix: String, bucket: StageRef, count: Int, used: JobNodes): Result<List<MapDone>, JobError> {
-    let args = phaseArgs(inputs, stages, prefix, [encodeArg(bucket), encodeArg(count)])
-    var out: List<MapDone> = []
-    for r in runTasks(d, "__shuffleMap", args, used)? {
-        out.add(decodeJob<MapDone>(r)?)
+// The bucket `j` of every partition of a phase still running: where each
+// is, the caller tells once its partition is bucketed.
+fun announced<T>(d: Distributed<T>, partitions: Int, prefix: String, j: String): List<BucketAt> {
+    var out: List<BucketAt> = []
+    for i in 0..<partitions {
+        out.add(BucketAt(d.on.node, "$prefix/$i/$j", "$prefix/$i"))
     }
-    return Ok(out)
+    return out
+}
+
+// The tasks that run the partitions of a phase through their stages and
+// bucket them by `bucket` into `count` buckets kept on their nodes.
+fun mapLaunch<T>(d: Distributed<T>, inputs: List<PartInput>, homes: List<Node>, stages: List<StageRef>, prefix: String, bucket: StageRef, count: Int): Result<Launch, JobError> {
+    let args = phaseArgs(inputs, stages, prefix, [encodeArg(bucket), encodeArg(count)])
+    return Ok(Launch("__shuffleMap", placeOn(d, homes, args.count)?, args, prefix, not homes.isEmpty))
+}
+
+// The nodes of `n` partitions: their homes, when their data is on them,
+// else what the placement picks.
+fun placeOn<T>(d: Distributed<T>, homes: List<Node>, n: Int): Result<List<Node>, JobError> {
+    if not homes.isEmpty {
+        return Ok(homes)
+    }
+    return pickNodes(d, n)
+}
+
+// A node the placement picks for each of `n` partitions.
+fun pickNodes<T>(d: Distributed<T>, n: Int): Result<List<Node>, JobError> {
+    var nodes: List<Node> = []
+    for _ in 0..<n {
+        nodes.add(d.placement.pick(d.on) ?? return Err(JobError(JobErrorKind.Unreachable, "no node fits the placement")))
+    }
+    return Ok(nodes)
 }
 
 // A sort exchange: each partition sorted and kept on its node, which
 // sends back samples of its keys; the key ranges chosen here from the
 // samples; each kept partition split by the ranges on its node; and the
 // partitions of the next phase made of one range of every node, merged.
-fun sortPhase<T>(d: Distributed<T>, inputs: List<PartInput>, stages: List<StageRef>, prefix: String, step: JobStep, used: JobNodes): Result<List<PartInput>, JobError> {
+fun sortPhase<T>(d: Distributed<T>, inputs: List<PartInput>, homes: List<Node>, stages: List<StageRef>, prefix: String, step: JobStep, before: List<Launch>, used: JobNodes): Result<List<PartInput>, JobError> {
     let count = inputs.count
-    let done = mapPhase(d, inputs, stages, prefix, step.stage, 1, used)?
+    var launches = before
+    launches.add(mapLaunch(d, inputs, homes, stages, prefix, step.stage, 1)?)
+    let outs = runLaunches(d, launches, used)?
+    var done: List<MapDone> = []
+    for r in outs[outs.count - 1] {
+        done.add(decodeJob<MapDone>(r)?)
+    }
     var samples: List<Bytes> = []
     for m in done {
         let extra = decodeJob<List<Bytes>>(m.reply)?
@@ -737,7 +819,7 @@ fun sortPhase<T>(d: Distributed<T>, inputs: List<PartInput>, stages: List<StageR
     }
     var next: List<PartInput> = []
     for j in 0..<count {
-        next.add(PartInput([], fetchAll(done, prefix, "r$j"), [step.merge[0]]))
+        next.add(PartInput([], fetchAll(done, prefix, "r$j"), [step.merge[0]], INLINE))
     }
     return Ok(next)
 }
@@ -754,30 +836,131 @@ fun phaseArgs(inputs: List<PartInput>, stages: List<StageRef>, prefix: String, e
     return out
 }
 
-// Runs `task` for each partition at once, each on a node the placement
-// picks, and gives the replies; a partition whose node is lost before it
-// read anything kept elsewhere runs again on another node.
-fun runTasks<T>(d: Distributed<T>, task: String, args: List<List<Bytes>>, used: JobNodes): Result<List<Bytes>, JobError> {
-    var nodes: List<Node> = []
-    for _ in args {
-        nodes.add(d.placement.pick(d.on) ?? return Err(JobError(JobErrorKind.Unreachable, "no node fits the placement")))
-    }
+// Runs the partitions of every launch at once and gives each launch's
+// replies; a partition whose node is lost before it read anything kept
+// elsewhere runs again on another node. Each partition of a phase that
+// buckets tells its node, or its error, to the tasks waiting for its
+// buckets. The first error, in the order of the launches and their
+// partitions, fails the job: a phase's own error comes before the errors
+// it caused in the phases after it.
+fun runLaunches<T>(d: Distributed<T>, launches: List<Launch>, used: JobNodes): Result<List<List<Bytes>>, JobError> {
     var order: List<Int> = []
-    for i in 0..<args.count {
-        order.add(i)
+    var which: List<Int> = []
+    var index: List<Int> = []
+    for l in 0..<launches.count {
+        for i in 0..<launches[l].args.count {
+            order.add(order.count)
+            which.add(l)
+            index.add(i)
+        }
     }
-    let tasks = stepTasks(d.steps)
     let on = d.on
-    let picked = nodes
-    let sent = args
-    let checked = tasks
+    let checked = stepTasks(d.steps)
     let pure = d.pure
-    let results = order.parMap { i -> runPartition(on, picked[i], checked, task, sent[i], pure, i, used) }
-    var outs: List<Bytes> = []
-    for r in results {
-        outs.add(r?)
+    let all = launches
+    let ls = which
+    let at = index
+    let results = order.parMap { k ->
+        let launch = all[ls[k]]
+        let i = at[k]
+        let r = runPartition(on, launch.nodes[i], checked, launch.task, launch.args[i], pure and not launch.pinned, i, used)
+        if launch.slots != "" {
+            announce("${launch.slots}/$i", r)
+        }
+        r
+    }
+    var outs: List<List<Bytes>> = []
+    for _ in launches {
+        outs.add([])
+    }
+    for k in 0..<results.count {
+        outs[which[k]].add(results[k]?)
     }
     return Ok(outs)
+}
+
+// Tells the tasks waiting for a partition's buckets where they are, or
+// why there are none.
+fun announce(slot: String, r: Result<Bytes, JobError>) {
+    match r {
+        Ok(b) -> match decodeArg<MapDone>(b) {
+            Ok(done) -> directory.put(slot, done.node)
+            Err(e) -> directory.failed(slot, e)
+        }
+        Err(e) -> directory.failed(slot, if e.kind == JobErrorKind.Lost { "lost: ${e.message}" } else { "an earlier phase failed: ${e.message}" })
+    }
+}
+
+// Where the buckets of the partitions of running jobs are, on the caller
+// of each job, by job, phase and partition.
+shared class BucketDirectory() {
+    var nodes: Map<String, Node> = [:]
+    var failures: Map<String, String> = [:]
+    var turns = 0
+
+    internal fun put(slot: String, node: Node) {
+        nodes[slot] = node
+        turns += 1
+    }
+
+    internal fun failed(slot: String, why: String) {
+        failures[slot] = why
+        turns += 1
+    }
+
+    // The node that keeps a slot's buckets, once it is known.
+    internal fun locate(slot: String): Result<Node, String> {
+        waitUntil { nodes[slot] != null or failures[slot] != null }
+        let why = failures[slot]
+        if why != null {
+            return Err(why)
+        }
+        let node = nodes[slot]
+        if node == null {
+            return Err("lost: no node for $slot")
+        }
+        return Ok(node)
+    }
+
+    internal fun drop(prefix: String) {
+        var keys: List<String> = []
+        for k in nodes.keys {
+            if k.startsWith(prefix) {
+                keys.add(k)
+            }
+        }
+        for k in failures.keys {
+            if k.startsWith(prefix) {
+                keys.add(k)
+            }
+        }
+        for k in keys {
+            nodes.remove(k)
+            failures.remove(k)
+        }
+    }
+}
+
+lazy let directory: BucketDirectory = BucketDirectory()
+
+// The `__bucketWhere` task, on the caller of a job: the node that keeps
+// the buckets of a slot, once its partition is bucketed.
+internal fun runBucketWhere(args: List<Bytes>): Result<Bytes, String> {
+    let slot = decodeArg<String>(args[0])?
+    return Ok(encodeArg(directory.locate(slot)?))
+}
+
+// The node that keeps a slot's buckets, from the job's caller, which
+// answers once the partition that makes them is done.
+fun locate(me: Cluster, caller: Node, slot: String): Result<Node, String> {
+    if caller.id == me.node.id {
+        return directory.locate(slot)
+    }
+    let asked = sendTask(me, caller, "__bucketWhere", [encodeArg(slot)])
+    return match asked {
+        Ok(b) -> decodeArg<Node>(b)
+        Err(e) -> Err(if e.detail.startsWith("lost: ") or e.kind != RemoteErrorKind.Failed { "lost: ${e.detail}" } else { e.detail })
+    }
 }
 
 // The entry points of `steps` and of the other sides of their joins.
@@ -907,20 +1090,23 @@ fun taskNode(): Result<Cluster, String> = match here() {
 // The partition a task starts from: sent with it, or its buckets fetched
 // from the nodes that keep them and merged.
 fun partitionOf(input: PartInput): Result<Bytes, String> {
+    if input.read == LINES {
+        let path = decodeArg<String>(input.inline[0])?
+        return match fs.readLines(path) {
+            Ok(lines) -> Ok(encodeArg(lines))
+            Err(e) -> Err("cannot read $path: ${e.message}")
+        }
+    }
     if not input.inline.isEmpty {
         return Ok(input.inline[0])
     }
     let me = taskNode()?
+    let fetch = input.fetch
+    // Every bucket fetched at once, each as soon as it is made.
+    let fetched = fetch.parMap { at -> fetchBucket(me, at) }
     var parts: List<Bytes> = []
-    for at in input.fetch {
-        if at.node.id == me.node.id {
-            parts.add(buckets.get("${at.node.id}|${at.key}") ?? return Err("lost: bucket ${at.key} on ${at.node}"))
-        } else {
-            match sendTask(me, at.node, "__shuffleFetch", [encodeArg(at.key)]) {
-                Ok(b) -> parts.add(b)
-                Err(e) -> return Err("lost: bucket ${at.key} on ${at.node}: ${e.message}")
-            }
-        }
+    for f in fetched {
+        parts.add(f?)
     }
     var merged = parts
     for m in input.merge {
@@ -930,6 +1116,22 @@ fun partitionOf(input: PartInput): Result<Bytes, String> {
         merged = [one]
     }
     return Ok(merged[0])
+}
+
+// A bucket, from this node or the node that keeps it, asking the job's
+// caller first which node that is when the bucket was not made yet.
+fun fetchBucket(me: Cluster, at: BucketAt): Result<Bytes, String> {
+    var node = at.node
+    if at.slot != "" {
+        node = locate(me, at.node, at.slot)?
+    }
+    if node.id == me.node.id {
+        return Ok(buckets.get("${node.id}|${at.key}") ?? return Err("lost: bucket ${at.key} on ${node}"))
+    }
+    return match sendTask(me, node, "__shuffleFetch", [encodeArg(at.key)]) {
+        Ok(b) -> Ok(b)
+        Err(e) -> Err("lost: bucket ${at.key} on ${node}: ${e.message}")
+    }
 }
 
 // A partition through each stage in turn, each stage's result the next
