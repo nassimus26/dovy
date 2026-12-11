@@ -1,0 +1,6 @@
+[w0, w1, w2, w3, w4, w0, w1, lit]
+[w0, w1, w2, w3, w4, w0, w1, lit, W2]
+[kept, made, kept]
+[[w0, w1, w2, w3, w4, w0, w1, lit], [w0, w1]]
+9
+[null, some]

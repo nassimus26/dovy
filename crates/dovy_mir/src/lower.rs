@@ -2432,6 +2432,9 @@ impl<'l, 'a> FnLower<'l, 'a> {
         {
             return v;
         }
+        if let Some(v) = self.add_in_place(func, receiver, args, defaults) {
+            return v;
+        }
         // A member a subclass replaces, called on an instance of an open
         // class, goes through the instance's method table (chapter 5.6).
         let class_slot = match receiver {

@@ -93,6 +93,54 @@ impl FnLower<'_, '_> {
         self.end_in_place(restore);
     }
 
+    /// `xs.add(v)` on a list variable of this function whose elements
+    /// hold references, written where it is called: a value just made
+    /// moves into the list, where the call would count it once more for
+    /// the list and then release the caller's own (chapter 27.4).
+    pub(super) fn add_in_place(
+        &mut self,
+        func: hir::FuncId,
+        receiver: Option<ExprId>,
+        args: &[(usize, ExprId)],
+        defaults: &[usize],
+    ) -> Option<Val> {
+        let r = receiver?;
+        let [(_, arg)] = args else { return None };
+        let def = self.l.hir.func(func);
+        let on_list = matches!(def.kind, hir::FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
+        if !on_list || !defaults.is_empty() || def.name.rsplit('.').next() != Some("add") {
+            return None;
+        }
+        let hir::ExprKind::Local(root) = self.body.expr(r).kind else { return None };
+        let rd = self.body.local(root);
+        if rd.boxed || rd.inout || self.cells[root.0 as usize] {
+            return None;
+        }
+        let lt = self.ty(r);
+        let elem = self.l.list_elem(lt)?;
+        if !self.l.managed(elem) {
+            return None;
+        }
+        let slot = self.var_place(root)?;
+        if !matches!(slot.base, Base::Local(_)) || slot.ty != MTy::Ptr {
+            return None;
+        }
+        // The value first, in a temporary that owns it: making room may
+        // move the list's block.
+        let v = self.expr(*arg);
+        let v = self.pin(v, elem);
+        self.reserve(Operand::Addr(slot), lt, 1);
+        let block = self.ptr_local(Operand::Copy(slot));
+        let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+        let n = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
+        if let Some(place) = self.elem_place(Operand::Copy(Place::local(block, MTy::Ptr)), n, elem) {
+            let value = self.take(v, elem);
+            self.store(place, value);
+        }
+        self.bump_len(len, n, 1);
+        Some(Val::None)
+    }
+
     /// The body of a `List` member declared `= intrinsic()`.
     pub(super) fn intrinsic(&mut self, name: &str) {
         let (self_index, _) =
