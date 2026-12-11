@@ -117,3 +117,13 @@ Probes outside the published set (sieve, mandelbrot, recursion, a matrix product
 `format` (a million lines `item-<i>:<n>` built, split, a field parsed): Dovy 0.105 s, C 0.077 s (0.73x), Rust 0.092 s (0.88x), Go 1.45x, PHP 1.50x, JavaScript 1.91x, Java 2.68x. Before: 2.2 times C. Integers are formatted by the runtime's own loop into the frame, and an interpolation joins its parts in one new string (17.4). What is left against C: a list and a string per field in `split`, where C reads the field in place.
 
 Geometric means over fifteen programs: C 1.24x, Rust 1.25x, Go 1.70x. Gates: matmul 1.01x, format 1.46x (single limit 1.50x). The machine was noisy for this run (spreads of 20% to 50% between the five runs).
+
+## 2026-12-11, one program added: stencil
+
+A third round of probes (a grid as a list of lists, sorting strings, a list of values, closures) showed two more gaps. A five-point stencil over a `List<List<Int>>` took 20 times C's time, because every `grid[i][j]` counted the row up and down through a call, and `next[i][j] = v` did not compile. Sorting half a million strings took 3 times the time of C's `qsort`.
+
+`stencil` (1500 by 1500 `f64`, twenty passes, two lists of rows) in all eight languages, merged into `2026-12-11-languages-linux-x64.json` (the other fifteen programs as before): Dovy 0.066 s, C 0.062 s (0.95x), Rust 0.156 s (2.38x), Go 0.136 s (2.08x), JavaScript 3.25x, Java 3.55x. Three runs gave C 0.79x, 0.81x (before the benchmark reserved its rows) and 0.95x. The inner loop executes as many instructions as C's; what is left is building the grid one `add` at a time. Gate: 0.96x.
+
+What changed (4.3, 10.4, 27.4): a `mut fun` on a list that is an element of a list changes it where it is; a row read only to read one of its elements is lent; an innermost loop finds each row once and drops the index checks its first and last turn decide. `sorted()` on strings moves them within the list's block without counting any: the probe went from 0.47 s to about 0.12 s (C 0.18 s).
+
+Geometric means over sixteen programs: C 1.22x, Rust 1.30x, Go 1.72x.
