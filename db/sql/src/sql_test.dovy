@@ -332,6 +332,9 @@ test "collections of documents read and written through SQL, with JSON operators
     assert code(s, "select doc from people for update") == "0A000"
     assert code(s, "select 'x'::int") == "22P02"
     assert code(s, "select 1::money") == "42704"
+    // A replication factor is a cluster's.
+    ok(s, "create table solo (n int)")
+    assert code(s, "alter table solo set replicas = 3") == "0A000"
 }
 
 test "a table restored from a backup comes back with its indexes" {
@@ -426,4 +429,77 @@ test "group by and distinct treat equal numbers as one key, at scale" {
     ok(s, "insert into g values ${values.join(", ")}")
     assert q(s, "select count(*) from g") == ["3005"]
     assert q(s, "select count(*) from g group by k having count(*) > 1 order by k").count == 2
+}
+
+test "aggregates folded by the store give what grouping the rows gives" {
+    let db = open("folded")
+    let s = Session(db)
+    ok(s, "create table m (k int, tag text, v int, f float, flag bool)")
+    ok(s, "create table c (k int, tag text, v int, f float, flag bool) with (storage = columns)")
+    for i in 0..<200 {
+        let tag = if i % 7 == 0 { "null" } else { "'t${i % 3}'" }
+        let v = if i % 5 == 0 { "null" } else { "${i * 3 - 250}" }
+        let row = "(${i % 4}, $tag, $v, ${i}.25, ${i % 2 == 0})"
+        ok(s, "insert into m values $row")
+        ok(s, "insert into c values $row")
+    }
+    assert q(s, "select count(*), count(v), min(k), max(k) from c") == ["200|160|0|3"]
+    assert q(s, "select k, count(*) from m where v >= 0 group by k order by k").count == 4
+    let queries = [
+        "select count(*), count(tag), count(v), sum(v), avg(v), min(v), max(v), sum(f), min(tag), max(tag) from TBL",
+        "select k, count(*), sum(v), avg(f), min(flag), max(tag) from TBL group by k order by k",
+        "select tag, k, sum(v) + 1, count(*) * 2 from TBL group by tag, k order by tag, k",
+        "select k, sum(v) from TBL where v >= 0 group by k having sum(v) > 1000 order by sum(v) desc",
+        "select tag, count(*) from TBL where k = 2 and v <= 100 group by tag order by 2, tag",
+        "select sum(v), count(*) from TBL where v between 400 and 300",
+        "select k from TBL where f >= 50.0 group by k order by k",
+    ]
+    for table in ["m", "c"] {
+        for query in queries {
+            let sql = query.replace("TBL", table)
+            // `and 1 = 1` keeps the store from folding the query.
+            let unfolded = if sql.contains(" where ") { sql.replace(" where ", " where 1 = 1 and ") } else { sql.replace(" from $table", " from $table where 1 = 1") }
+            assert q(s, sql) == q(s, unfolded)
+        }
+    }
+    db.close()
+}
+
+test "joins on column equality and in lists give what the general paths give" {
+    let db = open("joinsets")
+    let s = Session(db)
+    ok(s, "create table cust (id int, name text, tier int)")
+    ok(s, "create table ord (id int, cust int, total float, note text) with (storage = columns)")
+    for i in 0..<40 {
+        let tier = if i % 6 == 0 { "null" } else { "${i % 3}" }
+        ok(s, "insert into cust values ($i, 'c$i', $tier)")
+    }
+    for i in 0..<300 {
+        let c = if i % 11 == 0 { "null" } else { "${(i * 7) % 55}" }
+        ok(s, "insert into ord values ($i, $c, ${i}.5, 'n${i % 4}')")
+    }
+    let pairs = [
+        ("select c.name, o.id from cust c join ord o on c.id = o.cust where c.tier = 1 order by o.id",
+         "select c.name, o.id from cust c join ord o on c.id = o.cust and 1 = 1 where c.tier = 1 order by o.id"),
+        ("select c.id, count(o.id) from cust c left join ord o on o.cust = c.id where c.id <= 12 group by c.id order by c.id",
+         "select c.id, count(o.id) from cust c left join ord o on o.cust = c.id and 1 = 1 where c.id <= 12 group by c.id order by c.id"),
+        ("select o.id, c.name from ord o join cust c on o.cust = c.id where o.id between 100 and 140 order by o.id",
+         "select o.id, c.name from ord o join cust c on o.cust = c.id and 1 = 1 where o.id between 100 and 140 order by o.id"),
+        ("select c.name from cust c join ord o on c.id = o.cust where c.id = 999",
+         "select c.name from cust c join ord o on c.id = o.cust and 1 = 1 where c.id = 999"),
+        ("select count(*), sum(total) from ord where cust in (3, 7, 14, 50)",
+         "select count(*), sum(total) from ord where 1 = 1 and cust in (3, 7, 14, 50)"),
+        ("select note, count(*) from ord where cust in (1, 2, 3) or id = 5 group by note order by note",
+         "select note, count(*) from ord where 1 = 1 and (cust in (1, 2, 3) or id = 5) group by note order by note"),
+        ("select id from cust where name in ('c3', 'c9', 'zz') order by id",
+         "select id from cust where 1 = 1 and name in ('c3', 'c9', 'zz') order by id"),
+    ]
+    for (fast, plain) in pairs {
+        let want = q(s, plain)
+        assert want.isEmpty or not want[0].startsWith("error")
+        assert q(s, fast) == want
+    }
+    assert q(s, "select id from cust where name in ('c3', 'c9', 'zz') order by id") == ["3", "9"]
+    assert q(s, "select count(*) from ord where cust in (3, 7, 14, 50)").count == 1
+    db.close()
 }

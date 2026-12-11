@@ -58,9 +58,44 @@ internal value SpanIntent(anchor: Int, wall: Int, spans: List<SpanMark>)
 
 internal value ScanRequest(range: Int, start: Bytes, end: Bytes?)
 
+// A table scan run on a range's leader: the table, and what to keep.
+internal value TableScanRequest(range: Int, start: Bytes, end: Bytes?, name: String, columns: List<Column>, storage: Storage, select: List<Int>?, ranges: List<Range>, aggregate: AggQuery? = null)
+
+internal value TableScanReply(leader: Int, served: Bool, rows: List<Row>, stats: ScanStats, at: Int, error: String = "", groups: List<AggGroup> = [])
+
 internal value ScanReply(leader: Int, served: Bool, keys: List<Bytes>, values: List<Bytes>, at: Int, error: String = "")
 
 internal value DecideEntry(txn: String, commit: Bool, anchor: Bool, reads: List<Bytes>, writes: List<Bytes>)
+
+// A range's rows as a `Kv`, read-only: the values its log applied, the
+// keys from `start` to `end` only.
+internal class RangeView(internal t: Transaction, internal start: Bytes, internal end: Bytes?) : Kv {
+    fun kvGet(key: Bytes): Result<Bytes?, DbError> {
+        let s = decodeStored(t.get(dataKey(key))?)
+        return Ok(if s.present { s.value } else { null })
+    }
+
+    fun kvPut(key: Bytes, value: Bytes): Result<Unit, DbError> = Err(DbError(DbErrorKind.Schema, "a range view is read-only"))
+
+    fun kvDelete(key: Bytes): Result<Unit, DbError> = Err(DbError(DbErrorKind.Schema, "a range view is read-only"))
+
+    fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> {
+        let from = if compareKeys(low, start) > 0 { low } else { start }
+        let to = upper(high, end)
+        let top = match to {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        var out = List<(Bytes, Bytes)>()
+        for (k, v) in t.scan(dataKey(from), top)? {
+            let s = decodeStored(v)
+            if s.present {
+                out.add((k.slice(2, k.count), s.value))
+            }
+        }
+        return Ok(out)
+    }
+}
 
 // The keys from `at` up move to the new range `newId`, on the same
 // replicas.
@@ -124,14 +159,23 @@ shared class Leaders() {
 // The nodes of the cluster, by Raft id.
 shared class PeerList(first: List<RaftPeer>) {
     var list = first
+    var leaving = Set<Int>()
 
     internal fun all(): List<RaftPeer> = list
 
+    // The voting nodes ranges may be placed on: not learners, not leaving.
+    internal fun placeable(): List<Int> = list.filter({ not it.learner and not leaving.contains(it.id) }).map({ it.id })
+
     internal fun add(p: RaftPeer): List<RaftPeer> {
+        leaving.remove(p.id)
         if not list.any({ it.id == p.id }) {
             list.add(p)
         }
         return list
+    }
+
+    internal fun leave(id: Int) {
+        leaving.add(id)
     }
 }
 
@@ -160,6 +204,7 @@ pub shared class ClusterDatabase(
 ) : Closeable, Store {
     let applier = TaskScope()
     let ids = TxnIds()
+    let load = RangeLoad()
 
     // Start node `id` of the cluster `peers` (every node of it, by Raft
     // id) with `layout`, keeping its copy in `dir`.
@@ -181,6 +226,15 @@ pub shared class ClusterDatabase(
         // splits by size.
         splitAbove: Int = 0,
         splitEvery: Duration = Duration(10000000000),
+        // A range this node leads that serves more than `splitLoad`
+        // requests a second over a `splitEvery` window is split at the
+        // middle of the keys they named; 0 never splits by load.
+        splitLoad: Int = 0,
+        // Each range's log keeps `keepEntries` applied entries, trimmed
+        // every `compactEvery`; a replica that falls further behind copies
+        // the range from its leader.
+        keepEntries: Int = 10000,
+        compactEvery: Duration = Duration(30000000000),
     ): Result<ClusterDatabase, DbError> {
         let db = Database.open(dir, options)?
         let state = RangeState()
@@ -207,6 +261,18 @@ pub shared class ClusterDatabase(
         }
         node.applier.spawn {
             for c in feed {
+                if c.snapshot {
+                    // The leader compacted the entries this node lacks:
+                    // copy the range from it instead.
+                    var tries = 0
+                    while c.index > state.appliedOf(c.group) and tries < 100 {
+                        if node.copyFromLeader(c.group) != "" {
+                            sleep(Duration(50000000))
+                        }
+                        tries += 1
+                    }
+                    continue
+                }
                 if c.index > state.appliedOf(c.group) {
                     let vote = applyRangeEntry(db, c.group, c.index, c.data)
                     if vote {
@@ -225,16 +291,22 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.propose") { r -> node.serveProposal(r) }
         on.handle("dovydb.status") { r -> node.serveStatus(r) }
         on.handle("dovydb.scan") { r -> node.serveScan(r) }
+        on.handle("dovydb.tablescan") { r -> node.serveTableScan(r) }
+        on.handle("dovydb.stats") { r -> node.serveStats(r) }
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter) }
+        node.applier.every(compactEvery) { node.compactLogs(keepEntries) }
         if splitAbove > 0 {
             node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
         }
+        node.applier.every(splitEvery) { node.splitBusy(splitLoad) }
         return Ok(node)
     }
 
     // As a `Store`, a cluster runs SQL sessions: every transaction is
     // serializable, whatever level is asked.
     fun beginTxn(isolation: Isolation): any StoreTxn = begin()
+
+    override fun placeKeys(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> = replicate(start, end, factor)
 
     // Start a transaction, run from this node over every range.
     pub fun begin(): ClusterTransaction = ClusterTransaction(self, "${id}-${ids.take()}")
@@ -295,6 +367,17 @@ pub shared class ClusterDatabase(
     // The index of the last entry of `range` this node applied.
     pub fun applied(range: Int): Int = state.appliedOf(range)
 
+    // This node's own copy of `key`, whatever its role; for tests.
+    internal fun localValue(key: Bytes): Bytes? {
+        let t = local.begin(Isolation.ReadCommitted)
+        let got = t.get(dataKey(key))
+        t.rollback()
+        let raw = got.ok() ?? return null
+        let stored = raw ?? return null
+        let s = decodeStored(stored)
+        return if s.present { s.value } else { null }
+    }
+
     // Fault injection for tests: cut this node off from `ids`.
     pub fun partition(ids: List<Int>) {
         service.partition(ids)
@@ -311,6 +394,7 @@ pub shared class ClusterDatabase(
 
     internal fun serveGet(r: Request): Result<Bytes, String> {
         let req = binary.decode<GetRequest>(r.payload).ok() ?? return Err("not a get request")
+        load.record(req.range, req.key)
         let leader = service.status(req.range)?.leader ?? 0
         if leader != id {
             return Ok(binary.encode(GetReply(leader, false, false, Bytes.empty(), 0)))
@@ -333,6 +417,7 @@ pub shared class ClusterDatabase(
     // range's applied index they were read at.
     internal fun serveScan(r: Request): Result<Bytes, String> {
         let req = binary.decode<ScanRequest>(r.payload).ok() ?? return Err("not a scan request")
+        load.record(req.range, req.start)
         let leader = service.status(req.range)?.leader ?? 0
         if leader != id {
             return Ok(binary.encode(ScanReply(leader, false, [], [], 0)))
@@ -346,6 +431,43 @@ pub shared class ClusterDatabase(
         return Ok(binary.encode(match reply {
             Ok(v) -> v
             Err(e) -> ScanReply(id, false, [], [], 0, e.message)
+        }))
+    }
+
+    // A table scan over the rows of a span of a range this node leads.
+    internal fun serveTableScan(r: Request): Result<Bytes, String> {
+        let req = binary.decode<TableScanRequest>(r.payload).ok() ?? return Err("not a table scan request")
+        load.record(req.range, null)
+        let leader = service.status(req.range)?.leader ?? 0
+        let none = ScanStats(0, 0, 0)
+        if leader != id {
+            return Ok(binary.encode(TableScanReply(leader, false, [], none, 0)))
+        }
+        if not (layout().range(req.range)?.covers(req.start, req.end) ?? false) {
+            return Ok(binary.encode(TableScanReply(id, true, [], none, 0, MOVED)))
+        }
+        let t = local.begin(Isolation.RepeatableRead)
+        let raw = t.get(appliedKey(req.range)).ok() ?? null
+        let applied = raw ?? Bytes.empty()
+        let base = baseOf(t, req.range).ok() ?? 0
+        let at = base + (if applied.count == 8 { fixed8At(applied, 0) } else { 0 })
+        let view = RangeView(t, req.start, req.end)
+        let table = Table(req.name, req.columns, req.storage)
+        let query = req.aggregate
+        if query != null {
+            // Folded here: only the range's partial groups go back.
+            let folded = table.aggregate(view, query, req.ranges)
+            t.rollback()
+            return Ok(binary.encode(match folded {
+                Ok(groups) -> TableScanReply(id, true, [], none, at, groups = groups)
+                Err(e) -> TableScanReply(id, true, [], none, 0, e.message)
+            }))
+        }
+        let got = table.scan(view, req.select, req.ranges)
+        t.rollback()
+        return Ok(binary.encode(match got {
+            Ok(v) -> TableScanReply(id, true, v.0, v.1, at)
+            Err(e) -> TableScanReply(id, true, [], none, 0, e.message)
         }))
     }
 
@@ -375,6 +497,7 @@ pub shared class ClusterDatabase(
             return Ok(binary.encode(VoteReply(status.leader, false, false)))
         }
         let prep = req.entry.prepare
+        load.record(req.range, if prep != null and not prep.writes.isEmpty { prep.writes[0].key } else { null })
         if prep != null and not fits(layout().range(req.range), prep) {
             return Ok(binary.encode(VoteReply(id, true, false, MOVED)))
         }
@@ -585,29 +708,63 @@ pub shared class ClusterDatabase(
         service.setPeers(known.add(peer))
     }
 
-    // Move ranges until no node holds more than one range more than any
-    // other; the number of moves.
-    pub fun rebalance(): Result<Int, DbError> {
+    // Move ranges between nodes until no move evens them out further, by
+    // `by`: the number of ranges each node holds, the bytes of their rows,
+    // or their leaders' recent requests. A move goes from the heaviest node
+    // to the lightest, of the range that brings the two closest; the
+    // number of moves.
+    pub fun rebalance(by: Balance = Balance.Size): Result<Int, DbError> {
         var moves = 0
         while moves < 64 {
             let l = layout()
-            let ids = known.all().filter({ not it.learner }).map({ it.id })
-            var most = 0
-            var least = 0
-            for n in ids {
-                let c = l.rangesOf(n).count
-                if most == 0 or c > l.rangesOf(most).count {
-                    most = n
-                }
-                if least == 0 or c < l.rangesOf(least).count {
-                    least = n
+            let ids = known.placeable()
+            var weights = Map<Int, Int>()
+            for r in l.ranges {
+                weights[r.id] = match by {
+                    Balance.Ranges -> 1
+                    Balance.Size -> (stats(r.id)?).bytes + 1
+                    Balance.Load -> (stats(r.id)?).load + 1
                 }
             }
-            if most == 0 or l.rangesOf(most).count - l.rangesOf(least).count <= 1 {
+            var held = Map<Int, Int>()
+            for n in ids {
+                var w = 0
+                for r in l.rangesOf(n) {
+                    w += weights[r.id] ?? 0
+                }
+                held[n] = w
+            }
+            var heavy = 0
+            var light = 0
+            for n in ids {
+                if heavy == 0 or (held[n] ?? 0) > (held[heavy] ?? 0) {
+                    heavy = n
+                }
+                if light == 0 or (held[n] ?? 0) < (held[light] ?? 0) {
+                    light = n
+                }
+            }
+            if heavy == 0 or heavy == light {
                 return Ok(moves)
             }
-            let r = l.rangesOf(most).find({ not it.replicas.contains(least) }) ?? return Ok(moves)
-            if not (move(r.id, most, least)?) {
+            let gap = (held[heavy] ?? 0) - (held[light] ?? 0)
+            // A range lighter than the gap brings the two closer; the best
+            // is the one nearest half of it.
+            var best: RangeDef? = null
+            var bestOff = 0
+            for r in l.rangesOf(heavy) {
+                let w = weights[r.id] ?? 0
+                if r.replicas.contains(light) or w >= gap {
+                    continue
+                }
+                let off = if 2 * w > gap { 2 * w - gap } else { gap - 2 * w }
+                if best == null or off < bestOff {
+                    best = r
+                    bestOff = off
+                }
+            }
+            let r = best ?? return Ok(moves)
+            if not (move(r.id, heavy, light)?) {
                 return Ok(moves)
             }
             moves += 1
@@ -615,20 +772,77 @@ pub shared class ClusterDatabase(
         return Ok(moves)
     }
 
+    // Range `range` as its leader sees it.
+    pub fun stats(range: Int): Result<RangeStats, DbError> {
+        let bytes = callLeader(range, "dovydb.stats", binary.encode(StatsRequest(range)))?
+        let reply = binary.decode<StatsReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+        if reply.error != "" {
+            return Err(DbError(DbErrorKind.Io, reply.error))
+        }
+        return Ok(RangeStats(range, reply.rows, reply.bytes, reply.load))
+    }
+
+    internal fun serveStats(r: Request): Result<Bytes, String> {
+        let req = binary.decode<StatsRequest>(r.payload).ok() ?? return Err("not a stats request")
+        let leader = service.status(req.range)?.leader ?? 0
+        if leader != id {
+            return Ok(binary.encode(StatsReply(leader, false, 0, 0, 0)))
+        }
+        let def = layout().range(req.range) ?? return Ok(binary.encode(StatsReply(id, true, 0, 0, 0, "no range ${req.range}")))
+        let t = local.begin(Isolation.ReadCommitted)
+        let high = match def.end {
+            null -> upTo("U/".bytes())
+            e -> dataKey(e)
+        }
+        let rows = t.scan(dataKey(def.start), high)
+        t.rollback()
+        return Ok(binary.encode(match rows {
+            Ok(kvs) -> {
+                var bytes = 0
+                for (k, v) in kvs {
+                    bytes += k.count - 2 + v.count
+                }
+                StatsReply(id, true, kvs.count, bytes, load.rate(req.range))
+            }
+            Err(e) -> StatsReply(id, true, 0, 0, 0, e.message)
+        }))
+    }
+
+    // End the load window; split each range this node leads that served
+    // more than `limit` requests a second in it, at its busy keys.
+    internal fun splitBusy(limit: Int) {
+        let rolled = load.roll()
+        if limit <= 0 {
+            return
+        }
+        for (range, seen) in rolled {
+            let (rate, keys) = seen
+            if rate <= limit or not leads(range) {
+                continue
+            }
+            let def = layout().range(range) ?? continue
+            let at = busySplitKey(def, keys) ?? continue
+            _ = split(range, at)
+        }
+    }
+
     // Move every range off node `node`, each to the node that holds the
-    // fewest ranges and not that one already; the number of moves.
+    // fewest ranges and not that one already; the number of moves. The
+    // node is leaving: nothing is placed on it again until `addNode`.
     pub fun drain(node: Int): Result<Int, DbError> {
+        known.leave(node)
+        let targets = known.placeable()
         var moves = 0
         for r in layout().rangesOf(node) {
             let l = layout()
             let def = l.range(r.id) ?? continue
             var best = 0
-            for p in known.all() {
-                if p.learner or p.id == node or def.replicas.contains(p.id) {
+            for p in targets {
+                if def.replicas.contains(p) {
                     continue
                 }
-                if best == 0 or l.rangesOf(p.id).count < l.rangesOf(best).count {
-                    best = p.id
+                if best == 0 or l.rangesOf(p).count < l.rangesOf(best).count {
+                    best = p
                 }
             }
             if best == 0 {
@@ -650,30 +864,103 @@ pub shared class ClusterDatabase(
         if not def.replicas.contains(from) or def.replicas.contains(to) {
             return Ok(false)
         }
+        addReplica(range, to)?
+        return removeReplica(range, from)
+    }
+
+    // Give range `range` one more replica, on node `to`: it copies the
+    // range from its leader, joins its group, and the range's log records
+    // the new replicas.
+    pub fun addReplica(range: Int, to: Int): Result<Bool, DbError> {
+        let def = layout().range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
+        if def.replicas.contains(to) {
+            return Ok(false)
+        }
         let target = nodeOf(to) ?? return Err(DbError(DbErrorKind.Schema, "no node $to"))
         let got = on.call(target, "dovydb.receive", binary.encode(SnapshotRequest(range)), limit)
         if (got.ok()?.decodeUtf8() ?? "") != "ok" {
             return Err(DbError(DbErrorKind.Io, "node $to could not copy range $range", "08006"))
         }
-        var joint = List<Int>()
-        joint.addAll(def.replicas)
-        joint.add(to)
-        changeVoters(range, joint)?
-        let after = def.replicas.filter({ it != from })
         var next = List<Int>()
-        next.addAll(after)
+        next.addAll(def.replicas)
         next.add(to)
+        changeVoters(range, next)?
+        recordReplicas(range, next)?
+        _ = refreshLayout(leaders.get(range))
+        return Ok(true)
+    }
+
+    // Take node `from` out of range `range`'s replicas; it drops its copy.
+    pub fun removeReplica(range: Int, from: Int): Result<Bool, DbError> {
+        let def = layout().range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
+        if not def.replicas.contains(from) or def.replicas.count < 2 {
+            return Ok(false)
+        }
+        let next = def.replicas.filter({ it != from })
+        recordReplicas(range, next)?
+        changeVoters(range, next)?
+        let old = nodeOf(from) ?? return Ok(true)
+        _ = on.call(old, "dovydb.drop", binary.encode(SnapshotRequest(range)), limit)
+        _ = refreshLayout(leaders.get(range))
+        return Ok(true)
+    }
+
+    internal fun recordReplicas(range: Int, next: List<Int>): Result<Unit, DbError> {
         let entry = RangeEntry(5, replicas = next)
         let bytes = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
         let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
         if not reply.vote {
             return Err(DbError(DbErrorKind.Io, "range $range did not record its new replicas: ${reply.error}"))
         }
-        changeVoters(range, next)?
-        let old = nodeOf(from) ?? return Ok(true)
-        _ = on.call(old, "dovydb.drop", binary.encode(SnapshotRequest(range)), limit)
-        _ = refreshLayout(leaders.get(range))
-        return Ok(true)
+        return Ok(Unit)
+    }
+
+    // Keep `factor` replicas of the keys from `start` to `end` (null: the
+    // end of the key space): the ranges are split at both ends, then each
+    // range inside gains replicas on the nodes holding the fewest ranges,
+    // or loses them from the nodes holding the most. The factor of a table
+    // is this over the table's keys.
+    pub fun replicate(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> {
+        let nodes = known.placeable()
+        if factor < 1 or factor > nodes.count {
+            return Err(DbError(DbErrorKind.Schema, "a replication factor from 1 to ${nodes.count}, not $factor", "22023"))
+        }
+        var points = [start]
+        let last = end
+        if last != null {
+            points.add(last)
+        }
+        for point in points {
+            let r = layout().rangeOf(point)
+            if compareKeys(r.start, point) != 0 {
+                _ = split(r.id, point)?
+            }
+        }
+        for r in layout().ranges {
+            if compareKeys(r.start, start) < 0 {
+                continue
+            }
+            let e = end
+            if e != null and compareKeys(r.start, e) >= 0 {
+                continue
+            }
+            var tries = 0
+            while tries < 16 {
+                tries += 1
+                let l = layout()
+                let def = l.range(r.id) ?? break
+                if def.replicas.count < factor {
+                    let to = leastLoaded(l, nodes.filter({ not def.replicas.contains(it) })) ?? break
+                    _ = addReplica(def.id, to)?
+                } else if def.replicas.count > factor {
+                    let from = mostLoaded(l, def.replicas) ?? break
+                    _ = removeReplica(def.id, from)?
+                } else {
+                    break
+                }
+            }
+        }
+        return Ok(Unit)
     }
 
     internal fun changeVoters(range: Int, voters: List<Int>): Result<Unit, DbError> {
@@ -736,27 +1023,57 @@ pub shared class ClusterDatabase(
     // as a member that the leader adds.
     internal fun serveReceive(r: Request): Result<Bytes, String> {
         let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a receive request")
-        let bytes = callLeader(req.range, "dovydb.snapshot", r.payload).ok() ?? return Ok("no leader".bytes())
-        let snap = binary.decode<SnapshotReply>(bytes).ok() ?? return Ok("a snapshot that does not decode".bytes())
+        let problem = copyFromLeader(req.range)
+        if problem != "" {
+            return Ok(problem.bytes())
+        }
+        service.open(req.range, [])
+        return Ok("ok".bytes())
+    }
+
+    // Replace this node's copy of range `range` by its leader's, as of
+    // one applied entry, which becomes this node's; "" when done, else why.
+    internal fun copyFromLeader(range: Int): String {
+        let bytes = callLeader(range, "dovydb.snapshot", binary.encode(SnapshotRequest(range))).ok() ?? return "no leader"
+        let snap = binary.decode<SnapshotReply>(bytes).ok() ?? return "a snapshot that does not decode"
         if snap.error != "" {
-            return Ok(snap.error.bytes())
+            return snap.error
         }
         let t = local.begin(Isolation.ReadCommitted)
+        // What this node held of the range goes first.
+        let raw = t.get(boundsKey(range)).ok() ?? null
+        let def = if raw != null { binary.decode<RangeDef>(raw).ok() } else { null }
+        if def != null {
+            for span in rangeSpans(def) {
+                for (k, _) in t.scan(span.0, span.1).ok() ?? [] {
+                    _ = t.delete(k)
+                }
+            }
+        }
         for i in 0..<snap.keys.count {
             if t.put(snap.keys[i], snap.values[i]).ok() == null {
                 t.rollback()
-                return Ok("the copy cannot be written".bytes())
+                return "the copy cannot be written"
             }
         }
         let mark = ByteBuffer()
         putFixed8(mark, snap.index)
-        _ = t.put(appliedKey(req.range), mark.toBytes())
+        _ = t.put(appliedKey(range), mark.toBytes())
         if t.commit().ok() == null {
-            return Ok("the copy cannot be written".bytes())
+            return "the copy cannot be written"
         }
-        state.setApplied(req.range, snap.index)
-        service.open(req.range, [])
-        return Ok("ok".bytes())
+        state.setApplied(range, snap.index)
+        return ""
+    }
+
+    // Keep at most `keep` applied entries in each local range's log.
+    internal fun compactLogs(keep: Int) {
+        for r in layout().rangesOf(id) {
+            let a = state.appliedOf(r.id)
+            if a > keep {
+                service.compact(r.id, a - keep)
+            }
+        }
     }
 
     // A node a range moved away from: stop its group and drop its copy.
@@ -874,6 +1191,14 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
         let r = binary.decode<ScanReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served or r.error != "", r.error == MOVED)
     }
+    if name == "dovydb.tablescan" {
+        let r = binary.decode<TableScanReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served, r.error == MOVED)
+    }
+    if name == "dovydb.stats" {
+        let r = binary.decode<StatsReply>(bytes).ok() ?? return Hint(0, false)
+        return Hint(r.leader, r.served)
+    }
     if name == "dovydb.snapshot" {
         let r = binary.decode<SnapshotReply>(bytes).ok() ?? return Hint(0, false)
         return Hint(r.leader, r.served)
@@ -904,6 +1229,28 @@ internal fun dataKey(key: Bytes): Bytes = "U/".bytes().add(key)
 internal fun intentKey(key: Bytes): Bytes = "Q/i/${key.hex()}".bytes()
 
 internal fun readIntentPrefix(key: Bytes): Bytes = "Q/r/${key.hex()}/".bytes()
+
+internal fun leastLoaded(l: Layout, candidates: List<Int>): Int? {
+    var best: Int? = null
+    for n in candidates {
+        let b = best
+        if b == null or l.rangesOf(n).count < l.rangesOf(b).count {
+            best = n
+        }
+    }
+    return best
+}
+
+internal fun mostLoaded(l: Layout, candidates: List<Int>): Int? {
+    var best: Int? = null
+    for n in candidates {
+        let b = best
+        if b == null or l.rangesOf(n).count > l.rangesOf(b).count {
+            best = n
+        }
+    }
+    return best
+}
 
 internal fun appliedKey(range: Int): Bytes = "Q/a/$range".bytes()
 
@@ -1019,29 +1366,51 @@ internal fun appliedIn(db: Database, range: Int): Result<Int, DbError> {
     return Ok(if raw.count == 8 { fixed8At(raw, 0) } else { 0 })
 }
 
-// Apply entry `index` of `range`; its vote.
+// Apply entry `index` of `range`; its vote. Applying is deterministic, so
+// an attempt that loses a lock to the node's other local work (a copy
+// being installed, a range dropped) is run again.
 internal fun applyRangeEntry(db: Database, range: Int, index: Int, data: Bytes): Bool {
-    let t = db.begin(Isolation.ReadCommitted)
-    // Versions go on from the range this one was split from.
-    let version = match baseOf(t, range) {
-        Ok(b) -> b + index
-        Err(e) -> fail("a range cannot apply an agreed entry: ${e.message}")
-    }
-    let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {
-        Ok(e) -> match applyIn(t, e, range, version) {
-            Ok(v) -> v
-            Err(err) -> fail("a range cannot apply an agreed entry: ${err.message}")
+    var attempt = 0
+    while true {
+        match applyOnce(db, range, index, data) {
+            Ok(vote) -> return vote
+            Err(e) -> {
+                let retry = e.sqlState == "40P01" or e.sqlState == "40001" or e.sqlState == "55P03"
+                if not retry or attempt >= 100 {
+                    fail("a range cannot apply an agreed entry: ${e.message}")
+                }
+            }
         }
+        attempt += 1
+        sleep(Duration(1000000 * (attempt % 10 + 1)))
+    }
+    return false
+}
+
+internal fun applyOnce(db: Database, range: Int, index: Int, data: Bytes): Result<Bool, DbError> {
+    let t = db.begin(Isolation.ReadCommitted)
+    let vote = match applyEntryIn(t, range, index, data) {
+        Ok(v) -> v
+        Err(e) -> {
+            t.rollback()
+            return Err(e)
+        }
+    }
+    t.commit()?
+    return Ok(vote)
+}
+
+internal fun applyEntryIn(t: Transaction, range: Int, index: Int, data: Bytes): Result<Bool, DbError> {
+    // Versions go on from the range this one was split from.
+    let version = baseOf(t, range)? + index
+    let vote = if data.count == 0 { true } else { match binary.decode<RangeEntry>(data) {
+        Ok(e) -> applyIn(t, e, range, version)?
         Err(_) -> fail("a range entry that does not decode")
     } }
     let mark = ByteBuffer()
     putFixed8(mark, index)
-    must(t.put(appliedKey(range), mark.toBytes()))
-    match t.commit() {
-        Ok(_) -> {}
-        Err(e) -> fail("a range cannot apply an agreed entry: ${e.message}")
-    }
-    return vote
+    t.put(appliedKey(range), mark.toBytes())?
+    return Ok(vote)
 }
 
 internal fun must(r: Result<Unit, DbError>) {

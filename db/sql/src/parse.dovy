@@ -187,6 +187,7 @@ pub enum Statement {
     DropTable(name: String)
     DropIndex(name: String)
     AlterStorage(name: String, storage: Storage)
+    AlterReplicas(name: String, factor: Expr)
     Insert(table: String, columns: List<String>, rows: List<List<Expr>>)
     Query(select: Select)
     Update(table: String, sets: List<(String, Expr)>, filter: Expr?)
@@ -410,6 +411,10 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         p.expectWord("table")?
         let name = p.name()?
         p.expectWord("set")?
+        if p.eatWord("replicas") {
+            _ = p.eatSym("=")
+            return Ok(Statement.AlterReplicas(name, expr(p)?))
+        }
         p.expectWord("storage")?
         _ = p.eatSym("=")
         return Ok(Statement.AlterStorage(name, storageKind(p)?))

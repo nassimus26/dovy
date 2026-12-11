@@ -3,7 +3,8 @@
 
 // Dovy-DB as a server: the PostgreSQL frontend/backend protocol 3.0, so
 // PostgreSQL drivers and `psql` connect to it. One fiber per connection,
-// each with its own `Session` over the shared `Database`.
+// each with its own `Session` over the shared `Database`, or over a
+// cluster (any `Store`).
 //
 // Both query protocols: the simple one (`Q`, several statements separated
 // by `;`) and the extended one (`Parse`, `Bind`, `Describe`, `Execute`,
@@ -48,7 +49,7 @@ internal fun verifierFor(u: PgUser, iterations: Int): Verifier {
 internal value Access(internal users: List<Verifier>, internal tls: TlsServerConfig?, internal requireTls: Bool)
 
 // A running server.
-pub shared class PgServer(internal listener: TcpListener, internal db: Database, internal host: String, internal access: Access) : Closeable {
+pub shared class PgServer(internal listener: TcpListener, internal store: shared () -> any Store, internal host: String, internal access: Access) : Closeable {
     let scope = TaskScope()
     let open = Connections()
 
@@ -58,8 +59,8 @@ pub shared class PgServer(internal listener: TcpListener, internal db: Database,
     // Serve `db` on `host`:`port` (0 picks a free port). With `users`,
     // clients authenticate with SCRAM-SHA-256; with `tls`, they may
     // encrypt, and must when `requireTls` is set.
-    pub static fun start(
-        db: Database,
+    pub static fun start<S: Store>(
+        db: S,
         host: String = "127.0.0.1",
         port: Int = 0,
         users: List<PgUser> = [],
@@ -73,7 +74,8 @@ pub shared class PgServer(internal listener: TcpListener, internal db: Database,
             Ok(l) -> l
             Err(e) -> return Err(SqlError("could not listen on $host:$port: ${e.message}", "08000"))
         }
-        let server = PgServer(listener, db, host, Access(users.map { verifierFor(it, 4096) }, tls, requireTls))
+        let store: shared () -> any Store = { db }
+        let server = PgServer(listener, store, host, Access(users.map { verifierFor(it, 4096) }, tls, requireTls))
         server.scope.spawn { server.acceptAll() }
         return Ok(server)
     }
@@ -88,10 +90,10 @@ pub shared class PgServer(internal listener: TcpListener, internal db: Database,
                         return
                     }
                     let connections = open
-                    let database = db
+                    let database = store
                     let rules = access
                     scope.spawn {
-                        serveClient(tcp, database, schema, rules)
+                        serveClient(tcp, database(), schema, rules)
                         connections.remove(tcp)
                         tcp.close()
                     }
@@ -734,7 +736,7 @@ internal class Client(internal wire: Wire, internal session: Session) {
 }
 
 // Serve one client until it leaves.
-internal fun serveClient(tcp: TcpStream, db: Database, schema: Schema, access: Access) {
+internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access) {
     _ = tcp.setNoDelay(true)
     let wire = Wire(tcp)
     // Start-up: TLS when asked for and offered, no GSS encryption, then

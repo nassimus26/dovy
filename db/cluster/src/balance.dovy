@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the cluster balances and splits by: the requests each range's
+// leader serves, and the bytes each range holds.
+
+// What `rebalance` evens out between nodes: the number of ranges, the
+// bytes of their rows, or the requests their leaders served lately.
+pub enum Balance {
+    Ranges
+    Size
+    Load
+}
+
+// A range as its leader sees it: rows and bytes stored, and requests per
+// second over the last window.
+pub value RangeStats(pub range: Int, pub rows: Int, pub bytes: Int, pub load: Int)
+
+internal value StatsRequest(range: Int)
+
+internal value StatsReply(leader: Int, served: Bool, rows: Int, bytes: Int, load: Int, error: String = "")
+
+// The requests served for each range this node leads, with a sample of
+// the keys they named, per window.
+internal shared class RangeLoad() {
+    var counts = Map<Int, Int>()
+    var samples = Map<Int, List<Bytes>>()
+    var since = __wallNanos()
+    var rates = Map<Int, Int>()
+
+    internal fun record(range: Int, key: Bytes?) {
+        let n = (counts[range] ?? 0) + 1
+        counts[range] = n
+        let k = key ?? return
+        var keys = samples.remove(range) ?? []
+        if keys.count < 64 {
+            keys.add(k)
+        } else {
+            // Keep later keys too: replace a slot that moves on with n.
+            keys[(n * 7919) % 64] = k
+        }
+        samples[range] = keys
+    }
+
+    // End the window: each range's requests per second and its sampled
+    // keys over it.
+    internal fun roll(): Map<Int, (Int, List<Bytes>)> {
+        let now = __wallNanos()
+        let span = if now - since > 0 { now - since } else { 1 }
+        var out = Map<Int, (Int, List<Bytes>)>()
+        rates = Map<Int, Int>()
+        for (range, count) in counts {
+            let rate = count * 1000 / (span / 1000000 + 1)
+            rates[range] = rate
+            out[range] = (rate, samples[range] ?? [])
+        }
+        counts = Map<Int, Int>()
+        samples = Map<Int, List<Bytes>>()
+        since = now
+        return out
+    }
+
+    // Requests per second for `range` over the last window, or so far in
+    // this one when none ended yet.
+    internal fun rate(range: Int): Int {
+        let r = rates[range]
+        if r != null {
+            return r
+        }
+        let span = __wallNanos() - since
+        return (counts[range] ?? 0) * 1000 / (span / 1000000 + 1)
+    }
+}
+
+// The key a busy range splits at: the middle of its sampled keys, when it
+// lies strictly inside the range (a range busy on one key cannot split).
+internal fun busySplitKey(def: RangeDef, keys: List<Bytes>): Bytes? {
+    if keys.count < 4 {
+        return null
+    }
+    let sorted = keys.sortedWith({ a, b -> compareKeys(a, b) })
+    let at = sorted[sorted.count / 2]
+    if compareKeys(at, def.start) <= 0 {
+        return null
+    }
+    let end = def.end
+    if end != null and compareKeys(at, end) >= 0 {
+        return null
+    }
+    return at
+}
