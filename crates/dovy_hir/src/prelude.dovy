@@ -129,6 +129,10 @@ pub value List<T>() : MutableIndexed<T> {
     /// `list[index] = element`.
     pub mut fun set(index: Int, element: T): Unit = intrinsic()
 
+    /// For a list of pairs: `list[index] = (list[index].0, second)`,
+    /// which leaves the first component where it is (`Map`, 28.3).
+    pub mut fun __setSecond<S>(index: Int, second: S): Unit = intrinsic()
+
     /// Adds at the end, in amortized constant time.
     pub mut fun add(element: T): Unit = intrinsic()
 
@@ -1649,7 +1653,7 @@ pub value Map<K: Hash, V>(
     pub mut fun set(key: K, value: V) {
         let at = find(key)
         if at >= 0 {
-            pairs[at] = (pairs[at].0, value)
+            pairs.__setSecond(at, value)
             return
         }
         // Only NaN differs from itself: it could never be found again.
@@ -1693,7 +1697,7 @@ pub value Map<K: Hash, V>(
             if slotValue >= 0 and slotValue >> 32 == probeTag {
                 let at = slotValue & 4294967295
                 if pairs[at].0 == key {
-                    pairs[at] = (pairs[at].0, change(pairs[at].1))
+                    pairs.__setSecond(at, change(pairs[at].1))
                     return
                 }
             }
