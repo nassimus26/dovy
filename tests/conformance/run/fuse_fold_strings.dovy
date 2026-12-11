@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chains over strings that end in a sum, a fold or forEach run as one
+// loop and give what the stages give one after the other (chapter 28.5).
+
+class Tally(pub var n: Int, pub var seen: List<String>)
+
+fun lengths(words: List<String>): Int = words.map { it.upper() }.filter { it.startsWith("K") }.sumOf { it.byteCount }
+
+fun folded(words: List<String>): Int =
+    words.filter { not it.isEmpty }.map { it.trim() }.fold(7) { sum, w -> sum * 31 % 1000003 + w.byteCount }
+
+fun main() {
+    let words = " ka to kami re  suka no ka ".split(" ")
+    print(lengths(words))
+    print(folded(words))
+    print(words.map { it.byteCount }.filter { it > 0 }.sum())
+    print(words.map { it.upper() }.map { f64(it.byteCount) * 1.5 }.sum())
+
+    // The action sees each element the stages leave, in order.
+    let tally = Tally(0, [])
+    words.filter { it.contains("a") }.map { it.upper() }.forEach {
+        tally.n += it.byteCount
+        tally.seen.add(it)
+    }
+    print(tally.n)
+    print(tally.seen)
+
+    // A stage that reads a variable the action changes sees every change:
+    // the stages run before the first action.
+    var limit = 2
+    let numbers = [1, 2, 3, 4, 5, 6]
+    numbers.filter { it > 0 }.filter { it < limit }.forEach { limit += 10 }
+    print(limit)
+    var prefix = "k"
+    var kept = 0
+    words.filter { not it.isEmpty }.filter { it.startsWith(prefix) }.forEach {
+        prefix = ""
+        kept += 1
+    }
+    print(kept)
+
+    // The action may change the list the chain reads.
+    var grown = ["a", "b"]
+    grown.map { it.upper() }.filter { not it.isEmpty }.forEach { grown.add(it + it) }
+    print(grown)
+
+    // A sum that leaves Int fails as the stages would.
+    let big = ["x", "yy"]
+    let r = catchFailure { big.map { it.upper() }.sumOf { it.byteCount * 4611686018427387904 } }
+    print(r.ok() ?? -1)
+    print(big.filter { it.byteCount > 5 }.map { it.lower() }.sumOf { it.byteCount })
+}
