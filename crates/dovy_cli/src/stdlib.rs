@@ -82,6 +82,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
     ("math", "math/bigint.dovy", include_str!("../../../std/math/bigint.dovy")),
     ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),
+    ("math.diff", "math/diff.dovy", include_str!("../../../std/math/diff.dovy")),
     ("cache", "cache/cache.dovy", include_str!("../../../std/cache/cache.dovy")),
     ("events", "events/events.dovy", include_str!("../../../std/events/events.dovy")),
     ("log", "log/log.dovy", include_str!("../../../std/log/log.dovy")),

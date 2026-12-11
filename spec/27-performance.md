@@ -186,6 +186,8 @@ b -= rate * db
   - **Fused backward kernels.** The derivative of a fused chain of operations is itself fused, so intermediate gradients stay in registers instead of memory.
 - **Training library.** The `ml` package provides layers, losses, optimizers, data loading on fibers, mixed precision, distributed data parallelism over NCCL, and model files in safetensors and ONNX.
 
+**Status:** reverse mode is compiled for `@Differentiable` functions of `f64` parameters returning `f64` whose bodies are `let`s and a `return` of `+ - * /`, unary `-`, the elementary functions of `math.diff` (`exp`, `log`, `sqrt`, `tanh`, and `sin` and `cos` called through the package) and other `@Differentiable` functions. The front end writes `f__vjp`, `f__grad` and `f__valueAndGrad` as Dovy after the file and replaces `vjp(f)`, `grad(f)` and `valueAndGrad(f)` by them in place; the pullback is a closure over the forward values it reads, callable several times. Not yet: tensors, `Simd` and value types, `if`, loops and `var`, forward mode, `@Derivative`, and the memory planning above.
+
 ## 27.9 Benchmark gates
 
 Every release, including each eight-week release of [chapter 26](26-evolution.md), passes these gates. A release that fails one does not ship until it is fixed or the project owner records a decision in the [decision log](decisions.md).

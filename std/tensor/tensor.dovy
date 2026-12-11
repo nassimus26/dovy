@@ -32,6 +32,7 @@ pub fun expOf(x: f64): f64 = unsafe { exp(x) }
 pub fun logOf(x: f64): f64 = unsafe { log(x) }
 pub fun tanhOf(x: f64): f64 = unsafe { tanh(x) }
 pub fun cosOf(x: f64): f64 = unsafe { cos(x) }
+pub fun sinOf(x: f64): f64 = unsafe { sin(x) }
 
 // The lanes of the vector loops: `Simd<T, 8>`.
 const LANES = 8

@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reverse-mode automatic differentiation (chapter 27.8): the compiler
+// writes the derivatives of `@Differentiable` functions of `f64`
+// parameters; `grad`, `valueAndGrad` and `vjp` give them, checked here
+// against finite differences, with a pullback called twice.
+
+import math.diff
+import math.diff.{grad, valueAndGrad, vjp}
+
+@Differentiable
+fun square(x: f64): f64 = x * x
+
+@Differentiable
+fun loss(w: f64, b: f64): f64 {
+    let pred = w * 3.0 + b
+    let err = pred - 2
+    return square(err) + diff.exp(w) / 2 - -b * diff.sin(w)
+}
+
+@Differentiable
+fun smooth(x: f64, y: f64): f64 {
+    let r = diff.sqrt(x * x + y * y)
+    return diff.tanh(r) * diff.log(1.0 + x) / (y - diff.cos(x))
+}
+
+fun close(a: f64, b: f64): Bool = a - b < 0.00001 and b - a < 0.00001
+
+fun main() {
+    print(grad(square)(3.0))
+    let (v, (dw, db)) = valueAndGrad(loss)(0.5, -1.0)
+    print("$v $dw $db")
+    let h = 0.000001
+    print(close(dw, (loss(0.5 + h, -1.0) - loss(0.5 - h, -1.0)) / (2.0 * h)))
+    print(close(db, (loss(0.5, -1.0 + h) - loss(0.5, -1.0 - h)) / (2.0 * h)))
+    let (value, pullback) = vjp(smooth)(0.7, 2.5)
+    let (gx, gy) = pullback(1.0)
+    let (hx, hy) = pullback(-2.0)
+    print("${close(value, smooth(0.7, 2.5))} ${close(hx, -2.0 * gx)} ${close(hy, -2.0 * gy)}")
+    print(close(gx, (smooth(0.7 + h, 2.5) - smooth(0.7 - h, 2.5)) / (2.0 * h)))
+    print(close(gy, (smooth(0.7, 2.5 + h) - smooth(0.7, 2.5 - h)) / (2.0 * h)))
+}
