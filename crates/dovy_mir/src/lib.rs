@@ -68,6 +68,10 @@ pub struct TypeInfo {
     pub drop: Option<FuncId>,
     pub trace: Option<FuncId>,
     pub cyclic: bool,
+    /// Its instances hold strings only: releasing their contents frees
+    /// those and reaches nothing further, so the runtime does it at once
+    /// instead of through a destruction's work list (10.4).
+    pub shallow: bool,
     /// For a `Closeable` class: calls its `close()`, which the runtime runs
     /// before `drop` when the last reference goes (chapter 10.12).
     pub close: Option<FuncId>,

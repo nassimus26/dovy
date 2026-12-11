@@ -527,7 +527,7 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
         // the method table of a class in a hierarchy.
         let first = dovy_mir::TYPE_INFO_WORDS as usize;
         let mut bytes = vec![0u8; word * (first + info.methods.len())];
-        let flags = u64::from(info.cyclic);
+        let flags = u64::from(info.cyclic) | u64::from(info.shallow) << 1;
         let big_endian = triple.endianness().is_ok_and(|e| e == target_lexicon::Endianness::Big);
         let at = &mut bytes[2 * word..3 * word];
         if big_endian {

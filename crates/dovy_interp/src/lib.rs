@@ -355,7 +355,7 @@ impl<'p> Machine<'p> {
             let f = |x: Option<FuncId>| x.map_or(0, func_addr);
             m.store(a, MTy::Ptr, f(info.drop)).map_err(err)?;
             m.store(a + 8, MTy::Ptr, f(info.trace)).map_err(err)?;
-            m.store(a + 16, MTy::I64, u64::from(info.cyclic)).map_err(err)?;
+            m.store(a + 16, MTy::I64, u64::from(info.cyclic) | u64::from(info.shallow) << 1).map_err(err)?;
             m.store(a + 24, MTy::Ptr, f(info.close)).map_err(err)?;
             let parent = info.parent.map_or(0, |t| m.type_infos[t.0 as usize]);
             m.store(a + 32, MTy::Ptr, parent).map_err(err)?;

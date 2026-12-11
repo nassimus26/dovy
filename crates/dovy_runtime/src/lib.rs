@@ -172,6 +172,10 @@ unsafe impl Sync for TypeInfo {}
 
 const CYCLIC: usize = 1;
 
+/// In a type's flags: what its instances hold are strings only, so
+/// releasing their contents frees blocks and nothing more (10.4).
+const SHALLOW: usize = 2;
+
 /// Blocks allocated and not freed, for `DOVY_CHECK_LEAKS`.
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
@@ -477,6 +481,21 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
     if c & IMMORTAL != 0 {
         return;
     }
+    // SAFETY: the block is live until this reference is given up.
+    let info = unsafe { (*h).info };
+    if c & (STRONG | WEAK) == 1 && info.is_null() {
+        // The only reference of any kind, to a block with nothing to
+        // close or release inside, such as a string: no other thread can
+        // reach it, so it is freed with no change to its count.
+        if !left_to_exit() {
+            if COUNT_LIVE.load(Ordering::Relaxed) {
+                LIVE.fetch_sub(1, Ordering::Relaxed);
+            }
+            // SAFETY: no reference to the block is left.
+            unsafe { pool::dealloc(block) };
+        }
+        return;
+    }
     let last = if atomic(c) {
         // The last strong reference turns into a weak one in the same
         // step, so the block stays while its contents are released, even
@@ -518,6 +537,15 @@ unsafe fn release(block: *mut u8, list: *mut cycles::Blocks) {
             }
         } else if last && !list.is_null() {
             (*list).push(block);
+        } else if last && (*(*h).info).flags & SHALLOW != 0 {
+            // Its contents hold nothing that holds anything in turn: they
+            // are released here, with no work list to keep the depth down.
+            if !left_to_exit() {
+                if let Some(drop) = (*(*h).info).drop {
+                    drop(h, core::ptr::null_mut(), 0);
+                }
+                weak_release(block, None);
+            }
         } else if last {
             destroy(block);
         } else if c & ATOMIC == 0 && !(*h).info.is_null() && (*(*h).info).flags & CYCLIC != 0 {
@@ -899,10 +927,40 @@ fn joined(parts: &[&[u8]]) -> Str {
     new_str(parts.iter().map(|p| p.len()).sum(), |buf| {
         let mut at = 0;
         for p in parts {
-            buf[at..at + p.len()].copy_from_slice(p);
+            // SAFETY: the buffer holds the parts' lengths together.
+            unsafe { copy_short(buf.as_mut_ptr().add(at), p.as_ptr(), p.len()) };
             at += p.len();
         }
     })
+}
+
+/// Copy `n` bytes that do not overlap. Texts are mostly a few bytes long:
+/// up to sixteen are copied as two words that may overlap, with no call.
+///
+/// # Safety
+/// `src` has `n` readable bytes and `dst` `n` writable ones, apart.
+#[inline(always)]
+unsafe fn copy_short(dst: *mut u8, src: *const u8, n: usize) {
+    // SAFETY: each read and write stays within the `n` bytes.
+    unsafe {
+        if n > 16 {
+            core::ptr::copy_nonoverlapping(src, dst, n);
+        } else if n >= 8 {
+            let (a, b) = (src.cast::<u64>().read_unaligned(), src.add(n - 8).cast::<u64>().read_unaligned());
+            dst.cast::<u64>().write_unaligned(a);
+            dst.add(n - 8).cast::<u64>().write_unaligned(b);
+        } else if n >= 4 {
+            let (a, b) = (src.cast::<u32>().read_unaligned(), src.add(n - 4).cast::<u32>().read_unaligned());
+            dst.cast::<u32>().write_unaligned(a);
+            dst.add(n - 4).cast::<u32>().write_unaligned(b);
+        } else if n > 0 {
+            // One to three bytes: the first, the middle and the last.
+            let (a, b, c) = (*src, *src.add(n / 2), *src.add(n - 1));
+            *dst = a;
+            *dst.add(n / 2) = b;
+            *dst.add(n - 1) = c;
+        }
+    }
 }
 
 /// `a + b + c` in one allocation: an interpolation's parts.
@@ -1141,7 +1199,8 @@ pub unsafe extern "C" fn dovy_rt_str_slice(out: *mut Str, s: *const Str, start: 
     // SAFETY: guaranteed by the caller.
     let bytes = unsafe { (*s).bytes() };
     let part = &bytes[start as usize..end as usize];
-    let s = new_str(part.len(), |buf| buf.copy_from_slice(part));
+    // SAFETY: the buffer is as long as the part.
+    let s = new_str(part.len(), |buf| unsafe { copy_short(buf.as_mut_ptr(), part.as_ptr(), part.len()) });
     // SAFETY: guaranteed by the caller.
     unsafe { out.write(s) };
 }
@@ -1170,21 +1229,37 @@ pub unsafe extern "C" fn dovy_rt_str_find(s: *const Str, needle: *const Str, fro
         // mark is exact.
         const ONES: u64 = 0x0101_0101_0101_0101;
         let pattern = ONES * u64::from(first);
-        let near = hay.len().min(from + 24);
+        let marks = |at: usize| {
+            // SAFETY: called with eight bytes from `at` within `hay`.
+            let w = u64::from_le(unsafe { hay.as_ptr().add(at).cast::<u64>().read_unaligned() }) ^ pattern;
+            w.wrapping_sub(ONES) & !w & TOPS
+        };
+        let n = hay.len();
+        if n < 8 {
+            let mut i = from;
+            while i < n {
+                if hay[i] == first {
+                    return i as i64;
+                }
+                i += 1;
+            }
+            return -1;
+        }
         let mut i = from;
-        while i + 8 <= near {
-            // SAFETY: the eight bytes from `i` are within `hay`.
-            let w = u64::from_le(unsafe { hay.as_ptr().add(i).cast::<u64>().read_unaligned() }) ^ pattern;
-            let found = w.wrapping_sub(ONES) & !w & TOPS;
+        while i + 8 <= n {
+            let found = marks(i);
             if found != 0 {
                 return (i + found.trailing_zeros() as usize / 8) as i64;
             }
             i += 8;
         }
-        return match hay[i..].iter().position(|b| *b == first) {
-            Some(k) => (i + k) as i64,
-            None => -1,
-        };
+        if i == n {
+            return -1;
+        }
+        // The last word of the text, without the bytes before `i`: those
+        // were searched, or come before `from`.
+        let found = marks(n - 8) >> ((i - (n - 8)) * 8);
+        return if found != 0 { (i + found.trailing_zeros() as usize / 8) as i64 } else { -1 };
     }
     let last = hay.len().saturating_sub(needle.len());
     let mut i = from;

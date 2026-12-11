@@ -423,7 +423,9 @@ impl Lower<'_> {
         let needed = drop.is_some() || trace.is_some() || cyclic || close.is_some() || !methods.is_empty();
         let info = (needed || line.is_some()).then(|| {
             let name = self.show(ty);
-            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic, close, methods, parent });
+            // A list of strings holds nothing that holds anything in turn.
+            let shallow = close.is_none() && self.list_elem(ty) == Some(Ty::Str);
+            self.program.type_infos.push(TypeInfo { name, drop, trace, cyclic, shallow, close, methods, parent });
             TypeInfoId(self.program.type_infos.len() as u32 - 1)
         });
         self.infos.insert(ty, info);
@@ -960,6 +962,7 @@ impl Lower<'_> {
                 drop,
                 trace,
                 cyclic,
+                shallow: false,
                 close: None,
                 methods: Vec::new(),
                 parent: None,
