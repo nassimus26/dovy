@@ -192,6 +192,9 @@ pub(crate) struct Cx {
     /// While a body the compiler wrote is checked: it sees the prelude's
     /// private helpers, such as `__programArgs`.
     pub in_generated_body: bool,
+    /// The length of each file as written: what lies after it was
+    /// generated, and draws no style lints.
+    pub written: Vec<usize>,
     /// The entry points made for remote tasks (chapter 29.4): the key a
     /// task is sent under and the function that runs it.
     pub remote_tasks: Vec<(String, crate::FuncId)>,
@@ -337,7 +340,8 @@ impl Cx {
             );
             return None;
         }
-        if n > 3 && self.pkgs.pkg_of(file) != self.pkgs.prelude {
+        let generated = self.written.get(file).is_some_and(|&end| usize::from(range.start()) >= end);
+        if n > 3 && self.pkgs.pkg_of(file) != self.pkgs.prelude && !generated {
             self.hir.warnings.push(crate::Diagnostic {
                 file,
                 range,
@@ -837,7 +841,7 @@ impl Cx {
     }
 
     /// The default of the type parameter `p`, resolved the first time.
-    fn param_default(&mut self, p: ParamId) -> Option<Ty> {
+    pub(crate) fn param_default(&mut self, p: ParamId) -> Option<Ty> {
         if let Some(&(_, file, range)) = self.resolving_defaults.iter().find(|r| r.0 == p) {
             let name = self.hir.params[p.0 as usize].name.clone();
             self.error(file, range, format!("the default of `{name}` needs itself"), None);
@@ -1298,6 +1302,7 @@ pub(crate) struct AdtSyntax {
 pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: crate::TyTable) -> Cx {
     // `@HttpClient` and `@Repository` traits get a generated class
     // (chapters 24.5 and 24.6).
+    let written: Vec<usize> = files.iter().map(|p| usize::from(p.syntax().text_range().end())).collect();
     let (augmented, mut generated_errors, inherited) = crate::web::with_generated(files);
     let files: &[Parse] = augmented.as_deref().unwrap_or(files);
     // `@Differentiable` functions get their derivatives (chapter 27.8).
@@ -1336,6 +1341,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         tests: layout.tests.cloned(),
         in_test_body: false,
         in_generated_body: false,
+        written,
         remote_tasks: Vec::new(),
         held_diags: Vec::new(),
         meta_types: Vec::new(),

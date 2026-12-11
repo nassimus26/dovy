@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `seq` block needs the type of its elements, and its producer runs
+// beside the consumer, so it cannot capture a `var`.
+
+fun main() {
+    let unknown = seq {
+        yield(1)
+    }
+    var count = 3
+    let counted: Seq<Int> = seq {
+        yield(count)
+    }
+    print(counted.toList())
+}

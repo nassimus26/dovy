@@ -21,7 +21,10 @@ pub class Client(
     pub http2: Bool = true,
     pub maxBody: Int = 268435456,
     // The most idle connections kept, over all origins.
-    pub maxIdle: Int = 16
+    pub maxIdle: Int = 16,
+    // Speak HTTP/2 to `http` URLs too, without asking first (prior
+    // knowledge), as gRPC does.
+    pub priorKnowledge: Bool = false
 ) : Closeable {
     internal var idle: List<Pooled> = []
     // How many connections it opened, to show that they are reused.
@@ -125,7 +128,7 @@ pub class Client(
         opened += 1
         let conn = Connection(tcp, secure)
         let wire = Wire(conn, maxBody)
-        if (secure?.alpn ?? "") == "h2" {
+        if (secure?.alpn ?? "") == "h2" or (priorKnowledge and secure == null) {
             let h2 = H2Conn(conn, wire, false, maxBody)
             match h2.open() {
                 Ok(_) -> {}

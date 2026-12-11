@@ -449,6 +449,16 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     // whose failure counts as a failure of a task of the scope. The block
     // is compiled as for `run`. The `RemoteTask` it gives tells the task's
     // state, as far as this node can know it.
+    // `scope.spawn(on = placement) { ... }` comes here (29.4): a remote
+    // task owned by that scope, on the node the placement picks.
+    pub fun spawnIn(on: any Placement, body: () -> Unit): RemoteTask {
+        fail("a remote task is compiled where it is started")
+    }
+
+    /// Runs `body` as code of this node: `cluster.here()` gives it, and
+    /// `scope.spawn(on = placement)` sends its tasks from it.
+    pub fun within<R>(body: () -> R): R = currentNode.with(self, body)
+
     pub fun spawn(target: Node, body: () -> Unit): RemoteTask {
         fail("a remote task is compiled where it is started")
     }
@@ -991,6 +1001,7 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         if not state.close() {
             return
         }
+        joinedNode.forget(node.id)
         if announce {
             let leaving = encodeMember(Member(node, MemberState.Lost, state.current() + 1, 0)).bytes()
             for m in members.values {
@@ -1033,6 +1044,7 @@ pub fun join(config: ClusterConfig = ClusterConfig()): Result<Cluster, ClusterEr
         c.close()
         return Err(ClusterError("no seed answered: ${config.seeds.join(", ")}"))
     }
+    joinedNode.offer(c)
     return Ok(c)
 }
 
