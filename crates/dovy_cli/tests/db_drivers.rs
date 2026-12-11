@@ -38,7 +38,9 @@ fn project(driver: &Path, program: &Path, runs: bool) -> tempfile::TempDir {
     let path = driver.display().to_string().replace('\\', "/");
     std::fs::write(
         tmp.path().join("dovy.toml"),
-        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n{key} = {{ path = \"{path}\" }}\n"),
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n{key} = {{ path = \"{path}\" }}\n"
+        ),
     )
     .unwrap();
     std::fs::create_dir(tmp.path().join("src")).unwrap();
