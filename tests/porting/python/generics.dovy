@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// generics.py translated: `Generic[T]` is a type parameter on the class,
+// a `TypeVar` a type parameter on the function, `Optional[T]` is `T?`,
+// `Callable[[T], U]` is `(T) -> U`, and a type variable constrained to
+// `int` and `float` is a parameter bounded by the traits its body uses
+// (`Ord` for `>`); `__len__` is a `count` property.
+
+import compat.py
+
+class Stack<T>() {
+    var items: List<T> = []
+
+    pub fun push(item: T) {
+        items.add(item)
+    }
+
+    pub fun pop(): T? = if items.count > 0 { items.removeAt(items.count - 1) } else { null }
+
+    pub fun peek(): T? = if items.count > 0 { items[items.count - 1] } else { null }
+
+    pub get count: Int = items.count
+}
+
+fun mapped<T, U>(items: List<T>, f: (T) -> U): List<U> {
+    var out: List<U> = []
+    for x in items {
+        out.add(f(x))
+    }
+    return out
+}
+
+fun largest<N: Ord>(items: List<N>): N {
+    var best = items[0]
+    for x in items {
+        if x > best {
+            best = x
+        }
+    }
+    return best
+}
+
+value Pair<T, U>(pub first: T, pub second: U) {
+    pub fun swapped(): Pair<U, T> = Pair(second, first)
+}
+
+fun main() {
+    let s = Stack<String>()
+    for w in ["a", "bb", "ccc"] {
+        s.push(w)
+    }
+    let top = s.pop() ?? "None"
+    print("${top} ${s.peek() ?? "None"} ${s.count}")
+    let empty = Stack<Int>()
+    print(if empty.pop() == null { "None" } else { "a number" })
+    let tens = mapped([1, 2, 3], { x -> x * 10 })
+    let lengths = mapped(["x", "yy"], { w -> w.charCount() })
+    print("${py.repr(tens)} ${py.repr(lengths)}")
+    print("${largest([3, 9, 4])} ${py.str(largest([2.5, -1.0]))}")
+    let p = Pair("one", 1).swapped()
+    print("${p.first} ${p.second}")
+}
