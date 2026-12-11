@@ -43,8 +43,10 @@ pub enum ParquetType {
     FixedBinary
 }
 
-// A column of the schema.
-pub value Field(pub name: String, pub kind: ParquetType, pub optional: Bool = false, pub length: Int = 0)
+// A column of the schema. A `repeated` column holds a list in each row
+// (Parquet's LIST), of elements of `kind` that may be null when
+// `elementOptional`; `optional` then says the list itself may be null.
+pub value Field(pub name: String, pub kind: ParquetType, pub optional: Bool = false, pub length: Int = 0, pub repeated: Bool = false, pub elementOptional: Bool = false)
 
 // The values of a column, one per row; a null row holds a zero, `false`
 // or an empty value here, and is marked in the column's `nulls`.
@@ -59,10 +61,16 @@ pub enum Values {
     Binaries(items: List<Bytes>)
 }
 
-// A column of a table: `nulls` is empty when no row is null, and
-// otherwise has a flag per row.
-pub value Column(pub field: Field, pub values: Values, pub nulls: List<Bool>) {
-    pub get count: Int = match values {
+// A column of a table: `nulls` is empty when no value is null, and
+// otherwise has a flag per value. In a repeated column the values are the
+// lists' elements one after the other, row `r`'s from `offsets[r]` until
+// `offsets[r + 1]`, and `listNulls` flags the rows whose list is null.
+pub value Column(pub field: Field, pub values: Values, pub nulls: List<Bool>, pub offsets: List<Int> = [], pub listNulls: List<Bool> = []) {
+    // How many rows.
+    pub get count: Int = if field.repeated { offsets.count - 1 } else { valueCount }
+
+    // How many values (in a repeated column, elements).
+    pub get valueCount: Int = match values {
         Values.Booleans(xs) -> xs.count
         Values.Ints(xs) -> xs.count
         Values.Floats(xs) -> xs.count
@@ -70,8 +78,11 @@ pub value Column(pub field: Field, pub values: Values, pub nulls: List<Bool>) {
         Values.Binaries(xs) -> xs.count
     }
 
-    // Whether row `i` is null.
+    // Whether value `i` is null.
     pub fun isNull(i: Int): Bool = nulls.count > 0 and nulls[i]
+
+    // Whether row `r` is null: its value, or in a repeated column its list.
+    pub fun isNullRow(r: Int): Bool = if field.repeated { listNulls.count > 0 and listNulls[r] } else { isNull(r) }
 }
 
 // Columns of the same number of rows.
@@ -232,7 +243,7 @@ pub fun encode<T>(items: List<T>, compression: Compression = Compression.Snappy,
 pub fun table<T>(items: List<T>): Table {
     var out: List<Column> = []
     comptime for f in T.fields {
-        let b = Builder(Field(f.name, kindOf<f.type>(), optionalOf<f.type>()))
+        let b = Builder(Field(f.name, kindOf<f.type>(), optionalOf<f.type>(), 0, repeatedOf<f.type>(), elementOptionalOf<f.type>()))
         for x in items {
             push(b, x.get(f))
         }
@@ -268,19 +279,50 @@ fun row<T>(table: Table, index: Map<String, Int>, r: Int): Result<T, ParquetErro
     })
 }
 
+// Row `r` of a column as a `T`.
 fun cell<T>(c: Column, r: Int): Result<T, ParquetError> {
     comptime if T.kind == Nullable {
-        if c.isNull(r) {
+        if c.isNullRow(r) {
             return Ok(null)
         }
         let inner: T.inner = cell(c, r)?
         return Ok(inner)
-    } else {
-        if c.isNull(r) {
+    } else if T.name == "List" {
+        if not c.field.repeated {
+            return Err(ParquetError("column `${c.field.name}` is not a list"))
+        }
+        if c.isNullRow(r) {
             return Err(ParquetError("row $r of `${c.field.name}` is null, and the field is not nullable"))
         }
+        var out: T = []
+        var i = c.offsets[r]
+        while i < c.offsets[r + 1] {
+            out.add(at(c, i)?)
+            i += 1
+        }
+        return Ok(out)
+    } else {
+        if c.field.repeated {
+            return Err(ParquetError("column `${c.field.name}` holds lists, not a `${T.name}`"))
+        }
+        return at(c, r)
+    }
+}
+
+// Value `r` of a column (in a repeated column, element `r`) as a `T`.
+fun at<T>(c: Column, r: Int): Result<T, ParquetError> {
+    comptime if T.kind == Nullable {
+        if c.isNull(r) {
+            return Ok(null)
+        }
+        let inner: T.inner = at(c, r)?
+        return Ok(inner)
+    } else {
+        if c.isNull(r) {
+            return Err(ParquetError("value $r of `${c.field.name}` is null, and the field is not nullable"))
+        }
         comptime if T.kind == Enum {
-            let text: String = cell(c, r)?
+            let text: String = at(c, r)?
             comptime for variant in T.variants {
                 comptime if not variant.hasFields {
                     if text == variant.name {
@@ -290,7 +332,7 @@ fun cell<T>(c: Column, r: Int): Result<T, ParquetError> {
             }
             return Err(ParquetError("row $r of `${c.field.name}`: `$text` is not a `${T.name}`"))
         } else if T.kind == Value and T.fields.count == 1 {
-            return Ok(T.construct { f -> cell(c, r)? })
+            return Ok(T.construct { f -> at(c, r)? })
         } else if T.name == "Int" {
             match c.values {
                 Values.Ints(xs) -> { return Ok(xs[r]) }
@@ -342,6 +384,8 @@ fun cell<T>(c: Column, r: Int): Result<T, ParquetError> {
 fun kindOf<T>(): ParquetType {
     comptime if T.kind == Nullable {
         return kindOf<T.inner>()
+    } else if T.name == "List" {
+        return kindOf<T.inner>()
     } else if T.kind == Enum {
         return ParquetType.Text
     } else if T.kind == Value and T.fields.count == 1 {
@@ -376,14 +420,58 @@ fun optionalOf<T>(): Bool {
     }
 }
 
+fun repeatedOf<T>(): Bool {
+    comptime if T.kind == Nullable {
+        return repeatedOf<T.inner>()
+    } else if T.name == "List" {
+        return true
+    } else {
+        return false
+    }
+}
+
+fun elementOptionalOf<T>(): Bool {
+    comptime if T.kind == Nullable {
+        return elementOptionalOf<T.inner>()
+    } else if T.name == "List" {
+        return optionalOf<T.inner>()
+    } else {
+        return false
+    }
+}
+
+// Adds a row: in a repeated column, a list.
 fun push<T>(b: Builder, x: T) {
+    comptime if T.kind == Nullable {
+        if x == null {
+            if b.field.repeated {
+                b.startList(true)
+            } else {
+                b.addNull()
+            }
+            return
+        }
+        let inner: T.inner = x
+        push(b, inner)
+    } else if T.name == "List" {
+        b.startList(false)
+        for e in x {
+            pushValue(b, e)
+        }
+    } else {
+        pushValue(b, x)
+    }
+}
+
+// Adds a value (in a repeated column, an element).
+fun pushValue<T>(b: Builder, x: T) {
     comptime if T.kind == Nullable {
         if x == null {
             b.addNull()
             return
         }
         let inner: T.inner = x
-        push(b, inner)
+        pushValue(b, inner)
     } else {
         b.present()
         comptime if T.kind == Enum {
@@ -391,7 +479,7 @@ fun push<T>(b: Builder, x: T) {
         } else if T.kind == Value and T.fields.count == 1 {
             comptime for f in T.fields {
                 b.undoPresent()
-                push(b, x.get(f))
+                pushValue(b, x.get(f))
             }
         } else if T.name == "Int" {
             b.ints.add(x)
@@ -426,7 +514,10 @@ fun familyOf(kind: ParquetType): Int = match kind {
     else -> 4
 }
 
-class Builder(field: Field) {
+class Builder(internal let field: Field) {
+    internal var offsets = List<Int>()
+    internal var listNulls = List<Bool>()
+    internal var anyListNull = false
     internal var bools = List<Bool>()
     internal var ints = List<Int>()
     internal var floats = List<f64>()
@@ -440,6 +531,15 @@ class Builder(field: Field) {
 
     internal fun present() {
         nulls.add(false)
+    }
+
+    // Starts the next row's list; its elements are the values added after.
+    internal fun startList(isNull: Bool) {
+        offsets.add(nulls.count)
+        listNulls.add(isNull)
+        if isNull {
+            anyListNull = true
+        }
     }
 
     internal fun undoPresent() {
@@ -490,6 +590,11 @@ class Builder(field: Field) {
         } else {
             Values.Binaries(blobs)
         }
+        if field.repeated {
+            var ends = offsets
+            ends.add(nulls.count)
+            return Column(field, values, if anyNull { nulls } else { [] }, ends, if anyListNull { listNulls } else { [] })
+        }
         return Column(field, values, if anyNull { nulls } else { [] })
     }
 }
@@ -497,7 +602,9 @@ class Builder(field: Field) {
 // ---------------------------------------------------------------------
 // The footer
 
-value Leaf(field: Field, nested: Bool, maxDef: Int, physical: Int)
+// `maxRep` is 1 for a list column, whose rows have no list below
+// definition level `listDef` and an empty one at it.
+value Leaf(field: Field, nested: Bool, maxDef: Int, physical: Int, maxRep: Int = 0, listDef: Int = 0)
 
 value Chunk(codec: Int, values: Int, dataOffset: Int, dictionaryOffset: Int)
 
@@ -565,6 +672,14 @@ fun walk(schema: List<Thrift>, at: Int, nested: Bool, depth: Int, leaves: Leaves
     let name = tbinary(e, 4)?.decodeUtf8() ?? ""
     let children = tint(e, 5) ?? 0
     if children > 0 {
+        if not nested {
+            let listed = listColumn(schema, at, e, name, repetition)?
+            if listed != null {
+                let found: Listed = listed
+                leaves.items.add(found.leaf)
+                return Ok(found.next)
+            }
+        }
         var next = at + 1
         var c = 0
         while c < children {
@@ -573,6 +688,56 @@ fun walk(schema: List<Thrift>, at: Int, nested: Bool, depth: Int, leaves: Leaves
         }
         return Ok(next)
     }
+    let optional = repetition == 1
+    if repetition == 2 and not nested {
+        // A repeated primitive at the top: a list of required elements.
+        let f = leafField(e, name, false, true, false)?
+        leaves.items.add(Leaf(f, false, 1, tint(e, 1) ?? -1, 1, 0))
+        return Ok(at + 1)
+    }
+    let f = leafField(e, name, optional, false, false)?
+    leaves.items.add(Leaf(f, nested or repetition == 2, if optional { 1 } else { 0 }, tint(e, 1) ?? -1))
+    return Ok(at + 1)
+}
+
+value Listed(leaf: Leaf, next: Int)
+
+// The leaf of a top-level LIST group of primitives at `at` (three levels,
+// or two when the repeated field is the element), or null.
+fun listColumn(schema: List<Thrift>, at: Int, e: Map<Int, Thrift>, name: String, repetition: Int): Result<Listed?, ParquetError> {
+    let converted = tint(e, 6) ?? -1
+    let logical = tstruct(e[10] ?? Thrift.TStruct(Map()))
+    if (converted != 3 and logical[3] == null) or (tint(e, 5) ?? 0) != 1 or repetition == 2 or at + 1 >= schema.count {
+        return Ok(null)
+    }
+    let middle = tstruct(schema[at + 1])
+    if (tint(middle, 3) ?? 0) != 2 {
+        return Ok(null)
+    }
+    let listOptional = repetition == 1
+    let listDef = if listOptional { 1 } else { 0 }
+    let middleChildren = tint(middle, 5) ?? 0
+    if middleChildren == 0 {
+        let f = leafField(middle, name, listOptional, true, false)?
+        return Ok(Listed(Leaf(f, false, listDef + 1, tint(middle, 1) ?? -1, 1, listDef), at + 2))
+    }
+    let middleName = tbinary(middle, 4)?.decodeUtf8() ?? ""
+    if middleChildren != 1 or at + 2 >= schema.count or middleName == "array" or middleName == "${name}_tuple" {
+        return Ok(null)
+    }
+    let element = tstruct(schema[at + 2])
+    let elementRepetition = tint(element, 3) ?? 0
+    if (tint(element, 5) ?? 0) > 0 or elementRepetition == 2 {
+        return Ok(null)
+    }
+    let elementOptional = elementRepetition == 1
+    let f = leafField(element, name, listOptional, true, elementOptional)?
+    let maxDef = listDef + 1 + (if elementOptional { 1 } else { 0 })
+    return Ok(Listed(Leaf(f, false, maxDef, tint(element, 1) ?? -1, 1, listDef), at + 3))
+}
+
+// The field of primitive schema element `e`, named `name`.
+fun leafField(e: Map<Int, Thrift>, name: String, optional: Bool, repeated: Bool, elementOptional: Bool): Result<Field, ParquetError> {
     let physical = tint(e, 1) ?? -1
     let converted = tint(e, 6) ?? -1
     let logical = tstruct(e[10] ?? Thrift.TStruct(Map()))
@@ -596,9 +761,7 @@ fun walk(schema: List<Thrift>, at: Int, nested: Bool, depth: Int, leaves: Leaves
     } else {
         return Err(ParquetError("column `$name` has unknown type $physical"))
     }
-    let optional = repetition == 1
-    leaves.items.add(Leaf(Field(name, kind, optional, tint(e, 2) ?? 0), nested or repetition == 2, if optional { 1 } else { 0 }, physical))
-    return Ok(at + 1)
+    return Ok(Field(name, kind, optional, tint(e, 2) ?? 0, repeated, elementOptional))
 }
 
 // ---------------------------------------------------------------------
@@ -638,14 +801,21 @@ fun readChunk(data: Bytes, leaf: Leaf, chunk: Chunk, into: Builder): Result<Unit
             let page = decompress(body, chunk.codec, rawSize)?
             let n = tint(h, 1) ?? 0
             let pr = Cursor(page, 0, page.count)
+            var reps: List<Int> = []
+            if leaf.maxRep > 0 {
+                let length = pr.u32()?
+                let end = pr.at + length
+                reps = hybrid(pr, end, bitWidth(leaf.maxRep), n)?
+                pr.at = end
+            }
             var levels: List<Int> = []
             if leaf.maxDef > 0 {
                 let length = pr.u32()?
                 let end = pr.at + length
-                levels = hybrid(pr, end, 1, n)?
+                levels = hybrid(pr, end, bitWidth(leaf.maxDef), n)?
                 pr.at = end
             }
-            values(pr, leaf, tint(h, 2) ?? 0, n, levels, dictionary, into)?
+            values(pr, leaf, tint(h, 2) ?? 0, n, Levels(reps, levels), dictionary, into)?
             read += n
         } else if kind == 3 {
             let h = tstruct(header[8] ?? return Err(ParquetError("a data page has no header")))
@@ -656,14 +826,19 @@ fun readChunk(data: Bytes, leaf: Leaf, chunk: Chunk, into: Builder): Result<Unit
             if defLength < 0 or repLength < 0 or defLength + repLength > body.count {
                 return Err(ParquetError("a page of `${leaf.field.name}` has levels longer than the page"))
             }
+            var reps: List<Int> = []
+            if leaf.maxRep > 0 {
+                let rr = Cursor(body, 0, repLength)
+                reps = hybrid(rr, repLength, bitWidth(leaf.maxRep), n)?
+            }
             var levels: List<Int> = []
             if leaf.maxDef > 0 {
                 let lr = Cursor(body, repLength, repLength + defLength)
-                levels = hybrid(lr, repLength + defLength, 1, n)?
+                levels = hybrid(lr, repLength + defLength, bitWidth(leaf.maxDef), n)?
             }
             let rest = body.drop(repLength + defLength)
             let page = if compressed { decompress(rest, chunk.codec, rawSize - repLength - defLength)? } else { rest }
-            values(Cursor(page, 0, page.count), leaf, tint(h, 4) ?? 0, n, levels, dictionary, into)?
+            values(Cursor(page, 0, page.count), leaf, tint(h, 4) ?? 0, n, Levels(reps, levels), dictionary, into)?
             read += n
         } else if kind < 0 {
             return Err(ParquetError("a page of `${leaf.field.name}` has no type"))
@@ -677,12 +852,26 @@ fun readChunk(data: Bytes, leaf: Leaf, chunk: Chunk, into: Builder): Result<Unit
 
 // Adds the `n` rows of a data page: `levels` says which are present
 // (none are null when empty).
-fun values(r: Cursor, leaf: Leaf, encoding: Int, n: Int, levels: List<Int>, dictionary: Builder?, into: Builder): Result<Unit, ParquetError> {
+// The repetition and definition levels of a page's values (empty when
+// the column has none).
+value Levels(reps: List<Int>, defs: List<Int>)
+
+// Bits of the levels up to `max`.
+fun bitWidth(max: Int): Int {
+    var w = 0
+    while (1 << w) <= max {
+        w += 1
+    }
+    return w
+}
+
+fun values(r: Cursor, leaf: Leaf, encoding: Int, n: Int, given: Levels, dictionary: Builder?, into: Builder): Result<Unit, ParquetError> {
+    let levels = given.defs
     var count = n
     if levels.count > 0 {
         count = 0
         for l in levels {
-            if l > 0 {
+            if l == leaf.maxDef {
                 count += 1
             }
         }
@@ -759,7 +948,28 @@ fun values(r: Cursor, leaf: Leaf, encoding: Int, n: Int, levels: List<Int>, dict
     if got.count < count {
         return Err(ParquetError("a page of `${leaf.field.name}` has ${got.count} values, not $count"))
     }
-    if levels.count == 0 {
+    if leaf.maxRep > 0 {
+        if given.reps.count != n or levels.count != n {
+            return Err(ParquetError("a page of `${leaf.field.name}` has levels for ${given.reps.count} of $n values"))
+        }
+        var k = 0
+        var j = 0
+        while j < n {
+            let l = levels[j]
+            if given.reps[j] == 0 {
+                into.startList(l < leaf.listDef)
+            } else if into.offsets.count == 0 {
+                return Err(ParquetError("a page of `${leaf.field.name}` starts inside a list"))
+            }
+            if l == leaf.maxDef {
+                into.addFrom(got, k)
+                k += 1
+            } else if l > leaf.listDef {
+                into.addNull()
+            }
+            j += 1
+        }
+    } else if levels.count == 0 {
         var k = 0
         while k < count {
             into.addFrom(got, k)
@@ -768,7 +978,7 @@ fun values(r: Cursor, leaf: Leaf, encoding: Int, n: Int, levels: List<Int>, dict
     } else {
         var k = 0
         for l in levels {
-            if l > 0 {
+            if l == leaf.maxDef {
                 into.addFrom(got, k)
                 k += 1
             } else {
