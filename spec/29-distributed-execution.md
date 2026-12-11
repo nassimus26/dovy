@@ -252,7 +252,7 @@ The tools above make each operation fail visibly; some programs also need nodes 
 @Derive(Binary)
 enum Command { Credit(account: AccountId, amount: Money) }
 
-let ledger = cluster.replicated<Ledger, Command>("ledger", replicas = 5) { state, cmd ->
+let ledger = consensus.replicated<Ledger, Command>(cluster, "ledger", Ledger.empty(), replicas = 5) { state, cmd ->
     match cmd {
         Credit(account, amount) -> state.credit(account, amount)
     }
@@ -264,9 +264,11 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state
 | Type | Use |
 |---|---|
 | `Replicated<S, C>` | A state of type `S` changed only by commands `C`, replicated on several nodes and applied in one agreed order. The update function must be deterministic, which the compiler checks: it may not reach I/O, the clock, random numbers or remote calls |
-| `cluster.lease(name, ttl)` | Held by at most one node at a time while the majority is reachable, with a fencing token to pass to external systems |
-| `cluster.leader(name)` | A `Signal<Node?>`: the current holder of a leadership lease |
-| `cluster.lock(name)` | A distributed mutual-exclusion lease, with a fencing token. It is not an object lock and gives no compile-time proof; it is for coordinating work, not memory |
+| `consensus.lease(cluster, name, ttl)` | Held by at most one node at a time while the majority is reachable, with a fencing token to pass to external systems: `acquire()` takes or renews it, `keep()` renews it in the background, `token()` is the token while this node holds it |
+| `consensus.leadership(cluster, name)` | Every node that declares it campaigns for a leadership lease: `leader()` is the current holder, `leads()` whether this node holds it now |
+| `consensus.lock(cluster, name)` | A distributed mutual-exclusion lease, with a fencing token: `lock()` waits for it, `unlock()` gives it up. It is not an object lock and gives no compile-time proof; it is for coordinating work, not memory |
+
+The replicas of a replicated state are the members rendezvous hashing ranks first for its name when it is declared, so every node that declares it the same way agrees on them; a node that is not one of them reaches them. Leases read only monotonic clocks and compare no clock across nodes: a holder counts its lease from the moment it sent the request that granted or renewed it, for `ttl` shortened by the drift bound, and another node takes it only after it has seen the same holder at the same renewal round for `ttl` lengthened by twice that bound on its own clock, naming that round so the take fails if the holder renewed meanwhile.
 
 **At database scale.** A store that replicates each range of its data separately runs thousands of groups per node. `cluster.consensus.Group` supports that:
 
@@ -280,9 +282,9 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state
 
 **Effects and versions of a replicated state.** The update function of `Replicated<S, C>` is deterministic and has no effects. A command whose acceptance must cause an effect, such as sending an email when a payment is recorded, returns that effect as data: the update function's result may be `(S, List<Effect>)`, and the effects are carried out by the current leader after the command commits, each with its log index as idempotency key, so a new leader that redoes them after a failover can be deduplicated. The state and the command types are versioned like any transferable type (29.8); a replica on a new build replays the old log with the old command schema, and an update function that changes how an existing command behaves must keep the old behaviour for log entries before a stated index, `@Since(logIndex)`, or the group refuses mixed builds.
 
-`cluster.replicated` is the one-group form of the same machinery.
+`consensus.replicated` is the one-group form of the same machinery.
 
-Status: the consensus core is implemented, without I/O, in `cluster.consensus`: `Raft` is one replica of one group, driven by `tick()`, `step(envelope)`, `propose`, `readIndex`, `changeMembership` and `transferLeadership`, whose `ready()` lists the messages to send, the entries to apply, a snapshot to restore and the reads that may be served; `LogStore` is the log interface, with `MemoryLog` and `FileLog`, the default, which keeps checksummed records in a directory, drops a torn tail when it opens and writes the log again by a rename after each snapshot (`run/raft_file_log.dovy`); `RaftHost` holds the groups of one node, batches their messages per destination, quiets idle groups and sends one `Alive` per pair of nodes in their place (`run/raft_consensus.dovy`). Not yet: `cluster.replicated`, `lease`, `leader` and `lock` over the cluster transport, snapshots streamed in chunks, measured clock drift, follower reads, effects and `@Since`.
+Status: the consensus core is implemented, without I/O, in `cluster.consensus`: `Raft` is one replica of one group, driven by `tick()`, `step(envelope)`, `propose`, `readIndex`, `changeMembership` and `transferLeadership`, whose `ready()` lists the messages to send, the entries to apply, a snapshot to restore and the reads that may be served; `LogStore` is the log interface, with `MemoryLog` and `FileLog`, the default, which keeps checksummed records in a directory, drops a torn tail when it opens and writes the log again by a rename after each snapshot (`run/raft_file_log.dovy`); `RaftHost` holds the groups of one node, batches their messages per destination, quiets idle groups and sends one `Alive` per pair of nodes in their place (`run/raft_consensus.dovy`). `consensus.replicated<S, C>` runs one group per declared state over the cluster transport (`RaftService` with its own entry point), with linearizable `apply` and `read`, and compacts its log by snapshotting the state; `lease`, `lock` and `leadership` are replicated states of that kind (`run/raft_replicated.dovy`, `run/raft_lease.dovy`). Range leaders of Dovy-DB answer reads under their lease or after a ReadIndex round (`RaftService.read`). Not yet: moving the replicas of a replicated state when members come and go, snapshots streamed in chunks, measured clock drift, follower reads, effects and `@Since`, the compiler's check that the update function is deterministic.
 
 ## 29.10 Data-parallel work on a cluster
 

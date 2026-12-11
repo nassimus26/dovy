@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Three replicas over a simulated cluster (29.11): a network that loses
+// and delays messages from a seed, and a simulated disk per node that
+// tears unsynced writes when the node crashes. Commits reach every
+// replica, a crashed follower's files reopen with no damage reported,
+// and the two others go on committing without losing any acknowledged
+// commit.
+
+import cluster
+import cluster.{Cluster, Faults}
+import cluster.consensus.{RaftPeer, RaftConfig, FileLog}
+import fs.{DiskFaults}
+import dovydb.*
+
+internal fun simValue(db: ReplicatedDatabase, key: String): String {
+    let t = db.begin()
+    let v = t.get(rk(key)).must()?.decodeUtf8() ?? "-"
+    t.rollback()
+    return v
+}
+
+test "replicas over a lossy simulated network and torn disks converge, and a crashed follower's files reopen" {
+    let faults = Faults(drop = 0.05, delay = Duration(1000000), jitter = Duration(5000000), seed = 7)
+    let sim = cluster.simulate(3, faults, disks = DiskFaults(tornWrites = true, seed = 7)).ok() ?? fail("simulate")
+    var nodes = List<Cluster>()
+    for i in 0..2 {
+        nodes.add(sim.at(i) ?? fail("node $i"))
+    }
+    assert eventually { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, nodes[0].node), RaftPeer(2, nodes[1].node), RaftPeer(3, nodes[2].node)]
+    var dbs = List<ReplicatedDatabase>()
+    for i in 0..2 {
+        let on = nodes[i]
+        dbs.add(sim.run(i) { ReplicatedDatabase.start("/replica", on, i + 1, peers, config = RaftConfig(seed = i + 1)).must() })
+    }
+    assert eventually { dbs.any({ it.isLeader() }) }
+    var leader = 0
+    for i in 0..2 {
+        if dbs[i].isLeader() {
+            leader = i
+        }
+    }
+    var acknowledged = List<String>()
+    for k in 0..<40 {
+        let w = dbs[leader].begin()
+        w.put(rk("k$k"), rk("v$k")).must()
+        if w.commit().ok() != null {
+            acknowledged.add("k$k")
+        }
+    }
+    assert acknowledged.count == 40
+    assert eventually { dbs.all({ simValue(it, "k39") == "v39" }) }
+
+    // A follower's node crashes: what its disk had not synced is torn.
+    let follower = (leader + 1) % 3
+    sim.crash(follower)
+    dbs[follower].close()
+    sim.disk(follower)?.crash()
+    let reopened = sim.run(follower) {
+        let log = FileLog.open("/replica/raft/group-1")
+        let db = Database.open("/replica")
+        let fine = log.ok() != null and db.ok() != null
+        match log {
+            Ok(l) -> l.close()
+            Err(_) -> {}
+        }
+        match db {
+            Ok(d) -> d.close()
+            Err(_) -> {}
+        }
+        fine
+    }
+    assert reopened
+
+    // The two others are a majority: they go on.
+    for k in 40..<60 {
+        let w = dbs[leader].begin()
+        w.put(rk("k$k"), rk("v$k")).must()
+        if w.commit().ok() != null {
+            acknowledged.add("k$k")
+        }
+    }
+    assert acknowledged.count == 60
+    let other = 3 - leader - follower
+    assert eventually { simValue(dbs[other], "k59") == "v59" }
+    for key in acknowledged {
+        assert simValue(dbs[leader], key) != "-"
+        assert simValue(dbs[other], key) != "-"
+    }
+    dbs[leader].close()
+    dbs[other].close()
+    sim.close()
+}

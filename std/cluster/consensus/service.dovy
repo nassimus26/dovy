@@ -48,7 +48,7 @@ internal enum ServiceCommand {
     Stop
 }
 
-pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int, internal logs: String? = null) : Closeable {
+pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int, internal logs: String? = null, internal entry: String = "raft") : Closeable {
     let scope = TaskScope()
     // Closed when the serving loop has stopped and answered every caller.
     let finished = Channel<Unit>(capacity = 1)
@@ -74,10 +74,13 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // The voters of each group that does not have all of `peers` as its
         // voters, when groups are spread over the nodes (ranges).
         layout: Map<Int, List<Int>> = Map(),
+        // The node's entry point the groups' messages arrive on; services
+        // that share a node take different ones.
+        entry: String = "raft",
     ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
-        let service = RaftService(inbox, id, logs)
-        on.handle("raft") { r ->
+        let service = RaftService(inbox, id, logs, entry)
+        on.handle(entry) { r ->
             let b = decodeBatch(r.payload) ?? return Err("not a Raft batch")
             _ = post(inbox, ServiceCommand.Step(b))
             return Ok(Bytes.empty())
@@ -311,7 +314,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             let peer = peers.find { it.id == b.to } ?? continue
             let bytes = encodeBatch(Batch(b.from, b.to, part))
             let target = current(on, peer.node)
-            scope.spawn { _ = on.call(target, "raft", bytes, Duration(1000000000)) }
+            scope.spawn { _ = on.call(target, entry, bytes, Duration(1000000000)) }
         }
     }
 
