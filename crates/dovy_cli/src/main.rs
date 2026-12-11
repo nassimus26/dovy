@@ -153,6 +153,12 @@ enum Command {
     /// Show the targets this `dovy` builds for, and what each still needs
     /// (chapter 23.4).
     Targets,
+    /// See what a build lets other nodes call, and compare two builds
+    /// before a rolling upgrade (chapter 29.8).
+    Cluster {
+        #[command(subcommand)]
+        action: ClusterAction,
+    },
     /// Manage database migrations and see repositories' SQL (chapter 24.6).
     Db {
         #[command(subcommand)]
@@ -244,6 +250,11 @@ struct BuildArgs {
     /// file, the compiler and the command (chapter 18.12).
     #[arg(long)]
     provenance: bool,
+    /// Write `<output>.cluster-manifest`, the remote methods and tasks of
+    /// the build and the shapes of the values they send, for
+    /// `dovy cluster check` and deployment tools (chapter 29.8).
+    #[arg(long)]
+    cluster_manifest: bool,
     /// In a workspace, the members of these groups (`drivers`,
     /// `drivers,kafka`, or `all`), chapter 12.6.
     #[arg(long, value_name = "GROUP[,GROUP]")]
@@ -297,11 +308,17 @@ fn command(cli: Cli) -> ExitCode {
             eprintln!("Created {}. Run it with: cd {} && dovy run", name.display(), name.display());
             ExitCode::SUCCESS
         }),
-        Command::Build(args) => build_selected(&args).map(|outputs| {
+        Command::Build(args) => build_selected(&args).and_then(|outputs| {
             for out in outputs {
+                if args.cluster_manifest {
+                    let mut path = out.clone().into_os_string();
+                    path.push(".cluster-manifest");
+                    std::fs::write(&path, MANIFEST.with(|m| m.borrow().clone()))
+                        .map_err(|e| Failure::Message(format!("cannot write the cluster manifest: {e}")))?;
+                }
                 eprintln!("Built {}", out.display());
             }
-            ExitCode::SUCCESS
+            Ok(ExitCode::SUCCESS)
         }),
         Command::Run { build: args, args: program_args } => {
             let code = build(&args, true).and_then(|outputs| run(&outputs[0], &program_args));
@@ -327,6 +344,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Fetch { target } => done(deps::fetch(&target, cli.offline)),
         Command::Vendor => done(deps::vendor(cli.offline)),
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
+        Command::Cluster { action } => cluster(&action),
         Command::Db { action } => done(db::run(&action)),
         Command::Migrate { action: Some(action), .. } => done(migrate::run(&action)),
         Command::Migrate { action: None, args } => done(migrate::migrate(&args)),
@@ -551,6 +569,7 @@ fn check_and_lower(
         )
     });
     if diags.is_empty() {
+        MANIFEST.with(|m| *m.borrow_mut() = dovy_hir::manifest::cluster_manifest(&hir));
         for d in hir.warnings.iter().filter(|d| !unit.files.get(d.file).is_some_and(|f| f.generated)) {
             eprint!(
                 "{}",
@@ -599,6 +618,56 @@ fn check_and_lower(
     }
     eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
     Err(Failure::Reported)
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum ClusterAction {
+    /// Print the cluster manifest of a project or file: its remote methods
+    /// and tasks, and the shape of every value they send.
+    Manifest { path: Option<PathBuf> },
+    /// Compare two builds, each a project, a file or a saved manifest, and
+    /// report what they would not agree on, with the direction.
+    Check { old: PathBuf, new: PathBuf },
+}
+
+thread_local! {
+    /// The cluster manifest of the last program checked (chapter 29.8).
+    static MANIFEST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The cluster manifest of `path`: read when it is a saved one, else made
+/// by checking the program.
+fn manifest_of(path: &Path) -> Result<String, Failure> {
+    if path.is_file()
+        && let Ok(text) = std::fs::read_to_string(path)
+        && dovy_hir::manifest::is_manifest(&text)
+    {
+        return Ok(text);
+    }
+    frontend(Some(path), &std::env::temp_dir())?;
+    Ok(MANIFEST.with(|m| m.borrow().clone()))
+}
+
+/// `dovy cluster`.
+fn cluster(action: &ClusterAction) -> Result<ExitCode, Failure> {
+    match action {
+        ClusterAction::Manifest { path } => {
+            let path = path.clone().unwrap_or_else(|| PathBuf::from("."));
+            print!("{}", manifest_of(&path)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        ClusterAction::Check { old, new } => {
+            let found = dovy_hir::manifest::compare(&manifest_of(old)?, &manifest_of(new)?);
+            if found.is_empty() {
+                println!("the two builds agree on every remote method, task and value");
+                return Ok(ExitCode::SUCCESS);
+            }
+            for f in &found {
+                println!("{f}");
+            }
+            Ok(ExitCode::from(1))
+        }
+    }
 }
 
 /// `dovy check --watch`: check, then check again after each change, with
