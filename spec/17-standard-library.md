@@ -99,6 +99,8 @@ In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, 
 
 `byteCount`, `charCount()`, `graphemeCount()`, `isEmpty`, `isBlank`, `upper`, `lower`, `trim`, `split`, `lines`, `chars`, `graphemes`, `bytes`, `contains`, `startsWith`, `endsWith`, `indexOf`, `find`, `replace`, `take`, `drop`, `padStart`, `padEnd`, `repeat`, `reversed`, `normalized`, `equalsIgnoringCase`, `toInt`, `toFloat`, `toDecimal`, `matches(regex)`. Lengths always name their unit, and slicing takes the `StrIndex` positions that searching returns ([2.3](02-types.md#23-strings)).
 
+`upper` and `lower` follow the Unicode case mappings, special cases included. Text that is ASCII takes a short way: it is returned as it is when it already has that case, and is mapped byte by byte otherwise, with the same result as the tables give.
+
 `toInt`, `toFloat` and `toDecimal` accept exactly one syntax, the one Dovy literals use, and never depend on the locale; parsing text written for people is `i18n.parseNumber(text, locale)`.
 
 `Regex` literals are checked at compile time: `Regex(r"\d{4}-\d{2}")` with an invalid pattern is a build error.

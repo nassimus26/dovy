@@ -835,10 +835,16 @@ impl<'p> Module<'p> {
             "define void {}() #0 !dbg !{sp} {{\n{call}  %failed = icmp ne ptr %f, null\n  br i1 %failed, label %bad, label %ok\nbad:\n  call void @dovy_rt_uncaught(ptr %f)\n  unreachable\nok:\n  ret void\n}}\n\n",
             sym(ENTRY_SYMBOL)
         );
-        self.runtime("dovy_rt_main", &["i32", "ptr", "ptr"], Some("i32"), false);
+        // A program of Dovy code alone has one thread until the runtime
+        // starts another, and says so: its strings and other shareable
+        // blocks are then counted without atomic steps (chapter 10.4).
+        // Foreign code could start threads the runtime never sees.
+        let closed = self.program.foreigns.is_empty() && self.program.exports.is_empty();
+        let start = if closed { "dovy_rt_main_closed" } else { "dovy_rt_main" };
+        self.runtime(start, &["i32", "ptr", "ptr"], Some("i32"), false);
         let _ = write!(
             self.code,
-            "define i32 @main(i32 %argc, ptr %argv) #0 {{\n  %r = call i32 @dovy_rt_main(i32 %argc, ptr %argv, ptr {})\n  ret i32 %r\n}}\n\n",
+            "define i32 @main(i32 %argc, ptr %argv) #0 {{\n  %r = call i32 @{start}(i32 %argc, ptr %argv, ptr {})\n  ret i32 %r\n}}\n\n",
             sym(ENTRY_SYMBOL)
         );
     }

@@ -1497,7 +1497,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 FuncKind::Free | FuncKind::Extension { .. }
                     if matches!(
                         def.name.as_str(),
-                        "String.__byte" | "String.__slice" | "String.__find" | "__string" | "__parseFloat"
+                        "String.__byte"
+                            | "String.__slice"
+                            | "String.__find"
+                            | "String.__asciiState"
+                            | "String.__asciiCased"
+                            | "__string"
+                            | "__parseFloat"
                     ) =>
                 {
                     f.text_intrinsic(&def.name)
@@ -1845,8 +1851,13 @@ impl<'l, 'a> FnLower<'l, 'a> {
             let ty = self.ty(e);
             let v = if self.l.managed(ty) {
                 let in_heap = matches!(v, Val::Mem(p) | Val::Op(Operand::Copy(p)) if matches!(p.base, Base::Deref(_)));
+                // A parameter that nothing reassigns is the caller's to
+                // keep alive until this function returns: lending it on
+                // needs no reference of its own.
+                let lent = self.unchanging_local(e)
+                    && matches!(self.body.expr(e).kind, ExprKind::Local(root) if self.params.contains(&root));
                 let pin = match call {
-                    Some(all) => all || (in_heap && !closed),
+                    Some(all) => !lent && (all || (in_heap && !closed)),
                     None => false,
                 };
                 if pin || later_writes { self.pin(v, ty) } else { v }
