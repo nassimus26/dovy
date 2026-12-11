@@ -1,0 +1,5 @@
+10 [+1 skip +2 +3 +4 end]
+15 [+1 +2 two +3 +4 +5 done] 15 15
+7 [QUIET +7 X Y]
+30 [+10 +20] too big: 5000
+w0 w1 w2 w3 w4 end!
