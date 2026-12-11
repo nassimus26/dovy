@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compress` (17.2): Zstandard frames written by the reference library at
+// levels 1, 3 and 19 are read (Huffman literals, FSE sequences, repeat
+// offsets), several frames in a row with a skippable frame between them;
+// broken frames are refused.
+
+import compress
+
+fun main() {
+    let tea = compress.unzstd(teaZst()).orFail("tea")
+    let text = tea.decodeUtf8() ?? ""
+    print("${tea.count} ${compress.crc32(tea)} ${text.take(30)}")
+    print(compress.unzstd(helloZst()).orFail("hello").decodeUtf8() ?? "")
+    let z = teaZst()
+    for broken in [z.take(z.count - 5), "tea".bytes(), z.take(40) + Bytes.zeros(8) + z.drop(48), Bytes.empty()] {
+        match compress.unzstd(broken) {
+            Ok(b) -> print("read ${b.count == tea.count and b != tea}")
+            Err(e) -> print(e.message)
+        }
+    }
+}
+
+// 3,851 bytes of words, written at level 19.
+fun teaZst(): Bytes = Bytes.fromHex([
+    "28b52ffd600b0e3d120082420910c0b70160245764b98124c955e510726e208b0f9f69c2eda89c98ea67cfed44cba3e5",
+    "2305812da8d1a7b47f0621088271a0a314bb01112004282101a1004912e04c0b9acdbc10ce18ab81ca7aa48414efc948",
+    "d93cd2e8e38ee8405b45f7e64510ebff68ad2e47a24838fb399c0f2e85a810172f3f9407039a5bc7181e089d04bc37e2",
+    "69e09eb6b77b29901f191bc77a16410934929c41661452e26508b536381f19c6254b88535f287c584cbc3de12393d1d7",
+    "6a9648be72d2a95de3df47952404c693478b71178ec7e06ad02a7b8491a82a07c6c039886ca9b2c9af5f8bffea2cb81b",
+    "d6878c9260d751b453ba229da9f85eff4e55c947e8b6d9054cd0fb8c20e25ec16254fa4bfaca27ffa51a806b068a56be",
+    "5bf29473147b1db54553dc0f3bc2f5270489c229261213084a5554621b52e30df4334c1c9b4cab82f1068a96ae586645",
+    "c2a3b377a62e8ef00c5145fa1c04bb1ae4afe6b7f6101dd0f33d0ad2784d1914e903f914b954d1241903656891616ead",
+    "70dac69ae485114d5e636a508e0cb8da9e912035f422d771d6216c004ed513f703a9f549c62caff8eef19a4177d9460f",
+    "d2f5e207c125a673518ba5cf711d230471f2a9b6a7954728a29448116bdce1209343fe671df4ad0a1c1fcf999d27946b",
+    "ccceae336725835bbdfd8e3d93e3c64c2af21651476cfb4b034706d379f6458787b9c58d454dde09c3ccdadd370c6519",
+    "2944e20f1d0a6259f79e337b9e0c9b91b601a0a6ed621066ed930590325aa5ac725c3e5faeb72f028520db0fc730ecd4",
+    "d1bf234a7c288c59d1ba6f04f300175b05",
+].join("")) ?? fail("not hex")
+
+// Two frames and a skippable frame between them.
+fun helloZst(): Bytes = Bytes.fromHex([
+    "28b52ffd201d8d00005868656c6c6f207a737464210100f14a11502a4d180300000078797a28b52ffd200a5100002061",
+    "6e6420616761696e",
+].join("")) ?? fail("not hex")
