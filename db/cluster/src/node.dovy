@@ -121,6 +121,20 @@ shared class Leaders() {
 
 // The ranges as this node knows them: its own ranges as their logs left
 // them, the others as last heard.
+// The nodes of the cluster, by Raft id.
+shared class PeerList(first: List<RaftPeer>) {
+    var list = first
+
+    internal fun all(): List<RaftPeer> = list
+
+    internal fun add(p: RaftPeer): List<RaftPeer> {
+        if not list.any({ it.id == p.id }) {
+            list.add(p)
+        }
+        return list
+    }
+}
+
 shared class Topology(first: Layout) {
     var now = first
 
@@ -140,7 +154,7 @@ pub shared class ClusterDatabase(
     internal service: RaftService,
     internal state: RangeState,
     internal feed: Channel<Committed>,
-    internal peers: List<RaftPeer>,
+    internal known: PeerList,
     internal leaders: Leaders,
     internal limit: Duration,
 ) : Closeable {
@@ -187,7 +201,7 @@ pub shared class ClusterDatabase(
                 return Err(DbError(DbErrorKind.Io, "the node's Raft logs: ${e.message}"))
             }
         }
-        let node = ClusterDatabase(id, Topology(layout), on, db, service, state, feed, peers, Leaders(), commitTimeout)
+        let node = ClusterDatabase(id, Topology(layout), on, db, service, state, feed, PeerList(peers), Leaders(), commitTimeout)
         for r in mine {
             must(node.keepBounds(r))
         }
@@ -551,7 +565,7 @@ pub shared class ClusterDatabase(
     // Push layout `l` to every other node.
     internal fun tell(l: Layout) {
         let bytes = binary.encode(l)
-        for p in peers {
+        for p in known.all() {
             if p.id != id {
                 let target = p.node
                 applier.spawn { _ = on.call(target, "dovydb.layout", bytes, Duration(2000000000)) }
@@ -560,6 +574,68 @@ pub shared class ClusterDatabase(
     }
 
     // --- moves ---
+
+    // Make node `peer` known to this node, so ranges can move to it. Each
+    // node of the cluster is told.
+    pub fun addNode(peer: RaftPeer) {
+        service.setPeers(known.add(peer))
+    }
+
+    // Move ranges until no node holds more than one range more than any
+    // other; the number of moves.
+    pub fun rebalance(): Result<Int, DbError> {
+        var moves = 0
+        while moves < 64 {
+            let l = layout()
+            let ids = known.all().filter({ not it.learner }).map({ it.id })
+            var most = 0
+            var least = 0
+            for n in ids {
+                let c = l.rangesOf(n).count
+                if most == 0 or c > l.rangesOf(most).count {
+                    most = n
+                }
+                if least == 0 or c < l.rangesOf(least).count {
+                    least = n
+                }
+            }
+            if most == 0 or l.rangesOf(most).count - l.rangesOf(least).count <= 1 {
+                return Ok(moves)
+            }
+            let r = l.rangesOf(most).find({ not it.replicas.contains(least) }) ?? return Ok(moves)
+            if not (move(r.id, most, least)?) {
+                return Ok(moves)
+            }
+            moves += 1
+        }
+        return Ok(moves)
+    }
+
+    // Move every range off node `node`, each to the node that holds the
+    // fewest ranges and not that one already; the number of moves.
+    pub fun drain(node: Int): Result<Int, DbError> {
+        var moves = 0
+        for r in layout().rangesOf(node) {
+            let l = layout()
+            let def = l.range(r.id) ?? continue
+            var best = 0
+            for p in known.all() {
+                if p.learner or p.id == node or def.replicas.contains(p.id) {
+                    continue
+                }
+                if best == 0 or l.rangesOf(p.id).count < l.rangesOf(best).count {
+                    best = p.id
+                }
+            }
+            if best == 0 {
+                continue
+            }
+            if move(r.id, node, best)? {
+                moves += 1
+            }
+        }
+        return Ok(moves)
+    }
 
     // Move range `range`'s replica on node `from` to node `to`: `to`
     // copies the range from its leader and catches up from its log as a
@@ -735,7 +811,7 @@ pub shared class ClusterDatabase(
 
     // --- called by transactions ---
 
-    internal fun nodeOf(id: Int): Node? = peers.find({ it.id == id })?.node
+    internal fun nodeOf(id: Int): Node? = known.all().find({ it.id == id })?.node
 
     // Call `name` on the leader of `range`, finding it: the hinted leader
     // first, then each replica, following redirects, for up to the commit
