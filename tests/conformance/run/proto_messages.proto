@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+syntax = "proto3";
+
+package shop.v1;
+
+message Order {
+  string id = 1;
+  repeated Line lines = 2;
+  Status status = 3;
+  map<string, int64> tags = 4;
+  oneof payment {
+    string card = 5;
+    int64 cash = 6;
+  }
+  optional int32 priority = 7;
+  Customer customer = 8;
+  repeated sint64 deltas = 9;
+  double total = 10;
+  bytes note = 11;
+
+  message Line {
+    string sku = 1;
+    int32 quantity = 2;
+  }
+
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    STATUS_PLACED = 1;
+    STATUS_SHIPPED = 2;
+  }
+}
+
+message Customer {
+  string name = 1;
+  repeated Customer referrals = 2;
+}
+
+message Test1 {
+  int32 a = 1;
+}
+
+service Shop {
+  rpc Place (Order) returns (Order);
+  rpc Watch (Customer) returns (stream Order);
+}

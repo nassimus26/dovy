@@ -1,0 +1,16 @@
+089601
+Test1(a=-7)
+73
+o-1
+[OrderLine(sku=tea, quantity=2), OrderLine(sku=milk, quantity=1)]
+Placed
+[gift: 1]
+Cash(value=250)
+0
+1
+[-1, 2, -300]
+12.5
+hi
+0
+Test1(a=0)
+Err(ProtoError(reason=a length of 5 is more than the data left))

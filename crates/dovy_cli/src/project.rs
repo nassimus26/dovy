@@ -251,6 +251,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         };
         crate::cimport::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
+        crate::proto::add_bindings(&mut unit)?;
         crate::stdlib::add(&mut unit);
         crate::python::add_environment(&mut unit, None);
         return Ok(unit);
@@ -360,6 +361,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     }
     crate::cimport::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;
+    crate::proto::add_bindings(&mut unit)?;
     crate::stdlib::add(&mut unit);
     crate::python::add_environment(&mut unit, python.as_deref());
     unit.python_env = python;
