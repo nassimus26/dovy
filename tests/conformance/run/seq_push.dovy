@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Push-based streams (chapter 28.8): a `Broadcast` delivers every value to
+// every current subscriber, each with a buffer and an overflow policy, and
+// a `Signal` holds a current value whose `changes()` skip what a slow
+// reader missed; both are read as a `Seq`.
+
+value Tick(symbol: String, price: Int)
+
+fun broadcasts() {
+    let prices = Broadcast<Tick>(buffer = 16)
+    let all = prices.subscribe()
+    let acme = prices.subscribe().filter { it.symbol == "ACME" }.map { it.price }
+    prices.send(Tick("ACME", 10))
+    prices.send(Tick("INIT", 3))
+    let late = prices.subscribe()
+    prices.send(Tick("ACME", 11))
+    print(prices.subscribers)
+    prices.close()
+    print(all.countAll())
+    print(acme.toList())
+    print(late.map { it.price }.toList())
+}
+
+fun overflows() {
+    let oldest = Broadcast<Int>(buffer = 2, overflow = Overflow.DropOldest)
+    let a = oldest.subscribe()
+    let newest = Broadcast<Int>(buffer = 2, overflow = Overflow.DropNewest)
+    let b = newest.subscribe()
+    let failing = Broadcast<Int>(buffer = 2, overflow = Overflow.Fail)
+    let c = failing.subscribe()
+    for i in 1..5 {
+        oldest.send(i)
+        newest.send(i)
+        failing.send(i)
+    }
+    oldest.close()
+    newest.close()
+    failing.close()
+    print(a.toList())
+    print(b.toList())
+    let caught = catchFailure { c.toList() }
+    match caught {
+        Ok(_) -> print("no failure")
+        Err(f) -> print(f.message)
+    }
+
+    // Under `Wait` the sender parks until the slow reader makes room.
+    let paced = Broadcast<Int>(buffer = 2)
+    let d = paced.subscribe()
+    let scope = TaskScope()
+    scope.spawn {
+        for i in 1..10 {
+            paced.send(i)
+        }
+        paced.close()
+    }
+    var got = List<Int>()
+    for x in d {
+        sleep(Duration(2000000))
+        got.add(x)
+    }
+    scope.close()
+    print(got)
+
+    // A subscriber that stops reading leaves.
+    let feed = Broadcast<Int>()
+    let first = feed.subscribe()
+    print(feed.subscribers)
+    first.close()
+    print(feed.subscribers)
+    feed.close()
+}
+
+fun signals() {
+    let user = Signal<String>("ann")
+    let seen = user.changes()
+    print(seen.next())
+    user.set("bob")
+    user.set("cat")
+    // A slow reader sees only the latest value.
+    print(seen.next())
+    user.update { it + "!" }
+    print(user.value)
+    print(seen.next())
+    let scope = TaskScope()
+    scope.spawn {
+        sleep(Duration(50000000))
+        user.set("dan")
+    }
+    print(seen.next())
+    scope.close()
+    user.close()
+    print(seen.next())
+}
+
+fun main() {
+    broadcasts()
+    overflows()
+    signals()
+}
