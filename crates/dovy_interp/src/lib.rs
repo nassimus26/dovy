@@ -1309,6 +1309,21 @@ impl<'p> Machine<'p> {
                     2
                 })
             }
+            R::OrderStrs => {
+                let (order, keys) = (arg(0)?, arg(1)?);
+                if order != 0 && keys != 0 {
+                    let n = self.load(order + 16, MTy::I64)?.min(self.load(keys + 16, MTy::I64)?);
+                    let mut items = Vec::new();
+                    for i in 0..n {
+                        items.push((self.str_bytes(keys + 32 + 16 * i)?, i));
+                    }
+                    items.sort();
+                    for (at, (_, i)) in items.into_iter().enumerate() {
+                        self.store(order + 32 + 8 * at as u64, MTy::I64, i)?;
+                    }
+                }
+                None
+            }
             R::SortStrs => {
                 let block = arg(0)?;
                 if block != 0 {

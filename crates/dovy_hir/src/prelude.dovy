@@ -137,6 +137,10 @@ pub value List<T>() : MutableIndexed<T> {
     /// is (`sorted`, 10.4).
     pub mut fun __sortStrings(): Unit = intrinsic()
 
+    /// For a list of `Int` as long as `keys`: the places of the keys in
+    /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
+    pub mut fun __orderByStrings(keys: List<String>): Unit = intrinsic()
+
     /// Adds at the end, in amortized constant time.
     pub mut fun add(element: T): Unit = intrinsic()
 
@@ -469,6 +473,14 @@ pub value List<T>() : MutableIndexed<T> {
         }
         if __sameType<K, Int>() and count >= 256 {
             return __radixBy(self, __as<List<K>, List<Int>>(keys))
+        }
+        // The runtime orders string keys where they are: no key is
+        // counted.
+        if __sameType<K, String>() {
+            var order = List<Int>()
+            order.appendCopies(0, count)
+            order.__orderByStrings(__as<List<K>, List<String>>(keys))
+            return __gather(self, order)
         }
         return __gather(self, __orderOf(keys))
     }
