@@ -4021,11 +4021,43 @@ impl<'a> BodyCk<'a> {
         {
             return e;
         }
+        if matches!(kind, BinOp::Eq | BinOp::Ne)
+            && let Some(e) = self.collection_equality(kind, l, r, range)
+        {
+            return e;
+        }
         let ty = self.binary_result(kind, &op_text, l, r, range);
         if ty == Ty::Error {
             return self.error_expr(range);
         }
         self.alloc(ExprKind::Binary(kind, l, r), ty, range)
+    }
+
+    /// `a == b` on two maps or two sets of the same type whose values
+    /// compare: a call of the prelude's `__mapEquals` or `__setEquals`,
+    /// which ignore the order of insertion.
+    fn collection_equality(&mut self, kind: BinOp, l: ExprId, r: ExprId, range: TextRange) -> Option<ExprId> {
+        let ty = self.ty(l);
+        if self.ty(r) != ty {
+            return None;
+        }
+        let (adt, args) = self.cx.hir.adt_of(ty)?;
+        let args = args.to_vec();
+        let name = if Some(adt) == self.cx.hir.map {
+            "__mapEquals"
+        } else if Some(adt) == self.cx.hir.set {
+            "__setEquals"
+        } else {
+            return None;
+        };
+        if !args.iter().all(|t| self.cx.hir.derives_eq(*t)) {
+            return None;
+        }
+        let Some(Item::Func(func)) = self.cx.prelude_item(name) else { return None };
+        let call =
+            ExprKind::Call { func, receiver: None, args: vec![(0, l), (1, r)], defaults: Vec::new(), targs: args };
+        let call = self.alloc(call, Ty::Bool, range);
+        Some(if kind == BinOp::Ne { self.alloc(ExprKind::Unary(UnOp::Not, call), Ty::Bool, range) } else { call })
     }
 
     /// The type of `l op r`, or `Error` after reporting why it has none.

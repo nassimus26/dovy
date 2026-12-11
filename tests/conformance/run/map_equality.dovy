@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `==` and `!=` on maps and sets compare contents in any order.
+
+fun main() {
+    let a: Map<String, Int> = ["x": 1, "y": 2]
+    let b: Map<String, Int> = ["y": 2, "x": 1]
+    let c: Map<String, Int> = ["x": 1, "y": 3]
+    print("${a == b} ${a == c} ${a != c} ${a != b}")
+    let e: Map<String, Int> = [:]
+    print("${e == [:]} ${a == ["x": 1]} ${a == ["x": 1, "z": 2]}")
+    var s = Set<Int>()
+    var t = Set<Int>()
+    t.add(1)
+    t.add(2)
+    s.add(2)
+    print(s == t)
+    s.add(1)
+    print("${s == t} ${s != t}")
+    let m: Map<String, List<Int>> = ["k": [1, 2]]
+    print("${m == ["k": [1, 2]]} ${m == ["k": [2, 1]]}")
+    let n: Map<String, Int?> = ["x": null]
+    print("${n == ["x": null]} ${n == ["x": 0]}")
+    let words: Map<String, String> = ["a": "apple"]
+    var copy = words
+    copy["a"] = "avocado"
+    print("${words == copy} ${words == ["a": "apple"]}")
+}

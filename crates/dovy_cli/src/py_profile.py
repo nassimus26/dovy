@@ -161,6 +161,14 @@ def literal(v, depth=0):
 EXAMPLES = 3
 
 
+def nested_dict(v, inside=False):
+    if isinstance(v, dict):
+        return inside or any(nested_dict(x, True) for x in v.values())
+    if isinstance(v, (list, tuple)):
+        return any(nested_dict(x, True) for x in v)
+    return False
+
+
 def main():
     out_path, root, script = sys.argv[1], os.path.realpath(sys.argv[2]), sys.argv[3]
     sys.argv = sys.argv[3:]
@@ -259,9 +267,10 @@ def main():
             args = pending.pop()[1]
             if args is not None and wants_examples(code, e):
                 try:
-                    # `==` on maps is not compiled yet, so a result holding
-                    # a dict is compared by its text.
-                    example = {"args": args, "result": literal(value), "text": "[:]" in literal(value) or ": " in literal(value)}
+                    # `==` compares maps, but not yet maps inside lists,
+                    # tuples or other maps: such a result is compared by
+                    # its text.
+                    example = {"args": args, "result": literal(value), "text": nested_dict(value)}
                     if example not in e["examples"]:
                         e["examples"].append(example)
                 except (NoLiteral, RecursionError):
