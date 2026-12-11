@@ -86,9 +86,9 @@ fun errors() {
 
 fun producers() {
     // The producer runs only as far as the consumer pulls.
-    let made = Seq<Int>.produce { out ->
+    let made = Seq<Int>.produce {
         for i in 1..1000000 {
-            out.emit(i)
+            it.emit(i)
         }
     }
     print(made.take(3).toList())
@@ -105,6 +105,34 @@ fun producers() {
     print(failing.toList())
 }
 
+fun fibonacci(): Seq<Int> = seq {
+    var (a, b) = (0, 1)
+    while true {
+        yield(a)
+        (a, b) = (b, a + b)
+    }
+}
+
+fun numbers(words: List<String>): Seq<Int, String> = seq {
+    for w in words {
+        yield(parse(w)?)
+    }
+    Ok(())
+}
+
+fun blocks() {
+    // A `seq` block runs as far as its consumer pulls.
+    print(fibonacci().take(10).toList())
+    print(numbers(["1", "2"]).toList())
+    print(numbers(["1", "z", "3"]).toList())
+    let nested: Seq<String> = seq {
+        for i in 1..3 {
+            [i, i * 10].forEach { yield("$i:$it") }
+        }
+    }
+    print(nested.toList())
+}
+
 fun main() {
     lazyOrder()
     building()
@@ -112,4 +140,5 @@ fun main() {
     cleanup()
     errors()
     producers()
+    blocks()
 }

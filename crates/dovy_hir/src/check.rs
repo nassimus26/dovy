@@ -532,6 +532,8 @@ struct BodyCk<'a> {
     extra_arg: Option<SyntaxNode>,
     /// The scope of the `scope.spawn(on = placement) { ... }` being checked.
     placed_scope: Option<ExprId>,
+    /// The lambda about to be checked is the block of `seq { ... }`.
+    seq_block: bool,
     /// `m[k] = ... m[k] ...` checked as `m.update(k) { ... }`: the value
     /// expression, to be checked as the lambda, with the text of `m[k]`.
     update_rhs: Option<(SyntaxNode, String)>,
@@ -640,6 +642,7 @@ impl<'a> BodyCk<'a> {
             type_targs: None,
             extra_arg: None,
             placed_scope: None,
+            seq_block: false,
             update_rhs: None,
             update_subst: None,
             pending: Vec::new(),
@@ -940,7 +943,9 @@ impl<'a> BodyCk<'a> {
                 );
                 return self.error_expr(range);
             };
-            params.push(self.add_local("it".into(), ty, false, false));
+            // The block of `seq { ... }` names its emitter for `yield`.
+            let name = if std::mem::take(&mut self.seq_block) { "__yield" } else { "it" };
+            params.push(self.add_local(name.into(), ty, false, false));
         } else {
             if let Some((wp, _)) = &want
                 && wp.len() != written.len()
@@ -1125,6 +1130,82 @@ impl<'a> BodyCk<'a> {
         };
         let ty = self.cx.hir.app(task, vec![ret]);
         self.alloc(ExprKind::Async(f), ty, range)
+    }
+
+    /// `seq { ... }` (chapter 8.6): the block, given an emitter that
+    /// `yield(x)` sends to, becomes the producer of a `Seq<T>`; under an
+    /// expected `Seq<T, E>` it is a `trySeq` block whose value is a
+    /// `Result<Unit, E>`, so `?` in it ends the sequence with the error.
+    fn seq_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(block) = child(node, BLOCK) else { return self.error_expr(range) };
+        let (Some(Item::Adt(seq)), Some(Item::Adt(emitter))) =
+            (self.cx.prelude_item("Seq"), self.cx.prelude_item("Emitter"))
+        else {
+            return self.error_expr(range);
+        };
+        let want = expect.hint().and_then(|t| match self.cx.hir.adt_of(t) {
+            Some((a, args)) if a == seq && args.len() == 2 => Some((args[0], args[1])),
+            _ => None,
+        });
+        let Some((item, error)) = want else {
+            self.error_help(
+                range,
+                "the type of the elements of this `seq` block is not known here",
+                "write the type of the sequence: `let s: Seq<Int> = seq { ... }`, or `fun f(): Seq<Int> = seq { ... }`",
+            );
+            return self.error_expr(range);
+        };
+        let fallible = error != Ty::Never;
+        let emitter_ty = self.cx.hir.app(emitter, vec![item, error]);
+        let body_ret = if fallible {
+            let Some(result) = self.cx.hir.result else { return self.error_expr(range) };
+            self.cx.hir.app(result, vec![Ty::Unit, error])
+        } else {
+            Ty::Unit
+        };
+        let fn_ty = self.cx.hir.fn_(vec![emitter_ty], body_ret);
+        self.seq_block = true;
+        let f = self.lambda(&block, Expect::Ty(fn_ty));
+        self.seq_block = false;
+        if let ExprKind::Lambda { captures, .. } = self.kind(f) {
+            let captures = captures.clone();
+            for c in captures {
+                let local = self.body.locals[c.0 as usize].clone();
+                if local.boxed {
+                    self.error_help(
+                        range,
+                        format!(
+                            "a `seq` block cannot capture the `var` `{}`: its producer runs beside the consumer",
+                            local.name
+                        ),
+                        format!("copy it into a `let` first: `let {}Now = {}`", local.name, local.name),
+                    );
+                } else if !self.cx.hir.shareable(local.ty) {
+                    let shown = self.show(local.ty);
+                    self.error_help(
+                        range,
+                        format!(
+                            "a `seq` block can use only what is safe to share between fibers, and `{}` is a `{shown}`",
+                            local.name
+                        ),
+                        "make the class a `shared class`, or pass the block a value with what it needs",
+                    );
+                }
+            }
+        }
+        let name = if fallible { "__trySeqBlock" } else { "__seqBlock" };
+        let Some(Item::Func(make)) = self.cx.prelude_item(name) else { return self.error_expr(range) };
+        let targs = if fallible { vec![item, error] } else { vec![item] };
+        let ty = self.cx.hir.app(seq, vec![item, error]);
+        let kind = match self.expand(make, &targs, range) {
+            Some(Some(x)) => {
+                ExprKind::Call { func: x, receiver: None, args: vec![(0, f)], defaults: Vec::new(), targs: Vec::new() }
+            }
+            Some(None) => return self.error_expr(range),
+            None => ExprKind::Call { func: make, receiver: None, args: vec![(0, f)], defaults: Vec::new(), targs },
+        };
+        self.alloc(kind, ty, range)
     }
 
     /// `await task`: waits for the task and gives its result.
@@ -3211,6 +3292,7 @@ impl<'a> BodyCk<'a> {
             TRY_EXPR => self.try_expr(node, expect),
             FIELD_EXPR => self.field(node, expect),
             ASYNC_EXPR => self.async_expr(node, expect),
+            SEQ_EXPR => self.seq_expr(node, expect),
             SELECT_EXPR => self.select_expr(node, expect),
             AWAIT_EXPR => self.await_expr(node, expect),
             BLOCK if self.block_is_lambda(node, expect) => self.lambda(node, expect),
@@ -4629,6 +4711,15 @@ impl<'a> BodyCk<'a> {
             PATH_EXPR => {
                 let name = callee.text().to_string();
                 let name_range = callee.text_range();
+                // `yield(x)` in a `seq { ... }` block (8.6) sends `x` to the
+                // block's emitter.
+                if name == "yield"
+                    && let Some(l) = self.lookup_local("__yield")
+                {
+                    let ty = self.body.locals[l.0 as usize].ty;
+                    let recv = self.alloc(ExprKind::Local(l), ty, name_range);
+                    return self.method_of(recv, "emit", name_range, &args, range, expect);
+                }
                 if let Some(l) = self.lookup_local(&name) {
                     let ty = self.body.locals[l.0 as usize].ty;
                     if self.cx.hir.fn_of(ty).is_none() {
