@@ -36,6 +36,7 @@ const BINARY: Int = 15
 const VARIANT: Int = 16
 const LIST: Int = 17
 const STRUCT: Int = 18
+const MAP: Int = 19
 
 class ShapeBuilder {
     internal var children = 0
@@ -77,9 +78,23 @@ fun fieldShapes<T>(prefix: String, out: Shapes) {
 fun groupShapes<T>(prefix: String, out: Shapes) {
     comptime if T.kind == Nullable {
         groupShapes<T.inner>(prefix, out)
+    } else if T.name == "Map" {
+        let sample: T = Map()
+        mapShapes(prefix, sample, out)
     } else if T.kind == Value and T.fields.count > 1 {
         fieldShapes<T>(prefix, out)
     }
+}
+
+// The shapes of a map's keys and values, read from `name.key` and
+// `name.value`.
+fun mapShapes<K: Hash, V>(prefix: String, sample: Map<K, V>, out: Shapes) {
+    let k = ShapeBuilder()
+    stepsOf<K>(k)
+    out.items.add(FieldShape("${prefix}key", 0, k.steps, k.wraps, k.variants))
+    let v = ShapeBuilder()
+    stepsOf<V>(v)
+    out.items.add(FieldShape("${prefix}value", 0, v.steps, v.wraps, v.variants))
 }
 
 fun stepsOf<T>(b: ShapeBuilder) {
@@ -97,6 +112,9 @@ fun stepsOf<T>(b: ShapeBuilder) {
             }
             b.variants.add(v.name)
         }
+    } else if T.name == "Map" {
+        b.steps.add(MAP)
+        b.children = 2
     } else if T.kind == Value and T.fields.count > 1 {
         b.steps.add(STRUCT)
         b.children = T.fields.count
@@ -225,7 +243,7 @@ fun wireRows(s: Source, columns: List<Column?>, from: Int, until: Int): Result<B
     return Ok(out.toBytes())
 }
 
-fun isGroup(shape: FieldShape): Bool = shape.steps[shape.steps.count - 1] == STRUCT
+fun isGroup(shape: FieldShape): Bool = shape.steps[shape.steps.count - 1] == STRUCT or shape.steps[shape.steps.count - 1] == MAP
 
 class ShapeCursor {
     internal var at = 0
@@ -251,7 +269,35 @@ fun putShape(shapes: List<FieldShape>, columns: List<Column?>, cursor: ShapeCurs
     let shape = shapes[at]
     putCount(shape.id, out)
     let field = ByteBuffer()
-    if isGroup(shape) {
+    if shape.steps[shape.steps.count - 1] == MAP {
+        cursor.at = at + 3
+        let keys = columns[at + 1]
+        let values = columns[at + 2]
+        var isNull = true
+        if keys != null and values != null {
+            let kc: Column = keys
+            isNull = kc.isNullRow(r)
+        }
+        if shape.steps[0] == NULLABLE {
+            field.add(if isNull { u8(0) } else { u8(1) })
+        } else if isNull {
+            return Err("row $r of `${shape.column}` is null, and the field is not nullable")
+        }
+        if not isNull {
+            let kc = keys ?? fail("checked")
+            let vc = values ?? fail("checked")
+            if not kc.field.repeated or not vc.field.repeated {
+                return Err("`${shape.column}` is not a map")
+            }
+            putCount(kc.offsets[r + 1] - kc.offsets[r], field)
+            var i = kc.offsets[r]
+            while i < kc.offsets[r + 1] {
+                putCell(kc, i, shapes[at + 1], 0, 0, true, field)?
+                putCell(vc, i, shapes[at + 2], 0, 0, true, field)?
+                i += 1
+            }
+        }
+    } else if isGroup(shape) {
         let end = ShapeCursor()
         end.at = at
         skipShape(shapes, end)

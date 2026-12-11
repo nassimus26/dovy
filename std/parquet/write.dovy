@@ -31,7 +31,7 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
     var elements = table.columns.count + 1
     var k = 0
     while k < paths.count {
-        if table.columns[k].field.repeated {
+        if table.columns[k].field.repeated and not table.columns[k].field.inMap {
             elements += 2
         }
         // The groups this column opens: those the one before is not in.
@@ -48,6 +48,26 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
         let f = c.field
         let path = paths[k]
         var d = shared(paths, k)
+        if f.inMap and d < 2 {
+            // A MAP: the map, its repeated key_value group, then the key
+            // and value columns.
+            meta.element()
+            meta.i32(3, if f.optional { 1 } else { 0 })
+            meta.string(4, path[0])
+            meta.i32(5, 1)
+            meta.i32(6, 1)
+            meta.begin(10)
+            meta.begin(2)
+            meta.end()
+            meta.end()
+            meta.end()
+            meta.element()
+            meta.i32(3, 2)
+            meta.string(4, "key_value")
+            meta.i32(5, 2)
+            meta.end()
+            d = path.count
+        }
         while d < path.count - 1 {
             meta.element()
             meta.i32(3, if f.groups[d] { 1 } else { 0 })
@@ -57,7 +77,7 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
             d += 1
         }
         k += 1
-        if f.repeated {
+        if f.repeated and not f.inMap {
             // A three-level LIST: the list, its repeated group, the element.
             meta.element()
             meta.i32(3, if f.optional { 1 } else { 0 })
@@ -82,7 +102,7 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
         }
         let optional = if f.repeated { f.elementOptional } else { f.optional }
         meta.i32(3, if optional { 1 } else { 0 })
-        meta.string(4, if f.repeated { "element" } else { path[path.count - 1] })
+        meta.string(4, if f.repeated and not f.inMap { "element" } else { path[path.count - 1] })
         if f.kind == ParquetType.Text {
             meta.i32(6, 0)
             meta.begin(10)
@@ -117,7 +137,7 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
             for e in w.encodings {
                 meta.item(e)
             }
-            if c.field.repeated {
+            if c.field.repeated and not c.field.inMap {
                 meta.listHeader(3, 3, 8)
                 meta.itemText(c.field.name)
                 meta.itemText("list")
@@ -155,6 +175,10 @@ pub fun write(table: Table, compression: Compression = Compression.Snappy, rowGr
 
 // The names from the outermost group to the column.
 fun pathOf(f: Field): List<String> {
+    if f.inMap {
+        let parts = f.name.split(".")
+        return [parts.take(parts.count - 1).join("."), "key_value", parts[parts.count - 1]]
+    }
     if f.groups.count == 0 {
         return [f.name]
     }

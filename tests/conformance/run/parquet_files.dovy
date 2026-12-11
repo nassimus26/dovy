@@ -7,7 +7,7 @@
 // `encode` come back equal from `decode`, by row group, with Snappy, gzip, zstd
 // or none. List columns (Parquet's LIST) are read and written, with
 // null lists, empty lists and null elements, and so are groups (structs):
-// a value of several fields, nullable or not, nested.
+// a value of several fields, nullable or not, nested, and maps.
 
 import parquet
 import parquet.{Compression, Values}
@@ -37,6 +37,8 @@ value Person(id: Int, name: String, home: Address?, work: Address)
 
 value Slim(id: Int, home: Address?)
 
+value Stock(id: Int, counts: Map<String, Int>, prices: Map<Int, f64?>?)
+
 value Basket(id: Int, tags: List<String>, scores: List<Int?>?, weights: List<f64>)
 
 fun main() {
@@ -56,6 +58,7 @@ fun main() {
     roundTrips()
     lists()
     groups()
+    maps()
     errors()
 }
 
@@ -141,6 +144,36 @@ fun groups() {
     print("${slim.count} ${slim[1]}")
     let t = parquet.read(bytes, ["home.at.y"]).orFail("one column")
     print("${t.columns[0].levels.take(6)} ${t.columns[0].isNullGroup(0, 0)} ${t.columns[0].isNullGroup(3, 1)} ${t.columns[0].isNullGroup(1, 1)}")
+}
+
+fun maps() {
+    var stock: List<Stock> = []
+    var i = 0
+    while i < 200 {
+        var counts = Map<String, Int>()
+        var k = 0
+        while k < i % 4 {
+            counts["s$k"] = i * k
+            k += 1
+        }
+        var prices: Map<Int, f64?>? = null
+        if i % 3 != 0 {
+            var p = Map<Int, f64?>()
+            var j = 0
+            while j < i % 5 {
+                p[j] = if (i + j) % 4 == 0 { null } else { f64(i + j) / 4.0 }
+                j += 1
+            }
+            prices = p
+        }
+        stock.add(Stock(i, counts, prices))
+        i += 1
+    }
+    let bytes = parquet.encode(stock, Compression.Snappy, 64)
+    print(parquet.info(bytes).orFail("info").fields.map { f -> "${f.name}:${f.inMap}" })
+    let back: List<Stock> = parquet.decode<Stock>(bytes).orFail("maps")
+    print("maps ${"$back" == "$stock"}")
+    print(back.take(5).map { s -> "${s.counts} ${s.prices}" }.join(", "))
 }
 
 fun errors() {
