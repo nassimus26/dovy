@@ -1075,3 +1075,151 @@ shared class SignalState<T>(initial: T) {
         closed = true
     }
 }
+
+// I/O codecs (chapter 28.10).
+
+/// The text of a stream of UTF-8 bytes, whatever the chunk boundaries: a
+/// character split across chunks is put back together, and bytes that are
+/// not UTF-8 read as U+FFFD.
+pub fun Seq<Bytes, E>.decodeUtf8<E>(): Seq<String, E> {
+    let up = self
+    let carry = Utf8Carry()
+    return Seq<String, E>({ -> __utf8Next(up, carry) }, { -> up.close() })
+}
+
+/// The UTF-8 bytes of each piece of text.
+pub fun Seq<String, E>.encodeUtf8<E>(): Seq<Bytes, E> = map { it.bytes() }
+
+/// The lines of a stream of text, whatever the chunk boundaries, without
+/// `\n` or `\r\n`; a final line ending adds no empty line.
+pub fun Seq<String, E>.lines<E>(): Seq<String, E> {
+    let up = self
+    let carry = LineCarry()
+    return Seq<String, E>({ -> __lineNext(up, carry) }, { -> up.close() })
+}
+
+class Utf8Carry() {
+    internal var rest = Bytes.empty()
+}
+
+fun __utf8Next<E>(up: Seq<Bytes, E>, carry: Utf8Carry): Result<String?, E> {
+    while true {
+        let x = up.next()?
+        let chunk = x ?? return Ok(__utf8Flush(carry))
+        let data = if carry.rest.count == 0 { chunk } else { carry.rest.add(chunk) }
+        let cut = __utf8Cut(data)
+        carry.rest = data.drop(cut)
+        if cut > 0 {
+            return Ok(__utf8Lossy(data.take(cut)))
+        }
+    }
+    return Ok(null)
+}
+
+fun __utf8Flush(carry: Utf8Carry): String? {
+    if carry.rest.count == 0 {
+        return null
+    }
+    let tail = carry.rest
+    carry.rest = Bytes.empty()
+    return __utf8Lossy(tail)
+}
+
+// Where the last whole character of `data` ends: before a lead byte whose
+// character is cut off by the end of the chunk.
+fun __utf8Cut(data: Bytes): Int {
+    let n = data.count
+    var i = n - 1
+    while i >= 0 and i >= n - 4 {
+        let b = data.readU8(i)
+        if b < 0x80 {
+            return n
+        }
+        if b >= 0xC0 {
+            return if i + __utf8Width(b) > n { i } else { n }
+        }
+        i -= 1
+    }
+    return n
+}
+
+// The text of `bytes`, with each byte that starts no well-formed character
+// read as U+FFFD.
+fun __utf8Lossy(bytes: Bytes): String {
+    let raw = bytes.toList()
+    if __validUtf8(raw) {
+        return __string(raw)
+    }
+    let out = StringBuilder(raw.count)
+    let n = raw.count
+    var i = 0
+    while i < n {
+        let b = bytes.readU8(i)
+        let w = if b < 0x80 { 1 } else if b < 0xC2 or b > 0xF4 { 0 } else { __utf8Width(b) }
+        if w > 0 and i + w <= n {
+            let piece = bytes.slice(i, i + w).toList()
+            if __validUtf8(piece) {
+                out.append(__string(piece))
+                i += w
+                continue
+            }
+        }
+        out.append("\u{FFFD}")
+        i += __utf8Skip(bytes, i, w)
+    }
+    return out.build()
+}
+
+// How many bytes one U+FFFD stands for at `i`: a character cut off by the
+// end, lead byte and continuation bytes, reads as one.
+fun __utf8Skip(bytes: Bytes, i: Int, width: Int): Int {
+    let n = bytes.count
+    if width == 0 or i + width <= n {
+        return 1
+    }
+    var k = i + 1
+    while k < n {
+        let b = bytes.readU8(k)
+        if b < 0x80 or b >= 0xC0 {
+            return 1
+        }
+        k += 1
+    }
+    return n - i
+}
+
+class LineCarry() {
+    internal var rest = ""
+    internal var done = 0
+    internal var ended = false
+}
+
+fun __lineNext<E>(up: Seq<String, E>, carry: LineCarry): Result<String?, E> {
+    while true {
+        let text = carry.rest
+        let at = text.indexOf("\n", StrIndex(carry.done))
+        if at != null {
+            let end = at.byte
+            let line = text.slice(StrIndex(carry.done), StrIndex(end))
+            carry.done = end + 1
+            return Ok(if line.endsWith("\r") { line.dropLast(1) } else { line })
+        }
+        if carry.ended {
+            if carry.done >= text.byteCount {
+                return Ok(null)
+            }
+            let line = text.slice(StrIndex(carry.done))
+            carry.done = text.byteCount
+            return Ok(if line.endsWith("\r") { line.dropLast(1) } else { line })
+        }
+        let x = up.next()?
+        if x == null {
+            carry.ended = true
+        } else {
+            let tail = text.slice(StrIndex(carry.done))
+            carry.rest = "$tail$x"
+            carry.done = 0
+        }
+    }
+    return Ok(null)
+}

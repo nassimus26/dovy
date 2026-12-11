@@ -235,6 +235,18 @@ pub shared class TcpStream(internal handle: Int, pub address: String) : Closeabl
         return Ok(data.bytes())
     }
 
+    /// What arrives, chunk by chunk, until the peer closes its side, as a
+    /// sequence (chapter 28.10). Closing the sequence leaves the stream open.
+    pub fun chunks(max: Int = CHUNK): Seq<Bytes, NetError> {
+        let stream = self
+        return Seq<Bytes, NetError>.pulling({ -> stream.nextChunk(max) })
+    }
+
+    internal fun nextChunk(max: Int): Result<Bytes?, NetError> {
+        let data = read(max)?
+        return Ok(if data.count == 0 { null } else { data })
+    }
+
     // Everything until the peer closes its side.
     pub fun readAll(): Result<Bytes, NetError> {
         var out: List<u8> = []

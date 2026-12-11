@@ -201,6 +201,25 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
         return Ok(null)
     }
 
+    /// The rest of the file in chunks of up to `max` bytes, as a sequence
+    /// (chapter 28.10). Closing the sequence leaves the file open.
+    pub fun chunks(max: Int = CHUNK): Seq<Bytes, IoError> {
+        let file = self
+        return Seq<Bytes, IoError>.pulling({ -> file.nextChunk(max) })
+    }
+
+    internal fun nextChunk(max: Int): Result<Bytes?, IoError> {
+        let data = readBytes(max)?
+        return Ok(if data.count == 0 { null } else { data })
+    }
+
+    /// The rest of the file line by line, as `readLine` reads them, as a
+    /// sequence (chapter 28.10). Closing the sequence leaves the file open.
+    pub fun lines(): Seq<String, IoError> {
+        let file = self
+        return Seq<String, IoError>.pulling({ -> file.readLine() })
+    }
+
     // The flags of a transfer of bytes, checking the alignment direct I/O
     // needs.
     fun binary(offset: Int, count: Int): Result<Int, IoError> {
@@ -603,3 +622,63 @@ pub fun walk(
     sameDevice: Bool = false,
     skip: ((WalkEntry) -> Bool)? = null,
 ): Walk = Walk(root, maxDepth, followLinks, sameDevice, skip)
+
+// Writing sequences to files (chapter 28.10). The sequence is closed when a
+// write fails.
+
+/// Writes every chunk to `out`.
+pub fun Seq<Bytes, Never>.writeTo(out: File): Result<Unit, IoError> {
+    while true {
+        let x = match next() {
+            Ok(v) -> v
+            Err(_) -> null
+        }
+        let chunk = x ?? break
+        __written(self, out.writeBytes(chunk))?
+    }
+    return Ok(())
+}
+
+/// Writes every chunk to `out`, or stops at the first error of either.
+pub fun Seq<Bytes, IoError>.writeTo(out: File): Result<Unit, IoError> {
+    while true {
+        let x = next()?
+        let chunk = x ?? break
+        __written(self, out.writeBytes(chunk))?
+    }
+    return Ok(())
+}
+
+/// Writes every piece of text to `out`, as UTF-8.
+pub fun Seq<String, Never>.writeTo(out: File): Result<Unit, IoError> {
+    while true {
+        let x = match next() {
+            Ok(v) -> v
+            Err(_) -> null
+        }
+        let text = x ?? break
+        __written(self, out.write(text))?
+    }
+    return Ok(())
+}
+
+/// Writes every piece of text to `out`, as UTF-8, or stops at the first
+/// error of either.
+pub fun Seq<String, IoError>.writeTo(out: File): Result<Unit, IoError> {
+    while true {
+        let x = next()?
+        let text = x ?? break
+        __written(self, out.write(text))?
+    }
+    return Ok(())
+}
+
+fun __written<T, E>(from: Seq<T, E>, r: Result<Unit, IoError>): Result<Unit, IoError> {
+    return match r {
+        Ok(_) -> r
+        Err(_) -> {
+            from.close()
+            r
+        }
+    }
+}
