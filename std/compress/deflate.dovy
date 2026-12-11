@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // `compress` (chapter 17): DEFLATE (RFC 1951) and the formats around it,
-// gzip (RFC 1952) and zlib (RFC 1950), in memory.
+// gzip (RFC 1952) and zlib (RFC 1950), in memory; Zstandard frames are
+// read (`unzstd`, zstd.dovy).
 //
 //     let packed = compress.gzip(data)
 //     let back = compress.gunzip(packed)?        // every member, checked
