@@ -93,7 +93,7 @@ pub fn link_flags() -> Result<Vec<String>, String> {
 /// The interpreter `dovy` runs to make environments: `DOVY_PYTHON`, else
 /// `python3`, the one whose `python3-config` links programs (`python` on
 /// Windows, whose installers name it so).
-fn interpreter() -> String {
+pub(crate) fn interpreter() -> String {
     std::env::var("DOVY_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.to_string())
 }
 

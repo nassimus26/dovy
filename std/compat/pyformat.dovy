@@ -1,0 +1,397 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `compat.py` formatting: Python's `format(x, spec)`, which f-strings use
+// for `f"{x:spec}"`. Floats are rounded from their exact binary value,
+// ties to even, as CPython does, so `format(2.675, ".2f")` is `2.67`.
+
+import math.{BigInt}
+
+/// Python's `format(x, spec)` for `Int`, `f64` and `String`: fill and
+/// alignment (`<`, `>`, `^`, `=`), sign (`+`, `-`, space), `z`, `#`, `0`,
+/// width, grouping (`,` `_`), precision, and the types `d x X o b` for
+/// integers, `f F e E g G %` for floats (integers take them too) and `s`.
+/// An invalid specifier fails with Python's `ValueError` text.
+pub fun format<T>(x: T, spec: String): String {
+    let s = parseSpec(spec)
+    comptime if T.name == "String" {
+        if s.type != "" and s.type != "s" {
+            fail("ValueError: Unknown format code '${s.type}' for object of type 'str'")
+        }
+        let text = if s.precision >= 0 { x.take(s.precision) } else { x }
+        return pad(s, "", text, "<")
+    } else if T.name == "Int" {
+        if s.type == "" or s.type == "d" or s.type == "x" or s.type == "X" or s.type == "o" or s.type == "b" {
+            return formatInt(x, s)
+        }
+        return formatFloat(f64(x), s)
+    } else if T.name == "f64" {
+        if s.type == "d" or s.type == "x" or s.type == "X" or s.type == "o" or s.type == "b" {
+            fail("ValueError: Unknown format code '${s.type}' for object of type 'float'")
+        }
+        return formatFloat(x, s)
+    } else {
+        return pad(s, "", "${x}", "<")
+    }
+}
+
+internal value FormatSpec(
+    fill: String,
+    align: String,
+    sign: String,
+    noNegativeZero: Bool,
+    alternate: Bool,
+    width: Int,
+    grouping: String,
+    precision: Int,
+    type: String,
+)
+
+fun isAlign(c: String): Bool = c == "<" or c == ">" or c == "^" or c == "="
+
+fun digitValue(c: String): Int? = if c.byteCount == 1 and c >= "0" and c <= "9" { c.toInt() } else { null }
+
+fun parseSpec(spec: String): FormatSpec {
+    var cs = List<String>()
+    for c in spec.chars() {
+        cs.add("${c}")
+    }
+    var i = 0
+    var fill = " "
+    var align = ""
+    if cs.count >= 2 and isAlign(cs[1]) {
+        fill = cs[0]
+        align = cs[1]
+        i = 2
+    } else if cs.count >= 1 and isAlign(cs[0]) {
+        align = cs[0]
+        i = 1
+    }
+    var sign = "-"
+    if i < cs.count and (cs[i] == "+" or cs[i] == "-" or cs[i] == " ") {
+        sign = cs[i]
+        i += 1
+    }
+    var noNegativeZero = false
+    if i < cs.count and cs[i] == "z" {
+        noNegativeZero = true
+        i += 1
+    }
+    var alternate = false
+    if i < cs.count and cs[i] == "#" {
+        alternate = true
+        i += 1
+    }
+    if i < cs.count and cs[i] == "0" {
+        if align == "" {
+            fill = "0"
+            align = "="
+        }
+        i += 1
+    }
+    var width = 0
+    while i < cs.count and digitValue(cs[i]) != null {
+        width = width * 10 + (digitValue(cs[i]) ?? 0)
+        i += 1
+    }
+    var grouping = ""
+    if i < cs.count and (cs[i] == "," or cs[i] == "_") {
+        grouping = cs[i]
+        i += 1
+    }
+    var precision = -1
+    if i < cs.count and cs[i] == "." {
+        i += 1
+        precision = 0
+        var digits = 0
+        while i < cs.count and digitValue(cs[i]) != null {
+            precision = precision * 10 + (digitValue(cs[i]) ?? 0)
+            i += 1
+            digits += 1
+        }
+        if digits == 0 {
+            fail("ValueError: Format specifier missing precision")
+        }
+    }
+    var type = ""
+    if i < cs.count {
+        type = cs[i]
+        i += 1
+    }
+    if i < cs.count {
+        fail("ValueError: Invalid format specifier '${spec}'")
+    }
+    return FormatSpec(fill, align, sign, noNegativeZero, alternate, width, grouping, precision, type)
+}
+
+/// The text of a number with its sign placed and padded to the width.
+fun pad(s: FormatSpec, sign: String, body: String, defaultAlign: String): String {
+    let align = if s.align == "" { defaultAlign } else { s.align }
+    let missing = s.width - sign.charCount() - body.charCount()
+    if missing <= 0 {
+        return sign + body
+    }
+    let fill = s.fill.repeat(missing)
+    if align == "<" {
+        return sign + body + fill
+    } else if align == ">" {
+        return fill + sign + body
+    } else if align == "=" {
+        return sign + fill + body
+    }
+    let left = missing / 2
+    return s.fill.repeat(left) + sign + body + s.fill.repeat(missing - left)
+}
+
+fun signText(s: FormatSpec, negative: Bool): String =
+    if negative { "-" } else if s.sign == "+" { "+" } else if s.sign == " " { " " } else { "" }
+
+/// `digits` with `separator` every `every` digits from the right.
+fun group(digits: String, separator: String, every: Int): String {
+    if separator == "" or digits.byteCount <= every {
+        return digits
+    }
+    var parts = List<String>()
+    var end = digits.byteCount
+    while end > every {
+        parts.add(digits.drop(end - every).take(every))
+        end -= every
+    }
+    parts.add(digits.take(end))
+    var out = parts[parts.count - 1]
+    var k = parts.count - 2
+    while k >= 0 {
+        out = out + separator + parts[k]
+        k -= 1
+    }
+    return out
+}
+
+/// `digits` grouped; with zero padding (`0` before the width), the zeros
+/// are digits too and get separators, as in Python: `-000,042`.
+fun zeroGrouped(s: FormatSpec, sign: String, digits: String, every: Int): String {
+    var d = digits
+    if s.grouping != "" and s.fill == "0" and s.align == "=" {
+        while group(d, s.grouping, every).byteCount + sign.charCount() < s.width {
+            d = "0" + d
+        }
+    }
+    return group(d, s.grouping, every)
+}
+
+fun formatInt(x: Int, s: FormatSpec): String {
+    if s.precision >= 0 {
+        fail("ValueError: Precision not allowed in integer format specifier")
+    }
+    let negative = x < 0
+    var magnitude = BigInt.of(x).abs()
+    var base = 10
+    var prefix = ""
+    if s.type == "x" or s.type == "X" {
+        base = 16
+        prefix = if s.type == "x" { "0x" } else { "0X" }
+    } else if s.type == "o" {
+        base = 8
+        prefix = "0o"
+    } else if s.type == "b" {
+        base = 2
+        prefix = "0b"
+    }
+    var digits = if base == 10 { magnitude.show() } else { inBase(magnitude, base) }
+    if s.type == "X" {
+        digits = digits.upper()
+    }
+    let sign = signText(s, negative) + (if s.alternate { prefix } else { "" })
+    return pad(s, sign, zeroGrouped(s, sign, digits, if base == 10 { 3 } else { 4 }), ">")
+}
+
+fun inBase(n: BigInt, base: Int): String {
+    if n.isZero {
+        return "0"
+    }
+    let symbols = "0123456789abcdef"
+    var parts = List<String>()
+    var rest = n
+    let b = BigInt.of(base)
+    while not rest.isZero {
+        let (q, r) = rest.divRem(b)
+        let d = r.toInt() ?? 0
+        parts.add(symbols.drop(d).take(1))
+        rest = q
+    }
+    var out = ""
+    var k = parts.count - 1
+    while k >= 0 {
+        out = out + parts[k]
+        k -= 1
+    }
+    return out
+}
+
+/// A finite float's magnitude as `m * 2^e`, `m` a whole number.
+fun binaryParts(x: f64): (Int, Int) {
+    let bits = __f64Bits(x)
+    let exponent = (bits >> 52) & 0x7FF
+    let fraction = bits & 0xFFFFFFFFFFFFF
+    if exponent == 0 {
+        return (fraction, -1074)
+    }
+    return (fraction | 0x10000000000000, exponent - 1075)
+}
+
+/// `|x| * 10^digits` rounded to a whole number, ties to even, exactly;
+/// `digits` may be negative.
+fun scaled(x: f64, digits: Int): BigInt {
+    let (m, e) = binaryParts(x)
+    var numerator = BigInt.of(m)
+    var denominator = BigInt.of(1)
+    if digits >= 0 {
+        numerator = numerator * BigInt.of(10).pow(digits)
+    } else {
+        denominator = denominator * BigInt.of(10).pow(-digits)
+    }
+    if e >= 0 {
+        numerator = numerator * BigInt.of(2).pow(e)
+    } else {
+        denominator = denominator * BigInt.of(2).pow(-e)
+    }
+    let (q, r) = numerator.divRem(denominator)
+    let twice = r * 2
+    if twice > denominator or (twice == denominator and (q.rem(BigInt.of(2)).toInt() ?? 0) == 1) {
+        return q + 1
+    }
+    return q
+}
+
+/// The power of ten of the leading digit of `|x|`, which is not zero.
+fun leadingExponent(x: f64): Int {
+    let (m, e) = binaryParts(x)
+    if e >= 0 {
+        return (BigInt.of(m) * BigInt.of(2).pow(e)).show().byteCount - 1
+    }
+    let whole = BigInt.of(m).divRem(BigInt.of(2).pow(-e)).0
+    if not whole.isZero {
+        return whole.show().byteCount - 1
+    }
+    var k = 0
+    let limit = BigInt.of(2).pow(-e)
+    var n = BigInt.of(m)
+    while n < limit {
+        n = n * 10
+        k += 1
+    }
+    return -k
+}
+
+/// `digits` with a decimal point before its last `decimals` digits.
+fun withPoint(digits: String, decimals: Int): String {
+    if decimals <= 0 {
+        return digits
+    }
+    let padded = if digits.byteCount <= decimals { "0".repeat(decimals + 1 - digits.byteCount) + digits } else { digits }
+    let cut = padded.byteCount - decimals
+    return padded.take(cut) + "." + padded.drop(cut)
+}
+
+/// Fixed notation of `|x|` with `decimals` digits after the point.
+fun fixed(x: f64, decimals: Int): String = withPoint(scaled(x, decimals).show(), decimals)
+
+/// Scientific notation of `|x|` with `decimals` digits after the point,
+/// and the exponent it used.
+fun sciParts(x: f64, decimals: Int): (String, Int) {
+    if x == 0.0 {
+        return (withPoint("0".repeat(decimals + 1), decimals), 0)
+    }
+    var exp = leadingExponent(x)
+    var q = scaled(x, decimals - exp).show()
+    if q.byteCount > decimals + 1 {
+        // Rounding carried into a new digit: 9.99 is 1.00e+01.
+        exp += 1
+        q = scaled(x, decimals - exp).show()
+    }
+    return (withPoint(q, decimals), exp)
+}
+
+fun exponentText(exp: Int, letter: String): String {
+    let sign = if exp < 0 { "-" } else { "+" }
+    let n = if exp < 0 { -exp } else { exp }
+    return letter + sign + (if n < 10 { "0${n}" } else { "${n}" })
+}
+
+fun stripZeros(text: String): String {
+    if not text.contains(".") {
+        return text
+    }
+    var t = text
+    while t.endsWith("0") {
+        t = t.dropLast(1)
+    }
+    if t.endsWith(".") {
+        t = t.dropLast(1)
+    }
+    return t
+}
+
+fun formatFloat(value: f64, s: FormatSpec): String {
+    if s.type != "" and s.type != "f" and s.type != "F" and s.type != "e" and s.type != "E" and s.type != "g"
+        and s.type != "G" and s.type != "%" {
+        fail("ValueError: Unknown format code '${s.type}' for object of type 'float'")
+    }
+    var negative = (__f64Bits(value) >> 63) != 0
+    var x = if negative { -value } else { value }
+    let upper = s.type == "F" or s.type == "E" or s.type == "G"
+    var body = ""
+    if x != x {
+        negative = false
+        body = if upper { "NAN" } else { "nan" }
+    } else if x == 1.0 / 0.0 {
+        body = if upper { "INF" } else { "inf" }
+    } else if s.type == "" and s.precision < 0 {
+        body = str(x)
+    } else {
+        let p = if s.precision >= 0 { s.precision } else { 6 }
+        if s.type == "f" or s.type == "F" {
+            body = fixed(x, p)
+        } else if s.type == "%" {
+            body = fixed(x * 100.0, p) + "%"
+        } else if s.type == "e" or s.type == "E" {
+            let (m, exp) = sciParts(x, p)
+            body = m + exponentText(exp, if upper { "E" } else { "e" })
+        } else {
+            // `g`, and no type with a precision: `p` significant digits,
+            // fixed or scientific by the exponent, trailing zeros dropped.
+            let digits = if p == 0 { 1 } else { p }
+            let (m, exp) = sciParts(x, digits - 1)
+            if exp >= -4 and exp < digits {
+                body = fixed(x, digits - 1 - exp)
+                if not s.alternate {
+                    body = stripZeros(body)
+                }
+            } else {
+                body = (if s.alternate { m } else { stripZeros(m) }) + exponentText(exp, if upper { "E" } else { "e" })
+            }
+        }
+        if s.noNegativeZero and negative and body.trim() == fixed(0.0, p) {
+            negative = false
+        }
+    }
+    if s.grouping != "" {
+        let cut = if body.contains(".") { body.split(".")[0].byteCount } else { body.byteCount }
+        var digits = true
+        for c in body.take(cut).chars() {
+            digits = digits and c.isDigit
+        }
+        if digits {
+            let rest = body.drop(cut)
+            let sign = signText(s, negative)
+            var whole = body.take(cut)
+            if s.fill == "0" and s.align == "=" {
+                while group(whole, s.grouping, 3).byteCount + rest.charCount() + sign.charCount() < s.width {
+                    whole = "0" + whole
+                }
+            }
+            body = group(whole, s.grouping, 3) + rest
+        }
+    }
+    return pad(s, signText(s, negative), body, ">")
+}

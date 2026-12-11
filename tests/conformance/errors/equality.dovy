@@ -10,7 +10,7 @@ value Holder(c: C)
 fun main() {
     let a = Holder(C(1))
     print(a == a)
-    let m = ["k": 1]
+    let m = ["k": C(1)]
     print(m == m)
     var s: Set<C> = Set()
 }

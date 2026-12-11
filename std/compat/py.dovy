@@ -179,6 +179,22 @@ pub fun repr<T>(x: T): String {
         return str(x)
     } else if T.name == "Int" {
         return "${x}"
+    } else if T.kind == Nullable {
+        let v = x ?? return "None"
+        return repr(v)
+    } else if T.name == "Map" {
+        var parts: List<String> = []
+        for (k, v) in x {
+            parts.add("${repr(k)}: ${repr(v)}")
+        }
+        return "{${parts.join(", ")}}"
+    } else if (T.kind == Value or T.kind == Class) and T.name != "List" and T.name != "Set" {
+        // A dataclass's repr: `Point(x=1, y=2)`.
+        var parts: List<String> = []
+        comptime for f in T.fields {
+            parts.add("${f.name}=${repr(x.get(f))}")
+        }
+        return "${T.name}(${parts.join(", ")})"
     } else if T.kind == Tuple {
         var parts: List<String> = []
         comptime for f in T.fields {
@@ -197,6 +213,58 @@ pub fun repr<T>(x: T): String {
 fun bound(i: Int, n: Int, low: Int, high: Int): Int {
     let j = if i < 0 { i + n } else { i }
     return if j < low { low } else if j > high { high } else { j }
+}
+
+/// A Python exception as an error: `type` is its class name, so
+/// `except ValueError` is a test of `type == "ValueError"`.
+pub value PyError(pub type: String, pub detail: String) : Error {
+    pub get message: String = "${type}: ${detail}"
+
+    pub fun show(): String = message
+}
+
+/// Python's `int(text)`: surrounding whitespace, a sign, decimal digits
+/// with single underscores between them, and nothing else (no `0x`).
+/// A number past `Int` is an `OverflowError`; use `BigInt` for those.
+pub fun int(text: String): Result<Int, PyError> {
+    let invalid = PyError("ValueError", "invalid literal for int() with base 10: ${repr(text)}")
+    let t = text.trim()
+    var digits = 0
+    var first = true
+    for c in t.chars() {
+        if c.isDigit {
+            digits += 1
+        } else if not (c == '_' or (first and (c == '+' or c == '-'))) {
+            return Err(invalid)
+        }
+        first = false
+    }
+    if digits == 0 {
+        return Err(invalid)
+    }
+    let value = t.toInt() ?? (if digits > 18 { return Err(PyError("OverflowError", "int too large for Int: ${t}")) } else { return Err(invalid) })
+    Ok(value)
+}
+
+/// Python's `text.split()` with no separator: runs of whitespace separate,
+/// and leading or trailing whitespace gives no empty parts.
+pub fun split(text: String): List<String> {
+    var parts = List<String>()
+    var word = ""
+    for c in text.chars() {
+        if c.isWhitespace {
+            if word != "" {
+                parts.add(word)
+                word = ""
+            }
+        } else {
+            word = word + "${c}"
+        }
+    }
+    if word != "" {
+        parts.add(word)
+    }
+    parts
 }
 
 @Foreign
