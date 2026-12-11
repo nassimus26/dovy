@@ -1,0 +1,18 @@
+<!-- Copyright (c) 2026 Nassim MOUALEK -->
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- How compare.py builds a benchmark's Program.cs: a release build, the
+     runtime's defaults for the JIT and the collector. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <Optimize>true</Optimize>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>bench</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(Src)" />
+  </ItemGroup>
+</Project>
