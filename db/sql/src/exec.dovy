@@ -642,7 +642,10 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
     internal var txn: (any StoreTxn)? = null
     internal var failed = false
     internal var savepoints = List<(String, Mark)>()
-    internal let catalog = Catalog([Tables(), Buckets(), Indexes(), Documents()])
+    internal let catalog = Catalog([Tables(), Buckets(), Indexes(), Documents(), Constraints(), Sequences(), Views()])
+    // The last value `nextval` gave this session, per sequence.
+    internal var currvals = Map<String, Int>()
+    internal var metaCache = Map<String, Checked>()
 
     // Whether a transaction block is open: PostgreSQL's `T`, or `E` when
     // it has failed.
@@ -697,7 +700,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                     }
                 }
                 for j in s.joins {
-                    let jcols = if j.args != null { (function(j.table)?).functionColumns() } else { (tableNamed(t, j.table)?).columns }
+                    let jcols = if j.args != null { (function(j.table)?).functionColumns() } else { relationColumns(t, j.table)? }
                     for c in jcols {
                         names.add((j.alias, c.name))
                         types.add(c.type)
@@ -742,7 +745,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 }
                 return Ok(Description(typer.params, labels, outTypes))
             }
-            Statement.Insert(name, columns, rows) -> {
+            Statement.Insert(name, columns, rows, _, ret) -> {
                 let cols = relationColumns(t, name)?
                 var targets = List<ColumnType>()
                 if columns.isEmpty {
@@ -767,9 +770,10 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                         typer.walk(exprs[i])
                     }
                 }
-                return Ok(Description(typer.params, [], []))
+                let (labels, outTypes) = describeReturning(t, name, ret)?
+                return Ok(Description(typer.params, labels, outTypes))
             }
-            Statement.Update(name, sets, filter) -> {
+            Statement.Update(name, sets, filter, ret) -> {
                 let tbl = tableNamed(t, name)?
                 var names = List<(String, String)>()
                 var types = List<ColumnType>()
@@ -787,9 +791,10 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                     typer.walk(e)
                 }
                 typer.walk(filter)
-                return Ok(Description(typer.params, [], []))
+                let (labels, outTypes) = describeReturning(t, name, ret)?
+                return Ok(Description(typer.params, labels, outTypes))
             }
-            Statement.Delete(name, filter) -> {
+            Statement.Delete(name, filter, ret) -> {
                 let tbl = tableNamed(t, name)?
                 var names = List<(String, String)>()
                 var types = List<ColumnType>()
@@ -799,7 +804,8 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 }
                 let typer = Typer(Scope(names), types)
                 typer.walk(filter)
-                return Ok(Description(typer.params, [], []))
+                let (labels, outTypes) = describeReturning(t, name, ret)?
+                return Ok(Description(typer.params, labels, outTypes))
             }
             else -> return Ok(Description([], [], []))
         }
@@ -1000,6 +1006,11 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         if (collectionNamed(t, name)?) != null {
             return Ok(documentColumns())
         }
+        let view = viewQuery(t, name)?
+        if view != null {
+            let (cols, _) = viewRows(t, view)?
+            return Ok(cols)
+        }
         return Ok((tableNamed(t, name)?).columns)
     }
 
@@ -1058,17 +1069,20 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
 
     internal fun inTxn(t: any StoreTxn, statement: Statement, params: List<Datum>): Result<ResultSet, SqlError> {
         match statement {
-            Statement.CreateTable(name, columns, storage, encrypted) -> {
-                _ = lift(catalog.createTable(t, name, columns, storage, encrypted))?
-                return Ok(ResultSet([], [], [], "CREATE TABLE"))
+            Statement.CreateTable(name, columns, storage, encrypted, meta) -> return createTable(t, name, columns, storage, encrypted, meta)
+            Statement.DropTable(name) -> return dropTable(t, name)
+            Statement.CreateSequence(name, start, step) -> {
+                createSequence(t, name, start, step)?
+                return Ok(ResultSet([], [], [], "CREATE SEQUENCE"))
             }
-            Statement.DropTable(name) -> {
-                for ix in indexesOf(t, name)? {
-                    lift(catalog.drop(t, ix.name))?
-                }
+            Statement.DropSequence(name) -> {
+                _ = sequenceOf(t, name)?
                 lift(catalog.drop(t, name))?
-                return Ok(ResultSet([], [], [], "DROP TABLE"))
+                return Ok(ResultSet([], [], [], "DROP SEQUENCE"))
             }
+            Statement.CreateView(name, query, text, materialized) -> return createView(t, name, query, text, materialized)
+            Statement.DropView(name, materialized) -> return dropView(t, name, materialized)
+            Statement.Refresh(name) -> return refresh(t, name)
             Statement.AlterReplicas(_, _) -> return Err(SqlError("alter table ... set replicas cannot run inside a transaction block", "25001"))
             Statement.AlterStorage(name, storage) -> {
                 if storage == Storage.Columns and not (indexesOf(t, name)?).isEmpty {
@@ -1122,10 +1136,21 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 _ = lift(t.txnLockTable(tbl.name, mode, wait, null))?
                 return Ok(ResultSet([], [], [], "LOCK TABLE"))
             }
-            Statement.Insert(name, columns, rows) -> return insert(t, name, columns, rows, params)
-            Statement.Update(name, sets, filter) -> return update(t, name, sets, filter, params)
-            Statement.Delete(name, filter) -> return delete(t, name, filter, params)
-            Statement.Query(select) -> return query(t, select, params)
+            Statement.Insert(name, columns, rows, conflict, ret) -> return insert(t, name, columns, rows, params, conflict, ret)
+            Statement.Update(name, sets, filter, ret) -> return update(t, name, sets, filter, params, ret)
+            Statement.Delete(name, filter, ret) -> return delete(t, name, filter, params, ret)
+            Statement.Query(select) -> {
+                if select.from != null {
+                    return query(t, select, params)
+                }
+                // `select nextval('s')`: sequences change once per statement.
+                var items = List<SelectItem>()
+                for item in select.items {
+                    let e = item.expr
+                    items.add(if e == null { item } else { SelectItem(bind(t, e, params)?, item.alias, item.star) })
+                }
+                return query(t, Select(items, select.distinct, select.from, select.alias, select.joins, select.filter, select.groupBy, select.having, select.orderBy, select.limit, select.offset, select.lock, select.wait, select.fromArgs), params)
+            }
             else -> return Err(SqlError("unsupported statement", "0A000"))
         }
     }
@@ -1161,13 +1186,18 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         }
     }
 
-    internal fun insert(t: any StoreTxn, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>): Result<ResultSet, SqlError> {
+    internal fun insert(t: any StoreTxn, name: String, columns: List<String>, rows: List<List<Expr>>, params: List<Datum>, conflict: OnConflict? = null, returning: List<SelectItem> = []): Result<ResultSet, SqlError> {
         let coll = collectionNamed(t, name)?
         if coll != null {
+            if conflict != null or not returning.isEmpty {
+                return Err(SqlError("ON CONFLICT and RETURNING are not supported on a collection of documents", "0A000"))
+            }
             return insertDocuments(t, coll, name, columns, rows, params)
         }
+        writable(t, name)?
         let tbl = tableNamed(t, name)?
         let indexes = indexesOf(t, name)?
+        let checked = checkedFor(t, name, tbl)?
         var positions = List<Int>()
         if columns.isEmpty {
             for i in 0..<tbl.columns.count {
@@ -1187,7 +1217,16 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 positions.add(at)
             }
         }
+        if checked != null {
+            for a in checked.always {
+                if positions.contains(a) {
+                    return Err(SqlError("cannot insert a non-DEFAULT value into column \"${tbl.columns[a].name}\": it is GENERATED ALWAYS", "428C9"))
+                }
+            }
+        }
         let empty = Scope([])
+        var written = List<List<Datum>>()
+        var count = 0
         for exprs in rows {
             if exprs.count != positions.count {
                 return Err(SqlError("INSERT has ${if exprs.count > positions.count { "more" } else { "fewer" }} expressions than target columns", "42601"))
@@ -1197,15 +1236,98 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 values.add(Datum.Null)
             }
             for i in 0..<exprs.count {
-                let v = eval(exprs[i], [], empty, params)?
+                let v = eval(bind(t, exprs[i], params)?, [], empty, params)?
                 values[positions[i]] = coerce(tbl.columns[positions[i]], v)?
+            }
+            if checked == null {
+                let id = lift(tbl.insert(t, values))?
+                for ix in indexes {
+                    lift(t.kvPut(indexKey(ix, values[ix.column], id), Bytes.empty()))?
+                }
+                written.add(values)
+                count += 1
+                continue
+            }
+            for (at, e) in checked.defaults {
+                if not positions.contains(at) {
+                    values[at] = coerce(tbl.columns[at], eval(bind(t, e, params)?, [], empty, params)?)?
+                }
+            }
+            validateRow(t, name, tbl, checked, values)?
+            let clash = clashOf(t, name, checked, values, -1)?
+            if clash != null {
+                let (key, existing) = clash
+                let c = conflict ?? return Err(SqlError("duplicate key value violates unique constraint \"${key.name}\"", "23505"))
+                if not c.columns.isEmpty and not sameNames(c.columns, key.columns) {
+                    return Err(SqlError("duplicate key value violates unique constraint \"${key.name}\"", "23505"))
+                }
+                let sets = c.sets ?? continue
+                // `do update`: the row that holds the key, changed with
+                // `excluded` naming the row that was proposed.
+                _ = lift(t.txnLockRow("t:${tbl.name}", beKey(existing), RowLock.NoKeyUpdate, LockWait.Block, null))?
+                let current = lift(tbl.get(t, existing))? ?? continue
+                var names = List<(String, String)>()
+                for col in tbl.columns {
+                    names.add((name, col.name))
+                }
+                for col in tbl.columns {
+                    names.add(("excluded", col.name))
+                }
+                let scope = Scope(names)
+                var both = current
+                both.addAll(values)
+                let filter = c.filter
+                if filter != null and not truth(eval(filter, both, scope, params)?) {
+                    continue
+                }
+                var next = current
+                for (col, e) in sets {
+                    let at = scope.find(name, col)?
+                    next[at] = coerce(tbl.columns[at], eval(bind(t, e, params)?, both, scope, params)?)?
+                }
+                _ = writeRow(t, name, tbl, indexes, checked, existing, current, next)?
+                written.add(next)
+                count += 1
+                continue
             }
             let id = lift(tbl.insert(t, values))?
             for ix in indexes {
                 lift(t.kvPut(indexKey(ix, values[ix.column], id), Bytes.empty()))?
             }
+            putKeys(t, name, checked, values, id)?
+            written.add(values)
+            count += 1
         }
-        return Ok(ResultSet([], [], [], "INSERT 0 ${rows.count}"))
+        return returned(tbl, name, returning, written, params, "INSERT 0 $count")
+    }
+
+    // One row changed from `current` to `values`, with its indexes, keys,
+    // constraints and the foreign keys that point at it; null when the
+    // row is gone.
+    internal fun writeRow(t: any StoreTxn, name: String, tbl: Table, indexes: List<IndexDef>, checked: Checked?, id: Int, current: List<Datum>, values: List<Datum>): Result<Int?, SqlError> {
+        if checked != null {
+            validateRow(t, name, tbl, checked, values)?
+            let clash = clashOf(t, name, checked, values, id)?
+            if clash != null {
+                return Err(SqlError("duplicate key value violates unique constraint \"${clash.0.name}\"", "23505"))
+            }
+        }
+        let newId = lift(tbl.update(t, id, values))? ?? return Ok(null)
+        for ix in indexes {
+            lift(t.kvDelete(indexKey(ix, current[ix.column], id)))?
+            lift(t.kvPut(indexKey(ix, values[ix.column], newId), Bytes.empty()))?
+        }
+        if checked != null {
+            dropKeys(t, name, checked, current)?
+            putKeys(t, name, checked, values, newId)?
+            // The rows pointing at the old key follow it, once the new
+            // key is in place for them to point at.
+            let refs = referencing(t, name)?
+            if not refs.isEmpty {
+                referencedChange(t, name, tbl, refs, current, values)?
+            }
+        }
+        return Ok(newId)
     }
 
     // The rows of one table that `filter` may keep, through an index or
@@ -1243,15 +1365,22 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         return Ok(rows)
     }
 
-    internal fun update(t: any StoreTxn, name: String, sets: List<(String, Expr)>, filter: Expr?, params: List<Datum>): Result<ResultSet, SqlError> {
+    internal fun update(t: any StoreTxn, name: String, sets: List<(String, Expr)>, filter: Expr?, params: List<Datum>, returning: List<SelectItem> = []): Result<ResultSet, SqlError> {
+        writable(t, name)?
         let tbl = tableNamed(t, name)?
         let indexes = indexesOf(t, name)?
+        let checked = checkedFor(t, name, tbl)?
         let scope = scopeOf(tbl, name)
         var targets = List<(Int, Expr)>()
         for (c, e) in sets {
-            targets.add((scope.find("", c)?, e))
+            let at = scope.find("", c)?
+            if checked != null and checked.always.contains(at) {
+                return Err(SqlError("column \"$c\" can only be updated to DEFAULT: it is GENERATED ALWAYS", "428C9"))
+            }
+            targets.add((at, e))
         }
         var count = 0
+        var written = List<List<Datum>>()
         for r in candidates(t, tbl, name, name, filter, params)? {
             if filter != null and not truth(eval(filter, r.values, scope, params)?) {
                 continue
@@ -1265,42 +1394,51 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             }
             var values = current
             for (col, e) in targets {
-                values[col] = coerce(tbl.columns[col], eval(e, current, scope, params)?)?
+                values[col] = coerce(tbl.columns[col], eval(bind(t, e, params)?, current, scope, params)?)?
             }
-            let id = lift(tbl.update(t, r.id, values))? ?? continue
-            for ix in indexes {
-                lift(t.kvDelete(indexKey(ix, current[ix.column], r.id)))?
-                lift(t.kvPut(indexKey(ix, values[ix.column], id), Bytes.empty()))?
-            }
+            _ = writeRow(t, name, tbl, indexes, checked, r.id, current, values)? ?? continue
+            written.add(values)
             count += 1
         }
-        return Ok(ResultSet([], [], [], "UPDATE $count"))
+        return returned(tbl, name, returning, written, params, "UPDATE $count")
     }
 
-    internal fun delete(t: any StoreTxn, name: String, filter: Expr?, params: List<Datum>): Result<ResultSet, SqlError> {
+    internal fun delete(t: any StoreTxn, name: String, filter: Expr?, params: List<Datum>, returning: List<SelectItem> = []): Result<ResultSet, SqlError> {
+        writable(t, name)?
         let tbl = tableNamed(t, name)?
         let indexes = indexesOf(t, name)?
+        let checked = checkedFor(t, name, tbl)?
+        let refs = if checked == null { List<(String, ForeignKey)>() } else { referencing(t, name)? }
         let scope = scopeOf(tbl, name)
         var count = 0
+        var written = List<List<Datum>>()
         for r in candidates(t, tbl, name, name, filter, params)? {
             if filter != null and not truth(eval(filter, r.values, scope, params)?) {
                 continue
             }
             _ = lift(t.txnLockRow("t:${tbl.name}", beKey(r.id), RowLock.Update, LockWait.Block, null))?
+            var current = r.values
             if tbl.storage == Storage.Rows {
-                let current = lift(tbl.get(t, r.id))? ?? continue
+                current = lift(tbl.get(t, r.id))? ?? continue
                 if filter != null and not truth(eval(filter, current, scope, params)?) {
                     continue
                 }
             }
+            if not refs.isEmpty {
+                referencedChange(t, name, tbl, refs, current, null)?
+            }
             if lift(tbl.delete(t, r.id))? {
                 for ix in indexes {
-                    lift(t.kvDelete(indexKey(ix, r.values[ix.column], r.id)))?
+                    lift(t.kvDelete(indexKey(ix, current[ix.column], r.id)))?
                 }
+                if checked != null {
+                    dropKeys(t, name, checked, current)?
+                }
+                written.add(current)
                 count += 1
             }
         }
-        return Ok(ResultSet([], [], [], "DELETE $count"))
+        return returned(tbl, name, returning, written, params, "DELETE $count")
     }
 
     internal fun scopeOf(tbl: Table, alias: String): Scope {
@@ -1329,7 +1467,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
                 grouped = true
             }
         }
-        if not grouped or (collectionNamed(t, from)?) != null {
+        if not grouped or (collectionNamed(t, from)?) != null or (viewQuery(t, from)?) != null {
             return Ok(null)
         }
         let tbl = tableNamed(t, from)?
@@ -1369,9 +1507,23 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         var ids = List<Int>()
         var base: Table? = null
         let from = s.from
+        let view = if from != null and s.fromArgs == null { viewQuery(t, from)? } else { null }
         if from == null {
             rows.add([])
             ids.add(0)
+        } else if view != null {
+            if s.lock != null {
+                return Err(SqlError("row locks are not supported on a view", "0A000"))
+            }
+            let (cols, vrows) = viewRows(t, view)?
+            for c in cols {
+                names.add((s.alias, c.name))
+                types.add(c.type)
+            }
+            for r in vrows {
+                rows.add(r)
+                ids.add(0)
+            }
         } else if s.fromArgs != null {
             if s.lock != null {
                 return Err(SqlError("row locks are not supported on a table function", "0A000"))
@@ -1420,10 +1572,15 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
             var rightColumns = List<Column>()
             var rightRows = List<List<Datum>>()
             let jargs = j.args
+            let jview = if jargs == null { viewQuery(t, j.table)? } else { null }
             if jargs != null {
                 let (cols, frows) = callFunction(t, j.table, jargs, params)?
                 rightColumns = cols
                 rightRows = frows
+            } else if jview != null {
+                let (cols, vrows) = viewRows(t, jview)?
+                rightColumns = cols
+                rightRows = vrows
             } else {
                 let right = tableNamed(t, j.table)?
                 // On `left = right` columns, only right rows whose value is
@@ -1786,6 +1943,568 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub isolatio
         }
         return Ok(ResultSet(labels, outTypes, output, "SELECT ${output.count}"))
     }
+    // ---------------------------------------------------------------- constraints, sequences and views
+
+    // The columns `returning` gives, before the statement runs.
+    internal fun describeReturning(t: any StoreTxn, name: String, items: List<SelectItem>): Result<(List<String>, List<ColumnType>), SqlError> {
+        var labels = List<String>()
+        var types = List<ColumnType>()
+        if items.isEmpty {
+            return Ok((labels, types))
+        }
+        let tbl = tableNamed(t, name)?
+        var colTypes = List<ColumnType>()
+        for c in tbl.columns {
+            colTypes.add(c.type)
+        }
+        let typer = Typer(scopeOf(tbl, name), colTypes)
+        for item in items {
+            let e = item.expr
+            if item.star != null or e == null {
+                for c in tbl.columns {
+                    labels.add(c.name)
+                    types.add(c.type)
+                }
+            } else {
+                typer.walk(e)
+                labels.add(label(item))
+                types.add(typer.typeOf(e) ?? ColumnType.Text)
+            }
+        }
+        return Ok((labels, types))
+    }
+
+    // The constraints of `table`, parsed once per definition.
+    internal fun checkedFor(t: any StoreTxn, table: String, tbl: Table): Result<Checked?, SqlError> {
+        let e = lift(catalog.find(t, constraintsName(table)))? ?? return Ok(null)
+        let text = e.definition.decodeUtf8() ?? ""
+        let cacheKey = "$table\n${tbl.name}\n$text"
+        let cached = metaCache[cacheKey]
+        if cached != null {
+            return Ok(cached)
+        }
+        let made = checkedOf(table, decodeMeta(text), tbl.columns)?
+        metaCache[cacheKey] = made
+        return Ok(made)
+    }
+
+    // `nextval`, `currval` and `setval` read and change sequences, which
+    // a plain expression cannot: they are replaced by their values here,
+    // once for each row that evaluates them.
+    internal fun bind(t: any StoreTxn, e: Expr, params: List<Datum>): Result<Expr, SqlError> {
+        match e {
+            Expr.Call(name, args, star) -> {
+                var bound = List<Expr>()
+                for a in args {
+                    bound.add(bind(t, a, params)?)
+                }
+                if name == "nextval" or name == "currval" or name == "setval" {
+                    var values = List<Datum>()
+                    for a in bound {
+                        values.add(eval(a, [], Scope([]), params)?)
+                    }
+                    if values.isEmpty {
+                        return Err(SqlError("function $name needs a sequence name", "42883"))
+                    }
+                    let seq = text(values[0])
+                    if name == "nextval" {
+                        return Ok(Expr.Lit(Datum.I(nextval(t, seq)?)))
+                    }
+                    if name == "currval" {
+                        _ = sequenceOf(t, seq)?
+                        let v = currvals[seq] ?? return Err(SqlError("currval of sequence \"$seq\" is not yet defined in this session", "55000"))
+                        return Ok(Expr.Lit(Datum.I(v)))
+                    }
+                    if values.count != 2 {
+                        return Err(SqlError("function setval takes a sequence and a value", "42883"))
+                    }
+                    let v = match values[1] {
+                        Datum.I(i) -> i
+                        else -> return Err(SqlError("setval takes an integer", "22023"))
+                    }
+                    _ = sequenceOf(t, seq)?
+                    lift(t.kvPut("N/$seq".bytes(), "$v".bytes()))?
+                    currvals[seq] = v
+                    return Ok(Expr.Lit(Datum.I(v)))
+                }
+                return Ok(Expr.Call(name, bound, star))
+            }
+            Expr.Op(op, args) -> {
+                var bound = List<Expr>()
+                for a in args {
+                    bound.add(bind(t, a, params)?)
+                }
+                return Ok(Expr.Op(op, bound))
+            }
+            else -> return Ok(e)
+        }
+    }
+
+    // A sequence's start and increment.
+    internal fun sequenceOf(t: any StoreTxn, name: String): Result<(Int, Int), SqlError> {
+        let e = lift(catalog.find(t, name))? ?? return Err(SqlError("relation \"$name\" does not exist", "42P01"))
+        if e.model != "sequence" {
+            return Err(SqlError("\"$name\" is not a sequence", "42809"))
+        }
+        let parts = (e.definition.decodeUtf8() ?? "1\n1").split("\n")
+        return Ok((parts[0].toInt() ?? 1, (if parts.count > 1 { parts[1] } else { "1" }).toInt() ?? 1))
+    }
+
+    internal fun nextval(t: any StoreTxn, name: String): Result<Int, SqlError> {
+        let (start, step) = sequenceOf(t, name)?
+        let key = "N/$name".bytes()
+        // One caller at a time takes a value.
+        _ = lift(t.txnLockRow("seq", key, RowLock.Update, LockWait.Block, null))?
+        let raw = lift(t.kvGet(key))?
+        var next = start
+        if raw != null {
+            next = ((raw.decodeUtf8() ?? "").toInt() ?? (start - step)) + step
+        }
+        lift(t.kvPut(key, "$next".bytes()))?
+        currvals[name] = next
+        return Ok(next)
+    }
+
+    internal fun createSequence(t: any StoreTxn, name: String, start: Int, step: Int): Result<Unit, SqlError> {
+        _ = lift(catalog.create(t, name, "sequence", "$start\n$step".bytes()))?
+        return Ok(Unit)
+    }
+
+    // `create table` with its constraints: foreign keys resolved against
+    // their tables' keys, sequences for serial and identity columns.
+    internal fun createTable(t: any StoreTxn, name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta): Result<ResultSet, SqlError> {
+        var primaries = 0
+        for k in meta.keys {
+            if k.primary {
+                primaries += 1
+            }
+            for c in k.columns {
+                let at = columnAt(columns, c)
+                if at >= 0 and (encrypted or columns[at].sealing != Sealing.Plain) {
+                    return Err(SqlError("unique constraints on encrypted data are not supported yet: \"${k.name}\" names \"$c\"", "0A000"))
+                }
+            }
+        }
+        if primaries > 1 {
+            return Err(SqlError("multiple primary keys for table \"$name\" are not allowed", "42P16"))
+        }
+        // Primary key columns are not null.
+        var notNull = meta.notNull
+        for k in meta.keys {
+            if k.primary {
+                for c in k.columns {
+                    if not notNull.contains(c) {
+                        notNull.add(c)
+                    }
+                }
+            }
+        }
+        var fks = List<ForeignKey>()
+        for f in meta.foreignKeys {
+            var refs = f.refColumns
+            var parentKeys = List<UniqueKey>()
+            if f.table == name {
+                parentKeys = meta.keys
+            } else {
+                let parent = tableNamed(t, f.table)?
+                let pc = checkedFor(t, f.table, parent)?
+                if pc != null {
+                    parentKeys = pc.meta.keys
+                }
+                _ = positionsOf(parent.columns, refs, f.table)?
+            }
+            if refs.isEmpty {
+                for k in parentKeys {
+                    if k.primary {
+                        refs = k.columns
+                    }
+                }
+                if refs.isEmpty {
+                    return Err(SqlError("there is no primary key for referenced table \"${f.table}\"", "42830"))
+                }
+            }
+            if refs.count != f.columns.count {
+                return Err(SqlError("number of referencing and referenced columns for foreign key \"${f.name}\" disagree", "42830"))
+            }
+            var found = false
+            for k in parentKeys {
+                if sameNames(k.columns, refs) {
+                    found = true
+                }
+            }
+            if not found {
+                return Err(SqlError("there is no unique constraint matching given keys for referenced table \"${f.table}\"", "42830"))
+            }
+            fks.add(ForeignKey(f.name, f.columns, f.table, refs, f.onDelete, f.onUpdate))
+        }
+        let resolved = TableMeta(notNull, meta.defaults, meta.keys, meta.checks, fks, meta.sequences, meta.always)
+        // Fail on a bad name or expression before anything is created.
+        _ = checkedOf(name, resolved, columns)?
+        _ = lift(catalog.createTable(t, name, columns, storage, encrypted))?
+        for s in resolved.sequences {
+            createSequence(t, s, 1, 1)?
+        }
+        if not isEmptyMeta(resolved) {
+            _ = lift(catalog.create(t, constraintsName(name), "constraints", encodeMeta(resolved).bytes()))?
+        }
+        return Ok(ResultSet([], [], [], "CREATE TABLE"))
+    }
+
+    // `drop table`: refused while a foreign key of another table or a view
+    // depends on it; its constraints and owned sequences go with it.
+    internal fun dropTable(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
+        let tbl = tableNamed(t, name)?
+        if lift(catalog.find(t, matviewName(name)))? != null {
+            return Err(SqlError("\"$name\" is a materialized view: use DROP MATERIALIZED VIEW", "42809"))
+        }
+        for (child, fk) in referencing(t, name)? {
+            if child != name {
+                return Err(SqlError("cannot drop table $name because constraint ${fk.name} on table $child depends on it", "2BP01"))
+            }
+        }
+        dependentViews(t, name)?
+        let checked = checkedFor(t, name, tbl)?
+        for ix in indexesOf(t, name)? {
+            lift(catalog.drop(t, ix.name))?
+        }
+        lift(catalog.drop(t, name))?
+        if checked != null {
+            lift(catalog.drop(t, constraintsName(name)))?
+            for s in checked.meta.sequences {
+                if lift(catalog.find(t, s))? != null {
+                    lift(catalog.drop(t, s))?
+                }
+            }
+        }
+        return Ok(ResultSet([], [], [], "DROP TABLE"))
+    }
+
+    // Every foreign key that points at `parent`, with the table it is on.
+    internal fun referencing(t: any StoreTxn, parent: String): Result<List<(String, ForeignKey)>, SqlError> {
+        var out = List<(String, ForeignKey)>()
+        for e in lift(catalog.list(t))? {
+            if e.model == "constraints" {
+                let child = e.name.__slice(12, e.name.byteCount)
+                for f in decodeMeta(e.definition.decodeUtf8() ?? "").foreignKeys {
+                    if f.table == parent {
+                        out.add((child, f))
+                    }
+                }
+            }
+        }
+        return Ok(out)
+    }
+
+    // Refuse when a view reads `relation`.
+    internal fun dependentViews(t: any StoreTxn, relation: String): Result<Unit, SqlError> {
+        for e in lift(catalog.list(t))? {
+            if e.model == "view" {
+                let def = e.definition.decodeUtf8() ?? ""
+                let s = parseSelect(def.__slice(2, def.byteCount))?
+                var names = List<String>()
+                let from = s.from
+                if from != null {
+                    names.add(from)
+                }
+                for j in s.joins {
+                    names.add(j.table)
+                }
+                if names.contains(relation) and e.name != matviewName(relation) {
+                    let view = if e.name.startsWith("matview:") { e.name.__slice(8, e.name.byteCount) } else { e.name }
+                    return Err(SqlError("cannot drop $relation because view $view depends on it", "2BP01"))
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // NOT NULL, CHECK and the foreign keys of a row about to be written.
+    internal fun validateRow(t: any StoreTxn, name: String, tbl: Table, checked: Checked, values: List<Datum>): Result<Unit, SqlError> {
+        for c in checked.notNull {
+            if values[c].isNull {
+                return Err(SqlError("null value in column \"${tbl.columns[c].name}\" of relation \"$name\" violates not-null constraint", "23502"))
+            }
+        }
+        let scope = scopeOf(tbl, name)
+        for (cname, e) in checked.checks {
+            let v = eval(e, values, scope, [])?
+            // Unknown passes, as in SQL.
+            if not v.isNull and not truth(v) {
+                return Err(SqlError("new row for relation \"$name\" violates check constraint \"$cname\"", "23514"))
+            }
+        }
+        for (fk, cols) in checked.fks {
+            let vals = pick(values, cols)
+            if fk.table == name {
+                // A row may point at itself, or at a row of its own table
+                // written earlier.
+                var own = true
+                for i in 0..<cols.count {
+                    let at = columnAt(tbl.columns, fk.refColumns[i])
+                    if at < 0 or vals[i].isNull or (compareValues(vals[i], values[at]) ?? 1) != 0 {
+                        own = false
+                    }
+                }
+                if own {
+                    continue
+                }
+            }
+            let parent = tableNamed(t, fk.table)?
+            let pc = checkedFor(t, fk.table, parent)? ?? return Err(SqlError("there is no unique constraint matching given keys for referenced table \"${fk.table}\"", "42830"))
+            var keyName = ""
+            for (k, _) in pc.keys {
+                if sameNames(k.columns, fk.refColumns) {
+                    keyName = k.name
+                }
+            }
+            // The values in the order of the parent's key.
+            var ordered = List<Datum>()
+            for (k, kcols) in pc.keys {
+                if k.name == keyName {
+                    for kc in k.columns {
+                        for i in 0..<fk.refColumns.count {
+                            if fk.refColumns[i] == kc {
+                                ordered.add(coerce(parent.columns[columnAt(parent.columns, kc)], vals[i])?)
+                            }
+                        }
+                    }
+                }
+            }
+            let key = uniqueKeyOf(fk.table, keyName, ordered) ?? continue
+            let at = lift(t.kvGet(key))? ?? return Err(SqlError("insert or update on table \"$name\" violates foreign key constraint \"${fk.name}\"", "23503"))
+            // The parent row stays while this transaction runs: a delete
+            // of it waits for this lock.
+            _ = lift(t.txnLockRow("t:${parent.name}", beKey(rowIdOf(at)), RowLock.KeyShare, LockWait.Block, null))?
+        }
+        return Ok(Unit)
+    }
+
+    // The unique key of `values` that another row holds, with that row's id.
+    internal fun clashOf(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>, own: Int): Result<(UniqueKey, Int)?, SqlError> {
+        for (k, cols) in checked.keys {
+            let key = uniqueKeyOf(name, k.name, pick(values, cols)) ?? continue
+            _ = lift(t.txnLockRow("u:$name", key, RowLock.Update, LockWait.Block, null))?
+            let at = lift(t.kvGet(key))? ?? continue
+            let id = rowIdOf(at)
+            if id != own {
+                return Ok((k, id))
+            }
+        }
+        return Ok(null)
+    }
+
+    internal fun putKeys(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>, id: Int): Result<Unit, SqlError> {
+        for (k, cols) in checked.keys {
+            let key = uniqueKeyOf(name, k.name, pick(values, cols)) ?? continue
+            lift(t.kvPut(key, beKey(id)))?
+        }
+        return Ok(Unit)
+    }
+
+    internal fun dropKeys(t: any StoreTxn, name: String, checked: Checked, values: List<Datum>): Result<Unit, SqlError> {
+        for (k, cols) in checked.keys {
+            let key = uniqueKeyOf(name, k.name, pick(values, cols)) ?? continue
+            lift(t.kvDelete(key))?
+        }
+        return Ok(Unit)
+    }
+
+    // What the foreign keys pointing at a row do when it is deleted
+    // (`deleting`) or its key changes to `after`.
+    internal fun referencedChange(t: any StoreTxn, name: String, tbl: Table, refs: List<(String, ForeignKey)>, before: List<Datum>, after: List<Datum>?): Result<Unit, SqlError> {
+        for (child, fk) in refs {
+            var old = List<Datum>()
+            var new = List<Datum>()
+            for c in fk.refColumns {
+                let at = columnAt(tbl.columns, c)
+                old.add(before[at])
+                if after != null {
+                    new.add(after[at])
+                }
+            }
+            if after != null and sameValues(old, new) {
+                continue
+            }
+            var anyNull = false
+            for v in old {
+                if v.isNull {
+                    anyNull = true
+                }
+            }
+            if anyNull {
+                continue
+            }
+            let filter = equalities(fk.columns, old)
+            let action = if after == null { fk.onDelete } else { fk.onUpdate }
+            if action == "restrict" {
+                let ctbl = tableNamed(t, child)?
+                let scope = scopeOf(ctbl, child)
+                for r in candidates(t, ctbl, child, child, filter, [])? {
+                    if truth(eval(filter, r.values, scope, [])?) {
+                        return Err(SqlError("${if after == null { "update or delete" } else { "update" }} on table \"$name\" violates foreign key constraint \"${fk.name}\" on table \"$child\"", "23503"))
+                    }
+                }
+            } else if action == "cascade" {
+                if after == null {
+                    _ = delete(t, child, filter, [], [])?
+                } else {
+                    var sets = List<(String, Expr)>()
+                    for i in 0..<fk.columns.count {
+                        sets.add((fk.columns[i], Expr.Lit(new[i])))
+                    }
+                    _ = update(t, child, sets, filter, [], [])?
+                }
+            } else {
+                var sets = List<(String, Expr)>()
+                let ctbl = tableNamed(t, child)?
+                let cc = checkedFor(t, child, ctbl)?
+                for c in fk.columns {
+                    var value = Expr.Lit(Datum.Null)
+                    if action == "set default" and cc != null {
+                        for (at, e) in cc.defaults {
+                            if ctbl.columns[at].name == c {
+                                value = e
+                            }
+                        }
+                    }
+                    sets.add((c, value))
+                }
+                _ = update(t, child, sets, filter, [], [])?
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // The rows `returning` asks for, over the rows written.
+    internal fun returned(tbl: Table, name: String, items: List<SelectItem>, rows: List<List<Datum>>, params: List<Datum>, tag: String): Result<ResultSet, SqlError> {
+        if items.isEmpty {
+            return Ok(ResultSet([], [], [], tag))
+        }
+        let scope = scopeOf(tbl, name)
+        var labels = List<String>()
+        var types = List<ColumnType>()
+        var out = List<List<Datum>>()
+        for item in items {
+            if item.star != null {
+                for c in tbl.columns {
+                    labels.add(c.name)
+                    types.add(c.type)
+                }
+            } else {
+                labels.add(label(item))
+                var colTypes = List<ColumnType>()
+                for c in tbl.columns {
+                    colTypes.add(c.type)
+                }
+                let typer = Typer(scope, colTypes)
+                let e = item.expr
+                types.add((if e != null { typer.typeOf(e) } else { null }) ?? ColumnType.Text)
+            }
+        }
+        for r in rows {
+            var o = List<Datum>()
+            for item in items {
+                let e = item.expr
+                if item.star != null or e == null {
+                    o.addAll(r)
+                } else {
+                    o.add(eval(e, r, scope, params)?)
+                }
+            }
+            out.add(o)
+        }
+        return Ok(ResultSet(labels, types, out, tag))
+    }
+
+    // The query of the plain view `name`, or null.
+    internal fun viewQuery(t: any StoreTxn, name: String): Result<Select?, SqlError> {
+        let e = lift(catalog.find(t, name))? ?? return Ok(null)
+        if e.model != "view" {
+            return Ok(null)
+        }
+        let def = e.definition.decodeUtf8() ?? ""
+        return Ok(parseSelect(def.__slice(2, def.byteCount))?)
+    }
+
+    // A view's rows, as a relation.
+    internal fun viewRows(t: any StoreTxn, s: Select): Result<(List<Column>, List<List<Datum>>), SqlError> {
+        let rs = query(t, s, [])?
+        var cols = List<Column>()
+        for i in 0..<rs.columns.count {
+            cols.add(Column(rs.columns[i], rs.types[i]))
+        }
+        return Ok((cols, rs.rows))
+    }
+
+    internal fun createView(t: any StoreTxn, name: String, s: Select, text: String, materialized: Bool): Result<ResultSet, SqlError> {
+        // The query runs once now, so a missing relation or column fails here.
+        let (cols, rows) = viewRows(t, s)?
+        var seen = Set<String>()
+        for c in cols {
+            if seen.contains(c.name) {
+                return Err(SqlError("column \"${c.name}\" specified more than once", "42701"))
+            }
+            seen.add(c.name)
+        }
+        if not materialized {
+            _ = lift(catalog.create(t, name, "view", "v\n$text".bytes()))?
+            return Ok(ResultSet([], [], [], "CREATE VIEW"))
+        }
+        let tbl = lift(catalog.createTable(t, name, cols))?
+        _ = lift(catalog.create(t, matviewName(name), "view", "m\n$text".bytes()))?
+        for r in rows {
+            _ = lift(tbl.insert(t, r))?
+        }
+        return Ok(ResultSet([], [], [], "SELECT ${rows.count}"))
+    }
+
+    internal fun dropView(t: any StoreTxn, name: String, materialized: Bool): Result<ResultSet, SqlError> {
+        if materialized {
+            if lift(catalog.find(t, matviewName(name)))? == null {
+                return Err(SqlError("materialized view \"$name\" does not exist", "42P01"))
+            }
+            dependentViews(t, name)?
+            lift(catalog.drop(t, matviewName(name)))?
+            lift(catalog.drop(t, name))?
+            return Ok(ResultSet([], [], [], "DROP MATERIALIZED VIEW"))
+        }
+        let e = lift(catalog.find(t, name))? ?? return Err(SqlError("view \"$name\" does not exist", "42P01"))
+        if e.model != "view" {
+            return Err(SqlError("\"$name\" is not a view", "42809"))
+        }
+        dependentViews(t, name)?
+        lift(catalog.drop(t, name))?
+        return Ok(ResultSet([], [], [], "DROP VIEW"))
+    }
+
+    // `refresh materialized view`: its rows replaced by its query's, in
+    // the statement's transaction, under an exclusive lock.
+    internal fun refresh(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
+        let e = lift(catalog.find(t, matviewName(name)))? ?? return Err(SqlError("\"$name\" is not a materialized view", "42809"))
+        let def = e.definition.decodeUtf8() ?? ""
+        let s = parseSelect(def.__slice(2, def.byteCount))?
+        let (_, rows) = viewRows(t, s)?
+        let tbl = tableNamed(t, name)?
+        _ = lift(t.txnLockTable(tbl.name, TableLock.Exclusive, LockWait.Block, null))?
+        let (old, _) = lift(tbl.scan(t))?
+        for r in old {
+            _ = lift(tbl.delete(t, r.id))?
+        }
+        for r in rows {
+            _ = lift(tbl.insert(t, r))?
+        }
+        return Ok(ResultSet([], [], [], "REFRESH MATERIALIZED VIEW"))
+    }
+
+    // Writes go to tables only: not to views, nor to a materialized
+    // view's rows, which only a refresh changes.
+    internal fun writable(t: any StoreTxn, name: String): Result<Unit, SqlError> {
+        if lift(catalog.find(t, matviewName(name)))? != null {
+            return Err(SqlError("cannot change materialized view \"$name\"", "42809"))
+        }
+        return Ok(Unit)
+    }
+
 }
 
 // Fail on a column no table in scope has, before any row is read.

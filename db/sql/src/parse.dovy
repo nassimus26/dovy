@@ -43,10 +43,22 @@ internal fun isWordByte(c: Int): Bool =
     (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95 or c >= 128
 
 internal fun lex(sql: String): Result<List<Tok>, SqlError> {
+    let (toks, _) = lexAt(sql)?
+    return Ok(toks)
+}
+
+// The tokens of `sql` with the byte offset each starts at, so a definition
+// (a view's query, a default, a check) is kept as the text it was written in.
+internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
     let b = sql.bytes()
     var out = List<Tok>()
+    var starts = List<Int>()
+    var last = 0
     var i = 0
     while i < b.count {
+        while starts.count < out.count {
+            starts.add(last)
+        }
         let c = Int(b[i])
         if c == 32 or c == 9 or c == 10 or c == 13 {
             i += 1
@@ -58,6 +70,7 @@ internal fun lex(sql: String): Result<List<Tok>, SqlError> {
             }
             continue
         }
+        last = i
         if (c >= 48 and c <= 57) or (c == 46 and i + 1 < b.count and Int(b[i + 1]) >= 48 and Int(b[i + 1]) <= 57) {
             var j = i
             while j < b.count and ((Int(b[j]) >= 48 and Int(b[j]) <= 57) or Int(b[j]) == 46 or Int(b[j]) == 101 or Int(b[j]) == 69) {
@@ -126,8 +139,12 @@ internal fun lex(sql: String): Result<List<Tok>, SqlError> {
         out.add(Tok.Sym(b.slice(i, i + 1).decodeUtf8() ?? ""))
         i += 1
     }
+    while starts.count < out.count {
+        starts.add(last)
+    }
     out.add(Tok.End)
-    return Ok(out)
+    starts.add(b.count)
+    return Ok((out, starts))
 }
 
 // The arguments of a table function, when a name is followed by `(`.
@@ -181,17 +198,50 @@ pub value Select(
     pub fromArgs: List<Expr>? = null
 )
 
+// A `unique` or `primary key` constraint.
+pub value UniqueKey(pub name: String, pub columns: List<String>, pub primary: Bool)
+
+// `foreign key (columns) references table (refColumns)`, with its actions:
+// `restrict`, `cascade`, `set null` or `set default` (`no action` reads
+// as `restrict`).
+pub value ForeignKey(pub name: String, pub columns: List<String>, pub table: String, pub refColumns: List<String>, pub onDelete: String = "restrict", pub onUpdate: String = "restrict")
+
+// A `check` or a `default`, kept as the SQL text it was written in.
+pub value Rule(pub name: String, pub text: String)
+
+// What a table declares beside its columns (db/docs/sql-reference.md).
+pub value TableMeta(
+    pub notNull: List<String> = [],
+    pub defaults: List<Rule> = [],
+    pub keys: List<UniqueKey> = [],
+    pub checks: List<Rule> = [],
+    pub foreignKeys: List<ForeignKey> = [],
+    // The sequences its serial and identity columns own.
+    pub sequences: List<String> = [],
+    // Identity columns `generated always`, which an insert may not set.
+    pub always: List<String> = []
+)
+
+// `on conflict (columns) do nothing` (no sets) or `do update set ...
+// [where ...]`.
+pub value OnConflict(pub columns: List<String>, pub sets: List<(String, Expr)>?, pub filter: Expr?)
+
 pub enum Statement {
-    CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool)
+    CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta)
+    CreateSequence(name: String, start: Int, step: Int)
+    DropSequence(name: String)
+    CreateView(name: String, query: Select, text: String, materialized: Bool)
+    DropView(name: String, materialized: Bool)
+    Refresh(name: String)
     CreateIndex(name: String, table: String, column: String)
     DropTable(name: String)
     DropIndex(name: String)
     AlterStorage(name: String, storage: Storage)
     AlterReplicas(name: String, factor: Expr)
-    Insert(table: String, columns: List<String>, rows: List<List<Expr>>)
+    Insert(table: String, columns: List<String>, rows: List<List<Expr>>, conflict: OnConflict?, returning: List<SelectItem>)
     Query(select: Select)
-    Update(table: String, sets: List<(String, Expr)>, filter: Expr?)
-    Delete(table: String, filter: Expr?)
+    Update(table: String, sets: List<(String, Expr)>, filter: Expr?, returning: List<SelectItem>)
+    Delete(table: String, filter: Expr?, returning: List<SelectItem>)
     Begin(isolation: Isolation?)
     Commit
     Rollback
@@ -201,7 +251,16 @@ pub enum Statement {
     LockTable(name: String, mode: TableLock, wait: LockWait)
 }
 
-internal class Parser(internal toks: List<Tok>, internal var at: Int = 0) {
+internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, internal starts: List<Int> = [], internal source: String = "") {
+    // The text of the tokens from `from` up to the current one.
+    internal fun textFrom(from: Int): String {
+        if starts.isEmpty {
+            return ""
+        }
+        let b = source.bytes()
+        return (b.slice(starts[from], starts[at]).decodeUtf8() ?? "").trim()
+    }
+
     internal fun peek(): Tok = toks[at]
 
     internal fun peekAt(n: Int): Tok = if at + n < toks.count { toks[at + n] } else { Tok.End }
@@ -281,7 +340,8 @@ internal fun describe(t: Tok): String = match t {
 
 // Parse one statement.
 pub fun parse(sql: String): Result<Statement, SqlError> {
-    let p = Parser(lex(sql)?)
+    let (toks, starts) = lexAt(sql)?
+    let p = Parser(toks, 0, starts, sql)
     let s = statement(p)?
     if not p.ended() {
         return Err(SqlError("syntax error at ${describe(p.peek())}"))
@@ -319,28 +379,43 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                 break
             }
         }
-        return Ok(Statement.Insert(table, columns, rows))
+        var conflict: OnConflict? = null
+        if p.eatWord("on") {
+            p.expectWord("conflict")?
+            var target = List<String>()
+            if p.eatSym("(") {
+                target = nameList(p)?
+            }
+            p.expectWord("do")?
+            if p.eatWord("nothing") {
+                conflict = OnConflict(target, null, null)
+            } else {
+                p.expectWord("update")?
+                p.expectWord("set")?
+                let sets = assignments(p)?
+                let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
+                conflict = OnConflict(target, sets, filter)
+            }
+        }
+        return Ok(Statement.Insert(table, columns, rows, conflict, returning(p)?))
     }
     if p.eatWord("update") {
         let table = p.name()?
         p.expectWord("set")?
-        var sets = List<(String, Expr)>()
-        while true {
-            let c = p.name()?
-            p.expectSym("=")?
-            sets.add((c, expr(p)?))
-            if not p.eatSym(",") {
-                break
-            }
-        }
+        let sets = assignments(p)?
         let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
-        return Ok(Statement.Update(table, sets, filter))
+        return Ok(Statement.Update(table, sets, filter, returning(p)?))
     }
     if p.eatWord("delete") {
         p.expectWord("from")?
         let table = p.name()?
         let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
-        return Ok(Statement.Delete(table, filter))
+        return Ok(Statement.Delete(table, filter, returning(p)?))
+    }
+    if p.eatWord("refresh") {
+        p.expectWord("materialized")?
+        p.expectWord("view")?
+        return Ok(Statement.Refresh(p.name()?))
     }
     if p.eatWord("create") {
         if p.eatWord("index") {
@@ -352,13 +427,62 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             p.expectSym(")")?
             return Ok(Statement.CreateIndex(name, table, column))
         }
+        if p.eatWord("sequence") {
+            let name = p.name()?
+            var start = 1
+            var step = 1
+            while true {
+                if p.eatWord("start") {
+                    _ = p.eatWord("with")
+                    start = signedInt(p)?
+                } else if p.eatWord("increment") {
+                    _ = p.eatWord("by")
+                    step = signedInt(p)?
+                } else {
+                    break
+                }
+            }
+            if step == 0 {
+                return Err(SqlError("INCREMENT must not be zero", "22023"))
+            }
+            return Ok(Statement.CreateSequence(name, start, step))
+        }
+        let materialized = p.eatWord("materialized")
+        if materialized or p.isWord("view") {
+            p.expectWord("view")?
+            let name = p.name()?
+            p.expectWord("as")?
+            let from = p.at
+            p.expectWord("select")?
+            let query = select(p)?
+            return Ok(Statement.CreateView(name, query, p.textFrom(from), materialized))
+        }
         p.expectWord("table")?
         let name = p.name()?
         p.expectSym("(")?
         var columns = List<Column>()
+        var meta = TableMeta()
         while true {
+            if tableConstraint(p, name, &meta)? {
+                if not p.eatSym(",") {
+                    break
+                }
+                continue
+            }
             let c = p.name()?
-            let type = columnType(p)?
+            var serial = false
+            let type = match p.peek() {
+                Tok.Word(w) -> {
+                    if w == "serial" or w == "bigserial" or w == "smallserial" {
+                        _ = p.next()
+                        serial = true
+                        ColumnType.Integer
+                    } else {
+                        columnType(p)?
+                    }
+                }
+                else -> columnType(p)?
+            }
             var sealing = Sealing.Plain
             if p.eatWord("encrypted") {
                 sealing = if p.eatWord("deterministic") { Sealing.Deterministic } else {
@@ -367,9 +491,10 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
                 }
             }
             columns.add(Column(c, type, sealing))
-            // Constraints this subset accepts and ignores.
-            while p.eatWord("primary") or p.eatWord("key") or p.eatWord("not") or p.eatWord("null") {
+            if serial {
+                identity(name, c, false, &meta)
             }
+            columnConstraints(p, name, c, &meta)?
             if not p.eatSym(",") {
                 break
             }
@@ -398,11 +523,19 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             }
             p.expectSym(")")?
         }
-        return Ok(Statement.CreateTable(name, columns, storage, encrypted))
+        return Ok(Statement.CreateTable(name, columns, storage, encrypted, meta))
     }
     if p.eatWord("drop") {
         if p.eatWord("index") {
             return Ok(Statement.DropIndex(p.name()?))
+        }
+        if p.eatWord("sequence") {
+            return Ok(Statement.DropSequence(p.name()?))
+        }
+        let materialized = p.eatWord("materialized")
+        if materialized or p.isWord("view") {
+            p.expectWord("view")?
+            return Ok(Statement.DropView(p.name()?, materialized))
         }
         p.expectWord("table")?
         return Ok(Statement.DropTable(p.name()?))
@@ -908,4 +1041,251 @@ internal fun column(p: Parser, first: String): Result<Expr, SqlError> {
         return Ok(Expr.Col(first, p.name()?))
     }
     return Ok(Expr.Col("", first))
+}
+
+// ---------------------------------------------------------------- definitions
+
+internal fun signedInt(p: Parser): Result<Int, SqlError> {
+    let negative = p.eatSym("-")
+    return match p.next() {
+        Tok.Num(n) -> {
+            let v = n.toInt() ?? return Err(SqlError("syntax error: expected an integer at $n"))
+            Ok(if negative { -v } else { v })
+        }
+        else -> Err(SqlError("syntax error: expected an integer"))
+    }
+}
+
+// `a, b, c)`: names up to the closing parenthesis.
+internal fun nameList(p: Parser): Result<List<String>, SqlError> {
+    var out = List<String>()
+    out.add(p.name()?)
+    while p.eatSym(",") {
+        out.add(p.name()?)
+    }
+    p.expectSym(")")?
+    return Ok(out)
+}
+
+// `c = e, d = f`.
+internal fun assignments(p: Parser): Result<List<(String, Expr)>, SqlError> {
+    var sets = List<(String, Expr)>()
+    while true {
+        let c = p.name()?
+        p.expectSym("=")?
+        sets.add((c, expr(p)?))
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    return Ok(sets)
+}
+
+// `returning *` or `returning e [as alias], ...`.
+internal fun returning(p: Parser): Result<List<SelectItem>, SqlError> {
+    var items = List<SelectItem>()
+    if not p.eatWord("returning") {
+        return Ok(items)
+    }
+    while true {
+        if p.eatSym("*") {
+            items.add(SelectItem(null, "*", ""))
+        } else {
+            let e = expr(p)?
+            var alias = ""
+            if p.eatWord("as") {
+                alias = p.name()?
+            }
+            items.add(SelectItem(e, alias, null))
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    return Ok(items)
+}
+
+// A serial or identity column: its own sequence, and its default.
+internal fun identity(table: String, column: String, always: Bool, meta: inout TableMeta) {
+    let seq = "${table}_${column}_seq"
+    var sequences = meta.sequences
+    sequences.add(seq)
+    var defaults = meta.defaults
+    defaults.add(Rule(column, "nextval('$seq')"))
+    var notNull = meta.notNull
+    notNull.add(column)
+    var alwaysCols = meta.always
+    if always {
+        alwaysCols.add(column)
+    }
+    meta = TableMeta(notNull, defaults, meta.keys, meta.checks, meta.foreignKeys, sequences, alwaysCols)
+}
+
+internal fun withKey(meta: TableMeta, key: UniqueKey): TableMeta {
+    var keys = meta.keys
+    keys.add(key)
+    return TableMeta(meta.notNull, meta.defaults, keys, meta.checks, meta.foreignKeys, meta.sequences, meta.always)
+}
+
+internal fun withCheck(meta: TableMeta, check: Rule): TableMeta {
+    var checks = meta.checks
+    checks.add(check)
+    return TableMeta(meta.notNull, meta.defaults, meta.keys, checks, meta.foreignKeys, meta.sequences, meta.always)
+}
+
+internal fun withForeignKey(meta: TableMeta, fk: ForeignKey): TableMeta {
+    var fks = meta.foreignKeys
+    fks.add(fk)
+    return TableMeta(meta.notNull, meta.defaults, meta.keys, meta.checks, fks, meta.sequences, meta.always)
+}
+
+// `( expression )`, kept as text.
+internal fun parenText(p: Parser): Result<String, SqlError> {
+    p.expectSym("(")?
+    let from = p.at
+    _ = expr(p)?
+    let text = p.textFrom(from)
+    p.expectSym(")")?
+    return Ok(text)
+}
+
+// `on delete cascade on update set null`.
+internal fun referenceActions(p: Parser, fk: ForeignKey): Result<ForeignKey, SqlError> {
+    var out = fk
+    while p.isWord("on") {
+        _ = p.next()
+        let delete = p.eatWord("delete")
+        if not delete {
+            p.expectWord("update")?
+        }
+        var action = "restrict"
+        if p.eatWord("cascade") {
+            action = "cascade"
+        } else if p.eatWord("restrict") {
+            action = "restrict"
+        } else if p.eatWord("no") {
+            p.expectWord("action")?
+        } else {
+            p.expectWord("set")?
+            if p.eatWord("null") {
+                action = "set null"
+            } else {
+                p.expectWord("default")?
+                action = "set default"
+            }
+        }
+        out = if delete { ForeignKey(out.name, out.columns, out.table, out.refColumns, action, out.onUpdate) } else { ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, action) }
+    }
+    return Ok(out)
+}
+
+// `references t [(c, ...)] [actions]`; without columns, the primary key
+// of `t`, found when the table is created.
+internal fun references(p: Parser, name: String, columns: List<String>): Result<ForeignKey, SqlError> {
+    let table = p.name()?
+    var refs = List<String>()
+    if p.eatSym("(") {
+        refs = nameList(p)?
+    }
+    return referenceActions(p, ForeignKey(name, columns, table, refs))
+}
+
+// The constraints after a column's type.
+internal fun columnConstraints(p: Parser, table: String, column: String, meta: inout TableMeta): Result<Unit, SqlError> {
+    while true {
+        var name = ""
+        if p.eatWord("constraint") {
+            name = p.name()?
+        }
+        if p.eatWord("not") {
+            p.expectWord("null")?
+            var nn = meta.notNull
+            nn.add(column)
+            meta = TableMeta(nn, meta.defaults, meta.keys, meta.checks, meta.foreignKeys, meta.sequences, meta.always)
+        } else if p.eatWord("null") {
+        } else if p.eatWord("primary") {
+            p.expectWord("key")?
+            meta = withKey(meta, UniqueKey(if name == "" { "${table}_pkey" } else { name }, [column], true))
+        } else if p.eatWord("unique") {
+            meta = withKey(meta, UniqueKey(if name == "" { "${table}_${column}_key" } else { name }, [column], false))
+        } else if p.eatWord("default") {
+            let from = p.at
+            _ = expr(p)?
+            var defaults = meta.defaults
+            defaults.add(Rule(column, p.textFrom(from)))
+            meta = TableMeta(meta.notNull, defaults, meta.keys, meta.checks, meta.foreignKeys, meta.sequences, meta.always)
+        } else if p.eatWord("check") {
+            meta = withCheck(meta, Rule(if name == "" { "${table}_${column}_check" } else { name }, parenText(p)?))
+        } else if p.eatWord("references") {
+            meta = withForeignKey(meta, references(p, if name == "" { "${table}_${column}_fkey" } else { name }, [column])?)
+        } else if p.eatWord("generated") {
+            let always = p.eatWord("always")
+            if not always {
+                p.expectWord("by")?
+                p.expectWord("default")?
+            }
+            p.expectWord("as")?
+            p.expectWord("identity")?
+            identity(table, column, always, &meta)
+        } else {
+            if name != "" {
+                return Err(SqlError("syntax error: expected a constraint after CONSTRAINT $name"))
+            }
+            return Ok(Unit)
+        }
+    }
+    return Ok(Unit)
+}
+
+// A table constraint in the column list; false when the next item is a
+// column.
+internal fun tableConstraint(p: Parser, table: String, meta: inout TableMeta): Result<Bool, SqlError> {
+    var name = ""
+    if p.eatWord("constraint") {
+        name = p.name()?
+    } else if not (p.isWord("primary") or p.isWord("unique") or p.isWord("check") or p.isWord("foreign")) {
+        return Ok(false)
+    }
+    if p.eatWord("primary") {
+        p.expectWord("key")?
+        p.expectSym("(")?
+        meta = withKey(meta, UniqueKey(if name == "" { "${table}_pkey" } else { name }, nameList(p)?, true))
+    } else if p.eatWord("unique") {
+        p.expectSym("(")?
+        let cols = nameList(p)?
+        meta = withKey(meta, UniqueKey(if name == "" { "${table}_${cols.join("_")}_key" } else { name }, cols, false))
+    } else if p.eatWord("check") {
+        meta = withCheck(meta, Rule(if name == "" { "${table}_check${meta.checks.count + 1}" } else { name }, parenText(p)?))
+    } else {
+        p.expectWord("foreign")?
+        p.expectWord("key")?
+        p.expectSym("(")?
+        let cols = nameList(p)?
+        p.expectWord("references")?
+        meta = withForeignKey(meta, references(p, if name == "" { "${table}_${cols.join("_")}_fkey" } else { name }, cols)?)
+    }
+    return Ok(true)
+}
+
+// One expression from its text, as a definition keeps it.
+pub fun parseExpr(text: String): Result<Expr, SqlError> {
+    let (toks, starts) = lexAt(text)?
+    let p = Parser(toks, 0, starts, text)
+    let e = expr(p)?
+    if not p.ended() {
+        return Err(SqlError("syntax error at ${describe(p.peek())}"))
+    }
+    return Ok(e)
+}
+
+// A view's query from its text.
+pub fun parseSelect(text: String): Result<Select, SqlError> {
+    let (toks, starts) = lexAt(text)?
+    let p = Parser(toks, 0, starts, text)
+    p.expectWord("select")?
+    let s = select(p)?
+    if not p.ended() {
+        return Err(SqlError("syntax error at ${describe(p.peek())}"))
+    }
+    return Ok(s)
 }

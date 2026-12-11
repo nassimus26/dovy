@@ -1,0 +1,220 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constraints, sequences, views, RETURNING and ON CONFLICT
+// (db/docs/sql-reference.md), with PostgreSQL's error codes.
+
+test "not null, defaults and checks" {
+    let db = open("constraints")
+    let s = Session(db)
+    ok(s, "create table items (id int primary key, name text not null, price float default 1.5 check (price >= 0), qty int default 2 * 3, constraint cheap check (price < 1000))")
+    ok(s, "insert into items (id, name) values (1, 'tea')")
+    assert q(s, "select id, name, price, qty from items") == ["1|tea|1.5|6"]
+    assert code(s, "insert into items (id) values (2)") == "23502"
+    assert code(s, "insert into items (id, name, price) values (3, 'x', -1)") == "23514"
+    assert code(s, "insert into items (id, name, price) values (4, 'x', 5000)") == "23514"
+    // A check that is unknown passes.
+    ok(s, "insert into items (id, name, price) values (5, 'free', null)")
+    assert code(s, "update items set price = -2 where id = 1") == "23514"
+    assert code(s, "update items set name = null where id = 1") == "23502"
+    assert q(s, "select count(*) from items") == ["2"]
+    // The primary key is not null either.
+    assert code(s, "insert into items (id, name) values (null, 'y')") == "23502"
+    db.close()
+}
+
+test "primary keys and unique constraints" {
+    let db = open("unique")
+    let s = Session(db)
+    ok(s, "create table users (id int primary key, email text unique, first text, last text, unique (first, last))")
+    ok(s, "insert into users values (1, 'a@x', 'Ada', 'L')")
+    assert code(s, "insert into users values (1, 'b@x', 'B', 'B')") == "23505"
+    assert code(s, "insert into users values (2, 'a@x', 'B', 'B')") == "23505"
+    assert code(s, "insert into users values (3, 'c@x', 'Ada', 'L')") == "23505"
+    // Nulls never clash.
+    ok(s, "insert into users values (4, null, 'Ada', null), (5, null, 'Ada', null)")
+    // A key freed by an update or a delete can be taken again.
+    ok(s, "update users set email = 'z@x' where id = 1")
+    ok(s, "insert into users values (6, 'a@x', 'C', 'C')")
+    assert code(s, "update users set email = 'z@x' where id = 6") == "23505"
+    ok(s, "delete from users where id = 1")
+    ok(s, "insert into users values (1, 'z@x', 'Ada', 'L')")
+    // Changing a row's key to a value it already holds is no clash.
+    ok(s, "update users set id = 1 where id = 1")
+    assert q(s, "select count(*) from users") == ["4"]
+    // A duplicate inside a transaction block fails it, and a rollback
+    // leaves the key free.
+    ok(s, "begin")
+    ok(s, "insert into users values (7, 'q@x', 'Q', 'Q')")
+    assert code(s, "insert into users values (8, 'q@x', 'R', 'R')") == "23505"
+    ok(s, "rollback")
+    ok(s, "insert into users values (8, 'q@x', 'R', 'R')")
+    assert code(s, "create table two (a int primary key, b int primary key)") == "42P16"
+    db.close()
+}
+
+test "foreign keys with restrict, cascade, set null and set default" {
+    let db = open("foreign")
+    let s = Session(db)
+    ok(s, "create table authors (id int primary key, name text)")
+    ok(s, "create table books (id int primary key, author int references authors on delete cascade on update cascade, title text)")
+    ok(s, "create table reviews (id int primary key, book int, constraint rb foreign key (book) references books (id) on delete set null)")
+    ok(s, "create table loans (id int primary key, book int default 0 references books (id) on delete set default)")
+    ok(s, "create table stock (book int references books (id), n int)")
+    ok(s, "insert into authors values (1, 'Ada'), (2, 'Bo')")
+    ok(s, "insert into books values (0, null, 'none'), (10, 1, 'a1'), (11, 1, 'a2'), (20, 2, 'b1')")
+    assert code(s, "insert into books values (30, 9, 'nobody')") == "23503"
+    // A null reference is not checked.
+    ok(s, "insert into books values (31, null, 'anon')")
+    ok(s, "insert into reviews values (100, 10), (101, 20)")
+    ok(s, "insert into loans values (200, 11)")
+    ok(s, "insert into stock values (20, 3)")
+    // Restrict (no action): b1 has stock.
+    assert code(s, "delete from books where id = 20") == "23503"
+    assert code(s, "update books set id = 21 where id = 20") == "23503"
+    // Cascade on update: the author's books follow its new id.
+    ok(s, "update authors set id = 5 where id = 1")
+    assert q(s, "select id, author from books where author is not null order by id") == ["10|5", "11|5", "20|2"]
+    // Cascade on delete, through books to reviews (set null) and loans
+    // (set default).
+    ok(s, "delete from authors where id = 5")
+    assert q(s, "select id from books order by id") == ["0", "20", "31"]
+    assert q(s, "select id, book from reviews order by id") == ["100|null", "101|20"]
+    assert q(s, "select id, book from loans") == ["200|0"]
+    // The parent table cannot be dropped while children point at it.
+    assert code(s, "drop table books") == "2BP01"
+    assert code(s, "create table bad (x int references authors (name))") == "42830"
+    // A table may point at itself.
+    ok(s, "create table staff (id int primary key, boss int references staff)")
+    ok(s, "insert into staff values (1, 1), (2, 1)")
+    assert code(s, "insert into staff values (3, 9)") == "23503"
+    assert code(s, "delete from staff where id = 1") == "23503"
+    db.close()
+}
+
+test "sequences, serial and identity columns" {
+    let db = open("sequences")
+    let s = Session(db)
+    ok(s, "create sequence ids start with 100 increment by 10")
+    assert q(s, "select nextval('ids')") == ["100"]
+    assert q(s, "select nextval('ids'), currval('ids')") == ["110|110"]
+    assert q(s, "select setval('ids', 500)") == ["500"]
+    assert q(s, "select nextval('ids')") == ["510"]
+    ok(s, "create table notes (id serial primary key, body text)")
+    ok(s, "insert into notes (body) values ('a'), ('b')")
+    assert q(s, "select id, body from notes order by id") == ["1|a", "2|b"]
+    ok(s, "create table tickets (id int generated always as identity, n int)")
+    ok(s, "insert into tickets (n) values (7)")
+    assert code(s, "insert into tickets (id, n) values (5, 8)") == "428C9"
+    assert q(s, "select id, n from tickets") == ["1|7"]
+    ok(s, "create table codes (id int generated by default as identity, n int)")
+    ok(s, "insert into codes (id, n) values (40, 1)")
+    ok(s, "insert into codes (n) values (2)")
+    assert q(s, "select id, n from codes order by n") == ["40|1", "1|2"]
+    assert code(s, "select currval('nope')") == "42P01"
+    let other = Session(db)
+    assert code(other, "select currval('ids')") == "55000"
+    // Dropping the table drops the sequence it owns.
+    ok(s, "drop table notes")
+    assert code(s, "select nextval('notes_id_seq')") == "42P01"
+    ok(s, "drop sequence ids")
+    db.close()
+}
+
+test "views and materialized views" {
+    let db = open("views")
+    let s = Session(db)
+    ok(s, "create table orders (id int primary key, customer text, amount float)")
+    ok(s, "insert into orders values (1, 'ada', 10), (2, 'ada', 5), (3, 'bo', 7)")
+    ok(s, "create view totals as select customer, sum(amount) as total from orders group by customer")
+    assert q(s, "select customer, total from totals order by customer") == ["ada|15", "bo|7"]
+    ok(s, "insert into orders values (4, 'bo', 1)")
+    assert q(s, "select total from totals where customer = 'bo'") == ["8"]
+    // A view joins like a table, and a view may read a view.
+    ok(s, "create view big as select customer from totals where total > 10")
+    assert q(s, "select b.customer, count(o.id) from big b join orders o on o.customer = b.customer group by b.customer") == ["ada|2"]
+    ok(s, "create materialized view snapshot as select customer, count(*) as n from orders group by customer")
+    ok(s, "insert into orders values (5, 'cy', 2)")
+    assert q(s, "select customer, n from snapshot order by customer") == ["ada|2", "bo|2"]
+    ok(s, "refresh materialized view snapshot")
+    assert q(s, "select customer, n from snapshot order by customer") == ["ada|2", "bo|2", "cy|1"]
+    assert code(s, "insert into snapshot values ('x', 1)") == "42809"
+    assert code(s, "insert into totals values ('x', 1)") == "42809"
+    assert code(s, "drop table orders") == "2BP01"
+    assert code(s, "drop view totals") == "2BP01"
+    ok(s, "drop view big")
+    ok(s, "drop view totals")
+    ok(s, "drop materialized view snapshot")
+    ok(s, "drop table orders")
+    assert code(s, "create view v as select nope from missing") == "42P01"
+    db.close()
+}
+
+test "returning and on conflict" {
+    let db = open("upsert")
+    let s = Session(db)
+    ok(s, "create table counts (word text primary key, n int default 1, id serial)")
+    assert q(s, "insert into counts (word) values ('a'), ('b') returning word, id") == ["a|1", "b|2"]
+    assert q(s, "insert into counts (word) values ('a') on conflict (word) do update set n = counts.n + excluded.n returning word, n") == ["a|2"]
+    assert q(s, "insert into counts (word) values ('b') on conflict do nothing returning word") == []
+    assert q(s, "insert into counts (word, n) values ('a', 5) on conflict (word) do update set n = excluded.n where counts.n < 2 returning n") == []
+    assert q(s, "update counts set n = n * 10 where word = 'a' returning *") == ["a|20|1"]
+    assert q(s, "delete from counts where word = 'b' returning word, n") == ["b|1"]
+    assert code(s, "insert into counts (word) values ('a')") == "23505"
+    assert q(s, "select word, n from counts") == ["a|20"]
+    db.close()
+}
+
+test "a concurrent insert of the same key waits, then fails once the first commits" {
+    let db = open("unique-race")
+    let schema = Schema()
+    let a = Session(db, schema)
+    ok(a, "create table seats (seat int primary key, who text)")
+    ok(a, "begin")
+    ok(a, "insert into seats values (7, 'ada')")
+    let other = async {
+        let b = Session(db, schema)
+        code(b, "insert into seats values (7, 'bo')")
+    }
+    while db.locks.waitingCount == 0 {
+        sleep(1ms)
+    }
+    ok(a, "commit")
+    assert await other == "23505"
+    // And a rolled back insert leaves the key to the one waiting.
+    ok(a, "begin")
+    ok(a, "insert into seats values (8, 'ada')")
+    let third = async {
+        let c = Session(db, schema)
+        code(c, "insert into seats values (8, 'cy')")
+    }
+    while db.locks.waitingCount == 0 {
+        sleep(1ms)
+    }
+    ok(a, "rollback")
+    assert await third == "ok"
+    assert q(a, "select seat, who from seats order by seat") == ["7|ada", "8|cy"]
+    db.close()
+}
+
+test "a parent row cannot be deleted while a transaction inserts a child pointing at it" {
+    let db = open("fk-race")
+    let schema = Schema()
+    let a = Session(db, schema)
+    ok(a, "create table parents (id int primary key)")
+    ok(a, "create table kids (id int primary key, parent int references parents)")
+    ok(a, "insert into parents values (1)")
+    ok(a, "begin")
+    ok(a, "insert into kids values (10, 1)")
+    let other = async {
+        let b = Session(db, schema)
+        code(b, "delete from parents where id = 1")
+    }
+    while db.locks.waitingCount == 0 {
+        sleep(1ms)
+    }
+    ok(a, "commit")
+    assert await other == "23503"
+    assert q(a, "select count(*) from parents") == ["1"]
+    db.close()
+}
