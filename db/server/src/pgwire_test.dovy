@@ -13,7 +13,7 @@ import fs
 import net.{TcpStream}
 import postgres
 import sql
-import tls.{TlsServerConfig, TlsConfig, TrustStore}
+import net.tls.{TlsServerConfig, TlsConfig, TrustStore}
 import crypto.{SigningKey, SignatureAlgorithm}
 
 fun serverFor(name: String): (Database, PgServer) {

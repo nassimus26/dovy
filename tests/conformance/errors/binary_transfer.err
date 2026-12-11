@@ -20,17 +20,17 @@ error: `encode` does not compile for `Event`
    |
 help: its body, expanded for these types, has the errors reported with it
 error: `Event` cannot cross machines: field `by` of `Placed` is a `Customer`, a class
-   --> <std>/binary/binary.dovy:112:25
+   --> <std>/encoding/binary.dovy:112:25
     |
 112 |                         compileError("`${T.name}` cannot cross machines: field `${f.name}` of `${v.name}` is a `${f.type.name}`, a class")
     |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 error: `Order` cannot cross machines: field `customer` is a `Customer`, a class
-   --> <std>/binary/binary.dovy:123:17
+   --> <std>/encoding/binary.dovy:123:17
     |
 123 |                 compileError("`${T.name}` cannot cross machines: field `${f.name}` is a `${f.type.name}`, a class")
     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 error: `Customer` cannot cross machines: it is a class; send a value instead
-   --> <std>/binary/binary.dovy:129:9
+   --> <std>/encoding/binary.dovy:129:9
     |
 129 |         compileError("`${T.name}` cannot cross machines: it is a class; send a value instead")
     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

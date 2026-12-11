@@ -1608,6 +1608,9 @@ pub fn check_project(files: &[Parse], packages: &[&str]) -> (Hir, Vec<Diagnostic
 pub struct ProjectScope {
     pub prefix: String,
     pub deps: Vec<(String, String)>,
+    /// The project's own name, from its manifest: its sub-packages import
+    /// its root package by it (`import mongo` in `mongo.docs`, 12.2).
+    pub name: String,
     /// Marked `migrated` in its manifest (chapter 2.15).
     pub migrated: bool,
     /// A Python extension module, `[lib] type = "python"` (chapter 15.3):

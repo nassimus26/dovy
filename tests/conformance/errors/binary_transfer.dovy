@@ -3,7 +3,7 @@
 
 // Only data crosses machines (29.3): a class instance, or a value that
 // holds one, is rejected where it would be encoded, naming the field.
-import binary
+import encoding.binary
 
 class Customer(name: String)
 

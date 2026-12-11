@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The document kind of the repository family (chapter 24.6): a
+// The document kind of the repository family (chapter 24.6), package
+// `mongo.docs` of the MongoDB driver: a
 // `@Repository` trait that extends `docs.DocumentRepository<T, K>`, for a
 // type with `@Document("name")` and an `@Id` field, gets a generated
 // class `<Trait>Impl(db: mongo.MongoDatabase)` with the common operations,

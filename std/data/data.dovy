@@ -3,7 +3,7 @@
 
 // What every kind of repository shares (chapter 24.6): the traits a
 // `@Repository` trait extends, whatever the store, and the paging and
-// sorting its queries take. Each kind (`sql` for tables, `docs` for
+// sorting its queries take. Each kind (`sql` for tables, `mongo.docs` for
 // collections) generates the class behind the trait and adds its own
 // operations; the names of derived queries are read by one parser in the
 // compiler, and each kind writes its own query language from them.

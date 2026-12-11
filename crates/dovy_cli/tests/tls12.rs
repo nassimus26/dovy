@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The TLS 1.2 client of `std/tls` (chapter 17) against OpenSSL's
+//! The TLS 1.2 client of `std/net/tls` (chapter 17) against OpenSSL's
 //! `s_server`, with every suite it implements, ECDSA and RSA keys, X25519
 //! and P-256; and a server that speaks 1.3 too, which the client must
 //! reach with 1.3. Without `openssl` on the path the test says so and
@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const PROGRAM: &str = r#"import tls.{TlsStream, TlsConfig, TrustStore}
+const PROGRAM: &str = r#"import net.tls.{TlsStream, TlsConfig, TrustStore}
 import fs
 
 fun main(args: List<String>): Result<Unit> {

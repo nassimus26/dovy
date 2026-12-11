@@ -9,9 +9,28 @@
 //! aggregation, cursors read in batches, transactions in a session, a
 //! change stream, and the pool shared by fibers; and a `DocumentRepository`
 //! with queries derived from its method names. Without them the tests
-//! say so and pass; `run/mongo_bson.dovy` covers BSON.
+//! say so and pass; `db-drivers/mongo/checks/mongo_bson.dovy` covers BSON.
 
 use std::process::Command;
+
+/// A project in a temporary directory that depends on the `mongo` driver of
+/// `db-drivers` by path, with `program` as its `src/main.dovy`.
+fn project(program: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let driver =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../db-drivers/mongo").canonicalize().unwrap();
+    let path = driver.display().to_string().replace('\\', "/");
+    std::fs::write(
+        tmp.path().join("dovy.toml"),
+        format!(
+            "[package]\nname = \"check\"\nversion = \"0.1.0\"\n\n[dependencies]\nmongo = {{ path = \"{path}\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir(tmp.path().join("src")).unwrap();
+    std::fs::write(tmp.path().join("src/main.dovy"), program).unwrap();
+    tmp
+}
 
 const PROGRAM: &str = r#"import mongo
 import mongo.{Config, Client, Document, FindOptions, Pool}
@@ -122,11 +141,9 @@ fn the_driver_talks_to_real_servers() {
         eprintln!("DOVY_MONGO_URL or DOVY_MONGO_AUTH_URL is not set: no MongoDB server to test against");
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
-    let text = PROGRAM.replace("AUTH_URL", &auth).replace("\"URL\"", &format!("\"{url}\""));
-    std::fs::write(tmp.path().join("main.dovy"), text).unwrap();
+    let tmp = project(&PROGRAM.replace("AUTH_URL", &auth).replace("\"URL\"", &format!("\"{url}\"")));
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .args(["run", "main.dovy"])
+        .args(["run"])
         .current_dir(tmp.path())
         .env("NO_COLOR", "1")
         .output()
@@ -137,7 +154,7 @@ fn the_driver_talks_to_real_servers() {
 }
 
 const REPOSITORY: &str = r#"import docs
-import docs.{DocumentRepository, Changes}
+import mongo.docs.{DocumentRepository, Changes}
 import mongo
 
 value Author(name: String, country: String)
@@ -224,10 +241,9 @@ fn document_repositories_run_on_a_real_server() {
         eprintln!("DOVY_MONGO_URL is not set: no MongoDB server to test against");
         return;
     };
-    let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("main.dovy"), REPOSITORY.replace("\"URL\"", &format!("\"{url}\""))).unwrap();
+    let tmp = project(&REPOSITORY.replace("\"URL\"", &format!("\"{url}\"")));
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .args(["run", "main.dovy"])
+        .args(["run"])
         .current_dir(tmp.path())
         .env("NO_COLOR", "1")
         .output()

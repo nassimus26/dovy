@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data-parallel training on one machine's cores (14.9): a batch is split
+// by rows over worker tasks, each with its own copy of the model built
+// inside the task, and their gradients are averaged into the main copy,
+// which the optimizer steps. A layer keeps what its backward pass needs,
+// so copies are never shared between tasks; parameters and gradients
+// travel as tensors, which are.
+
+import tensor.{Tensor}
+
+// What a worker gets for a step: the main copy's parameter values and
+// its rows of the batch.
+internal value Shard(values: List<Tensor<f32>>, x: Tensor<f32>, y: Tensor<f32>)
+
+// What it sends back: its loss and its parameters' gradients.
+internal value ShardResult(loss: f32, grads: List<Tensor<f32>>)
+
+// The main copy of the model and its workers, given to the body of
+// `dataParallel`. `step` computes the gradients of one batch; the
+// optimizer, built on `model.parameters()`, applies them.
+pub class DataParallel(
+    pub model: any Layer,
+    jobs: List<Channel<Shard>>,
+    results: List<Channel<ShardResult>>,
+) {
+    pub get workers: Int = jobs.count
+
+    // Runs forward and backward for the batch `x`, `y`, split into
+    // `workers` runs of rows, and adds to each parameter of `model` the
+    // gradient of the whole batch: the workers' gradients weighted by
+    // their share of the rows, summed in worker order, so a run gives the
+    // same result every time. Returns the batch's loss, weighted the same
+    // way. A batch with fewer rows than workers uses fewer workers.
+    pub fun step(x: Tensor<f32>, y: Tensor<f32>): f32 {
+        let rows = x.shape[0]
+        if y.shape[0] != rows {
+            fail("inputs have ${rows} rows and targets ${y.shape[0]}")
+        }
+        let parameters = model.parameters()
+        let values = parameters.map { it.value }
+        let used = if rows < jobs.count { rows } else { jobs.count }
+        var from = 0
+        var sizes = List<Int>()
+        for w in 0..<used {
+            let size = rows / used + (if w < rows % used { 1 } else { 0 })
+            jobs[w].send(Shard(values, x.slice(0, from, from + size).contiguous(), y.slice(0, from, from + size).contiguous()))
+            sizes.add(size)
+            from += size
+        }
+        var loss: f32 = f32(0)
+        for w in 0..<used {
+            let r = results[w].receive() ?? fail("a data-parallel worker stopped")
+            let share = f32(sizes[w]) / f32(rows)
+            loss += r.loss * share
+            for (i, p) in parameters.indexed() {
+                p.accumulate(r.grads[i] * share)
+            }
+        }
+        return loss
+    }
+}
+
+// Runs `body` with a `DataParallel` over `workers` tasks (by default one
+// per core). `make` builds a copy of the model; it is called once for the
+// main copy and once inside each worker, so it must build the same
+// initial model every time (fixed seeds). `loss` gives the loss of a
+// worker's predictions for its targets. The workers end when `body`
+// returns.
+pub fun dataParallel(
+    make: shared () -> any Layer,
+    loss: shared (Tensor<f32>, Tensor<f32>) -> Loss,
+    workers: Int = 0,
+    body: (DataParallel) -> Unit,
+) {
+    let count = if workers > 0 { workers } else { Int(unsafe { dovy_rt_worker_count() }) }
+    var jobs = List<Channel<Shard>>()
+    var results = List<Channel<ShardResult>>()
+    var tasks = List<Task<Unit>>()
+    for w in 0..<count {
+        let mine = Channel<Shard>(capacity = 1)
+        let back = Channel<ShardResult>(capacity = 1)
+        jobs.add(mine)
+        results.add(back)
+        tasks.add(async {
+            let replica = make()
+            let parameters = replica.parameters()
+            for shard in mine {
+                for (i, p) in parameters.indexed() {
+                    p.value = shard.values[i]
+                    p.zeroGrad()
+                }
+                let l = loss(replica.forward(shard.x), shard.y)
+                replica.backward(l.grad)
+                back.send(ShardResult(l.value, parameters.map { it.grad }))
+            }
+        })
+    }
+    body(DataParallel(make(), jobs, results))
+    for j in jobs {
+        j.close()
+    }
+    for t in tasks {
+        await t
+    }
+}
+
+@Foreign
+unsafe fun dovy_rt_worker_count(): i64

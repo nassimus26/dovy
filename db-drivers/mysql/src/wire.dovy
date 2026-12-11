@@ -8,7 +8,7 @@
 
 import net.{TcpStream, NetError}
 import sql.{DbError, DbErrorKind}
-import tls.{TlsStream, TlsConfig, TlsError}
+import net.tls.{TlsStream, TlsConfig, TlsError}
 
 internal fun driverError(detail: String): DbError = DbError(DbErrorKind.Driver, detail)
 

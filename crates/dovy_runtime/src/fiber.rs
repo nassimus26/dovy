@@ -554,6 +554,13 @@ pub extern "C" fn dovy_rt_dedicated_leave() {
     park_locked();
 }
 
+/// The number of worker threads fibers run on: `DOVY_THREADS`, or the
+/// number of cores. `ml.dataParallel` starts one worker task each.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_worker_count() -> i64 {
+    threads_wanted() as i64
+}
+
 /// `DOVY_THREADS`, or the number of cores.
 fn threads_wanted() -> usize {
     match sys::env_value(b"DOVY_THREADS\0") {
