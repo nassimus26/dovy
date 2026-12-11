@@ -44,6 +44,8 @@ pub(super) fn runtime_intrinsic(name: &str) -> Option<RuntimeFn> {
         "__pinEnter" => RuntimeFn::CallbackEnter,
         "__dedicatedEnter" => RuntimeFn::DedicatedEnter,
         "__dedicatedLeave" => RuntimeFn::DedicatedLeave,
+        "__simEnter" => RuntimeFn::SimEnter,
+        "__simLeave" => RuntimeFn::SimLeave,
         "__pinLeave" => RuntimeFn::CallbackLeave,
         "__bufferRelease" => RuntimeFn::BufferRelease,
         "__cRelease" => RuntimeFn::CRelease,

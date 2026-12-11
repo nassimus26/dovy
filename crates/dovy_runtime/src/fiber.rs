@@ -235,6 +235,31 @@ pub struct Worker {
     ffi_depth: usize,
     /// The small blocks this thread keeps for reuse.
     pool: crate::pool::Pool,
+    /// Outside the pool (the dedicated thread, a simulation): never
+    /// steals, is never stolen from and is never preempted.
+    pinned: bool,
+    /// The simulation it runs, if any (chapter 19.9).
+    sim: *mut Sim,
+    /// The next worker outside the pool, for searches of every timer.
+    next_pinned: *mut Worker,
+}
+
+/// A deterministic simulation (chapter 19.9): a carrier of its own whose
+/// fibers see a virtual clock that jumps to the next timer whenever none
+/// is ready, and run in an order its seed picks.
+struct Sim {
+    /// The virtual monotonic clock, in nanoseconds.
+    now: u64,
+    /// The wall clock when the virtual one read 0.
+    wall_base: i64,
+    /// The state of the seeded choice of the next fiber.
+    rng: u64,
+    /// Pick the next ready fiber by the seed instead of in order.
+    shuffle: bool,
+    /// The fibers started on it that have not finished.
+    fibers: usize,
+    /// The next carrier free for another simulation.
+    free_next: *mut Worker,
 }
 
 extern "C" fn no_entry(_: *mut u8) {}
@@ -483,6 +508,9 @@ unsafe fn new_worker(w: *mut Worker) {
             ffi_stack: null_mut(),
             ffi_depth: 0,
             pool: crate::pool::Pool::new(),
+            pinned: false,
+            sim: null_mut(),
+            next_pinned: null_mut(),
         });
         (*w).base.worker = w;
         (*w).current = &raw mut (*w).base;
@@ -498,6 +526,9 @@ unsafe fn new_worker(w: *mut Worker) {
 
 /// The dedicated thread's worker, made at its first use.
 static mut DEDICATED: *mut Worker = null_mut();
+
+/// The workers outside the pool, linked by `next_pinned`.
+static mut PINNED: *mut Worker = null_mut();
 
 /// Move the running fiber to the dedicated thread: 1 when it moved, and
 /// must call `dovy_rt_dedicated_leave`; 0 when it stays where it is (it
@@ -516,7 +547,7 @@ pub extern "C" fn dovy_rt_dedicated_enter() -> u8 {
     // SAFETY: `LOCK` is held; `me` is this thread's running fiber.
     unsafe {
         let me = (*w).current;
-        if me.is_null() || (*me).stack.is_null() || (*me).pins > 0 || w == DEDICATED {
+        if me.is_null() || (*me).stack.is_null() || (*me).pins > 0 || (*w).pinned {
             unlock();
             return 0;
         }
@@ -528,6 +559,9 @@ pub extern "C" fn dovy_rt_dedicated_enter() -> u8 {
                 return 0;
             }
             RUNNING += 1;
+            (*d).pinned = true;
+            (*d).next_pinned = PINNED;
+            PINNED = d;
             DEDICATED = d;
         }
         (*me).home = w;
@@ -550,6 +584,97 @@ pub extern "C" fn dovy_rt_dedicated_leave() {
         let home = if (*me).home.is_null() { WORKERS } else { (*me).home };
         (*me).home = null_mut();
         (*me).moving = home;
+    }
+    park_locked();
+}
+
+/// Simulation carriers whose simulations ended, ready for another.
+static mut SIM_FREE: *mut Worker = null_mut();
+
+/// Move the running fiber onto a carrier of its own that runs a
+/// deterministic simulation (chapter 19.9): the fibers it starts stay
+/// there, the clock is virtual and jumps to the next timer whenever no
+/// fiber is ready, and with `shuffle` the next fiber is picked by `seed`
+/// rather than in order. 1 when it moved, and must call
+/// `dovy_rt_sim_leave`; 2 when it already runs in a simulation, which goes
+/// on; 3 on a thread's own fiber, which cannot move but a fiber it starts
+/// can; 0 when it cannot move at all (inside a call from C, on the
+/// dedicated thread, or no thread).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_sim_enter(seed: i64, shuffle: i64) -> u8 {
+    if INIT.load(Ordering::Acquire) != 2 {
+        return 0;
+    }
+    let w = worker();
+    if w.is_null() {
+        return 0;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; `me` is this thread's running fiber.
+    unsafe {
+        if !(*w).sim.is_null() {
+            unlock();
+            return 2;
+        }
+        let me = (*w).current;
+        if !me.is_null() && (*me).stack.is_null() && (*w).ffi_depth == 0 && !(*w).pinned {
+            unlock();
+            return 3;
+        }
+        if me.is_null() || (*me).stack.is_null() || (*me).pins > 0 || (*w).pinned {
+            unlock();
+            return 0;
+        }
+        let d = if SIM_FREE.is_null() {
+            let d = crate::raw_alloc(core::mem::size_of::<Worker>()).cast::<Worker>();
+            new_worker(d);
+            (*d).pinned = true;
+            (*d).sim = crate::raw_alloc(core::mem::size_of::<Sim>()).cast::<Sim>();
+            if !sys::thread_spawn(worker_main, d.cast()) {
+                unlock();
+                return 0;
+            }
+            RUNNING += 1;
+            (*d).next_pinned = PINNED;
+            PINNED = d;
+            d
+        } else {
+            let d = SIM_FREE;
+            SIM_FREE = (*(*d).sim).free_next;
+            d
+        };
+        let mut rng = (seed as u64) ^ 0x9E37_79B9_7F4A_7C15;
+        if rng == 0 {
+            rng = 1;
+        }
+        (*d).sim.write(Sim { now: 0, wall_base: sys::wall_now(), rng, shuffle: shuffle != 0, fibers: 0, free_next: null_mut() });
+        (*me).home = w;
+        (*me).moving = d;
+    }
+    park_locked();
+    1
+}
+
+/// Move the running fiber back from its simulation's carrier to the one it
+/// came from; the carrier waits for the next simulation once nothing of
+/// this one is left on it.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_sim_leave() {
+    let w = worker();
+    lock();
+    // SAFETY: `LOCK` is held; `me` is this thread's running fiber.
+    unsafe {
+        let me = (*w).current;
+        let home = if (*me).home.is_null() { WORKERS } else { (*me).home };
+        (*me).home = null_mut();
+        (*me).moving = home;
+        let sim = (*w).sim;
+        if !sim.is_null() && (*sim).fibers == 0 && (*w).timers.is_null() {
+            // Reused once the switch away is done: only its own fibers
+            // start fibers there, and none is left.
+            (*sim).free_next = SIM_FREE;
+            SIM_FREE = w;
+        }
     }
     park_locked();
 }
@@ -723,7 +848,13 @@ fn make_ready_here(f: *mut Fiber) {
     let w = worker();
     // SAFETY: `LOCK` is held; `f` is a live fiber in no queue.
     unsafe {
-        if !w.is_null() && w != DEDICATED && (*f).worker != w && (*f).off_cpu && !(*f).stack.is_null() && (*f).pins == 0
+        if !w.is_null()
+            && !(*w).pinned
+            && !(*(*f).worker).pinned
+            && (*f).worker != w
+            && (*f).off_cpu
+            && !(*f).stack.is_null()
+            && (*f).pins == 0
         {
             (*f).worker = w;
         }
@@ -850,6 +981,10 @@ fn steal(w: *mut Worker) -> bool {
 fn pop_ready(w: *mut Worker) -> *mut Fiber {
     // SAFETY: `LOCK` is held.
     unsafe {
+        let sim = (*w).sim;
+        if !sim.is_null() && (*sim).shuffle && (*w).ready_len > 1 {
+            return pop_chosen(w, sim);
+        }
         let f = (*w).ready_head;
         if !f.is_null() {
             (*w).ready_head = (*f).next;
@@ -863,10 +998,71 @@ fn pop_ready(w: *mut Worker) -> *mut Fiber {
     }
 }
 
+/// Take the ready fiber of a simulation that its seed picks. `LOCK` held.
+///
+/// # Safety
+/// `w` holds at least two ready fibers and runs `sim`.
+unsafe fn pop_chosen(w: *mut Worker, sim: *mut Sim) -> *mut Fiber {
+    // SAFETY: guaranteed by the caller; `LOCK` is held.
+    unsafe {
+        // xorshift64*: the same seed gives the same choices.
+        let mut x = (*sim).rng;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        (*sim).rng = x;
+        let pick = (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % (*w).ready_len;
+        let mut prev = null_mut::<Fiber>();
+        let mut f = (*w).ready_head;
+        for _ in 0..pick {
+            prev = f;
+            f = (*f).next;
+        }
+        if prev.is_null() {
+            (*w).ready_head = (*f).next;
+        } else {
+            (*prev).next = (*f).next;
+        }
+        if (*w).ready_tail == f {
+            (*w).ready_tail = prev;
+        }
+        (*w).ready_len -= 1;
+        (*f).next = null_mut();
+        f
+    }
+}
+
+/// The time on `w`'s clock: its simulation's virtual one, or the
+/// system's. `LOCK` held, or `w` is this thread's worker.
+fn clock(w: *mut Worker) -> u64 {
+    // SAFETY: as documented.
+    unsafe {
+        if !w.is_null() && !(*w).sim.is_null() {
+            return (*(*w).sim).now;
+        }
+    }
+    sys::now()
+}
+
+/// The pool's workers and those outside it. `LOCK` held.
+fn every_worker() -> impl Iterator<Item = *mut Worker> {
+    // SAFETY: `LOCK` is held; workers live for the program.
+    let (pool, mut pinned) = unsafe { ((0..COUNT).map(|i| WORKERS.add(i)), PINNED) };
+    pool.chain(core::iter::from_fn(move || {
+        if pinned.is_null() {
+            return None;
+        }
+        let w = pinned;
+        // SAFETY: as above.
+        pinned = unsafe { (*w).next_pinned };
+        Some(w)
+    }))
+}
+
 /// Make the sleepers of `w` whose time has come ready; the time the next
 /// one wakes, if any. `LOCK` held.
 fn wake_sleepers(w: *mut Worker) -> Option<u64> {
-    let now = sys::now();
+    let now = clock(w);
     let mut first = None;
     // SAFETY: `LOCK` is held; the list holds live fibers.
     unsafe {
@@ -1006,7 +1202,14 @@ fn park_locked() {
                 return;
             }
             let due = wake_sleepers(w);
-            if !(*w).ready_head.is_null() || (w != DEDICATED && steal(w)) {
+            if !(*w).ready_head.is_null() || (!(*w).pinned && steal(w)) {
+                continue;
+            }
+            if let (false, Some(at)) = ((*w).sim.is_null(), due) {
+                // Nothing of the simulation can run before its next timer:
+                // its clock jumps there.
+                let sim = (*w).sim;
+                (*sim).now = (*sim).now.max(at);
                 continue;
             }
             // Once per park: a queue with only fibers that cannot move
@@ -1023,7 +1226,7 @@ fn park_locked() {
                 crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
             }
             (*w).idle = true;
-            sys::cond_wait((*w).cond, LOCK, due.map(|t| t.saturating_sub(sys::now())));
+            sys::cond_wait((*w).cond, LOCK, due.map(|t| t.saturating_sub(clock(w))));
             if (*w).idle {
                 // A timer, or a spurious wake.
                 (*w).idle = false;
@@ -1245,6 +1448,10 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
         // them over, with its result (`adopt`).
         lock();
         (*f).done = true;
+        let sim = (*(*f).worker).sim;
+        if !sim.is_null() {
+            (*sim).fibers -= 1;
+        }
         if !(*f).waiter.is_null() {
             make_ready((*f).waiter);
             (*f).waiter = null_mut();
@@ -1280,6 +1487,9 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
         list_fiber(f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
+        if !(*w).sim.is_null() {
+            (*(*w).sim).fibers += 1;
+        }
     }
     make_ready(f);
     unlock();
@@ -1426,7 +1636,7 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
     // SAFETY: `LOCK` is held; `me` is running, so it is in no queue.
     unsafe {
         let w = (*me).worker;
-        (*me).wake_at = sys::now().saturating_add(nanos as u64);
+        (*me).wake_at = clock(w).saturating_add(nanos as u64);
         (*me).next = (*w).sleepers;
         (*w).sleepers = me;
         (*me).parked = Park::Sleep;
@@ -1444,12 +1654,28 @@ pub extern "C" fn check_cancelled(_: usize) -> *mut u8 {
 /// The time on a clock that only goes forward, in nanoseconds.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_now() -> i64 {
+    let w = worker();
+    // SAFETY: this thread's worker, or null; a simulation's clock moves
+    // only on its own thread.
+    unsafe {
+        if !w.is_null() && !(*w).sim.is_null() {
+            return (*(*w).sim).now as i64;
+        }
+    }
     sys::now() as i64
 }
 
 /// Nanoseconds since 1970-01-01 UTC on the system's clock (chapter 17.6).
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_wall_now() -> i64 {
+    let w = worker();
+    // SAFETY: as in `dovy_rt_now`.
+    unsafe {
+        if !w.is_null() && !(*w).sim.is_null() {
+            let sim = (*w).sim;
+            return (*sim).wall_base.saturating_add((*sim).now as i64);
+        }
+    }
     sys::wall_now()
 }
 
@@ -1464,7 +1690,7 @@ pub extern "C" fn dovy_rt_timeout_arm(nanos: i64) -> i64 {
         let id = NEXT_TIMER;
         NEXT_TIMER += 1;
         let w = (*me).worker;
-        let at = sys::now().saturating_add(nanos.max(0) as u64);
+        let at = clock(w).saturating_add(nanos.max(0) as u64);
         t.write(Timer { fiber: me, at, id, next: (*w).timers });
         (*w).timers = t;
         TIMERS += 1;
@@ -1484,8 +1710,7 @@ pub extern "C" fn dovy_rt_timeout_disarm(id: i64) {
     // stays on the worker that armed it, which is not this fiber's own
     // once another carrier stole it, so every worker's list is searched.
     unsafe {
-        'found: for i in 0..COUNT {
-            let w = WORKERS.add(i);
+        'found: for w in every_worker() {
             let mut link = &raw mut (*w).timers;
             while !(*link).is_null() {
                 let t = *link;
@@ -1512,8 +1737,7 @@ pub extern "C" fn dovy_rt_timeout_fire(id: i64) {
     lock();
     // SAFETY: `LOCK` is held; the workers live for the program.
     unsafe {
-        'found: for i in 0..COUNT {
-            let w = WORKERS.add(i);
+        'found: for w in every_worker() {
             let mut link = &raw mut (*w).timers;
             while !(*link).is_null() {
                 let t = *link;
