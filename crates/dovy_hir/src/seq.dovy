@@ -307,6 +307,82 @@ pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Ite
         Err(_) -> fail("unreachable")
     }
 
+    /// The same elements, pulled by a task of their own up to `n` ahead
+    /// of the consumer (28.7), so the upstream and the consumer run at
+    /// once; closing the sequence cancels that task.
+    pub fun buffer(n: Int): Seq<T, E> {
+        let out = Channel<SeqItem<T, E>>(n)
+        let scope = TaskScope()
+        pump(self, out, scope, SeqLive(1))
+        return Seq<T, E>({ -> producedNext<T, E>(out) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// Each element through `transform`, with up to `n` calls at once,
+    /// each in a task of its own, the results in the elements' order.
+    pub fun mapConcurrent<U>(n: Int, transform: shared (T) -> U): Seq<U, E> {
+        if n < 1 {
+            fail("mapConcurrent needs 1 call or more at once, not $n")
+        }
+        let order = Channel<Channel<SeqItem<U, E>>>(n)
+        let scope = TaskScope()
+        mapInOrder<T, U, E>(self, n, transform, order, scope)
+        return Seq<U, E>({ -> orderedNext<U, E>(order) }, {
+            ->
+            order.close()
+            scope.close()
+        })
+    }
+
+    /// As `mapConcurrent`, the results in the order they are ready.
+    pub fun mapUnordered<U>(n: Int, transform: shared (T) -> U): Seq<U, E> {
+        if n < 1 {
+            fail("mapUnordered needs 1 call or more at once, not $n")
+        }
+        let out = Channel<SeqItem<U, E>>(n)
+        let scope = TaskScope()
+        mapAsReady<T, U, E>(self, n, transform, out, scope)
+        return Seq<U, E>({ -> producedNext<U, E>(out) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// The elements of this sequence and `other` as they arrive, each
+    /// pulled by a task of its own; it ends when both have.
+    pub fun merge(other: Seq<T, E>): Seq<T, E> {
+        let out = Channel<SeqItem<T, E>>(1)
+        let scope = TaskScope()
+        let live = SeqLive(2)
+        pump(self, out, scope, live)
+        pump(other, out, scope, live)
+        return Seq<T, E>({ -> producedNext<T, E>(out) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
+    /// Lists of up to `size` elements, each given once it is full or
+    /// `maxWait` after its first element came, whichever is first.
+    pub fun batch(size: Int, maxWait: Duration): Seq<List<T>, E> {
+        if size < 1 {
+            fail("batch needs a size of 1 or more, not $size")
+        }
+        let out = Channel<SeqItem<T, E>>(size)
+        let scope = TaskScope()
+        pump(self, out, scope, SeqLive(1))
+        return Seq<List<T>, E>({ -> batchNext<T, E>(out, size, maxWait) }, {
+            ->
+            out.close()
+            scope.close()
+        })
+    }
+
     /// The sequence `stage` makes of this one: codecs and stages of your
     /// own compose like the operators above.
     pub fun pipe<U>(stage: (Seq<T, E>) -> Seq<U, E>): Seq<U, E> = stage(self)
@@ -457,12 +533,182 @@ value SeqItem<T, E>(item: T?, failure: String? = null, outcome: Result<Unit, E> 
 
 fun producedNext<T, E>(out: Channel<SeqItem<T, E>>): Result<T?, E> {
     let got = out.receive() ?? return Ok(null)
+    return itemResult(got)
+}
+
+// What an element on its way gives the consumer: a failure of the stage
+// that made it fails the consumer, as a failure of a lambda would.
+fun itemResult<T, E>(got: SeqItem<T, E>): Result<T?, E> {
     let f = got.failure
     if f != null {
         fail(f)
     }
     got.outcome?
     return Ok(got.item)
+}
+
+// Pulls `up` to its end in a task of `scope`, sending each element, its
+// error or its failure to `out`, and closes `out` after.
+fun pump<T, E>(up: Seq<T, E>, out: Channel<SeqItem<T, E>>, scope: TaskScope, live: SeqLive) {
+    scope.spawn {
+        let failure = runCaught { pumpAll(up, out) }
+        if failure != null {
+            if failure.message != "cancelled" {
+                out.trySend(SeqItem<T, E>(null, failure.message))
+            }
+        }
+        up.close()
+        if live.done() {
+            out.close()
+        }
+    }
+}
+
+fun pumpAll<T, E>(up: Seq<T, E>, out: Channel<SeqItem<T, E>>) {
+    while true {
+        match up.next() {
+            Ok(x) -> {
+                let v = x ?? break
+                out.send(SeqItem<T, E>(v))
+            }
+            Err(e) -> {
+                out.send(SeqItem<T, E>(null, null, Err(e)))
+                break
+            }
+        }
+    }
+}
+
+// How many pumps still feed a channel; the last one closes it.
+shared class SeqLive(start: Int) {
+    var n = start
+
+    internal fun done(): Bool {
+        n -= 1
+        return n == 0
+    }
+}
+
+// The value of `transform` for one element, or its failure, as an
+// element on its way.
+fun computed<T, U, E>(transform: shared (T) -> U, item: T): SeqItem<U, E> {
+    var out = List<U>()
+    let failure = runCaught { out.add(transform(item)) }
+    if failure != null {
+        return SeqItem<U, E>(null, failure.message)
+    }
+    return SeqItem<U, E>(out[0])
+}
+
+// Feeds `transform`'s results for the elements of `up` to `order` in the
+// elements' order, at most `n` computed at once.
+fun mapInOrder<T, U, E>(up: Seq<T, E>, n: Int, transform: shared (T) -> U, order: Channel<Channel<SeqItem<U, E>>>, scope: TaskScope) {
+    scope.spawn {
+        let failure = runCaught {
+            while startInOrder<T, U, E>(up, transform, order, scope) {
+            }
+        }
+        if failure != null {
+            if failure.message != "cancelled" {
+                let slot = Channel<SeqItem<U, E>>(1)
+                slot.send(SeqItem<U, E>(null, failure.message))
+                order.trySend(slot)
+            }
+        }
+        up.close()
+        order.close()
+    }
+}
+
+// Starts the call for the next element of `up`; false at its end.
+fun startInOrder<T, U, E>(up: Seq<T, E>, transform: shared (T) -> U, order: Channel<Channel<SeqItem<U, E>>>, scope: TaskScope): Bool {
+    let slot = Channel<SeqItem<U, E>>(1)
+    match up.next() {
+        Ok(x) -> {
+            if x == null {
+                return false
+            }
+            order.send(slot)
+            startCall<T, U, E>(transform, x, slot, scope)
+            return true
+        }
+        Err(e) -> {
+            slot.send(SeqItem<U, E>(null, null, Err(e)))
+            order.send(slot)
+        }
+    }
+    return false
+}
+
+fun startCall<T, U, E>(transform: shared (T) -> U, x: T?, slot: Channel<SeqItem<U, E>>, scope: TaskScope) {
+    let v = x ?? return
+    scope.spawn {
+        slot.send(computed<T, U, E>(transform, v))
+    }
+}
+
+fun orderedNext<U, E>(order: Channel<Channel<SeqItem<U, E>>>): Result<U?, E> {
+    let slot = order.receive() ?? return Ok(null)
+    let got = slot.receive() ?? return Ok(null)
+    return itemResult(got)
+}
+
+// Feeds `transform`'s results for the elements of `up` to `out` as they
+// are ready, at most `n` computed at once.
+fun mapAsReady<T, U, E>(up: Seq<T, E>, n: Int, transform: shared (T) -> U, out: Channel<SeqItem<U, E>>, scope: TaskScope) {
+    let permits = Channel<Int>(n)
+    scope.spawn {
+        let failure = runCaught {
+            while startAsReady<T, U, E>(up, transform, out, permits, scope) {
+            }
+            // Every permit back means every call has answered.
+            for i in 0..<n {
+                permits.send(1)
+            }
+        }
+        if failure != null {
+            if failure.message != "cancelled" {
+                out.trySend(SeqItem<U, E>(null, failure.message))
+            }
+        }
+        up.close()
+        out.close()
+    }
+}
+
+// Starts the call for the next element of `up` once a permit is free;
+// false at its end.
+fun startAsReady<T, U, E>(up: Seq<T, E>, transform: shared (T) -> U, out: Channel<SeqItem<U, E>>, permits: Channel<Int>, scope: TaskScope): Bool {
+    match up.next() {
+        Ok(x) -> {
+            if x == null {
+                return false
+            }
+            permits.send(1)
+            startReady<T, U, E>(transform, x, out, permits, scope)
+            return true
+        }
+        Err(e) -> {
+            out.send(SeqItem<U, E>(null, null, Err(e)))
+        }
+    }
+    return false
+}
+
+fun startReady<T, U, E>(transform: shared (T) -> U, x: T?, out: Channel<SeqItem<U, E>>, permits: Channel<Int>, scope: TaskScope) {
+    let v = x ?? return
+    scope.spawn {
+        out.send(computed<T, U, E>(transform, v))
+        let _ = permits.tryReceive()
+    }
+}
+
+// An element, or the end, received before a deadline.
+value SeqGot<T, E>(item: SeqItem<T, E>?)
+
+/// What ended a sequence that waited too long for its next element.
+pub value Timeout(pub after: Duration) : Show {
+    override fun show(): String = "no element came within ${after.show()}"
 }
 
 /// What a `Seq.produce` body sends its elements to; `emit` parks until the
@@ -569,6 +815,49 @@ pub fun Seq<T, Never>.tryMap<T, U, F>(transform: (T) -> Result<U, F>): Seq<U, F>
 pub fun Seq<T, E>.tryMap<T, E, U>(transform: (T) -> Result<U, E>): Seq<U, E> {
     let up = self
     return Seq<U, E>({ -> up.tryMapNext(transform) }, { -> up.close() })
+}
+
+/// The same elements, ending with `Timeout` when the next one does not
+/// come within `limit` (28.7).
+pub fun Seq<T, Never>.timeout<T>(limit: Duration): Seq<T, Timeout> {
+    let out = Channel<SeqItem<T, Never>>(1)
+    let scope = TaskScope()
+    pump<T, Never>(self, out, scope, SeqLive(1))
+    return Seq<T, Timeout>({ -> timedNext<T>(out, limit) }, {
+        ->
+        out.close()
+        scope.close()
+    })
+}
+
+fun timedNext<T>(out: Channel<SeqItem<T, Never>>, limit: Duration): Result<T?, Timeout> {
+    let got = timeout(limit) { SeqGot<T, Never>(out.receive()) } ?? return Err(Timeout(limit))
+    let item = got.item ?? return Ok(null)
+    return match itemResult<T, Never>(item) {
+        Ok(x) -> Ok(x)
+        Err(_) -> Ok(null)
+    }
+}
+
+fun batchNext<T, E>(out: Channel<SeqItem<T, E>>, size: Int, maxWait: Duration): Result<List<T>?, E> {
+    let first = out.receive() ?? return Ok(null)
+    let x = itemResult(first)?
+    let v = x ?? return Ok(null)
+    var items = [v]
+    let until = __monotonicNanos() + maxWait.nanos
+    while items.count < size {
+        let left = until - __monotonicNanos()
+        if left <= 0 {
+            break
+        }
+        let got = timeout(Duration(left)) { SeqGot<T, E>(out.receive()) } ?? break
+        let item = got.item ?? break
+        // An error after some elements: those go first, the error ends
+        // the sequence at the next pull.
+        let y = itemResult(item)?
+        items.add(y ?? break)
+    }
+    return Ok(items)
 }
 
 // The value of a result that cannot be an error.
