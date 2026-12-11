@@ -6,7 +6,8 @@
 // parameters; `grad`, `valueAndGrad` and `vjp` give them, checked here
 // against finite differences, with a pullback called twice, and
 // through `if` expressions, whose pullback follows the branch taken,
-// and of tensors: broadcasting, matmul, reductions and activations.
+// and of tensors: broadcasting, matmul, reductions (along an axis too),
+// softmax and activations, and through `for` loops over `var`s.
 
 import math.diff
 import math.diff.{grad, valueAndGrad, vjp}
@@ -49,6 +50,38 @@ fun mlp(x: Tensor<f64>, w: Tensor<f64>, b: Tensor<f64>, v: Tensor<f64>): f64 {
 fun scaled(x: Tensor<f64>, s: f64): f64 {
     let y = (x * s).sqrt() - x / s + x.log() * x
     return y.mean().item() * s - -s
+}
+
+// Attention weights, and reductions along an axis, kept or not.
+@Differentiable
+fun attend(q: Tensor<f64>, k: Tensor<f64>): f64 {
+    let p = (q @ k.t).softmax()
+    let m = (p * p).mean(axis = 0, keep = true)
+    let rows = (p.exp() + q.sum(1, true)).sum(1)
+    return (m.sum() + (rows * q.mean(1)).sum()).item()
+}
+
+// Loops: `var`s carried from one iteration to the next.
+@Differentiable
+fun series(x: f64, n: f64): f64 {
+    var acc = 1.0
+    var total = 0.0
+    for i in 0..<4 {
+        let term = acc * f64(i) + n
+        acc *= x
+        total += term * square(acc)
+    }
+    return total + acc
+}
+
+// A recurrent layer run three times.
+@Differentiable
+fun recurrent(h0: Tensor<f64>, w: Tensor<f64>, b: Tensor<f64>): f64 {
+    var h = h0
+    for _ in 0..<3 {
+        h = layer(h, w, b) + h * 0.5
+    }
+    return h.sum().item()
 }
 
 @Differentiable
@@ -94,6 +127,17 @@ fun main() {
     let (lx, lw, lb) = back(y.zerosLike() + 1.0)
     print("${y.shape} ${lx.shape} ${lw.shape} ${lb.shape}")
     print(allClose(lb, numeric({ t -> layer(x, w, t).sum().item() }, b)))
+    let (sx2, sn) = grad(series)(1.3, 0.4)
+    let fsx = (series(1.3 + h, 0.4) - series(1.3 - h, 0.4)) / (2.0 * h)
+    let fsn = (series(1.3, 0.4 + h) - series(1.3, 0.4 - h)) / (2.0 * h)
+    print("${close(sx2, fsx)} ${close(sn, fsn)}")
+    let h0: Tensor<f64> = randn([2, 3], seed = 4)
+    let rw: Tensor<f64> = randn([3, 3], seed = 5)
+    let (rh, rww, rb) = grad(recurrent)(h0, rw, b)
+    print(allClose(rh, numeric({ t -> recurrent(t, rw, b) }, h0)))
+    print("${allClose(rww, numeric({ t -> recurrent(h0, t, b) }, rw))} ${allClose(rb, numeric({ t -> recurrent(h0, rw, t) }, b))}")
+    let (aq, ak) = grad(attend)(x, w.t)
+    print("${allClose(aq, numeric({ t -> attend(t, w.t) }, x))} ${allClose(ak, numeric({ t -> attend(x, t) }, w.t))}")
 }
 
 // The gradient of `f` at `x` by central differences, element by element.

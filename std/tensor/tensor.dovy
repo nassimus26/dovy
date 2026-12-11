@@ -431,6 +431,17 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return Tensor(repeated(v, n), shape, rowMajor(shape), 0, kind)
     }
 
+    // A gradient of a reduction along `along` spread back over `shape`,
+    // divided by the axis' size when `mean`: the gradient of
+    // `sum(along)` or `mean(along)`, kept or not.
+    pub fun spreadAlong(shape: List<Int>, along: Int, mean: Bool = false): Tensor<T> {
+        let a = if along < 0 { along + shape.count } else { along }
+        var kept = shape
+        kept[a] = 1
+        let spread = Tensor(repeated(kind.zero, product(shape)), shape, rowMajor(shape), 0, kind) + reshaped(kept)
+        return if mean { spread / kind.fromFloat(f64(shape[a])) } else { spread }
+    }
+
     // --- Reductions ---
 
     // The sum of all elements, or the sums along `axis`, which goes away
