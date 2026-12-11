@@ -17,6 +17,7 @@
 
 mod blocks;
 mod crypto;
+mod cover;
 mod cycles;
 mod epoch;
 mod ffi;
