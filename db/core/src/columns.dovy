@@ -792,6 +792,28 @@ pub fun compareDatums(a: Datum, b: Datum): Int = match a {
 }
 
 internal fun inRange(v: Datum, r: Range): Bool {
+    // Integers against integer bounds, the common case of a scan's filter,
+    // without the general comparison.
+    if r.values == null {
+        match v {
+            Datum.I(x) -> {
+                let lowOk = match r.low {
+                    Datum.Null -> true
+                    Datum.I(l) -> x >= l
+                    else -> compareDatums(v, r.low) >= 0
+                }
+                if not lowOk {
+                    return false
+                }
+                return match r.high {
+                    Datum.Null -> true
+                    Datum.I(h) -> x <= h
+                    else -> compareDatums(v, r.high) <= 0
+                }
+            }
+            else -> {}
+        }
+    }
     if v.isNull {
         return false
     }
