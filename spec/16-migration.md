@@ -172,7 +172,7 @@ PHP follows the Java mapping for classes, interfaces and visibility, and the Pyt
   | `model.train()`, `model.eval()`, `state_dict` | `model.train(true)`, `model.train(false)`, `save` and `load` (safetensors, the same keys) |
   | `DataLoader(shuffle=True)`, `torch.cuda.amp.GradScaler`, `torch.autocast(dtype=torch.bfloat16)` | `Batches.each(prefetch)` or `FileBatches`, `LossScaler`, `model.autocast(Precision.Bf16)` |
 
-  `loss.backward()` becomes an explicit call on the model until `@Differentiable` (27.8) is compiled, and `nn.MultiheadAttention`'s packed `in_proj_weight` is split into `query`, `key` and `value` when a checkpoint is converted.
+  `loss.backward()` becomes an explicit call on the model until `@Differentiable` (27.8) is compiled, and `nn.MultiheadAttention`'s packed `in_proj_weight` and `in_proj_bias` are split into `query`, `key` and `value` and its `out_proj` named `output` when a checkpoint is read with `ml.loadTorch` (or its names converted with `fromTorch`).
 - A mapped framework is a Dovy library with the same concepts, plus a section of the porting kit (16.12) for its annotations, configuration and idioms. The native targets of these mappings are the built-in conveniences of [chapter 24](24-conveniences.md), and the annotation mapping is in [chapter 13](13-annotations-and-comptime.md#138-migration-mapping).
 
 ## 16.7 The report
