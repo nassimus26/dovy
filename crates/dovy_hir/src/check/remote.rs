@@ -138,6 +138,56 @@ impl BodyCk<'_> {
     /// what the block captures, runs it and encodes its value; the call
     /// sends the captured values to `node` and parks until the reply, a
     /// `Result<T, RemoteError>`.
+    /// `lazy let key = ContextKey<T>()` in a program that uses the cluster
+    /// (chapter 29.4): a key of a transferable `T`, declared outside the
+    /// standard library, goes with remote tasks under its package and
+    /// name, as `cluster.travelling<T>(name)` makes it.
+    pub(super) fn travelling_key(&mut self, root: ExprId, expr: &SyntaxNode, init: FuncId) -> ExprId {
+        let Some(&pkg) = self.cx.pkgs.file_pkg.get(self.file) else { return root };
+        if pkg == self.cx.pkgs.prelude || self.cx.pkgs.names[pkg].starts_with("std.") {
+            return root;
+        }
+        let text = expr.text().to_string();
+        let text = text.trim();
+        if !(text.starts_with("ContextKey<") && text.ends_with(">()")) {
+            return root;
+        }
+        let ty = self.ty(root);
+        let (Some(Item::Adt(key)), Some((adt, targs))) = (self.cx.prelude_item("ContextKey"), self.cx.hir.adt_of(ty))
+        else {
+            return root;
+        };
+        let Some(&t) = targs.first() else { return root };
+        if adt != key || !crate::derive::transferable(&self.cx.hir, t) {
+            return root;
+        }
+        let Some(cluster) = self.cx.pkgs.names.iter().position(|n| n == "std.cluster") else { return root };
+        let Some(Item::Func(travelling)) = self.cx.pkgs.items[cluster].get("travelling").copied() else {
+            return root;
+        };
+        let name = self.cx.hir.funcs[init.0 as usize].name.trim_end_matches(".init").to_string();
+        let range = self.body.exprs[root.0 as usize].span.range;
+        let lit = self.alloc(ExprKind::Lit(Lit::Str(format!("{}.{name}", self.cx.pkgs.names[pkg]))), Ty::Str, range);
+        let kind = match self.expand(travelling, &[t], range) {
+            Some(Some(x)) => ExprKind::Call {
+                func: x,
+                receiver: None,
+                args: vec![(0, lit)],
+                defaults: Vec::new(),
+                targs: Vec::new(),
+            },
+            Some(None) => return root,
+            None => ExprKind::Call {
+                func: travelling,
+                receiver: None,
+                args: vec![(0, lit)],
+                defaults: Vec::new(),
+                targs: vec![t],
+            },
+        };
+        self.alloc(kind, ty, range)
+    }
+
     /// `scope.spawn(on = placement) { body }` (chapter 29.4): the remote
     /// task of `Cluster.spawnIn`, sent by the node the caller runs on
     /// (`cluster.here()`, or the node the program joined) and owned by
