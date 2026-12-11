@@ -487,9 +487,11 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
 
     /// `items` as a distributed collection of `partitions` parts, one per
     /// live node by default, whose stages run on the nodes `placement`
-    /// picks (29.10).
-    pub fun distributed<T>(items: List<T>, partitions: Int = 0, placement: any Placement = any()): Distributed<T> =
-        distribute(self, items, partitions, placement)
+    /// picks (29.10). Each part is cut into chunks of `chunk` elements: at
+    /// an exchange, each chunk goes through the stages and is bucketed in
+    /// turn, and the next phase fetches its buckets as they are made.
+    pub fun distributed<T>(items: List<T>, partitions: Int = 0, placement: any Placement = any(), chunk: Int = 4096): Distributed<T> =
+        distribute(self, items, partitions, placement, chunk)
 
     /// A mesh of the devices of `nodes`, `perNode` on each, for tensors
     /// sharded over the cluster (29.10).
@@ -499,9 +501,9 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     /// partition each, read on the node that has the file, where the
     /// stages before the first exchange run too; the later ones run on the
     /// nodes `placement` picks (29.10). A file whose node is lost fails
-    /// the job.
-    pub fun textFiles(files: List<FileAt>, placement: any Placement = any()): Distributed<String> =
-        linesOf(self, files, placement)
+    /// the job. Its lines go through the exchanges in chunks of `chunk`.
+    pub fun textFiles(files: List<FileAt>, placement: any Placement = any(), chunk: Int = 4096): Distributed<String> =
+        linesOf(self, files, placement, chunk)
 
     /// What `target` reports of its load, or null when it does not answer.
     pub fun loadOf(target: Node): LoadReport? {
