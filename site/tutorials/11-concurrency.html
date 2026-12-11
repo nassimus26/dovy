@@ -159,8 +159,73 @@ nothing arrived</div></div>
 <li><code>select</code> waits on several channels at once and takes the first that has a value; <code>after 20ms</code> is the arm taken when nothing arrives in time.</li>
 <li>Durations are written with their unit: <code>50ms</code>, <code>2s</code>, <code>1min</code>, <code>10h</code>.</li>
 </ul>
-<h2 id="try-it">Try it</h2>
-<p>Fetch ten prices with <code>parMap(limit = 3)</code> and print how long it took (<code>sleep</code> 50 ms in each), then the same with <code>limit = 10</code>.</p>
+<h2 id="producers-and-consumers">Producers and consumers</h2>
+<p>The pipeline above is the start of the most common concurrent shape: <strong>producers</strong> make work, <strong>consumers</strong> handle it, and a channel between them lets each go at its own speed. This is what Java programs build with a <code>BlockingQueue</code>. Here a waiter takes orders and three cooks prepare them:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// A kitchen: one waiter takes orders, three cooks prepare them.
+value Order(table: Int, dish: String)
+value Plate(cook: Int, table: Int, dish: String)
+
+fun cook(id: Int, orders: Channel&lt;Order&gt;, plates: Channel&lt;Plate&gt;): Int {
+    var cooked = 0
+    for order in orders {                 // until the waiter closes the channel
+        sleep(Duration(order.dish.byteCount * 1000000))
+        plates.send(Plate(id, order.table, order.dish))
+        cooked += 1
+    }
+    return cooked
+}
+
+fun main() {
+    let orders = Channel&lt;Order&gt;(capacity = 2)     // the pass holds two tickets
+    let plates = Channel&lt;Plate&gt;(capacity = 8)
+    let dishes = ["soup", "steak", "salad", "pasta", "fish", "pie", "risotto"]
+
+    let waiter = async {
+        for (i, dish) in dishes.indexed() {
+            orders.send(Order(i % 3 + 1, dish))  // waits while the pass is full
+        }
+        orders.close()
+    }
+    let kitchen = async {
+        var cooks: List&lt;Task&lt;Int&gt;&gt; = []
+        for id in 1..3 {
+            cooks.add(async { cook(id, orders, plates) })
+        }
+        var total = 0
+        for c in cooks {
+            total += await c
+        }
+        plates.close()                            // every cook has gone home
+        total
+    }
+
+    var served: List&lt;String&gt; = []
+    for plate in plates {
+        served.add("table ${plate.table}: ${plate.dish}")
+    }
+    await waiter
+    print("cooked ${await kitchen} dishes")
+    for line in served.sorted() {
+        print(line)
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+cooked 7 dishes
+table 1: pasta
+table 1: risotto
+table 1: soup
+table 2: fish
+table 2: steak
+table 3: pie
+table 3: salad</div></div>
+<p>What to notice:</p>
+<ul>
+<li><strong>Backpressure.</strong> The <code>orders</code> channel holds two tickets. When the cooks are busy and two tickets wait, the waiter's <code>send</code> parks until a cook takes one, so work never piles up faster than it is done.</li>
+<li><strong>Fan-out.</strong> Three cooks read the same channel. Each order goes to exactly one cook, whichever is free first.</li>
+<li><strong>Closing tells consumers to stop.</strong> The waiter closes <code>orders</code> after the last order; each cook's <code>for</code> loop ends once the channel is drained. The <code>kitchen</code> task closes <code>plates</code> once every cook has returned, which ends the main loop. Forget a <code>close()</code> and the consumers wait forever: Dovy stops such a program with a deadlock message rather than hanging.</li>
+<li><strong>No shared counters.</strong> Each cook returns how many dishes it cooked, and the kitchen adds them up. Results that travel back through <code>await</code> and channels need no lock.</li>
+<li><strong>Print sorted results.</strong> Which cook takes which order depends on timing; the sorted list does not.</li>
+</ul>
+<p><code>trySend</code> and <code>tryReceive</code> never wait, and <code>timeout(20ms) { orders.send(o) }</code> waits at most 20 ms. The <a href="../docs/21-producer-consumer.html">Producers and consumers</a> guide covers worker pools, timeouts, lock-free queues and the pitfalls in depth.</p>
 <p>Previous: <a href="10-dependencies.html">Dependencies</a> · Next: <a href="12-multithreading.html">Multithreading</a>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -173,7 +238,7 @@ nothing arrived</div></div>
 <li><a href="#tasks">Tasks</a></li>
 <li><a href="#channels">Channels</a></li>
 <li><a href="#timeouts-and-select">Timeouts and <code>select</code></a></li>
-<li><a href="#try-it">Try it</a></li>
+<li><a href="#producers-and-consumers">Producers and consumers</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

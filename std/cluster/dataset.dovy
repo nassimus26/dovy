@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import fs
+import objectstore.{StoreAt}
 
 // Data-parallel work on a cluster (29.10). `on.distributed(items)` splits
 // a list into partitions; `map`, `filter`, `flatMap`, `groupBy` and
@@ -98,12 +98,14 @@ internal value MapDone(node: Node, reply: Bytes)
 internal value Phase(inputs: List<PartInput>, homes: List<Node>, stages: List<StageRef>, pending: List<Launch>)
 
 // Where the first partitions of a job come from: sent with their tasks
-// (`INLINE`), or read on their node from a file of lines whose path is
-// the partition (`LINES`); `homes` are the nodes that hold them, if any.
-internal value Origin(read: Int, homes: List<Node>)
+// (`INLINE`, each partition its chunks, encoded lists), or read on their
+// node from the `Source` each partition is (`SOURCE`: a file or an object
+// of lines or Parquet, cut into chunks of `chunk` lines or rows); `homes`
+// are the nodes that hold them, if any.
+internal value Origin(read: Int, homes: List<Node>, chunk: Int)
 
 const INLINE: Int = 0
-const LINES: Int = 1
+const SOURCE: Int = 1
 
 /// A file on a node, a partition of `on.textFiles`.
 pub value FileAt(pub node: Node, pub path: String) {
@@ -114,15 +116,15 @@ pub value FileAt(pub node: Node, pub path: String) {
 // arguments, and, for a phase whose buckets the next one fetches, the
 // slots under which each partition's node is told to the next phase's
 // tasks once its buckets are made.
-internal value Launch(task: String, nodes: List<Node>, args: List<List<Bytes>>, slots: String, pinned: Bool)
+internal value Launch(task: String, nodes: List<Node>, args: List<List<Bytes>>, slots: String, pinned: Bool, early: Bool)
 
 // Where a partition of a phase comes from: the encoded partition, or the
 // buckets to fetch and the merge that makes them one partition.
-internal value PartInput(inline: List<Bytes>, fetch: List<BucketAt>, merge: List<StageRef>, read: Int)
+internal value PartInput(inline: List<Bytes>, fetch: List<BucketAt>, merge: List<StageRef>, read: Int, chunk: Int)
 
 // A bucket kept on a node; with a `slot`, `node` is the caller of the job,
 // which tells which node keeps it once that node made it.
-internal value BucketAt(node: Node, key: String, slot: String)
+internal value BucketAt(node: Node, key: String, slot: String, chunked: Bool)
 
 // A distributed collection: partitions of encoded elements, and the steps
 // they go through when a job runs. Each operator gives a new one; nothing
@@ -180,24 +182,47 @@ pub class Distributed<T>(
 
 // `on.distributed(items, partitions)`: `items` in `partitions` parts of
 // nearly equal size, in order, run on the nodes `placement` picks.
-internal fun distribute<T>(on: Cluster, items: List<T>, partitions: Int, placement: any Placement): Distributed<T> {
+internal fun distribute<T>(on: Cluster, items: List<T>, partitions: Int, placement: any Placement, chunk: Int): Distributed<T> {
     let live = on.nodes().count
     let n = if partitions > 0 { partitions } else if live > 0 { live } else { 1 }
-    let parts = cut(items, n)
-    return Distributed<T>(on, parts, [], placement, true, null, Origin(INLINE, []))
+    let parts = cut(items, n, chunk)
+    return Distributed<T>(on, parts, [], placement, true, null, Origin(INLINE, [], chunk))
 }
 
 // `on.textFiles(files)`: the lines of each file, a partition each, read on
 // the node that has the file, where the stages before the first exchange
 // run too.
-internal fun linesOf(on: Cluster, files: List<FileAt>, placement: any Placement): Distributed<String> {
+internal fun linesOf(on: Cluster, files: List<FileAt>, placement: any Placement, chunk: Int): Distributed<String> {
     var parts: List<Bytes> = []
     var homes: List<Node> = []
     for f in files {
-        parts.add(encodeArg(f.path))
+        parts.add(encodeArg(Source(f.path, null, false, [])))
         homes.add(f.node)
     }
-    return Distributed<String>(on, parts, [], placement, true, null, Origin(LINES, homes))
+    return Distributed<String>(on, parts, [], placement, true, null, Origin(SOURCE, homes, chunk))
+}
+
+// `on.parquetFiles<T>(files)`: the rows of each Parquet file as `T`s, a
+// partition each, read on the node that has the file.
+internal fun parquetRowsOf<T>(on: Cluster, files: List<FileAt>, placement: any Placement, chunk: Int): Distributed<T> {
+    let shapes = shapeOf<T>()
+    var parts: List<Bytes> = []
+    var homes: List<Node> = []
+    for f in files {
+        parts.add(encodeArg(Source(f.path, null, true, shapes)))
+        homes.add(f.node)
+    }
+    return Distributed<T>(on, parts, [], placement, true, null, Origin(SOURCE, homes, chunk))
+}
+
+// Objects of `store`, a partition each, read on the nodes `placement`
+// picks: lines, or with `shapes` the rows of Parquet objects.
+internal fun objectsOf<T>(on: Cluster, store: StoreAt, keys: List<String>, shapes: List<FieldShape>?, placement: any Placement, chunk: Int): Distributed<T> {
+    var parts: List<Bytes> = []
+    for k in keys {
+        parts.add(encodeArg(Source(k, store, shapes != null, shapes ?? [])))
+    }
+    return Distributed<T>(on, parts, [], placement, true, null, Origin(SOURCE, [], chunk))
 }
 
 // A stage of `map`, `filter` or `flatMap`, added to the job.
@@ -304,8 +329,9 @@ pub value KeyedDistributed<K, T>(internal data: Distributed<Keyed<K, T>>) {
 pub fun keyRemote<T, K: Hash>(d: Distributed<T>, task: String, args: List<Bytes>, pure: Bool): KeyedDistributed<K, T> =
     KeyedDistributed<K, T>(stageRemote<T, Keyed<K, T>>(d, task, args, pure))
 
-// `items` cut in order into `n` encoded partitions of nearly equal size.
-fun cut<T>(items: List<T>, n: Int): List<Bytes> {
+// `items` cut in order into `n` partitions of nearly equal size, each
+// its chunks of `chunk` elements (all in one when `chunk` is 0), encoded.
+fun cut<T>(items: List<T>, n: Int, chunk: Int = 0): List<Bytes> {
     let parts = if n > 0 { n } else { 1 }
     var out: List<Bytes> = []
     let size = items.count / parts
@@ -313,10 +339,58 @@ fun cut<T>(items: List<T>, n: Int): List<Bytes> {
     var from = 0
     for i in 0..<parts {
         let take = size + if i < extra { 1 } else { 0 }
-        out.add(encodeArg<List<T>>(items.drop(from).take(take)))
+        let part = items.drop(from).take(take)
+        var chunks: List<Bytes> = []
+        if chunk <= 0 or part.count <= chunk {
+            chunks.add(encodeArg<List<T>>(part))
+        } else {
+            var at = 0
+            while at < part.count {
+                chunks.add(encodeArg<List<T>>(part.drop(at).take(chunk)))
+                at += chunk
+            }
+        }
+        out.add(encodeArg<List<Bytes>>(chunks))
         from += take
     }
     return out
+}
+
+// Encoded lists joined into one, without knowing what they hold: a list
+// is its count followed by its items (29.3).
+fun joinLists(parts: List<Bytes>): Bytes {
+    if parts.count == 1 {
+        return parts[0]
+    }
+    var total = 0
+    var bodies: List<Bytes> = []
+    for p in parts {
+        var n = 0
+        var shift = 0
+        var at = 0
+        while true {
+            let b = Int(p.readU8(at))
+            at += 1
+            n = n | ((b & 127) << shift)
+            if b < 128 {
+                break
+            }
+            shift += 7
+        }
+        total += n
+        bodies.add(p.drop(at))
+    }
+    let out = ByteBuffer()
+    var v = total
+    while v >= 128 {
+        out.add(u8((v & 127) | 128))
+        v = v >> 7
+    }
+    out.add(u8(v))
+    for b in bodies {
+        out.addBytes(b)
+    }
+    return out.toBytes()
 }
 
 // Each element of a partition with its key: the `keyBy` stage on a node.
@@ -624,7 +698,11 @@ fun runJob<T>(d: Distributed<T>): Result<List<Bytes>, JobError> {
         return Err(failed)
     }
     if d.steps.isEmpty and d.origin.read == INLINE {
-        return Ok(d.parts)
+        var whole: List<Bytes> = []
+        for p in d.parts {
+            whole.add(joinLists(decodeJob<List<Bytes>>(p)?))
+        }
+        return Ok(whole)
     }
     var tries = 0
     while true {
@@ -664,7 +742,7 @@ fun runPhases<T>(d: Distributed<T>, job: String, used: JobNodes): Result<List<By
     let last = runSteps(d, d.parts, d.origin, d.steps, job, "", [], used)?
     let args = phaseArgs(last.inputs, last.stages, "", [])
     var launches = last.pending
-    launches.add(Launch("__pipeline", placeOn(d, last.homes, args.count)?, args, "", not last.homes.isEmpty))
+    launches.add(Launch("__pipeline", placeOn(d, last.homes, args.count)?, args, "", not last.homes.isEmpty, false))
     let outs = runLaunches(d, launches, used)?
     return Ok(outs[outs.count - 1])
 }
@@ -679,7 +757,8 @@ fun runPhases<T>(d: Distributed<T>, job: String, used: JobNodes): Result<List<By
 fun runSteps<T>(d: Distributed<T>, parts: List<Bytes>, origin: Origin, steps: List<JobStep>, job: String, tag: String, before: List<Launch>, used: JobNodes): Result<Phase, JobError> {
     var inputs: List<PartInput> = []
     for p in parts {
-        inputs.add(PartInput([p], [], [], origin.read))
+        let chunks = if origin.read == INLINE { decodeJob<List<Bytes>>(p)? } else { [p] }
+        inputs.add(PartInput(chunks, [], [], origin.read, origin.chunk))
     }
     var homes = origin.homes
     var stages: List<StageRef> = []
@@ -694,9 +773,9 @@ fun runSteps<T>(d: Distributed<T>, parts: List<Bytes>, origin: Origin, steps: Li
         let prefix = "$job/$tag$phase"
         var next: List<PartInput> = []
         if step.kind == GROUP {
-            pending.add(mapLaunch(d, inputs, homes, stages, prefix, step.stage, count)?)
+            pending.add(mapLaunch(d, inputs, homes, stages, prefix, step.stage, count, true)?)
             for j in 0..<count {
-                next.add(PartInput([], announced(d, inputs.count, prefix, "$j"), step.merge, INLINE))
+                next.add(PartInput([], announced(d, inputs.count, prefix, "$j"), step.merge, INLINE, 0))
             }
         } else if step.kind == SORT {
             next = sortPhase(d, inputs, homes, stages, prefix, step, pending, used)?
@@ -705,13 +784,13 @@ fun runSteps<T>(d: Distributed<T>, parts: List<Bytes>, origin: Origin, steps: Li
             let side = step.side[0]
             let other = runSteps(d, side.parts, side.origin, side.steps, job, "$tag${phase}s", pending, used)?
             pending = other.pending
-            pending.add(mapLaunch(d, inputs, homes, stages, prefix, step.stage, count)?)
-            pending.add(mapLaunch(d, other.inputs, other.homes, other.stages, "${prefix}s", side.bucket, count)?)
+            pending.add(mapLaunch(d, inputs, homes, stages, prefix, step.stage, count, true)?)
+            pending.add(mapLaunch(d, other.inputs, other.homes, other.stages, "${prefix}s", side.bucket, count, true)?)
             let m = step.merge[0]
             for j in 0..<count {
                 var fetch = announced(d, inputs.count, prefix, "$j")
                 fetch.addAll(announced(d, other.inputs.count, "${prefix}s", "$j"))
-                next.add(PartInput([], fetch, [joinMerge(m, inputs.count)], INLINE))
+                next.add(PartInput([], fetch, [joinMerge(m, inputs.count)], INLINE, 0))
             }
         }
         inputs = next
@@ -729,7 +808,7 @@ fun joinMerge(m: StageRef, lefts: Int): StageRef = StageRef(m.task, withMode(m.a
 fun fetchAll(done: List<MapDone>, prefix: String, j: String): List<BucketAt> {
     var out: List<BucketAt> = []
     for i in 0..<done.count {
-        out.add(BucketAt(done[i].node, "$prefix/$i/$j", ""))
+        out.add(BucketAt(done[i].node, "$prefix/$i/$j", "", false))
     }
     return out
 }
@@ -739,16 +818,21 @@ fun fetchAll(done: List<MapDone>, prefix: String, j: String): List<BucketAt> {
 fun announced<T>(d: Distributed<T>, partitions: Int, prefix: String, j: String): List<BucketAt> {
     var out: List<BucketAt> = []
     for i in 0..<partitions {
-        out.add(BucketAt(d.on.node, "$prefix/$i/$j", "$prefix/$i"))
+        out.add(BucketAt(d.on.node, "$prefix/$i/$j", "$prefix/$i", true))
     }
     return out
 }
 
 // The tasks that run the partitions of a phase through their stages and
 // bucket them by `bucket` into `count` buckets kept on their nodes.
-fun mapLaunch<T>(d: Distributed<T>, inputs: List<PartInput>, homes: List<Node>, stages: List<StageRef>, prefix: String, bucket: StageRef, count: Int): Result<Launch, JobError> {
-    let args = phaseArgs(inputs, stages, prefix, [encodeArg(bucket), encodeArg(count)])
-    return Ok(Launch("__shuffleMap", placeOn(d, homes, args.count)?, args, prefix, not homes.isEmpty))
+// With `chunked`, each chunk of a partition goes through the stages and
+// is bucketed as soon as the one before is, and the next phase fetches
+// the chunks as they are made: the partition's node is told to it at the
+// start, and the partition does not move to another node when it is lost
+// (the job runs again instead).
+fun mapLaunch<T>(d: Distributed<T>, inputs: List<PartInput>, homes: List<Node>, stages: List<StageRef>, prefix: String, bucket: StageRef, count: Int, chunked: Bool): Result<Launch, JobError> {
+    let args = phaseArgs(inputs, stages, prefix, [encodeArg(bucket), encodeArg(count), encodeArg(chunked)])
+    return Ok(Launch("__shuffleMap", placeOn(d, homes, args.count)?, args, prefix, chunked or not homes.isEmpty, chunked))
 }
 
 // The nodes of `n` partitions: their homes, when their data is on them,
@@ -776,7 +860,7 @@ fun pickNodes<T>(d: Distributed<T>, n: Int): Result<List<Node>, JobError> {
 fun sortPhase<T>(d: Distributed<T>, inputs: List<PartInput>, homes: List<Node>, stages: List<StageRef>, prefix: String, step: JobStep, before: List<Launch>, used: JobNodes): Result<List<PartInput>, JobError> {
     let count = inputs.count
     var launches = before
-    launches.add(mapLaunch(d, inputs, homes, stages, prefix, step.stage, 1)?)
+    launches.add(mapLaunch(d, inputs, homes, stages, prefix, step.stage, 1, false)?)
     let outs = runLaunches(d, launches, used)?
     var done: List<MapDone> = []
     for r in outs[outs.count - 1] {
@@ -819,7 +903,7 @@ fun sortPhase<T>(d: Distributed<T>, inputs: List<PartInput>, homes: List<Node>, 
     }
     var next: List<PartInput> = []
     for j in 0..<count {
-        next.add(PartInput([], fetchAll(done, prefix, "r$j"), [step.merge[0]], INLINE))
+        next.add(PartInput([], fetchAll(done, prefix, "r$j"), [step.merge[0]], INLINE, 0))
     }
     return Ok(next)
 }
@@ -863,9 +947,15 @@ fun runLaunches<T>(d: Distributed<T>, launches: List<Launch>, used: JobNodes): R
     let results = order.parMap { k ->
         let launch = all[ls[k]]
         let i = at[k]
+        let slot = "${launch.slots}/$i"
+        if launch.early {
+            directory.put(slot, launch.nodes[i])
+        }
         let r = runPartition(on, launch.nodes[i], checked, launch.task, launch.args[i], pure and not launch.pinned, i, used)
-        if launch.slots != "" {
-            announce("${launch.slots}/$i", r)
+        if launch.early {
+            stopChunks(on, launch.nodes[i], slot, r)
+        } else if launch.slots != "" {
+            announce(slot, r)
         }
         r
     }
@@ -888,6 +978,19 @@ fun announce(slot: String, r: Result<Bytes, JobError>) {
             Err(e) -> directory.failed(slot, e)
         }
         Err(e) -> directory.failed(slot, if e.kind == JobErrorKind.Lost { "lost: ${e.message}" } else { "an earlier phase failed: ${e.message}" })
+    }
+}
+
+// Tells the node of a chunked partition that failed before it bucketed
+// all its chunks, so the tasks fetching them stop waiting; a node that is
+// gone has told them already.
+fun stopChunks(on: Cluster, node: Node, slot: String, r: Result<Bytes, JobError>) {
+    match r {
+        Ok(_) -> {}
+        Err(e) -> {
+            let why = if e.kind == JobErrorKind.Lost { "lost: ${e.message}" } else { "an earlier phase failed: ${e.message}" }
+            _ = timeout(Duration(200000000)) { sendTask(on, node, "__chunkFail", [encodeArg(slot), encodeArg(why)]) }
+        }
     }
 }
 
@@ -1090,15 +1193,11 @@ fun taskNode(): Result<Cluster, String> = match here() {
 // The partition a task starts from: sent with it, or its buckets fetched
 // from the nodes that keep them and merged.
 fun partitionOf(input: PartInput): Result<Bytes, String> {
-    if input.read == LINES {
-        let path = decodeArg<String>(input.inline[0])?
-        return match fs.readLines(path) {
-            Ok(lines) -> Ok(encodeArg(lines))
-            Err(e) -> Err("cannot read $path: ${e.message}")
-        }
+    if input.read == SOURCE {
+        return Ok(joinLists(readSource(decodeArg<Source>(input.inline[0])?, 0)?))
     }
     if not input.inline.isEmpty {
-        return Ok(input.inline[0])
+        return Ok(joinLists(input.inline))
     }
     let me = taskNode()?
     let fetch = input.fetch
@@ -1124,6 +1223,21 @@ fun fetchBucket(me: Cluster, at: BucketAt): Result<Bytes, String> {
     var node = at.node
     if at.slot != "" {
         node = locate(me, at.node, at.slot)?
+    }
+    if at.chunked {
+        // Its chunks, each as soon as it is made, joined.
+        var chunks: List<Bytes> = []
+        while true {
+            let next = takeChunk(me, node, at.slot, at.key, chunks.count)?
+            if next.isEmpty {
+                break
+            }
+            chunks.add(next[0])
+        }
+        if chunks.isEmpty {
+            return Err("lost: no chunks for ${at.key}")
+        }
+        return Ok(joinLists(chunks))
     }
     if node.id == me.node.id {
         return Ok(buckets.get("${node.id}|${at.key}") ?? return Err("lost: bucket ${at.key} on ${node}"))
@@ -1157,16 +1271,78 @@ internal fun runPipeline(args: List<Bytes>): Result<Bytes, String> {
     return throughStages(partitionOf(input)?, stages)
 }
 
+// Chunk `c` of a bucket, from the node bucketing it, once it is made: no
+// element when the partition had fewer chunks.
+fun takeChunk(me: Cluster, node: Node, slot: String, key: String, c: Int): Result<List<Bytes>, String> {
+    if node.id == me.node.id {
+        return chunkStore.take(me.node.id, slot, key, c)
+    }
+    let args = [encodeArg(slot), encodeArg(key), encodeArg(c)]
+    return match sendTask(me, node, "__chunkFetch", args) {
+        Ok(b) -> decodeArg<List<Bytes>>(b)
+        Err(e) -> Err(if e.detail.startsWith("lost: ") or e.kind != RemoteErrorKind.Failed { "lost: chunk $c of $key on $node: ${e.detail}" } else { e.detail })
+    }
+}
+
+// The chunks of a partition: as sent, or its file's lines cut into
+// chunks, or, fetched, the whole of it.
+fun chunksOf(input: PartInput): Result<List<Bytes>, String> {
+    if input.read == SOURCE {
+        return readSource(decodeArg<Source>(input.inline[0])?, input.chunk)
+    }
+    if not input.inline.isEmpty {
+        return Ok(input.inline)
+    }
+    return Ok([partitionOf(input)?])
+}
+
+// How many chunks of a partition may wait for the next phase per bucket
+// before the partition waits too.
+const CHUNKS_AHEAD: Int = 4
+
+// The chunked map side: each chunk through the stages and bucketed, its
+// buckets kept as they are made; the tasks fetching them are told of a
+// failure.
+fun mapChunks(me: Cluster, input: PartInput, stages: List<StageRef>, key: String, bucket: StageRef, countArg: Bytes, count: Int): Result<Bytes, String> {
+    let mapKey = "${me.node.id}|$key"
+    let made = bucketChunks(me, input, stages, key, bucket, countArg, count)
+    match made {
+        Ok(n) -> chunkStore.end(mapKey, n)
+        Err(e) -> chunkStore.failed(mapKey, if e.startsWith("lost: ") { e } else { "an earlier phase failed: $e" })
+    }
+    _ = made?
+    return Ok(encodeArg<List<Bytes>>([]))
+}
+
+fun bucketChunks(me: Cluster, input: PartInput, stages: List<StageRef>, key: String, bucket: StageRef, countArg: Bytes, count: Int): Result<Int, String> {
+    let mapKey = "${me.node.id}|$key"
+    var c = 0
+    for chunk in chunksOf(input)? {
+        let data = throughStages(chunk, stages)?
+        var a = bucket.args
+        a.add(data)
+        a.add(countArg)
+        let split = decodeArg<List<Bytes>>(runTask(bucket.task, a)?)?
+        chunkStore.put(mapKey, c, split.take(count))
+        c += 1
+        chunkStore.waitRoom(mapKey, CHUNKS_AHEAD * count)
+    }
+    return Ok(c)
+}
+
 // The `__shuffleMap` task on a node: a partition through its stages, then
 // bucketed, the buckets kept on this node for the next phase.
 internal fun runShuffleMap(args: List<Bytes>): Result<Bytes, String> {
-    if args.count != 5 {
-        return Err("incompatible: a shuffle takes a partition, its stages, a key, a bucketing and a count")
+    if args.count != 6 {
+        return Err("incompatible: a shuffle takes a partition, its stages, a key, a bucketing, a count and a mode")
     }
     let input = decodeArg<PartInput>(args[0])?
     let stages = decodeArg<List<StageRef>>(args[1])?
     let key = decodeArg<String>(args[2])?
     let bucket = decodeArg<StageRef>(args[3])?
+    if decodeArg<Bool>(args[5])? {
+        return mapChunks(taskNode()?, input, stages, key, bucket, args[4], decodeArg<Int>(args[4])?)
+    }
     let data = throughStages(partitionOf(input)?, stages)?
     var a = bucket.args
     a.add(data)
@@ -1213,5 +1389,117 @@ internal fun runShuffleDrop(args: List<Bytes>): Result<Bytes, String> {
     let job = decodeArg<String>(args[0])?
     let me = taskNode()?
     buckets.drop("${me.node.id}|$job/")
+    chunkStore.drop("${me.node.id}|$job/")
     return Ok(Bytes.empty())
 }
+
+// The `__chunkFetch` task: a chunk of a bucket this node makes, once it
+// is made, dropped as it is taken.
+internal fun runChunkFetch(args: List<Bytes>): Result<Bytes, String> {
+    let me = taskNode()?
+    let got = chunkStore.take(me.node.id, decodeArg<String>(args[0])?, decodeArg<String>(args[1])?, decodeArg<Int>(args[2])?)?
+    return Ok(encodeArg(got))
+}
+
+// The `__chunkFail` task: a partition this node was to bucket failed.
+internal fun runChunkFail(args: List<Bytes>): Result<Bytes, String> {
+    let me = taskNode()?
+    chunkStore.failed("${me.node.id}|${decodeArg<String>(args[0])?}", decodeArg<String>(args[1])?)
+    return Ok(Bytes.empty())
+}
+
+// The chunks of buckets made on the nodes of this process, by node,
+// partition and bucket, each kept until the task of the next phase that
+// needs it takes it.
+shared class ChunkStore() {
+    var kept: Map<String, Bytes> = [:]
+    var made: Map<String, Int> = [:]
+    var ends: Map<String, Int> = [:]
+    var failures: Map<String, String> = [:]
+    var waiting: Map<String, Int> = [:]
+    var turns = 0
+
+    // Chunk `c` of each bucket of a partition.
+    internal fun put(mapKey: String, c: Int, split: List<Bytes>) {
+        for j in 0..<split.count {
+            kept["$mapKey/$j#$c"] = split[j]
+        }
+        made[mapKey] = c + 1
+        waiting[mapKey] = (waiting[mapKey] ?? 0) + split.count
+        turns += 1
+    }
+
+    internal fun end(mapKey: String, chunks: Int) {
+        ends[mapKey] = chunks
+        turns += 1
+    }
+
+    internal fun failed(mapKey: String, why: String) {
+        failures[mapKey] = why
+        turns += 1
+    }
+
+    // Waits while more than `most` chunks of a partition are not taken.
+    internal fun waitRoom(mapKey: String, most: Int) {
+        waitUntil { (waiting[mapKey] ?? 0) <= most or failures[mapKey] != null }
+    }
+
+    // Chunk `c` of the bucket `key` of partition `slot` on node `nodeId`,
+    // taken, once made; none once the partition ended with fewer chunks.
+    internal fun take(nodeId: String, slot: String, key: String, c: Int): Result<List<Bytes>, String> {
+        let mapKey = "$nodeId|$slot"
+        waitUntil { (made[mapKey] ?? 0) > c or ends[mapKey] != null or failures[mapKey] != null }
+        let why = failures[mapKey]
+        if why != null {
+            return Err(why)
+        }
+        let name = "$nodeId|$key#$c"
+        let got = kept[name]
+        if got == null {
+            if (made[mapKey] ?? 0) > c {
+                return Err("lost: chunk $c of $key was taken already")
+            }
+            return Ok([])
+        }
+        kept.remove(name)
+        waiting[mapKey] = (waiting[mapKey] ?? 1) - 1
+        turns += 1
+        return Ok([got])
+    }
+
+    internal fun drop(prefix: String) {
+        var keys: List<String> = []
+        for k in kept.keys {
+            if k.startsWith(prefix) {
+                keys.add(k)
+            }
+        }
+        for k in keys {
+            kept.remove(k)
+        }
+        var parts: List<String> = []
+        for k in made.keys {
+            if k.startsWith(prefix) {
+                parts.add(k)
+            }
+        }
+        for k in ends.keys {
+            if k.startsWith(prefix) {
+                parts.add(k)
+            }
+        }
+        for k in failures.keys {
+            if k.startsWith(prefix) {
+                parts.add(k)
+            }
+        }
+        for k in parts {
+            made.remove(k)
+            ends.remove(k)
+            failures.remove(k)
+            waiting.remove(k)
+        }
+    }
+}
+
+lazy let chunkStore: ChunkStore = ChunkStore()

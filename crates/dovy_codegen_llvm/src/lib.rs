@@ -390,6 +390,9 @@ impl<'p> Module<'p> {
     }
 
     fn loc(&mut self, sp: usize, line: u32, col: u32) -> usize {
+        // LLVM keeps columns in 16 bits: a column past that (a long line of
+        // data) is given as the last one it holds.
+        let col = col.min(u32::from(u16::MAX));
         if let Some(id) = self.locs.get(&(sp, line, col)) {
             return *id;
         }

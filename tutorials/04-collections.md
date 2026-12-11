@@ -80,10 +80,6 @@ The block in braces after `filter`, `map`, `any` or `all` is a function, called 
 | `sorted()` | a sorted copy |
 | `sumOf { ... }`, `maxBy { ... }`, `take(n)` | more in level 8 |
 
-## Try it
-
-Count how many times each word appears in a sentence with a `Map<String, Int>`, then print the words that appear more than once.
-
 Previous: [Functions and control flow](03-functions-and-control-flow.md) · Next: [Your own types](05-your-own-types.md).
 
 ---

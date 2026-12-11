@@ -1,0 +1,32 @@
+Options(from=a, to=b, more=[], verbose=false, quiet=false, level=3, maxSize=100, mode=Fast, tags=[], ratio=null, owner=me)
+Options(from=a, to=b, more=[c, d], verbose=true, quiet=true, level=7, maxSize=5, mode=Fast, tags=[x, y], ratio=null, owner=ann)
+Options(from=-a, to=--b, more=[], verbose=false, quiet=false, level=9, maxSize=100, mode=VerySafe, tags=[], ratio=0.5, owner=o)
+Options(from=src, to=dst, more=[], verbose=false, quiet=false, level=12, maxSize=100, mode=VerySafe, tags=[], ratio=null, owner=o)
+argument <to> is required (see --help)
+option --owner is required (see --help)
+option --level takes a whole number, not `x` (see --help)
+unknown option --colour (see --help)
+unknown option -z (see --help)
+option --owner needs a value <string> (see --help)
+option --mode takes <fast|very-safe>, not `slow` (see --help)
+help
+Usage: copy [options] <from> <to> [<more>...]
+
+Copies files.
+
+Arguments:
+  <from>  where to copy from
+  <to>
+  <more>
+
+Options:
+  -v, --verbose                says more
+  -q, --quiet
+  -n, --level <int>
+      --max-size <int>
+      --mode <fast|very-safe>
+      --tags <value>...
+      --ratio <number>
+      --owner <string>         who asked (required)
+  -h, --help                   Shows this help
+

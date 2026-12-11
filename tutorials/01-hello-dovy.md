@@ -79,10 +79,6 @@ help: did you mean `name`?
 
 A bug found while the program runs, such as an index out of range or an integer overflow, stops the program with a message and the line where it happened.
 
-## Try it
-
-Change the program so it greets three people, each with a different number of visits.
-
 Next: [Values and types](02-values-and-types.md).
 
 ---

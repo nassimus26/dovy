@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// XXH64, the 64-bit xxHash that Zstandard frames end with. Arithmetic on
+// `u64` fails past 2^64, so the wrapping sums and products the hash is
+// made of are done here on halves of 32 bits.
+
+// The XXH64 hash of `data` with `seed`.
+pub fun xxh64(data: Bytes, seed: u64 = 0): u64 {
+    let n = data.count
+    var at = 0
+    var h: u64 = 0
+    if n >= 32 {
+        var v1 = add(add(seed, P1), P2)
+        var v2 = add(seed, P2)
+        var v3 = seed
+        var v4 = add(seed, neg(P1))
+        while at + 32 <= n {
+            v1 = round(v1, lane(data, at))
+            v2 = round(v2, lane(data, at + 8))
+            v3 = round(v3, lane(data, at + 16))
+            v4 = round(v4, lane(data, at + 24))
+            at += 32
+        }
+        h = add(add(rotl(v1, 1), rotl(v2, 7)), add(rotl(v3, 12), rotl(v4, 18)))
+        h = merge(h, v1)
+        h = merge(h, v2)
+        h = merge(h, v3)
+        h = merge(h, v4)
+    } else {
+        h = add(seed, P5)
+    }
+    h = add(h, u64(n))
+    while at + 8 <= n {
+        h = h ^ round(0, lane(data, at))
+        h = add(mul(rotl(h, 27), P1), P4)
+        at += 8
+    }
+    if at + 4 <= n {
+        h = h ^ mul(u64(data.readU32(at)), P1)
+        h = add(mul(rotl(h, 23), P2), P3)
+        at += 4
+    }
+    while at < n {
+        h = h ^ mul(u64(data.readU8(at)), P5)
+        h = mul(rotl(h, 11), P1)
+        at += 1
+    }
+    h = h ^ (h >> 33)
+    h = mul(h, P2)
+    h = h ^ (h >> 29)
+    h = mul(h, P3)
+    return h ^ (h >> 32)
+}
+
+const P1: u64 = 0x9E3779B185EBCA87
+const P2: u64 = 0xC2B2AE3D27D4EB4F
+const P3: u64 = 0x165667B19E3779F9
+const P4: u64 = 0x85EBCA77C2B2AE63
+const P5: u64 = 0x27D4EB2F165667C5
+const LOW: u64 = 0xFFFFFFFF
+const ALL: u64 = 0xFFFFFFFFFFFFFFFF
+
+fun lane(data: Bytes, at: Int): u64 = u64(data.readU32(at)) | (u64(data.readU32(at + 4)) << 32)
+
+fun round(acc: u64, input: u64): u64 = mul(rotl(add(acc, mul(input, P2)), 31), P1)
+
+fun merge(acc: u64, v: u64): u64 = add(mul(acc ^ round(0, v), P1), P4)
+
+fun rotl(x: u64, r: u64): u64 = (x << r) | (x >> (64 - r))
+
+// `a + b` modulo 2^64.
+fun add(a: u64, b: u64): u64 {
+    let low = (a & LOW) + (b & LOW)
+    let high = (a >> 32) + (b >> 32) + (low >> 32)
+    return (high << 32) | (low & LOW)
+}
+
+// `-a` modulo 2^64.
+fun neg(a: u64): u64 = add(a ^ ALL, 1)
+
+// `a * b` modulo 2^64.
+fun mul(a: u64, b: u64): u64 {
+    let al = a & LOW
+    let bl = b & LOW
+    let cross = (((a >> 32) * bl) & LOW) + ((al * (b >> 32)) & LOW)
+    return add(al * bl, cross << 32)
+}

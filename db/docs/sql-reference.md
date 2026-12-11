@@ -64,6 +64,10 @@ A view runs its query each time it is read and can be joined, filtered and read 
 
 Not yet: deferrable unique constraints, `alter table ... add/drop column` and column types, updatable views, triggers, stored functions and procedures.
 
+## Live queries
+
+`session.live("select ... from t where ...")` keeps a `select` of one table up to date: its first event is the result at a snapshot, then each commit gives the rows that came into it, changed in it or left it. The filter must be a conjunction of `column = value`, `<=`, `>=`, `between` and `in`; joins, grouping, ordering, limits and locking clauses are refused with 0A000. See [Reactive API](reactive.md).
+
 ## Types
 
 | SQL | Dovy-DB |

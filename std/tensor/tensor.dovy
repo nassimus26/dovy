@@ -1030,10 +1030,97 @@ fun gemm<T: Add + Sub + Mul + Div>(
     // all of `k` and stored once: each element still adds its products in
     // the order of `p`, from zero, so the results are the same as below.
     let rows4 = m - m % 4
+    // Panels of two vectors of columns, outermost, so that a panel of `b`
+    // stays in cache while every block of 4 rows goes over it: eight sums
+    // in flight, enough to hide the latency of the additions.
+    let wide = full - full % (2 * LANES)
+    // Each panel is first copied to one run of memory, so the rows of `b`
+    // it reads, `n` apart, do not compete for the same cache sets.
+    // `k` is taken in blocks of `KC`, so that a panel stays in the
+    // nearest caches; the sums still add their products in the order of
+    // `p`, through `c`.
+    let KC = 256
+    let MC = 64
+    var block = if wide > 0 and rows4 > 0 { repeated(a[ao], MC * (if k < KC { k } else { KC })) } else { List<T>() }
+    let panelSize = if wide > 0 { (if k < KC { k } else { KC }) * wide } else { 0 }
+    var panel = if panelSize > 0 { repeated(b[bo], panelSize) } else { List<T>() }
+    var pk = 0
+    while pk < k and wide > 0 {
+    let kn = if k - pk < KC { k - pk } else { KC }
+    // Rows in blocks of `MC`, so that a block of `a` stays in cache while
+    // every panel goes over it.
+    // Every panel of this block of `k`, each one run of memory.
+    for jp in 0..<wide / (2 * LANES) {
+        for p in 0..<kn {
+            let from = bo + (pk + p) * n + jp * 2 * LANES
+            let to = jp * 2 * LANES * kn + p * 2 * LANES
+            for q in 0..<2 * LANES {
+                panel[to + q] = b[from + q]
+            }
+        }
+    }
+    var ic = 0
+    while ic < rows4 {
+    let mEnd = if rows4 - ic < MC { rows4 } else { ic + MC }
+    // The block of `a`, 4 rows at a time with their values for each `p`
+    // side by side, read in order by the kernel.
+    for r in 0..<(mEnd - ic) / 4 {
+        for p in 0..<kn {
+            for rr in 0..<4 {
+                block[r * kn * 4 + p * 4 + rr] = a[ao + (ic + r * 4 + rr) * k + pk + p]
+            }
+        }
+    }
+    var jw = 0
+    while jw < wide {
+        let pb = jw * kn
+        var r0 = ic
+        while r0 < mEnd {
+            let a0 = (r0 - ic) / 4 * kn * 4
+            var c0: Simd<T, 8> = Simd.load(c, co + r0 * n + jw)
+            var c1: Simd<T, 8> = Simd.load(c, co + (r0 + 1) * n + jw)
+            var c2: Simd<T, 8> = Simd.load(c, co + (r0 + 2) * n + jw)
+            var c3: Simd<T, 8> = Simd.load(c, co + (r0 + 3) * n + jw)
+            var d0: Simd<T, 8> = Simd.load(c, co + r0 * n + jw + LANES)
+            var d1: Simd<T, 8> = Simd.load(c, co + (r0 + 1) * n + jw + LANES)
+            var d2: Simd<T, 8> = Simd.load(c, co + (r0 + 2) * n + jw + LANES)
+            var d3: Simd<T, 8> = Simd.load(c, co + (r0 + 3) * n + jw + LANES)
+            for p in 0..<kn {
+                let bv: Simd<T, 8> = Simd.load(panel, pb + p * 2 * LANES)
+                let bw: Simd<T, 8> = Simd.load(panel, pb + p * 2 * LANES + LANES)
+                let s0: Simd<T, 8> = Simd.splat(block[a0 + p * 4 + 0])
+                let s1: Simd<T, 8> = Simd.splat(block[a0 + p * 4 + 1])
+                let s2: Simd<T, 8> = Simd.splat(block[a0 + p * 4 + 2])
+                let s3: Simd<T, 8> = Simd.splat(block[a0 + p * 4 + 3])
+                c0 = c0 + bv * s0
+                c1 = c1 + bv * s1
+                c2 = c2 + bv * s2
+                c3 = c3 + bv * s3
+                d0 = d0 + bw * s0
+                d1 = d1 + bw * s1
+                d2 = d2 + bw * s2
+                d3 = d3 + bw * s3
+            }
+            c.store(co + r0 * n + jw, c0)
+            c.store(co + (r0 + 1) * n + jw, c1)
+            c.store(co + (r0 + 2) * n + jw, c2)
+            c.store(co + (r0 + 3) * n + jw, c3)
+            c.store(co + r0 * n + jw + LANES, d0)
+            c.store(co + (r0 + 1) * n + jw + LANES, d1)
+            c.store(co + (r0 + 2) * n + jw + LANES, d2)
+            c.store(co + (r0 + 3) * n + jw + LANES, d3)
+            r0 += 4
+        }
+        jw += 2 * LANES
+    }
+    ic += MC
+    }
+    pk += KC
+    }
     var i0 = 0
     while i0 < rows4 {
         let a0 = ao + i0 * k
-        var j = 0
+        var j = wide
         while j < full {
             var c0: Simd<T, 8> = Simd.load(c, co + i0 * n + j)
             var c1: Simd<T, 8> = Simd.load(c, co + (i0 + 1) * n + j)

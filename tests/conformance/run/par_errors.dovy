@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Errors from work run at once in a loop (11.3, 9.3): `parMap` keeps every
+// result (collect all, partial results), `tryParMap` stops at the first
+// error and cancels the rest (fail fast), `raceOk` takes the first success,
+// and `Errors` keeps several errors with their indexes.
+value FetchError(pub id: Int, pub reason: String, pub transient: Bool = false) : Error {
+    pub get message: String = "item $id: $reason"
+    override get isTransient: Bool = transient
+}
+
+shared class Tally() {
+    var started = 0
+    var finished = 0
+
+    pub fun start() {
+        started += 1
+    }
+
+    pub fun finish() {
+        finished += 1
+    }
+
+    pub fun counts(): String = "started $started, finished $finished"
+
+    pub fun startedFewer(than: Int): Bool = started < than
+
+    pub fun done(): Int = finished
+}
+
+fun fetch(id: Int, tally: Tally): Result<String, FetchError> {
+    tally.start()
+    sleep(Duration(1000000 * (id % 4 + 1) * 5))
+    if id % 7 == 3 {
+        return Err(FetchError(id, "not found"))
+    }
+    tally.finish()
+    return Ok("page$id")
+}
+
+fun visit(id: Int, tally: Tally): Result<Unit, FetchError> {
+    let _ = fetch(id, tally)?
+    return Ok(())
+}
+
+fun after(n: Int, result: Result<String, FetchError>): Result<String, FetchError> {
+    sleep(Duration(n * 1000000))
+    return result
+}
+
+fun main() {
+    let ids = [1, 2, 3, 4, 5, 6, 10, 11, 12]
+
+    // Collect all: one result per element, in order.
+    let tally = Tally()
+    let results = ids.parMap(limit = 3) { fetch(it, tally) }
+    print(results.oks())
+    print(results.errs().map { it.message })
+    match results.allOk() {
+        Ok(pages) -> print(pages)
+        Err(errors) -> {
+            print(errors.message)
+            print(errors.indexes)
+            print(errors.cause?.message ?? "none")
+        }
+    }
+    print(tally.counts())
+
+    // Fail fast: the first error ends the loop; the rest are cancelled.
+    let quick = Tally()
+    let stopped = ids.tryParMap(limit = 2) { fetch(it, quick) }
+    match stopped {
+        Ok(pages) -> print(pages)
+        Err(e) -> print("stopped: ${e.message}")
+    }
+    print("started fewer than all: ${quick.startedFewer(ids.count)}")
+
+    // No error: the values in order.
+    let fine = Tally()
+    print([1, 2, 4, 5].tryParMap { fetch(it, fine) })
+    print(List<Int>().tryParMap { fetch(it, fine) })
+
+    // Each element run for its effect; the first error is the result.
+    let each = Tally()
+    print([1, 2, 4].tryParEach { x -> visit(x, each) })
+    print([1, 3, 4].tryParEach { x -> visit(x, each) })
+    let seen = Tally()
+    [1, 2, 3, 4].parEach(limit = 2) { x -> seen.finish() }
+    print("parEach ran ${seen.done()}")
+
+    // The first success wins; the slower ones are cancelled.
+    let first = raceOk<String, FetchError>([
+        { -> after(40, Ok("mirror")) },
+        { -> after(5, Err(FetchError(1, "down", true))) },
+        { -> after(10, Ok("primary")) },
+    ])
+    print(first)
+    let none = raceOk<String, FetchError>([
+        { -> after(10, Err(FetchError(1, "down", true))) },
+        { -> after(0, Err(FetchError(2, "refused", true))) },
+    ])
+    match none {
+        Ok(v) -> print(v)
+        Err(errors) -> {
+            print(errors.message)
+            print(errors.indexes)
+            print("transient: ${errors.isTransient}")
+        }
+    }
+
+    // A bug in one element still fails the whole call.
+    let f = catchFailure { [1, 2, 3].tryParMap<Int, Int, FetchError> { x -> if x == 2 { fail("bug at $x") } else { Ok(x) } } }
+    match f {
+        Ok(v) -> print(v)
+        Err(e) -> print("failed: ${e.message}")
+    }
+}

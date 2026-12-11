@@ -99,6 +99,23 @@ let pretty = json.encode(order, pretty = true)
 - Encoders and decoders are generated per type and stream: a large array is read element by element, never through an intermediate tree.
 - Status: the `json` package is implemented: `json.encode` (with `pretty`), `json.decode<T>`, `json.parse`, `json.fromJson`, `json.toJson` and `JsonValue`, for numbers, `Bool`, `String`, `Char`, nullable types, `List`, `Set`, `Map`, values and classes, one-field values and enums without fields, with `@Name`, `@Skip`, `@Naming` and `@Strict`. Not yet: `@Flatten`, `@Tagged` and enum variants with fields, `Instant`, `Duration`, `Decimal` and bytes, validation while decoding (24.1), and streaming: a document is parsed into a `JsonValue` first. The `toml`, `yaml`, `csv` and `xml` packages are implemented too, each with `parse`, `decode<T>` and `encode`: TOML and YAML read into a `JsonValue` and decode through the same reflective reader, so a type reads alike in all three; CSV reads and writes a `List<T>` with a header row (`separator` chooses the separator); XML reads into `XmlElement`s, writes a field as an element of its name and reads it from an element or an attribute. Not yet in YAML: anchors, aliases, tags and several documents; in TOML, dates and times are read as strings.
 
+### Partial updates
+
+`json.Partial<T>` is a request body that changes only part of a `T`. It reads any JSON: an object is a JSON Merge Patch (RFC 7396), where each member replaces the field it names, `null` removes an optional field and a nested object is merged member by member; an array is a JSON Patch (RFC 6902), whose `add`, `remove`, `replace`, `move`, `copy` and `test` operations address fields and elements by JSON Pointers (RFC 6901).
+
+```kotlin dovy
+@Patch("/{id}")
+fun edit(id: Int, @Body changes: Partial<Todo>): Result<Todo> = sql.patch(todos, id, changes)
+```
+
+- `json.applyPatch(x, p)` writes `x` as JSON, applies the patch and reads a `T` back, checking the constraints of 24.1. A patch can never leave a value that a whole body would have been refused for. A JSON Patch applies all of its operations or none, and a failed `test` refuses the patch.
+- `data.patch(repo, id, p)` (also `sql.patch`) reads the row, applies the patch, checks it and updates the row. A patch that names the `@Id` field is refused.
+- `p.fields()` lists the top-level fields a patch may change, for authorization checks before it is applied. `json.mergePatch`, `json.jsonPatch` and `json.pointer` work on `JsonValue` trees directly.
+- OpenAPI (24.5) describes a `Partial<T>` body under `application/merge-patch+json` (the schema of `T` with every field optional) and `application/json-patch+json` (an array of operations).
+- The type is `Partial`, not `Patch`, because `@Patch` already names the route annotation.
+
+Status: implemented as described (`run/json_patch.dovy` runs the examples of both RFCs; `run/patch_routes.dovy` serves a `@Patch` route, its OpenAPI and a repository row). Not yet: patches of formats other than JSON, and a typed builder of patches for clients.
+
 ## 24.3 Configuration
 
 ```kotlin dovy

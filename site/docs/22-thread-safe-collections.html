@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thread-safe collections · Dovy documentation</title>
+<meta name="description" content="The plain collections (List, Map, Set and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot. That is enough for most programs, and it is why a data race cannot compile. When many fibers must change one collection at the same time, the sync pack…">
+<link rel="canonical" href="https://dovy.cc/docs/22-thread-safe-collections.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Thread-safe collections">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Thread-safe collections · Dovy documentation">
+<meta property="og:description" content="The plain collections (List, Map, Set and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot. That is enough for most programs, and it is why a data race cannot compile. When many fibers must change one collection at the same time, the sync pack…">
+<meta property="og:url" content="https://dovy.cc/docs/22-thread-safe-collections.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Thread-safe collections",
+  "description": "The plain collections (List, Map, Set and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot. That is enough for most programs, and it is why a data race cannot compile. When many fibers must change one collection at the same time, the sync pack…",
+  "url": "https://dovy.cc/docs/22-thread-safe-collections.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Thread-safe collections", "item": "https://dovy.cc/docs/22-thread-safe-collections.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="21-producer-consumer.html">Producers and consumers</a></li>
+<li><a href="22-thread-safe-collections.html" aria-current="page">Thread-safe collections</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Thread-safe collections</h1>
+<p class="hero-lead">The plain collections (<code>List</code>, <code>Map</code>, <code>Set</code> and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot. That is enough for most programs, and it is why a data race cannot compile. When many fibers must change <strong>one</strong> collection at the same time, the <code>sync</code> package has thread-safe collections: shared objects that any number of fibers and threads change at once, without a lock around them.</p>
+</header>
+<p>This page explains when to use them, what each one guarantees, what it costs, and how to use it, with complete programs. Every program on this page is part of the compiler's test suite and prints what is shown under it. The full algorithms are in <a href="https://github.com/nassimus26/dovy/blob/main/spec/28-collections-and-streams.md#284-thread-safe-collections">chapter 28.4 of the specification</a>.</p>
+<h2 id="do-you-need-one">Do you need one?</h2>
+<div class="table"><table>
+<tr><th>Situation</th><th>Use</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td>One fiber builds a result, others read it afterwards</td><td>A plain collection: pass it, or return it from a task</td></tr>
+<tr><td>A few fields that change together under one rule</td><td>A <code>shared class</code> holding plain collections: its methods hold its lock</td></tr>
+<tr><td>A map or set that many fibers read and write all the time (caches, sessions, indexes)</td><td><code>ConcurrentMap</code>, <code>ConcurrentSet</code></td></tr>
+<tr><td>The same, kept in key order, with range queries</td><td><code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code></td></tr>
+<tr><td>Read on every request, changed rarely (listeners, routing tables, feature flags)</td><td><code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code>, <code>SeqLock</code></td></tr>
+<tr><td>A queue between producers and consumers that wait</td><td><code>Channel</code> (see <a href="21-producer-consumer.html">Producers and consumers</a>)</td></tr>
+<tr><td>A queue that never makes anyone wait</td><td><code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentDeque</code>, <code>ConcurrentPriorityQueue</code>, <code>WorkStealingDeque</code></td></tr>
+<tr><td>Counters, flags, maxima, a reference swapped whole</td><td><code>Counter</code>, <code>Atomic&lt;T&gt;</code>, <code>AtomicArray&lt;T&gt;</code></td></tr>
+</table></div>
+<p>A <code>shared class</code> is simpler to reason about when several fields must change together, because one method sees and changes all of them atomically. A thread-safe collection is faster when many fibers touch different keys, because they do not wait for each other.</p>
+<h2 id="guarantees-shared-by-the-whole-family">Guarantees shared by the whole family</h2>
+<ul>
+<li><strong>Each operation is atomic.</strong> <code>get</code>, <code>put</code>, <code>remove</code>, <code>push</code>, <code>pop</code> and <code>compareAndSet</code> take effect at one instant. The compound operations on one key, <code>getOrPut</code>, <code>putIfAbsent</code>, <code>compute</code> and <code>merge</code>, are atomic too: two fibers merging into the same key both count.</li>
+<li><strong>Sequences of operations are not.</strong> <code>if map.get(k) == null { map.set(k, v) }</code> can lose a race; <code>putIfAbsent(k, v)</code> cannot. Use the compound operation, or a <code>shared class</code> method.</li>
+<li><strong>Readers never wait.</strong> Reading takes no lock: <code>get</code> on a map, <code>read</code> on a <code>SeqLock</code>, iterating a copy-on-write list.</li>
+<li><strong>Iteration is weakly consistent.</strong> It never fails and never blocks writers. It sees every element present for the whole iteration once, and may or may not see changes made during it. <code>snapshot()</code> gives a plain collection when you need an exact picture.</li>
+<li><strong>Memory is reclaimed safely.</strong> Removed nodes are freed through epoch-based reclamation in the runtime, so a reader never touches freed memory.</li>
+<li><strong>Elements must be shareable</strong>: values, strings, numbers, immutable data, or <code>shared class</code> instances. The compiler rejects a plain <code>class</code> instance.</li>
+<li><strong>The functions given to <code>getOrPut</code>, <code>compute</code> and <code>merge</code> run at most once per call</strong>, while that key's bin is held. Keep them short: other writers of the same bin wait for them.</li>
+</ul>
+<p>The progress terms used below:</p>
+<div class="table"><table>
+<tr><th>Term</th><th>Meaning</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td>Wait-free</td><td>Every call finishes in a bounded number of its own steps, whatever the other fibers do</td></tr>
+<tr><td>Lock-free</td><td>Some call always finishes; a call retries only because another one succeeded. No lock is taken, so a fiber descheduled in the middle holds nobody up</td></tr>
+<tr><td>Optimistic</td><td>A read takes no lock and retries if a write overlapped it</td></tr>
+<tr><td>Fine-grained locking</td><td>A short internal lock on one small part (one bin of a map), never taken by readers</td></tr>
+</table></div>
+<h2 id="concurrent-maps-and-sets">Concurrent maps and sets</h2>
+<p><code>ConcurrentMap&lt;K, V&gt;</code> is a hash table of bins. Reads take no lock and write nothing to shared memory. An empty bin is filled with one compare-and-swap; a non-empty bin is changed under that bin's own lock, so writers of different keys rarely meet. <code>ConcurrentSet&lt;T&gt;</code> is the same table without values.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentMap, ConcurrentSet, Counter}
+
+fun main() {
+    let lines = [
+        "the cat sat on the mat",
+        "the dog sat on the log",
+        "a cat and a dog",
+        "the end",
+    ]
+    let counts = ConcurrentMap&lt;String, Int&gt;()
+    let seen = ConcurrentSet&lt;String&gt;()
+    let words = Counter()
+    // Each line on its own fiber; all of them write the same map.
+    let done = lines.parMap { line -&gt;
+        for w in line.split(" ") {
+            _ = counts.merge(w, 1) { a, b -&gt; a + b }
+            _ = seen.add(w)
+            words.increment()
+        }
+        line.split(" ").count
+    }
+    print("words ${words.sum()} ${done}")
+    print("distinct ${seen.count}")
+    print("the ${counts.get("the") ?? 0}, cat ${counts.get("cat") ?? 0}")
+    let top = counts.snapshot().entries.sortedBy { it.0 }.sortedBy { -it.1 }.take(4)
+    print(top)
+    // getOrPut runs `make` at most once per key, even when fibers race.
+    let made = Counter()
+    let cache = ConcurrentMap&lt;Int, String&gt;()
+    let all = [1, 2, 1, 2, 1, 3].parMap { k -&gt;
+        cache.getOrPut(k) {
+            made.increment()
+            "value $k"
+        }
+    }
+    print("${all} made ${made.sum()}")
+    _ = cache.compute(3) { old -&gt; null }
+    print("${cache.containsKey(3)} ${cache.count}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+words 19 [6, 6, 5, 2]
+distinct 10
+the 5, cat 2
+[(the, 5), (a, 2), (cat, 2), (dog, 2)]
+[value 1, value 2, value 1, value 2, value 1, value 3] made 3
+false 2</div></div>
+<div class="table"><table>
+<tr><th><code>ConcurrentMap&lt;K, V&gt;</code></th><th>Does</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>get(k)</code>, <code>getOrDefault(k, d)</code>, <code>containsKey(k)</code></td><td>Read, lock-free</td></tr>
+<tr><td><code>set(k, v)</code>, <code>put(k, v)</code></td><td>Store; <code>put</code> gives the previous value</td></tr>
+<tr><td><code>putIfAbsent(k, v)</code></td><td>Store only when absent; gives the value that was there, or <code>null</code></td></tr>
+<tr><td><code>getOrPut(k) { make }</code></td><td>The value, or <code>make()</code> stored and returned; two fibers asking for the same key get the same value</td></tr>
+<tr><td><code>merge(k, v) { old, new -&gt; }</code></td><td><code>v</code> when absent, otherwise the combination; gives the value stored</td></tr>
+<tr><td><code>compute(k) { old -&gt; new }</code></td><td>Replaces the value; a <code>null</code> result removes the key</td></tr>
+<tr><td><code>replace(k, v)</code>, <code>remove(k)</code>, <code>removeIf { k, v -&gt; }</code></td><td>Change or remove; <code>removeIf</code> is atomic per entry, not as a whole</td></tr>
+<tr><td><code>count</code>, <code>isEmpty</code></td><td>Exact when no change is in progress</td></tr>
+<tr><td><code>snapshot()</code>, <code>keys</code>, <code>values</code>, <code>entries</code>, <code>for (k, v) in map</code></td><td>A plain copy, or weakly consistent iteration</td></tr>
+</table></div>
+<p><code>ConcurrentSet&lt;T&gt;</code> has <code>add</code> (gives <code>true</code> when the element was new), <code>remove</code>, <code>contains</code>, <code>count</code>, <code>snapshot()</code> and iteration.</p>
+<p><strong>Costs.</strong> O(1) on average for every operation. Throughput grows with the number of cores as long as fibers touch different keys; a single hot key serializes its writers on its bin. <code>count</code> reads a striped counter, O(number of cores).</p>
+<h2 id="sorted-maps-and-sets-and-the-priority-queue">Sorted maps and sets, and the priority queue</h2>
+<p><code>ConcurrentSortedMap&lt;K, V&gt;</code> and <code>ConcurrentSortedSet&lt;T&gt;</code> are lock-free skip lists, in key order, with the navigation of <code>SortedMap</code>: <code>first</code>, <code>last</code>, <code>floor</code>, <code>ceiling</code>, <code>lower</code>, <code>higher</code>, <code>pollFirst</code>, <code>pollLast</code> and <code>range(start, end)</code> (start included, end excluded). <code>ConcurrentPriorityQueue&lt;T&gt;</code> is built on the same skip list, ordered by the element type's <code>Ord</code>, smallest first, and equal elements leave in the order they came.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentSortedMap, ConcurrentPriorityQueue, CopyOnWriteList, ConcurrentDeque}
+
+value Job(priority: Int, name: String) : Ord {
+    override fun compare(other: Job): Int = priority.compare(other.priority)
+}
+
+fun main() {
+    // Prices by time, written from several fibers, read in order.
+    let prices = ConcurrentSortedMap&lt;Int, Int&gt;()
+    let feeds = [0, 1, 2]
+    _ = feeds.parMap { f -&gt;
+        for i in 0..&lt;4 {
+            prices.set(i * 3 + f, 100 + i * 3 + f)
+        }
+        f
+    }
+    print("${prices.count} first ${prices.first} last ${prices.lastKey}")
+    print("floor(7) ${prices.floor(7)} higher(7) ${prices.higher(7)}")
+    print("range ${prices.range(3, 6)}")
+    print("oldest ${prices.pollFirst()} then ${prices.firstKey}")
+
+    // Smallest first; equal priorities leave in the order they came.
+    let jobs = ConcurrentPriorityQueue&lt;Job&gt;()
+    jobs.push(Job(3, "report"))
+    jobs.push(Job(1, "alert"))
+    jobs.push(Job(2, "email"))
+    jobs.push(Job(1, "page"))
+    var order: List&lt;String&gt; = []
+    while true {
+        let j = jobs.pop() ?? break
+        order.add(j.name)
+    }
+    print(order)
+
+    // Listeners: read on every event, changed rarely.
+    let listeners = CopyOnWriteList&lt;String&gt;()
+    listeners.add("log")
+    listeners.add("metrics")
+    for l in listeners {
+        listeners.add("audit")
+        print("notify $l")
+    }
+    print(listeners.snapshot())
+
+    let deque = ConcurrentDeque&lt;Int&gt;()
+    deque.addLast(2)
+    deque.addFirst(1)
+    deque.addLast(3)
+    print("${deque.removeFirst()} ${deque.removeLast()} ${deque.snapshot()}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+12 first (0, 100) last 11
+floor(7) (7, 107) higher(7) (8, 108)
+range [3: 103, 4: 104, 5: 105]
+oldest (0, 100) then 1
+[alert, page, email, report]
+notify log
+notify metrics
+[log, metrics, audit, audit]
+1 3 [2]</div></div>
+<p><code>CopyOnWriteList</code> iterates a snapshot: the loop above added two elements while it ran, and saw neither. That is what makes it safe for listener lists, where a listener may register another while being notified.</p>
+<p><strong>Costs.</strong> Sorted collections: O(log n) expected for every operation, lock-free, iteration in key order. Copy-on-write collections: reads and iteration are wait-free and O(1) per element; every write copies the whole collection, O(n), and writers take turns. Use them only when reads far outnumber writes. <code>ConcurrentDeque</code>: O(1) at both ends, lock-free.</p>
+<h2 id="atomics-counters-and-the-sequence-lock">Atomics, counters and the sequence lock</h2>
+<div class="table"><table>
+<tr><th>Type</th><th>For</th><th>Operations</th></tr>
+<tr><td>---|---|---</td></tr>
+<tr><td><code>Counter</code></td><td>Totals that many fibers add to: requests, bytes, errors</td><td><code>add</code>, <code>increment</code>, <code>decrement</code>, <code>sum</code>, <code>reset</code>; <code>add</code> is wait-free on a stripe per core, <code>sum</code> reads the stripes</td></tr>
+<tr><td><code>Atomic&lt;T&gt;</code></td><td>One value read and replaced as a whole: a flag, a maximum, a configuration</td><td><code>load</code>, <code>store</code>, <code>swap</code>, <code>update { }</code>, <code>getAndUpdate { }</code>; <code>compareAndSet</code> for <code>Eq</code> types; <code>add</code>, <code>sub</code>, <code>increment</code>, <code>decrement</code>, <code>getAndAdd</code>, <code>max</code>, <code>min</code> for <code>Int</code></td></tr>
+<tr><td><code>AtomicArray&lt;T&gt;</code></td><td>A fixed number of slots updated independently: histogram buckets, per-shard state</td><td><code>load(i)</code>, <code>store(i, v)</code>, <code>swap(i, v)</code>, <code>update(i) { }</code>, <code>snapshot()</code>, <code>count</code></td></tr>
+<tr><td><code>SeqLock&lt;T&gt;</code></td><td>A small value read on every request and written rarely: a routing table, an index header</td><td><code>read</code> (a copy, never torn, never waits), <code>write</code>, <code>update { }</code>, <code>version</code></td></tr>
+</table></div>
+<p>The <code>Int</code> helpers of <code>Atomic</code> and <code>compareAndSet</code> are extension functions: import them with <code>import sync.*</code>.</p>
+<p><code>WorkStealingDeque&lt;T&gt;</code> belongs here too: it is the structure the scheduler itself uses for fork-join work. Its owner pushes and pops at the bottom (last in, first out, which keeps the owner's data hot in cache), and other fibers <code>steal</code> from the top (first in, first out, which takes the oldest, usually largest, piece of work).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.*
+
+value Route(version: Int, target: String)
+
+fun main() {
+    let requests = Counter()
+    let peak = Atomic&lt;Int&gt;(0)
+    let inFlight = Atomic&lt;Int&gt;(0)
+    let buckets = AtomicArray&lt;Int&gt;(4, 0)
+    var ids: List&lt;Int&gt; = []
+    for i in 0..&lt;400 {
+        ids.add(i)
+    }
+    _ = ids.parMap(limit = 8) { i -&gt;
+        let now = inFlight.increment()
+        _ = peak.max(now)
+        requests.increment()
+        _ = buckets.update(i % 4) { it + 1 }
+        _ = inFlight.decrement()
+        i
+    }
+    print("requests ${requests.sum()} in flight ${inFlight.load()}")
+    print("peak at most 8: ${peak.load() &lt;= 8}")
+    print("buckets ${buckets.snapshot()}")
+    print("cas ${peak.compareAndSet(-1, 0)} swap ${inFlight.swap(5)} now ${inFlight.load()}")
+
+    // Many readers, a rare writer: a read never waits and never sees half a write.
+    let route = SeqLock&lt;Route&gt;(Route(1, "blue"))
+    let reader = async {
+        var reads = 0
+        for i in 0..&lt;1000 {
+            let r = route.read()
+            if r.target == "blue" or r.target == "green" {
+                reads += 1
+            }
+        }
+        reads
+    }
+    _ = route.update { r -&gt; Route(r.version + 1, "green") }
+    print("reads ${await reader} route ${route.read()} version ${route.version}")
+
+    // One owner pushes and pops at the bottom; thieves steal from the top.
+    let work = WorkStealingDeque&lt;Int&gt;()
+    for i in 1..6 {
+        work.push(i)
+    }
+    let thief = async {
+        var stolen: List&lt;Int&gt; = []
+        for k in 0..&lt;2 {
+            let x = work.steal() ?? break
+            stolen.add(x)
+        }
+        stolen
+    }
+    let stolen = await thief
+    print("stolen $stolen, owner pops ${work.pop()} ${work.pop()}, left ${work.count}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+requests 400 in flight 0
+peak at most 8: true
+buckets [100, 100, 100, 100]
+cas false swap 0 now 5
+reads 1000 route Route(version=2, target=green) version 1
+stolen [1, 2], owner pops 6 5, left 2</div></div>
+<p><code>update { }</code> retries its function until its compare-and-swap succeeds, so the function must compute the new value and do nothing else. A <code>Counter</code> is much cheaper than an <code>Atomic&lt;Int&gt;</code> when many fibers add at once, because each core adds to its own stripe; an <code>Atomic&lt;Int&gt;</code> is the right choice when you need the exact value after every change (as for the <code>inFlight</code> gauge above).</p>
+<h2 id="pitfalls">Pitfalls</h2>
+<ul>
+<li><strong>Check-then-act.</strong> Two calls are two atomic steps, not one. Use <code>putIfAbsent</code>, <code>getOrPut</code>, <code>merge</code>, <code>compute</code> or <code>compareAndSet</code>, which decide and change in one step.</li>
+<li><strong>Slow functions inside <code>getOrPut</code> and <code>compute</code>.</strong> They run while the key's bin is held, so writers of that bin wait. Compute expensive values before, then <code>putIfAbsent</code>.</li>
+<li><strong>Changing the map from inside its own <code>compute</code>, <code>merge</code> or <code>getOrPut</code>.</strong> Reading it there is fine, but a change made to the same key from inside the function is overwritten by the function's result when it returns. Compute what you need first, then make one change.</li>
+<li><strong>Copy-on-write for write-heavy data.</strong> Every write copies the whole list. A list of a thousand elements written on every request is a thousand copies per request.</li>
+<li><strong>Polling an empty queue.</strong> The <code>sync</code> queues never park, so a consumer that loops on <code>pop</code> burns a core. Use a <code>Channel</code> when consumers should wait (<a href="21-producer-consumer.html">Producers and consumers</a>).</li>
+<li><strong>Counting with <code>count</code>.</strong> It is exact only when nothing changes. For totals that must add up, count with a <code>Counter</code> as items go in and out.</li>
+<li><strong>Printing in tests.</strong> Iteration order of <code>ConcurrentMap</code> and <code>ConcurrentSet</code> is unspecified: sort a snapshot before printing, as the examples do.</li>
+</ul>
+<h2 id="javas-types-in-dovy">Java's types in Dovy</h2>
+<div class="table"><table>
+<tr><th>Java</th><th>Dovy</th></tr>
+<tr><td>---|---</td></tr>
+<tr><td><code>ConcurrentHashMap</code></td><td><code>ConcurrentMap</code> (<code>merge</code>, <code>compute</code>, <code>computeIfAbsent</code> as <code>getOrPut</code>)</td></tr>
+<tr><td><code>ConcurrentHashMap.newKeySet()</code></td><td><code>ConcurrentSet</code></td></tr>
+<tr><td><code>ConcurrentSkipListMap</code>, <code>ConcurrentSkipListSet</code></td><td><code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code></td></tr>
+<tr><td><code>CopyOnWriteArrayList</code>, <code>CopyOnWriteArraySet</code></td><td><code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code></td></tr>
+<tr><td><code>ConcurrentLinkedQueue</code>, <code>ConcurrentLinkedDeque</code></td><td><code>ConcurrentQueue</code>, <code>ConcurrentDeque</code></td></tr>
+<tr><td><code>PriorityBlockingQueue</code></td><td><code>ConcurrentPriorityQueue</code> (non-blocking)</td></tr>
+<tr><td><code>ArrayBlockingQueue</code>, <code>LinkedBlockingQueue</code>, <code>SynchronousQueue</code></td><td><code>Channel</code></td></tr>
+<tr><td><code>AtomicInteger</code>, <code>AtomicLong</code>, <code>AtomicReference</code>, <code>AtomicBoolean</code></td><td><code>Atomic&lt;T&gt;</code></td></tr>
+<tr><td><code>AtomicIntegerArray</code>, <code>AtomicReferenceArray</code></td><td><code>AtomicArray&lt;T&gt;</code></td></tr>
+<tr><td><code>LongAdder</code></td><td><code>Counter</code></td></tr>
+<tr><td><code>StampedLock</code> optimistic reads</td><td><code>SeqLock&lt;T&gt;</code></td></tr>
+<tr><td><code>Collections.synchronizedMap(...)</code></td><td>A <code>shared class</code> with a <code>Map</code> field</td></tr>
+</table></div>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="21-producer-consumer.html"><small>Previous</small>Producers and consumers</a><a class="next" href="10-web-services.html"><small>Next</small>Web services and HTTP</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#do-you-need-one">Do you need one?</a></li>
+<li><a href="#guarantees-shared-by-the-whole-family">Guarantees shared by the whole family</a></li>
+<li><a href="#concurrent-maps-and-sets">Concurrent maps and sets</a></li>
+<li><a href="#sorted-maps-and-sets-and-the-priority-queue">Sorted maps and sets, and the priority queue</a></li>
+<li><a href="#atomics-counters-and-the-sequence-lock">Atomics, counters and the sequence lock</a></li>
+<li><a href="#pitfalls">Pitfalls</a></li>
+<li><a href="#javas-types-in-dovy">Java's types in Dovy</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

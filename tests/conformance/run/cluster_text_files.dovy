@@ -53,6 +53,13 @@ fun main() {
         .collect()
     print((counts.ok() ?? []).sorted())
 
+    // The lines go through the exchange a line at a time.
+    let byLine = a.textFiles(files, chunk = 1).flatMap { it.split(" ") }.filter { not it.startsWith("n") }
+        .groupBy { it }
+        .map { g -> "${g.key}=${g.items.count}" }
+        .collect()
+    print((byLine.ok() ?? []).sorted())
+
     // A file that is not there fails the job.
     let missing = a.textFiles([FileAt(a.node, "nothing.txt")])
     match missing.collect() {
