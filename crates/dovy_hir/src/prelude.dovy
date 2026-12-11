@@ -161,6 +161,9 @@ pub value List<T>() : MutableIndexed<T> {
     /// unsigned little-endian number, big-endian for a negative `size`.
     pub fun __readBytes(at: Int, size: Int): Int = intrinsic()
 
+    /// On a `List<u8>`: its CRC-32C, continuing from `seed`.
+    pub fun __crc32c(seed: Int): Int = intrinsic()
+
     /// For a list of `Int` as long as `keys`: the places of the keys in
     /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
     pub mut fun __orderByStrings(keys: List<String>): Unit = intrinsic()
@@ -5030,6 +5033,10 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
     /// Whether the bytes begin with `prefix`.
     /// -1, 0 or 1 as these bytes come before, with or after `other`, byte
     /// by byte, a shorter run before a longer one it starts.
+    /// The CRC-32C (Castagnoli) checksum of these bytes, continuing from
+    /// `seed`, the checksum of the bytes before them (0 to start).
+    pub fun crc32c(seed: Int = 0): Int = data.__crc32c(seed)
+
     override fun compare(other: Bytes): Int = data.__compareBytes(other.data)
 
     pub fun startsWith(prefix: Bytes): Bool {
