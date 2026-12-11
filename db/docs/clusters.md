@@ -1,0 +1,69 @@
+# Clusters
+
+A Dovy-DB cluster keeps one database on several nodes. Its keys are cut into ranges. Each range is replicated by its own Raft group on as many nodes as its replication factor asks, and transactions are serializable across ranges and nodes. The design and its reasons are in [Replication](replication.md); this part is about running one.
+
+## Starting nodes
+
+Every node runs the same program. It joins the cluster runtime (chapter 29 of the specification), then opens its copy with the same peers and the same first layout:
+
+```kotlin dovy
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import dovydb_cluster.{ClusterDatabase, Layout}
+
+let on = cluster.join(ClusterConfig(name = "db-1", seeds = ["10.0.0.1:7700"]))?
+let peers = [RaftPeer(1, node1), RaftPeer(2, node2), RaftPeer(3, node3)]
+// Four ranges, cut at "k", "k2" and "t", each on 3 of the nodes.
+let layout = Layout.spread(["k".bytes(), "k2".bytes(), "t".bytes()], [1, 2, 3], factor = 3)
+let db = ClusterDatabase.start("/var/lib/dovydb", on, 1, peers, layout)?
+```
+
+- **`Layout.spread(splits, nodes, factor)`** cuts the key space at `splits` and places each range on `factor` nodes, starting each range one node further along so the copies spread evenly. With as many nodes as the factor, every node holds everything: the full-copy case of [Replication](replication.md).
+- **The first layout matters only once.** After the first start, each node reads its ranges from its own logs, and the layout others learn comes from the ranges' agreed entries (splits, moves, replica changes), newest generation first.
+- **A node with no ranges is a gateway.** It takes transactions and SQL sessions and sends each read and each commit to the ranges' leaders.
+
+`start` also takes the knobs for log compaction (`keepEntries`, `compactEvery`), for automatic splits (`splitAbove` rows, `splitLoad` requests a second, looked at every `splitEvery`), for intent resolution (`resolveAfter`) and for the time a commit waits for a majority (`commitTimeout`).
+
+## Transactions and SQL
+
+`db.begin()` gives a `ClusterTransaction` with `get`, `scan`, `put`, `delete`, `commit` and `rollback`. `db.transact { t -> ... }` runs a body and retries it on `40001`. Every cluster transaction is serializable:
+
+- Reads go to the range's leader. The leader answers under its lease, or after a round a majority acknowledged, and only once it has applied every commit made before the read.
+- A commit in one range is one Raft entry. Across ranges it is a two-phase commit: prepares to every range, then decisions, with the first written range as the anchor that holds the outcome.
+- A transaction that cannot commit because another got in the way fails with `40001`. Cluster transactions never wait on locks: `for update` and table locks are accepted and change nothing, because commit-time validation already gives the same guarantee.
+
+SQL runs on a cluster unchanged: `Session(db)` takes any `Store`, and `PgServer.start(db, ...)` serves the PostgreSQL wire protocol from any node. Aggregates are folded on the range leaders where the rows are, and joins push the key sets of one side down to the other's ranges, then join by hash on the node that asked.
+
+## Growing, shrinking and balancing
+
+| Call | What it does |
+|---|---|
+| `db.addNode(peer)` | Makes a new node known to this one; ranges can then be placed on it |
+| `db.rebalance(by = Balance.Size)` | Moves ranges from the fullest nodes to the emptiest, by bytes (`Balance.Size`), by requests served (`Balance.Load`) or by count (`Balance.Ranges`); gives the number of moves |
+| `db.drain(node)` | Marks the node as leaving and moves every range off it; ranges are never placed on a leaving node |
+| `db.move(range, from, to)` | Moves one replica: the new node copies the range from its leader, then joins its group by joint consensus |
+| `db.addReplica(range, to)`, `db.removeReplica(range, from)` | Changes one range's replicas |
+| `db.replicate(start, end, factor)` | Sets the replication factor of a span of keys; SQL `alter table t set replicas = 5` does this for a table |
+| `db.split(range, at)` | Splits a range at a key; the halves keep their rows and their versions |
+| `db.stats(range)` | Rows, bytes and recent load of a range, from its leader |
+
+A node told about a split or a move after a client used the old layout answers `MOVED`. The client learns the new layout and the transaction fails with `40001`, so `transact` runs it again.
+
+## Failures
+
+- **A replica's node is lost.** Its ranges keep a majority as long as fewer than half of each range's replicas are gone. A range that lost its leader elects another within an election timeout. Clients follow the new leader by the hints in each answer.
+- **A coordinator is lost between prepare and decision.** The prepared ranges keep its intents. After `resolveAfter`, each range's leader looks up the outcome on the anchor. If the anchor has no decision yet, the leader aborts the transaction there first, so the outcome is decided exactly once.
+- **No majority answers in time.** A commit fails with `08007`: its outcome is unknown, and it may still apply. A leader cut off from the others stops answering reads when its lease ends.
+- **A replica falls behind the trimmed log.** The leader sends a snapshot marker, and the replica copies the range from it.
+- **A node restarts.** It reopens its Raft logs and its engine, skips the entries it had applied, and catches up. A node that comes back under a new address joins as a new member.
+
+These cases are tested on real clusters over loopback, with partitions and crashes injected, and over the simulated network and disks of chapter 29.11 ([What is guaranteed and tested](replication.md#what-is-guaranteed-and-tested)).
+
+## Upgrades
+
+Each binary carries its cluster manifest: the entry points, remote methods and value shapes it speaks. A node refuses a call that its build cannot read as `Incompatible`, instead of misreading it. A rolling upgrade therefore works between builds whose manifests agree. Translating between builds that disagree (field ids, 29.8) comes later.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-DB's documentation.
