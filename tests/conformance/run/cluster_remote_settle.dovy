@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The life of a remote cancellation (chapter 29.4): closing a scope waits
+// until each of its remote tasks is settled. When the task's node answers,
+// the scope ends once that node says the task stopped; when the node is
+// cut off, the scope waits for the task's lease to run out, by which time
+// the node has stopped the task on its own. Run as a deterministic
+// simulation, so the waits are exact and take no real time.
+import cluster
+import cluster.{ClusterConfig, Simulation}
+import fs
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun ticks(sim: Simulation, i: Int): String = sim.run(i) { fs.readText("ticks").ok() ?? "" }
+
+fun main() {
+    deterministic<Unit> {
+        let config = ClusterConfig(leaseTtl = 4s)
+        let sim = cluster.simulate(nodes = 2, config = config).ok() ?? fail("start")
+        var tries = 0
+        while not converged(sim, 2) and tries < 400 {
+            sleep(Duration(50000000))
+            tries += 1
+        }
+        let a = sim.at(0) ?? fail("a")
+        let b = sim.at(1) ?? fail("b")
+
+        // Acknowledged: b stops the task and says so.
+        let work = TaskScope()
+        work.within {
+            a.spawn(b.node) {
+                var n = 0
+                while true {
+                    fs.writeText("ticks", "$n").ok() ?? fail("write")
+                    sleep(Duration(20000000))
+                    n += 1
+                }
+            }
+        }
+        sleep(1s)
+        print("running on b: ${b.remoteTasks()}")
+        var start = __monotonicNanos()
+        work.close()
+        print("stopped once the scope closed: ${b.remoteTasks() == 0}")
+        print("settled in under a second: ${__monotonicNanos() - start < 1_000_000_000}")
+        let after = ticks(sim, 1)
+        sleep(1s)
+        print("no tick since: ${ticks(sim, 1) == after}")
+
+        // Leases are renewed while the caller waits: a task outlives them.
+        let long = TaskScope()
+        long.within {
+            a.spawn(b.node) {
+                while true {
+                    sleep(Duration(100000000))
+                }
+            }
+        }
+        sleep(10s)
+        print("still running after 10 s: ${b.remoteTasks() == 1}")
+
+        // Lease expired: b is cut off, so the scope waits out the lease,
+        // and b has stopped the task by then.
+        sim.isolate(1)
+        start = __monotonicNanos()
+        long.close()
+        let waited = __monotonicNanos() - start
+        print("waited out the lease: ${waited >= 2_000_000_000 and waited <= 4_000_000_000}")
+        print("stopped on b: ${b.remoteTasks() == 0}")
+        sim.close()
+    }
+}
