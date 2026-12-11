@@ -138,6 +138,45 @@ impl BodyCk<'_> {
     /// what the block captures, runs it and encodes its value; the call
     /// sends the captured values to `node` and parks until the reply, a
     /// `Result<T, RemoteError>`.
+    /// `scope.spawn(on = placement) { body }` (chapter 29.4): the remote
+    /// task of `Cluster.spawnIn`, sent by the node the caller runs on
+    /// (`cluster.here()`, or the node the program joined) and owned by
+    /// `scope`.
+    pub(super) fn spawn_placed(
+        &mut self,
+        scope: ExprId,
+        name_range: TextRange,
+        args: &[ast::Arg],
+        range: TextRange,
+        expect: Expect,
+    ) -> ExprId {
+        let pkg = self.cx.pkgs.names.iter().position(|n| n == "std.cluster");
+        let items = pkg.map(|p| &self.cx.pkgs.items[p]);
+        let (Some(Item::Func(node)), Some(Item::Adt(cluster))) =
+            (items.and_then(|i| i.get("placingNode").copied()), items.and_then(|i| i.get("Cluster").copied()))
+        else {
+            self.error_help(
+                name_range,
+                "`spawn(on = ...)` starts a remote task, which needs the `cluster` package",
+                "add `import cluster` to this file",
+            );
+            return self.error_expr(range);
+        };
+        let Some(Member::Method(f)) = self.cx.members[cluster.0 as usize].get("spawnIn").copied() else {
+            return self.error_expr(range);
+        };
+        let ty = self.cx.hir.funcs[node.0 as usize].ret;
+        let recv = self.alloc(
+            ExprKind::Call { func: node, receiver: None, args: Vec::new(), defaults: Vec::new(), targs: Vec::new() },
+            ty,
+            range,
+        );
+        self.placed_scope = Some(scope);
+        let out = self.remote_task(recv, f, name_range, args, range, expect);
+        self.placed_scope = None;
+        out
+    }
+
     pub(super) fn remote_task(
         &mut self,
         recv: ExprId,
@@ -147,6 +186,7 @@ impl BodyCk<'_> {
         range: TextRange,
         expect: Expect,
     ) -> ExprId {
+        let placed = self.placed_scope.take();
         let written = self.extra_arg.clone();
         let reported = self.cx.diags.len();
         let call = self.finish_call(f, Some(recv), args, range, expect);
@@ -184,7 +224,7 @@ impl BodyCk<'_> {
             return self.error_expr(range);
         }
         // `spawn` starts the task and lets its value go.
-        let detached = method == "spawn";
+        let detached = method == "spawn" || method == "spawnIn";
         let Some((block_params, block_ret)) = self.cx.hir.fn_of(self.ty(block)).map(|(p, r)| (p.to_vec(), r)) else {
             return self.error_expr(range);
         };
@@ -211,6 +251,9 @@ impl BodyCk<'_> {
             items.and_then(|i| i.get("raceRemote").copied()),
         )
         else {
+            return self.error_expr(range);
+        };
+        let Some(Item::Func(spawn_placed)) = items.and_then(|i| i.get("spawnPlaced").copied()) else {
             return self.error_expr(range);
         };
         let Some(bind) = crate::web::alias(self.cx, self.file, "std.cluster") else {
@@ -359,7 +402,12 @@ impl BodyCk<'_> {
         }
         args.push((args.len(), key));
         args.push((args.len(), list));
-        let (func, targs) = if let Some(t) = item {
+        if let Some(scope) = placed {
+            args.push((args.len(), scope));
+        }
+        let (func, targs) = if placed.is_some() {
+            (spawn_placed, Vec::new())
+        } else if let Some(t) = item {
             (par_map, vec![t, ret])
         } else if method == "race" {
             (race, vec![ret])

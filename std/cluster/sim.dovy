@@ -211,9 +211,13 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
     pub fun disk(index: Int): SimDisk? = disks[index]
 
     // Runs `body` as code of the node at `index`: its `fs` calls use the
-    // node's disk.
+    // node's disk, and `cluster.here()` gives the node while it runs.
     pub fun run<R>(index: Int, body: () -> R): R {
         let d = diskOf(index)
+        let h = handles[index]
+        if h != null {
+            return onClock(index, { h.within { d.run(body) } })
+        }
         return onClock(index, { d.run(body) })
     }
 
