@@ -865,3 +865,213 @@ fun noError<T>(r: Result<T, Never>): T = match r {
     Ok(v) -> v
     Err(_) -> fail("unreachable")
 }
+
+/// What a `Broadcast` does when a subscriber's buffer is full (28.8).
+pub enum Overflow {
+    /// The sender parks until the subscriber makes room: backpressure.
+    Wait
+    /// The oldest value waiting is dropped to make room.
+    DropOldest
+    /// The new value is dropped for that subscriber.
+    DropNewest
+    /// The subscriber's sequence fails at its next read.
+    Fail
+}
+
+/// Delivers every value sent to every current subscriber (28.8): each
+/// `subscribe()` is a `Seq` with a buffer of its own, of `buffer` values,
+/// and `overflow` says what happens when it is full. Closing it ends every
+/// subscriber's sequence once that has read what was sent before.
+pub shared class Broadcast<T>(buffer: Int = 64, overflow: Overflow = Overflow.Wait) : Closeable {
+    let subs: BroadcastSubs<T> = BroadcastSubs<T>()
+
+    /// Sends `value` to every subscriber, parking on a full buffer under
+    /// `Wait`; a send after `close` fails.
+    pub fun send(value: T) {
+        for s in subs.all() {
+            s.put(value)
+        }
+    }
+
+    /// A new subscriber: the values sent from now on, until the broadcast
+    /// closes or the sequence is closed.
+    pub fun subscribe(): Seq<T> {
+        let sub = SubBuffer<T>(if buffer < 1 { 1 } else { buffer }, overflow)
+        let id = subs.add(sub)
+        let all = subs
+        return Seq<T, Never>({ -> Ok(sub.take()) }, {
+            ->
+            all.remove(id)
+            sub.close()
+        })
+    }
+
+    /// How many subscribers there are now.
+    pub get subscribers: Int = subs.count()
+
+    /// Ends every subscriber's sequence after what was sent before.
+    pub fun close() {
+        for s in subs.closeAll() {
+            s.close()
+        }
+    }
+}
+
+// The subscribers of a broadcast, under a lock of their own.
+shared class BroadcastSubs<T>() {
+    var subs: Map<Int, SubBuffer<T>> = [:]
+    var last = 0
+    var closed = false
+
+    internal fun add(s: SubBuffer<T>): Int {
+        last += 1
+        if closed {
+            s.close()
+        } else {
+            subs[last] = s
+        }
+        return last
+    }
+
+    internal fun remove(id: Int) {
+        let _ = subs.remove(id)
+    }
+
+    internal fun all(): List<SubBuffer<T>> {
+        if closed {
+            fail("send on a closed Broadcast")
+        }
+        return subs.values
+    }
+
+    internal fun count(): Int = subs.count
+
+    internal fun closeAll(): List<SubBuffer<T>> {
+        closed = true
+        let out = subs.values
+        subs = [:]
+        return out
+    }
+}
+
+// One subscriber's buffer.
+shared class SubBuffer<T>(capacity: Int, overflow: Overflow) {
+    var items: List<T> = []
+    var head = 0
+    var closed = false
+    var overrun = false
+
+    @ParksLocked
+    internal fun put(value: T) {
+        if closed {
+            return
+        }
+        if waiting() >= capacity {
+            match overflow {
+                Overflow.Wait -> waitUntil { closed or waiting() < capacity }
+                Overflow.DropOldest -> {
+                    head += 1
+                }
+                Overflow.DropNewest -> return
+                Overflow.Fail -> {
+                    overrun = true
+                    return
+                }
+            }
+            if closed {
+                return
+            }
+        }
+        items.add(value)
+    }
+
+    internal fun take(): T? {
+        waitUntil { closed or overrun or waiting() > 0 }
+        if overrun {
+            fail("a Broadcast subscriber fell behind: its buffer of $capacity values was full")
+        }
+        if waiting() == 0 {
+            return null
+        }
+        let v = items[head]
+        head += 1
+        // Let go of what was read once it is half the list.
+        if head > 32 and head * 2 > items.count {
+            items = items.drop(head)
+            head = 0
+        }
+        return v
+    }
+
+    fun waiting(): Int = items.count - head
+
+    internal fun close() {
+        closed = true
+    }
+}
+
+/// A current value and its changes (28.8): `value` reads it, `set` and
+/// `update` change it, and `changes()` is a `Seq` of the current value and
+/// then each change, skipping values a slow reader missed. Closing it ends
+/// those sequences.
+pub shared class Signal<T>(initial: T) : Closeable {
+    let state: SignalState<T> = SignalState<T>(initial)
+
+    /// The current value.
+    pub get value: T = state.read()
+
+    /// Makes `v` the current value.
+    pub fun set(v: T) {
+        state.write(v)
+    }
+
+    /// Makes `transform` of the current value the current value.
+    pub fun update(transform: (T) -> T) {
+        state.write(transform(state.read()))
+    }
+
+    /// The current value, then each later one as it is set; a reader that
+    /// is slower than the changes sees only the latest.
+    pub fun changes(): Seq<T> {
+        let s = state
+        let seen = SeqCount(-1)
+        return Seq<T, Never>({ -> Ok(s.newer(seen)) }, { -> })
+    }
+
+    /// Ends every `changes()` sequence after its next value.
+    pub fun close() {
+        state.close()
+    }
+}
+
+shared class SignalState<T>(initial: T) {
+    var current: T = initial
+    var version = 0
+    var closed = false
+
+    internal fun read(): T = current
+
+    internal fun write(v: T) {
+        if closed {
+            fail("set on a closed Signal")
+        }
+        current = v
+        version += 1
+    }
+
+    // The current value once it is newer than the one `seen` read last,
+    // or null once the signal is closed.
+    internal fun newer(seen: SeqCount): T? {
+        let last = seen.n
+        waitUntil { closed or version > last }
+        if version <= last {
+            return null
+        }
+        seen.n = version
+        return current
+    }
+
+    internal fun close() {
+        closed = true
+    }
+}
