@@ -6134,8 +6134,9 @@ pub class Regex(pub pattern: String) {
         let c = compiled()
         var out = List<RegexMatch>()
         var at = 0
+        let machine = __RegexVM(c, text)
         while at <= text.byteCount {
-            let slots = __RegexVM(c, text).run(at, false, false) ?? break
+            let slots = machine.run(at, false, false) ?? break
             out.add(RegexMatch(text, slots, c.names, c.nameGroups))
             // An empty match moves on by one character.
             at = if slots[1] > slots[0] {
@@ -6885,6 +6886,273 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     internal var first = List<Int>()
     internal var second = List<Int>()
 
+    // Per class, whether each of the 128 ASCII characters is in it.
+    internal var ascii = List<Int>()
+    // Per byte, whether a match can begin with it, when `leaps`: a match
+    // then holds a character at least, and the search goes from one such
+    // byte to the next.
+    internal var firsts = List<Int>()
+    internal var leaps: Bool = false
+    internal var seen = List<Int>()
+
+    internal fun finish() {
+        for r in classes {
+            var c = 0
+            while c < 128 {
+                ascii.add(if __regexIn(r, c) { 1 } else { 0 })
+                c += 1
+            }
+        }
+        var k = 0
+        while k < ops.count {
+            seen.add(0)
+            k += 1
+        }
+        k = 0
+        while k < 256 {
+            firsts.add(0)
+            k += 1
+        }
+        leaps = begins(0)
+        if leaps {
+            stamp = 2
+            reach(0)
+            scouting = state(false) == 0
+        }
+    }
+
+    // Marks the bytes the code at `pc` can read first; false when it can
+    // reach the end without reading one.
+    internal fun begins(pc: Int): Bool {
+        if seen[pc] == 1 {
+            return true
+        }
+        seen[pc] = 1
+        let op = ops[pc]
+        if op == 6 {
+            return false
+        }
+        if op == 4 {
+            return begins(first[pc])
+        }
+        if op == 3 {
+            let one = begins(first[pc])
+            let other = begins(second[pc])
+            return one and other
+        }
+        if op == 5 or op == 7 {
+            return begins(pc + 1)
+        }
+        var from = 256
+        if op == 0 {
+            if first[pc] < 128 {
+                firsts[first[pc]] = 1
+            } else {
+                from = 128
+            }
+        } else if op == 1 {
+            from = 0
+        } else {
+            let r = classes[first[pc]]
+            var c = 0
+            while c < 128 {
+                if ascii[first[pc] * 128 + c] == 1 {
+                    firsts[c] = 1
+                }
+                c += 1
+            }
+            if r.count > 0 and r[r.count - 1] >= 128 {
+                from = 128
+            }
+        }
+        while from < 256 {
+            firsts[from] = 1
+            from += 1
+        }
+        return true
+    }
+
+    // The scout: the code read as an automaton over bytes, one state per
+    // set of threads, built as the text asks for it. It reads an
+    // assertion as holding and any character past ASCII as fitting what
+    // can take one, so it only says where a match may be: `row` holds 256
+    // next states per state (-1 not built yet), `sets` the threads of a
+    // state, `ends` whether a match may end in it, `known` the state of a
+    // set. A state also tells whether a thread came through the last
+    // character: state 0 is a search with none under way, and a state
+    // with the same threads, one of them begun earlier, is another.
+    internal var row = List<Int>()
+    internal var sets = List<List<Int>>()
+    internal var ends = List<Int>()
+    internal var known = Map<String, Int>()
+    internal var work = List<Int>()
+    internal var stamp: Int = 1
+    internal var scouting: Bool = false
+    internal var until: Int = -1
+
+    // The threads reached from `pc` without reading a character.
+    internal fun reach(pc: Int) {
+        if seen[pc] == stamp {
+            return
+        }
+        seen[pc] = stamp
+        let op = ops[pc]
+        if op == 4 {
+            reach(first[pc])
+        } else if op == 3 {
+            reach(first[pc])
+            reach(second[pc])
+        } else if op == 5 or op == 7 {
+            reach(pc + 1)
+        } else {
+            work.add(pc)
+        }
+    }
+
+    // The state of the threads in `work`, `carried` when one of them came
+    // through the last character: new if there is none yet, or -1 when
+    // the scout has grown too large and is given up.
+    internal fun state(carried: Bool): Int {
+        var i = 1
+        while i < work.count {
+            let pc = work[i]
+            var j = i
+            while j > 0 and work[j - 1] > pc {
+                work[j] = work[j - 1]
+                j -= 1
+            }
+            work[j] = pc
+            i += 1
+        }
+        let key = StringBuilder(work.count * 4 + 1)
+        if carried {
+            key.append("+")
+        }
+        var end = 0
+        for pc in work {
+            key.append("$pc,")
+            if ops[pc] == 6 {
+                end = 1
+            }
+        }
+        let name = key.build()
+        let have = known.get(name)
+        if have != null {
+            return have
+        }
+        if sets.count >= 512 {
+            scouting = false
+            return -1
+        }
+        let id = sets.count
+        var threads = List<Int>()
+        for pc in work {
+            threads.add(pc)
+        }
+        sets.add(threads)
+        ends.add(end)
+        known.set(name, id)
+        var b = 0
+        while b < 256 {
+            // A byte inside a character changes nothing.
+            row.add(if b >= 0x80 and b < 0xC0 { id } else { -1 })
+            b += 1
+        }
+        return id
+    }
+
+    // The state after `from` reads byte `b`, built now.
+    internal fun step(from: Int, b: Int): Int {
+        stamp += 1
+        work.clear()
+        let threads = sets[from]
+        for pc in threads {
+            let op = ops[pc]
+            let a = first[pc]
+            let fits = if op == 0 {
+                if b < 128 { a == b } else { a >= 128 }
+            } else if op == 1 {
+                b >= 128 or a == 1 or b != 0x0A
+            } else if op == 2 {
+                if b < 128 { ascii[a * 128 + b] == 1 } else { classes[a].count > 0 and classes[a][classes[a].count - 1] >= 128 }
+            } else {
+                false
+            }
+            if fits {
+                reach(pc + 1)
+            }
+        }
+        let carried = not work.isEmpty
+        reach(0)
+        let next = state(carried)
+        if next >= 0 {
+            row[from * 256 + b] = next
+        }
+        return next
+    }
+
+    // Where a search of `text` from `start` must begin to find the first
+    // match: no match begins before that place. -1 when there is none.
+    // `until` is then the first place after it with no thread under way:
+    // a match that begins before `until` ends before it (past the end of
+    // the text when a thread reaches the end), or -1 when that place is
+    // further than a short search by steps may go.
+    internal fun scout(text: String, start: Int): Int {
+        let n = text.byteCount
+        var from = start
+        var pos = start
+        var at = 0
+        until = -1
+        while pos < n {
+            let b = text.__byte(pos)
+            var next = row[at * 256 + b]
+            if next < 0 {
+                next = step(at, b)
+                if next < 0 {
+                    return from
+                }
+            }
+            pos += 1
+            at = next
+            if at == 0 {
+                from = pos
+            } else if ends[at] == 1 {
+                break
+            }
+        }
+        if at == 0 or ends[at] == 0 {
+            return -1
+        }
+        // Not far past the first place a match may end: a search for
+        // every match of a long stretch must not read the stretch again
+        // for each of them.
+        var far = from + 32768 / ops.count
+        if far > pos + 64 {
+            far = pos + 64
+        }
+        while pos < far {
+            if pos >= n {
+                until = n + 1
+                return from
+            }
+            let b = text.__byte(pos)
+            var next = row[at * 256 + b]
+            if next < 0 {
+                next = step(at, b)
+                if next < 0 {
+                    return from
+                }
+            }
+            pos += 1
+            at = next
+            if at == 0 {
+                until = pos
+                return from
+            }
+        }
+        return from
+    }
+
     internal fun emit(op: Int, a: Int, b: Int): Int {
         ops.add(op)
         first.add(a)
@@ -6893,20 +7161,22 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     }
 
     // Whether `c` is in class `index`.
-    internal fun inClass(index: Int, c: Int): Bool {
-        let r = classes[index]
-        var lo = 0
-        var hi = r.count / 2
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if r[2 * mid + 1] < c {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
+    internal fun inClass(index: Int, c: Int): Bool = __regexIn(classes[index], c)
+}
+
+// Whether `c` is in the sorted ranges `r`.
+fun __regexIn(r: List<Int>, c: Int): Bool {
+    var lo = 0
+    var hi = r.count / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if r[2 * mid + 1] < c {
+            lo = mid + 1
+        } else {
+            hi = mid
         }
-        return lo < r.count / 2 and r[2 * lo] <= c
     }
+    return lo < r.count / 2 and r[2 * lo] <= c
 }
 
 // The instructions for a parsed pattern; the whole match is group 0.
@@ -6916,6 +7186,7 @@ fun __regexCompile(p: __RegexParser, root: Int): __RegexCode {
     __regexEmit(p, code, root)
     code.emit(5, 1, 0)
     code.emit(6, 0, 0)
+    code.finish()
     return code
 }
 
@@ -6996,38 +7267,74 @@ fun __regexBranch(code: __RegexCode, split: Int, body: Int, exit: Int, greedy: B
 // order, so the leftmost match with the highest priority wins and the time
 // is linear in the text.
 class __RegexVM(code: __RegexCode, text: String) {
+    // The threads in priority order: where each is in the code, and its
+    // group marks, `code.slots` numbers a thread. Those of the current
+    // character come first and those of the next one follow them.
     internal var pcs = List<Int>()
-    internal var caps = List<List<Int>>()
-    internal var nextPcs = List<Int>()
-    internal var nextCaps = List<List<Int>>()
+    internal var caps = List<Int>()
+    internal var sparePcs = List<Int>()
+    internal var spareCaps = List<Int>()
     internal var marks = List<Int>()
+    // The group marks of the thread being followed.
+    internal var cur = List<Int>()
     internal var generation: Int = 0
+    internal var tried = List<Int>()
+    internal var trial: Int = 0
+    internal var jobs = List<Int>()
 
-    internal fun add(next: Bool, pc: Int, slots: List<Int>, pos: Int) {
+    internal fun add(pc: Int, pos: Int) {
         if marks[pc] == generation {
             return
         }
         marks[pc] = generation
         let op = code.ops[pc]
         if op == 4 {
-            add(next, code.first[pc], slots, pos)
+            add(code.first[pc], pos)
         } else if op == 3 {
-            add(next, code.first[pc], slots, pos)
-            add(next, code.second[pc], slots, pos)
+            add(code.first[pc], pos)
+            add(code.second[pc], pos)
         } else if op == 5 {
-            var s = slots
-            s[code.first[pc]] = pos
-            add(next, pc + 1, s, pos)
+            let slot = code.first[pc]
+            let before = cur[slot]
+            cur[slot] = pos
+            add(pc + 1, pos)
+            cur[slot] = before
         } else if op == 7 {
             if holds(code.first[pc], pos) {
-                add(next, pc + 1, slots, pos)
+                add(pc + 1, pos)
             }
-        } else if next {
-            nextPcs.add(pc)
-            nextCaps.add(slots)
         } else {
             pcs.add(pc)
-            caps.add(slots)
+            var k = 0
+            while k < code.slots {
+                caps.add(cur[k])
+                k += 1
+            }
+        }
+    }
+
+    // Moves the threads from `from` on to the front.
+    internal fun settle(from: Int) {
+        let width = code.slots
+        sparePcs.clear()
+        spareCaps.clear()
+        var i = from
+        while i < pcs.count {
+            sparePcs.add(pcs[i])
+            i += 1
+        }
+        i = from * width
+        while i < caps.count {
+            spareCaps.add(caps[i])
+            i += 1
+        }
+        pcs.clear()
+        caps.clear()
+        for pc in sparePcs {
+            pcs.add(pc)
+        }
+        for mark in spareCaps {
+            caps.add(mark)
         }
     }
 
@@ -7056,53 +7363,247 @@ class __RegexVM(code: __RegexCode, text: String) {
         }
     }
 
+    // A search by steps, for a short stretch of text: from each place in
+    // `from` to `last` in turn the code is followed one thread at a time,
+    // the preferred way first, and a place in the code is tried once for
+    // a place in the text (`tried`, numbered by `trial`). True when a
+    // match was found: `cur` then holds its marks.
+    internal fun steps(from: Int, last: Int, n: Int): Bool {
+        let span = last - from + 1
+        let cells = code.ops.count * span
+        while tried.count < cells {
+            tried.add(0)
+        }
+        trial += 1
+        let width = code.slots
+        var begin = from
+        while begin <= last and begin < n {
+            let lead = text.__byte(begin)
+            if code.firsts[lead] == 0 or (lead >= 0x80 and lead < 0xC0) {
+                begin += 1
+                continue
+            }
+            var k = 0
+            while k < width {
+                cur[k] = -1
+                k += 1
+            }
+            var top = 0
+            var pc = 0
+            var pos = begin
+            var going = true
+            while true {
+                if not going {
+                    // Back to the last choice left open.
+                    if top == 0 {
+                        break
+                    }
+                    top -= 2
+                    let what = jobs[top]
+                    if what < 0 {
+                        cur[-what - 1] = jobs[top + 1]
+                        continue
+                    }
+                    pc = what
+                    pos = jobs[top + 1]
+                    going = true
+                }
+                let cell = pc * span + pos - from
+                if pos > last or tried[cell] == trial {
+                    going = false
+                    continue
+                }
+                tried[cell] = trial
+                let op = code.ops[pc]
+                let a = code.first[pc]
+                if op == 4 {
+                    pc = a
+                } else if op == 3 {
+                    if top + 2 > jobs.count {
+                        jobs.add(0)
+                        jobs.add(0)
+                    }
+                    jobs[top] = code.second[pc]
+                    jobs[top + 1] = pos
+                    top += 2
+                    pc = a
+                } else if op == 5 {
+                    if top + 2 > jobs.count {
+                        jobs.add(0)
+                        jobs.add(0)
+                    }
+                    jobs[top] = -a - 1
+                    jobs[top + 1] = cur[a]
+                    top += 2
+                    cur[a] = pos
+                    pc += 1
+                } else if op == 7 {
+                    if holds(a, pos) {
+                        pc += 1
+                    } else {
+                        going = false
+                    }
+                } else if op == 6 {
+                    return true
+                } else if pos >= n {
+                    going = false
+                } else {
+                    var c = text.__byte(pos)
+                    var w = 1
+                    if c >= 0x80 {
+                        c = __decodeAt(text, pos)
+                        w = __utf8Width(text.__byte(pos))
+                    }
+                    let fits = if op == 0 {
+                        c == a
+                    } else if op == 1 {
+                        a == 1 or c != 0x0A
+                    } else if c < 128 {
+                        code.ascii[a * 128 + c] == 1
+                    } else {
+                        code.inClass(a, c)
+                    }
+                    if fits {
+                        pc += 1
+                        pos += w
+                    } else {
+                        going = false
+                    }
+                }
+            }
+            begin += 1
+        }
+        return false
+    }
+
+    // With no thread under way at `pos`: the first place at or after it
+    // where a search must go on, `n` when no match is left.
+    internal fun seek(pos: Int, n: Int): Int {
+        var at = pos
+        if code.scouting {
+            at = code.scout(text, pos)
+            if at < 0 {
+                return n
+            }
+        }
+        while at < n and code.firsts[text.__byte(at)] == 0 {
+            at += 1
+        }
+        return at
+    }
+
     // The slots of the first match starting at or after `start` (at
-    // `start` only when `anchored`; ending at the end when `full`).
+    // `start` only when `anchored`; ending at the end when `full`). One
+    // machine serves any number of runs over its text.
     internal fun run(start: Int, anchored: Bool, full: Bool): List<Int>? {
         let n = text.byteCount
         if start > n {
             return null
         }
-        var fresh = List<Int>()
+        let width = code.slots
         var k = 0
-        while k < code.slots {
-            fresh.add(-1)
-            k += 1
+        if cur.isEmpty {
+            while k < width {
+                cur.add(-1)
+                k += 1
+            }
+            k = 0
+            while k < code.ops.count {
+                marks.add(-1)
+                k += 1
+            }
+        } else {
+            while k < width {
+                cur[k] = -1
+                k += 1
+            }
         }
-        k = 0
-        while k < code.ops.count {
-            marks.add(-1)
-            k += 1
-        }
+        pcs.clear()
+        caps.clear()
+        generation += 1
+        let leaps = code.leaps and not anchored
         var matched: List<Int>? = null
         var pos = start
-        add(false, 0, fresh, pos)
+        if leaps {
+            pos = seek(pos, n)
+            // A stretch the scout has closed is searched by steps.
+            while pos < n and code.scouting and code.until >= 0 {
+                let until = code.until
+                if steps(pos, if until > n { n } else { until - 1 }, n) {
+                    var found = List<Int>()
+                    found.reserve(width)
+                    k = 0
+                    while k < width {
+                        found.add(cur[k])
+                        k += 1
+                    }
+                    return found
+                }
+                if until > n {
+                    return null
+                }
+                pos = seek(until, n)
+            }
+            if pos >= n {
+                return null
+            }
+            k = 0
+            while k < width {
+                cur[k] = -1
+                k += 1
+            }
+        }
+        add(0, pos)
+        var lo = 0
+        var hi = pcs.count
         while true {
-            if pcs.isEmpty and (matched != null or anchored) {
+            if lo == hi and (matched != null or anchored) {
                 break
             }
             var c = -1
             var w = 1
             if pos < n {
-                c = __decodeAt(text, pos)
-                w = __utf8Width(text.__byte(pos))
+                c = text.__byte(pos)
+                if c >= 0x80 {
+                    c = __decodeAt(text, pos)
+                    w = __utf8Width(text.__byte(pos))
+                }
             }
             generation += 1
-            nextPcs.clear()
-            nextCaps.clear()
-            var i = 0
-            while i < pcs.count {
+            var i = lo
+            while i < hi {
                 let pc = pcs[i]
                 let op = code.ops[pc]
                 if op == 6 {
                     if not full or pos == n {
-                        matched = caps[i]
+                        var found = List<Int>()
+                        found.reserve(width)
+                        k = 0
+                        while k < width {
+                            found.add(caps[i * width + k])
+                            k += 1
+                        }
+                        matched = found
                         break
                     }
                 } else if c >= 0 {
                     let a = code.first[pc]
-                    if (op == 0 and c == a) or (op == 1 and (a == 1 or c != 0x0A)) or (op == 2 and code.inClass(a, c)) {
-                        add(true, pc + 1, caps[i], pos + w)
+                    let fits = if op == 0 {
+                        c == a
+                    } else if op == 1 {
+                        a == 1 or c != 0x0A
+                    } else if c < 128 {
+                        code.ascii[a * 128 + c] == 1
+                    } else {
+                        code.inClass(a, c)
+                    }
+                    if fits {
+                        k = 0
+                        while k < width {
+                            cur[k] = caps[i * width + k]
+                            k += 1
+                        }
+                        add(pc + 1, pos + w)
                     }
                 }
                 i += 1
@@ -7111,15 +7612,33 @@ class __RegexVM(code: __RegexCode, text: String) {
                 break
             }
             pos += w
-            let held = pcs
-            pcs = nextPcs
-            nextPcs = held
-            let heldCaps = caps
-            caps = nextCaps
-            nextCaps = heldCaps
-            if matched == null and not anchored {
-                add(false, 0, fresh, pos)
+            lo = hi
+            if lo == pcs.count {
+                pcs.clear()
+                caps.clear()
+                lo = 0
+            } else if lo >= 4096 {
+                settle(lo)
+                lo = 0
             }
+            if matched == null and not anchored {
+                if leaps and lo == pcs.count {
+                    pos = seek(pos, n)
+                    if pos >= n {
+                        break
+                    }
+                    // What was tried at the place left behind says
+                    // nothing about this one.
+                    generation += 1
+                }
+                k = 0
+                while k < width {
+                    cur[k] = -1
+                    k += 1
+                }
+                add(0, pos)
+            }
+            hi = pcs.count
         }
         return matched
     }

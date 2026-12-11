@@ -1,0 +1,704 @@
+wide 32 11442 abaabaabbabba abbbabbabbbba
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #0:  0 0 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #1:  0 1 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #2:  0 3 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #3:  0 3 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #4:  0 19 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #5:  0 28 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #6:  0 11 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #7:  0 22 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #8:  0 23 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #9: [x@y.z][me@here.org.] 537 26 3 false true x@y.z me@here.org.
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #10:  0 7 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #11:  0 14 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #12:  0 13 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #13:  0 26 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #14:  0 6 1 false false none none
+[a-z0-9]+@[a-z0-9]+\.[a-z.]+ #15: ][user87@mail6.example.com][user96@mail1.example.com][user17@mail3.example.com] 3687 295 5 false true user16@mail5.example.com ser16@mail5.example.com
+(\d{4})-(\d{2})-(?<day>\d{2}) #0:  0 0 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #1:  0 1 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #2:  0 3 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #3:  0 3 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #4:  0 19 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #5: [2026-12-09|2026|12|09][2027-01-02|2027|01|02] 641 32 3 false true 2026-12-09 2026-12-09
+(\d{4})-(\d{2})-(?<day>\d{2}) #6:  0 11 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #7:  0 22 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #8:  0 23 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #9:  0 22 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #10:  0 7 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #11:  0 14 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #12:  0 13 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #13:  0 26 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #14:  0 6 1 false false none none
+(\d{4})-(\d{2})-(?<day>\d{2}) #15:  0 287 1 false false none none
+\b[a-z]{5}\b #0:  0 0 1 false false none none
+\b[a-z]{5}\b #1:  0 1 1 false false none none
+\b[a-z]{5}\b #2:  0 3 1 false false none none
+\b[a-z]{5}\b #3:  0 3 1 false false none none
+\b[a-z]{5}\b #4:  0 19 1 false false none none
+\b[a-z]{5}\b #5:  0 28 1 false false none none
+\b[a-z]{5}\b #6:  0 11 1 false false none none
+\b[a-z]{5}\b #7:  0 22 1 false false none none
+\b[a-z]{5}\b #8:  0 23 1 false false none none
+\b[a-z]{5}\b #9:  0 22 1 false false none none
+\b[a-z]{5}\b #10:  0 7 1 false false none none
+\b[a-z]{5}\b #11:  0 14 1 false false none none
+\b[a-z]{5}\b #12:  0 13 1 false false none none
+\b[a-z]{5}\b #13:  0 26 1 false false none none
+\b[a-z]{5}\b #14:  0 6 1 false false none none
+\b[a-z]{5}\b #15: [lorem][ipsum][dolor][lorem][ipsum][dolor] 3150 311 13 false true lorem lorem
+\bcat\b #0:  0 0 1 false false none none
+\bcat\b #1:  0 1 1 false false none none
+\bcat\b #2:  0 3 1 false false none none
+\bcat\b #3:  0 3 1 false false none none
+\bcat\b #4: [cat][cat] 197 23 3 false true cat cat
+\bcat\b #5:  0 28 1 false false none none
+\bcat\b #6:  0 11 1 false false none none
+\bcat\b #7:  0 22 1 false false none none
+\bcat\b #8:  0 23 1 false false none none
+\bcat\b #9:  0 22 1 false false none none
+\bcat\b #10:  0 7 1 false false none none
+\bcat\b #11:  0 14 1 false false none none
+\bcat\b #12:  0 13 1 false false none none
+\bcat\b #13:  0 26 1 false false none none
+\bcat\b #14:  0 6 1 false false none none
+\bcat\b #15:  0 287 1 false false none none
+\Bat #0:  0 0 1 false false none none
+\Bat #1:  0 1 1 false false none none
+\Bat #2:  0 3 1 false false none none
+\Bat #3:  0 3 1 false false none none
+\Bat #4: [at][at][at][at] 286 27 5 false true at at
+\Bat #5:  0 28 1 false false none none
+\Bat #6:  0 11 1 false false none none
+\Bat #7:  0 22 1 false false none none
+\Bat #8:  0 23 1 false false none none
+\Bat #9:  0 22 1 false false none none
+\Bat #10:  0 7 1 false false none none
+\Bat #11:  0 14 1 false false none none
+\Bat #12:  0 13 1 false false none none
+\Bat #13:  0 26 1 false false none none
+\Bat #14:  0 6 1 false false none none
+\Bat #15:  0 287 1 false false none none
+a* #0: [] 0 2 1 true true  none
+a* #1: [a][] 32 5 2 true true a none
+a* #2: [a][][][] 37 11 4 false true a 
+a* #3: [aaa][] 96 7 2 true true aaa aa
+a* #4: [][a][][][][] 314 59 19 false true  a
+a* #5: [][][][][][] 437 86 28 false true  
+a* #6: [a][][][][][] 97 35 12 false true a 
+a* #7: [][][][][][] 152 54 15 false true  
+a* #8: [][][][][][] 307 71 23 false true  
+a* #9: [][][][][][] 284 68 22 false true  
+a* #10: [][][][][][] 28 23 7 false true  
+a* #11: [a][][][][][a] 198 44 15 false true a 
+a* #12: [][][][][][] 91 41 13 false true  
+a* #13: [][][][a][][a] 630 80 26 false true  
+a* #14: [aa][][][a][][] 113 18 6 false true aa a
+a* #15: [][][][][][] 41706 855 283 false true  
+a*? #0: [] 0 2 1 true true  none
+a*? #1: [][] 1 5 1 true true  none
+a*? #2: [][][][] 6 11 3 false true  
+a*? #3: [][][][] 6 11 3 true true  
+a*? #4: [][][][][][] 190 59 19 false true  
+a*? #5: [][][][][][] 406 86 28 false true  
+a*? #6: [][][][][][] 66 35 11 false true  
+a*? #7: [][][][][][] 152 54 15 false true  
+a*? #8: [][][][][][] 276 71 23 false true  
+a*? #9: [][][][][][] 253 68 22 false true  
+a*? #10: [][][][][][] 28 23 7 false true  
+a*? #11: [][][][][][] 105 44 14 false true  
+a*? #12: [][][][][][] 91 41 13 false true  
+a*? #13: [][][][][][] 351 80 26 false true  
+a*? #14: [][][][][][] 21 20 6 false true  
+a*? #15: [][][][][][] 41328 863 287 false true  
+a+?b #0:  0 0 1 false false none none
+a+?b #1:  0 1 1 false false none none
+a+?b #2: [ab] 62 5 2 false true ab none
+a+?b #3:  0 3 1 false false none none
+a+?b #4:  0 19 1 false false none none
+a+?b #5:  0 28 1 false false none none
+a+?b #6:  0 11 1 false false none none
+a+?b #7:  0 22 1 false false none none
+a+?b #8:  0 23 1 false false none none
+a+?b #9:  0 22 1 false false none none
+a+?b #10:  0 7 1 false false none none
+a+?b #11: [ab][ab] 129 18 3 false true ab ab
+a+?b #12:  0 13 1 false false none none
+a+?b #13: [ab][ab][ab][ab][ab] 377 36 6 false true ab ab
+a+?b #14: [aab][ab] 159 10 3 false true aab ab
+a+?b #15: [ab][ab][ab][ab][ab][ab] 1404 303 9 false true ab ab
+(a|ab)(c|bcd)(d*) #0:  0 0 1 false false none none
+(a|ab)(c|bcd)(d*) #1:  0 1 1 false false none none
+(a|ab)(c|bcd)(d*) #2: [abc|ab|c|] 93 5 2 true true abc none
+(a|ab)(c|bcd)(d*) #3:  0 3 1 false false none none
+(a|ab)(c|bcd)(d*) #4:  0 19 1 false false none none
+(a|ab)(c|bcd)(d*) #5:  0 28 1 false false none none
+(a|ab)(c|bcd)(d*) #6:  0 11 1 false false none none
+(a|ab)(c|bcd)(d*) #7:  0 22 1 false false none none
+(a|ab)(c|bcd)(d*) #8:  0 23 1 false false none none
+(a|ab)(c|bcd)(d*) #9:  0 22 1 false false none none
+(a|ab)(c|bcd)(d*) #10:  0 7 1 false false none none
+(a|ab)(c|bcd)(d*) #11: [abcd|a|bcd|][abc|ab|c|][ac|a|c|] 296 20 4 false true abcd abc
+(a|ab)(c|bcd)(d*) #12:  0 13 1 false false none none
+(a|ab)(c|bcd)(d*) #13: [ac|a|c|][ac|a|c|][ac|a|c|][ac|a|c|] 299 34 5 false true ac ac
+(a|ab)(c|bcd)(d*) #14:  0 6 1 false false none none
+(a|ab)(c|bcd)(d*) #15: [abc|ab|c|][abcd|a|bcd|][abc|ab|c|][abcd|a|bcd|] 900 295 5 false true abc abc
+x{2,3} #0:  0 0 1 false false none none
+x{2,3} #1:  0 1 1 false false none none
+x{2,3} #2:  0 3 1 false false none none
+x{2,3} #3:  0 3 1 false false none none
+x{2,3} #4:  0 19 1 false false none none
+x{2,3} #5:  0 28 1 false false none none
+x{2,3} #6:  0 11 1 false false none none
+x{2,3} #7:  0 22 1 false false none none
+x{2,3} #8:  0 23 1 false false none none
+x{2,3} #9:  0 22 1 false false none none
+x{2,3} #10: [xxx][xxx] 189 11 3 false true xxx xxx
+x{2,3} #11:  0 14 1 false false none none
+x{2,3} #12:  0 13 1 false false none none
+x{2,3} #13: [xx] 62 28 2 false true xx none
+x{2,3} #14:  0 6 1 false false none none
+x{2,3} #15: [xxx][xxx][xxx][xxx] 872 295 5 false true xxx xxx
+x{2,3}? #0:  0 0 1 false false none none
+x{2,3}? #1:  0 1 1 false false none none
+x{2,3}? #2:  0 3 1 false false none none
+x{2,3}? #3:  0 3 1 false false none none
+x{2,3}? #4:  0 19 1 false false none none
+x{2,3}? #5:  0 28 1 false false none none
+x{2,3}? #6:  0 11 1 false false none none
+x{2,3}? #7:  0 22 1 false false none none
+x{2,3}? #8:  0 23 1 false false none none
+x{2,3}? #9:  0 22 1 false false none none
+x{2,3}? #10: [xx][xx][xx] 192 13 4 false true xx xx
+x{2,3}? #11:  0 14 1 false false none none
+x{2,3}? #12:  0 13 1 false false none none
+x{2,3}? #13: [xx] 62 28 2 false true xx none
+x{2,3}? #14:  0 6 1 false false none none
+x{2,3}? #15: [xx][xx][xx][xx][xx][xx] 1125 299 7 false true xx xx
+[^a-z]+ #0:  0 0 1 false false none none
+[^a-z]+ #1:  0 1 1 false false none none
+[^a-z]+ #2:  0 3 1 false false none none
+[^a-z]+ #3:  0 3 1 false false none none
+[^a-z]+ #4: [ ][ ][. C] 182 25 4 false true    
+[^a-z]+ #5: [ 2026-12-09 ][ 2027-01-02] 732 32 3 false true  2026-12-09   2026-12-09 
+[^a-z]+ #6: [, ][,][,   ] 228 17 4 false true ,  , 
+[^a-z]+ #7: [é][ ][ö][ é👍é] 462 30 5 false true é é
+[^a-z]+ #8: [ ][
+][ ][
+
+] 197 31 5 false true    
+[^a-z]+ #9: [@][.][ ][ ][@][.] 285 36 8 false true @ @
+[^a-z]+ #10:  0 7 1 false false none none
+[^a-z]+ #11: [ ][ ] 77 18 3 false true    
+[^a-z]+ #12: [12 345 6789 0] 403 15 2 true true 12 345 6789 0 2 345 6789 0
+[^a-z]+ #13: [ ][ ][ ][ ][ ] 216 36 6 false true    
+[^a-z]+ #14: [ ] 34 8 2 false true    
+[^a-z]+ #15: [16@][5.][.][ ][ ][ ] 9296 379 47 false true 16@ 16@
+(?i)straSSe|CAT #0:  0 0 1 false false none none
+(?i)straSSe|CAT #1:  0 1 1 false false none none
+(?i)straSSe|CAT #2:  0 3 1 false false none none
+(?i)straSSe|CAT #3:  0 3 1 false false none none
+(?i)straSSe|CAT #4:  0 19 1 false false none none
+(?i)straSSe|CAT #5:  0 28 1 false false none none
+(?i)straSSe|CAT #6:  0 11 1 false false none none
+(?i)straSSe|CAT #7:  0 22 1 false false none none
+(?i)straSSe|CAT #8:  0 23 1 false false none none
+(?i)straSSe|CAT #9:  0 22 1 false false none none
+(?i)straSSe|CAT #10:  0 7 1 false false none none
+(?i)straSSe|CAT #11:  0 14 1 false false none none
+(?i)straSSe|CAT #12:  0 13 1 false false none none
+(?i)straSSe|CAT #13:  0 26 1 false false none none
+(?i)straSSe|CAT #14:  0 6 1 false false none none
+(?i)straSSe|CAT #15:  0 287 1 false false none none
+(?m)^\w+$ #0:  0 0 1 false false none none
+(?m)^\w+$ #1: [a] 31 3 2 true true a none
+(?m)^\w+$ #2: [abc] 93 5 2 true true abc none
+(?m)^\w+$ #3: [aaa] 93 5 2 true true aaa none
+(?m)^\w+$ #4:  0 19 1 false false none none
+(?m)^\w+$ #5:  0 28 1 false false none none
+(?m)^\w+$ #6:  0 11 1 false false none none
+(?m)^\w+$ #7:  0 22 1 false false none none
+(?m)^\w+$ #8: [last] 143 25 2 false true last last
+(?m)^\w+$ #9:  0 22 1 false false none none
+(?m)^\w+$ #10: [xxxxxxx] 217 9 2 true true xxxxxxx none
+(?m)^\w+$ #11:  0 14 1 false false none none
+(?m)^\w+$ #12:  0 13 1 false false none none
+(?m)^\w+$ #13:  0 26 1 false false none none
+(?m)^\w+$ #14:  0 6 1 false false none none
+(?m)^\w+$ #15:  0 287 1 false false none none
+(?m)^ #0: [] 0 2 1 true true  none
+(?m)^ #1: [] 0 3 1 false true  none
+(?m)^ #2: [] 0 5 1 false true  none
+(?m)^ #3: [] 0 5 1 false true  none
+(?m)^ #4: [] 0 21 1 false true  none
+(?m)^ #5: [] 0 30 1 false true  none
+(?m)^ #6: [] 0 13 1 false true  none
+(?m)^ #7: [] 0 24 1 false true  none
+(?m)^ #8: [][][][] 46 31 4 false true  
+(?m)^ #9: [] 0 24 1 false true  none
+(?m)^ #10: [] 0 9 1 false true  none
+(?m)^ #11: [] 0 16 1 false true  none
+(?m)^ #12: [] 0 15 1 false true  none
+(?m)^ #13: [] 0 28 1 false true  none
+(?m)^ #14: [] 0 8 1 false true  none
+(?m)^ #15: [] 0 289 1 false true  none
+$ #0: [] 0 2 1 true true  none
+$ #1: [] 1 3 1 false true  none
+$ #2: [] 3 5 1 false true  
+$ #3: [] 3 5 1 false true  
+$ #4: [] 19 21 1 false true  
+$ #5: [] 28 30 1 false true  
+$ #6: [] 11 13 1 false true  
+$ #7: [] 22 24 1 false true  
+$ #8: [] 23 25 1 false true  
+$ #9: [] 22 24 1 false true  
+$ #10: [] 7 9 1 false true  
+$ #11: [] 14 16 1 false true  
+$ #12: [] 13 15 1 false true  
+$ #13: [] 26 28 1 false true  
+$ #14: [] 6 8 1 false true  
+$ #15: [] 287 289 1 false true  
+^ #0: [] 0 2 1 true true  none
+^ #1: [] 0 3 1 false true  none
+^ #2: [] 0 5 1 false true  none
+^ #3: [] 0 5 1 false true  none
+^ #4: [] 0 21 1 false true  none
+^ #5: [] 0 30 1 false true  none
+^ #6: [] 0 13 1 false true  none
+^ #7: [] 0 24 1 false true  none
+^ #8: [] 0 25 1 false true  none
+^ #9: [] 0 24 1 false true  none
+^ #10: [] 0 9 1 false true  none
+^ #11: [] 0 16 1 false true  none
+^ #12: [] 0 15 1 false true  none
+^ #13: [] 0 28 1 false true  none
+^ #14: [] 0 8 1 false true  none
+^ #15: [] 0 289 1 false true  none
+\A\w+ #0:  0 0 1 false false none none
+\A\w+ #1: [a] 31 3 2 true true a none
+\A\w+ #2: [abc] 93 5 2 true true abc none
+\A\w+ #3: [aaa] 93 5 2 true true aaa none
+\A\w+ #4: [cat] 93 21 2 false true cat none
+\A\w+ #5: [on] 62 30 2 false true on none
+\A\w+ #6: [a] 31 13 2 false true a none
+\A\w+ #7: [h] 31 24 2 false true h none
+\A\w+ #8: [line] 124 25 2 false true line none
+\A\w+ #9: [x] 31 24 2 false true x none
+\A\w+ #10: [xxxxxxx] 217 9 2 true true xxxxxxx none
+\A\w+ #11: [abcd] 124 16 2 false true abcd none
+\A\w+ #12: [12] 62 15 2 false true 12 none
+\A\w+ #13: [xx] 62 28 2 false true xx none
+\A\w+ #14: [aab] 93 8 2 false true aab none
+\A\w+ #15: [user16] 186 289 2 false true user16 none
+\w+\z #0:  0 0 1 false false none none
+\w+\z #1: [a] 31 3 2 true true a none
+\w+\z #2: [abc] 93 5 2 true true abc bc
+\w+\z #3: [aaa] 93 5 2 true true aaa aa
+\w+\z #4: [Cat] 109 21 2 false true Cat Cat
+\w+\z #5: [02] 88 30 2 false true 02 02
+\w+\z #6: [d] 41 13 2 false true d d
+\w+\z #7:  0 22 1 false false none none
+\w+\z #8: [last] 143 25 2 false true last last
+\w+\z #9:  0 22 1 false false none none
+\w+\z #10: [xxxxxxx] 217 9 2 true true xxxxxxx xxxxxx
+\w+\z #11: [ac] 74 16 2 false true ac ac
+\w+\z #12: [0] 43 15 2 false true 0 0
+\w+\z #13: [abab] 146 28 2 false true abab abab
+\w+\z #14: [ab] 66 8 2 false true ab ab
+\w+\z #15:  0 287 1 false false none none
+. #0:  0 0 1 false false none none
+. #1: [a] 31 3 2 true true a none
+. #2: [a][b][c] 96 9 4 false true a b
+. #3: [a][a][a] 96 9 4 false true a a
+. #4: [c][a][t][ ][c][o] 760 57 20 false true c a
+. #5: [o][n][ ][2][0][2] 1246 84 29 false true o n
+. #6: [a][,][ ][b][,][c] 396 33 12 false true a ,
+. #7: [h][é][l][l][o][ ] 812 52 16 false true h é
+. #8: [l][i][n][e][ ][o] 830 63 21 false true l i
+. #9: [x][@][y][.][z][ ] 913 66 23 false true x @
+. #10: [x][x][x][x][x][x] 238 21 8 false true x x
+. #11: [a][b][c][d][ ][a] 525 42 15 false true a b
+. #12: [1][2][ ][3][4][5] 481 39 14 false true 1 2
+. #13: [x][x][ ][a][b][a] 1131 78 27 false true x x
+. #14: [a][a][b][ ][a][b] 201 18 7 false true a a
+. #15: [u][s][e][r][1][6] 49938 861 288 false true u s
+(?s).+ #0:  0 0 1 false false none none
+(?s).+ #1: [a] 31 3 2 true true a none
+(?s).+ #2: [abc] 93 5 2 true true abc bc
+(?s).+ #3: [aaa] 93 5 2 true true aaa aa
+(?s).+ #4: [cat concat cat. Cat] 589 21 2 true true cat concat cat. Cat at concat cat. Cat
+(?s).+ #5: [on 2026-12-09 and 2027-01-02] 868 30 2 true true on 2026-12-09 and 2027-01-02 n 2026-12-09 and 2027-01-02
+(?s).+ #6: [a, b,c,   d] 341 13 2 true true a, b,c,   d , b,c,   d
+(?s).+ #7: [héllo wörld é👍é] 682 24 2 true true héllo wörld é👍é éllo wörld é👍é
+(?s).+ #8: [line one
+line two
+
+last] 713 25 2 true true line one
+line two
+
+last ine one
+line two
+
+last
+(?s).+ #9: [x@y.z and me@here.org.] 682 24 2 true true x@y.z and me@here.org. @y.z and me@here.org.
+(?s).+ #10: [xxxxxxx] 217 9 2 true true xxxxxxx xxxxxx
+(?s).+ #11: [abcd abcbcd ac] 434 16 2 true true abcd abcbcd ac bcd abcbcd ac
+(?s).+ #12: [12 345 6789 0] 403 15 2 true true 12 345 6789 0 2 345 6789 0
+(?s).+ #13: [xx ababac ac abac bac abab] 806 28 2 true true xx ababac ac abac bac abab x ababac ac abac bac abab
+(?s).+ #14: [aab ab] 186 8 2 true true aab ab ab ab
+(?s).+ #15: 8640 sit amet, lorem ipsum dolor 62521 sit amet, aaa abab abc abcd xxxxxxx user87@mail6.example.com user96@mail1.example.com user17@mail3.example.com 
+é+ #0:  0 0 1 false false none none
+é+ #1:  0 1 1 false false none none
+é+ #2:  0 3 1 false false none none
+é+ #3:  0 3 1 false false none none
+é+ #4:  0 19 1 false false none none
+é+ #5:  0 28 1 false false none none
+é+ #6:  0 11 1 false false none none
+é+ #7: [é][é][é] 221 28 4 false true é é
+é+ #8:  0 23 1 false false none none
+é+ #9:  0 22 1 false false none none
+é+ #10:  0 7 1 false false none none
+é+ #11:  0 14 1 false false none none
+é+ #12:  0 13 1 false false none none
+é+ #13:  0 26 1 false false none none
+é+ #14:  0 6 1 false false none none
+é+ #15:  0 287 1 false false none none
+[à-ÿ]+ #0:  0 0 1 false false none none
+[à-ÿ]+ #1:  0 1 1 false false none none
+[à-ÿ]+ #2:  0 3 1 false false none none
+[à-ÿ]+ #3:  0 3 1 false false none none
+[à-ÿ]+ #4:  0 19 1 false false none none
+[à-ÿ]+ #5:  0 28 1 false false none none
+[à-ÿ]+ #6:  0 11 1 false false none none
+[à-ÿ]+ #7: [é][ö][é][é] 291 30 5 false true é é
+[à-ÿ]+ #8:  0 23 1 false false none none
+[à-ÿ]+ #9:  0 22 1 false false none none
+[à-ÿ]+ #10:  0 7 1 false false none none
+[à-ÿ]+ #11:  0 14 1 false false none none
+[à-ÿ]+ #12:  0 13 1 false false none none
+[à-ÿ]+ #13:  0 26 1 false false none none
+[à-ÿ]+ #14:  0 6 1 false false none none
+[à-ÿ]+ #15:  0 287 1 false false none none
+[^\x00-\x7F]+ #0:  0 0 1 false false none none
+[^\x00-\x7F]+ #1:  0 1 1 false false none none
+[^\x00-\x7F]+ #2:  0 3 1 false false none none
+[^\x00-\x7F]+ #3:  0 3 1 false false none none
+[^\x00-\x7F]+ #4:  0 19 1 false false none none
+[^\x00-\x7F]+ #5:  0 28 1 false false none none
+[^\x00-\x7F]+ #6:  0 11 1 false false none none
+[^\x00-\x7F]+ #7: [é][ö][é👍é] 395 28 4 false true é é
+[^\x00-\x7F]+ #8:  0 23 1 false false none none
+[^\x00-\x7F]+ #9:  0 22 1 false false none none
+[^\x00-\x7F]+ #10:  0 7 1 false false none none
+[^\x00-\x7F]+ #11:  0 14 1 false false none none
+[^\x00-\x7F]+ #12:  0 13 1 false false none none
+[^\x00-\x7F]+ #13:  0 26 1 false false none none
+[^\x00-\x7F]+ #14:  0 6 1 false false none none
+[^\x00-\x7F]+ #15:  0 287 1 false false none none
+,\s* #0:  0 0 1 false false none none
+,\s* #1:  0 1 1 false false none none
+,\s* #2:  0 3 1 false false none none
+,\s* #3:  0 3 1 false false none none
+,\s* #4:  0 19 1 false false none none
+,\s* #5:  0 28 1 false false none none
+,\s* #6: [, ][,][,   ] 228 17 4 false true ,  , 
+,\s* #7:  0 22 1 false false none none
+,\s* #8:  0 23 1 false false none none
+,\s* #9:  0 22 1 false false none none
+,\s* #10:  0 7 1 false false none none
+,\s* #11:  0 14 1 false false none none
+,\s* #12:  0 13 1 false false none none
+,\s* #13:  0 26 1 false false none none
+,\s* #14:  0 6 1 false false none none
+,\s* #15: [, ][, ][, ][, ] 781 295 5 false true ,  , 
+\s+ #0:  0 0 1 false false none none
+\s+ #1:  0 1 1 false false none none
+\s+ #2:  0 3 1 false false none none
+\s+ #3:  0 3 1 false false none none
+\s+ #4: [ ][ ][ ] 121 25 4 false true    
+\s+ #5: [ ][ ][ ] 125 34 4 false true    
+\s+ #6: [ ][   ] 133 15 3 false true    
+\s+ #7: [ ][ ] 81 26 3 false true    
+\s+ #8: [ ][
+][ ][
+
+] 197 31 5 false true    
+\s+ #9: [ ][ ] 76 26 3 false true    
+\s+ #10:  0 7 1 false false none none
+\s+ #11: [ ][ ] 77 18 3 false true    
+\s+ #12: [ ][ ][ ] 112 19 4 false true    
+\s+ #13: [ ][ ][ ][ ][ ] 216 36 6 false true    
+\s+ #14: [ ] 34 8 2 false true    
+\s+ #15: [ ][ ][ ][ ][ ][ ] 6067 363 39 false true    
+(\w+)@(\w+)\.(\w+) #0:  0 0 1 false false none none
+(\w+)@(\w+)\.(\w+) #1:  0 1 1 false false none none
+(\w+)@(\w+)\.(\w+) #2:  0 3 1 false false none none
+(\w+)@(\w+)\.(\w+) #3:  0 3 1 false false none none
+(\w+)@(\w+)\.(\w+) #4:  0 19 1 false false none none
+(\w+)@(\w+)\.(\w+) #5:  0 28 1 false false none none
+(\w+)@(\w+)\.(\w+) #6:  0 11 1 false false none none
+(\w+)@(\w+)\.(\w+) #7:  0 22 1 false false none none
+(\w+)@(\w+)\.(\w+) #8:  0 23 1 false false none none
+(\w+)@(\w+)\.(\w+) #9: [x@y.z|x|y|z][me@here.org|me|here|org] 506 26 3 false true x@y.z me@here.org
+(\w+)@(\w+)\.(\w+) #10:  0 7 1 false false none none
+(\w+)@(\w+)\.(\w+) #11:  0 14 1 false false none none
+(\w+)@(\w+)\.(\w+) #12:  0 13 1 false false none none
+(\w+)@(\w+)\.(\w+) #13:  0 26 1 false false none none
+(\w+)@(\w+)\.(\w+) #14:  0 6 1 false false none none
+(\w+)@(\w+)\.(\w+) #15: ][user96@mail1.example|user96|mail1|example][user17@mail3.example|user17|mail3|example] 3191 295 5 false true user16@mail5.example ser16@mail5.example
+(a)|(b)|(c) #0:  0 0 1 false false none none
+(a)|(b)|(c) #1: [a|a|-|-] 31 3 2 true true a none
+(a)|(b)|(c) #2: [a|a|-|-][b|-|b|-][c|-|-|c] 96 9 4 false true a b
+(a)|(b)|(c) #3: [a|a|-|-][a|a|-|-][a|a|-|-] 96 9 4 false true a a
+(a)|(b)|(c) #4: [c|-|-|c][a|a|-|-][c|-|-|c][c|-|-|c][a|a|-|-][c|-|-|c] 308 35 9 false true c a
+(a)|(b)|(c) #5: [a|a|-|-] 45 30 2 false true a a
+(a)|(b)|(c) #6: [a|a|-|-][b|-|b|-][c|-|-|c] 101 17 4 false true a b
+(a)|(b)|(c) #7:  0 22 1 false false none none
+(a)|(b)|(c) #8: [a|a|-|-] 51 25 2 false true a a
+(a)|(b)|(c) #9: [a|a|-|-] 37 24 2 false true a a
+(a)|(b)|(c) #10:  0 7 1 false false none none
+(a)|(b)|(c) #11: [a|a|-|-][b|-|b|-][c|-|-|c][a|a|-|-][b|-|b|-][c|-|-|c] 373 34 11 false true a b
+(a)|(b)|(c) #12:  0 13 1 false false none none
+(a)|(b)|(c) #13: [a|a|-|-][b|-|b|-][a|a|-|-][b|-|b|-][a|a|-|-][c|-|-|c] 852 64 20 false true a a
+(a)|(b)|(c) #14: [a|a|-|-][a|a|-|-][b|-|b|-][a|a|-|-][b|-|b|-] 167 16 6 false true a a
+(a)|(b)|(c) #15: [a|a|-|-][a|a|-|-][c|-|-|c][a|a|-|-][a|a|-|-][a|a|-|-] 7065 371 43 false true a a
+(?:ab)+c? #0:  0 0 1 false false none none
+(?:ab)+c? #1:  0 1 1 false false none none
+(?:ab)+c? #2: [abc] 93 5 2 true true abc none
+(?:ab)+c? #3:  0 3 1 false false none none
+(?:ab)+c? #4:  0 19 1 false false none none
+(?:ab)+c? #5:  0 28 1 false false none none
+(?:ab)+c? #6:  0 11 1 false false none none
+(?:ab)+c? #7:  0 22 1 false false none none
+(?:ab)+c? #8:  0 23 1 false false none none
+(?:ab)+c? #9:  0 22 1 false false none none
+(?:ab)+c? #10:  0 7 1 false false none none
+(?:ab)+c? #11: [abc][abc] 191 18 3 false true abc abc
+(?:ab)+c? #12:  0 13 1 false false none none
+(?:ab)+c? #13: [abab][ab][abab] 348 32 4 false true abab abab
+(?:ab)+c? #14: [ab][ab] 129 10 3 false true ab ab
+(?:ab)+c? #15: [abab][abc][abc][abab][abc][abc] 1305 299 7 false true abab abab
+\d+|[a-z]+ #0:  0 0 1 false false none none
+\d+|[a-z]+ #1: [a] 31 3 2 true true a none
+\d+|[a-z]+ #2: [abc] 93 5 2 true true abc bc
+\d+|[a-z]+ #3: [aaa] 93 5 2 true true aaa aa
+\d+|[a-z]+ #4: [cat][concat][cat][at] 466 27 5 false true cat at
+\d+|[a-z]+ #5: [on][2026][12][09][and][2027] 754 44 9 false true on n
+\d+|[a-z]+ #6: [a][b][c][d] 142 19 5 false true a b
+\d+|[a-z]+ #7: [h][llo][w][rld] 268 30 5 false true h llo
+\d+|[a-z]+ #8: [line][one][line][two][last] 605 33 6 false true line ine
+\d+|[a-z]+ #9: [x][y][z][and][me][here] 518 36 8 false true x y
+\d+|[a-z]+ #10: [xxxxxxx] 217 9 2 true true xxxxxxx xxxxxx
+\d+|[a-z]+ #11: [abcd][abcbcd][ac] 389 20 4 false true abcd bcd
+\d+|[a-z]+ #12: [12][345][6789][0] 332 21 5 false true 12 2
+\d+|[a-z]+ #13: [xx][ababac][ac][abac][bac][abab] 717 38 7 false true xx x
+\d+|[a-z]+ #14: [aab][ab] 159 10 3 false true aab ab
+\d+|[a-z]+ #15: [user][16][mail][5][example][com] 15642 403 59 false true user ser
+[[:alpha:]]+\d #0:  0 0 1 false false none none
+[[:alpha:]]+\d #1:  0 1 1 false false none none
+[[:alpha:]]+\d #2:  0 3 1 false false none none
+[[:alpha:]]+\d #3:  0 3 1 false false none none
+[[:alpha:]]+\d #4:  0 19 1 false false none none
+[[:alpha:]]+\d #5:  0 28 1 false false none none
+[[:alpha:]]+\d #6:  0 11 1 false false none none
+[[:alpha:]]+\d #7:  0 22 1 false false none none
+[[:alpha:]]+\d #8:  0 23 1 false false none none
+[[:alpha:]]+\d #9:  0 22 1 false false none none
+[[:alpha:]]+\d #10:  0 7 1 false false none none
+[[:alpha:]]+\d #11:  0 14 1 false false none none
+[[:alpha:]]+\d #12:  0 13 1 false false none none
+[[:alpha:]]+\d #13:  0 26 1 false false none none
+[[:alpha:]]+\d #14:  0 6 1 false false none none
+[[:alpha:]]+\d #15: [user1][mail5][user8][mail6][user9][mail1] 2690 303 9 false true user1 ser1
+(x*)(x*) #0: [||] 0 2 1 true true  none
+(x*)(x*) #1: [||][||] 1 5 1 false true  none
+(x*)(x*) #2: [||][||][||][||] 6 11 3 false true  
+(x*)(x*) #3: [||][||][||][||] 6 11 3 false true  
+(x*)(x*) #4: [||][||][||][||][||][||] 190 59 19 false true  
+(x*)(x*) #5: [||][||][||][||][||][||] 406 86 28 false true  
+(x*)(x*) #6: [||][||][||][||][||][||] 66 35 11 false true  
+(x*)(x*) #7: [||][||][||][||][||][||] 152 54 15 false true  
+(x*)(x*) #8: [||][||][||][||][||][||] 276 71 23 false true  
+(x*)(x*) #9: [x|x|][||][||][||][||][||] 284 68 23 false true x 
+(x*)(x*) #10: [xxxxxxx|xxxxxxx|][||] 224 11 2 true true xxxxxxx xxxxxx
+(x*)(x*) #11: [||][||][||][||][||][||] 105 44 14 false true  
+(x*)(x*) #12: [||][||][||][||][||][||] 91 41 13 false true  
+(x*)(x*) #13: [xx|xx|][||][||][||][||][||] 412 78 26 false true xx x
+(x*)(x*) #14: [||][||][||][||][||][||] 21 20 6 false true  
+(x*)(x*) #15: [||][||][||][||][||][||] 40362 839 275 false true  
+\b #0:  0 0 1 false false none none
+\b #1: [][] 1 5 1 false true  none
+\b #2: [][] 3 7 1 false true  
+\b #3: [][] 3 7 1 false true  
+\b #4: [][][][][][] 77 35 7 false true  
+\b #5: [][][][][][] 227 60 15 false true  
+\b #6: [][][][][][] 40 27 7 false true  
+\b #7: [][][][][][] 48 38 8 false true  
+\b #8: [][][][][][] 112 43 9 false true  
+\b #9: [][][][][][] 121 50 14 false true  
+\b #10: [][] 7 11 1 false true  
+\b #11: [][][][][][] 46 26 5 false true  
+\b #12: [][][][][][] 54 29 7 false true  
+\b #13: [][][][][][] 153 50 11 false true  
+\b #14: [][][][] 13 14 3 false true  
+\b #15: [][][][][][] 14107 487 100 false true  
+l(?:o|i)\w*?m #0:  0 0 1 false false none none
+l(?:o|i)\w*?m #1:  0 1 1 false false none none
+l(?:o|i)\w*?m #2:  0 3 1 false false none none
+l(?:o|i)\w*?m #3:  0 3 1 false false none none
+l(?:o|i)\w*?m #4:  0 19 1 false false none none
+l(?:o|i)\w*?m #5:  0 28 1 false false none none
+l(?:o|i)\w*?m #6:  0 11 1 false false none none
+l(?:o|i)\w*?m #7:  0 22 1 false false none none
+l(?:o|i)\w*?m #8:  0 23 1 false false none none
+l(?:o|i)\w*?m #9:  0 22 1 false false none none
+l(?:o|i)\w*?m #10:  0 7 1 false false none none
+l(?:o|i)\w*?m #11:  0 14 1 false false none none
+l(?:o|i)\w*?m #12:  0 13 1 false false none none
+l(?:o|i)\w*?m #13:  0 26 1 false false none none
+l(?:o|i)\w*?m #14:  0 6 1 false false none none
+l(?:o|i)\w*?m #15: [lorem][lorem][lorem][lorem] 1026 295 5 false true lorem lorem
+e\b. #0:  0 0 1 false false none none
+e\b. #1:  0 1 1 false false none none
+e\b. #2:  0 3 1 false false none none
+e\b. #3:  0 3 1 false false none none
+e\b. #4:  0 19 1 false false none none
+e\b. #5:  0 28 1 false false none none
+e\b. #6:  0 11 1 false false none none
+e\b. #7:  0 22 1 false false none none
+e\b. #8: [e ][e ] 139 27 3 false true e  e 
+e\b. #9: [e@][e.] 151 26 3 false true e@ e@
+e\b. #10:  0 7 1 false false none none
+e\b. #11:  0 14 1 false false none none
+e\b. #12:  0 13 1 false false none none
+e\b. #13:  0 26 1 false false none none
+e\b. #14:  0 6 1 false false none none
+e\b. #15: [e.][e.][e.][e.] 1035 295 5 false true e. e.
+👍 ? #0:  0 0 1 false false none none
+👍 ? #1:  0 1 1 false false none none
+👍 ? #2:  0 3 1 false false none none
+👍 ? #3:  0 3 1 false false none none
+👍 ? #4:  0 19 1 false false none none
+👍 ? #5:  0 28 1 false false none none
+👍 ? #6:  0 11 1 false false none none
+👍 ? #7: [👍] 140 24 2 false true 👍 👍
+👍 ? #8:  0 23 1 false false none none
+👍 ? #9:  0 22 1 false false none none
+👍 ? #10:  0 7 1 false false none none
+👍 ? #11:  0 14 1 false false none none
+👍 ? #12:  0 13 1 false false none none
+👍 ? #13:  0 26 1 false false none none
+👍 ? #14:  0 6 1 false false none none
+👍 ? #15:  0 287 1 false false none none
+(\d)(\d)?(\d)? #0:  0 0 1 false false none none
+(\d)(\d)?(\d)? #1:  0 1 1 false false none none
+(\d)(\d)?(\d)? #2:  0 3 1 false false none none
+(\d)(\d)?(\d)? #3:  0 3 1 false false none none
+(\d)(\d)?(\d)? #4:  0 19 1 false false none none
+(\d)(\d)?(\d)? #5: [202|2|0|2][6|6|-|-][12|1|2|-][09|0|9|-][202|2|0|2][7|7|-|-] 612 44 9 false true 202 202
+(\d)(\d)?(\d)? #6:  0 11 1 false false none none
+(\d)(\d)?(\d)? #7:  0 22 1 false false none none
+(\d)(\d)?(\d)? #8:  0 23 1 false false none none
+(\d)(\d)?(\d)? #9:  0 22 1 false false none none
+(\d)(\d)?(\d)? #10:  0 7 1 false false none none
+(\d)(\d)?(\d)? #11:  0 14 1 false false none none
+(\d)(\d)?(\d)? #12: [12|1|2|-][345|3|4|5][678|6|7|8][9|9|-|-][0|0|-|-] 342 23 6 false true 12 2
+(\d)(\d)?(\d)? #13:  0 26 1 false false none none
+(\d)(\d)?(\d)? #14:  0 6 1 false false none none
+(\d)(\d)?(\d)? #15: [16|1|6|-][5|5|-|-][659|6|5|9][38|3|8|-][157|1|5|7][1|1|-|-] 3411 319 17 false true 16 16
+(?:ab)*ac #0:  0 0 1 false false none none
+(?:ab)*ac #1:  0 1 1 false false none none
+(?:ab)*ac #2:  0 3 1 false false none none
+(?:ab)*ac #3:  0 3 1 false false none none
+(?:ab)*ac #4:  0 19 1 false false none none
+(?:ab)*ac #5:  0 28 1 false false none none
+(?:ab)*ac #6:  0 11 1 false false none none
+(?:ab)*ac #7:  0 22 1 false false none none
+(?:ab)*ac #8:  0 23 1 false false none none
+(?:ab)*ac #9:  0 22 1 false false none none
+(?:ab)*ac #10:  0 7 1 false false none none
+(?:ab)*ac #11: [ac] 74 16 2 false true ac ac
+(?:ab)*ac #12:  0 13 1 false false none none
+(?:ab)*ac #13: [ababac][ac][abac][ac] 479 34 5 false true ababac ababac
+(?:ab)*ac #14:  0 6 1 false false none none
+(?:ab)*ac #15:  0 287 1 false false none none
+[ab]?\bab #0:  0 0 1 false false none none
+[ab]?\bab #1:  0 1 1 false false none none
+[ab]?\bab #2: [ab] 62 5 2 false true ab none
+[ab]?\bab #3:  0 3 1 false false none none
+[ab]?\bab #4:  0 19 1 false false none none
+[ab]?\bab #5:  0 28 1 false false none none
+[ab]?\bab #6:  0 11 1 false false none none
+[ab]?\bab #7:  0 22 1 false false none none
+[ab]?\bab #8:  0 23 1 false false none none
+[ab]?\bab #9:  0 22 1 false false none none
+[ab]?\bab #10:  0 7 1 false false none none
+[ab]?\bab #11: [ab][ab] 129 18 3 false true ab ab
+[ab]?\bab #12:  0 13 1 false false none none
+[ab]?\bab #13: [ab][ab][ab] 224 32 4 false true ab ab
+[ab]?\bab #14: [ab] 66 8 2 false true ab ab
+[ab]?\bab #15: [ab][ab][ab][ab][ab][ab] 1057 299 7 false true ab ab
+(?:a|ba)*c #0:  0 0 1 false false none none
+(?:a|ba)*c #1:  0 1 1 false false none none
+(?:a|ba)*c #2: [c] 33 5 2 false true c c
+(?:a|ba)*c #3:  0 3 1 false false none none
+(?:a|ba)*c #4: [c][c][c][c] 146 27 5 false true c c
+(?:a|ba)*c #5:  0 28 1 false false none none
+(?:a|ba)*c #6: [c] 36 13 2 false true c c
+(?:a|ba)*c #7:  0 22 1 false false none none
+(?:a|ba)*c #8:  0 23 1 false false none none
+(?:a|ba)*c #9:  0 22 1 false false none none
+(?:a|ba)*c #10:  0 7 1 false false none none
+(?:a|ba)*c #11: [c][c][c][ac] 185 22 5 false true c c
+(?:a|ba)*c #12:  0 13 1 false false none none
+(?:a|ba)*c #13: [ababac][ac][abac][bac] 509 34 5 false true ababac ababac
+(?:a|ba)*c #14:  0 6 1 false false none none
+(?:a|ba)*c #15: [c][c][c][c][c][c] 1517 303 9 false true c c
+(?:x|xx)+\b #0:  0 0 1 false false none none
+(?:x|xx)+\b #1:  0 1 1 false false none none
+(?:x|xx)+\b #2:  0 3 1 false false none none
+(?:x|xx)+\b #3:  0 3 1 false false none none
+(?:x|xx)+\b #4:  0 19 1 false false none none
+(?:x|xx)+\b #5:  0 28 1 false false none none
+(?:x|xx)+\b #6:  0 11 1 false false none none
+(?:x|xx)+\b #7:  0 22 1 false false none none
+(?:x|xx)+\b #8:  0 23 1 false false none none
+(?:x|xx)+\b #9: [x] 31 24 2 false true x none
+(?:x|xx)+\b #10: [xxxxxxx] 217 9 2 true true xxxxxxx xxxxxx
+(?:x|xx)+\b #11:  0 14 1 false false none none
+(?:x|xx)+\b #12:  0 13 1 false false none none
+(?:x|xx)+\b #13: [xx] 62 28 2 false true xx x
+(?:x|xx)+\b #14:  0 6 1 false false none none
+(?:x|xx)+\b #15: [xxxxxxx][xxxxxxx] 681 291 3 false true xxxxxxx xxxxxxx
+(?:ab|b)+?c #0:  0 0 1 false false none none
+(?:ab|b)+?c #1:  0 1 1 false false none none
+(?:ab|b)+?c #2: [abc] 93 5 2 true true abc bc
+(?:ab|b)+?c #3:  0 3 1 false false none none
+(?:ab|b)+?c #4:  0 19 1 false false none none
+(?:ab|b)+?c #5:  0 28 1 false false none none
+(?:ab|b)+?c #6:  0 11 1 false false none none
+(?:ab|b)+?c #7:  0 22 1 false false none none
+(?:ab|b)+?c #8:  0 23 1 false false none none
+(?:ab|b)+?c #9:  0 22 1 false false none none
+(?:ab|b)+?c #10:  0 7 1 false false none none
+(?:ab|b)+?c #11: [abc][abc][bc] 261 20 4 false true abc bc
+(?:ab|b)+?c #12:  0 13 1 false false none none
+(?:ab|b)+?c #13:  0 26 1 false false none none
+(?:ab|b)+?c #14:  0 6 1 false false none none
+(?:ab|b)+?c #15: [abc][abc][abc][abc] 838 295 5 false true abc abc
+(?:\w\w)*d #0:  0 0 1 false false none none
+(?:\w\w)*d #1:  0 1 1 false false none none
+(?:\w\w)*d #2:  0 3 1 false false none none
+(?:\w\w)*d #3:  0 3 1 false false none none
+(?:\w\w)*d #4:  0 19 1 false false none none
+(?:\w\w)*d #5: [and] 107 30 2 false true and and
+(?:\w\w)*d #6: [d] 41 13 2 false true d d
+(?:\w\w)*d #7: [rld] 103 24 2 false true rld rld
+(?:\w\w)*d #8:  0 23 1 false false none none
+(?:\w\w)*d #9: [and] 99 24 2 false true and and
+(?:\w\w)*d #10:  0 7 1 false false none none
+(?:\w\w)*d #11: [bcd][bcbcd] 255 18 3 false true bcd bcd
+(?:\w\w)*d #12:  0 13 1 false false none none
+(?:\w\w)*d #13:  0 26 1 false false none none
+(?:\w\w)*d #14:  0 6 1 false false none none
+(?:\w\w)*d #15: [bcd][d][d][d][d][bcd] 1003 299 7 false true bcd bcd
