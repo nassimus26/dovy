@@ -1,0 +1,37 @@
+error: `set` is a `mut fun`: `given` is a parameter, and parameters cannot be assigned
+  --> element_lists.dovy:10:5
+   |
+10 |     given[0][0] = 1
+   |     ^^^^^^^^^^^
+error: `add` is a `mut fun`: `given` is a parameter, and parameters cannot be assigned
+  --> element_lists.dovy:11:14
+   |
+11 |     given[0].add(2)
+   |              ^^^
+error: `set` is a `mut fun`: `fixed` is declared with `let`, so it cannot be assigned
+  --> element_lists.dovy:16:5
+   |
+16 |     fixed[0][0] = 3
+   |     ^^^^^^^^^^^
+   |
+help: declare it with `var fixed`
+error: `add` is a `mut fun`: `fixed` is declared with `let`, so it cannot be assigned
+  --> element_lists.dovy:17:14
+   |
+17 |     fixed[1].add(4)
+   |              ^^^
+   |
+help: declare it with `var fixed`
+error: `set` is a `mut fun`: this changes an element of a temporary list, which is then lost
+  --> element_lists.dovy:18:5
+   |
+18 |     rows()[0][0] = 5
+   |     ^^^^^^^^^^^^
+error: `removeWhere` is a `mut fun`: it takes a function, which could change the list this element is in while it runs
+  --> element_lists.dovy:20:13
+   |
+20 |     free[0].removeWhere { it > free[1][0] }
+   |             ^^^^^^^^^^^
+   |
+help: take the element out into a `var`, change it and store it back
+error: could not compile `element_lists`: 6 errors

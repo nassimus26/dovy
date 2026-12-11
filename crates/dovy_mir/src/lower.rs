@@ -2018,6 +2018,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 }
             }
             ExprKind::Call { .. } if self.fixed_element(e).is_some() => self.get_in_place(e).unwrap_or(Val::None),
+            ExprKind::Call { .. } if self.row_element(e) => self.get_in_row(e).unwrap_or(Val::None),
+            ExprKind::Call { .. } if let Some(r) = self.row_count(e) => self.count_in_row(r).unwrap_or(Val::None),
             ExprKind::Call { func, receiver, args, defaults, targs } => {
                 if let Some(v) = self.fused(e) {
                     return v;
@@ -2534,8 +2536,16 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let by_ref = self.l.self_by_ref(func, &targs);
         let mut operands = Vec::new();
         let mut exprs: Vec<ExprId> = Vec::new();
+        // A list that is an element of a list: its indices now, its
+        // place once the arguments are evaluated, which may change the
+        // lists on the way to it.
+        let mut element = None;
         if let Some(r) = receiver {
-            if by_ref {
+            if by_ref && let Some(path) = self.element_path(r) {
+                let indices = self.path_indices(&path);
+                element = Some((operands.len(), path, indices));
+                operands.push(self.int(0, MTy::Ptr));
+            } else if by_ref {
                 let p = self.place(r).expect("values take space");
                 operands.push(Operand::Addr(p));
             } else {
@@ -2554,6 +2564,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
         // The callee may change the storage it is given: every other
         // argument is its own copy.
         let vals: Vec<Val> = if has_inout { vals.into_iter().map(|v| self.snapshot(v)).collect() } else { vals };
+        let vals: Vec<Val> =
+            if element.is_some() { vals.into_iter().map(|v| self.snapshot(v)).collect() } else { vals };
+        if let Some((at, path, indices)) = element {
+            operands[at] = self.path_slot(&path, &indices).expect("lists take space");
+        }
         let mut vals = vals.into_iter();
         if let Some(r) = receiver
             && !by_ref

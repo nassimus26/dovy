@@ -993,6 +993,8 @@ pub enum RuntimeFn {
     /// `(out: *String, s: *String, which)`: a new string, `s` with its
     /// ASCII letters upper-cased (`which` 0) or lower-cased.
     StrAsciiCase,
+    /// Sort the strings of a list's block, where they are, by their bytes.
+    SortStrs,
     /// `(s: *String) -> f64`: the nearest `f64` to a float literal the
     /// caller checked, without `_`.
     StrToFloat,
@@ -1236,6 +1238,7 @@ impl RuntimeFn {
             RuntimeFn::StrFromBytes => "dovy_rt_str_from_bytes",
             RuntimeFn::StrAsciiState => "dovy_rt_str_ascii_state",
             RuntimeFn::StrAsciiCase => "dovy_rt_str_ascii_case",
+            RuntimeFn::SortStrs => "dovy_rt_sort_strs",
             RuntimeFn::CopyBytes => "dovy_rt_copy_bytes",
             RuntimeFn::Alloc => "dovy_rt_alloc",
             RuntimeFn::RemF64 => "dovy_rt_rem_f64",
@@ -1357,6 +1360,7 @@ impl RuntimeFn {
             RuntimeFn::StrFromBytes => (&[Ptr, Ptr, I64], None),
             RuntimeFn::StrAsciiState => (&[Ptr, I64], Some(I64)),
             RuntimeFn::StrAsciiCase => (&[Ptr, Ptr, I64], None),
+            RuntimeFn::SortStrs => (&[Ptr], None),
             RuntimeFn::CopyBytes => (&[Ptr, Ptr, I64], None),
             RuntimeFn::Alloc => (&[Ptr, Ptr], Some(Ptr)),
             RuntimeFn::RemF64 => (&[F64, F64], Some(F64)),
