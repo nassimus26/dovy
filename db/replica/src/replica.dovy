@@ -19,8 +19,9 @@
 // serve reads of what they have applied, and refuse writes with SQLSTATE
 // 25006, naming the leader.
 
-import cluster.{Cluster, Node}
+import cluster.{Cluster, Node, Request}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Proposed, Committed}
+import binary
 import dovydb.*
 
 // The Raft group that holds the whole database.
@@ -30,6 +31,19 @@ internal const WHOLE: Int = 1
 // same commit as the entry's writes, so a replica that restarts skips the
 // entries it already holds.
 internal const APPLIED_KEY: String = "Q/raft-applied"
+
+// The members' nodes as last agreed, kept with the data so a replica that
+// copies the database learns them too.
+internal const MEMBERS_KEY: String = "Q/raft-members"
+
+// How many keys one page of a copy carries.
+internal const COPY_PAGE: Int = 2048
+
+internal value CopyRequest(session: String, page: Int)
+
+internal value KeyValue(key: Bytes, value: Bytes)
+
+internal value CopyReply(served: Bool, pages: Int, rows: List<KeyValue>, error: String = "")
 
 
 pub shared class ReplicatedDatabase(
@@ -58,6 +72,12 @@ pub shared class ReplicatedDatabase(
         // How long a commit waits for a majority before it fails with
         // 08007, its outcome unknown.
         commitTimeout: Duration = Duration(10000000000),
+        // The Raft log keeps `keepEntries` applied entries, trimmed every
+        // `compactEvery`; a replica that falls further behind, or joins
+        // after the log was trimmed, copies the database from the leader
+        // and goes on from the log.
+        keepEntries: Int = 10000,
+        compactEvery: Duration = Duration(30000000000),
     ): Result<ReplicatedDatabase, DbError> {
         let db = Database.open(dir, options)?
         let feed = Channel<Committed>(capacity = 256)
@@ -74,20 +94,41 @@ pub shared class ReplicatedDatabase(
         let gate = CommitGate(db, service, id, progress, members, commitTimeout)
         db.commitThrough { t -> gate.commit(t) }
         let replica = ReplicatedDatabase(db, service, id, progress, feed, gate)
+        let copies = Copies()
+        on.handle("dovyrepl.copy") { r -> serveCopy(db, copies, r) }
         replica.applier.spawn {
             for c in feed {
+                if c.snapshot {
+                    // The entries this replica lacks were trimmed from the
+                    // log: copy the database from the leader instead.
+                    var attempt = 0
+                    while not copyFromLeader(db, on, service, members, progress, id) {
+                        attempt += 1
+                        if attempt > 200 {
+                            fail("the replica could not copy the database from the leader")
+                        }
+                        sleep(Duration(50000000))
+                    }
+                    continue
+                }
                 if c.index > progress.index() {
                     // A list of the members' nodes, agreed like a commit.
                     let known = decodePeers(c.data)
                     if known != null {
                         members.set(known)
                         service.setPeers(known)
-                        applyEntry(db, c.index, Bytes.empty())
+                        applyEntry(db, c.index, Bytes.empty(), known)
                     } else {
                         applyEntry(db, c.index, c.data)
                     }
                     progress.reached(c.index)
                 }
+            }
+        }
+        replica.applier.every(compactEvery) {
+            let done = progress.index()
+            if done > keepEntries {
+                service.compact(WHOLE, done - keepEntries)
             }
         }
         return Ok(replica)
@@ -296,9 +337,12 @@ internal fun appliedIn(db: Database): Result<Int, DbError> {
 }
 
 // An agreed entry, applied on this replica with its index; an empty one
-// only moves the applied index.
-internal fun applyEntry(db: Database, index: Int, data: Bytes) {
+// only moves the applied index, and a list of members is kept.
+internal fun applyEntry(db: Database, index: Int, data: Bytes, members: List<RaftPeer>? = null) {
     var writes = if data.count == 0 { List<Change>() } else { decodeWrites(data) ?? fail("a replicated entry that does not decode") }
+    if members != null {
+        writes.add(Change(MEMBERS_KEY.bytes(), encodePeers(members)))
+    }
     let mark = ByteBuffer()
     putFixed(mark, index)
     writes.add(Change(APPLIED_KEY.bytes(), mark.toBytes()))
@@ -450,4 +494,115 @@ internal fun fixedAt(data: Bytes, at: Int): Int {
         i += 1
     }
     return v
+}
+
+// The copies of the database this node serves, as leader, by session: the
+// whole key space read in one snapshot, handed out a page at a time.
+shared class Copies() {
+    var open = Map<String, List<KeyValue>>()
+
+    internal fun get(session: String): List<KeyValue>? = open[session]
+
+    internal fun put(session: String, rows: List<KeyValue>) {
+        // One copy at a time per follower is enough; older ones go.
+        if open.count > 8 {
+            open = Map<String, List<KeyValue>>()
+        }
+        open[session] = rows
+    }
+
+    internal fun done(session: String) {
+        open.remove(session)
+    }
+}
+
+internal fun serveCopy(db: Database, copies: Copies, r: Request): Result<Bytes, String> {
+    let req = binary.decode<CopyRequest>(r.payload).ok() ?? return Err("not a copy request")
+    var rows = copies.get(req.session) ?? []
+    if req.page == 0 {
+        let t = db.begin(Isolation.RepeatableRead)
+        let all = t.scan(Bytes.empty())
+        t.rollback()
+        let pairs = match all {
+            Ok(v) -> v
+            Err(e) -> return Ok(binary.encode(CopyReply(false, 0, [], e.message)))
+        }
+        rows = []
+        for (k, v) in pairs {
+            rows.add(KeyValue(k, v))
+        }
+        copies.put(req.session, rows)
+    }
+    let pages = (rows.count + COPY_PAGE - 1) / COPY_PAGE
+    var page = List<KeyValue>()
+    let from = req.page * COPY_PAGE
+    var i = from
+    while i < rows.count and i < from + COPY_PAGE {
+        page.add(rows[i])
+        i += 1
+    }
+    if req.page + 1 >= pages {
+        copies.done(req.session)
+    }
+    return Ok(binary.encode(CopyReply(true, pages, page)))
+}
+
+// Replace this replica's database by a copy of the leader's, read in one
+// snapshot, with the leader's applied index and members; false when no
+// leader could give one.
+internal fun copyFromLeader(db: Database, on: Cluster, service: RaftService, members: Members, progress: Applied, id: Int): Bool {
+    let leader = service.leader(WHOLE)
+    if leader == 0 or leader == id {
+        return false
+    }
+    let node = members.get().find({ it.id == leader })?.node ?? return false
+    let session = "$id-${__wallNanos()}"
+    var rows = List<KeyValue>()
+    var page = 0
+    var pages = 1
+    while page < pages {
+        let bytes = on.call(node, "dovyrepl.copy", binary.encode(CopyRequest(session, page)), Duration(10000000000)).ok() ?? return false
+        let reply = binary.decode<CopyReply>(bytes).ok() ?? return false
+        if not reply.served {
+            return false
+        }
+        pages = reply.pages
+        rows.addAll(reply.rows)
+        page += 1
+    }
+    // Keys this replica holds that the copy has not are deleted.
+    var copied = Set<String>()
+    for kv in rows {
+        copied.add(kv.key.hex())
+    }
+    let t = db.begin(Isolation.ReadCommitted)
+    let mine = t.scan(Bytes.empty())
+    t.rollback()
+    var writes = List<Change>()
+    for (k, _) in mine.ok() ?? return false {
+        if not copied.contains(k.hex()) {
+            writes.add(Change(k, null))
+        }
+    }
+    var index = 0
+    var known: List<RaftPeer>? = null
+    for kv in rows {
+        writes.add(Change(kv.key, kv.value))
+        if kv.key == APPLIED_KEY.bytes() and kv.value.count == 8 {
+            index = fixedAt(kv.value, 0)
+        }
+        if kv.key == MEMBERS_KEY.bytes() {
+            known = decodePeers(kv.value)
+        }
+    }
+    if db.applyWrites(writes).ok() == null {
+        return false
+    }
+    let k = known
+    if k != null {
+        members.set(k)
+        service.setPeers(k)
+    }
+    progress.reached(index)
+    return true
 }
