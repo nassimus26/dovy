@@ -323,7 +323,36 @@ fn migrating_python_translates_checks_and_compares() {
         "{report}"
     );
     assert!(report.contains("departs from the analyses (above)"), "{report}");
-    let given_up = retry("0", "given-up");
+    // Without retries the two failing functions stay in Python, called over
+    // the bridge, and the report lists them; `--strict` fails instead.
+    let bridged = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["migrate", "--from", "python", "shop.py", "--model-command", &model, "--retries", "0"])
+        .args(["--out", &path("bridged"), "--tests", &path("recorded.dovy"), "--types", &path("types.json")])
+        .arg("--compare")
+        .current_dir(&dir)
+        .env("DOVY_PYTHON", &python)
+        .env("NO_COLOR", "1")
+        .env("FAKE_BREAK", "total")
+        .env("FAKE_WRONG", "price_with_tax")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&bridged.stderr).into_owned();
+    assert!(bridged.status.success(), "{report}");
+    assert!(report.contains("keeping shop.py:20 (function total) in Python"), "{report}");
+    let written = std::fs::read_to_string(work.join("bridged/migration-report.txt")).unwrap();
+    assert!(written.contains("Left on the Python bridge 28.6 %    (price_with_tax, total)"), "{written}");
+    let main = std::fs::read_to_string(work.join("bridged/src/main.dovy")).unwrap();
+    assert!(main.contains("internal fun total(prices: List<f64>): f64 = shopOriginal.total(prices) as f64"), "{main}");
+    assert!(work.join("bridged/python/shop_original.py").is_file());
+    let given_up = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["migrate", "--from", "python", "shop.py", "--model-command", &model, "--retries", "0", "--strict"])
+        .args(["--out", &path("given-up"), "--tests", &path("recorded.dovy")])
+        .current_dir(&dir)
+        .env("DOVY_PYTHON", &python)
+        .env("NO_COLOR", "1")
+        .env("FAKE_BREAK", "total")
+        .output()
+        .unwrap();
     assert!(!given_up.status.success());
     assert!(String::from_utf8_lossy(&given_up.stderr).contains("does not compile"));
     let dry = dovy(&[
