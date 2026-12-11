@@ -87,6 +87,7 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("compat/pyformat.dovy", include_str!("../../../std/compat/pyformat.dovy")),
     ("compat/pybig.dovy", include_str!("../../../std/compat/pybig.dovy")),
     ("compat/pylist.dovy", include_str!("../../../std/compat/pylist.dovy")),
+    ("compat/pystr.dovy", include_str!("../../../std/compat/pystr.dovy")),
     ("compat/pyobject.dovy", include_str!("../../../std/compat/pyobject.dovy")),
     ("pairs/bigints.dovy", include_str!("../../../tests/porting/python/bigints.dovy")),
     ("pairs/bigints.py", include_str!("../../../tests/porting/python/bigints.py")),
@@ -110,6 +111,8 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("pairs/sharing.py", include_str!("../../../tests/porting/python/sharing.py")),
     ("pairs/strings.dovy", include_str!("../../../tests/porting/python/strings.dovy")),
     ("pairs/strings.py", include_str!("../../../tests/porting/python/strings.py")),
+    ("pairs/text.dovy", include_str!("../../../tests/porting/python/text.dovy")),
+    ("pairs/text.py", include_str!("../../../tests/porting/python/text.py")),
 ];
 
 /// The kit's own index, which tells a model how to use the rest.
