@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// pipelines.py translated: `groupby` groups consecutive elements only, as
+// a loop that starts a group when the key changes; `accumulate` is a
+// running fold; `chain` is list concatenation; `product` and
+// `combinations` are nested loops; `pairwise` is a loop over indices;
+// `islice` over an endless `count` is a `while` loop that stops at the
+// number wanted; `reduce` is `fold`; `cmp_to_key` is `sortedWith`.
+
+import compat.py
+
+fun initial(w: String): String {
+    for c in w.chars() {
+        return "${c}"
+    }
+    return ""
+}
+
+fun main() {
+    let words = ["apple", "avocado", "banana", "blueberry", "cherry", "apricot"]
+    var groups: List<(String, Int)> = []
+    for w in words {
+        let key = initial(w)
+        if groups.count > 0 and groups[groups.count - 1].0 == key {
+            let last = groups[groups.count - 1]
+            groups[groups.count - 1] = (key, last.1 + 1)
+        } else {
+            groups.add((key, 1))
+        }
+    }
+    print(py.repr(groups))
+    let xs = [3, 1, 4, 1, 5]
+    var sums: List<Int> = []
+    var highs: List<Int> = []
+    for x in xs {
+        sums.add(if sums.count == 0 { x } else { sums[sums.count - 1] + x })
+        highs.add(if highs.count == 0 { x } else { if x > highs[highs.count - 1] { x } else { highs[highs.count - 1] } })
+    }
+    print("${py.repr(sums)} ${py.repr(highs)}")
+    let chained = [[1, 2], [3], [4, 5]].flatMap { it }
+    print(py.repr(chained))
+    var pairs: List<String> = []
+    for a in ["a", "b"] {
+        for b in ["x", "y"] {
+            pairs.add(a + b)
+        }
+    }
+    print(py.repr(pairs))
+    let items = [1, 2, 3, 4]
+    var combos: List<(Int, Int)> = []
+    for i in 0..<items.count {
+        for j in i + 1..<items.count {
+            combos.add((items[i], items[j]))
+        }
+    }
+    print(py.repr(combos))
+    let squares = [1, 4, 9, 16, 25]
+    var gaps: List<Int> = []
+    for i in 1..<squares.count {
+        gaps.add(squares[i] - squares[i - 1])
+    }
+    print(py.repr(gaps))
+    var picked: List<Int> = []
+    var n = 1
+    while picked.count < 4 {
+        if n % 3 == 0 {
+            picked.add(n * n)
+        }
+        n += 1
+    }
+    print(py.repr(picked))
+    print([1, 2, 3].fold(0, { acc, x -> acc * 10 + x }))
+    let ordered = words.sortedWith { a, b ->
+        if a.charCount() != b.charCount() { a.charCount() - b.charCount() } else { b.compare(a) }
+    }
+    print(py.repr(ordered))
+}
