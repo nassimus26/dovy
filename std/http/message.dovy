@@ -157,7 +157,7 @@ pub value Request(
 }
 
 // A response: its status, headers and body.
-pub value Response(pub status: Int = 200, pub headers: Headers = Headers(), pub body: Bytes = Bytes.empty()) {
+pub value Response(pub status: Int = 200, pub headers: Headers = Headers(), pub body: Bytes = Bytes.empty(), pub trailers: Headers = Headers()) {
     pub static fun text(text: String, status: Int = 200): Response =
         Response(status, Headers().with("Content-Type", "text/plain; charset=utf-8"), text.bytes())
 

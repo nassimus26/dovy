@@ -60,6 +60,7 @@ internal class H2Stream(internal var sendWindow: Int) {
     internal var gotHeaders = false
     internal var body = List<u8>()
     internal var ended = false
+    internal var trailers: List<Header> = []
 }
 
 internal fun frameBytes(kind: Int, flags: Int, stream: Int, payload: Bytes): Bytes {
@@ -357,6 +358,8 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             s.gotHeaders = true
         } else if not blockEnds {
             return Err(H2Failure(PROTOCOL_ERROR, "trailers that do not end the stream"))
+        } else {
+            s.trailers = headers
         }
         if blockEnds {
             s.ended = true
@@ -574,9 +577,17 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
             out.add(Header("content-length", "${response.body.count}"))
         }
         let empty = bodiless or method == "HEAD" or response.body.isEmpty
-        sendHeaders(id, out, empty)?
+        let trailers = response.trailers.entries
+        sendHeaders(id, out, empty and trailers.isEmpty)?
         if not empty {
-            sendBody(id, response.body)?
+            sendData(id, response.body, trailers.isEmpty)?
+        }
+        if not trailers.isEmpty {
+            var t = List<Header>()
+            for h in trailers {
+                t.add(Header(h.name.lower(), h.value))
+            }
+            sendHeaders(id, t, true)?
         }
         _ = streams.remove(id)
         return Ok(Unit)
@@ -674,7 +685,11 @@ internal class H2Conn(internal conn: Connection, internal wire: Wire, internal i
                     result = result.with(h.name, h.value)
                 }
             }
-            responses.add(Response(status, result, Bytes(s.body)))
+            var trailers = Headers()
+            for h in s.trailers {
+                trailers = trailers.with(h.name, h.value)
+            }
+            responses.add(Response(status, result, Bytes(s.body), trailers))
         }
         return Ok(responses)
     }
