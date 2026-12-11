@@ -442,6 +442,21 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return if mean { spread / kind.fromFloat(f64(shape[a])) } else { spread }
     }
 
+    // The gradient of `max` or `min` (`result`, along `along`, or of
+    // everything when `all`) for this input: the result's gradient `g`
+    // shared equally by the elements that reached it.
+    pub fun extremeGrad(result: Tensor<T>, g: Tensor<T>, along: Int, all: Bool): Tensor<T> {
+        var kept = repeated(1, dims.count)
+        if not all {
+            kept = dims
+            kept[axis(along)] = 1
+        }
+        let (zero, one) = (kind.zero, kind.one)
+        let hits = (self - result.reshaped(kept)).map({ x -> if x > zero or x < zero { zero } else { one } })
+        let shares = if all { hits.sum().reshaped(kept) } else { hits.sum(along, true) }
+        return hits / shares * g.reshaped(kept)
+    }
+
     // --- Reductions ---
 
     // The sum of all elements, or the sums along `axis`, which goes away
