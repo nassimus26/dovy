@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A call on a `Remote<T>` reaches a public method of a published object
+// whose parameters and result can cross machines (29.3, 29.5).
+import cluster
+import cluster.{Cluster, Remote}
+
+class Handle(name: String)
+
+value Point(x: Int, y: Int)
+
+shared class Board {
+    var points: List<Point> = []
+
+    pub fun add(p: Point): Int {
+        points.add(p)
+        return points.count
+    }
+
+    pub fun handle(): Handle = Handle("board")
+
+    pub fun each(f: (Point) -> Unit) {
+        points.forEach(f)
+    }
+
+    fun hidden(): Int = 1
+}
+
+class Plain(n: Int)
+
+fun show(p: Point) {
+    print(p)
+}
+
+fun use(on: Cluster, board: Remote<Board>, plain: Remote<Plain>) {
+    let a: Result<Int, cluster.RemoteError> = board.add(Point(1, 2))
+    let b = board.add("one")
+    let c = board.handle()
+    let d = board.each(show)
+    let e = board.hidden()
+    let f = board.missing()
+    let g = plain.n()
+}
+
+fun main() {}

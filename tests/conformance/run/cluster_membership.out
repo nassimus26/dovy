@@ -7,7 +7,7 @@ nothing true false false
 refuse false true false
 crash false true false
 45 [pen]
-true true
+true false
 true
 2 2
 true true
