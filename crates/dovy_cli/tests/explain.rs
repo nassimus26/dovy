@@ -194,7 +194,7 @@ fn report_lists_what_loops_keep_and_hot_functions_warn() {
         "    left in a loop: index check\n",
         "    left in a loop: overflow check\n",
         "    left in a loop: allocation\n",
-        "    left in a loop: list growth, which may allocate (in `List.add<Point>`)\n",
+        "    left in a loop: list growth, which may allocate\n",
         "    left in a loop: release\n",
         "    left in a loop: a new string\n",
     ] {
