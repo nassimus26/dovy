@@ -566,6 +566,7 @@ fn check_and_lower(
 
     // Syntax errors come back with the type errors, in source order.
     dovy_hir::schema::set_migrations(unit.migrations.clone());
+    dovy_hir::embed::set_embeds(project::embeds(unit));
     let (hir, diags) = timings::time("check", || {
         dovy_hir::check_view(
             &parses,

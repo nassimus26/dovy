@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `isOk()` and `isErr()` tell which side a `Result` holds, dropping nothing.
+fun half(n: Int): Result<Int, String> = if n % 2 == 0 { Result.Ok(n / 2) } else { Result.Err("odd") }
+
+fun main() {
+    print(half(4).isOk())
+    print(half(4).isErr())
+    print(half(3).isErr())
+    let results = [half(2), half(5), half(8)]
+    print(results.countWhere { it.isOk() })
+}

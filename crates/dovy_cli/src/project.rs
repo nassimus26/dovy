@@ -520,3 +520,32 @@ pub fn create(dir: &Path) -> Result<(), String> {
     write(".gitignore", "/target/\n")?;
     Ok(())
 }
+
+/// The files the unit's sources embed (`embed("path")`, chapter 13.4), by
+/// each source's index and the path as written. A path is read from the
+/// source's own directory, and must stay inside the project.
+pub fn embeds(unit: &Unit) -> std::collections::HashMap<(usize, String), Result<Vec<u8>, String>> {
+    let mut out = std::collections::HashMap::new();
+    let inside = unit.root.as_ref().and_then(|r| r.canonicalize().ok());
+    for (i, f) in unit.files.iter().enumerate() {
+        if f.generated {
+            continue;
+        }
+        for path in dovy_hir::embed::embed_paths(&f.text) {
+            let base = f.path.parent().unwrap_or(Path::new("."));
+            let read = match base.join(&path).canonicalize() {
+                Err(e) => Err(format!("{e}")),
+                Ok(full) => {
+                    let limit = inside.clone().or_else(|| base.canonicalize().ok());
+                    if limit.is_some_and(|l| !full.starts_with(&l)) {
+                        Err("it is outside the project".to_string())
+                    } else {
+                        std::fs::read(&full).map_err(|e| format!("{e}"))
+                    }
+                }
+            };
+            out.insert((i, path), read);
+        }
+    }
+    out
+}

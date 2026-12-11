@@ -2276,6 +2276,11 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             Err(e) => fail(e),
         },
         21 => std::env::var(a).map_or((10000, Vec::new()), |v| (0, v.into_bytes())),
+        // The interpreter runs the program: its own path stands for it.
+        26 => match std::env::current_exe() {
+            Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
+            Err(e) => fail(e),
+        },
         _ => (8 * 10000, Vec::new()),
     }
 }
