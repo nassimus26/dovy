@@ -153,3 +153,11 @@ What changed (17.4, 10.4, 27.4): `split` counts its pieces, makes its list once 
 Looked at and left: `spectral-norm` is not behind C. Both inner loops are scalar and wait on the divider (one division per element), so removing the overflow checks from Dovy's loop took a third of its instructions and none of its time. What `words` still pays against the C program, which copies two bytes with a fixed `memcpy` and keeps its words in one array: about 45 instructions for each `append`, two passes and an allocation for each `upper()`, and a hash and a comparison through the runtime for each map update.
 
 Geometric means over sixteen programs: C 1.25x, Rust 1.36x, Go 1.80x.
+
+## 2026-12-11, words and format again after quiet self-returning methods
+
+`words` and `format` alone run again in every language, twice because the host was busy (spreads of 20% to 60%), and the second run merged into `2026-12-11-languages-linux-x64.json`. `format`: Dovy 0.063 s, C 0.073 s (1.17x, was 0.90x; 1.15x in the first run), Rust 1.43x, Go 2.12x. Timed by hand at 300 000 lines, best of nine and taking turns, Dovy and C are level (0.024 s and 0.024 to 0.027 s), so read the 1.17x as level or a little ahead. `words`: Dovy 0.059 s, C 0.047 s (0.80x, as before; 0.77x in the first run), Rust 1.19x, Go 1.26x.
+
+What changed (10.4): a method that returns `self`, called as a statement, runs a version of itself that counts no reference for the result, which was a third of each `append`; short strings are compared by their two ends without a library call. `words` is at 230 M instructions for 300 000 words (291 M this morning, C 185 M).
+
+Geometric means over sixteen programs: C 1.27x, Rust 1.38x, Go 1.83x.
