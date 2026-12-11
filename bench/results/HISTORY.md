@@ -60,3 +60,11 @@ Not a run of the comparison either. The block scheme of `int-sum` now covers sum
 | `--cpu native` / `-march=native` (AVX-512) | 0.434 s | 0.187 s | 0.136 s |
 
 At the baseline a 64-bit multiply has no vector instruction, so only the `i32` sum gains there. `--explain` also counts the loops vectorized in `main` when `main` was inlined into the program's entry (it said none).
+
+## 2026-12-11, fifth run, with quantized-dot
+
+`2026-12-11-languages-linux-x64.json`: the comparison again on the same machine type and toolchains, with the eleventh program, `quantized-dot`, now written in every language (size 200000 in the comparison, so that Python finishes). Dovy takes 0.039 s, C 0.045 s (1.14x), Rust 0.045 s (1.15x), Go 2.3x, Java 4.0x.
+
+Geometric means: C 1.39x, Rust 1.34x, Go 1.93x, Java 3.02x, JavaScript 4.41x, PHP 18.3x, Python 44.5x. Against the fourth run the programs moved by a few percent either way (pipeline 0.98x to 0.93x of C, spectral norm 0.97x to 0.99x, hash map 1.11x to 1.00x, dispatch 1.05x to 1.07x), within the spread of the runs, which the report gives.
+
+int-sum moved more: 0.301 s became 0.447 s while C went from 0.358 s to 0.321 s (0.84x to 0.72x). The compiler did not change it: the program built by the compiler of the fourth run takes the same time today (0.41 s to 0.49 s over five runs, against 0.39 s to 0.50 s) and runs the same number of instructions (2.813 G in callgrind for both; C: 1.766 G). The machine was restarted between the runs; the loop reads 16 MB a pass, so it is the one program here bound by memory, and its time follows the machine's. The instruction count is the figure to compare across runs for it.
