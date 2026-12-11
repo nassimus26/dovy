@@ -491,6 +491,10 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
     pub fun distributed<T>(items: List<T>, partitions: Int = 0, placement: any Placement = any()): Distributed<T> =
         distribute(self, items, partitions, placement)
 
+    /// A mesh of the devices of `nodes`, `perNode` on each, for tensors
+    /// sharded over the cluster (29.10).
+    pub fun mesh(nodes: List<Node>? = null, perNode: Int = 1): Mesh = meshOf(self, nodes ?? self.nodes(), perNode)
+
     /// The lines of each of `files` as a distributed collection, a
     /// partition each, read on the node that has the file, where the
     /// stages before the first exchange run too; the later ones run on the

@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate }
 
 internal value Call(
     internal op: Op,
@@ -44,12 +44,13 @@ internal value Answer(
     internal changes: List<Change> = [],
     internal events: List<ChangeEvent> = [],
     internal scanned: List<Row> = [],
+    internal groups: List<AggGroup> = [],
     internal stats: ScanStats? = null
 )
 
 // The table, columns and ranges of a scan run in the engine, where the
 // rows stream from the tables into the scan without lists between them.
-internal value TableScanCall(internal table: Table, internal select: List<Int>?, internal ranges: List<Range>)
+internal value TableScanCall(internal table: Table, internal select: List<Int>?, internal ranges: List<Range>, internal query: AggQuery? = null)
 
 // Hands out transaction ids, which also order transactions by age.
 shared class Counter() {
@@ -422,6 +423,13 @@ internal fun serve(db: Db, calls: Channel<Call>) {
                     Err(e) -> Answer(error = e)
                 }
             }
+            Op.TableAggregate -> {
+                let req = call.tableScan ?? fail("a table aggregate call without its scan")
+                match req.table.aggregate(t, req.query ?? fail("a table aggregate call without its query"), req.ranges) {
+                    Ok(groups) -> Answer(groups = groups)
+                    Err(e) -> Answer(error = e)
+                }
+            }
             Op.Scan -> match t.scan(call.key, call.high) {
                 Ok(rows) -> Answer(rows = rows)
                 Err(e) -> Answer(error = e)
@@ -670,6 +678,16 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub fun kvDelete(key: Bytes): Result<Unit, DbError> = delete(key)
 
     pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
+
+    // So does an aggregate, folded there while the rows stream.
+    pub override fun kvTableAggregate(table: Table, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError>? {
+        let a = db.ask(Call(Op.TableAggregate, id, isolation, tableScan = TableScanCall(table, null, ranges, query), reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.groups)
+    }
 
     // A table scan runs in the engine in one call, which streams the rows
     // from the tables into it.

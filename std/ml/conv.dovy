@@ -99,6 +99,9 @@ pub class MaxPool2d(kernel: Int, stride: Int = 0) : Layer {
         return tensor(out, [shape[0], shape[1], rows, cols])
     }
 
+    // The flat index of the element each output came from.
+    internal fun chosen(): List<Int> = picked
+
     // Each gradient goes to the element that was the largest.
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
         let g = grad.toList()
@@ -353,4 +356,66 @@ fun fold(columns: Tensor<f32>, shape: List<Int>, kernel: Int, stride: Int, paddi
         }
     }
     return tensor(out, shape)
+}
+
+// `x` (`[batch, channels, height, width]`) convolved with `weight`
+// (`[filters, channels, kernel, kernel]`), plus `bias` (`[filters]`): what
+// `Conv2d` computes, as a function. Its derivative is supplied below, so
+// `@Differentiable` functions can call it (chapter 27.8).
+pub fun conv2d(x: Tensor<f32>, weight: Tensor<f32>, bias: Tensor<f32>, stride: Int, padding: Int): Tensor<f32> =
+    conv2dVjp(x, weight, bias, stride, padding).0
+
+// The value of `conv2d` and its pullback: the gradients of `x`, `weight`
+// and `bias`, by the same unfolding as `Conv2d.backward`.
+@Derivative(of = conv2d)
+pub fun conv2dVjp(
+    x: Tensor<f32>,
+    weight: Tensor<f32>,
+    bias: Tensor<f32>,
+    stride: Int,
+    padding: Int,
+): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, Tensor<f32>, Tensor<f32>)) {
+    let shape = x.shape
+    let filters = weight.shape[0]
+    let kernel = weight.shape[2]
+    if x.rank != 4 or weight.rank != 4 or shape[1] != weight.shape[1] {
+        fail("conv2d takes [batch, ${weight.shape[1]}, height, width], not ${shape}")
+    }
+    let rows = (shape[2] + 2 * padding - kernel) / stride + 1
+    let cols = (shape[3] + 2 * padding - kernel) / stride + 1
+    let columns = unfold(x, kernel, stride, padding, rows, cols)
+    let flat = weight.reshaped([filters, -1])
+    let y = (columns @ flat.t + bias).reshaped([shape[0], rows, cols, filters])
+    let out = y.transposed(1, 3).transposed(2, 3).contiguous()
+    let wshape = weight.shape
+    return (out, { g ->
+        let d = g.transposed(2, 3).transposed(1, 3).reshaped([-1, filters])
+        (fold(d @ flat, shape, kernel, stride, padding, rows, cols), (d.t @ columns).reshaped(wshape), d.sum(0))
+    })
+}
+
+// The largest element of each `kernel x kernel` window, moved by
+// `stride`: what `MaxPool2d` computes, as a function.
+pub fun maxPool2d(x: Tensor<f32>, kernel: Int, stride: Int): Tensor<f32> = maxPool2dVjp(x, kernel, stride).0
+
+// Each gradient goes back to the element that was the largest.
+@Derivative(of = maxPool2d)
+pub fun maxPool2dVjp(x: Tensor<f32>, kernel: Int, stride: Int): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+    let pool = MaxPool2d(kernel, stride)
+    let out = pool.forward(x)
+    let shape = x.shape
+    let total = shape[0] * shape[1] * shape[2] * shape[3]
+    let picked = pool.chosen()
+    return (out, { g ->
+        let flat = g.toList()
+        var back: List<f32> = []
+        back.reserve(total)
+        for _ in 0..<total {
+            back.add(f32(0))
+        }
+        for (i, at) in picked.indexed() {
+            back[at] = back[at] + flat[i]
+        }
+        tensor(back, shape)
+    })
 }
