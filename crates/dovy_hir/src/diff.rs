@@ -26,6 +26,8 @@ use std::fmt::Write as _;
 
 use dovy_syntax::{SyntaxKind, SyntaxNode, TextRange};
 
+mod forward;
+
 /// The type of a parameter or a result: `f64` or `f32`, or a `Tensor`
 /// of them.
 #[derive(Clone, PartialEq)]
@@ -1253,6 +1255,7 @@ fn supplied(of: &str, g: &SyntaxNode, files: &[dovy_syntax::Parse]) -> Result<St
 fn call_sites(
     p: &dovy_syntax::Parse,
     sigs: &HashMap<String, Signature>,
+    no_jvp: &HashMap<String, String>,
     errors: &mut Vec<Fail>,
 ) -> Vec<(TextRange, String)> {
     use SyntaxKind::*;
@@ -1261,7 +1264,7 @@ fn call_sites(
         let Some(callee) = call.children().next() else { continue };
         let path = callee.text().to_string();
         let which = path.rsplit('.').next().unwrap_or("").trim();
-        if !matches!(which, "grad" | "valueAndGrad" | "vjp" | "jacobian")
+        if !matches!(which, "grad" | "valueAndGrad" | "vjp" | "jacobian" | "jvp")
             || !matches!(callee.kind(), PATH_EXPR | FIELD_EXPR)
         {
             continue;
@@ -1275,11 +1278,18 @@ fn call_sites(
         let name = arg.text().to_string().trim().to_string();
         let last = name.rsplit('.').next().unwrap_or(&name);
         let Some(sig) = sigs.get(&name).or_else(|| sigs.get(last)) else { continue };
+        if let Some(why) = no_jvp.get(last).filter(|_| which == "jvp") {
+            errors.push((call.text_range(), format!("`jvp({name})`: {why}")));
+            continue;
+        }
         if which == "jacobian" && sig.params.iter().filter(|t| !t.constant()).count() != 1 {
             errors.push((
                 call.text_range(),
                 format!("`jacobian` takes a function of one differentiable parameter; `{name}` has several"),
             ));
+            continue;
+        }
+        if which == "jvp" && !no_jvp.contains_key(last) && !sigs.contains_key(last) {
             continue;
         }
         if sig.ret.tensor && matches!(which, "grad" | "valueAndGrad") {
@@ -1320,12 +1330,33 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
         return None;
     }
     let mut errors = Vec::new();
+    // Forward mode, `f__jvp`, for every `@Differentiable` function it can
+    // differentiate; why not for the others, told where `jvp(f)` is used.
+    let differentiables: Vec<(usize, SyntaxNode)> = files
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| {
+            p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL && differentiable(n)).map(move |f| (i, f))
+        })
+        .collect();
+    let forwardable: std::collections::HashSet<String> =
+        differentiables.iter().filter_map(|(_, f)| name_of(f)).collect();
+    let mut tangents: HashMap<usize, String> = HashMap::new();
+    let mut no_jvp: HashMap<String, String> = HashMap::new();
+    for (i, f) in &differentiables {
+        match forward::jvp(f, &sigs, &returns, &forwardable) {
+            Ok(text) => tangents.entry(*i).or_default().push_str(&text),
+            Err((_, why)) => {
+                no_jvp.insert(name_of(f).unwrap_or_default(), why);
+            }
+        }
+    }
     let out = files
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let mut wrong = Vec::new();
-            let sites = call_sites(p, &sigs, &mut wrong);
+            let sites = call_sites(p, &sigs, &no_jvp, &mut wrong);
             errors.extend(wrong.into_iter().map(|e| (i, e)));
             let mut extra = String::new();
             for f in p.syntax().children().filter(|n| n.kind() == SyntaxKind::FUN_DECL && differentiable(n)) {
@@ -1339,6 +1370,9 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
                     Ok(text) => extra.push_str(&text),
                     Err(e) => errors.push((i, e)),
                 }
+            }
+            if let Some(t) = tangents.get(&i) {
+                extra.push_str(t);
             }
             if sites.is_empty() && extra.is_empty() {
                 return p.clone();
