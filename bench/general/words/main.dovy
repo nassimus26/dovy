@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// words: builds a text of SIZE pseudo-random words, splits it, counts each
+// word in a map, and prints the number of distinct words, the count of the
+// most frequent one and the total length of the words that occur once.
+
+const SIZE: Int = 1000
+
+fun main() {
+    let syllables = ["ka", "to", "mi", "re", "su", "no", "ha", "li", "ve", "do", "pa", "xu"]
+    let text = StringBuilder()
+    var x = 1
+    for i in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        let parts = 1 + x % 3
+        var y = x
+        for _ in 0..<parts {
+            text.append(syllables[y % 12])
+            y = y / 12
+        }
+        text.append(" ")
+    }
+    let words = text.build().trim().split(" ")
+    var counts: Map<String, Int> = Map()
+    for w in words {
+        counts[w] = (counts[w] ?? 0) + 1
+    }
+    var best = 0
+    var once = 0
+    for (word, n) in counts {
+        if n > best {
+            best = n
+        }
+        if n == 1 {
+            once += word.byteCount
+        }
+    }
+    let upper = words.map { it.upper() }.filter { it.startsWith("KA") }.count
+    print("${words.count} ${counts.count} $best $once $upper")
+}
