@@ -2272,6 +2272,36 @@ pub value Duration(pub nanos: Int) : Add, Sub, Neg, Mul<Int, Duration>, Div<Int,
 }
 
 // `2 * 30s`.
+/// The number written in base `radix` (2 to 36), with lowercase letters
+/// past 9 and a `-` before a negative number.
+pub fun Int.toString(radix: Int = 10): String {
+    if radix < 2 or radix > 36 {
+        fail("radix $radix is not between 2 and 36")
+    }
+    if self == 0 {
+        return "0"
+    }
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    var out = List<String>()
+    // Taken from a negative number, so the smallest `Int` has digits too.
+    var n = if self < 0 { self } else { -self }
+    while n != 0 {
+        let d = -(n % radix)
+        out.add(digits.__slice(d, d + 1))
+        n = (n + d) / radix
+    }
+    if self < 0 {
+        out.add("-")
+    }
+    let b = StringBuilder()
+    var i = out.count - 1
+    while i >= 0 {
+        b.append(out[i])
+        i -= 1
+    }
+    return b.build()
+}
+
 extend Int : Mul<Duration, Duration> {
     fun mul(d: Duration): Duration = Duration(self * d.nanos)
 }
@@ -5668,10 +5698,54 @@ extend String {
         return out.build()
     }
 
+    /// The `Int` written in base `radix` (2 to 36): an optional sign, then
+    /// digits and letters of either case, with no prefix and no `_`.
+    fun __toIntIn(radix: Int): Int? {
+        if radix < 2 or radix > 36 {
+            fail("radix $radix is not between 2 and 36")
+        }
+        var i = 0
+        let negative = byteCount > 0 and __byte(0) == 0x2D
+        if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {
+            i = 1
+        }
+        if i == byteCount {
+            return null
+        }
+        // Accumulated as a negative number, so the smallest `Int` fits.
+        let smallest = -9223372036854775807 - 1
+        var value = 0
+        while i < byteCount {
+            let b = __byte(i)
+            i += 1
+            let d = if b >= 0x30 and b <= 0x39 {
+                b - 0x30
+            } else if (b | 0x20) >= 0x61 and (b | 0x20) <= 0x7A {
+                (b | 0x20) - 0x61 + 10
+            } else {
+                return null
+            }
+            if d >= radix or value < (smallest + d) / radix {
+                return null
+            }
+            value = value * radix - d
+        }
+        if negative {
+            return value
+        }
+        if value == smallest {
+            return null
+        }
+        return -value
+    }
+
     /// The `Int` written in Dovy literal syntax (2.2): an optional sign,
     /// then decimal, `0x`, `0o` or `0b` digits, with `_` only between
     /// digits. Null for anything else, or past the range of `Int`.
-    pub fun toInt(): Int? {
+    pub fun toInt(radix: Int = 0): Int? {
+        if radix != 0 {
+            return __toIntIn(radix)
+        }
         var i = 0
         let negative = byteCount > 0 and __byte(0) == 0x2D
         if byteCount > 0 and (__byte(0) == 0x2D or __byte(0) == 0x2B) {
