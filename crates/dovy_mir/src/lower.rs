@@ -1877,7 +1877,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn eval_args_to(&mut self, exprs: &[ExprId], call: Option<bool>, closed: bool) -> Vec<Val> {
         let mut out = Vec::with_capacity(exprs.len());
         for (i, &e) in exprs.iter().enumerate() {
-            let v = self.expr(e);
+            let kept = if call == Some(false) { self.kept_element(e, exprs) } else { None };
+            let v = match kept {
+                Some((r, index)) => self.lend_element(r, index).expect("elements take space"),
+                None => self.expr(e),
+            };
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             let later_writes = !self.unchanging_local(e) && exprs[i + 1..].iter().any(|&x| self.may_write(x));
@@ -1892,7 +1896,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let lent = (self.unchanging_local(e)
                     && matches!(self.body.expr(e).kind, ExprKind::Local(root)
                         if self.params.contains(&root) || self.lent.contains(&root)))
-                    || self.fixed_element(e).is_some();
+                    || self.fixed_element(e).is_some()
+                    || kept.is_some();
                 let pin = match call {
                     Some(all) => !lent && (all || (in_heap && !closed)),
                     None => false,
@@ -1906,6 +1911,24 @@ impl<'l, 'a> FnLower<'l, 'a> {
             out.push(v);
         }
         out
+    }
+
+    /// Whether `e` is `xs[i]` with `xs` a variable of this function that
+    /// no lambda captures, `i` only computing, and no other argument of
+    /// the call naming `xs`. The callee is given values only, so nothing
+    /// it runs reaches `xs`: the list keeps the element until the call
+    /// returns, and lending it needs no reference of its own.
+    fn kept_element(&mut self, e: ExprId, exprs: &[ExprId]) -> Option<(ExprId, ExprId)> {
+        let (r, index) = self.list_get(e)?;
+        let ExprKind::Local(root) = self.body.expr(r).kind else { return None };
+        let rd = self.body.local(root);
+        let elem = self.l.list_elem(self.ty(r))?;
+        if rd.boxed || rd.inout || rd.is_self || self.cells[root.0 as usize] || !self.quiet_index(index) {
+            return None;
+        }
+        let alone =
+            exprs.iter().all(|&x| x == e || hir::uses::only(self.l.hir, self.body, x, root, false, &|_, _| false));
+        (alone && self.l.managed(elem)).then_some((r, index))
     }
 
     fn snapshot(&mut self, v: Val) -> Val {
