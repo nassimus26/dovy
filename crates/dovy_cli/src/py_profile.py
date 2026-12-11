@@ -1,0 +1,240 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The type profiler of `dovy migrate profile --from python` (spec 16.2,
+# step 2). Run as `python -I py_profile.py OUT.json ROOT SCRIPT [ARGS...]`:
+# it runs SCRIPT as `__main__` and records, for every function whose file
+# is under ROOT, the types its parameters, results and yields had, and
+# for every class defined there the types its instances' attributes had.
+# Containers are described by a sample of their elements. The result is
+# JSON that `dovy` turns into Dovy signatures.
+
+import json
+import os
+import runpy
+import sys
+
+SAMPLE = 8
+DEPTH = 4
+
+
+def describe(v, depth=0):
+    if v is None:
+        return {"t": "none"}
+    if isinstance(v, bool):
+        return {"t": "bool"}
+    if isinstance(v, int):
+        return {"t": "int", "big": not (-(2**63) <= v < 2**63)}
+    if isinstance(v, float):
+        return {"t": "float"}
+    if isinstance(v, str):
+        return {"t": "str"}
+    if isinstance(v, (bytes, bytearray)):
+        return {"t": "bytes"}
+    if depth >= DEPTH:
+        return {"t": "other", "name": type(v).__qualname__}
+    if isinstance(v, list):
+        return {"t": "list", "of": union(v[:SAMPLE], depth)}
+    if isinstance(v, (set, frozenset)):
+        return {"t": "set", "of": union(list(v)[:SAMPLE], depth)}
+    if isinstance(v, dict):
+        items = list(v.items())[:SAMPLE]
+        return {"t": "dict", "k": union([k for k, _ in items], depth), "v": union([x for _, x in items], depth)}
+    if isinstance(v, tuple):
+        if len(v) > SAMPLE:
+            return {"t": "list", "of": union(v[:SAMPLE], depth)}
+        return {"t": "tuple", "items": [union([x], depth) for x in v]}
+    if callable(v) and not isinstance(v, type):
+        return {"t": "func"}
+    return {"t": "class", "name": type(v).__qualname__, "module": type(v).__module__}
+
+
+def key(node):
+    t = node["t"]
+    if t in ("class", "other"):
+        return t + ":" + node["name"]
+    if t == "tuple":
+        return "tuple:" + str(len(node["items"]))
+    return t
+
+
+def merge_into(u, node):
+    """Adds `node` to the union `u` (a dict by key), merging containers."""
+    k = key(node)
+    old = u.get(k)
+    if old is None:
+        u[k] = node
+        return
+    t = node["t"]
+    if t == "int":
+        old["big"] = old["big"] or node["big"]
+    elif t in ("list", "set"):
+        for n in node["of"].values():
+            merge_into(old["of"], n)
+    elif t == "dict":
+        for n in node["k"].values():
+            merge_into(old["k"], n)
+        for n in node["v"].values():
+            merge_into(old["v"], n)
+    elif t == "tuple":
+        for mine, theirs in zip(old["items"], node["items"]):
+            for n in theirs.values():
+                merge_into(mine, n)
+
+
+def union(values, depth):
+    u = {}
+    for v in values:
+        merge_into(u, describe(v, depth + 1))
+    return u
+
+
+def as_json(u):
+    """A union as a sorted list of nodes, with nested unions converted."""
+    out = []
+    for k in sorted(u):
+        n = dict(u[k])
+        for field in ("of", "k", "v"):
+            if field in n:
+                n[field] = as_json(n[field])
+        if "items" in n:
+            n["items"] = [as_json(i) for i in n["items"]]
+        out.append(n)
+    return out
+
+
+def main():
+    out_path, root, script = sys.argv[1], os.path.realpath(sys.argv[2]), sys.argv[3]
+    sys.argv = sys.argv[3:]
+    sys.path.insert(0, os.path.dirname(os.path.realpath(script)))
+    functions = {}
+    classes = {}
+    mine = {}
+
+    def ours(code):
+        r = mine.get(code)
+        if r is None:
+            # Functions only (CO_OPTIMIZED), not module or class bodies,
+            # and files on disk under ROOT, not `<frozen ...>` modules.
+            name = code.co_filename
+            r = (
+                bool(code.co_flags & 0x1)
+                and not name.startswith("<")
+                and os.path.realpath(name).startswith(root + os.sep)
+                and code.co_name not in ("<genexpr>", "<listcomp>", "<dictcomp>", "<setcomp>", "<lambda>")
+            )
+            mine[code] = r
+        return r
+
+    def entry(code):
+        e = functions.get(code)
+        if e is None:
+            names = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
+            e = {
+                "file": os.path.relpath(os.path.realpath(code.co_filename), root).replace(os.sep, "/"),
+                "line": code.co_firstlineno,
+                "name": code.co_qualname,
+                "params": [(n, {}) for n in names],
+                "returns": {},
+                "yields": {},
+                "generator": bool(code.co_flags & 0x20),
+                "calls": 0,
+            }
+            functions[code] = e
+        return e
+
+    def fields(obj):
+        cls = type(obj)
+        if cls.__module__ != "__main__" and not ours_module(cls):
+            return
+        attrs = getattr(obj, "__dict__", None)
+        if not isinstance(attrs, dict):
+            return
+        c = classes.setdefault(cls.__qualname__, {})
+        for name, value in list(attrs.items())[:64]:
+            merge_into(c.setdefault(name, {}), describe(value))
+
+    def ours_module(cls):
+        m = sys.modules.get(cls.__module__)
+        f = getattr(m, "__file__", None)
+        return f is not None and os.path.realpath(f).startswith(root + os.sep)
+
+    mon = sys.monitoring
+    tool = mon.PROFILER_ID
+
+    def on_start(code, offset):
+        if not ours(code):
+            return mon.DISABLE
+        frame = sys._getframe(1)
+        e = entry(code)
+        e["calls"] += 1
+        if e["calls"] > 1000:
+            return None
+        local = frame.f_locals
+        for name, u in e["params"]:
+            if name in local and name not in ("self", "cls"):
+                merge_into(u, describe(local[name]))
+        return None
+
+    def on_return(code, offset, value):
+        if not ours(code):
+            return mon.DISABLE
+        e = entry(code)
+        if e["calls"] > 1000:
+            return None
+        if not e["generator"]:
+            merge_into(e["returns"], describe(value))
+        if code.co_argcount > 0 and code.co_varnames[0] == "self":
+            obj = sys._getframe(1).f_locals.get("self")
+            if obj is not None:
+                fields(obj)
+        return None
+
+    def on_yield(code, offset, value):
+        if not ours(code):
+            return mon.DISABLE
+        e = entry(code)
+        if e["calls"] <= 1000:
+            merge_into(e["yields"], describe(value))
+        return None
+
+    mon.use_tool_id(tool, "dovy-migrate-profile")
+    mon.register_callback(tool, mon.events.PY_START, on_start)
+    mon.register_callback(tool, mon.events.PY_RETURN, on_return)
+    mon.register_callback(tool, mon.events.PY_YIELD, on_yield)
+    mon.set_events(tool, mon.events.PY_START | mon.events.PY_RETURN | mon.events.PY_YIELD)
+    status = 0
+    try:
+        runpy.run_path(script, run_name="__main__")
+    except SystemExit as e:
+        status = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    finally:
+        mon.set_events(tool, 0)
+        mon.free_tool_id(tool)
+        result = {
+            "functions": [
+                {
+                    "file": e["file"],
+                    "line": e["line"],
+                    "name": e["name"],
+                    "calls": e["calls"],
+                    "generator": e["generator"],
+                    "params": [{"name": n, "seen": as_json(u)} for n, u in e["params"]],
+                    "returns": as_json(e["returns"]),
+                    "yields": as_json(e["yields"]),
+                }
+                for e in sorted(functions.values(), key=lambda e: (e["file"], e["line"]))
+            ],
+            "classes": [
+                {"name": c, "fields": [{"name": f, "seen": as_json(u)} for f, u in sorted(fs.items())]}
+                for c, fs in sorted(classes.items())
+            ],
+        }
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=1)
+    sys.exit(status)
+
+
+if sys.version_info < (3, 12):
+    sys.exit("dovy migrate profile needs Python 3.12 or newer (sys.monitoring)")
+main()

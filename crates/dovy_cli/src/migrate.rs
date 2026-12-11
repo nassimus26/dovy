@@ -21,6 +21,27 @@ pub enum MigrateAction {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Run a program under a tracer and record the types its functions and
+    /// fields actually had (16.2, step 2), then print the Dovy signatures
+    /// they suggest.
+    Profile {
+        /// The source language: `python`.
+        #[arg(long)]
+        from: String,
+        /// Where to write the recorded types as JSON; the default is
+        /// `dovy-profile.json`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// The directory whose files are profiled; the default is the
+        /// script's directory.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// The script to run.
+        script: PathBuf,
+        /// Arguments for the script, after `--`.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
 }
 
 /// The Python kit: its path in the kit, and its text.
@@ -102,7 +123,173 @@ pub fn run(action: &MigrateAction) -> Result<(), String> {
             println!("wrote the {} porting kit ({} files) to {}", from.to_lowercase(), files.len(), out.display());
             Ok(())
         }
+        MigrateAction::Profile { from, out, root, script, args } => {
+            if !matches!(from.to_lowercase().as_str(), "python" | "py") {
+                return Err(format!(
+                    "profiling is for Python (and PHP, later); `{from}` is typed already or not supported"
+                ));
+            }
+            let out = out.clone().unwrap_or_else(|| PathBuf::from("dovy-profile.json"));
+            let root = match root {
+                Some(r) => r.clone(),
+                None => script.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf(),
+            };
+            let tracer = std::env::temp_dir().join(format!("dovy-py-profile-{}.py", std::process::id()));
+            std::fs::write(&tracer, PY_PROFILER).map_err(|e| format!("cannot write {}: {e}", tracer.display()))?;
+            let status = std::process::Command::new(crate::python::interpreter())
+                .arg("-I")
+                .arg(&tracer)
+                .arg(&out)
+                .arg(&root)
+                .arg(script)
+                .args(args)
+                .status();
+            let _ = std::fs::remove_file(&tracer);
+            let status = status
+                .map_err(|e| format!("cannot run Python: {e}; install Python 3.12 or newer, or set DOVY_PYTHON"))?;
+            let text = std::fs::read_to_string(&out).map_err(|_| {
+                format!("the profiled program wrote no profile ({status}); Python 3.12 or newer is needed")
+            })?;
+            let profile: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", out.display()))?;
+            print!("{}", signatures(&profile));
+            eprintln!("recorded types in {}", out.display());
+            if !status.success() {
+                return Err(format!("the profiled program ended with {status}"));
+            }
+            Ok(())
+        }
     }
+}
+
+/// The tracer, run by the user's Python.
+const PY_PROFILER: &str = include_str!("py_profile.py");
+
+/// Python's `snake_case` as Dovy's `camelCase`; dunder names stay.
+fn camel(name: &str) -> String {
+    if name.starts_with("__") || !name.contains('_') {
+        return name.to_string();
+    }
+    let mut out = String::new();
+    for (i, part) in name.trim_start_matches('_').split('_').filter(|p| !p.is_empty()).enumerate() {
+        let mut chars = part.chars();
+        match (i, chars.next()) {
+            (0, Some(c)) => out.extend(std::iter::once(c).chain(chars)),
+            (_, Some(c)) => out.extend(c.to_uppercase().chain(chars)),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The Dovy type for the union of types a value was seen with: one type
+/// gives itself, `int` with `float` gives `f64`, `None` makes it nullable,
+/// and anything else is `dyn`.
+fn dovy_type(seen: &[serde_json::Value]) -> String {
+    let kind = |n: &serde_json::Value| n["t"].as_str().unwrap_or("").to_string();
+    let nullable = seen.iter().any(|n| kind(n) == "none");
+    let rest: Vec<&serde_json::Value> = seen.iter().filter(|n| kind(n) != "none").collect();
+    let ty = match rest.as_slice() {
+        [] => "dyn".to_string(),
+        [one] => single(one),
+        many if many.iter().all(|n| matches!(kind(n).as_str(), "int" | "float")) => "f64".to_string(),
+        _ => "dyn".to_string(),
+    };
+    if nullable && ty != "dyn" { format!("{ty}?") } else { ty }
+}
+
+fn single(n: &serde_json::Value) -> String {
+    let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    match n["t"].as_str().unwrap_or("") {
+        "bool" => "Bool".into(),
+        "int" if n["big"].as_bool() == Some(true) => "BigInt".into(),
+        "int" => "Int".into(),
+        "float" => "f64".into(),
+        "str" => "String".into(),
+        "bytes" => "Bytes".into(),
+        "list" => format!("List<{}>", dovy_type(&list(&n["of"]))),
+        "set" => format!("Set<{}>", dovy_type(&list(&n["of"]))),
+        "dict" => format!("Map<{}, {}>", dovy_type(&list(&n["k"])), dovy_type(&list(&n["v"]))),
+        "tuple" => {
+            let items: Vec<String> = list(&n["items"]).iter().map(|i| dovy_type(&list(i))).collect();
+            format!("({})", items.join(", "))
+        }
+        "class" if n["module"].as_str() != Some("builtins") => {
+            n["name"].as_str().unwrap_or("dyn").rsplit('.').next().unwrap_or("dyn").to_string()
+        }
+        _ => "dyn".into(),
+    }
+}
+
+/// The signatures a profile suggests, as Dovy text with the source line
+/// and call count of each, and a last line counting what stayed `dyn`.
+pub(crate) fn signatures(profile: &serde_json::Value) -> String {
+    let mut out = String::new();
+    let (mut typed, mut dynamic) = (0, 0);
+    let mut count = |t: &str| {
+        if t.starts_with("dyn") {
+            dynamic += 1;
+        } else {
+            typed += 1;
+        }
+    };
+    for class in profile["classes"].as_array().into_iter().flatten() {
+        let fields: Vec<String> = class["fields"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let t = dovy_type(f["seen"].as_array().map(Vec::as_slice).unwrap_or(&[]));
+                count(&t);
+                format!("var {}: {t}", camel(f["name"].as_str().unwrap_or("_")))
+            })
+            .collect();
+        out.push_str(&format!("class {}({})\n\n", class["name"].as_str().unwrap_or("_"), fields.join(", ")));
+    }
+    for f in profile["functions"].as_array().into_iter().flatten() {
+        let name = f["name"].as_str().unwrap_or("_");
+        let (owner, short) = match name.rsplit_once('.') {
+            Some((o, s)) => (Some(o), s),
+            None => (None, name),
+        };
+        let mut params = Vec::new();
+        for (i, p) in f["params"].as_array().into_iter().flatten().enumerate() {
+            let pname = p["name"].as_str().unwrap_or("_");
+            if i == 0 && owner.is_some() && (pname == "self" || pname == "cls") {
+                continue;
+            }
+            let t = dovy_type(p["seen"].as_array().map(Vec::as_slice).unwrap_or(&[]));
+            count(&t);
+            params.push(format!("{}: {t}", camel(pname)));
+        }
+        let result = if f["generator"].as_bool() == Some(true) {
+            let t = dovy_type(f["yields"].as_array().map(Vec::as_slice).unwrap_or(&[]));
+            count(&t);
+            format!(": Seq<{t}>")
+        } else {
+            let seen = f["returns"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if seen.iter().all(|n| n["t"] == "none") {
+                String::new()
+            } else {
+                let t = dovy_type(seen);
+                count(&t);
+                format!(": {t}")
+            }
+        };
+        let place = format!(
+            "// {}:{}, {} call{}{}",
+            f["file"].as_str().unwrap_or("?"),
+            f["line"],
+            f["calls"],
+            if f["calls"] == 1 { "" } else { "s" },
+            owner.map(|o| format!(", in {o}")).unwrap_or_default()
+        );
+        out.push_str(&format!("{place}\nfun {}({}){result}\n\n", camel(short), params.join(", ")));
+    }
+    out.push_str(&format!(
+        "// {typed} types seen as one static type, {dynamic} left `dyn`; types seen only in profiles are assumptions for the report (16.1)\n"
+    ));
+    out
 }
 
 /// The files of a language's kit, with its index first.

@@ -1,0 +1,24 @@
+class Item(var name: String, var price: f64, var tags: List<String>)
+
+// app.py:7, 2 calls, in Item
+fun __init__(name: String, price: f64, tags: List<String>?)
+
+// app.py:12, 2 calls
+fun total(items: List<Item>, discount: Int?): f64
+
+// app.py:18, 1 call
+fun index(items: List<Item>): Map<String, Item>
+
+// app.py:21, 1 call
+fun pairs(n: Int): Seq<(Int, String)>
+
+// app.py:25, 2 calls
+fun findItem(d: Map<String, Item>, name: String): Item?
+
+// app.py:37, 2 calls
+fun mixed(x: dyn): dyn
+
+// app.py:45, 1 call
+fun grow(n: Int): BigInt
+
+// 18 types seen as one static type, 2 left `dyn`; types seen only in profiles are assumptions for the report (16.1)
