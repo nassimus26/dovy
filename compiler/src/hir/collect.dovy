@@ -775,14 +775,42 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let pname = tree.textOf(nameAt)
             let isInout = tree.token(p, Kind.INOUT_KW) >= 0
             let typeAt = writtenType(tree, p)
-            // `args: c.Arg...`: C's `...`, which is not a parameter.
-            if typeAt >= 0 and tokensOf(tree, typeAt) == "c.Arg" {
-                continue
-            }
             let isLazy = tree.token(p, Kind.LAZY_KW) >= 0
             var variadic = tree.token(p, Kind.DOT3) >= 0
-            if (isLazy and variadic) or (variadic and isInout) {
+            // `args: c.Arg...`: C's `...`, for a `@Foreign` function.
+            let cArg = typeAt >= 0 and tokensOf(tree, typeAt) == "c.Arg"
+            if cArg and variadic and not isLazy and not isInout {
+                if not isForeignDecl(tree, decl) {
+                    problem(file, tree, p, "only a `@Foreign` function has a `c.Arg...` parameter")
+                } else if k != listed.count {
+                    problem(file, tree, p, "`c.Arg...` is the last parameter, as `...` is in C")
+                }
+                continue
+            }
+            if cArg {
+                problem(file, tree, p, "`c.Arg` is only the type of C's variable arguments")
+                continue
+            }
+            if isLazy and variadic {
+                problem(file, tree, p, "`$pname` cannot be both `lazy` and variadic")
                 variadic = false
+            }
+            if variadic and isInout {
+                problem(file, tree, p, "the variadic parameter `$pname` cannot be `inout`")
+                variadic = false
+            }
+            if variadic and k != listed.count {
+                problem(file, tree, p, "the variadic parameter `$pname` must be the last one")
+            }
+            if (isLazy or variadic) and initializer(tree, p) >= 0 {
+                let what = if isLazy then "a `lazy`" else "a variadic"
+                problem(file, tree, p, "`$pname` is $what parameter, so it has no default value")
+            }
+            for q in params {
+                if q.name == pname {
+                    problem(file, tree, nameAt, "there are two parameters named `$pname`")
+                    break
+                }
             }
             var ty = ERROR
             if typeAt >= 0 {
@@ -796,6 +824,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 } else if variadic and preludeAdt("List") >= 0 {
                     ty = program.types.app(preludeAdt("List"), [ty])
                 }
+            }
+            if isInout and initializer(tree, p) >= 0 {
+                problem(file, tree, nameAt, "the `inout` parameter `$pname` cannot have a default value")
             }
             var fallback = -1
             if not isInout and not isLazy and not variadic and initializer(tree, p) >= 0 {
@@ -818,9 +849,19 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             let body = tree.child(decl, Kind.FUN_BODY)
             if body >= 0 and tree.token(body, Kind.EQ) >= 0 and tree.nodes(body).count > 0 {
                 // An expression body gives the result.
+                let v = visOf(tree, decl)
+                if v == Vis.Pub or v == Vis.PubRead {
+                    let dot = lastDot(name)
+                    let short = if dot >= 0 then name.__slice(dot + 1, name.byteCount) else name
+                    problem(file, tree, at, "`$short` is `pub`, so it spells out its result type")
+                }
                 ret = ERROR
                 known = false
             }
+        }
+        // A C function is declared without a body.
+        if tree.child(decl, Kind.FUN_BODY) < 0 and how != FuncKind.Member and not isForeignDecl(tree, decl) {
+            problem(file, tree, at, "the function `$name` has no body")
         }
         scope = outer
         let def = FuncDef(name, kind, params, ret, generics)
@@ -2275,4 +2316,42 @@ pub fun collectProject(files: List<Tree>, layout: Layout): Program {
     c.inheritedTrees = g.inheritedTrees
     c.run()
     return c.program
+}
+
+// The position of the last `.` in `text`, or -1.
+internal fun lastDot(text: String): Int {
+    var i = text.byteCount - 1
+    while i >= 0 {
+        if text.__byte(i) == 0x2E {
+            return i
+        }
+        i -= 1
+    }
+    return -1
+}
+
+// Whether a declaration is marked `@Foreign`: a C function.
+internal fun isForeignDecl(tree: Tree, decl: Int): Bool = hasAnnotation(tree, decl, "Foreign")
+
+// Whether `@want` or `@want(...)` is written on a declaration.
+internal fun hasAnnotation(tree: Tree, decl: Int, want: String): Bool {
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        var text = StringBuilder()
+        for c in tree.textOf(a).chars() {
+            if not c.isWhitespace {
+                text.appendChar(c)
+            }
+        }
+        var name = text.build()
+        while name.startsWith("@") {
+            name = name.drop(1)
+        }
+        if name == want or (name.startsWith(want) and name.drop(want.byteCount).startsWith("(")) {
+            return true
+        }
+    }
+    return false
 }
