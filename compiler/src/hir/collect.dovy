@@ -2596,6 +2596,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.transactional()
         self.wire()
         self.generateWraps()
+        self.detectReflection()
         wellKnown()
     }
 }
