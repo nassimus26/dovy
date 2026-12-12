@@ -9,8 +9,8 @@
 // same computation written on plain tensors.
 import cluster
 import cluster.{Mesh, ShardedTensor, Simulation, must}
-import math.diff.{grad}
-import tensor.{Tensor, randn, ones}
+import math.diff.{grad, jvp}
+import tensor.{Tensor, randn, ones, tensor}
 
 @Differentiable
 fun onMesh(mesh: Mesh, x: Tensor<f32>, w: Tensor<f32>, v: Tensor<f32>): f32 {
@@ -33,6 +33,25 @@ fun plain(x: Tensor<f32>, w: Tensor<f32>, v: Tensor<f32>): f32 {
     return q.sum().item() + x.sum().item()
 }
 
+// A loop over shards, differentiated in both modes.
+@Differentiable
+fun layers(mesh: Mesh, x: Tensor<f32>, w: Tensor<f32>): f32 {
+    var h = mesh.shard(x).must()
+    for i in 0..<2 {
+        h = h.matmul(w).must().tanh().must()
+    }
+    return h.sum().must()
+}
+
+@Differentiable
+fun plainLayers(x: Tensor<f32>, w: Tensor<f32>): f32 {
+    var h = x
+    for i in 0..<2 {
+        h = (h @ w).tanh()
+    }
+    return h.sum().item()
+}
+
 // A sharded parameter: its gradient is sharded the same way.
 @Differentiable
 fun rows(s: ShardedTensor, w: Tensor<f32>): f32 = s.matmul(w).must().sum().must()
@@ -49,6 +68,8 @@ fun close(a: Tensor<f32>, b: Tensor<f32>): Bool {
     }
     return a.shape == b.shape
 }
+
+fun near(a: f32, b: f32): Bool = close(tensor([a], [1]), tensor([b], [1]))
 
 fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
 
@@ -68,9 +89,22 @@ fun main() {
     let (gx, gw, gv) = grad(onMesh)(mesh, x, w, v)
     let (px, pw, pv) = grad(plain)(x, w, v)
     print("collectives ${close(gx, px)} ${close(gw, pw)} ${close(gv, pv)}")
+    let dx: Tensor<f32> = randn([6, 3], seed = 4)
+    let dw: Tensor<f32> = randn([3, 2], seed = 5)
+    let dv: Tensor<f32> = randn([6, 2], seed = 6)
+    let (_, t) = jvp(onMesh)(mesh, x, w, v, dx, dw, dv)
+    let along = (px * dx).sum().item() + (pw * dw).sum().item() + (pv * dv).sum().item()
+    let w3: Tensor<f32> = randn([3, 3], seed = 7)
+    let d3: Tensor<f32> = randn([3, 3], seed = 8)
+    let (y1, t1) = jvp(layers)(mesh, x, w3, dx, d3)
+    let (y2, t2) = jvp(plainLayers)(x, w3, dx, d3)
+    print("forward ${near(t, along)} ${near(y1, y2)} ${near(t1, t2)}")
+    let (lx, lw) = grad(layers)(mesh, x, w3)
+    let (qx, qw) = grad(plainLayers)(x, w3)
+    print("loop ${close(lx, qx)} ${close(lw, qw)}")
     let s = mesh.shard(x).must()
-    let (ds, dw) = grad(rows)(s, w)
-    print("sharded ${ds.sizes} ${close(ds.gather().must(), ones<f32>([6, 2]) @ w.t)} ${close(dw, x.t @ ones<f32>([6, 2]))}")
+    let (ds, gr) = grad(rows)(s, w)
+    print("sharded ${ds.sizes} ${close(ds.gather().must(), ones<f32>([6, 2]) @ w.t)} ${close(gr, x.t @ ones<f32>([6, 2]))}")
     mesh.close()
     sim.close()
 }

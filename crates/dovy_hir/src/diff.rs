@@ -224,23 +224,50 @@ const SCALAR_BRANCHES: &str = "an `if` in a @Differentiable function works on sc
 
 impl Writer<'_> {
     fn temp(&mut self, value: String, tensor: bool, at: TextRange) -> Result<Operand, Fail> {
+        self.temp_on(value, tensor, None, at)
+    }
+
+    /// A temporary, on a mesh when `mesh` names its type.
+    fn temp_on(
+        &mut self,
+        value: String,
+        tensor: bool,
+        mesh: Option<&'static str>,
+        at: TextRange,
+    ) -> Result<Operand, Fail> {
         if tensor && self.depth > 0 {
             return Err((at, SCALAR_BRANCHES.into()));
         }
         self.next += 1;
         let t = format!("__t{}", self.next);
+        if mesh.is_some() {
+            self.meshes.insert(t.clone());
+        }
         if self.frame.is_some() && self.depth == 0 {
-            let ty = self.ty(tensor);
+            let ty = mesh.map_or_else(|| self.ty(tensor), str::to_string);
             self.forward.push(format!("let {t} = {value}"));
             self.record(&t, ty, Some(tensor));
-            return Ok(Operand::var(t, tensor));
+            return Ok(Operand { mesh, ..Operand::var(t, tensor) });
         }
         let elem = self.elem.clone();
         self.bind(&t, &elem, "0.0", value);
         if self.frame.is_none() {
             self.vars.push((t.clone(), tensor));
         }
-        Ok(Operand::var(t, tensor))
+        Ok(Operand { mesh, ..Operand::var(t, tensor) })
+    }
+
+    /// The type of an operand's value.
+    fn ty_of(&self, o: &Operand) -> String {
+        o.mesh.map_or_else(|| self.ty(o.tensor), str::to_string)
+    }
+
+    /// A variable like `o`, a tensor on a mesh if `o` is.
+    fn var_like(&mut self, name: String, o: &Operand) -> Operand {
+        if o.mesh.is_some() {
+            self.meshes.insert(name.clone());
+        }
+        Operand { mesh: o.mesh, ..Operand::var(name, o.tensor) }
     }
 
     fn ty(&self, tensor: bool) -> String {
@@ -413,8 +440,9 @@ impl Writer<'_> {
         if whiles {
             let saved = self.locals.clone();
             for (n, name) in carried.iter().enumerate() {
-                let tensor = self.locals[name].tensor;
-                self.locals.insert(name.clone(), Operand::var(format!("__v{k}_{n}"), tensor));
+                let o = self.locals[name].clone();
+                let v = self.var_like(format!("__v{k}_{n}"), &o);
+                self.locals.insert(name.clone(), v);
             }
             cond = self.condition(&kids[0])?;
             self.locals = saved;
@@ -423,9 +451,11 @@ impl Writer<'_> {
             let init = self.locals[name].clone();
             let (v, snap) = (format!("__v{k}_{n}"), format!("__s{k}_{n}"));
             self.forward.push(format!("let {snap} = {v}"));
-            let ty = self.ty(init.tensor);
+            let ty = self.ty_of(&init);
             self.record(&snap, ty, Some(init.tensor));
-            self.locals.insert(name.clone(), Operand::var(snap.clone(), init.tensor));
+            let o = self.var_like(snap.clone(), &init);
+            self.var_like(v.clone(), &init);
+            self.locals.insert(name.clone(), o);
             slots.push((v, snap));
             inits.push(init);
         }
@@ -435,7 +465,7 @@ impl Writer<'_> {
         let mut finals = Vec::new();
         for (n, name) in carried.iter().enumerate() {
             let o = self.locals[name].clone();
-            if o.tensor != inits[n].tensor {
+            if o.tensor != inits[n].tensor || o.mesh != inits[n].mesh {
                 return Err((at, format!("`{name}` changes between a scalar and a tensor in the loop")));
             }
             self.forward.push(format!("{} = {}", slots[n].0, o.text()));
@@ -460,7 +490,7 @@ impl Writer<'_> {
                 self.record(list, format!("List<{ty}>"), None);
             }
             for (n, (v, _)) in slots.iter().enumerate() {
-                let ty = self.ty(inits[n].tensor);
+                let ty = self.ty_of(&inits[n]);
                 self.record(v, ty, Some(inits[n].tensor));
             }
         }
@@ -482,7 +512,12 @@ impl Writer<'_> {
             }
             for (n, (v, _)) in slots.iter().enumerate() {
                 if finals[n].var {
-                    back.push(format!("{} += {}", Self::adj(finals[n].text()), Self::adj(v)));
+                    let d = Self::adj(finals[n].text());
+                    if finals[n].mesh.is_some() {
+                        back.push(format!("{d} = {d}.add({}).must()", Self::adj(v)));
+                    } else {
+                        back.push(format!("{d} += {}", Self::adj(v)));
+                    }
                 }
             }
             back.extend(body_backward.into_iter().rev());
@@ -498,7 +533,8 @@ impl Writer<'_> {
             if self.frame.is_none() {
                 self.vars.push((v.clone(), inits[n].tensor));
             }
-            self.locals.insert(carried[n].clone(), Operand::var(v.clone(), inits[n].tensor));
+            let o = self.var_like(v.clone(), &inits[n].clone());
+            self.locals.insert(carried[n].clone(), o);
         }
         self.backward.push(back.join("\n"));
         Ok(())
@@ -963,8 +999,8 @@ impl Writer<'_> {
             return wrong();
         };
         let name = name.trim().to_string();
-        if self.depth > 0 || self.frame.is_some() {
-            return Err((at, "an operation on a mesh is differentiated outside loops and branches only yet".into()));
+        if self.depth > 0 {
+            return Err((at, "an operation on a mesh is differentiated outside branches only yet".into()));
         }
         let mut values = Vec::new();
         for arg in call
@@ -1126,10 +1162,7 @@ impl Writer<'_> {
 
     /// A temporary that is a tensor on a mesh.
     fn mesh_temp(&mut self, value: String, kind: &'static str, at: TextRange) -> Result<Operand, Fail> {
-        let mut r = self.temp(value, true, at)?;
-        r.mesh = Some(kind);
-        self.meshes.insert(r.text.clone());
-        Ok(r)
+        self.temp_on(value, true, Some(kind), at)
     }
 
     /// Writes at indices (scatter), whose indices are constants or forward
