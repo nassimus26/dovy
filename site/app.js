@@ -280,9 +280,7 @@ function draw() {
     : "";
   document.getElementById("chart-sub").innerHTML = note + (state.view === "table"
     ? "In brackets: relative to Dovy. Above 1× took longer or used more."
-    : "Dovy is the 1× line. A bar to the right took longer or used more than Dovy, a bar to the left less. "
-      + "The axis is stretched so that 2× more and 2× less are bars of the same length. "
-      + "Hover or tap a bar for the numbers, or a program's name for what it measures.");
+    : "");
   remember();
   document.getElementById("chips").style.display = state.view === "bench" ? "" : "none";
   if (state.view === "overall") drawOverall();
