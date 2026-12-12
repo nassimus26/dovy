@@ -250,9 +250,12 @@ extend Collector {
             }
         }
         let given = typeArgs(tree, node)
+        var qualifier = -1
         if names.count == 2 {
-            // `c.Int` and the other C types. (A package's name before a
-            // type comes with packages.)
+            qualifier = pkgs.alias(file, tree.textOf(names[0]))
+        }
+        if names.count == 2 and qualifier < 0 {
+            // `c.Int` and the other C types.
             if tree.textOf(names[0]) == "c" {
                 let found = cType(self, tree.textOf(names[1]))
                 if found.kind == TypeKind.Error {
@@ -263,11 +266,15 @@ extend Collector {
             problem(file, tree, node, "a type nested in another is not compiled yet")
             return ERROR
         }
-        if names.count != 1 {
+        if names.count != 1 and qualifier < 0 {
             problem(file, tree, node, "a type nested in another is not compiled yet")
             return ERROR
         }
-        let name = tree.textOf(names[0])
+        let name = tree.textOf(names[names.count - 1])
+        if qualifier >= 0 {
+            let item = qualifiedItem(file, tree, names[1], qualifier, name) ?? return ERROR
+            return typeOfItem(file, tree, node, name, item, given, selfAdt)
+        }
         let p = scoped(name)
         if p >= 0 {
             if program.params[p].size {
@@ -288,6 +295,11 @@ extend Collector {
             problem(file, tree, node, "unknown type `$name`")
             return ERROR
         }
+        return typeOfItem(file, tree, node, name, found, given, selfAdt)
+    }
+
+    // The type a declaration named in a written type stands for.
+    fun typeOfItem(file: Int, tree: Tree, node: Int, name: String, found: Item, given: TypeArgs, selfAdt: Int): Type {
         if found.kind == TRAIT {
             if not afterAny {
                 problem(file, tree, node, "`$name` is a trait; a value of any type implementing it is `any $name`")
@@ -412,12 +424,16 @@ extend Collector {
                 }
             }
         }
-        if names.count != 1 {
+        let qualifier = if names.count == 2 then pkgs.alias(file, tree.textOf(names[0])) else -1
+        if names.count != 1 and qualifier < 0 {
             problem(file, tree, node, "expected the name of a trait")
             return null
         }
-        let name = tree.textOf(names[0])
-        let found = lookup(file, name)
+        let name = tree.textOf(names[names.count - 1])
+        let found = if qualifier >= 0 then qualifiedItem(file, tree, names[1], qualifier, name) else lookup(file, name)
+        if qualifier >= 0 and found == null {
+            return null
+        }
         if found == null or found.kind != TRAIT {
             problem(file, tree, node, "`$name` is not a trait")
             return null

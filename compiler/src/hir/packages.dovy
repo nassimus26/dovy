@@ -1,0 +1,445 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Packages and imports (chapters 12.1 and 12.2). Every file belongs to a
+// package, named by its directory under `src/` (`orders`,
+// `storage.postgres`; the root package has the empty name). Each package
+// has its own top-level names. A file sees its package's names, then the
+// names it imports, then the prelude's. Another package's declaration is
+// seen only if it is `pub`, or re-exported with `pub import`. It follows
+// crates/dovy_hir/src/packages.rs of the compiler written in Rust.
+
+import syntax.{Tree, Kind}
+
+// The name of the prelude's package, which no file of a project can have.
+internal const PRELUDE_PACKAGE: String = "<prelude>"
+
+// `import orders.Order`, `import orders.{Order, price}`.
+internal const IMPORT_NAME: Int = 0
+// `import storage.postgres as pg`: the package, as a qualifier.
+internal const IMPORT_PACKAGE: Int = 1
+// `import math.*`.
+internal const IMPORT_STAR: Int = 2
+
+// An import of `file`: from package `pkg`, the declaration `name` (for
+// `IMPORT_NAME`), bound in the file as `bind`.
+internal value Import(file: Int, kind: Int, pkg: Int, name: String, bind: String, public: Bool, start: Int, end: Int)
+
+// A project in a build with dependencies (chapter 12.4): its packages'
+// names start with `prefix`, and it imports each dependency by a key,
+// which stands for that dependency's prefix.
+pub value ProjectScope(prefix: String, name: String, migrated: Bool, pythonModule: Bool, depKeys: List<String>, depPrefixes: List<String>)
+
+// Where each file of a check belongs: its package and its project. Empty
+// lists put every file in the root package of one project.
+pub class Layout {
+    pub var packages: List<String> = []
+    pub var fileScope: List<Int> = []
+    pub var scopes: List<ProjectScope> = []
+    // A library has no `fun main`.
+    pub var library: Bool = false
+}
+
+internal class Packages {
+    // Dotted names; the root package is "".
+    internal var names: List<String> = []
+    internal var filePkg: List<Int> = []
+    internal var prelude: Int = 0
+    // The names each package declares, with their visibility.
+    internal var declared: List<Names> = []
+    internal var imports: List<Import> = []
+    internal var fileScope: List<Int> = []
+    internal var scopes: List<ProjectScope> = []
+    // The packages of C bindings, and how each is shown.
+    internal var foreignPkgs: List<Int> = []
+    internal var foreignShown: List<String> = []
+
+    internal fun pkgOf(file: Int): Int = filePkg[file]
+
+    internal fun find(name: String): Int {
+        var i = 0
+        while i < names.count {
+            if names[i] == name {
+                return i
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // The first file of a package, or -1.
+    fun firstFile(pkg: Int): Int {
+        var f = 0
+        while f < filePkg.count {
+            if filePkg[f] == pkg {
+                return f
+            }
+            f += 1
+        }
+        return -1
+    }
+
+    // The project a package belongs to, or -1.
+    fun scopeOf(pkg: Int): Int {
+        let f = firstFile(pkg)
+        return if f >= 0 and f < fileScope.count then fileScope[f] else -1
+    }
+
+    fun scopeOfFile(file: Int): Int = if file < fileScope.count and fileScope[file] < scopes.count then fileScope[file] else -1
+
+    // The package an import path names from `file`: a package of the
+    // file's own project, or of one of its dependencies by its key.
+    internal fun findFrom(file: Int, path: String): Int {
+        let s = scopeOfFile(file)
+        if s < 0 {
+            let p = find(path)
+            return if p != prelude then p else -1
+        }
+        let scope = scopes[s]
+        let own = if scope.prefix == "" then path else "${scope.prefix}.$path"
+        // Only a package of the same project: the root's names do not
+        // reach the dependencies' packages.
+        let mine = find(own)
+        if mine >= 0 and scopeOf(mine) == s {
+            return mine
+        }
+        let dot = path.__find(".", 0)
+        let first = if dot >= 0 then path.__slice(0, dot) else path
+        let rest: String? = if dot >= 0 then path.__slice(dot + 1, path.byteCount) else null
+        // The project's root package, by the project's name.
+        if scope.name != "" and first == scope.name {
+            var name = scope.prefix
+            if rest != null {
+                name = if scope.prefix == "" then rest else "${scope.prefix}.$rest"
+            }
+            let p = find(name)
+            if p >= 0 and scopeOf(p) == s {
+                return p
+            }
+        }
+        var k = 0
+        while k < scope.depKeys.count {
+            if scope.depKeys[k] == first {
+                let global = scope.depPrefixes[k]
+                let p = find(if rest != null then "$global.$rest" else global)
+                return if p != prelude then p else -1
+            }
+            k += 1
+        }
+        return -1
+    }
+
+    // The package's shown name: `package \`orders\``, or the root package.
+    internal fun shown(pkg: Int): String {
+        var i = 0
+        while i < foreignPkgs.count {
+            if foreignPkgs[i] == pkg {
+                return foreignShown[i]
+            }
+            i += 1
+        }
+        return if names[pkg] == "" then "the root package" else "package `${names[pkg]}`"
+    }
+
+    // What `pkg` exports under `name`: its own `pub` declaration, or a
+    // name one of its files imports with `pub import`.
+    internal fun exported(pkg: Int, name: String): Item? = exportedAt(pkg, name, 0)
+
+    fun exportedAt(pkg: Int, name: String, depth: Int): Item? {
+        if depth > names.count {
+            return null
+        }
+        let found = declared[pkg].items[name]
+        if found != null {
+            let how = declared[pkg].declared[name] ?? return found
+            return if how.vis == Vis.Pub or how.vis == Vis.PubRead then found else null
+        }
+        for i in imports {
+            if filePkg[i.file] != pkg or not i.public {
+                continue
+            }
+            if i.kind == IMPORT_NAME and i.bind == name {
+                let r = exportedAt(i.pkg, i.name, depth + 1)
+                if r != null {
+                    return r
+                }
+            } else if i.kind == IMPORT_STAR {
+                let r = exportedAt(i.pkg, name, depth + 1)
+                if r != null {
+                    return r
+                }
+            }
+        }
+        return null
+    }
+
+    // Whether `pkg` belongs to the project of `file`.
+    internal fun sameProject(file: Int, pkg: Int): Bool = pkg != prelude and (fileScope.count == 0 or scopeOf(pkg) == scopeOfFile(file))
+
+    // A name `file` imports.
+    internal fun imported(file: Int, name: String): Item? {
+        // Importing a `@Differentiable` function imports the derivatives
+        // the compiler wrote for it (chapter 27.8).
+        var base = ""
+        var suffix = ""
+        for s in ["__vjp", "__grad", "__valueAndGrad", "__jacobian", "__jvp"] {
+            if suffix == "" and name.endsWith(s) {
+                base = name.__slice(0, name.byteCount - s.byteCount)
+                suffix = s
+            }
+        }
+        for i in imports {
+            if i.file != file or i.kind != IMPORT_NAME {
+                continue
+            }
+            if i.bind == name {
+                let r = exported(i.pkg, i.name)
+                if r != null {
+                    return r
+                }
+            } else if suffix != "" and i.bind == base {
+                let r = exported(i.pkg, "${i.name}$suffix")
+                if r != null {
+                    return r
+                }
+            }
+        }
+        for i in imports {
+            if i.file == file and i.kind == IMPORT_STAR {
+                let r = exported(i.pkg, name)
+                if r != null {
+                    return r
+                }
+            }
+        }
+        return null
+    }
+
+    // The package `file` imports under `name`, or -1.
+    internal fun alias(file: Int, name: String): Int {
+        for i in imports {
+            if i.file == file and i.kind == IMPORT_PACKAGE and i.bind == name {
+                return i.pkg
+            }
+        }
+        return -1
+    }
+}
+
+// The packages of `files`, named by `layout`; the prelude is the last file.
+internal fun packagesOf(files: List<Tree>, layout: Layout): Packages {
+    let p = Packages()
+    p.fileScope = layout.fileScope
+    p.scopes = layout.scopes
+    var file = 0
+    while file < files.count {
+        let name = if file + 1 == files.count then PRELUDE_PACKAGE else if file < layout.packages.count then layout.packages[file] else ""
+        var id = p.find(name)
+        if id < 0 {
+            p.names.add(name)
+            p.declared.add(Names())
+            id = p.names.count - 1
+        }
+        p.filePkg.add(id)
+        file += 1
+    }
+    p.prelude = if p.filePkg.count > 0 then p.filePkg[p.filePkg.count - 1] else 0
+    return p
+}
+
+// Whether `s` can be a name: letters, digits and `_`, not starting with
+// a digit, and no keyword.
+fun isIdentifier(s: String): Bool {
+    if s.byteCount == 0 {
+        return false
+    }
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        let letter = (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F
+        if not letter and (i == 0 or not isDigitByte(b)) {
+            return false
+        }
+        i += 1
+    }
+    return not isKeyword(s)
+}
+
+const KEYWORDS: List<String> = ["as", "async", "await", "break", "class", "const", "continue", "else", "enum", "extend", "false", "for", "fun", "if", "import", "in", "internal", "is", "let", "match", "not", "null", "or", "and", "pub", "return", "self", "Self", "trait", "true", "value", "var", "while", "where", "defer", "try", "throw", "comptime", "lazy", "type", "test", "shared", "protected", "inout", "some", "any", "dyn", "yield", "unsafe", "spawn", "select"]
+
+fun isKeyword(s: String): Bool = KEYWORDS.contains(s)
+
+extend Collector {
+    // Read the imports of every file, once the packages are known and
+    // before any name is resolved.
+    internal fun readImports() {
+        var file = 0
+        while file < files.count {
+            let tree = files[file]
+            for decl in tree.nodes(0) {
+                if tree.kinds[decl] == Kind.IMPORT {
+                    readImport(file, tree, decl)
+                }
+            }
+            file += 1
+        }
+    }
+
+    fun pushImport(file: Int, kind: Int, pkg: Int, name: String, bind: String, public: Bool, tree: Tree, node: Int) {
+        pkgs.imports.add(Import(file, kind, pkg, name, bind, public, tree.starts[node], tree.ends[node]))
+    }
+
+    fun readImport(file: Int, tree: Tree, decl: Int) {
+        let public = visOf(tree, decl) == Vis.Pub
+        let lit = tree.child(decl, Kind.STRING_LIT)
+        let lang = tree.token(decl, Kind.IDENT)
+        if lit >= 0 and lang >= 0 {
+            foreignImport(file, tree, decl, tree.text.__slice(tree.starts[lang], tree.ends[lang]), lit, public)
+            return
+        }
+        let path = tree.child(decl, Kind.PATH)
+        if path < 0 {
+            return
+        }
+        var text: List<String> = []
+        for n in tree.nodes(path) {
+            if tree.kinds[n] == Kind.NAME_REF {
+                text.add(tree.textOf(n))
+            }
+        }
+        let aliasAt = tree.child(decl, Kind.IMPORT_ALIAS)
+        let aliasName = if aliasAt >= 0 then tree.child(aliasAt, Kind.NAME) else -1
+        let alias: String? = if aliasName >= 0 then tree.textOf(aliasName) else null
+        let names = tree.child(decl, Kind.IMPORT_NAMES)
+        let star = tree.token(decl, Kind.STAR) >= 0
+        if names >= 0 or star {
+            let pkg = package(file, tree, path, text.join("."))
+            if pkg < 0 {
+                return
+            }
+            if star {
+                pushImport(file, IMPORT_STAR, pkg, "", "", public, tree, decl)
+            }
+            if names >= 0 {
+                for n in tree.nodes(names) {
+                    if tree.kinds[n] == Kind.NAME_REF {
+                        let name = tree.textOf(n)
+                        pushImport(file, IMPORT_NAME, pkg, name, name, public, tree, n)
+                    }
+                }
+            }
+            return
+        }
+        let whole = text.join(".")
+        let found = pkgs.findFrom(file, whole)
+        if found >= 0 {
+            let last = if text.count > 0 then text[text.count - 1] else ""
+            pushImport(file, IMPORT_PACKAGE, found, "", alias ?? last, public, tree, decl)
+            return
+        }
+        if text.count < 2 {
+            problem(file, tree, path, "there is no package `$whole`")
+            return
+        }
+        var head: List<String> = []
+        var i = 0
+        while i + 1 < text.count {
+            head.add(text[i])
+            i += 1
+        }
+        let pkg = package(file, tree, path, head.join("."))
+        if pkg < 0 {
+            return
+        }
+        let name = text[text.count - 1]
+        pushImport(file, IMPORT_NAME, pkg, name, alias ?? name, public, tree, decl)
+    }
+
+    // The package a path names, recording a problem when there is none.
+    fun package(file: Int, tree: Tree, at: Int, name: String): Int {
+        let p = pkgs.findFrom(file, name)
+        if p < 0 {
+            problem(file, tree, at, "there is no package `$name`")
+        }
+        return p
+    }
+
+    // `import c "x.h" as x`: the `dovy` command has read the header into a
+    // package of bindings (chapter 15.2), which the import binds.
+    fun foreignImport(file: Int, tree: Tree, decl: Int, lang: String, lit: Int, public: Bool) {
+        var target = ""
+        for t in [Kind.STR_TEXT] {
+            let at = tree.token(lit, t)
+            if at >= 0 {
+                target = tree.text.__slice(tree.starts[at], tree.ends[at])
+            }
+        }
+        if lang == "py" {
+            // Python modules, as `dyn`, come with the checking of bodies.
+            return
+        }
+        if lang != "c" and lang != "openapi" and lang != "proto" {
+            problem(file, tree, decl, "importing from `$lang` is not compiled yet")
+            return
+        }
+        let aliasAt = tree.child(decl, Kind.IMPORT_ALIAS)
+        let aliasName = if aliasAt >= 0 then tree.child(aliasAt, Kind.NAME) else -1
+        var bind = ""
+        if aliasName >= 0 {
+            bind = tree.textOf(aliasName)
+        } else {
+            var start = 0
+            var i = 0
+            while i < target.byteCount {
+                if target.__byte(i) == 0x2F or target.__byte(i) == 0x5C {
+                    start = i + 1
+                }
+                i += 1
+            }
+            let base = target.__slice(start, target.byteCount)
+            let dot = base.__find(".", 0)
+            bind = if dot >= 0 then base.__slice(0, dot) else base
+        }
+        if not isIdentifier(bind) {
+            problem(file, tree, lit, "`$target` does not give a name to import it as")
+            return
+        }
+        var clean = StringBuilder()
+        var i = 0
+        while i < target.byteCount {
+            let b = target.__byte(i)
+            let alnum = (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or isDigitByte(b)
+            clean.append(if alnum then target.__slice(i, i + 1) else "_")
+            i += 1
+        }
+        let pkg = pkgs.findFrom(file, "__${lang}_${clean.build()}")
+        if pkg < 0 {
+            problem(file, tree, lit, "the file `$target` was not read")
+            return
+        }
+        if not pkgs.foreignPkgs.contains(pkg) {
+            pkgs.foreignPkgs.add(pkg)
+            pkgs.foreignShown.add(if lang == "c" then "the C header \"$target\"" else if lang == "proto" then "the Protocol Buffers file \"$target\"" else "the OpenAPI document \"$target\"")
+        }
+        pushImport(file, IMPORT_PACKAGE, pkg, "", bind, public, tree, decl)
+    }
+
+    // `pkg.name`, written in `file` with `pkg` an imported package,
+    // recording a problem when the package has no such public declaration.
+    internal fun qualifiedItem(file: Int, tree: Tree, at: Int, pkg: Int, name: String): Item? {
+        let found = pkgs.exported(pkg, name)
+        if found != null {
+            return found
+        }
+        let shown = pkgs.shown(pkg)
+        let how = pkgs.declared[pkg].declared[name]
+        if how == null {
+            problem(file, tree, at, "$shown has no `$name`")
+        } else if how.vis == Vis.Internal {
+            problem(file, tree, at, "`$name` is `internal` to $shown")
+        } else {
+            problem(file, tree, at, "`$name` is private to its file in $shown")
+        }
+        return null
+    }
+}
