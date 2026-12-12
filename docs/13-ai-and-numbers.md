@@ -1,6 +1,6 @@
 # AI and numerical computing
 
-> **Under development.** Dovy-AI is being built now (Phase 6 of the roadmap). What this page shows works and is tested today: CPU tensors, SIMD, compiled automatic differentiation, the `ml` package and data-parallel training. GPU kernels (`@Kernel` for CUDA, ROCm, Metal, Vulkan and WebGPU) and more layers are coming.
+> **Under development.** Dovy-AI is being built now (Phase 7 of the roadmap). What this page shows works and is tested today: CPU tensors, SIMD, compiled automatic differentiation, the `ml` package and data-parallel training. GPU kernels (`@Kernel` for CUDA, ROCm, Metal, Vulkan and WebGPU) and more layers are coming.
 
 Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime. The [AI tutorial](../tutorials/13-artificial-intelligence.md) walks through a first model. Every complete program on this page is part of the compiler's test suite.
 

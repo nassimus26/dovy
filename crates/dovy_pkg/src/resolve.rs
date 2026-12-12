@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::git;
 use crate::lock::Locked;
 use crate::manifest::{self, Dep, Git, Manifest, Select, Source};
+use crate::registry::{self, Entry, Index};
 use crate::version::{self, Version};
 
 /// How to resolve.
@@ -99,6 +100,12 @@ struct Resolver<'a> {
     refs: HashMap<String, Vec<git::RemoteRef>>,
     warnings: Vec<String>,
     vendor: HashMap<String, PathBuf>,
+    /// Registry indexes read, by URL, and whether each is the newest.
+    indexes: HashMap<String, (Index, bool)>,
+    /// The published versions of packages required from a registry, by
+    /// identity: only these are chosen, and their commits and checksums
+    /// must match the index.
+    published: HashMap<String, (String, String, Vec<Entry>)>,
 }
 
 /// The line of a range requirement, which may span several: it joins the
@@ -123,6 +130,8 @@ pub fn resolve(root_dir: &Path, manifest: &Manifest, lock: &[Locked], opts: &Opt
         refs: HashMap::new(),
         warnings: Vec::new(),
         vendor: read_vendor(&root_dir.join("vendor")),
+        indexes: HashMap::new(),
+        published: HashMap::new(),
     };
     let assign = r.solve(Assign::new(), 0)?;
     r.graph(assign)
@@ -221,6 +230,25 @@ impl Resolver<'_> {
             })
             .collect();
         tags.sort_by(|a, b| b.0.cmp(&a.0));
+        if let Some((index, name, _)) = self.published.get(&g.id).cloned() {
+            // From a registry: only its published versions, at the commits
+            // it recorded.
+            let entries = self.index(&index, true)?.versions(&name)?;
+            let mut kept = Vec::new();
+            for t in tags {
+                match entries.iter().find(|e| e.version == t.0) {
+                    Some(e) if e.yanked => {}
+                    Some(e) if e.commit != t.2 => self.warnings.push(format!(
+                        "version {} of `{name}` is skipped: its tag {} of {} now points to commit {}, and the registry recorded {}",
+                        t.0, t.1, g.url, t.2, e.commit
+                    )),
+                    Some(_) => kept.push(t),
+                    None => {}
+                }
+            }
+            tags = kept;
+            self.published.insert(g.id.clone(), (index, name, entries));
+        }
         self.tags.insert(g.url.clone(), tags.clone());
         self.refs.insert(g.url.clone(), refs);
         Ok(tags)
@@ -332,6 +360,7 @@ impl Resolver<'_> {
                 Select::Branch(b) => NodeKey::Fixed(g.id.clone(), format!("branch {b}")),
                 Select::Rev(c) => NodeKey::Fixed(g.id.clone(), format!("commit {c}")),
             },
+            Source::Registry(r) => return Err(format!("`{}` from a registry was not looked up", r.package)),
         })
     }
 
@@ -348,7 +377,7 @@ impl Resolver<'_> {
         let mut seen: HashSet<NodeKey> = HashSet::new();
         while let Some((from, deps)) = todo.pop() {
             for d in deps {
-                let source = self.patched(d.source.clone());
+                let source = self.concrete(&d)?;
                 let need = Need { from: from.clone(), key: d.key.clone(), source };
                 let node = self.node_of(&need)?;
                 out.entry(node.clone()).or_default().push(need);
@@ -388,6 +417,60 @@ impl Resolver<'_> {
             }
         }
         Ok(node)
+    }
+
+    /// A registry's index, the cached one unless `fresh` asks for the
+    /// newest.
+    fn index(&mut self, url: &str, fresh: bool) -> Result<&Index, String> {
+        let have = self.indexes.get(url).map(|(_, f)| *f);
+        let want_fetch = match have {
+            None => true,
+            Some(f) => fresh && !f && !self.opts.offline,
+        };
+        if want_fetch {
+            let fresh = fresh || Index::cached(url, &self.opts.cache).is_none();
+            let i = Index::open(url, &self.opts.cache, self.opts.offline, fresh)?;
+            self.indexes.insert(url.to_string(), (i, fresh && !self.opts.offline));
+        }
+        Ok(&self.indexes[url].0)
+    }
+
+    /// A dependency's source with a registry package turned into its Git
+    /// repository, and `[patch]` applied.
+    fn concrete(&mut self, d: &Dep) -> Result<Source, String> {
+        let Source::Registry(r) = &d.source else { return Ok(self.patched(d.source.clone())) };
+        let home = self.opts.cache.parent().map(Path::to_path_buf).unwrap_or_else(dovy_home);
+        let url = match &r.index {
+            Some(u) => manifest::normalize_url(u)?.0,
+            None => registry::index_url(r.registry.as_deref(), &self.root.registries, &home)?,
+        };
+        let updating = self.updating(&d.key);
+        let mut entries = match self.index(&url, updating) {
+            Ok(i) => i.versions(&r.package)?,
+            Err(e) => {
+                // Offline without the index: the lock file knows where it was.
+                if let Some(l) = self.lock.iter().find(|l| l.name == d.key && l.source.starts_with("git+")) {
+                    let (u, id) = manifest::normalize_url(&l.source["git+".len()..])?;
+                    let id = if l.dir.is_empty() { id } else { format!("{id}#{}", l.dir) };
+                    let g = Git { url: u, id, dir: l.dir.clone(), select: Select::Version(r.req.clone()) };
+                    return Ok(self.patched(Source::Git(g)));
+                }
+                return Err(e);
+            }
+        };
+        if entries.is_empty() && !self.opts.offline && !updating {
+            entries = self.index(&url, true)?.versions(&r.package)?;
+        }
+        let Some(newest) = entries.first() else {
+            return Err(format!(
+                "`{}` is not in the registry {url}; find packages with `dovy search`, or name its repository: `{} = \"github.com/owner/repo@{}\"`",
+                r.package, d.key, r.req
+            ));
+        };
+        let (fetch, id) = newest.source()?;
+        let g = Git { url: fetch, id: id.clone(), dir: newest.dir.clone(), select: Select::Version(r.req.clone()) };
+        self.published.insert(id, (url, r.package.clone(), entries));
+        Ok(self.patched(Source::Git(g)))
     }
 
     fn patched(&self, s: Source) -> Source {
@@ -560,6 +643,15 @@ impl Resolver<'_> {
         checksum: Option<&str>,
     ) -> Result<Choice, String> {
         let (commit, sum, root) = self.materialize(g, refname, commit, checksum)?;
+        if let (Some(v), Some((_, name, entries))) = (&version, self.published.get(&g.id))
+            && let Some(e) = entries.iter().find(|e| &e.version == v)
+            && (e.checksum != sum || (!commit.is_empty() && e.commit != commit))
+        {
+            return Err(format!(
+                "version {v} of `{name}` from {} does not match the registry: it recorded commit {} with checksum {}, and found commit {commit} with checksum {sum}",
+                g.url, e.commit, e.checksum
+            ));
+        }
         let manifest = self.manifest_in(&root, &g.url)?;
         if manifest.dependencies.iter().any(|d| matches!(d.source, Source::Path(_))) {
             return Err(format!("{} has a `path` dependency, which only works on its author's machine", g.url));
@@ -621,7 +713,7 @@ impl Resolver<'_> {
             }
             for d in deps {
                 let from = if p == 0 { self.root.name.clone() } else { packages[p].name.clone() };
-                let need = Need { from, key: d.key.clone(), source: self.patched(d.source.clone()) };
+                let need = Need { from, key: d.key.clone(), source: self.concrete(&d)? };
                 let node = self.settle(&need, &assign)?;
                 let i = match index.get(&node) {
                     Some(i) => *i,
@@ -676,6 +768,10 @@ impl Resolver<'_> {
 fn lock_entry(name: &str, source: &Source, c: &Choice) -> Locked {
     match source {
         Source::Path(p) => Locked { name: name.into(), source: format!("path+{}", p.display()), ..Default::default() },
+        // Resolution turns registry packages into their repositories first.
+        Source::Registry(r) => {
+            Locked { name: name.into(), source: format!("registry+{}", r.package), ..Default::default() }
+        }
         Source::Git(g) => Locked {
             name: name.into(),
             source: format!("git+{}", g.url),
@@ -696,6 +792,7 @@ fn explain(needs: &[Need]) -> String {
         .map(|n| match &n.source {
             Source::Git(g) => format!("`{}` needs `{}` {}", n.from, n.key, g.select),
             Source::Path(p) => format!("`{}` needs `{}` from {}", n.from, n.key, p.display()),
+            Source::Registry(r) => format!("`{}` needs `{}` {}", n.from, n.key, r.req),
         })
         .collect();
     let key = &needs[0].key;

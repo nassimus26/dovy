@@ -7,7 +7,7 @@
 // `@` for the matrix product, reductions along an axis and the functions
 // a network needs (`exp`, `relu`, `softmax`). Element-wise work and the
 // matrix product run on `Simd` lanes when the operands are contiguous.
-// Fusion, GPUs and the MLIR backend come later (Phase 6); this is the
+// Fusion, GPUs and the MLIR backend come later (Phase 7); this is the
 // type they build on, with the same API.
 //
 // Tensors are made by the package's functions (`tensor`, `matrix`,

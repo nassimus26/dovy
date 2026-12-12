@@ -277,6 +277,38 @@ pub class Program {
     pub fun signatures(): String {
         var out = StringBuilder()
         let names = names()
+        // The bounds of every type parameter, with the traits they bring,
+        // first.
+        var pi = 0
+        while pi < params.count {
+            let param = params[pi]
+            if param.bounds.count > 0 {
+                out.append("bound $pi ${param.name}: ")
+                var k = 0
+                while k < param.bounds.count {
+                    if k > 0 {
+                        out.append(" + ")
+                    }
+                    let b = param.bounds[k]
+                    out.append(traits[b.id].name)
+                    if b.args.count > 0 {
+                        out.append("<")
+                        var a = 0
+                        while a < b.args.count {
+                            if a > 0 {
+                                out.append(", ")
+                            }
+                            out.append(types.show(b.args[a], names))
+                            a += 1
+                        }
+                        out.append(">")
+                    }
+                    k += 1
+                }
+                out.append("\n")
+            }
+            pi += 1
+        }
         var i = 0
         while i < funcs.count {
             let f = funcs[i]
