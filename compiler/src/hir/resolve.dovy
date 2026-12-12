@@ -706,19 +706,19 @@ extend Collector {
         }
         for t in program.types.paramsOf(f) {
             if not crosses(t) {
-                problem(file, tree, annotation, "a C function cannot take or give this type")
+                problem(file, tree, annotation, "a C function cannot take or give ${withArticle(program.types.show(t, program.names()))}")
                 return ERROR
             }
         }
         let result = program.types.resultOf(f) ?? UNIT
         if result.kind != TypeKind.Unit and not crosses(result) {
-            problem(file, tree, annotation, "a C function cannot take or give this type")
+            problem(file, tree, annotation, "a C function cannot take or give ${withArticle(program.types.show(result, program.names()))}")
             return ERROR
         }
         return program.types.app(cfn, [f])
     }
 
-    fun isPointer(t: Type): Bool {
+    internal fun isPointer(t: Type): Bool {
         let adt = program.types.adtOf(t)
         return adt >= 0 and (adt == preludeAdt("Ptr") or adt == preludeAdt("CStr") or adt == preludeAdt("CFunction"))
     }
