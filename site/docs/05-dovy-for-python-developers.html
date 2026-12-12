@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -90,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html" aria-current="page">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -120,7 +120,6 @@
 <h2 id="2-types">2. Types</h2>
 <div class="table"><table>
 <tr><th>Python</th><th>Dovy</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>int</code></td><td><code>Int</code> (64 bits, overflow fails instead of growing; <code>BigInt</code> when a value can exceed it)</td></tr>
 <tr><td><code>float</code></td><td><code>f64</code> (<code>f32</code>, <code>f16</code>, <code>bf16</code> for tensors)</td></tr>
 <tr><td><code>bool</code>, <code>True</code>, <code>False</code></td><td><code>Bool</code>, <code>true</code>, <code>false</code></td></tr>
@@ -203,7 +202,6 @@ show(await user, await orders)</code></pre></div>
 <p>These forms compile in both languages but give different results. A translation keeps Python's behaviour with <code>compat.py</code> (<code>import compat.py</code>) unless it can show that the operands make the two agree:</p>
 <div class="table"><table>
 <tr><th>Python</th><th>Dovy's own form differs because</th><th>Keep Python's behaviour with</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>a or b</code>, <code>a and b</code>, <code>if x:</code> on any value</td><td><code>or</code>, <code>and</code>, <code>if</code> take a <code>Bool</code></td><td><code>py.orValue(a, b)</code>, <code>py.andValue(a, b)</code>, <code>py.truthy(x)</code></td></tr>
 <tr><td><code>a // b</code>, <code>a % b</code></td><td><code>/</code> and <code>%</code> round toward zero</td><td><code>py.floorDiv(a, b)</code>, <code>py.mod(a, b)</code> (<code>floorDivFloat</code>, <code>modFloat</code> for floats)</td></tr>
 <tr><td><code>round(x)</code></td><td>Python rounds ties to even (<code>round(2.5)</code> is <code>2</code>)</td><td><code>py.round(x)</code></td></tr>

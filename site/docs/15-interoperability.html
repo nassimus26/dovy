@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -90,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -107,7 +107,6 @@
 <h2 id="choosing-a-bridge">Choosing a bridge</h2>
 <div class="table"><table>
 <tr><th>You have</th><th>Use</th><th>Cost per call</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>A Python library (NumPy, pandas, scikit-learn, an SDK)</td><td><code>import py "module"</code></td><td>A Python call: microseconds; data converted or lent</td></tr>
 <tr><td>Python code you own and want faster or typed</td><td><code>dovy migrate --from python</code>, function by function</td><td>None once moved</td></tr>
 <tr><td>A C library, or a system API</td><td><code>import c "header.h"</code>, or <code>@Foreign</code> declarations</td><td>A direct call, as from C</td></tr>
@@ -172,7 +171,6 @@ ValueError: 7 is odd</code></pre></div>
 <p>How values cross:</p>
 <div class="table"><table>
 <tr><th>Dovy</th><th>Python</th><th>Back with</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>Int</code>, <code>f64</code>, <code>Bool</code>, <code>String</code></td><td><code>int</code>, <code>float</code>, <code>bool</code>, <code>str</code></td><td><code>as Int</code>, <code>as f64</code>, ...</td></tr>
 <tr><td><code>List&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code>, tuples</td><td><code>list</code>, <code>dict</code>, <code>set</code>, <code>tuple</code></td><td><code>as List&lt;Int&gt;</code>, <code>as Map&lt;String, f64&gt;</code></td></tr>
 <tr><td><code>List</code> of numbers, <code>Bytes</code></td><td>Lent without a copy, through the buffer protocol</td><td></td></tr>

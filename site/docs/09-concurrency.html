@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -90,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -107,7 +107,6 @@
 <h2 id="choosing-a-model">Choosing a model</h2>
 <div class="table"><table>
 <tr><th>You want to</th><th>Model</th><th>Section</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>Do a few independent things at once and combine the results</td><td><code>async</code> and <code>await</code></td><td><a href="#tasks-async-and-await">Tasks</a></td></tr>
 <tr><td>Run long-lived background work with an owner that stops it</td><td><code>TaskScope</code></td><td><a href="#structured-concurrency-and-task-scopes">Structured concurrency</a></td></tr>
 <tr><td>Give up after a time, or take the fastest of several</td><td><code>timeout</code>, <code>race</code></td><td><a href="#cancellation-timeouts-and-races">Cancellation</a></td></tr>
@@ -228,7 +227,6 @@ a task of a scope failed: disk full</div></div>
 <p>The failure of the <code>disk full</code> task is printed on the standard error, which is why it comes last here. The three handlers each saw their own request id (<a href="#context-values">context values</a>), even though they ran at the same time.</p>
 <div class="table"><table>
 <tr><th><code>TaskScope</code></th><th>Does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>spawn { }</code></td><td>Starts a task owned by the scope; the context values around the call go with it</td></tr>
 <tr><td><code>after(d) { }</code>, <code>every(d) { }</code></td><td>Runs once after <code>d</code>, or every <code>d</code> until the scope closes</td></tr>
 <tr><td><code>join()</code></td><td>Waits for every task started so far, cancelling none</td></tr>
@@ -706,7 +704,6 @@ true
 <h2 id="java-and-go-in-dovy">Java and Go in Dovy</h2>
 <div class="table"><table>
 <tr><th>Java</th><th>Go</th><th>Dovy</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>new Thread(r).start()</code>, virtual threads</td><td><code>go f()</code></td><td><code>async { }</code>, <code>scope.spawn { }</code></td></tr>
 <tr><td><code>Future.get()</code></td><td>Reading a result channel</td><td><code>await task</code></td></tr>
 <tr><td><code>ExecutorService</code> with <code>n</code> threads</td><td><code>n</code> goroutines on a channel</td><td><code>parMap(limit = n)</code>, or <code>n</code> fibers on a <code>Channel</code></td></tr>
@@ -722,7 +719,7 @@ true
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="07-standard-library.html"><small>Previous</small>The standard library</a><a class="next" href="21-producer-consumer.html"><small>Next</small>Producers and consumers</a></nav>
+<nav class="pager"><a class="prev" href="04-collections.html"><small>Previous</small>Collections</a><a class="next" href="21-producer-consumer.html"><small>Next</small>Producers and consumers</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

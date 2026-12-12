@@ -21,6 +21,7 @@
 <url><loc>https://dovy.cc/docs/08-language-guide.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/06-the-dovy-command.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/07-standard-library.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+<url><loc>https://dovy.cc/docs/04-collections.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/09-concurrency.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/21-producer-consumer.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/22-thread-safe-collections.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
@@ -35,7 +36,6 @@
 <url><loc>https://dovy.cc/docs/17-security.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/18-performance.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/19-user-interfaces.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
-<url><loc>https://dovy.cc/docs/04-collections.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/02-memory-model.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/05-dovy-for-python-developers.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 <url><loc>https://dovy.cc/docs/03-building-by-module.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>

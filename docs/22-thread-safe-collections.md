@@ -2,7 +2,7 @@
 
 The plain collections (`List`, `Map`, `Set` and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot. That is enough for most programs, and it is why a data race cannot compile. When many fibers must change **one** collection at the same time, the `sync` package has thread-safe collections: shared objects that any number of fibers and threads change at once, without a lock around them.
 
-This page explains when to use them, what each one guarantees, what it costs, and how to use it, with complete programs. Every program on this page is part of the compiler's test suite and prints what is shown under it. The full algorithms are in [chapter 28.4 of the specification](https://github.com/nassimus26/dovy/blob/main/spec/28-collections-and-streams.md#284-thread-safe-collections).
+This page explains when to use them, what each one guarantees, what it costs, and how to use it, with complete programs. Every program on this page is part of the compiler's test suite and prints what is shown under it. The full algorithms are in [chapter 28.4 of the specification](https://github.com/nassimus26/dovy/blob/main/spec/28-collections-and-streams.md#284-thread-safe-collections). They implement the same traits as the plain collections (`MutableKeyed`, `Queue`, ...): the [collections guide](04-collections.md) shows the whole tree.
 
 ## Do you need one?
 

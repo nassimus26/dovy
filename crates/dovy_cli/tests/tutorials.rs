@@ -77,6 +77,12 @@ fn parse(md: &str) -> Vec<Block> {
         if line.starts_with('|') {
             let mut rows = Vec::new();
             while i < lines.len() && lines[i].starts_with('|') {
+                // The line under the header, `|---|---|` or `| --- | :-: |`:
+                // written without spaces it is one cell to the split below.
+                if lines[i].trim().chars().all(|ch| matches!(ch, '|' | '-' | ':' | ' ')) {
+                    i += 1;
+                    continue;
+                }
                 let cells: Vec<String> = lines[i]
                     .trim()
                     .trim_matches('|')
@@ -622,7 +628,14 @@ fn pages(dir: &str) -> Vec<Page> {
 const DOC_GROUPS: &[(&str, &[&str])] = &[
     (
         "Start here",
-        &["01-getting-started", "20-cross-platform", "08-language-guide", "06-the-dovy-command", "07-standard-library"],
+        &[
+            "01-getting-started",
+            "20-cross-platform",
+            "08-language-guide",
+            "06-the-dovy-command",
+            "07-standard-library",
+            "04-collections",
+        ],
     ),
     (
         "Guides",
@@ -643,7 +656,7 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
             "19-user-interfaces",
         ],
     ),
-    ("In depth", &["04-collections", "02-memory-model", "05-dovy-for-python-developers", "03-building-by-module"]),
+    ("In depth", &["02-memory-model", "05-dovy-for-python-developers", "03-building-by-module"]),
 ];
 
 fn group_of(file: &str) -> (usize, usize) {
@@ -814,6 +827,11 @@ fn the_site_pages_are_generated_from_the_markdown() {
     let bless = std::env::var_os("DOVY_BLESS").is_some();
     let mut stale = Vec::new();
     for (path, text) in generated() {
+        // A table's header line must not come out as a row of dashes.
+        assert!(
+            !text.contains("<td>---") && !text.contains("<th>---"),
+            "{path}: a table's `|---|` line was rendered as a row"
+        );
         let file = root.join(&path);
         if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
             if bless {
