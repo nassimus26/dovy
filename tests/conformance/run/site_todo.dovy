@@ -3,11 +3,9 @@
 
 // The todo example on dovy.cc, kept here so it stays true.
 import http.{Request}
-import json
 import web
 
 value Todo(@Length(1..200) pub title: String)
-
 @Controller("/todos")
 shared class TodoApi() {
     var todos: List<Todo> = []
@@ -18,16 +16,11 @@ shared class TodoApi() {
     }
 }
 
-fun main(): Result<Unit, json.DecodeError> {
-    let api = TodoApi().router()
-    let statuses: List<Int> = timeout(1s) {  // in parallel
-        ["Ship it", "Write docs", ""].parMap { title ->
-            let body = "{\"title\": \"$title\"}".bytes()
-            api.handle(Request("POST", "/todos", body = body)).status
-        }
-    } ?? []
-    let page = api.handle(Request("GET", "/todos")).body
-    let saved = json.decode<List<Todo>>(page.decodeUtf8() ?? "")?
-    print("$statuses, ${saved.count} todos saved")
-    return Ok(())
+fun main() {
+    let service = TodoApi()
+    let statuses = ["Ship it", "Write docs", ""].parMap { title ->  // in parallel
+        let body = "{\"title\": \"$title\"}".bytes()
+        service.router().handle(Request("POST", "/todos", body = body)).status
+    }
+    print("$statuses, ${service.list().count} todos saved")
 }
