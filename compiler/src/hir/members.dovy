@@ -191,7 +191,7 @@ extend Collector {
 
     // Parse `text`, a member of `id` written by the compiler, and
     // declare it: its function, or -1.
-    fun addMember(id: Int, file: Int, member: String, text: String, isStatic: Bool): Int {
+    internal fun addMember(id: Int, file: Int, member: String, text: String, isStatic: Bool): Int {
         let name = program.adts[id].name
         if member != "__dynCall" {
             program.written.add(Written(id, text))
