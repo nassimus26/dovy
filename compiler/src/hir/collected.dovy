@@ -101,9 +101,15 @@ pub class Collected(c: Collector) {
         }
         lazyLets()
         // Trait properties, and properties at the top of a file or in
-        // `extend`, of declared types or extensions.
-        var file = 0
-        while file < c.files.count {
+        // `extend`, of declared types or extensions; the prelude first, as
+        // the first pass declared them.
+        var order: List<Int> = [c.files.count - 1]
+        var o = 0
+        while o < c.files.count - 1 {
+            order.add(o)
+            o += 1
+        }
+        for file in order {
             let tree = c.files[file]
             for decl in tree.nodes(0) {
                 let k = tree.kinds[decl]
@@ -126,7 +132,6 @@ pub class Collected(c: Collector) {
                     }
                 }
             }
-            file += 1
         }
         // Default values, under the function or the type that has them.
         i = 0
@@ -169,6 +174,10 @@ pub class Collected(c: Collector) {
                 continue
             }
             let name = boundName(g, decl) ?? continue
+            if name == "__entry" {
+                entrySource(g, decl)
+                continue
+            }
             var f = next
             while f < funcs.count {
                 let def = funcs[f]
@@ -179,6 +188,28 @@ pub class Collected(c: Collector) {
                 }
                 f += 1
             }
+        }
+    }
+
+    // The generated `__entry` that calls `main`: in the file of the
+    // `main` declared before it.
+    fun entrySource(g: Tree, decl: Int) {
+        let funcs = c.program.funcs
+        var f = 0
+        var file = -1
+        while f < funcs.count {
+            let def = funcs[f]
+            if def.name == "main" and def.kind == FuncKind.Free {
+                let spot = c.funcSpots[f]
+                if spot != null {
+                    file = spot.file
+                }
+            }
+            if def.name == "__entry" and def.kind == FuncKind.Free and sources[f].kind == SOURCE_NONE and file >= 0 {
+                sources[f] = FuncSource(SOURCE_GENERATED, file, g, decl)
+                return
+            }
+            f += 1
         }
     }
 
@@ -291,9 +322,17 @@ pub class Collected(c: Collector) {
 
     // A top-level name as `file` sees it.
     pub fun lookup(file: Int, name: String): ItemRef? {
-        let found = c.lookup(file, name) ?? return null
-        return ItemRef(found.kind, found.id)
+        var found = c.lookup(file, name)
+        if found == null and inGenerated {
+            // Code the compiler writes sees the prelude's private names.
+            found = c.prelude.items[name]
+        }
+        let item = found ?? return null
+        return ItemRef(item.kind, item.id)
     }
+
+    // Whether the body being checked is one the compiler wrote.
+    pub var inGenerated = false
 
     // The member `name` of the type `adt`.
     pub fun member(adt: Int, name: String): MemberRef? {
