@@ -1,0 +1,537 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The object files clang writes, read as far as the trace table needs
+// them (`dwarf.dovy`): sections with their bytes and relocations, and
+// symbols. ELF, Mach-O and COFF, 64-bit and little-endian, as the
+// `object` crate reads them for crates/dovy_codegen_llvm/src/dwarf.rs:
+// the same symbols in the same order, the same sizes, and relocations
+// applied as its `RelocationMap` applies them, so the tables agree.
+
+pub enum ObjFormat { Elf, MachO, Coff }
+
+// What a section holds, as far as relocations and symbols care.
+internal enum SecKind { Text, Debug, Other }
+
+internal class ObjSection(pub index: Int, pub name: String) {
+    pub var address = 0
+    pub var size = 0
+    // Where its bytes are in the file, and how many (none for sections
+    // with no bytes in the file).
+    pub var offset = 0
+    pub var fileSize = 0
+    pub var kind = SecKind.Other
+    pub var compressed = false
+    // Its relocations: where they are and how many (ELF: the sections of
+    // relocations aimed at it).
+    pub var relocs: List<Int> = []
+    pub var relocCount = 0
+    pub var segment = ""
+}
+
+internal class ObjSymbol(pub index: Int, pub name: String) {
+    pub var address = 0
+    pub var size = 0
+    // The section it is defined in, by the format's index.
+    pub var section: Int? = null
+    pub var text = false
+    pub var definition = false
+    // Mach-O: not external (no `N_EXT`).
+    pub var local = false
+}
+
+// A relocation as `RelocationMap` keeps it: whether the bytes in place are
+// added, and what is added or put instead.
+internal value Reloc(pub implicit: Bool, pub addend: Int)
+
+internal class ObjFile(pub bytes: Bytes, pub format: ObjFormat) {
+    pub var sections: List<ObjSection> = []
+    // Every symbol by its index (null for indices that are not symbols:
+    // Mach-O stabs, COFF auxiliary records), and in the order the `object`
+    // crate lists them.
+    pub var byIndex: Map<Int, ObjSymbol> = [:]
+    pub var symbols: List<ObjSymbol> = []
+    // ELF and COFF: the machine; Mach-O: the CPU type.
+    pub var machine = 0
+    // ELF: which section holds the relocations of which.
+    internal var relocFor: Map<Int, List<Int>> = [:]
+
+    pub fun sectionByIndex(index: Int): ObjSection? {
+        for s in sections {
+            if s.index == index {
+                return s
+            }
+        }
+        return null
+    }
+
+    // The section `name` names (`.debug_info`), as `section_by_name` finds
+    // it: Mach-O spells it `__debug_info`, cut to 16 bytes.
+    pub fun sectionByName(name: String): ObjSection? {
+        for s in sections {
+            if s.name == name {
+                return s
+            }
+            if format == ObjFormat.MachO and name.startsWith(".") {
+                var want = name.__slice(1, name.byteCount)
+                if want.byteCount > 14 {
+                    want = want.__slice(0, 14)
+                }
+                if s.name == "__$want" {
+                    return s
+                }
+            }
+        }
+        return null
+    }
+
+    // Its relocations, as `RelocationMap::new` makes them; empty when one
+    // of them is of a kind the map refuses, as `unwrap_or_default` leaves it.
+    pub fun relocationMap(s: ObjSection): Map<Int, Reloc> {
+        var map: Map<Int, Reloc> = [:]
+        let ok = match format {
+            ObjFormat.Elf   -> elfRelocations(s, &map)
+            ObjFormat.MachO -> machoRelocations(s, &map)
+            ObjFormat.Coff  -> coffRelocations(s, &map)
+        }
+        if not ok {
+            return [:]
+        }
+        return map
+    }
+
+    // An absolute relocation of a symbol: its address and the addend.
+    fun bySymbol(
+        map: inout Map<Int, Reloc>,
+        offset: Int,
+        symbol: Int,
+        implicit: Bool,
+        addend: Int,
+    ): Bool {
+        let s = byIndex[symbol]
+        if s == null {
+            return false
+        }
+        return add(&map, offset, Reloc(implicit, s.address + addend))
+    }
+
+    fun add(map: inout Map<Int, Reloc>, offset: Int, r: Reloc): Bool {
+        if map[offset] != null {
+            return false
+        }
+        map[offset] = r
+        return true
+    }
+
+    fun elfRelocations(s: ObjSection, map: inout Map<Int, Reloc>): Bool {
+        let lists = relocFor[s.index] ?? []
+        for r in lists {
+            let rs = sectionByIndex(r)
+            if rs == null {
+                continue
+            }
+            let rela = rs.segment == "rela"
+            let entry = if rela then 24 else 16
+            var at = rs.offset
+            let end = rs.offset + rs.fileSize
+            while at + entry <= end {
+                let offset = bytes.readI64(at)
+                let info = bytes.readI64(at + 8)
+                let sym = (info >> 32) & 0xffffffff
+                let typ = info & 0xffffffff
+                let addend = if rela then bytes.readI64(at + 16) else 0
+                at += entry
+                if typ == 0 and (machine == 62 or machine == 183) {
+                    // R_X86_64_NONE, R_AARCH64_NONE: nothing to apply.
+                    continue
+                }
+                // R_X86_64_64, _32, _32S, _16, _8; R_AARCH64_ABS64, _32, _16.
+                let absolute = if machine == 62 {
+                    typ == 1 or typ == 10 or typ == 11 or typ == 12 or typ == 14
+                } else {
+                    machine == 183 and (typ == 257 or typ == 258 or typ == 259)
+                }
+                // `R_X86_64_32S` is absolute with an encoding of its own,
+                // which the map refuses.
+                if not absolute or (machine == 62 and typ == 11) or sym == 0 {
+                    return false
+                }
+                if not bySymbol(&map, offset, sym, not rela, addend) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    fun machoRelocations(s: ObjSection, map: inout Map<Int, Reloc>): Bool {
+        var paired = 0
+        var i = 0
+        while i < s.relocCount {
+            let at = s.relocs[0] + i * 8
+            i += 1
+            let address = bytes.readU32(at)
+            let info = bytes.readU32(at + 4)
+            let symbolnum = info & 0xffffff
+            let pcrel = (info >> 24) & 1 == 1
+            let ext = (info >> 27) & 1 == 1
+            let typ = info >> 28
+            let arm = machine == 0x0100000c
+            if arm and typ == 10 {
+                // ARM64_RELOC_ADDEND: the addend of the next one, signed.
+                paired = if symbolnum >= 0x800000 then symbolnum - 0x1000000 else symbolnum
+                continue
+            }
+            if typ == (if arm then 1 else 5) {
+                // A subtractor, which the map does not look at.
+                continue
+            }
+            let absolute = typ == 0 and not pcrel
+            let implicit = paired == 0
+            let addend = paired
+            paired = 0
+            if not absolute {
+                return false
+            }
+            if ext {
+                if not bySymbol(&map, address, symbolnum, implicit, addend) {
+                    return false
+                }
+            } else if symbolnum == 0 {
+                return false
+            } else {
+                let target = sectionByIndex(symbolnum)
+                if target == null {
+                    return false
+                }
+                let base = if target.kind == SecKind.Debug then 0 else target.address
+                if not add(&map, address, Reloc(implicit, base + addend)) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    fun coffRelocations(s: ObjSection, map: inout Map<Int, Reloc>): Bool {
+        var i = 0
+        var count = s.relocCount
+        var first = 0
+        if count == 0xffff and s.relocs.count > 1 and s.relocs[1] == 1 {
+            // The count overflowed: the first relocation holds it.
+            count = bytes.readU32(s.relocs[0]) - 1
+            first = 1
+        }
+        while i < count {
+            let at = s.relocs[0] + (first + i) * 10
+            i += 1
+            let address = bytes.readU32(at)
+            let symbol = bytes.readU32(at + 4)
+            let typ = bytes.readU16(at + 8)
+            let absolute = if machine == 0x8664 {
+                typ == 1 or typ == 2
+            } else if machine == 0xaa64 or machine == 0xa641 {
+                typ == 1 or typ == 0xe
+            } else {
+                false
+            }
+            if not absolute {
+                return false
+            }
+            if not bySymbol(&map, address, symbol, true, 0) {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+// The C string at `at` in `bytes`, up to `end`.
+internal fun cString(bytes: Bytes, at: Int, end: Int): String {
+    var e = at
+    while e < end and bytes.readU8(e) != 0 {
+        e += 1
+    }
+    return bytes.slice(at, e).decodeUtf8() ?? ""
+}
+
+// A fixed-size name, up to its first zero byte.
+fun fixedName(bytes: Bytes, at: Int, size: Int): String = cString(bytes, at, at + size)
+
+// Read an object file; an error when it is not one this reads.
+pub fun readObject(bytes: Bytes): Result<ObjFile, String> {
+    if bytes.count >= 64 and bytes.readU32(0) == 0x464c457f {
+        return readElf(bytes)
+    }
+    if bytes.count >= 32 and bytes.readU32(0) == 0xfeedfacf {
+        return readMachO(bytes)
+    }
+    if bytes.count >= 20 {
+        let machine = bytes.readU16(0)
+        if machine == 0x8664 or machine == 0xaa64 or machine == 0xa641 {
+            return readCoff(bytes)
+        }
+    }
+    return Err("the object is not 64-bit little-endian ELF, Mach-O or COFF")
+}
+
+fun readElf(bytes: Bytes): Result<ObjFile, String> {
+    if bytes.readU8(4) != 2 or bytes.readU8(5) != 1 {
+        return Err("the ELF object is not 64-bit little-endian")
+    }
+    var f = ObjFile(bytes, ObjFormat.Elf)
+    f.machine = bytes.readU16(18)
+    let shoff = bytes.readI64(40)
+    var shnum = bytes.readU16(60)
+    var shstrndx = bytes.readU16(62)
+    if shoff == 0 {
+        return Ok(f)
+    }
+    if shnum == 0 {
+        shnum = bytes.readI64(shoff + 32)
+    }
+    if shstrndx == 0xffff {
+        shstrndx = bytes.readU32(shoff + 40)
+    }
+    let names = shoff + shstrndx * 64
+    let namesAt = bytes.readI64(names + 24)
+    let namesEnd = namesAt + bytes.readI64(names + 32)
+    var symtab: Int? = null
+    var i = 0
+    while i < shnum {
+        let h = shoff + i * 64
+        let name = cString(bytes, namesAt + bytes.readU32(h), namesEnd)
+        var s = ObjSection(i, name)
+        let typ = bytes.readU32(h + 4)
+        let flags = bytes.readI64(h + 8)
+        s.address = bytes.readI64(h + 16)
+        s.offset = bytes.readI64(h + 24)
+        s.size = bytes.readI64(h + 32)
+        s.fileSize = if typ == 8 then 0 else s.size
+        s.compressed = flags & 0x800 != 0
+        s.kind = if flags & 4 != 0 then SecKind.Text else if name.startsWith(".debug") then SecKind.Debug else SecKind.Other
+        if typ == 2 {
+            symtab = i
+        }
+        if typ == 4 or typ == 9 {
+            // Relocations of the section `sh_info` names.
+            s.segment = if typ == 4 then "rela" else "rel"
+            let target = bytes.readU32(h + 44)
+            var list = f.relocFor[target] ?? []
+            list.add(i)
+            f.relocFor[target] = list
+        }
+        f.sections.add(s)
+        i += 1
+    }
+    let st = symtab
+    if st != null {
+        let h = shoff + st * 64
+        let at = bytes.readI64(h + 24)
+        let count = bytes.readI64(h + 32) / 24
+        let strings = shoff + bytes.readU32(h + 40) * 64
+        let strAt = bytes.readI64(strings + 24)
+        let strEnd = strAt + bytes.readI64(strings + 32)
+        var k = 1
+        while k < count {
+            let e = at + k * 24
+            var s = ObjSymbol(k, cString(bytes, strAt + bytes.readU32(e), strEnd))
+            let info = bytes.readU8(e + 4)
+            let shndx = bytes.readU16(e + 6)
+            s.address = bytes.readI64(e + 8)
+            s.size = bytes.readI64(e + 16)
+            let typ = info & 0xf
+            let special = shndx == 0 or shndx >= 0xff00
+            s.section = if special then null else shndx
+            // STT_FUNC and STT_GNU_IFUNC are code.
+            s.text = typ == 2 or typ == 10
+            s.definition = not special and (typ == 1 or typ == 2)
+            f.byIndex[k] = s
+            f.symbols.add(s)
+            k += 1
+        }
+    }
+    return Ok(f)
+}
+
+fun readMachO(bytes: Bytes): Result<ObjFile, String> {
+    var f = ObjFile(bytes, ObjFormat.MachO)
+    f.machine = bytes.readU32(4)
+    let ncmds = bytes.readU32(16)
+    var at = 32
+    var c = 0
+    var index = 1
+    while c < ncmds {
+        let cmd = bytes.readU32(at)
+        let size = bytes.readU32(at + 4)
+        if cmd == 0x19 {
+            let nsects = bytes.readU32(at + 64)
+            var k = 0
+            while k < nsects {
+                let h = at + 72 + k * 80
+                var s = ObjSection(index, fixedName(bytes, h, 16))
+                s.segment = fixedName(bytes, h + 16, 16)
+                s.address = bytes.readI64(h + 32)
+                s.size = bytes.readI64(h + 40)
+                s.offset = bytes.readU32(h + 48)
+                let flags = bytes.readU32(h + 64)
+                let typ = flags & 0xff
+                let zerofill = typ == 1 or typ == 0xc or typ == 0x12
+                s.fileSize = if zerofill then 0 else s.size
+                s.relocs = [bytes.readU32(h + 56)]
+                s.relocCount = bytes.readU32(h + 60)
+                s.kind = machoKind(s.segment, flags)
+                f.sections.add(s)
+                index += 1
+                k += 1
+            }
+        } else if cmd == 0x2 {
+            let symoff = bytes.readU32(at + 8)
+            let nsyms = bytes.readU32(at + 12)
+            let stroff = bytes.readU32(at + 16)
+            let strEnd = stroff + bytes.readU32(at + 20)
+            var k = 0
+            while k < nsyms {
+                let e = symoff + k * 16
+                let ntype = bytes.readU8(e + 4)
+                let nsect = bytes.readU8(e + 5)
+                if ntype & 0xe0 == 0 {
+                    var s = ObjSymbol(k, cString(bytes, stroff + bytes.readU32(e), strEnd))
+                    s.address = bytes.readI64(e + 8)
+                    s.local = ntype & 1 == 0
+                    let inSection = ntype & 0x0e == 0x0e
+                    s.definition = inSection
+                    // Common symbols (undefined, external, with a value)
+                    // hold their size where the address would be.
+                    if ntype & 0x0e == 0 and ntype & 1 == 1 and s.address != 0 {
+                        s.size = s.address
+                        s.address = 0
+                    }
+                    s.section = if inSection and nsect != 0 then nsect else null
+                    f.byIndex[k] = s
+                    f.symbols.add(s)
+                }
+                k += 1
+            }
+        }
+        at += size
+        c += 1
+    }
+    // Code is a symbol of a section of code, but not the `ltmpN` LLVM
+    // puts at the start of each section.
+    for s in f.symbols {
+        let index = s.section
+        if index != null {
+            let sec = f.sectionByIndex(index)
+            if sec != null and sec.kind == SecKind.Text {
+                let n = s.name
+                let ltmp = n.byteCount > 4 and n.startsWith("ltmp") and allDigits(n.__slice(4, n.byteCount)) and s.address == sec.address
+                s.text = not (ltmp and s.local)
+            }
+        }
+    }
+    return Ok(f)
+}
+
+fun allDigits(s: String): Bool {
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b < 48 or b > 57 {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// What a Mach-O section holds, as the `object` crate decides it.
+fun machoKind(segment: String, flags: Int): SecKind {
+    if segment == "__DWARF" {
+        return SecKind.Debug
+    }
+    if flags & 0x02000000 != 0 {
+        return SecKind.Other
+    }
+    let typ = flags & 0xff
+    if typ == 8 {
+        return SecKind.Text
+    }
+    let regular = typ == 0 or typ == 0xb or typ == 6 or typ == 7 or typ == 9 or typ == 0xa or typ == 0xd or typ == 0x10 or typ == 0x14 or typ == 0x15 or typ == 0x16
+    if regular and flags & (0x80000000 | 0x400) != 0 {
+        return SecKind.Text
+    }
+    return SecKind.Other
+}
+
+fun readCoff(bytes: Bytes): Result<ObjFile, String> {
+    var f = ObjFile(bytes, ObjFormat.Coff)
+    f.machine = bytes.readU16(0)
+    let nsections = bytes.readU16(2)
+    let symtab = bytes.readU32(8)
+    let nsyms = bytes.readU32(12)
+    let optional = bytes.readU16(16)
+    let strings = symtab + nsyms * 18
+    let stringsEnd = if symtab == 0 then 0 else strings + bytes.readU32(strings)
+    var i = 0
+    while i < nsections {
+        let h = 20 + optional + i * 40
+        var name = fixedName(bytes, h, 8)
+        if name.startsWith("/") {
+            let n = name.__slice(1, name.byteCount).toInt(10) ?? 0
+            name = cString(bytes, strings + n, stringsEnd)
+        }
+        var s = ObjSection(i + 1, name)
+        s.address = bytes.readU32(h + 12)
+        s.size = bytes.readU32(h + 16)
+        s.offset = bytes.readU32(h + 20)
+        s.fileSize = if s.offset == 0 then 0 else s.size
+        let characteristics = bytes.readU32(h + 36)
+        let overflow = characteristics & 0x01000000 != 0
+        s.relocs = [bytes.readU32(h + 24), if overflow then 1 else 0]
+        s.relocCount = bytes.readU16(h + 32)
+        s.kind = if characteristics & 0x20 != 0 then SecKind.Text else if name.startsWith(".debug") then SecKind.Debug else SecKind.Other
+        f.sections.add(s)
+        i += 1
+    }
+    var k = 0
+    while k < nsyms {
+        let e = symtab + k * 18
+        var name = ""
+        if bytes.readU32(e) == 0 {
+            name = cString(bytes, strings + bytes.readU32(e + 4), stringsEnd)
+        } else {
+            name = fixedName(bytes, e, 8)
+        }
+        var s = ObjSymbol(k, name)
+        let value = bytes.readU32(e + 8)
+        let number = bytes.readI16(e + 12)
+        let typ = bytes.readU16(e + 14)
+        let storage = bytes.readU8(e + 16)
+        let aux = bytes.readU8(e + 17)
+        let function = (typ >> 4) & 3 == 2
+        let auxSection = aux > 0 and storage == 3 and typ == 0
+        let auxFunction = aux > 0 and function and (storage == 2 or storage == 3)
+        let reserved = number <= 0
+        s.section = if reserved then null else number
+        s.text = function and (storage == 2 or storage == 105 or (storage == 3 and not auxSection))
+        s.definition = not reserved and ((storage == 3 and not auxSection) or storage == 2 or storage == 105)
+        if not reserved and (storage == 3 or storage == 105 or storage == 6 or storage == 2) {
+            let sec = f.sectionByIndex(number)
+            s.address = (sec?.address ?? 0) + value
+        }
+        if storage == 3 and auxSection {
+            s.size = bytes.readU32(e + 18)
+        } else if storage == 2 {
+            if number == 0 {
+                s.size = value
+            } else if auxFunction {
+                s.size = bytes.readU32(e + 18 + 4)
+            }
+        }
+        f.byIndex[k] = s
+        f.symbols.add(s)
+        k += 1 + aux
+    }
+    return Ok(f)
+}

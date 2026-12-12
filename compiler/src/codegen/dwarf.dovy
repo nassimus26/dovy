@@ -1,0 +1,1233 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the trace table needs from LLVM's debug information, as
+// crates/dovy_codegen_llvm/src/dwarf.rs reads it with `gimli`: for each
+// function of the object, from which address on its code comes from
+// which source line, and of which inlined call. LLVM records both in the
+// DWARF of the object: the line table, and a `DW_TAG_inlined_subroutine`
+// for each inlined call. DWARF 2 to 5, 32-bit and 64-bit, with the
+// relocations of an object not yet linked applied as `gimli` applies them.
+
+import mir.{Program, textOf}
+
+// A function of the object: its symbol, size, and rows.
+internal class Code(pub symbol: String, pub size: Int) {
+    pub var rows: List<Row> = []
+}
+
+// From `offset` in the function on, the code comes from `line` of
+// `file` (an index into the program's files), in inlined frame `frame`
+// (1 for the first of `inlined`, 0 for none).
+internal value Row(pub offset: Int, pub file: Int, pub line: Int, pub frame: Int)
+
+// A function LLVM inlined at one place: the MIR function it is, if known,
+// where its caller called it, and its caller's frame (0 for the function
+// the code is part of).
+internal value Inlined(pub function: Int?, pub file: Int, pub line: Int, pub parent: Int)
+
+internal class DebugInfo {
+    pub var codes: List<Code> = []
+    pub var inlined: List<Inlined> = []
+}
+
+// A section of debug information, with its relocations.
+internal class Sec(pub bytes: Bytes, pub base: Int, pub size: Int, pub relocs: Map<Int, Reloc>) {
+    // The bytes at `at` in the section, `n` of them, as an unsigned number.
+    pub fun raw(at: Int, n: Int): Int {
+        if at < 0 or at + n > size {
+            fail("reading LLVM's debug information: unexpected end of section")
+        }
+        let p = base + at
+        return match n {
+            1    -> bytes.readU8(p)
+            2    -> bytes.readU16(p)
+            3    -> bytes.readU16(p) + bytes.readU8(p + 2) * 65536
+            4    -> bytes.readU32(p)
+            else -> bytes.readI64(p)
+        }
+    }
+
+    // An address or a section offset read at `at`, relocated.
+    pub fun relocated(at: Int, n: Int): Int {
+        let value = raw(at, n)
+        let r = relocs[at]
+        if r == null {
+            return value
+        }
+        return if r.implicit then value + r.addend else r.addend
+    }
+
+    // The zero-terminated string at `at`.
+    pub fun string(at: Int): String {
+        if at < 0 or at >= size {
+            fail("reading LLVM's debug information: a string offset is out of its section")
+        }
+        return cString(bytes, base + at, base + size)
+    }
+}
+
+// A position in a section, read forward.
+internal class Cursor(pub sec: Sec, pub var pos: Int) {
+    pub fun u8(): Int {
+        let v = sec.raw(pos, 1)
+        pos += 1
+        return v
+    }
+
+    pub fun fixed(n: Int): Int {
+        let v = sec.raw(pos, n)
+        pos += n
+        return v
+    }
+
+    pub fun relocated(n: Int): Int {
+        let v = sec.relocated(pos, n)
+        pos += n
+        return v
+    }
+
+    pub fun uleb(): Int {
+        var value = 0
+        var shift = 0
+        while true {
+            let b = u8()
+            if shift < 63 {
+                value = value | ((b & 0x7f) << shift)
+            }
+            shift += 7
+            if b & 0x80 == 0 {
+                return value
+            }
+        }
+        return value
+    }
+
+    pub fun sleb(): Int {
+        var value = 0
+        var shift = 0
+        var b = 0
+        while true {
+            b = u8()
+            if shift < 63 {
+                value = value | ((b & 0x7f) << shift)
+            }
+            shift += 7
+            if b & 0x80 == 0 {
+                break
+            }
+        }
+        if shift < 64 and b & 0x40 != 0 {
+            value = value | (-1 << shift)
+        }
+        return value
+    }
+
+    pub fun cstring(): String {
+        let s = sec.string(pos)
+        pos += s.byteCount + 1
+        return s
+    }
+}
+
+// The sections `gimli` loads.
+internal class Sections {
+    pub var abbrev: Sec? = null
+    pub var addr: Sec? = null
+    pub var info: Sec? = null
+    pub var line: Sec? = null
+    pub var lineStr: Sec? = null
+    pub var ranges: Sec? = null
+    pub var rngLists: Sec? = null
+    pub var str: Sec? = null
+    pub var strOffsets: Sec? = null
+}
+
+fun empty(): Sec = Sec(Bytes.zeros(0), 0, 0, [:])
+
+// An attribute's specification in an abbreviation.
+internal value AttrSpec(pub name: Int, pub form: Int, pub implicit: Int)
+
+internal class Abbrev(pub tag: Int, pub children: Bool) {
+    pub var attrs: List<AttrSpec> = []
+}
+
+// An attribute value, by the class `gimli` gives it for its attribute.
+internal enum Val { None, Addr, AddrIndex, Udata, Sdata, Str, StrRef, LineStrRef, StrIndex, UnitRef, SecOffset, RngListIndex }
+
+internal value Attr(pub name: Int, pub kind: Val, pub value: Int, pub text: String)
+
+internal value Entry(pub offset: Int, pub tag: Int, pub children: Bool, pub attrs: List<Attr>)
+
+// A unit of `.debug_info`.
+internal class DUnit(pub start: Int, pub version: Int, pub offsetSize: Int, pub addressSize: Int) {
+    pub var end = 0
+    // Where its first entry is.
+    pub var entries = 0
+    pub var abbrevs: Map<Int, Abbrev> = [:]
+    pub var lowPc = 0
+    pub var strOffsetsBase = 0
+    pub var addrBase = 0
+    pub var rngListsBase = 0
+}
+
+// DWARF constants.
+const TAG_INLINED: Int = 0x1d
+const AT_NAME: Int = 0x03
+const AT_STMT_LIST: Int = 0x10
+const AT_LOW_PC: Int = 0x11
+const AT_HIGH_PC: Int = 0x12
+const AT_COMP_DIR: Int = 0x1b
+const AT_ABSTRACT_ORIGIN: Int = 0x31
+const AT_RANGES: Int = 0x55
+const AT_CALL_FILE: Int = 0x58
+const AT_CALL_LINE: Int = 0x59
+const AT_LINKAGE_NAME: Int = 0x6e
+const AT_STR_OFFSETS_BASE: Int = 0x72
+const AT_ADDR_BASE: Int = 0x73
+const AT_RNGLISTS_BASE: Int = 0x74
+const AT_GNU_RANGES_BASE: Int = 0x2132
+const AT_GNU_ADDR_BASE: Int = 0x2133
+
+// The reader of one object's debug information.
+internal class Dwarf(pub s: Sections, pub program: Program) {
+    var abbrevCache: Map<Int, Map<Int, Abbrev>> = [:]
+    // The functions' names as text.
+    pub var names: List<String> = []
+
+    pub fun sec(x: Sec?): Sec = x ?? empty()
+
+    pub fun abbreviations(offset: Int): Map<Int, Abbrev> {
+        let known = abbrevCache[offset]
+        if known != null {
+            return known
+        }
+        var out: Map<Int, Abbrev> = [:]
+        var c = Cursor(sec(s.abbrev), offset)
+        while true {
+            let code = c.uleb()
+            if code == 0 {
+                break
+            }
+            let tag = c.uleb()
+            var a = Abbrev(tag, c.u8() != 0)
+            while true {
+                let name = c.uleb()
+                let form = c.uleb()
+                if name == 0 and form == 0 {
+                    break
+                }
+                let implicit = if form == 0x21 then c.sleb() else 0
+                a.attrs.add(AttrSpec(name, form, implicit))
+            }
+            out[code] = a
+        }
+        abbrevCache[offset] = out
+        return out
+    }
+
+    // The units of `.debug_info`.
+    pub fun units(): List<DUnit> {
+        var out: List<DUnit> = []
+        let info = sec(s.info)
+        var at = 0
+        while at < info.size {
+            var c = Cursor(info, at)
+            var length = c.fixed(4)
+            var offsetSize = 4
+            if length == 0xffffffff {
+                length = c.fixed(8)
+                offsetSize = 8
+            }
+            let end = c.pos + length
+            let version = c.fixed(2)
+            var addressSize = 8
+            var abbrevOffset = 0
+            if version >= 5 {
+                let unitType = c.u8()
+                addressSize = c.u8()
+                abbrevOffset = c.relocated(offsetSize)
+                if unitType == 4 or unitType == 5 {
+                    c.pos += 8
+                } else if unitType == 2 or unitType == 6 {
+                    c.pos += 8 + offsetSize
+                }
+            } else {
+                abbrevOffset = c.relocated(offsetSize)
+                addressSize = c.u8()
+            }
+            var u = DUnit(at, version, offsetSize, addressSize)
+            u.end = end
+            u.entries = c.pos
+            u.abbrevs = abbreviations(abbrevOffset)
+            out.add(u)
+            at = end
+        }
+        return out
+    }
+
+    // The value of an attribute of form `form`, read at the cursor, and
+    // classed as `gimli` classes it for attribute `name`.
+    pub fun value(u: DUnit, c: Cursor, name: Int, form: Int, implicit: Int): Attr {
+        var f = form
+        if f == 0x16 {
+            f = c.uleb()
+        }
+        var kind = Val.None
+        var v = 0
+        var text = ""
+        match f {
+            0x01   -> {
+                kind = Val.Addr
+                v = c.relocated(u.addressSize)
+            }
+            0x03   -> {
+                c.pos += c.fixed(2)
+            }
+            0x04   -> {
+                c.pos += c.fixed(4)
+            }
+            0x05   -> {
+                kind = Val.Udata
+                v = c.fixed(2)
+            }
+            0x06   -> {
+                kind = Val.Udata
+                v = c.fixed(4)
+            }
+            0x07   -> {
+                kind = Val.Udata
+                v = c.fixed(8)
+            }
+            0x08   -> {
+                kind = Val.Str
+                text = c.cstring()
+            }
+            0x09   -> {
+                c.pos += c.uleb()
+            }
+            0x0a   -> {
+                c.pos += c.u8()
+            }
+            0x0b   -> {
+                kind = Val.Udata
+                v = c.u8()
+            }
+            0x0c   -> {
+                c.pos += 1
+            }
+            0x0d   -> {
+                kind = Val.Sdata
+                v = c.sleb()
+            }
+            0x0e   -> {
+                kind = Val.StrRef
+                v = c.relocated(u.offsetSize)
+            }
+            0x0f   -> {
+                kind = Val.Udata
+                v = c.uleb()
+            }
+            0x10   -> c.relocated(if u.version <= 2 then u.addressSize else u.offsetSize)
+            0x11   -> {
+                kind = Val.UnitRef
+                v = c.u8()
+            }
+            0x12   -> {
+                kind = Val.UnitRef
+                v = c.fixed(2)
+            }
+            0x13   -> {
+                kind = Val.UnitRef
+                v = c.fixed(4)
+            }
+            0x14   -> {
+                kind = Val.UnitRef
+                v = c.fixed(8)
+            }
+            0x15   -> {
+                kind = Val.UnitRef
+                v = c.uleb()
+            }
+            0x17   -> {
+                kind = Val.SecOffset
+                v = c.relocated(u.offsetSize)
+            }
+            0x18   -> {
+                c.pos += c.uleb()
+            }
+            0x19   -> {}
+            0x1a   -> {
+                kind = Val.StrIndex
+                v = c.uleb()
+            }
+            0x1b   -> {
+                kind = Val.AddrIndex
+                v = c.uleb()
+            }
+            0x1c   -> {
+                c.pos += 4
+            }
+            0x1d   -> c.relocated(u.offsetSize)
+            0x1e   -> {
+                c.pos += 16
+            }
+            0x1f   -> {
+                kind = Val.LineStrRef
+                v = c.relocated(u.offsetSize)
+            }
+            0x20   -> {
+                c.pos += 8
+            }
+            0x21   -> {
+                kind = Val.Sdata
+                v = implicit
+            }
+            0x22   -> c.uleb()
+            0x23   -> {
+                kind = Val.RngListIndex
+                v = c.uleb()
+            }
+            0x24   -> {
+                c.pos += 8
+            }
+            0x25   -> {
+                kind = Val.StrIndex
+                v = c.fixed(1)
+            }
+            0x26   -> {
+                kind = Val.StrIndex
+                v = c.fixed(2)
+            }
+            0x27   -> {
+                kind = Val.StrIndex
+                v = c.fixed(3)
+            }
+            0x28   -> {
+                kind = Val.StrIndex
+                v = c.fixed(4)
+            }
+            0x29   -> {
+                kind = Val.AddrIndex
+                v = c.fixed(1)
+            }
+            0x2a   -> {
+                kind = Val.AddrIndex
+                v = c.fixed(2)
+            }
+            0x2b   -> {
+                kind = Val.AddrIndex
+                v = c.fixed(3)
+            }
+            0x2c   -> {
+                kind = Val.AddrIndex
+                v = c.fixed(4)
+            }
+            0x1f01 -> {
+                kind = Val.AddrIndex
+                v = c.uleb()
+            }
+            0x1f02 -> {
+                kind = Val.StrIndex
+                v = c.uleb()
+            }
+            0x1f20 -> c.relocated(u.offsetSize)
+            0x1f21 -> c.relocated(u.offsetSize)
+            else   -> fail("reading LLVM's debug information: unknown attribute form $f")
+        }
+        // Constants that name an offset in another section are offsets
+        // (DWARF 2 and 3 have no `sec_offset`); a constant read as signed
+        // stays a constant when it is not negative.
+        let sectionRef = name == AT_STMT_LIST or name == AT_RANGES or name == AT_STR_OFFSETS_BASE or name == AT_ADDR_BASE or name == AT_RNGLISTS_BASE or name == AT_GNU_ADDR_BASE or name == AT_GNU_RANGES_BASE
+        if sectionRef and kind == Val.Udata and (f == 0x06 or f == 0x07) {
+            kind = Val.SecOffset
+        }
+        if kind == Val.Sdata and v >= 0 and (name == AT_CALL_FILE or name == AT_CALL_LINE or name == AT_HIGH_PC) {
+            kind = Val.Udata
+        }
+        return Attr(name, kind, v, text)
+    }
+
+    // The entry at `offset` in the section, or null for the end of a list
+    // of children; the cursor moves past it.
+    pub fun entry(u: DUnit, c: Cursor): Entry? {
+        let offset = c.pos
+        let code = c.uleb()
+        if code == 0 {
+            return null
+        }
+        let a = u.abbrevs[code]
+        if a == null {
+            fail("reading LLVM's debug information: unknown abbreviation $code")
+        }
+        var attrs: List<Attr> = []
+        for spec in a.attrs {
+            attrs.add(value(u, c, spec.name, spec.form, spec.implicit))
+        }
+        return Entry(offset, a.tag, a.children, attrs)
+    }
+
+    pub fun attr(e: Entry, name: Int): Attr? {
+        for a in e.attrs {
+            if a.name == name {
+                return a
+            }
+        }
+        return null
+    }
+
+    // The text of a string attribute, or null.
+    pub fun string(u: DUnit, a: Attr): String? {
+        match a.kind {
+            Val.Str        -> return a.text
+            Val.StrRef     -> return sec(s.str).string(a.value)
+            Val.LineStrRef -> return sec(s.lineStr).string(a.value)
+            Val.StrIndex   -> {
+                let off = sec(s.strOffsets).relocated(u.strOffsetsBase + a.value * u.offsetSize, u.offsetSize)
+                return sec(s.str).string(off)
+            }
+            else           -> return null
+        }
+    }
+
+    // An address attribute's address, or null.
+    pub fun address(u: DUnit, a: Attr): Int? {
+        if a.kind == Val.Addr {
+            return a.value
+        }
+        if a.kind == Val.AddrIndex {
+            return sec(s.addr).relocated(u.addrBase + a.value * u.addressSize, u.addressSize)
+        }
+        return null
+    }
+
+    // Read a unit's root entry: its bases, its address, and the offset of
+    // its line program, with its directory and name.
+    pub fun root(u: DUnit): LineHeaderArgs {
+        var c = Cursor(sec(s.info), u.entries)
+        let e = entry(u, c)
+        var args = LineHeaderArgs()
+        if e == null {
+            return args
+        }
+        var lowPc: Attr? = null
+        var name: Attr? = null
+        var compDir: Attr? = null
+        for a in e.attrs {
+            let n = a.name
+            let offset = a.kind == Val.SecOffset
+            if n == AT_NAME {
+                name = a
+            } else if n == AT_COMP_DIR {
+                compDir = a
+            } else if n == AT_LOW_PC {
+                lowPc = a
+            } else if n == AT_STMT_LIST and offset {
+                args.offset = a.value
+            } else if n == AT_STR_OFFSETS_BASE and offset {
+                u.strOffsetsBase = a.value
+            } else if (n == AT_ADDR_BASE or n == AT_GNU_ADDR_BASE) and offset {
+                u.addrBase = a.value
+            } else if (n == AT_RNGLISTS_BASE or n == AT_GNU_RANGES_BASE) and offset {
+                u.rngListsBase = a.value
+            }
+        }
+        let nameAttr = name
+        if nameAttr != null {
+            args.name = string(u, nameAttr)
+        }
+        let dirAttr = compDir
+        if dirAttr != null {
+            args.compDir = string(u, dirAttr)
+        }
+        let lowAttr = lowPc
+        if lowAttr != null {
+            let pc = address(u, lowAttr)
+            if pc != null {
+                u.lowPc = pc
+            }
+        }
+        return args
+    }
+
+    // The ranges of an entry, as `die_ranges` gives them.
+    pub fun dieRanges(u: DUnit, e: Entry): List<Span> {
+        var low: Int? = null
+        var high: Int? = null
+        var size: Int? = null
+        for a in e.attrs {
+            if a.name == AT_LOW_PC {
+                let pc = address(u, a)
+                if pc == null {
+                    fail("reading LLVM's debug information: unsupported form of DW_AT_low_pc")
+                }
+                low = pc
+            } else if a.name == AT_HIGH_PC {
+                if a.kind == Val.Udata {
+                    size = a.value
+                } else {
+                    let pc = address(u, a)
+                    if pc == null {
+                        fail("reading LLVM's debug information: unsupported form of DW_AT_high_pc")
+                    }
+                    high = pc
+                }
+            } else if a.name == AT_RANGES {
+                var offset: Int? = null
+                if a.kind == Val.SecOffset {
+                    offset = a.value
+                } else if a.kind == Val.RngListIndex {
+                    let at = u.rngListsBase + a.value * u.offsetSize
+                    offset = u.rngListsBase + sec(s.rngLists).relocated(at, u.offsetSize)
+                }
+                let o = offset
+                if o != null {
+                    return rangeList(u, o)
+                }
+            }
+        }
+        var out: List<Span> = []
+        let l = low
+        let sz = size
+        let h = high
+        if l != null {
+            if sz != null {
+                out.add(Span(l, l + sz))
+            } else if h != null {
+                out.add(Span(l, h))
+            }
+        }
+        return out
+    }
+
+    // A range list, from `.debug_ranges` (DWARF 4 and before) or
+    // `.debug_rnglists`, without empty ranges and tombstones.
+    pub fun rangeList(u: DUnit, offset: Int): List<Span> {
+        var out: List<Span> = []
+        var base = u.lowPc
+        let n = u.addressSize
+        if u.version <= 4 {
+            var c = Cursor(sec(s.ranges), offset)
+            while true {
+                let begin = c.relocated(n)
+                let end = c.relocated(n)
+                if begin == 0 and end == 0 {
+                    break
+                }
+                if begin == maxAddress(n) {
+                    base = end
+                    continue
+                }
+                if not tombstone(base, n) {
+                    keep(&out, base + begin, base + end, n)
+                }
+            }
+            return out
+        }
+        var c = Cursor(sec(s.rngLists), offset)
+        let addr = sec(s.addr)
+        while true {
+            let kind = c.u8()
+            if kind == 0 {
+                break
+            }
+            match kind {
+                1    -> {
+                    base = addr.relocated(u.addrBase + c.uleb() * n, n)
+                }
+                2    -> {
+                    let b = addr.relocated(u.addrBase + c.uleb() * n, n)
+                    let e = addr.relocated(u.addrBase + c.uleb() * n, n)
+                    keep(&out, b, e, n)
+                }
+                3    -> {
+                    let b = addr.relocated(u.addrBase + c.uleb() * n, n)
+                    let length = c.uleb()
+                    if not tombstone(b, n) {
+                        keep(&out, b, b + length, n)
+                    }
+                }
+                4    -> {
+                    let b = c.uleb()
+                    let e = c.uleb()
+                    if not tombstone(base, n) {
+                        keep(&out, base + b, base + e, n)
+                    }
+                }
+                5    -> {
+                    base = c.relocated(n)
+                }
+                6    -> {
+                    let b = c.relocated(n)
+                    let e = c.relocated(n)
+                    keep(&out, b, e, n)
+                }
+                7    -> {
+                    let b = c.relocated(n)
+                    let length = c.uleb()
+                    if not tombstone(b, n) {
+                        keep(&out, b, b + length, n)
+                    }
+                }
+                else -> fail("reading LLVM's debug information: unknown range list entry $kind")
+            }
+        }
+        return out
+    }
+
+    // The name of the function an inlined call's `DW_AT_abstract_origin`
+    // names, as the MIR function it is.
+    pub fun origin(u: DUnit, e: Entry, bySymbol: Map<String, Int>): Int? {
+        let a = attr(e, AT_ABSTRACT_ORIGIN)
+        if a == null or a.kind != Val.UnitRef {
+            return null
+        }
+        var c = Cursor(sec(s.info), u.start + a.value)
+        let o = entry(u, c)
+        if o == null {
+            return null
+        }
+        let linkageAttr = attr(o, AT_LINKAGE_NAME)
+        let plainAttr = attr(o, AT_NAME)
+        let linkage = if linkageAttr != null then string(u, linkageAttr) else null
+        let plain = if plainAttr != null then string(u, plainAttr) else null
+        if linkage != null {
+            let f = bySymbol[linkage]
+            if f != null {
+                return f
+            }
+        }
+        if plain != null {
+            let f = bySymbol[plain]
+            if f != null {
+                return f
+            }
+            var i = 0
+            for n in names {
+                if n == plain {
+                    return i
+                }
+                i += 1
+            }
+        }
+        return null
+    }
+}
+
+// What a unit's root says of its line program.
+internal class LineHeaderArgs {
+    pub var offset: Int? = null
+    pub var compDir: String? = null
+    pub var name: String? = null
+}
+
+// An address range, `begin` included and `end` not.
+internal value Span(pub begin: Int, pub end: Int)
+
+// The largest address of `n` bytes.
+fun maxAddress(n: Int): Int = if n >= 8 then -1 else (1 << (n * 8)) - 1
+
+// Whether an address is a tombstone (at or above -2 in its size).
+fun tombstone(a: Int, n: Int): Bool = if n >= 8 then a == -1 or a == -2 else a >= (1 << (n * 8)) - 2
+
+// Keep a range unless it is empty, reversed or a tombstone.
+fun keep(out: inout List<Span>, begin: Int, end: Int, n: Int) {
+    if tombstone(begin, n) or not unsignedLess(begin, end) {
+        return
+    }
+    out.add(Span(begin, end))
+}
+
+fun unsignedLess(a: Int, b: Int): Bool {
+    if (a < 0) == (b < 0) {
+        return a < b
+    }
+    return b < 0
+}
+
+// A file of a line program: its path and its directory's index.
+internal value LineFile(pub path: Attr, pub dir: Int)
+
+// A line program's header, and where its instructions are.
+internal class LineProgram(pub version: Int) {
+    pub var addressSize = 8
+    pub var minLength = 1
+    pub var maxOps = 1
+    pub var defaultIsStmt = true
+    pub var lineBase = 0
+    pub var lineRange = 1
+    pub var opcodeBase = 1
+    pub var opcodeLengths: List<Int> = []
+    pub var dirs: List<Attr> = []
+    pub var files: List<LineFile> = []
+    pub var compDir: String? = null
+    pub var program = 0
+    pub var end = 0
+
+    // The directory `index` names: in DWARF 4 and before, 0 is the unit's.
+    pub fun directory(index: Int): Attr? {
+        if version <= 4 {
+            if index == 0 {
+                let d = compDir
+                return if d == null then null else Attr(0, Val.Str, 0, d)
+            }
+            return if index - 1 < dirs.count then dirs[index - 1] else null
+        }
+        return if index < dirs.count then dirs[index] else null
+    }
+
+    // The file `index` names: in DWARF 4 and before, files count from 1.
+    pub fun file(index: Int): LineFile? {
+        var i = index
+        if version <= 4 {
+            if i == 0 {
+                return null
+            }
+            i -= 1
+        }
+        return if i < files.count then files[i] else null
+    }
+}
+
+// The values of one entry of a DWARF 5 directory or file table.
+fun lineEntry(d: Dwarf, u: DUnit, lp: LineProgram, c: Cursor, formats: List<(Int, Int)>, offsetSize: Int): LineFile {
+    var path = Attr(0, Val.None, 0, "")
+    var dir = 0
+    var unit = DUnit(u.start, 5, offsetSize, lp.addressSize)
+    unit.strOffsetsBase = u.strOffsetsBase
+    for (content, form) in formats {
+        let a = d.value(unit, c, content, form, 0)
+        if content == 1 {
+            path = a
+        } else if content == 2 {
+            dir = a.value
+        }
+    }
+    return LineFile(path, dir)
+}
+
+// Parse the line program at `offset`.
+fun lineProgram(d: Dwarf, u: DUnit, args: LineHeaderArgs, offset: Int): LineProgram {
+    var c = Cursor(d.sec(d.s.line), offset)
+    var length = c.fixed(4)
+    var offsetSize = 4
+    if length == 0xffffffff {
+        length = c.fixed(8)
+        offsetSize = 8
+    }
+    let end = c.pos + length
+    let version = c.fixed(2)
+    var lp = LineProgram(version)
+    lp.end = end
+    lp.addressSize = u.addressSize
+    lp.compDir = args.compDir
+    if version >= 5 {
+        lp.addressSize = c.u8()
+        c.u8()
+    }
+    let headerLength = c.fixed(offsetSize)
+    lp.program = c.pos + headerLength
+    lp.minLength = c.u8()
+    if version >= 4 {
+        lp.maxOps = c.u8()
+    }
+    lp.defaultIsStmt = c.u8() != 0
+    let lb = c.u8()
+    lp.lineBase = if lb >= 128 then lb - 256 else lb
+    lp.lineRange = c.u8()
+    lp.opcodeBase = c.u8()
+    var k = 1
+    while k < lp.opcodeBase {
+        lp.opcodeLengths.add(c.u8())
+        k += 1
+    }
+    var unit = DUnit(u.start, version, offsetSize, lp.addressSize)
+    unit.strOffsetsBase = u.strOffsetsBase
+    if version >= 5 {
+        var formats: List<(Int, Int)> = []
+        var n = c.u8()
+        while n > 0 {
+            formats.add((c.uleb(), c.uleb()))
+            n -= 1
+        }
+        var count = c.uleb()
+        while count > 0 {
+            lp.dirs.add(lineEntry(d, u, lp, c, formats, offsetSize).path)
+            count -= 1
+        }
+        var fileFormats: List<(Int, Int)> = []
+        n = c.u8()
+        while n > 0 {
+            fileFormats.add((c.uleb(), c.uleb()))
+            n -= 1
+        }
+        count = c.uleb()
+        while count > 0 {
+            lp.files.add(lineEntry(d, u, lp, c, fileFormats, offsetSize))
+            count -= 1
+        }
+    } else {
+        while true {
+            let s = c.cstring()
+            if s == "" {
+                break
+            }
+            lp.dirs.add(Attr(0, Val.Str, 0, s))
+        }
+        while true {
+            let s = c.cstring()
+            if s == "" {
+                break
+            }
+            let dir = c.uleb()
+            c.uleb()
+            c.uleb()
+            lp.files.add(LineFile(Attr(0, Val.Str, 0, s), dir))
+        }
+    }
+    return lp
+}
+
+// A row of a line table: its address, file (an index into the program's
+// files) and line.
+internal value LineRow(pub address: Int, pub file: Int, pub line: Int)
+
+// Run a line program, adding its rows with a line to `out`, as `gimli`'s
+// `next_row` gives them.
+fun lineRows(d: Dwarf, u: DUnit, lp: LineProgram, files: List<Int>, out: inout List<LineRow>) {
+    var c = Cursor(d.sec(d.s.line), lp.program)
+    var address = 0
+    var opIndex = 0
+    var file = 1
+    var line = 1
+    var tombstoned = false
+    var endSequence = false
+    while c.pos < lp.end {
+        if endSequence {
+            address = 0
+            opIndex = 0
+            file = 1
+            line = 1
+            tombstoned = false
+            endSequence = false
+        }
+        let op = c.u8()
+        var row = false
+        if op >= lp.opcodeBase {
+            let adjusted = op - lp.opcodeBase
+            advanceLine(&line, lp.lineBase + adjusted % lp.lineRange)
+            advance(lp, adjusted / lp.lineRange, tombstoned, &address, &opIndex)
+            row = true
+        } else if op == 0 {
+            let len = c.uleb()
+            let next = c.pos + len
+            if len > 0 {
+                let sub = c.u8()
+                if sub == 1 {
+                    endSequence = true
+                    row = true
+                } else if sub == 2 {
+                    let a = c.relocated(len - 1)
+                    tombstoned = unsignedLess(a, address) or tombstone(a, lp.addressSize)
+                    if not tombstoned {
+                        address = a
+                        opIndex = 0
+                    }
+                }
+            }
+            c.pos = next
+        } else if op == 1 {
+            row = true
+        } else if op == 2 {
+            advance(lp, c.uleb(), tombstoned, &address, &opIndex)
+        } else if op == 3 {
+            advanceLine(&line, c.sleb())
+        } else if op == 4 {
+            file = c.uleb()
+        } else if op == 5 {
+            c.uleb()
+        } else if op == 8 {
+            advance(lp, (255 - lp.opcodeBase) / lp.lineRange, tombstoned, &address, &opIndex)
+        } else if op == 9 {
+            let operand = c.fixed(2)
+            if not tombstoned {
+                address = address + operand
+                opIndex = 0
+            }
+        } else if op == 12 {
+            c.uleb()
+        } else if op == 6 or op == 7 or op == 10 or op == 11 {
+        } else {
+            var n = lp.opcodeLengths[op - 1]
+            while n > 0 {
+                c.uleb()
+                n -= 1
+            }
+        }
+        if row and not tombstoned and not endSequence and line != 0 {
+            let f = if file >= 0 and file < files.count then files[file] else 0
+            out.add(LineRow(address, f, line))
+        }
+        if row and tombstoned and not endSequence {
+            // A row of a tombstone sequence is dropped.
+        }
+    }
+}
+
+fun advanceLine(line: inout Int, by: Int) {
+    if by < 0 {
+        line = if -by <= line then line + by else 0
+    } else {
+        line = line + by
+    }
+}
+
+fun advance(lp: LineProgram, ops: Int, tombstoned: Bool, address: inout Int, opIndex: inout Int) {
+    if tombstoned {
+        return
+    }
+    if lp.maxOps == 1 {
+        opIndex = 0
+        address = address + lp.minLength * ops
+    } else {
+        let all = opIndex + ops
+        opIndex = all % lp.maxOps
+        address = address + lp.minLength * (all / lp.maxOps)
+    }
+}
+
+// An inlined call's code: where, how deep, and its frame.
+internal value Range(pub begin: Int, pub end: Int, pub depth: Int, pub frame: Int)
+
+// The index of the program's file at `path`, or 0.
+fun fileIndex(program: Program, path: String): Int {
+    var k = 0
+    for f in program.files {
+        let p = textOf(f.path)
+        if p == path or (p == "" and textOf(f.display) == path) {
+            return k
+        }
+        k += 1
+    }
+    return 0
+}
+
+// A section of debug information, with its relocations, or null.
+fun loadSection(obj: ObjFile, name: String): Sec? {
+    let section = obj.sectionByName(name)
+    if section == null {
+        return null
+    }
+    if section.compressed {
+        fail("reading LLVM's debug information: compressed sections are not read")
+    }
+    return Sec(obj.bytes, section.offset, section.fileSize, obj.relocationMap(section))
+}
+
+// Read the functions, rows and inlined frames of an object file.
+pub fun readDebugInfo(program: Program, obj: ObjFile): Result<DebugInfo, String> {
+    let macho = obj.format == ObjFormat.MachO
+    var s = Sections()
+    s.abbrev = loadSection(obj, ".debug_abbrev")
+    s.addr = loadSection(obj, ".debug_addr")
+    s.info = loadSection(obj, ".debug_info")
+    s.line = loadSection(obj, ".debug_line")
+    s.lineStr = loadSection(obj, ".debug_line_str")
+    s.ranges = loadSection(obj, ".debug_ranges")
+    s.rngLists = loadSection(obj, ".debug_rnglists")
+    s.str = loadSection(obj, ".debug_str")
+    s.strOffsets = loadSection(obj, ".debug_str_offsets")
+    var d = Dwarf(s, program)
+
+    var bySymbol: Map<String, Int> = [:]
+    var i = 0
+    for f in program.functions {
+        bySymbol[textOf(f.symbol)] = i
+        d.names.add(textOf(f.name))
+        i += 1
+    }
+    var lines: List<LineRow> = []
+    var info = DebugInfo()
+    var ranges: List<Range> = []
+    let us = d.units()
+    for u in us {
+        let args = d.root(u)
+        // The program's file indices of the line program's files.
+        var files: List<Int> = []
+        let offset = args.offset
+        if offset != null {
+            let lp = lineProgram(d, u, args, offset)
+            var k = 0
+            while k <= lp.files.count {
+                let f = lp.file(k)
+                if f == null {
+                    files.add(0)
+                } else {
+                    let name = d.string(u, f.path) ?? ""
+                    let dirAttr = lp.directory(f.dir)
+                    let dir = if dirAttr != null then (d.string(u, dirAttr) ?? "") else ""
+                    let path = if name.startsWith("/") or name.startsWith("<") or dir == "" then name else "$dir/$name"
+                    files.add(fileIndex(program, path))
+                }
+                k += 1
+            }
+            lineRows(d, u, lp, files, &lines)
+        }
+        // The inlined calls, depth first: each open entry's tree depth,
+        // with its inlined frame and how deeply inlined that is.
+        var c = Cursor(d.sec(s.info), u.entries)
+        var open: List<(Int, Int, Int)> = []
+        var depth = 0
+        while c.pos < u.end {
+            let e = d.entry(u, c)
+            if e == null {
+                depth -= 1
+                continue
+            }
+            let at = depth
+            if e.children {
+                depth += 1
+            }
+            while open.count > 0 and open[open.count - 1].0 >= at {
+                open.removeLast()
+            }
+            var frameDepth = 0
+            var parent = 0
+            if open.count > 0 {
+                let last = open[open.count - 1]
+                frameDepth = last.2
+                parent = last.1
+            }
+            var frame = parent
+            var nextDepth = frameDepth
+            if e.tag == TAG_INLINED {
+                let function = d.origin(u, e, bySymbol)
+                var callFile = 0
+                let cf = d.attr(e, AT_CALL_FILE)
+                if cf != null and cf.kind == Val.Udata {
+                    callFile = if cf.value >= 0 and cf.value < files.count then files[cf.value] else 0
+                }
+                var callLine = 0
+                let cl = d.attr(e, AT_CALL_LINE)
+                if cl != null and cl.kind == Val.Udata {
+                    callLine = cl.value & 0xffffffff
+                }
+                info.inlined.add(Inlined(function, callFile, callLine, parent))
+                frame = info.inlined.count
+                nextDepth = frameDepth + 1
+                for r in d.dieRanges(u, e) {
+                    ranges.add(Range(r.begin, r.end, nextDepth, frame))
+                }
+            }
+            open.add((at, frame, nextDepth))
+        }
+    }
+    let sortedLines = lines.sortedWith { a, b -> if a.address < b.address then -1 else if a.address > b.address then 1 else 0 }
+
+    // The functions, with their rows. Mach-O symbols have no size: a
+    // function ends where the next one of its section starts. Assembler
+    // temporaries (`ltmp0`, and other `l` and `L` labels) are not
+    // functions and do not end one.
+    let temporary = { n: String -> macho and (n.startsWith("l") or n.startsWith("L")) }
+    var starts: List<(Int?, Int)> = []
+    for sym in obj.symbols {
+        if sym.definition and not temporary(sym.name) {
+            starts.add((sym.section, sym.address))
+        }
+    }
+    for sym in obj.symbols {
+        if not sym.text or not sym.definition {
+            continue
+        }
+        if temporary(sym.name) {
+            continue
+        }
+        var size = sym.size
+        if macho and size == 0 {
+            var next = -1
+            var found = false
+            for (sec, a) in starts {
+                if sec == sym.section and a > sym.address and (not found or a < next) {
+                    next = a
+                    found = true
+                }
+            }
+            let index = sym.section
+            if not found and index != null {
+                let sec = obj.sectionByIndex(index)
+                if sec != null {
+                    next = sec.address + sec.size
+                    found = true
+                }
+            }
+            size = if found then next - sym.address else 0
+        }
+        if size == 0 {
+            continue
+        }
+        let name = if macho and sym.name.startsWith("_") then sym.name.__slice(1, sym.name.byteCount) else sym.name
+        let start = sym.address
+        let end = start + size
+        // Where the row or the inlined frame changes.
+        var points: List<Int> = []
+        for l in sortedLines {
+            if l.address >= start and l.address < end {
+                points.add(l.address)
+            }
+        }
+        for r in ranges {
+            if r.begin >= start and r.begin < end {
+                points.add(r.begin)
+            }
+            if r.end >= start and r.end < end {
+                points.add(r.end)
+            }
+        }
+        points.add(start)
+        let sortedPoints = points.sortedWith { a, b -> if a < b then -1 else if a > b then 1 else 0 }
+        var code = Code(name, size)
+        var previous = 0
+        var first = true
+        for a in sortedPoints {
+            if not first and previous == a {
+                continue
+            }
+            first = false
+            previous = a
+            // The last row at or before `a`.
+            var lo = 0
+            var hi = sortedLines.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if sortedLines[mid].address <= a {
+                    lo = mid + 1
+                } else {
+                    hi = mid
+                }
+            }
+            if lo == 0 {
+                continue
+            }
+            let l = sortedLines[lo - 1]
+            if l.address < start {
+                continue
+            }
+            // The deepest inlined call around `a`; of equals, the last.
+            var frame = 0
+            var best = -1
+            for r in ranges {
+                if r.begin <= a and a < r.end and r.depth >= best {
+                    best = r.depth
+                    frame = r.frame
+                }
+            }
+            let row = Row(a - start, l.file, l.line, frame)
+            let rows = code.rows
+            if rows.count == 0 or rows[rows.count - 1].file != row.file or rows[rows.count - 1].line != row.line or rows[rows.count - 1].frame != row.frame {
+                code.rows.add(row)
+            }
+        }
+        info.codes.add(code)
+    }
+    return Ok(info)
+}

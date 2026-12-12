@@ -16,7 +16,7 @@ import driver.{writeUnit, projectSignatures}
 import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
-import codegen.{emitIr, emitPart, splitFunctions, DotFeatures, SplitPart}
+import codegen.{buildObject, objectTraceTable, emitIr, emitPart, splitFunctions, BuildOptions, DotFeatures, SplitPart}
 import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
 import syntax.{parse, Tree}
 
@@ -167,6 +167,77 @@ fun main(args: List<String>): Int {
         }
         return 0
     }
+    if args.count == 4 and args[0] == "trace-table" {
+        // The trace table of an object clang wrote for the program.
+        let program = readMir(fs.readText(args[1]).ok() ?? "")
+        let bytes = fs.readBytes(args[2]).ok() ?? Bytes.zeros(0)
+        match objectTraceTable(program, bytes, args[3]) {
+            Ok(text) -> show(text)
+            Err(e) -> {
+                print("error: $e")
+                return 1
+            }
+        }
+        return 0
+    }
+    if (args.count == 8 or args.count == 9) and args[0] == "object" {
+        // The object clang makes of the IR, trace table included, written
+        // to OUT; with PARTS, part I to OUT.I.
+        let program = readMir(fs.readText(args[1]).ok() ?? "")
+        let dot = DotFeatures(args[3] == "1", args[4] == "1", args[5] == "1")
+        let out = args[6]
+        let release = args[7] == "release"
+        var parts: List<List<Bool>?> = [null]
+        let count = if args.count == 9 then (args[8].toInt(10) ?? 2) else 1
+        if args.count == 9 {
+            parts = []
+            for p in splitFunctions(program, if count < 2 then 2 else count) {
+                parts.add(p)
+            }
+        }
+        var index = 0
+        for functions in parts {
+            var options = BuildOptions("module")
+            options.release = release
+            var path = out
+            var ir = ""
+            if functions != null {
+                options.split = true
+                options.partIndex = index
+                options.partCount = parts.count
+                path = "$out.$index"
+                ir = match emitPart(program, args[2], dot, SplitPart(index, functions, true)) {
+                    Ok(text) -> text
+                    Err(e) -> {
+                        print("error: $e")
+                        return 1
+                    }
+                }
+            } else {
+                ir = match emitIr(program, args[2], dot) {
+                    Ok(text) -> text
+                    Err(e) -> {
+                        print("error: $e")
+                        return 1
+                    }
+                }
+            }
+            match buildObject(program, ir, args[2], options) {
+                Ok(bytes) -> {
+                    if fs.writeBytes(path, bytes).ok() == null {
+                        print("error: cannot write $path")
+                        return 1
+                    }
+                }
+                Err(e) -> {
+                    print("error: $e")
+                    return 1
+                }
+            }
+            index += 1
+        }
+        return 0
+    }
     if args.count == 7 and args[0] == "llvm-ir" {
         // A build split into parts, each part's IR after `; part I`.
         let program = readMir(fs.readText(args[1]).ok() ?? "")
@@ -200,5 +271,6 @@ fun main(args: List<String>): Int {
     print("       dovyc mir-optimized MIR_TEXT")
     print("       dovyc mir-verify MIR_TEXT [FUNCTION]")
     print("       dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT [PARTS]")
+    print("       dovyc object MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT OUT release|dev [PARTS]")
     return 2
 }
