@@ -379,6 +379,10 @@ SAMPLES = {}
 # How long each program takes to build: (benchmark, language) -> seconds.
 BUILDS = {}
 BUILT = ["Dovy", "C", "Rust", "Go", "Java", "C#"]
+# Languages with no build: what is timed for them is a run at the smallest
+# size, from launch to the output, with no cache of an earlier run (none
+# of the three keeps one for a script given on the command line).
+STARTED = ["JavaScript", "PHP", "Python"]
 
 
 def keep_builds(old, fresh=()):
@@ -410,13 +414,15 @@ def time_builds(args, manifest, data):
         for file, label, build, run in LANGUAGES:
             src = os.path.join(src_dir, file)
             result = next((r for r in entry["results"] if r["language"] == label), None)
-            if label not in BUILT or result is None or not os.path.exists(src):
+            if label not in BUILT + STARTED or result is None or not os.path.exists(src):
                 continue
             best = None
             for turn in range(2):
                 shutil.rmtree(out_dir, ignore_errors=True)
                 os.makedirs(out_dir)
-                if label == "Dovy":
+                if label in STARTED:
+                    cmd = [a.replace("{src}", src) for a in run] + [str(bench["quick_size"])]
+                elif label == "Dovy":
                     text = re.sub(r"const SIZE: Int = \d+", f"const SIZE: Int = {sizes[name]}", open(src).read(), count=1)
                     src_now = os.path.join(out_dir, "main.dovy")
                     open(src_now, "w").write(text)
@@ -568,9 +574,10 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
                     last = f" {k[1]:.3f} s ({k[1] / d[1]:.2f}x) |" if k and k[1] else " |"
                 lines.append(f"| {name} ({size}) | {d[1]:.3f} s | {c[1]:.3f} s ({c[1] / d[1]:.2f}x) |{last}")
     if BUILDS:
-        built = [l for l in BUILT if l in labels]
+        built = [l for l in BUILT + STARTED if l in labels]
         lines += ["", "Build time, best of two builds of the program's source alone (the toolchain's own libraries are"
-                  " already built; nothing of an earlier build of the program is reused):", "",
+                  " already built; nothing of an earlier build of the program is reused). JavaScript, PHP and Python"
+                  " have no build: theirs is the time from launch to the output at the smallest size, with no cache:", "",
                   "| Benchmark | " + " | ".join(built) + " |", "|---|" + "---|" * len(built)]
         slower = {l: [] for l in built}
         for name, size, results in rows:
