@@ -108,14 +108,26 @@ showTheme();
   }
 }
 
-// The home page's example tabs: AI model and web service.
+// The home page's example tabs: the one chosen stays chosen after a
+// reload, from the address (#tab=cluster) or the last choice saved.
 {
   const tabs = [...document.querySelectorAll(".taste-tabs [role=tab]")];
-  const show = (tab) => tabs.forEach((t) => {
-    const on = t === tab;
-    t.setAttribute("aria-selected", on);
-    t.setAttribute("aria-pressed", on);
-    document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
-  });
-  tabs.forEach((t) => t.addEventListener("click", () => show(t)));
+  const key = (t) => t.id.replace(/^tab-/, "");
+  const show = (tab, remember) => {
+    tabs.forEach((t) => {
+      const on = t === tab;
+      t.setAttribute("aria-selected", on);
+      t.setAttribute("aria-pressed", on);
+      document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+    });
+    if (remember) {
+      try { localStorage.setItem("dovy-tab", key(tab)); } catch (e) {}
+      history.replaceState(null, "", "#tab=" + key(tab));
+    }
+  };
+  tabs.forEach((t) => t.addEventListener("click", () => show(t, true)));
+  let wanted = (location.hash.match(/^#tab=([\w-]+)/) || [])[1];
+  if (!wanted) { try { wanted = localStorage.getItem("dovy-tab"); } catch (e) {} }
+  const start = tabs.find((t) => key(t) === wanted);
+  if (start) show(start, false);
 }
