@@ -5,7 +5,7 @@
 // across nodes, operations that run where the shards are, and the
 // collectives between devices.
 import cluster
-import cluster.{Mesh, MeshErrorKind, Simulation}
+import cluster.{Mesh, MeshErrorKind, Simulation, shard}
 import tensor.{Tensor, tensor, matrix}
 
 // 0, k, 2k ... as `f32`s, `n` of them.
@@ -95,7 +95,7 @@ fun collectives(mesh: Mesh) {
     let copied = (each.broadcast(3).ok() ?? fail("broadcast")).tensors().ok() ?? []
     print(copied.all { it.toList() == own[3].toList() })
     // Every shard gathered on every device.
-    let rows = mesh.shard(tensor(counting(6), [6])).ok() ?? fail("rows")
+    let rows = tensor(counting(6), [6]).shard(mesh).ok() ?? fail("rows")
     let gathered = (rows.allGather().ok() ?? fail("allGather")).tensors().ok() ?? []
     let six = counting(6)
     print(gathered.map { it.toList() == six })
