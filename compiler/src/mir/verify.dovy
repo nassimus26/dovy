@@ -651,5 +651,6 @@ pub fun showReport(report: Report): String {
     for i in report.incomplete {
         out.append("incomplete ${i.func} ${i.states}\n")
     }
+    out.append("states ${report.states}\n")
     return out.build()
 }
