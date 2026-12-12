@@ -376,7 +376,8 @@ impl Fwd<'_> {
         let tensor = !matches!(name, "item" | "at");
         let Some(da) = a.d.clone() else { return Ok(Dual::constant(r, tensor)) };
         let d = match name {
-            "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" | "row" | "rows" | "at" | "picked" => {
+            "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" | "row" | "rows"
+            | "at" | "picked" => {
                 format!("{da}.{name}({list})")
             }
             "exp" => format!("{da} * {r}"),

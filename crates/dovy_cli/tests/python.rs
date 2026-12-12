@@ -594,7 +594,11 @@ fun main() {
         "import python.numpy\n\nfun main() {\n    print((numpy.ones([2, 3]) + numpy.ones([4])).shape)\n}\n",
     );
     assert!(!bad.status.success());
-    assert!(text(&bad.stderr).contains("numpy.add: ValueError: operands could not be broadcast"), "{}", text(&bad.stderr));
+    assert!(
+        text(&bad.stderr).contains("numpy.add: ValueError: operands could not be broadcast"),
+        "{}",
+        text(&bad.stderr)
+    );
 }
 
 #[test]
