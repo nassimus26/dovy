@@ -371,6 +371,9 @@ pub class Collected(c: Collector) {
     // Whether `file` is the prelude.
     pub fun isPrelude(file: Int): Bool = c.isPrelude(file)
 
+    // Whether the built-in annotation `name` is written on the type `adt`.
+    pub fun adtHas(adt: Int, name: String): Bool = c.hasBuiltin(ON_ADT, adt, 0, name)
+
     // Whether the type `adt` is `@Layout(C)`.
     pub fun layoutC(adt: Int): Bool = c.layoutC[adt] ?? false
 

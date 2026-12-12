@@ -4241,7 +4241,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if name == "copy" {
             let adt = types.adtOf(ty(recv))
             if adt >= 0 and ck.cx.member(adt, "copy") == null {
-                return notPorted("`copy`")
+                let k = program.adts[adt].kind
+                if k == AdtKind.Value or (k == AdtKind.Class and ck.cx.adtHas(adt, "Data")) {
+                    return self.copyCall(recv, adt, nameAt, args, start, end)
+                }
             }
         }
         if isResult(rt) and (name == "ok" or name == "orElse" or name == "orFail" or name == "isOk" or name == "isErr") {
