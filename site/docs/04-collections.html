@@ -232,7 +232,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td>Lookup by key</td><td><code>Map&lt;K, V&gt;</code></td><td>O(1) average, keeps insertion order</td></tr>
 <tr><td>Keys in order, ranges, nearest key</td><td><code>SortedMap&lt;K, V&gt;</code>, <code>SortedSet&lt;T&gt;</code></td><td>Balanced tree: O(log n), range views in O(1)</td></tr>
 <tr><td>Lookup by object identity</td><td><code>IdentityMap</code>, <code>IdentitySet</code></td><td>Compares by <code>===</code>, not <code>==</code></td></tr>
-<tr><td>An LRU cache</td><td><code>RecencyMap(capacity = n)</code> or <code>Cache(maxBytes = ...)</code></td><td>Evicts the least recently used</td></tr>
+<tr><td>An LRU cache</td><td><code>RecencyMap(capacity = n)</code> or <code>Cache(maxBytes = ...)</code></td><td>Evicts the least recently used; with a <code>memory.Budget</code>, gives memory back when the budget refuses a reservation elsewhere</td></tr>
 <tr><td>Many versions that each change a little</td><td><code>PersistentList</code>, <code>PersistentMap</code>, <code>PersistentSet</code></td><td>Each version shares almost all of its structure</td></tr>
 <tr><td>Several values per key</td><td><code>MultiMap&lt;K, V&gt;</code></td><td>Empty lists removed for you</td></tr>
 <tr><td>Counting occurrences</td><td><code>MultiSet&lt;T&gt;</code></td><td><code>countOf(x)</code>, <code>mostCommon(n)</code></td></tr>

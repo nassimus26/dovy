@@ -102,7 +102,7 @@ extend Collector {
     // Read an enum's backing type and its variants' values: an integer
     // counts up from the previous one (from 0), a string defaults to
     // the variant's name.
-    internal fun backingValues(adt: AdtSyntax, parent: Int, variants: List<VariantDef>, inits: List<Int>) {
+    internal fun backingValues(adt: AdtSyntax, parent: Int, variants: List<VariantDef>, inits: List<Int>, nodes: List<Int>) {
         let tree = adt.tree
         if parent < 0 {
             for e in inits {
@@ -140,7 +140,13 @@ extend Collector {
                     }
                 }
                 if not intFits(ty.id, n) {
-                    problem(adt.file, tree, if e >= 0 then e else adt.node, "the value of `${v.name}`, $n, does not fit in its type")
+                    let shown = program.types.show(ty, program.names())
+                    if e >= 0 {
+                        problem(adt.file, tree, e, "$n does not fit in $shown")
+                    } else {
+                        let named = tree.child(adt.node, Kind.NAME)
+                        problem(adt.file, tree, if named >= 0 then named else adt.node, "the value of `${v.name}`, $n, does not fit in $shown")
+                    }
                     return
                 }
                 last = n
@@ -163,7 +169,12 @@ extend Collector {
                 return
             }
             if values.contains(value) {
-                problem(adt.file, tree, adt.node, "`${v.name}` has the backing value of another variant")
+                var first = 0
+                while values[first] != value {
+                    first += 1
+                }
+                let named = tree.child(adt.node, Kind.NAME)
+                problem(adt.file, tree, if named >= 0 then named else adt.node, "`${variants[first].name}` and `${v.name}` have the same backing value")
                 return
             }
             values.add(value)
