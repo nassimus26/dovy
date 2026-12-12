@@ -800,6 +800,9 @@ impl Writer<'_> {
         if matches!(name, "reshaped" | "transposed" | "slice") {
             return self.layout(&a, name, args, at);
         }
+        if matches!(name, "row" | "rows" | "concatenated") {
+            return self.gather(&a, name, args, at);
+        }
         if !args.is_empty() {
             return Err((at, format!("`.{name}()` with arguments is not differentiated yet")));
         }
@@ -816,7 +819,7 @@ impl Writer<'_> {
                 at,
                 format!(
                     "`.{name}()` is not differentiated (sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, \
-                     neg, matmul, reshaped, transposed, slice and contiguous are)"
+                     neg, matmul, reshaped, transposed, slice, contiguous, row, rows and concatenated are)"
                 ),
             ));
         }
@@ -833,6 +836,55 @@ impl Writer<'_> {
             "sqrt" => self.add(&a, format!("{dr} / ({tr} + {tr})")),
             _ => self.sub(&a, dr),
         }
+        Ok(r)
+    }
+
+    /// `row(i)` and `rows(indices)`, whose indices are constants or
+    /// forward values, and `concatenated(other, along)`: the adjoint goes
+    /// back to the rows read, or is split between the two parts.
+    fn gather(&mut self, a: &Operand, name: &str, args: &[SyntaxNode], at: TextRange) -> Result<Operand, Fail> {
+        let mut values = Vec::new();
+        for arg in args {
+            if arg.children().any(|c| c.kind() == SyntaxKind::NAME) {
+                return Err((arg.text_range(), format!("`.{name}()` takes its arguments by position here")));
+            }
+            let Some(value) = arg.children().last() else { return Err((at, "an empty argument".into())) };
+            values.push(value);
+        }
+        let ta = a.text().to_string();
+        if name == "concatenated" {
+            let [other, rest @ ..] = values.as_slice() else {
+                return Err((at, "`.concatenated()` needs the tensor to join".into()));
+            };
+            let b = self.expr(other)?;
+            if !b.tensor || rest.len() > 1 {
+                return Err((at, "`.concatenated(other, along)` joins two tensors".into()));
+            }
+            let along = match rest.first() {
+                Some(v) => self.condition(v)?,
+                None => "0".to_string(),
+            };
+            let r = self.temp(format!("{ta}.concatenated({}, {along})", b.text()), true, at)?;
+            self.next += 1;
+            let parts = format!("__p{}", self.next);
+            // Written reversed: the split, then the parts added.
+            self.add(a, format!("{parts}.0"));
+            self.add(&b, format!("{parts}.1"));
+            if a.var || b.var {
+                self.backward.push(format!("let {parts} = {}.concatParts({ta}.shape, {along})", Self::adj(&r.text)));
+            }
+            return Ok(r);
+        }
+        let [index] = values.as_slice() else { return Err((at, format!("`.{name}()` takes one argument"))) };
+        let v = self.condition(index)?;
+        let r = self.temp(format!("{ta}.{name}({v})"), true, at)?;
+        let dr = Self::adj(&r.text);
+        let back = if name == "row" {
+            format!("{dr}.placedRow({ta}.shape, {v})")
+        } else {
+            format!("{dr}.addedRows({v}, {ta}.shape)")
+        };
+        self.add(a, back);
         Ok(r)
     }
 
