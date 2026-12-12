@@ -29,7 +29,8 @@
 // intent; `Q/t/<range>/<txn>` a transaction's record on each range it used; `Q/a/<range>`
 // the last entry applied, written with the entry.
 
-import cluster.{Cluster, Node, Request}
+import cluster
+import cluster.{Cluster, MemberChange, Node, Request}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 import encoding.binary
 import crypto
@@ -210,6 +211,35 @@ shared class PeerList(first: List<RaftPeer>) {
     internal fun leave(id: Int) {
         leaving.add(id)
     }
+}
+
+// The label every node of a database carries, and the one naming its
+// Raft id, for `rebalanceOnMembership`.
+pub const DATABASE_LABEL: String = "dovydb"
+
+pub fun databaseLabels(id: Int): List<String> = [DATABASE_LABEL, "dovydb-id:$id"]
+
+internal fun databaseId(n: Node): Int? {
+    for l in n.labels {
+        if l.startsWith("dovydb-id:") {
+            return l.drop(10).toInt()
+        }
+    }
+    return null
+}
+
+// `body` again after a pause while it fails, up to five times.
+internal fun retrying(body: () -> Result<Int, DbError>): Result<Int, DbError> {
+    var tries = 0
+    while true {
+        let r = body()
+        tries += 1
+        if r.ok() != null or tries >= 5 {
+            return r
+        }
+        sleep(Duration(200000000 * tries))
+    }
+    return Ok(0)
 }
 
 shared class Topology(first: Layout) {
@@ -979,6 +1009,37 @@ pub shared class ClusterDatabase(
     // node of the cluster is told.
     pub fun addNode(peer: RaftPeer) {
         service.setPeers(known.add(peer))
+    }
+
+    // Rebalance on membership (clusters.md): each node of the database
+    // joins the cluster with `databaseLabels(id)`. A node that joins is
+    // made known here, and the coordinating node moves ranges onto it by
+    // `by`; a node lost for `grace` is drained by the coordinating node:
+    // each of its ranges gets a new replica on a live node and drops the
+    // lost one, so the replication factor comes back. Closing what this
+    // returns stops it.
+    pub fun rebalanceOnMembership(grace: Duration = Duration(10000000000), every: Duration = Duration(500000000), by: Balance = Balance.Ranges): cluster.Rebalancer {
+        let me = self
+        return cluster.rebalancing(on, DATABASE_LABEL, grace, every) { change, coordinating ->
+            match change {
+                MemberChange.Joined(n) -> {
+                    let joined = databaseId(n) ?? return
+                    me.addNode(RaftPeer(joined, n))
+                    if coordinating {
+                        // The other nodes learn the new one on their next
+                        // look: a move that finds a leader not knowing it
+                        // yet is tried again.
+                        _ = retrying { me.rebalance(by) }
+                    }
+                }
+                MemberChange.Lost(n) -> {
+                    let lost = databaseId(n) ?? return
+                    if coordinating {
+                        _ = retrying { me.drain(lost) }
+                    }
+                }
+            }
+        }
     }
 
     // Move ranges between nodes until no move evens them out further, by
