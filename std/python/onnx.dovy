@@ -1,0 +1,247 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// ONNX models (chapter 15.3): run any `.onnx` model with ONNX Runtime
+// (`session`), read a model's graph (`load`), and move models between
+// ONNX and Dovy's own `ml` layers both ways: `export` writes a stack of
+// `ml` layers as an ONNX graph that any runtime loads, and `importLayers`
+// turns an ONNX graph of dense layers and activations back into `ml`
+// layers, with its weights, that train and run natively.
+//
+// Inputs and outputs cross as NumPy arrays over Dovy's own memory, without
+// a copy. `onnx` and `onnxruntime` come from the project's
+// `[python-dependencies]`; a model that does not load or does not accept
+// its inputs returns a `Result` with the runtime's error.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+import tensor.{Tensor}
+import ml
+import ml.{Layer, Linear, ReLU, Tanh, Sigmoid, GELU}
+
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("onnx")?
+    _ = python.module("onnxruntime")?
+    return Ok(())
+}
+
+// --- Running models (ONNX Runtime) ---
+
+// An input or output of a model: its name, element type (`tensor(float)`,
+// ...) and shape, with -1 for an axis of any size.
+pub value TensorInfo(pub name: String, pub type: String, pub shape: List<Int>)
+
+// An inference session over the model at `path`, on the first of
+// `providers` that this machine has (`CUDAExecutionProvider`,
+// `CoreMLExecutionProvider`, `CPUExecutionProvider`, ...).
+pub fun session(path: String, providers: List<String> = ["CPUExecutionProvider"]): Result<Session, PyError> {
+    let ort = python.module("onnxruntime")?
+    return Ok(Session(named(ort, "InferenceSession", [path], ["providers": providers])?))
+}
+
+// An ONNX Runtime `InferenceSession`.
+pub class Session(pub obj: PyObject) {
+    pub get py: dyn = obj.toDyn()
+    pub get inputs: List<TensorInfo> = infos("get_inputs")
+    pub get outputs: List<TensorInfo> = infos("get_outputs")
+    // The execution providers in use, the preferred first.
+    pub get providers: List<String> = obj.invoke("get_providers").orFail("get_providers").toDyn() as List<String>
+
+    // The outputs, by name, for the inputs `feeds`, by name.
+    pub fun run(feeds: Map<String, NdArray>): Result<Map<String, NdArray>, PyError> {
+        var inputs: Map<String, dyn> = [:]
+        for (name, a) in feeds.entries {
+            inputs[name] = a.obj
+        }
+        let results = (obj.invoke("run", python.none(), inputs)?).toList()?
+        var out: Map<String, NdArray> = [:]
+        let names = outputs
+        for i in 0..<names.count {
+            out[names[i].name] = NdArray(results[i])
+        }
+        return Ok(out)
+    }
+
+    // The first output, for a model of one input.
+    pub fun run1(x: NdArray): Result<NdArray, PyError> {
+        let first = inputs[0].name
+        let out = run([first: x])?
+        return Ok(out[outputs[0].name] ?? x)
+    }
+
+    fun infos(method: String): List<TensorInfo> {
+        var out: List<TensorInfo> = []
+        for i in obj.invoke(method).orFail(method).toList().orFail(method) {
+            var shape: List<Int> = []
+            for d in i.attr("shape").orFail("shape").toList().orFail("shape") {
+                shape.add(d.toInt().ok() ?? -1)
+            }
+            out.add(TensorInfo(i.attr("name").orFail("name").show(), i.attr("type").orFail("type").show(), shape))
+        }
+        return out
+    }
+}
+
+// --- Reading models (onnx) ---
+
+// An ONNX model's graph.
+pub class Model(pub obj: PyObject) {
+    pub get py: dyn = obj.toDyn()
+    // The version of the default operator set.
+    pub get opset: Int = obj.attr("opset_import").orFail("opset_import").get(0).orFail("opset").attr("version").orFail("version").toInt().orFail("opset")
+    // Each node's operator, in graph order (`Gemm`, `Relu`, `Conv`, ...).
+    pub get ops: List<String> {
+        var out: List<String> = []
+        for n in graph().attr("node").orFail("node").toList().orFail("node") {
+            out.add(n.attr("op_type").orFail("op_type").show())
+        }
+        return out
+    }
+    pub get inputs: List<String> = names("input")
+    pub get outputs: List<String> = names("output")
+
+    // The model checked against the ONNX specification.
+    pub fun check(): Result<Unit, PyError> {
+        let checker = python.module("onnx.checker")?
+        _ = checker.invoke("check_model", obj)?
+        return Ok(())
+    }
+
+    pub fun save(path: String): Result<Unit, PyError> {
+        let onnx = python.module("onnx")?
+        _ = onnx.invoke("save", obj, path)?
+        return Ok(())
+    }
+
+    fun graph(): PyObject = obj.attr("graph").orFail("graph")
+    fun names(field: String): List<String> {
+        var out: List<String> = []
+        for v in graph().attr(field).orFail(field).toList().orFail(field) {
+            out.add(v.attr("name").orFail("name").show())
+        }
+        return out
+    }
+}
+
+pub fun load(path: String): Result<Model, PyError> {
+    let onnx = python.module("onnx")?
+    return Ok(Model(onnx.invoke("load", path)?))
+}
+
+// --- Dovy's `ml` layers to and from ONNX ---
+
+// The layers, applied in order to an input of `inputs` features (a batch
+// of any size), as an ONNX model: `Linear` as `Gemm`, and `ReLU`, `Tanh`,
+// `Sigmoid` and `GELU` as their operators (opset 20). Input `x`, output `y`.
+pub fun export(layers: List<any Layer>, inputs: Int): Result<Model, PyError> {
+    helpers()?
+    var specs: List<dyn> = []
+    for layer in layers {
+        let linear = layer as? Linear
+        if linear != null {
+            let spec: List<dyn> = ["Gemm", numpy.fromTensor(linear.weight.value).obj, numpy.fromTensor(linear.bias.value).obj]
+            specs.add(spec)
+        } else if (layer as? ReLU) != null {
+            specs.add(op("Relu"))
+        } else if (layer as? Tanh) != null {
+            specs.add(op("Tanh"))
+        } else if (layer as? Sigmoid) != null {
+            specs.add(op("Sigmoid"))
+        } else if (layer as? GELU) != null {
+            specs.add(op("Gelu"))
+        } else {
+            return Err(PyError("NotImplementedError", "ONNX export covers Linear, ReLU, Tanh, Sigmoid and GELU layers", ""))
+        }
+    }
+    return Ok(Model((python.eval("_dovy_onnx_export")?).call(specs, inputs)?))
+}
+
+// The `ml` layers of an ONNX graph of dense layers (`Gemm`, or `MatMul`
+// then `Add`) and activations (`Relu`, `Tanh`, `Sigmoid`, `Gelu`), with
+// their weights.
+pub fun importLayers(path: String): Result<List<any Layer>, PyError> {
+    helpers()?
+    let specs = ((python.eval("_dovy_onnx_import")?).call(path)?).toList()?
+    var layers: List<any Layer> = []
+    for s in specs {
+        let parts = s.toList()?
+        let kind = parts[0].show()
+        if kind == "Linear" {
+            let w: Tensor<f32> = numpy.toTensor(NdArray(parts[1]))
+            let b: Tensor<f32> = numpy.toTensor(NdArray(parts[2]))
+            let l = Linear(w.shape[1], w.shape[0])
+            l.weight.value = w
+            l.bias.value = b
+            layers.add(l)
+        } else if kind == "Relu" {
+            layers.add(ReLU())
+        } else if kind == "Tanh" {
+            layers.add(Tanh())
+        } else if kind == "Sigmoid" {
+            layers.add(Sigmoid())
+        } else if kind == "Gelu" {
+            layers.add(GELU())
+        } else {
+            return Err(PyError("NotImplementedError", "no `ml` layer for the ONNX operator $kind", ""))
+        }
+    }
+    return Ok(layers)
+}
+
+fun op(name: String): List<dyn> = [name]
+
+// The Python side of `export` and `importLayers`, defined once.
+fun helpers(): Result<Unit, PyError> {
+    _ = python.module("onnx")?
+    return python.exec(
+        """
+        if '_dovy_onnx_export' not in globals():
+            def _dovy_onnx_export(specs, inputs):
+                import numpy as np
+                from onnx import helper, numpy_helper, TensorProto
+                nodes, inits, x, width = [], [], 'x', inputs
+                for i, s in enumerate(specs):
+                    y = 'y' if i == len(specs) - 1 else f'h{i}'
+                    if s[0] == 'Gemm':
+                        inits.append(numpy_helper.from_array(np.asarray(s[1], dtype=np.float32), f'w{i}'))
+                        inits.append(numpy_helper.from_array(np.asarray(s[2], dtype=np.float32), f'b{i}'))
+                        nodes.append(helper.make_node('Gemm', [x, f'w{i}', f'b{i}'], [y], transB=1))
+                        width = len(s[2])
+                    else:
+                        nodes.append(helper.make_node(s[0], [x], [y]))
+                    x = y
+                graph = helper.make_graph(nodes, 'dovy', [helper.make_tensor_value_info('x', TensorProto.FLOAT, ['batch', inputs])],
+                                          [helper.make_tensor_value_info('y', TensorProto.FLOAT, ['batch', width])], inits)
+                # IR version 9 goes with opset 20, so runtimes of 2024 on load it.
+                return helper.make_model(graph, opset_imports=[helper.make_opsetid('', 20)], producer_name='dovy', ir_version=9)
+
+            def _dovy_onnx_import(path):
+                import numpy as np, onnx
+                from onnx import numpy_helper
+                m = onnx.load(path)
+                w = {t.name: numpy_helper.to_array(t) for t in m.graph.initializer}
+                out, pending = [], None
+                for n in m.graph.node:
+                    if n.op_type == 'Gemm':
+                        a = {x.name: onnx.helper.get_attribute_value(x) for x in n.attribute}
+                        wt = w[n.input[1]]
+                        if not a.get('transB', 0):
+                            wt = wt.T
+                        b = w[n.input[2]] if len(n.input) > 2 else np.zeros(wt.shape[0], np.float32)
+                        out.append(['Linear', np.ascontiguousarray(wt, dtype=np.float32), np.ascontiguousarray(b, dtype=np.float32)])
+                    elif n.op_type == 'MatMul':
+                        pending = np.ascontiguousarray(w[n.input[1]].T, dtype=np.float32)
+                    elif n.op_type == 'Add' and pending is not None:
+                        out.append(['Linear', pending, np.ascontiguousarray(w[n.input[1]], dtype=np.float32)])
+                        pending = None
+                    else:
+                        out.append([n.op_type])
+                return out
+        """,
+    )
+}
+
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)
