@@ -168,7 +168,7 @@ Start from what you need to do most often:
 | Lookup by key | `Map<K, V>` | O(1) average, keeps insertion order |
 | Keys in order, ranges, nearest key | `SortedMap<K, V>`, `SortedSet<T>` | Balanced tree: O(log n), range views in O(1) |
 | Lookup by object identity | `IdentityMap`, `IdentitySet` | Compares by `===`, not `==` |
-| An LRU cache | `RecencyMap(capacity = n)` or `Cache(maxBytes = ...)` | Evicts the least recently used |
+| An LRU cache | `RecencyMap(capacity = n)` or `Cache(maxBytes = ...)` | Evicts the least recently used; with a `memory.Budget`, gives memory back when the budget refuses a reservation elsewhere |
 | Many versions that each change a little | `PersistentList`, `PersistentMap`, `PersistentSet` | Each version shares almost all of its structure |
 | Several values per key | `MultiMap<K, V>` | Empty lists removed for you |
 | Counting occurrences | `MultiSet<T>` | `countOf(x)`, `mostCommon(n)` |

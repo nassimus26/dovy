@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Memory pressure between a budget and the caches charged to it (chapters
+// 17.10 and 28.3): a reservation refused elsewhere is remembered as
+// pressure, the cache gives that much back at its next operation, and the
+// reservation succeeds when tried again. A cache's own refusals, which it
+// handles by evicting, put no pressure on others; a refusal in a parent
+// budget reaches a cache charged to a child.
+
+import memory.{Budget}
+import collections.{Cache}
+
+fun main() {
+    let budget = Budget(1000, "app")
+    let cache = Cache<Int, String>(budget = budget, sizeOf = { k, v -> 100 })
+    for i in 0..<8 {
+        cache[i] = "v$i"
+    }
+    print("${budget.usedBytes} ${budget.pressure} ${cache.count}")
+
+    // Another part of the program needs 500 bytes: refused, 300 wanted.
+    let first = budget.reserve(500)
+    print("${first.ok() != null} ${budget.pressure}")
+    // The cache sees it at its next operation and gives back its oldest.
+    print("${cache[7]} ${cache.count} ${budget.usedBytes} ${budget.pressure} ${cache.keys}")
+    let again = budget.reserve(500)
+    print("${again.ok() != null} ${budget.usedBytes}")
+    again.ok()?.close()
+
+    // The cache's own refusals evict and put no pressure.
+    let tight = Budget(300, "tight")
+    let small = Cache<Int, String>(budget = tight, sizeOf = { k, v -> 100 })
+    for i in 0..<5 {
+        small[i] = "x"
+    }
+    print("${small.count} ${tight.usedBytes} ${tight.pressure} ${small.evictions}")
+
+    // A parent's refusal reaches a cache charged to a child.
+    let parent = Budget(600, "parent")
+    let child = parent.child(600, "child")
+    let nested = Cache<Int, String>(budget = child, sizeOf = { k, v -> 100 })
+    for i in 0..<5 {
+        nested[i] = "n"
+    }
+    print("${parent.reserve(300).ok() != null} ${child.pressure}")
+    _ = nested.get(0)
+    print("${nested.count} ${parent.usedBytes} ${child.pressure} ${parent.pressure}")
+    print(parent.reserve(300).ok() != null)
+
+    // Relieving by hand, and nothing to give back.
+    let idle = Budget(10, "idle")
+    print("${idle.reserve(20).ok() != null} ${idle.pressure}")
+    idle.relieve(4)
+    print(idle.pressure)
+    idle.relieve(100)
+    print(idle.pressure)
+}
