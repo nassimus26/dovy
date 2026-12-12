@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Patterns: chapter 22.7.
+
+internal const PATTERN_FIRST: TokenSet = setOf([
+    Kind.IDENT, Kind.INT_NUMBER, Kind.FLOAT_NUMBER, Kind.DURATION, Kind.CHAR, Kind.STR_OPEN, Kind.RAW_STRING,
+    Kind.TRUE_KW, Kind.FALSE_KW, Kind.NULL_KW, Kind.MINUS, Kind.DOT2, Kind.DOT2_LT, Kind.IS_KW, Kind.L_PAREN,
+    Kind.L_BRACK, Kind.SELF_TYPE_KW,
+])
+
+const LIST_PATTERN_FIRST: TokenSet = PATTERN_FIRST.with(setOf([Kind.DOT3]))
+
+const LITERAL_FIRST: TokenSet = setOf([
+    Kind.INT_NUMBER, Kind.FLOAT_NUMBER, Kind.DURATION, Kind.CHAR, Kind.STR_OPEN, Kind.RAW_STRING, Kind.TRUE_KW,
+    Kind.FALSE_KW, Kind.NULL_KW,
+])
+
+const PATTERN_RECOVERY: TokenSet = setOf([Kind.ARROW, Kind.EQ, Kind.COMMA, Kind.R_PAREN, Kind.IN_KW, Kind.IF_KW])
+
+internal fun pattern(p: Parser) {
+    if p.nest() != null {
+        return
+    }
+    patternInner(p)
+    p.unnest()
+}
+
+fun number(kind: Kind): Bool = kind == Kind.INT_NUMBER or kind == Kind.FLOAT_NUMBER
+
+fun patternInner(p: Parser) {
+    let m = p.start()
+    let k = p.current()
+    var kind = Kind.WILDCARD_PAT
+    if k == Kind.IDENT and p.currentText() == "_" {
+        p.bump(Kind.IDENT)
+    } else if LITERAL_FIRST.has(k) or (k == Kind.MINUS and number(p.nth(1))) {
+        literalPattern(p)
+        if p.at(Kind.DOT2) or p.at(Kind.DOT2_LT) {
+            p.bumpAny()
+            if atBound(p) {
+                rangeBound(p)
+            }
+            kind = Kind.RANGE_PAT
+        } else {
+            kind = Kind.LITERAL_PAT
+        }
+    } else if k == Kind.DOT2 or k == Kind.DOT2_LT {
+        // `..<0`, `..9`: no lower bound.
+        p.bumpAny()
+        rangeBound(p)
+        kind = Kind.RANGE_PAT
+    } else if k == Kind.IS_KW {
+        p.bump(Kind.IS_KW)
+        typeExpr(p)
+        kind = Kind.TYPE_PAT
+    } else if k == Kind.L_PAREN {
+        delimited(p, Kind.L_PAREN, Kind.R_PAREN, "a pattern", PATTERN_FIRST) { q ->
+            pattern(q)
+        }
+        kind = Kind.TUPLE_PAT
+    } else if k == Kind.L_BRACK {
+        delimited(p, Kind.L_BRACK, Kind.R_BRACK, "a pattern", LIST_PATTERN_FIRST) { q ->
+            listItem(q)
+        }
+        kind = Kind.LIST_PAT
+    } else if k == Kind.IDENT or k == Kind.SELF_TYPE_KW {
+        if p.at(Kind.IDENT) and (p.nthAt(1, Kind.DOT2) or p.nthAt(1, Kind.DOT2_LT)) {
+            // `LIMIT..`: a constant as the lower bound.
+            path(p)
+            p.bumpAny()
+            if atBound(p) {
+                rangeBound(p)
+            }
+            kind = Kind.RANGE_PAT
+        } else if p.at(Kind.IDENT) and not p.nthAt(1, Kind.DOT) and not p.nthAt(1, Kind.L_PAREN) {
+            name(p)
+            if p.eat(Kind.IS_KW) {
+                typeExpr(p)
+            }
+            kind = Kind.BIND_PAT
+        } else {
+            path(p)
+            if p.at(Kind.L_PAREN) and not p.atLineBreak() {
+                delimited(p, Kind.L_PAREN, Kind.R_PAREN, "a pattern", PATTERN_FIRST) { q ->
+                    fieldPattern(q)
+                }
+                kind = Kind.CTOR_PAT
+            } else {
+                kind = Kind.PATH_PAT
+            }
+        }
+    } else {
+        p.abandon(m)
+        p.errorRecover("expected a pattern", PATTERN_RECOVERY)
+        return
+    }
+    p.complete(m, kind)
+}
+
+// An item of a list pattern: a pattern, or `...rest`.
+fun listItem(p: Parser) {
+    if p.at(Kind.DOT3) {
+        let r = p.start()
+        p.bump(Kind.DOT3)
+        if p.at(Kind.IDENT) {
+            name(p)
+        }
+        p.complete(r, Kind.REST_PAT)
+    } else {
+        pattern(p)
+    }
+}
+
+// `field = pattern` or a pattern, inside a constructor pattern.
+fun fieldPattern(p: Parser) {
+    let f = p.start()
+    if p.at(Kind.IDENT) and p.nthAt(1, Kind.EQ) {
+        name(p)
+        p.bump(Kind.EQ)
+    }
+    pattern(p)
+    p.complete(f, Kind.FIELD_PAT)
+}
+
+// Whether `text` starts with a capital letter.
+fun capitalized(text: String): Bool {
+    if text.byteCount == 0 {
+        return false
+    }
+    let b = text.__byte(0)
+    if b < 128 {
+        return b >= 65 and b <= 90
+    }
+    for c in text.chars() {
+        return c.lower() != c
+    }
+    return false
+}
+
+// Whether an upper bound follows `..`: a literal, or a constant's name.
+fun atBound(p: Parser): Bool {
+    if p.atLineBreak() {
+        return false
+    }
+    return LITERAL_FIRST.has(p.current()) or (p.at(Kind.MINUS) and number(p.nth(1))) or (p.at(Kind.IDENT) and capitalized(p.currentText()))
+}
+
+// A bound of a range pattern: a literal, or the name of a constant.
+fun rangeBound(p: Parser) {
+    if p.at(Kind.IDENT) {
+        path(p)
+    } else {
+        literalPattern(p)
+    }
+}
+
+fun literalPattern(p: Parser) {
+    if p.at(Kind.MINUS) {
+        let m = p.start()
+        p.bump(Kind.MINUS)
+        literal(p)
+        p.complete(m, Kind.PREFIX_EXPR)
+    } else if LITERAL_FIRST.has(p.current()) {
+        literal(p)
+    } else {
+        p.error("expected a literal")
+    }
+}

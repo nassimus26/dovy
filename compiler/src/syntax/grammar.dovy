@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The grammar of chapter 22, as a hand-written recursive-descent parser.
+//
+// Each function parses one rule and leaves a node in the event list. The
+// parser accepts a little more than the grammar where that gives a better
+// message later (a missing initializer, a modifier in the wrong place);
+// those are rejected by the checks after parsing, with a precise error.
+
+internal const NO_TOKENS: TokenSet = TokenSet(0, 0)
+
+internal fun sourceFile(p: Parser) {
+    let m = p.start()
+    var seenDecl = false
+    while not p.atEnd() {
+        let kind = decl(p, TOP)
+        if kind == Kind.EOF {
+            if p.at(Kind.R_BRACE) {
+                p.errorAndBump("unmatched `}`")
+            } else {
+                errorLine(p, "expected a declaration: `fun`, `value`, `class`, `trait`, `enum`, `let`, `const`, ...")
+            }
+            continue
+        }
+        if kind == Kind.IMPORT and seenDecl {
+            // Reported, but kept in the tree.
+            p.error("imports go at the top of the file, before any declaration")
+        }
+        if kind != Kind.IMPORT {
+            seenDecl = true
+        }
+        endOfLine(p)
+    }
+    p.complete(m, Kind.SOURCE_FILE)
+}
+
+// Declarations and statements mixed, as in the REPL.
+internal fun snippet(p: Parser) {
+    let m = p.start()
+    while not p.atEnd() {
+        // `let` and `var` are statements here, as inside a function.
+        let binding = p.at(Kind.LET_KW) or p.at(Kind.VAR_KW)
+        if binding or decl(p, TOP) == Kind.EOF {
+            if p.at(Kind.R_BRACE) {
+                p.errorAndBump("unmatched `}`")
+                continue
+            }
+            stmt(p)
+        }
+        endOfLine(p)
+    }
+    p.complete(m, Kind.SOURCE_FILE)
+}
+
+// After a statement or declaration: the line must end here.
+internal fun endOfLine(p: Parser) {
+    if p.atEnd() or p.at(Kind.R_BRACE) or p.atLineBreak() {
+        return
+    }
+    errorLine(p, "expected the end of the line; write one statement per line")
+}
+
+// Report an error and skip the rest of the line, as one error node.
+internal fun errorLine(p: Parser, message: String) {
+    let m = p.start()
+    p.error(message)
+    var depth = 0
+    while true {
+        let k = p.current()
+        if k == Kind.EOF or (k == Kind.R_BRACE and depth == 0) {
+            break
+        }
+        if k == Kind.L_BRACE or k == Kind.L_PAREN or k == Kind.L_BRACK {
+            depth += 1
+        } else if k == Kind.R_BRACE or k == Kind.R_PAREN or k == Kind.R_BRACK {
+            depth -= 1
+        }
+        p.bumpAny()
+        if depth <= 0 and p.atLineBreak() {
+            break
+        }
+    }
+    p.complete(m, Kind.ERROR)
+}
+
+internal fun name(p: Parser): Bool {
+    if p.at(Kind.IDENT) {
+        let m = p.start()
+        p.bump(Kind.IDENT)
+        p.complete(m, Kind.NAME)
+        return true
+    }
+    p.errorRecover("expected a name", NO_TOKENS)
+    return false
+}
+
+internal fun nameRef(p: Parser): Done {
+    let m = p.start()
+    if p.at(Kind.SELF_TYPE_KW) {
+        p.bump(Kind.SELF_TYPE_KW)
+    } else {
+        p.bump(Kind.IDENT)
+    }
+    return p.complete(m, Kind.NAME_REF)
+}
+
+// `a.b.c`: a dotted path of names.
+internal fun path(p: Parser) {
+    let m = p.start()
+    if p.at(Kind.IDENT) {
+        nameRef(p)
+    } else {
+        p.error("expected a name")
+    }
+    while p.at(Kind.DOT) and p.nthAt(1, Kind.IDENT) {
+        p.bump(Kind.DOT)
+        nameRef(p)
+    }
+    p.complete(m, Kind.PATH)
+}
+
+// A comma-separated list between `open` and `close`, with an optional
+// trailing comma.
+internal fun delimited(p: Parser, open: Kind, close: Kind, what: String, first: TokenSet, item: (Parser) -> Unit) {
+    p.bump(open)
+    let outer = p.noTrailingLambda
+    p.noTrailingLambda = false
+    let recovery = setOf([close, Kind.COMMA, Kind.R_PAREN, Kind.R_BRACK, Kind.R_BRACE])
+    while not p.at(close) and not p.atEnd() {
+        if not p.atSet(first) {
+            p.errorRecover("expected $what", recovery)
+            if not p.eat(Kind.COMMA) {
+                break
+            }
+            continue
+        }
+        item(p)
+        // A missing separator is reported once, as a missing `close`.
+        if not p.at(close) and not p.eat(Kind.COMMA) {
+            break
+        }
+    }
+    p.noTrailingLambda = outer
+    p.expect(close)
+}

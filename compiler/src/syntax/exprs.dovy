@@ -1,0 +1,943 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Statements and expressions: chapter 22.5 and 22.6, with the precedence
+// of chapter 7.2.
+
+internal const EXPR_FIRST: TokenSet = setOf([
+    Kind.IDENT, Kind.INT_NUMBER, Kind.FLOAT_NUMBER, Kind.DURATION, Kind.CHAR, Kind.STR_OPEN, Kind.RAW_STRING,
+    Kind.TRUE_KW, Kind.FALSE_KW, Kind.NULL_KW, Kind.SELF_KW, Kind.SUPER_KW, Kind.SELF_TYPE_KW, Kind.L_PAREN,
+    Kind.L_BRACK, Kind.L_BRACE, Kind.MINUS, Kind.TILDE, Kind.NOT_KW, Kind.DOT2, Kind.DOT2_LT, Kind.IF_KW,
+    Kind.MATCH_KW, Kind.ASYNC_KW, Kind.AWAIT_KW, Kind.RETURN_KW, Kind.BREAK_KW, Kind.CONTINUE_KW, Kind.UNSAFE_KW,
+])
+
+const ASSIGN_OPS: TokenSet = setOf([
+    Kind.EQ, Kind.PLUS_EQ, Kind.MINUS_EQ, Kind.STAR_EQ, Kind.SLASH_EQ, Kind.PERCENT_EQ, Kind.STAR2_EQ, Kind.AT_EQ,
+    Kind.QUESTION2_EQ, Kind.AMP_EQ, Kind.PIPE_EQ, Kind.CARET_EQ, Kind.SHL_EQ, Kind.SHR_EQ,
+])
+
+// ---------------------------------------------------------------- statements
+
+internal fun block(p: Parser): Done {
+    let deep = p.nest()
+    if deep != null {
+        return deep
+    }
+    let m = p.start()
+    p.bump(Kind.L_BRACE)
+    let outer = p.noTrailingLambda
+    p.noTrailingLambda = false
+    stmts(p)
+    p.noTrailingLambda = outer
+    p.expect(Kind.R_BRACE)
+    let b = p.complete(m, Kind.BLOCK)
+    p.unnest()
+    return b
+}
+
+fun stmts(p: Parser) {
+    while not p.at(Kind.R_BRACE) and not p.atEnd() {
+        let before = p.place()
+        stmt(p)
+        endOfLine(p)
+        p.progress(before, "expected a statement")
+    }
+}
+
+internal fun stmt(p: Parser) {
+    if decl(p, LOCAL) != Kind.EOF {
+        return
+    }
+    let k = p.current()
+    if k == Kind.LET_KW or k == Kind.VAR_KW {
+        localDecl(p)
+    } else if k == Kind.IDENT and p.atWord(Kind.LAZY_KW) and p.nthAt(1, Kind.LET_KW) {
+        // `lazy let` at the start of a wrap block (chapter 13.6): made once
+        // for each function the annotation wraps.
+        let m = p.start()
+        p.bumpAs(Kind.LAZY_KW)
+        p.bump(Kind.LET_KW)
+        pattern(p)
+        if p.eat(Kind.COLON) {
+            typeExpr(p)
+        }
+        if p.eat(Kind.EQ) {
+            expr(p)
+        }
+        p.complete(m, Kind.LOCAL_DECL)
+    } else if k == Kind.FOR_KW {
+        forStmt(p, null)
+    } else if k == Kind.WHILE_KW {
+        whileStmt(p, null)
+    } else if k == Kind.ASSERT_KW {
+        let m = p.start()
+        p.bump(Kind.ASSERT_KW)
+        expr(p)
+        if p.eat(Kind.COMMA) {
+            expr(p)
+        }
+        p.complete(m, Kind.ASSERT_STMT)
+    } else if k == Kind.IDENT and p.atWord(Kind.COMPTIME_KW) and p.nthAt(1, Kind.FOR_KW) {
+        let m = p.start()
+        p.bumpAs(Kind.COMPTIME_KW)
+        forStmt(p, null)
+        p.complete(m, Kind.COMPTIME_EXPR)
+    } else if k == Kind.IDENT and p.atWord(Kind.USE_KW) and p.nthAt(1, Kind.IDENT) and (p.nthAt(2, Kind.EQ) or p.nthAt(2, Kind.COLON)) {
+        let m = p.start()
+        p.bumpAs(Kind.USE_KW)
+        name(p)
+        if p.eat(Kind.COLON) {
+            typeExpr(p)
+        }
+        p.expect(Kind.EQ)
+        expr(p)
+        p.complete(m, Kind.USE_STMT)
+    } else if k == Kind.IDENT and p.nthAt(1, Kind.COLON) and (p.nthAt(2, Kind.FOR_KW) or p.nthAt(2, Kind.WHILE_KW)) {
+        let m = p.start()
+        name(p)
+        p.bump(Kind.COLON)
+        let label = p.complete(m, Kind.LABEL)
+        if p.at(Kind.FOR_KW) {
+            forStmt(p, label)
+        } else {
+            whileStmt(p, label)
+        }
+    } else if k == Kind.ELSE_KW {
+        p.errorAndBump("`else` without an `if`")
+    } else {
+        let lhs = expr(p)
+        if lhs == null {
+            if not p.at(Kind.R_BRACE) and not p.atEnd() {
+                errorLine(p, "expected a statement")
+            }
+            return
+        }
+        let m = p.precede(lhs)
+        if p.atSet(ASSIGN_OPS) {
+            p.bumpAny()
+            expr(p)
+            p.complete(m, Kind.ASSIGN_STMT)
+        } else {
+            p.complete(m, Kind.EXPR_STMT)
+        }
+    }
+}
+
+// `let pattern: Type = expr` or `var ...` inside a block.
+fun localDecl(p: Parser) {
+    let m = p.start()
+    p.bumpAny()
+    pattern(p)
+    if p.eat(Kind.COLON) {
+        typeExpr(p)
+    }
+    if p.eat(Kind.EQ) {
+        expr(p)
+    }
+    p.complete(m, Kind.LOCAL_DECL)
+}
+
+// An expression in a head, where `{` starts the body.
+internal fun headExpr(p: Parser) {
+    let outer = p.noTrailingLambda
+    p.noTrailingLambda = true
+    expr(p)
+    p.noTrailingLambda = outer
+}
+
+fun forStmt(p: Parser, label: Done?) {
+    let m = if label != null then p.precede(label) else p.start()
+    p.bump(Kind.FOR_KW)
+    pattern(p)
+    p.expect(Kind.IN_KW)
+    headExpr(p)
+    bodyBlock(p)
+    p.complete(m, Kind.FOR_STMT)
+}
+
+fun whileStmt(p: Parser, label: Done?) {
+    let m = if label != null then p.precede(label) else p.start()
+    p.bump(Kind.WHILE_KW)
+    headExpr(p)
+    bodyBlock(p)
+    p.complete(m, Kind.WHILE_STMT)
+}
+
+fun bodyBlock(p: Parser) {
+    if p.at(Kind.L_BRACE) {
+        block(p)
+    } else {
+        p.error("expected `{` and the body")
+    }
+}
+
+// --------------------------------------------------------------- expressions
+
+internal fun expr(p: Parser): Done? {
+    let deep = p.nest()
+    if deep != null {
+        return deep
+    }
+    let e = binary(p, LEVEL_OR)
+    p.unnest()
+    return e
+}
+
+// The levels of left-associating binary operators, loosest first.
+const LEVEL_OR: Int = 0
+const LEVEL_AND: Int = 1
+const LEVEL_ADD: Int = 2
+const LEVEL_MULTIPLY: Int = 3
+
+const OR_OPS: TokenSet = setOf([Kind.OR_KW])
+const AND_OPS: TokenSet = setOf([Kind.AND_KW])
+const ADD_OPS: TokenSet = setOf([Kind.PLUS, Kind.MINUS, Kind.PIPE, Kind.CARET])
+const MULTIPLY_OPS: TokenSet = setOf([Kind.STAR, Kind.SLASH, Kind.PERCENT, Kind.AT, Kind.SHL, Kind.SHR, Kind.AMP])
+const SHIFTS_RIGHT: TokenSet = setOf([Kind.SHR, Kind.SHR_EQ])
+
+// An operand of the operators of `level`.
+fun operand(p: Parser, level: Int): Done? {
+    if level == LEVEL_OR {
+        return binary(p, LEVEL_AND)
+    }
+    if level == LEVEL_AND {
+        return notExpr(p)
+    }
+    if level == LEVEL_ADD {
+        return binary(p, LEVEL_MULTIPLY)
+    }
+    return cast(p)
+}
+
+fun binary(p: Parser, level: Int): Done? {
+    var ops = OR_OPS
+    if level == LEVEL_AND {
+        ops = AND_OPS
+    } else if level == LEVEL_ADD {
+        ops = ADD_OPS
+    } else if level == LEVEL_MULTIPLY {
+        ops = MULTIPLY_OPS
+    }
+    var lhs = operand(p, level) ?? return null
+    var links = 0
+    // In type arguments `>>` closes two lists: `List<Array<Int, 2>>`.
+    while p.atSet(ops) and not p.atLineBreak() and not (p.inTypeArgs and p.atSet(SHIFTS_RIGHT)) {
+        if p.chainFull(links) {
+            let m = p.start()
+            while p.atSet(ops) and not p.atLineBreak() {
+                p.bumpAny()
+                operand(p, level)
+            }
+            p.complete(m, Kind.ERROR)
+            break
+        }
+        links += 1
+        let m = p.precede(lhs)
+        p.bumpAny()
+        operand(p, level)
+        lhs = p.complete(m, Kind.BIN_EXPR)
+    }
+    return lhs
+}
+
+internal fun additive(p: Parser): Done? = binary(p, LEVEL_ADD)
+
+fun notExpr(p: Parser): Done? {
+    if p.at(Kind.NOT_KW) {
+        let m = p.start()
+        p.bump(Kind.NOT_KW)
+        notExpr(p)
+        return p.complete(m, Kind.PREFIX_EXPR)
+    }
+    return equality(p)
+}
+
+fun atEquality(p: Parser): Bool {
+    let k = p.current()
+    return k == Kind.EQ2 or k == Kind.EQ3 or k == Kind.NEQ or k == Kind.NEQ2
+}
+
+fun equalityRest(p: Parser, lhs: Done): Done {
+    let m = p.precede(lhs)
+    p.bumpAny()
+    comparison(p)
+    return p.complete(m, Kind.BIN_EXPR)
+}
+
+// Equality and comparison do not associate: `a < b < c` is an error.
+fun equality(p: Parser): Done? {
+    let lhs = comparison(p) ?? return null
+    if not atEquality(p) or p.atLineBreak() {
+        return lhs
+    }
+    let done = equalityRest(p, lhs)
+    if atEquality(p) and not p.atLineBreak() {
+        p.error("comparisons do not chain; combine them with `and`")
+        let m = p.precede(done)
+        equalityRest(p, done)
+        return p.complete(m, Kind.ERROR)
+    }
+    return done
+}
+
+fun atComparison(p: Parser): Bool {
+    let k = p.current()
+    if k == Kind.LT or k == Kind.LTEQ or k == Kind.GT or k == Kind.GTEQ or k == Kind.IN_KW or k == Kind.IS_KW {
+        return true
+    }
+    return k == Kind.NOT_KW and p.nthAt(1, Kind.IN_KW)
+}
+
+fun comparisonRest(p: Parser, lhs: Done): Done {
+    let m = p.precede(lhs)
+    if p.at(Kind.IS_KW) {
+        p.bump(Kind.IS_KW)
+        p.eat(Kind.NOT_KW)
+        pattern(p)
+        return p.complete(m, Kind.IS_EXPR)
+    }
+    if p.at(Kind.NOT_KW) {
+        p.bump(Kind.NOT_KW)
+    }
+    p.bumpAny()
+    range(p)
+    return p.complete(m, Kind.BIN_EXPR)
+}
+
+fun comparison(p: Parser): Done? {
+    let lhs = range(p) ?? return null
+    if not atComparison(p) or p.atLineBreak() {
+        return lhs
+    }
+    let done = comparisonRest(p, lhs)
+    if atComparison(p) and not p.atLineBreak() {
+        p.error("comparisons do not chain; combine them with `and`")
+        let m = p.precede(done)
+        comparisonRest(p, done)
+        return p.complete(m, Kind.ERROR)
+    }
+    return done
+}
+
+fun atRangeEnd(p: Parser): Bool =
+    not p.atLineBreak() and p.atSet(EXPR_FIRST) and not p.at(Kind.L_BRACE) and not p.at(Kind.DOT2) and not p.at(Kind.DOT2_LT)
+
+fun range(p: Parser): Done? {
+    if p.at(Kind.DOT2) or p.at(Kind.DOT2_LT) {
+        let m = p.start()
+        p.bumpAny()
+        if atRangeEnd(p) {
+            additive(p)
+        }
+        return p.complete(m, Kind.RANGE_EXPR)
+    }
+    let lhs = additive(p) ?? return null
+    if (p.at(Kind.DOT2) or p.at(Kind.DOT2_LT)) and not p.atLineBreak() {
+        let m = p.precede(lhs)
+        p.bumpAny()
+        if atRangeEnd(p) {
+            additive(p)
+        }
+        return p.complete(m, Kind.RANGE_EXPR)
+    }
+    return lhs
+}
+
+fun cast(p: Parser): Done? {
+    var lhs = unary(p) ?? return null
+    var links = 0
+    while p.at(Kind.AS_KW) and not p.atLineBreak() {
+        if p.chainFull(links) {
+            let m = p.start()
+            p.skipConstruct()
+            p.complete(m, Kind.ERROR)
+            break
+        }
+        links += 1
+        let m = p.precede(lhs)
+        p.bump(Kind.AS_KW)
+        if p.at(Kind.QUESTION) {
+            p.bump(Kind.QUESTION)
+        }
+        typeExpr(p)
+        lhs = p.complete(m, Kind.CAST_EXPR)
+    }
+    return lhs
+}
+
+fun unary(p: Parser): Done? {
+    if p.at(Kind.MINUS) or p.at(Kind.TILDE) {
+        let deep = p.nest()
+        if deep != null {
+            return deep
+        }
+        let m = p.start()
+        p.bumpAny()
+        unary(p)
+        p.unnest()
+        return p.complete(m, Kind.PREFIX_EXPR)
+    }
+    return power(p)
+}
+
+fun power(p: Parser): Done? {
+    let lhs = coalesce(p) ?? return null
+    if p.at(Kind.STAR2) and not p.atLineBreak() {
+        let m = p.precede(lhs)
+        p.bump(Kind.STAR2)
+        unary(p)
+        return p.complete(m, Kind.BIN_EXPR)
+    }
+    return lhs
+}
+
+fun coalesce(p: Parser): Done? {
+    let lhs = postfix(p) ?? return null
+    if p.at(Kind.QUESTION2) and not p.atLineBreak() {
+        let m = p.precede(lhs)
+        p.bump(Kind.QUESTION2)
+        coalesceRight(p)
+        return p.complete(m, Kind.BIN_EXPR)
+    }
+    return lhs
+}
+
+// The right of `??`, which may start with a sign: `a ?? -1`.
+fun coalesceRight(p: Parser) {
+    if p.at(Kind.MINUS) or p.at(Kind.TILDE) {
+        if p.nest() != null {
+            return
+        }
+        let m = p.start()
+        p.bumpAny()
+        coalesceRight(p)
+        p.unnest()
+        p.complete(m, Kind.PREFIX_EXPR)
+    } else {
+        coalesce(p)
+    }
+}
+
+const POSTFIX_FIRST: TokenSet = setOf([
+    Kind.DOT, Kind.QUESTION_DOT, Kind.L_PAREN, Kind.L_BRACE, Kind.L_BRACK, Kind.QUESTION_BRACK, Kind.QUESTION,
+    Kind.LT,
+])
+
+fun postfix(p: Parser): Done? {
+    var lhs = primary(p) ?? return null
+    var links = 0
+    while true {
+        let k = p.current()
+        let member = k == Kind.DOT or k == Kind.QUESTION_DOT
+        if POSTFIX_FIRST.has(k) and not (p.atLineBreak() and not member) and p.chainFull(links) {
+            let m = p.start()
+            p.skipConstruct()
+            p.complete(m, Kind.ERROR)
+            break
+        }
+        links += 1
+        if member {
+            let m = p.precede(lhs)
+            p.bumpAny()
+            let after = p.current()
+            if after == Kind.IDENT {
+                nameRef(p)
+            } else if after == Kind.INT_NUMBER or after == Kind.FLOAT_NUMBER {
+                // `pair.0` and, from the lexer, `pair.0.1`.
+                p.bumpAny()
+            } else {
+                p.error("expected a member name after `.`")
+            }
+            lhs = p.complete(m, Kind.FIELD_EXPR)
+        } else if p.atLineBreak() {
+            break
+        } else if k == Kind.L_PAREN {
+            let m = p.precede(lhs)
+            callTail(p)
+            lhs = p.complete(m, Kind.CALL_EXPR)
+        } else if k == Kind.L_BRACE and not p.noTrailingLambda {
+            let m = p.precede(lhs)
+            lambda(p)
+            lhs = p.complete(m, Kind.CALL_EXPR)
+        } else if k == Kind.L_BRACK or k == Kind.QUESTION_BRACK {
+            let m = p.precede(lhs)
+            p.bumpAny()
+            let outer = p.noTrailingLambda
+            p.noTrailingLambda = false
+            while not p.at(Kind.R_BRACK) and not p.atEnd() {
+                arg(p)
+                if not p.eat(Kind.COMMA) {
+                    break
+                }
+            }
+            p.noTrailingLambda = outer
+            p.expect(Kind.R_BRACK)
+            lhs = p.complete(m, Kind.INDEX_EXPR)
+        } else if k == Kind.QUESTION {
+            let m = p.precede(lhs)
+            p.bump(Kind.QUESTION)
+            lhs = p.complete(m, Kind.TRY_EXPR)
+        } else if k == Kind.LT and genericCallAhead(p) {
+            let m = p.precede(lhs)
+            typeArgs(p)
+            if p.at(Kind.L_PAREN) or (p.at(Kind.L_BRACE) and not p.noTrailingLambda) {
+                callTail(p)
+                lhs = p.complete(m, Kind.CALL_EXPR)
+            } else {
+                lhs = p.complete(m, Kind.GENERIC_EXPR)
+            }
+        } else {
+            break
+        }
+    }
+    return lhs
+}
+
+// `<` after an expression starts type arguments when the matching `>` is
+// followed by `(`, `.`, `{`, `)` or `,` (chapter 22.8). The last two pass
+// a generic function as an argument: `pipe(json.decodeEach<Event>)`.
+fun genericCallAhead(p: Parser): Bool {
+    let after = matchingAngle(p)
+    if after < 0 {
+        return false
+    }
+    let k = p.rawKind(after)
+    if k == Kind.L_PAREN or k == Kind.DOT or k == Kind.L_BRACE {
+        return not p.lineBreakAt(after)
+    }
+    return k == Kind.R_PAREN or k == Kind.COMMA
+}
+
+// `(args) [lambda]` or just a trailing lambda.
+fun callTail(p: Parser) {
+    if p.at(Kind.L_PAREN) {
+        argList(p)
+    }
+    if p.at(Kind.L_BRACE) and not p.noTrailingLambda and not p.atLineBreak() {
+        lambda(p)
+    }
+}
+
+const ARG_FIRST: TokenSet = EXPR_FIRST.with(setOf([Kind.DOT3, Kind.AMP]))
+
+internal fun argList(p: Parser) {
+    let m = p.start()
+    delimited(p, Kind.L_PAREN, Kind.R_PAREN, "an argument", ARG_FIRST) { q ->
+        arg(q)
+    }
+    p.complete(m, Kind.ARG_LIST)
+}
+
+// `name = expr`, `...spread`, `&inoutArg`, or a plain expression.
+fun arg(p: Parser) {
+    let m = p.start()
+    if p.at(Kind.IDENT) and p.nthAt(1, Kind.EQ) {
+        name(p)
+        p.bump(Kind.EQ)
+    }
+    if not p.eat(Kind.DOT3) {
+        p.eat(Kind.AMP)
+    }
+    expr(p)
+    p.complete(m, Kind.ARG)
+}
+
+// ---------------------------------------------------------------- primaries
+
+const LITERALS: TokenSet = setOf([
+    Kind.INT_NUMBER, Kind.FLOAT_NUMBER, Kind.DURATION, Kind.CHAR, Kind.RAW_STRING, Kind.TRUE_KW, Kind.FALSE_KW,
+    Kind.NULL_KW,
+])
+
+const PRIMARY_RECOVERY: TokenSet = setOf([
+    Kind.R_PAREN, Kind.R_BRACK, Kind.COMMA, Kind.ARROW, Kind.EQ, Kind.INTERP_CLOSE, Kind.STR_CLOSE,
+])
+
+fun primary(p: Parser): Done? {
+    let k = p.current()
+    if LITERALS.has(k) or k == Kind.STR_OPEN {
+        return literal(p)
+    }
+    if k == Kind.IDENT {
+        let word = contextualKind(p.currentText())
+        // A word that opens a block on its line: `seq { }`, `select { }`.
+        let opens = p.nthAt(1, Kind.L_BRACE) and not p.nthLineBreak(1)
+        if word == Kind.SEQ_KW and opens {
+            return wordBlock(p, Kind.SEQ_KW, Kind.SEQ_EXPR)
+        }
+        if word == Kind.BLOCKING_KW and opens {
+            return wordBlock(p, Kind.BLOCKING_KW, Kind.BLOCKING_EXPR)
+        }
+        if word == Kind.COMPTIME_KW and opens {
+            return wordBlock(p, Kind.COMPTIME_KW, Kind.COMPTIME_EXPR)
+        }
+        if word == Kind.COMPTIME_KW and p.nthAt(1, Kind.IF_KW) {
+            let m = p.start()
+            p.bumpAs(Kind.COMPTIME_KW)
+            let inner = p.start()
+            let kind = ifExpr(p)
+            p.complete(inner, kind)
+            return p.complete(m, Kind.COMPTIME_EXPR)
+        }
+        if word == Kind.SELECT_KW and opens {
+            return selectExpr(p)
+        }
+    }
+    let m = p.start()
+    var kind = Kind.PATH_EXPR
+    if k == Kind.IDENT or k == Kind.SELF_TYPE_KW {
+        nameRef(p)
+    } else if k == Kind.SELF_KW {
+        p.bump(Kind.SELF_KW)
+        kind = Kind.SELF_EXPR
+    } else if k == Kind.SUPER_KW {
+        p.bump(Kind.SUPER_KW)
+        if p.at(Kind.LT) and atTypeArgs(p) {
+            typeArgs(p)
+        }
+        kind = Kind.SUPER_EXPR
+    } else if k == Kind.L_PAREN {
+        kind = parenOrTuple(p)
+    } else if k == Kind.L_BRACK {
+        kind = listOrMap(p)
+    } else if k == Kind.L_BRACE {
+        p.abandon(m)
+        return if lambdaHasParams(p) then lambda(p) else block(p)
+    } else if k == Kind.IF_KW {
+        kind = ifExpr(p)
+    } else if k == Kind.MATCH_KW {
+        kind = matchExpr(p)
+    } else if k == Kind.ASYNC_KW {
+        p.bump(Kind.ASYNC_KW)
+        bodyBlock(p)
+        kind = Kind.ASYNC_EXPR
+    } else if k == Kind.AWAIT_KW {
+        p.bump(Kind.AWAIT_KW)
+        unary(p)
+        kind = Kind.AWAIT_EXPR
+    } else if k == Kind.UNSAFE_KW {
+        p.bump(Kind.UNSAFE_KW)
+        bodyBlock(p)
+        kind = Kind.UNSAFE_EXPR
+    } else if k == Kind.RETURN_KW {
+        p.bump(Kind.RETURN_KW)
+        // An optional operand of `return` must start on the same line.
+        if not p.atLineBreak() and p.atSet(EXPR_FIRST) and not (p.at(Kind.L_BRACE) and p.noTrailingLambda) {
+            expr(p)
+        }
+        kind = Kind.RETURN_EXPR
+    } else if k == Kind.BREAK_KW or k == Kind.CONTINUE_KW {
+        p.bumpAny()
+        if p.at(Kind.IDENT) and not p.atLineBreak() {
+            nameRef(p)
+        }
+        kind = if k == Kind.BREAK_KW then Kind.BREAK_EXPR else Kind.CONTINUE_EXPR
+    } else {
+        p.abandon(m)
+        p.errorRecover("expected an expression", PRIMARY_RECOVERY)
+        return null
+    }
+    return p.complete(m, kind)
+}
+
+fun wordBlock(p: Parser, word: Kind, kind: Kind): Done {
+    let m = p.start()
+    p.bumpAs(word)
+    block(p)
+    return p.complete(m, kind)
+}
+
+internal fun literal(p: Parser): Done {
+    let m = p.start()
+    if not p.at(Kind.STR_OPEN) {
+        if LITERALS.has(p.current()) {
+            p.bumpAny()
+        } else {
+            p.error("expected a literal")
+        }
+        return p.complete(m, Kind.LITERAL)
+    }
+    p.bump(Kind.STR_OPEN)
+    while true {
+        let k = p.current()
+        if k == Kind.STR_TEXT {
+            p.bump(Kind.STR_TEXT)
+        } else if k == Kind.STR_DOLLAR {
+            let i = p.start()
+            p.bump(Kind.STR_DOLLAR)
+            let e = p.start()
+            nameRef(p)
+            p.complete(e, Kind.PATH_EXPR)
+            p.complete(i, Kind.INTERP)
+        } else if k == Kind.INTERP_OPEN {
+            let i = p.start()
+            p.bump(Kind.INTERP_OPEN)
+            let outer = p.noTrailingLambda
+            p.noTrailingLambda = false
+            expr(p)
+            p.noTrailingLambda = outer
+            if p.at(Kind.COLON) {
+                let f = p.start()
+                p.bump(Kind.COLON)
+                p.eat(Kind.FORMAT_SPEC)
+                p.complete(f, Kind.FORMAT)
+            }
+            while not p.at(Kind.INTERP_CLOSE) and not p.at(Kind.STR_CLOSE) and not p.atEnd() {
+                p.errorAndBump("expected `}` to end the interpolation")
+            }
+            p.eat(Kind.INTERP_CLOSE)
+            p.complete(i, Kind.INTERP)
+        } else if k == Kind.STR_CLOSE {
+            p.bump(Kind.STR_CLOSE)
+            break
+        } else {
+            // Unterminated: the lexer has reported it.
+            break
+        }
+    }
+    return p.complete(m, Kind.STRING_LIT)
+}
+
+fun parenOrTuple(p: Parser): Kind {
+    p.bump(Kind.L_PAREN)
+    let outer = p.noTrailingLambda
+    p.noTrailingLambda = false
+    var count = 0
+    var trailingComma = false
+    while not p.at(Kind.R_PAREN) and not p.atEnd() {
+        if expr(p) == null {
+            break
+        }
+        count += 1
+        trailingComma = p.eat(Kind.COMMA)
+        if not trailingComma {
+            break
+        }
+    }
+    p.noTrailingLambda = outer
+    p.expect(Kind.R_PAREN)
+    return if count == 1 and not trailingComma then Kind.PAREN_EXPR else Kind.TUPLE_EXPR
+}
+
+// `[a, b]`, `[k: v]`, `[]`, `[:]`.
+fun listOrMap(p: Parser): Kind {
+    p.bump(Kind.L_BRACK)
+    let outer = p.noTrailingLambda
+    p.noTrailingLambda = false
+    var kind = Kind.LIST_EXPR
+    if p.at(Kind.COLON) and p.nthAt(1, Kind.R_BRACK) {
+        p.bump(Kind.COLON)
+        kind = Kind.MAP_EXPR
+    }
+    var first = true
+    while not p.at(Kind.R_BRACK) and not p.atEnd() {
+        let entry = p.start()
+        if expr(p) == null {
+            p.abandon(entry)
+            break
+        }
+        if first and p.at(Kind.COLON) {
+            kind = Kind.MAP_EXPR
+        }
+        first = false
+        if kind == Kind.MAP_EXPR {
+            p.expect(Kind.COLON)
+            expr(p)
+            p.complete(entry, Kind.MAP_ENTRY)
+        } else {
+            p.abandon(entry)
+        }
+        if not p.eat(Kind.COMMA) {
+            break
+        }
+    }
+    p.noTrailingLambda = outer
+    p.expect(Kind.R_BRACK)
+    return kind
+}
+
+const IN_LAMBDA_PARAMS: TokenSet = setOf([
+    Kind.IDENT, Kind.COMMA, Kind.COLON, Kind.QUESTION, Kind.DOT, Kind.DOT3, Kind.MINUS, Kind.IS_KW,
+    Kind.INT_NUMBER, Kind.FLOAT_NUMBER, Kind.CHAR, Kind.TRUE_KW, Kind.FALSE_KW, Kind.NULL_KW, Kind.SELF_TYPE_KW,
+    Kind.ARROW,
+])
+
+// Does the `{` at the current position start a lambda with parameters,
+// `{ a, (b, c): Pair -> ... }`? A `->` must come before the end of the
+// first line, with only pattern and type tokens before it.
+fun lambdaHasParams(p: Parser): Bool {
+    let start = p.place()
+    var at = start + 1
+    var depth = 0
+    while true {
+        let k = p.rawKind(at)
+        if depth == 0 and at > start + 1 and p.lineBreakAt(at) {
+            return false
+        }
+        if k == Kind.ARROW and depth == 0 {
+            // `{ -> body }` is a lambda without parameters.
+            return true
+        }
+        if k == Kind.L_PAREN or k == Kind.L_BRACK or k == Kind.LT {
+            depth += 1
+        } else if k == Kind.R_PAREN or k == Kind.R_BRACK or k == Kind.GT {
+            depth -= 1
+        } else if not IN_LAMBDA_PARAMS.has(k) {
+            return false
+        }
+        if depth < 0 {
+            return false
+        }
+        at += 1
+    }
+    return false
+}
+
+fun lambda(p: Parser): Done {
+    let m = p.start()
+    let hasParams = lambdaHasParams(p)
+    p.bump(Kind.L_BRACE)
+    if hasParams {
+        let params = p.start()
+        while not p.at(Kind.ARROW) and not p.atEnd() {
+            let param = p.start()
+            pattern(p)
+            if p.eat(Kind.COLON) {
+                typeExpr(p)
+            }
+            p.complete(param, Kind.LAMBDA_PARAM)
+            if not p.eat(Kind.COMMA) {
+                break
+            }
+        }
+        p.expect(Kind.ARROW)
+        p.complete(params, Kind.LAMBDA_PARAMS)
+    }
+    let outer = p.noTrailingLambda
+    p.noTrailingLambda = false
+    stmts(p)
+    p.noTrailingLambda = outer
+    p.expect(Kind.R_BRACE)
+    return p.complete(m, Kind.LAMBDA)
+}
+
+// `if c { } else if d { } else { }` and `if c then a else b`.
+fun ifExpr(p: Parser): Kind {
+    p.bump(Kind.IF_KW)
+    headExpr(p)
+    if p.eat(Kind.THEN_KW) {
+        expr(p)
+        if p.at(Kind.ELSE_KW) {
+            let e = p.start()
+            p.bump(Kind.ELSE_KW)
+            expr(p)
+            p.complete(e, Kind.ELSE_BRANCH)
+        }
+        return Kind.IF_EXPR
+    }
+    bodyBlock(p)
+    if p.at(Kind.ELSE_KW) {
+        let e = p.start()
+        p.bump(Kind.ELSE_KW)
+        if p.at(Kind.IF_KW) {
+            let nested = p.start()
+            ifExpr(p)
+            p.complete(nested, Kind.IF_EXPR)
+        } else {
+            bodyBlock(p)
+        }
+        p.complete(e, Kind.ELSE_BRANCH)
+    }
+    return Kind.IF_EXPR
+}
+
+// `match subject { pattern | pattern if guard -> expr  else -> expr }`.
+// Without a subject, each arm is a condition.
+fun matchExpr(p: Parser): Kind {
+    p.bump(Kind.MATCH_KW)
+    let hasSubject = not p.at(Kind.L_BRACE)
+    if hasSubject {
+        headExpr(p)
+    }
+    if not p.at(Kind.L_BRACE) {
+        p.error("expected `{` and the arms")
+        return Kind.MATCH_EXPR
+    }
+    let list = p.start()
+    p.bump(Kind.L_BRACE)
+    let outer = p.noTrailingLambda
+    p.noTrailingLambda = false
+    while not p.at(Kind.R_BRACE) and not p.atEnd() {
+        let before = p.place()
+        let arm = p.start()
+        if p.at(Kind.ELSE_KW) {
+            p.bump(Kind.ELSE_KW)
+        } else if hasSubject {
+            let first = p.start()
+            pattern(p)
+            if p.at(Kind.PIPE) {
+                while p.eat(Kind.PIPE) {
+                    pattern(p)
+                }
+                p.complete(first, Kind.OR_PAT)
+            } else {
+                p.abandon(first)
+            }
+            if p.at(Kind.IF_KW) {
+                let g = p.start()
+                p.bump(Kind.IF_KW)
+                expr(p)
+                p.complete(g, Kind.MATCH_GUARD)
+            }
+        } else {
+            let cond = p.start()
+            expr(p)
+            p.complete(cond, Kind.EXPR_PAT)
+        }
+        if p.expect(Kind.ARROW) {
+            expr(p)
+        }
+        p.complete(arm, Kind.MATCH_ARM)
+        if not p.eat(Kind.COMMA) and not p.at(Kind.R_BRACE) and not p.atLineBreak() {
+            errorLine(p, "expected a line break after the arm")
+        }
+        p.progress(before, "expected an arm: `pattern -> value`")
+    }
+    p.noTrailingLambda = outer
+    p.expect(Kind.R_BRACE)
+    p.complete(list, Kind.MATCH_ARM_LIST)
+    return Kind.MATCH_EXPR
+}
+
+// `select { msg from inbox -> ...  after 5s -> ... }`
+fun selectExpr(p: Parser): Done {
+    let m = p.start()
+    p.bumpAs(Kind.SELECT_KW)
+    p.bump(Kind.L_BRACE)
+    while not p.at(Kind.R_BRACE) and not p.atEnd() {
+        let before = p.place()
+        let arm = p.start()
+        if p.atWord(Kind.AFTER_KW) {
+            p.bumpAs(Kind.AFTER_KW)
+            expr(p)
+        } else {
+            pattern(p)
+            if p.atWord(Kind.FROM_KW) {
+                p.bumpAs(Kind.FROM_KW)
+            } else {
+                p.error("expected `from` and a channel")
+            }
+            expr(p)
+        }
+        if p.expect(Kind.ARROW) {
+            expr(p)
+        }
+        p.complete(arm, Kind.SELECT_ARM)
+        if not p.eat(Kind.COMMA) and not p.at(Kind.R_BRACE) and not p.atLineBreak() {
+            errorLine(p, "expected a line break after the arm")
+        }
+        p.progress(before, "expected an arm: `message from channel -> ...`")
+    }
+    p.expect(Kind.R_BRACE)
+    return p.complete(m, Kind.SELECT_EXPR)
+}
