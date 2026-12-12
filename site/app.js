@@ -326,7 +326,7 @@ function setup(data) {
   }));
   const date = new Date(data.date + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
   document.getElementById("meta").textContent =
-    `Measured on ${date} on ${data.machine}. Wall time including start-up, best of ${data.runs} runs after a warm-up. Each language is its latest stable release:`;
+    `Measured on ${date} on ${data.machine}. Wall time including start-up, best of ${data.runs} runs after a warm-up. The versions are those installed on the machine of the run, not all the latest releases:`;
   document.getElementById("versions").innerHTML = ["Dovy"].concat(LANGS).filter((l) => data.versions[l])
     .map((l) => `<span><b>${l}</b> ${data.versions[l].version} <span title="build">· ${data.versions[l].build}</span></span>`).join("");
   draw();
