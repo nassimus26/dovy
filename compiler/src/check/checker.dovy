@@ -665,6 +665,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // Calling `next()` on the iterator a `for` made, which nothing else
     // holds: a trait object's `mut fun` is allowed there.
     internal var ownIterator: Bool = false
+    // How many `unsafe` blocks are open around the code being checked.
+    internal var unsafeDepth: Int = 0
     // The type arguments of `Type<Args>.name(...)`, for its static call.
     internal var typeTargs: List<Type>? = null
     // The locals passed `inout`, and where: none may be captured.
@@ -1587,6 +1589,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if k == Kind.LAMBDA {
             return lambda(node, expect)
+        }
+        if k == Kind.UNSAFE_EXPR {
+            return self.unsafeExpr(node, expect)
         }
         if k == Kind.AWAIT_EXPR {
             return self.awaitExpr(node, expect)
@@ -4462,6 +4467,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     wrap(receiver, E_UPCAST, up)
                 }
             }
+        }
+        if not self.checkUnsafeCall(f, start) {
+            return errorExpr(start, end)
         }
         let generics = fd.generics
         let inf = Infer(generics)
