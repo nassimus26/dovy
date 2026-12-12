@@ -4373,10 +4373,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if ck.reflective[f] != null {
             return notPorted("a call of a reflective function")
         }
+        // The receiver of a method a class inherits, seen as an instance
+        // of the class that declares it.
         if receiver >= 0 and (fd.kind == FuncKind.Method or fd.kind == FuncKind.MutMethod) {
             let ra = types.adtOf(ty(receiver))
             if ra >= 0 and ra != fd.owner {
-                return notPorted("a method of a superclass")
+                let up = ancestor(ty(receiver), fd.owner)
+                if up != null {
+                    wrap(receiver, E_UPCAST, up)
+                }
             }
         }
         let generics = fd.generics
