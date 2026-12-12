@@ -1,0 +1,156 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The reactive API for places (db/docs/reactive.md): a live query of a
+// geo index over a region. Its first event is the places inside the
+// region at one snapshot; then each commit gives the places that came
+// into it, moved or changed inside it, or left it (removed, or moved
+// out), read by pulling as `next()` or a `Seq`, like the live queries of
+// tables. Geofences, maps that follow vehicles and "who is near" lists
+// are built on it.
+//
+// Every write of a place's record (`G/p/o/<id>`) is decoded from the
+// change feed, so applying the events in order to the snapshot gives
+// exactly the places a query of the region gives at each commit token. In
+// an encrypted index the record's key holds a token of the id: the id is
+// read from the cell entry the same commit writes, or known from before.
+
+import dovydb.*
+
+// A region a live query follows.
+pub enum GeoRegion {
+    // The places within `meters` of a point; hits carry their distance.
+    Circle(GeoPoint, f64),
+    Box(GeoBox),
+    // A polygon that does not cross the 180th meridian.
+    Polygon(List<GeoPoint>)
+}
+
+// What a live query of places gives; each event carries its commit token.
+pub enum GeoEvent {
+    // The places inside the region at the snapshot `token`.
+    Snapshot(List<GeoHit>, Int),
+    // A place came into the region: put there, or moved in.
+    Entered(GeoHit, Int),
+    // A place inside the region moved or changed its payload, and is still
+    // inside.
+    Moved(GeoHit, Int),
+    // The place `id` left the region: removed, or moved out.
+    Left(String, Int)
+}
+
+// The hit for `p` when it lies in `region`.
+internal fun GeoRegion.hit(id: String, p: GeoPoint, payload: Bytes): GeoHit? = match self {
+    GeoRegion.Circle(center, meters) -> {
+        let d = distanceMeters(center, p)
+        if d <= meters { GeoHit(id, p, d, payload) } else { null }
+    }
+    GeoRegion.Box(box) -> if box.contains(p) { GeoHit(id, p, 0.0, payload) } else { null }
+    GeoRegion.Polygon(ring) -> if insidePolygon(p, ring) { GeoHit(id, p, 0.0, payload) } else { null }
+}
+
+pub class LivePlaces(internal index: GeoIndex, internal watch: KeyWatch, internal region: GeoRegion, internal first: List<GeoHit>, internal start: Int) : Closeable {
+    // The ids inside the region, by how keys name them.
+    internal var inside: Map<String, String> = Map()
+    // Ids seen in this index, by how keys name them, for encrypted indexes.
+    internal var names: Map<String, String> = Map()
+    internal var started = false
+    internal var queue = List<GeoEvent>()
+    internal var at = 0
+
+    pub get token: Int = if started { watch.token } else { start }
+
+    pub fun next(): Result<GeoEvent, DbError>? {
+        if not started {
+            started = true
+            for h in first {
+                let part = index.idPart(h.id)
+                inside[part] = h.id
+                names[part] = h.id
+            }
+            return Ok(GeoEvent.Snapshot(first, start))
+        }
+        while at >= queue.count {
+            let r = watch.next() ?? return null
+            let e = match r {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            queue = eventsOf(e)
+            at = 0
+        }
+        let ev = queue[at]
+        at += 1
+        return Ok(ev)
+    }
+
+    // The events of one commit's writes of this index, in key order.
+    internal fun eventsOf(e: ChangeEvent): List<GeoEvent> {
+        let records = "G/${index.physical}/o/".bytes()
+        let cells = "G/${index.physical}/c/".bytes()
+        // Cell entries name the id in their value: learn them first.
+        for c in e.writes {
+            let v = c.value ?? continue
+            if c.key.startsWith(cells) {
+                let id = v.decodeUtf8() ?? continue
+                names[index.idPart(id)] = id
+            }
+        }
+        var out = List<GeoEvent>()
+        for c in e.writes {
+            if not c.key.startsWith(records) {
+                continue
+            }
+            let part = c.key.slice(records.count, c.key.count).decodeUtf8() ?? continue
+            let was = inside[part]
+            let raw = c.value
+            if raw == null {
+                if was != null {
+                    _ = inside.remove(part)
+                    out.add(GeoEvent.Left(was, e.commit))
+                }
+                continue
+            }
+            let id = names[part] ?? (if index.blind == null { part } else { continue })
+            let (p, payload) = decodePlace(raw)
+            let h = region.hit(id, p, payload)
+            if h != null {
+                inside[part] = id
+                out.add(if was != null { GeoEvent.Moved(h, e.commit) } else { GeoEvent.Entered(h, e.commit) })
+            } else if was != null {
+                _ = inside.remove(part)
+                out.add(GeoEvent.Left(was, e.commit))
+            }
+        }
+        return out
+    }
+
+    pub fun events(): Seq<GeoEvent, DbError> = Seq<GeoEvent, DbError>.pulling({ ->
+        let r = next() ?? return Ok(null)
+        match r {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(e)
+        }
+    })
+
+    pub fun close() {
+        watch.close()
+    }
+}
+
+// A live query of this index: the places inside `region` now, then how
+// that set changes with each commit.
+pub fun GeoIndex.live(db: Database, region: GeoRegion, capacity: Int = 1024): Result<LivePlaces, DbError> {
+    let t = db.begin(Isolation.RepeatableRead)
+    let found = match region {
+        GeoRegion.Circle(center, meters) -> within(t, center, meters)
+        GeoRegion.Box(box) -> inBox(t, box)
+        GeoRegion.Polygon(ring) -> inPolygon(t, ring)
+    }
+    let token = t.snapshot
+    t.rollback()
+    let hits = found?
+    let low = "G/$physical/".bytes()
+    let w = db.watchKeys(low, after(low), token, capacity)?
+    return Ok(LivePlaces(self, w, region, hits, token))
+}

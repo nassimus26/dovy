@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rebalancing on membership: a node that joins the cluster takes its share
+// of the ranges by itself, and a node that is lost has its ranges copied
+// to the live nodes, so each range has its replication factor again, with
+// no acknowledged commit lost while writers go on.
+
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import fs
+import dovydb.*
+
+// Waits up to `seconds` for `ready`.
+internal fun within(seconds: Int, ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < seconds * 20 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    return false
+}
+
+internal shared class Writes() {
+    var acked = List<String>()
+    var stopped = false
+
+    internal fun add(k: String) {
+        acked.add(k)
+    }
+
+    internal fun all(): List<String> = acked
+
+    internal fun stop() {
+        stopped = true
+    }
+
+    internal fun isStopped(): Bool = stopped
+}
+
+internal fun dbDir(name: String, i: Int): String {
+    let dir = ".dovy-build/cluster-test-$name-$i-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+test "a node that joins takes its share of the ranges, and a lost node's ranges are copied to the live ones, by themselves" {
+    let a = cluster.join(ClusterConfig(name = "mem-a", labels = databaseLabels(1))).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "mem-b", seeds = [seed], labels = databaseLabels(2))).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "mem-c", seeds = [seed], labels = databaseLabels(3))).ok() ?? fail("c")
+    let nodes = [a, b, c]
+    assert within(10) { nodes.all({ it.nodes().count == 3 }) }
+    var peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    // Four ranges, each on all three nodes.
+    let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    for i in 0..2 {
+        dbs.add(ClusterDatabase.start(dbDir("mem", i), nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1)).must())
+    }
+    for r in layout.ranges {
+        assert within(10) { dbs.any({ it.leads(r.id) }) }
+    }
+    var watches = dbs.map({ it.rebalanceOnMembership(grace = Duration(1500000000), every = Duration(100000000)) })
+
+    // Writers commit across the key space all along, from node 1.
+    let writes = Writes()
+    let load = TaskScope()
+    let writer = dbs[0]
+    load.spawn {
+        var n = 0
+        while not writes.isStopped() {
+            let key = "${["c", "j", "q", "w"][n % 4]}-$n"
+            let done = writer.transact<Unit> { t ->
+                t.put(ck(key), ck("v$n"))
+                Ok(Unit)
+            }
+            if done.ok() != null {
+                writes.add(key)
+            }
+            n += 1
+            sleep(Duration(10000000))
+        }
+    }
+    assert within(10) { writes.all().count >= 10 }
+
+    // A fourth node joins: nobody calls addNode or rebalance.
+    let d = cluster.join(ClusterConfig(name = "mem-d", seeds = [seed], labels = databaseLabels(4))).ok() ?? fail("d")
+    peers.add(RaftPeer(4, d.node))
+    let db4 = ClusterDatabase.start(dbDir("mem", 3), d, 4, peers, dbs[0].layout(), config = RaftConfig(seed = 4)).must()
+    watches.add(db4.rebalanceOnMembership(grace = Duration(1500000000), every = Duration(100000000)))
+    // Twelve replicas over four nodes: three each.
+    assert within(60) { [1, 2, 3, 4].all({ dbs[0].layout().rangesOf(it).count == 3 }) }
+    let joinedAt = writes.all().count
+    assert within(20) { writes.all().count >= joinedAt + 10 }
+
+    // Node 2 is lost: its ranges come back to three replicas on 1, 3 and 4.
+    watches[1].close()
+    dbs[1].close()
+    b.close()
+    let live = [dbs[0], dbs[2], db4]
+    assert within(90) { live.all({ db -> db.layout().rangesOf(2).isEmpty and db.layout().ranges.all({ it.replicas.count == 3 }) }) }
+    let lostAt = writes.all().count
+    assert within(20) { writes.all().count >= lostAt + 10 }
+    writes.stop()
+    load.join()
+    load.close()
+
+    // Every acknowledged commit is on every live node.
+    for k in writes.all() {
+        let n = k.split("-")[1]
+        for db in live {
+            assert within(10) { cv(db, k) == "v$n" }
+        }
+    }
+    for w in watches {
+        w.close()
+    }
+    for db in live {
+        db.close()
+    }
+    for n in [a, c, d] {
+        n.close()
+    }
+}
