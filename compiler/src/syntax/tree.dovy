@@ -1,0 +1,269 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lossless syntax tree, and how the parser's events become one.
+//
+// `parse` never fails: it always gives a complete tree that reproduces
+// the source text byte for byte, plus the errors it found. The tree is
+// kept flat: its nodes and tokens in the order of the text, each with its
+// kind, the bytes it covers and how deep it is, so the children of an
+// element are the elements after it that are one level deeper.
+
+// A file reports at most this many syntax errors: past the first ones,
+// the rest are usually consequences of them.
+pub const MAX_ERRORS: Int = 100
+
+pub class Tree(pub text: String) {
+    pub var kinds: List<Kind> = []
+    pub var starts: List<Int> = []
+    pub var ends: List<Int> = []
+    pub var depths: List<Int> = []
+    // Which elements are tokens. The kind does not say: `ERROR` is the
+    // kind of a bad token and of a node that wraps what could not be parsed.
+    pub var tokens: List<Bool> = []
+    pub var errors: List<SyntaxError> = []
+
+    // How many nodes and tokens the tree holds.
+    pub get count: Int = kinds.count
+
+    // Whether the element at `index` is a token rather than a node.
+    pub fun isToken(index: Int): Bool = tokens[index]
+
+    // The text the element at `index` covers.
+    pub fun textOf(index: Int): String = text.__slice(starts[index], ends[index])
+
+    // The tree as indented text, one element per line, then the errors:
+    // the form both compilers print, so that their trees can be compared.
+    pub fun dump(): String {
+        var out = StringBuilder()
+        let letters = Letters()
+        var i = 0
+        let n = kinds.count
+        while i < n {
+            let kind = kinds[i]
+            if kind != Kind.WHITESPACE {
+                var d = depths[i]
+                while d > 0 {
+                    out.append("  ")
+                    d -= 1
+                }
+                out.append(kind.name)
+                out.append("@${starts[i]}..${ends[i]}")
+                if tokens[i] {
+                    out.append(" ")
+                    quote(out, letters, text, starts[i], ends[i])
+                }
+                out.append("\n")
+            }
+            i += 1
+        }
+        for e in errors {
+            out.append("error ${e.start}..${e.end}: ${e.message}\n")
+        }
+        return out.build()
+    }
+}
+
+// Append the bytes of `text` from `from` to `to` between quotes, with the
+// characters that cannot be seen written as escapes.
+fun quote(out: StringBuilder, letters: Letters, text: String, from: Int, to: Int) {
+    out.append("\"")
+    var i = from
+    var plain = from
+    while i < to {
+        let b = text.__byte(i)
+        var escape = ""
+        var wide = 1
+        if b == 34 {
+            escape = "\\\""
+        } else if b == 92 {
+            escape = "\\\\"
+        } else if b == 10 {
+            escape = "\\n"
+        } else if b == 13 {
+            escape = "\\r"
+        } else if b == 9 {
+            escape = "\\t"
+        } else if b == 0 {
+            escape = "\\0"
+        } else if b < 32 or b == 127 {
+            escape = "\\u{${hex(b)}}"
+        } else if b >= 128 {
+            let c = codePoint(text, i)
+            wide = charWidth(b)
+            if letters.escaped(c) {
+                escape = "\\u{${hex(c)}}"
+            }
+        }
+        if escape != "" {
+            out.append(text.__slice(plain, i))
+            out.append(escape)
+            plain = i + wide
+        }
+        i += wide
+    }
+    out.append(text.__slice(plain, to))
+    out.append("\"")
+}
+
+// Parse a source file.
+pub fun parse(text: String): Tree = parseWith(text, false)
+
+// Parse a snippet that may mix declarations and statements at the top
+// level, as the REPL and documentation examples do.
+pub fun parseSnippet(text: String): Tree = parseWith(text, true)
+
+fun parseWith(text: String, mixed: Bool): Tree {
+    let lexed = lex(text)
+    let p = Parser(text, lexed)
+    p.prepare()
+    if mixed {
+        snippet(p)
+    } else {
+        sourceFile(p)
+    }
+    return buildTree(p)
+}
+
+// Turn the events into the tree, putting the trivia back between the
+// significant tokens.
+fun buildTree(p: Parser): Tree {
+    let text = p.text
+    let lexed = p.lexed
+    let offsets = lexed.starts
+    let rawCount = lexed.kinds.count
+    let tree = Tree(text)
+    var errors: List<SyntaxError> = []
+    for e in lexed.errors {
+        errors.add(e)
+    }
+    // The next raw token to emit, the next significant token, how deep
+    // the open nodes go, and which elements they are.
+    var raw = 0
+    var sig = 0
+    var depth = 0
+    var open: List<Int> = []
+    var forward: List<Kind> = []
+    let n = p.events.count
+    var i = 0
+    while i < n {
+        let what = p.events[i]
+        if what == START {
+            // Collect the chain of parents that `precede` recorded.
+            forward.clear()
+            forward.add(p.eventKinds[i])
+            var at = i
+            var ahead = p.eventArgs[i]
+            while ahead != 0 {
+                at += ahead
+                forward.add(p.eventKinds[at])
+                ahead = p.eventArgs[at]
+                p.events[at] = TOMBSTONE
+            }
+            var f = forward.count - 1
+            while f >= 0 {
+                if depth > 0 {
+                    let upto = if sig < p.count then p.raw[sig] else rawCount
+                    while raw < upto {
+                        tree.kinds.add(lexed.kinds[raw])
+                        tree.starts.add(offsets[raw])
+                        tree.ends.add(offsets[raw + 1])
+                        tree.depths.add(depth)
+                        tree.tokens.add(true)
+                        raw += 1
+                    }
+                }
+                open.add(tree.kinds.count)
+                tree.kinds.add(forward[f])
+                tree.starts.add(offsets[raw])
+                tree.ends.add(offsets[raw])
+                tree.depths.add(depth)
+                tree.tokens.add(false)
+                depth += 1
+                f -= 1
+            }
+        } else if what == FINISH {
+            depth -= 1
+            if depth == 0 {
+                while raw < rawCount {
+                    tree.kinds.add(lexed.kinds[raw])
+                    tree.starts.add(offsets[raw])
+                    tree.ends.add(offsets[raw + 1])
+                    tree.depths.add(1)
+                    tree.tokens.add(true)
+                    raw += 1
+                }
+            }
+            let node = open.removeLast() ?? 0
+            tree.ends[node] = offsets[raw]
+        } else if what == TOKEN {
+            let first = p.raw[sig]
+            while raw < first {
+                tree.kinds.add(lexed.kinds[raw])
+                tree.starts.add(offsets[raw])
+                tree.ends.add(offsets[raw + 1])
+                tree.depths.add(depth)
+                tree.tokens.add(true)
+                raw += 1
+            }
+            let glued = p.eventArgs[i]
+            let last = p.raw[sig + glued - 1]
+            tree.kinds.add(p.eventKinds[i])
+            tree.starts.add(offsets[first])
+            tree.ends.add(offsets[last + 1])
+            tree.depths.add(depth)
+            tree.tokens.add(true)
+            raw = last + 1
+            sig += glued
+        } else if what == ERROR_AT {
+            // An error before a token on a later line belongs at the
+            // end of the line where something is missing.
+            let which = p.eventArgs[i]
+            let place = p.errorPlaces[which]
+            var at = if place < p.count then offsets[p.raw[place]] else text.byteCount
+            if place > 0 and place - 1 < p.count {
+                let before = offsets[p.raw[place - 1] + 1]
+                var broken = place >= p.count
+                var j = before
+                while j < at and not broken {
+                    if text.__byte(j) == 10 {
+                        broken = true
+                    }
+                    j += 1
+                }
+                if broken {
+                    at = before
+                }
+            }
+            errors.add(SyntaxError(at, at, p.errorMessages[which]))
+        }
+        i += 1
+    }
+    tree.errors = sorted(errors)
+    return tree
+}
+
+// The errors in the order of the text, those at one place in the order
+// they were found, and no more than `MAX_ERRORS` of them.
+fun sorted(errors: List<SyntaxError>): List<SyntaxError> {
+    var out: List<SyntaxError> = []
+    for e in errors {
+        var at = out.count
+        while at > 0 and out[at - 1].start > e.start {
+            at -= 1
+        }
+        out.insert(at, e)
+    }
+    if out.count > MAX_ERRORS {
+        let next = out[MAX_ERRORS]
+        var first: List<SyntaxError> = []
+        var i = 0
+        while i < MAX_ERRORS {
+            first.add(out[i])
+            i += 1
+        }
+        first.add(SyntaxError(next.start, next.end, "more syntax errors follow; these are the first $MAX_ERRORS"))
+        return first
+    }
+    return out
+}

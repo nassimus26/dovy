@@ -1,0 +1,840 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Declarations: chapter 22.1 to 22.3.
+
+// Where a declaration stands: the top level of a file; inside a `value`,
+// `class`, `trait`, `enum` or `extend` body; or inside a block, where
+// only local functions are declarations.
+internal const TOP: Int = 0
+internal const MEMBER: Int = 1
+internal const LOCAL: Int = 2
+
+// What a declaration turns out to be once its modifiers are skipped.
+const NO_HEAD: Int = -1
+const HEAD_IMPORT: Int = 0
+const HEAD_FUN: Int = 1
+const HEAD_VALUE: Int = 2
+const HEAD_CLASS: Int = 3
+const HEAD_TRAIT: Int = 4
+const HEAD_ENUM: Int = 5
+const HEAD_EXTEND: Int = 6
+const HEAD_TYPE_ALIAS: Int = 7
+const HEAD_ANNOTATION: Int = 8
+const HEAD_CONST: Int = 9
+const HEAD_LET: Int = 10
+const HEAD_TEST: Int = 11
+const HEAD_BENCH: Int = 12
+const HEAD_GETTER: Int = 13
+const HEAD_SETTER: Int = 14
+const HEAD_INIT: Int = 15
+
+const MODIFIER_KEYWORDS: TokenSet = setOf([Kind.STATIC_KW, Kind.OVERRIDE_KW, Kind.MUT_KW, Kind.UNSAFE_KW, Kind.WEAK_KW])
+
+// The contextual word that is a modifier at the token `n` ahead, or `IDENT`.
+fun modifierWord(p: Parser, n: Int): Kind {
+    if p.nth(n) != Kind.IDENT {
+        return Kind.IDENT
+    }
+    let word = contextualKind(p.nthText(n))
+    if word == Kind.OPEN_KW or word == Kind.COMPTIME_KW or word == Kind.LAZY_KW or word == Kind.SHARED_KW {
+        return word
+    }
+    return Kind.IDENT
+}
+
+fun isModifier(p: Parser, n: Int): Bool = MODIFIER_KEYWORDS.has(p.nth(n)) or modifierWord(p, n) != Kind.IDENT
+
+// Look past modifiers to find what kind of declaration starts at `from`.
+fun headAt(p: Parser, from: Int, ctx: Int): Int {
+    var n = from
+    while isModifier(p, n) {
+        n += 1
+    }
+    let k = p.nth(n)
+    var head = NO_HEAD
+    if k == Kind.IMPORT_KW {
+        head = HEAD_IMPORT
+    } else if k == Kind.FUN_KW {
+        head = HEAD_FUN
+    } else if k == Kind.CLASS_KW {
+        head = HEAD_CLASS
+    } else if k == Kind.TRAIT_KW {
+        head = HEAD_TRAIT
+    } else if k == Kind.ENUM_KW {
+        head = HEAD_ENUM
+    } else if k == Kind.EXTEND_KW {
+        head = HEAD_EXTEND
+    } else if k == Kind.CONST_KW {
+        head = HEAD_CONST
+    } else if (k == Kind.LET_KW or k == Kind.VAR_KW) and ctx != LOCAL {
+        head = HEAD_LET
+    } else if k == Kind.IDENT {
+        let word = contextualKind(p.nthText(n))
+        let next = p.nth(n + 1)
+        if word == Kind.VALUE_KW and next == Kind.IDENT {
+            head = HEAD_VALUE
+        } else if word == Kind.TYPE_KW and next == Kind.IDENT and not p.nthLineBreak(n + 1) {
+            head = HEAD_TYPE_ALIAS
+        } else if word == Kind.ANNOTATION_KW and next == Kind.IDENT {
+            head = HEAD_ANNOTATION
+        } else if ctx == TOP and word == Kind.TEST_KW and next == Kind.STR_OPEN {
+            head = HEAD_TEST
+        } else if ctx == TOP and word == Kind.BENCH_KW and next == Kind.STR_OPEN {
+            head = HEAD_BENCH
+        } else if ctx != LOCAL and word == Kind.GET_KW and next == Kind.IDENT {
+            // At the top level, a property is an extension property:
+            // `get String.isBlank = ...`.
+            head = HEAD_GETTER
+        } else if ctx == MEMBER and word == Kind.SET_KW and next == Kind.IDENT {
+            head = HEAD_SETTER
+        } else if ctx == MEMBER and word == Kind.INIT_KW and next == Kind.L_BRACE {
+            head = HEAD_INIT
+        }
+    }
+    // In a block, only local functions are declarations; `unsafe { }` and
+    // `comptime { }` there are expressions.
+    if ctx == LOCAL and head != HEAD_FUN {
+        return NO_HEAD
+    }
+    return head
+}
+
+fun atVisibility(p: Parser, n: Int): Bool {
+    let k = p.nth(n)
+    return k == Kind.PUB_KW or k == Kind.INTERNAL_KW or k == Kind.PROTECTED_KW
+}
+
+// Parse one declaration, if one starts here. Gives its node kind, or
+// `EOF` when no declaration starts here.
+internal fun decl(p: Parser, ctx: Int): Kind {
+    // Find the head without consuming anything, so that an expression
+    // statement starting with a name is left alone.
+    var n = 0
+    while p.nthAt(n, Kind.AT) {
+        n = skipAnnotation(p, n)
+    }
+    if atVisibility(p, n) {
+        n += 1
+        if p.nthAt(n, Kind.L_PAREN) and p.nthAtWord(n + 1, Kind.READ_KW) {
+            n += 3
+        }
+    }
+    var head = headAt(p, n, ctx)
+    if head == NO_HEAD and n == 0 {
+        return Kind.EOF
+    }
+
+    let m = p.start()
+    while p.at(Kind.AT) {
+        annotation(p)
+    }
+    if atVisibility(p, 0) {
+        visibility(p)
+    }
+    // The annotations' arguments may hold errors that the lookahead
+    // skipped differently: find the head again where parsing stands.
+    if head != NO_HEAD {
+        head = headAt(p, 0, ctx)
+    }
+    if head == NO_HEAD {
+        p.error("expected a declaration after the annotations or the visibility")
+        return p.complete(m, Kind.ERROR).kind
+    }
+    modifiers(p)
+    var kind = Kind.ERROR
+    if head == HEAD_IMPORT {
+        kind = importDecl(p)
+    } else if head == HEAD_FUN {
+        kind = funDecl(p)
+    } else if head == HEAD_VALUE {
+        kind = valueDecl(p)
+    } else if head == HEAD_CLASS {
+        kind = classDecl(p)
+    } else if head == HEAD_TRAIT {
+        kind = traitDecl(p)
+    } else if head == HEAD_ENUM {
+        kind = enumDecl(p)
+    } else if head == HEAD_EXTEND {
+        kind = extendDecl(p)
+    } else if head == HEAD_TYPE_ALIAS {
+        kind = typeAlias(p)
+    } else if head == HEAD_ANNOTATION {
+        kind = annotationDecl(p)
+    } else if head == HEAD_CONST {
+        kind = constDecl(p)
+    } else if head == HEAD_LET {
+        kind = if ctx == MEMBER then bodyField(p) else letDecl(p)
+    } else if head == HEAD_TEST {
+        kind = testDecl(p, Kind.TEST_KW, Kind.TEST_DECL)
+    } else if head == HEAD_BENCH {
+        kind = testDecl(p, Kind.BENCH_KW, Kind.BENCH_DECL)
+    } else if head == HEAD_GETTER {
+        kind = property(p, ctx)
+    } else if head == HEAD_SETTER {
+        kind = setter(p)
+    } else {
+        p.bumpAs(Kind.INIT_KW)
+        block(p)
+        kind = Kind.INIT_BLOCK
+    }
+    return p.complete(m, kind).kind
+}
+
+// The lookahead position after the annotation starting at `from`.
+fun skipAnnotation(p: Parser, from: Int): Int {
+    var n = from + 1
+    while p.nthAt(n, Kind.IDENT) {
+        n += 1
+        if p.nthAt(n, Kind.DOT) {
+            n += 1
+        } else {
+            break
+        }
+    }
+    if p.nthAt(n, Kind.L_PAREN) and not p.nthLineBreak(n) {
+        var depth = 0
+        while true {
+            let k = p.nth(n)
+            if k == Kind.L_PAREN {
+                depth += 1
+            } else if k == Kind.R_PAREN {
+                depth -= 1
+                if depth == 0 {
+                    return n + 1
+                }
+            } else if k == Kind.EOF {
+                return n
+            }
+            n += 1
+        }
+    }
+    return n
+}
+
+// `@Name`, `@pkg.Name(args)`.
+internal fun annotation(p: Parser) {
+    let m = p.start()
+    p.bump(Kind.AT)
+    path(p)
+    if p.at(Kind.L_PAREN) and not p.atLineBreak() {
+        argList(p)
+    }
+    p.complete(m, Kind.ANNOTATION)
+}
+
+// `pub`, `pub(read)`, `internal`, `protected`.
+fun visibility(p: Parser) {
+    let m = p.start()
+    if p.eat(Kind.PUB_KW) {
+        if p.at(Kind.L_PAREN) and p.nthAtWord(1, Kind.READ_KW) and p.nthAt(2, Kind.R_PAREN) {
+            p.bump(Kind.L_PAREN)
+            p.bumpAs(Kind.READ_KW)
+            p.bump(Kind.R_PAREN)
+        }
+    } else {
+        p.bumpAny()
+    }
+    p.complete(m, Kind.VISIBILITY)
+}
+
+fun modifiers(p: Parser) {
+    if not isModifier(p, 0) {
+        return
+    }
+    let m = p.start()
+    while isModifier(p, 0) {
+        let word = modifierWord(p, 0)
+        if word != Kind.IDENT {
+            p.bumpAs(word)
+        } else {
+            p.bumpAny()
+        }
+    }
+    p.complete(m, Kind.MODIFIERS)
+}
+
+const ONE_NAME: TokenSet = setOf([Kind.IDENT])
+
+// `import a.b`, `import a.{B, c}`, `import a.*`, `import c "x.h" as x`.
+fun importDecl(p: Parser): Kind {
+    p.bump(Kind.IMPORT_KW)
+    if p.at(Kind.IDENT) and (p.nthAt(1, Kind.RAW_STRING) or p.nthAt(1, Kind.STR_OPEN)) {
+        // A foreign import: `c`, `py`, `java`, `js`, `wit`.
+        p.bump(Kind.IDENT)
+        literal(p)
+    } else {
+        let m = p.start()
+        if p.at(Kind.IDENT) {
+            nameRef(p)
+        } else {
+            p.error("expected a package name")
+        }
+        while p.at(Kind.DOT) {
+            if p.nthAt(1, Kind.IDENT) {
+                p.bump(Kind.DOT)
+                nameRef(p)
+            } else {
+                break
+            }
+        }
+        p.complete(m, Kind.PATH)
+        if p.at(Kind.DOT) {
+            p.bump(Kind.DOT)
+            if p.at(Kind.STAR) {
+                p.bump(Kind.STAR)
+            } else if p.at(Kind.L_BRACE) {
+                let names = p.start()
+                delimited(p, Kind.L_BRACE, Kind.R_BRACE, "a name", ONE_NAME) { q ->
+                    nameRef(q)
+                }
+                p.complete(names, Kind.IMPORT_NAMES)
+            } else {
+                p.error("expected a name, `{` or `*` after `.`")
+            }
+        }
+    }
+    if p.at(Kind.AS_KW) {
+        let m = p.start()
+        p.bump(Kind.AS_KW)
+        name(p)
+        p.complete(m, Kind.IMPORT_ALIAS)
+    }
+    return Kind.IMPORT
+}
+
+// Find the name of a function or property whose receiver may come first:
+// in `fun Map<K, V>.Entry.show()` the name is `show`. Gives the lookahead
+// index of the name, or that index minus 1000000 when there is no
+// receiver.
+fun receiverAndName(p: Parser): Int {
+    var n = 0
+    var name = 0
+    var dots = 0
+    while true {
+        if not p.nthAt(n, Kind.IDENT) and not p.nthAt(n, Kind.SELF_TYPE_KW) {
+            break
+        }
+        name = n
+        n += 1
+        if p.nthAt(n, Kind.LT) {
+            var depth = 0
+            while true {
+                let k = p.nth(n)
+                if k == Kind.LT {
+                    depth += 1
+                } else if k == Kind.GT {
+                    depth -= 1
+                } else if k == Kind.SHR {
+                    depth -= 2
+                } else if k == Kind.EOF or k == Kind.L_BRACE or k == Kind.R_BRACE or k == Kind.EQ {
+                    break
+                }
+                n += 1
+                if depth <= 0 {
+                    break
+                }
+            }
+        }
+        while p.nth(n) == Kind.QUESTION {
+            n += 1
+        }
+        if p.nthAt(n, Kind.QUESTION_DOT) or p.nthAt(n, Kind.DOT) {
+            n += 1
+            dots += 1
+            continue
+        }
+        break
+    }
+    return if dots > 0 then name else name - 1000000
+}
+
+// Parse an optional receiver (`Type .`) and then the declared name.
+fun receiverThenName(p: Parser) {
+    let nameAt = receiverAndName(p)
+    if nameAt >= 0 {
+        let stop = p.nthPlace(nameAt)
+        let m = p.start()
+        let outer = p.typeStop
+        p.typeStop = stop
+        typeExpr(p)
+        p.typeStop = outer
+        p.complete(m, Kind.RECEIVER)
+        p.expect(Kind.DOT)
+    }
+    name(p)
+}
+
+fun funDecl(p: Parser): Kind {
+    p.bump(Kind.FUN_KW)
+    if p.at(Kind.LT) {
+        // Parsed for recovery: type parameters follow the name (22.3).
+        p.error("type parameters follow the function's name: `fun List<T>.second<T>()`")
+        typeParams(p)
+    }
+    receiverThenName(p)
+    if p.at(Kind.LT) {
+        typeParams(p)
+    }
+    if p.at(Kind.L_PAREN) {
+        paramList(p)
+    } else {
+        p.error("expected `(` and the parameters")
+    }
+    if p.at(Kind.COLON) {
+        let m = p.start()
+        p.bump(Kind.COLON)
+        typeExpr(p)
+        p.complete(m, Kind.RET_TYPE)
+    }
+    if p.at(Kind.WHERE_KW) {
+        whereClause(p)
+    }
+    funBody(p)
+    return Kind.FUN_DECL
+}
+
+// `= expr`, a block, or nothing (a required method in a trait).
+fun funBody(p: Parser) {
+    if p.at(Kind.EQ) {
+        let m = p.start()
+        p.bump(Kind.EQ)
+        expr(p)
+        p.complete(m, Kind.FUN_BODY)
+    } else if p.at(Kind.L_BRACE) {
+        let m = p.start()
+        block(p)
+        p.complete(m, Kind.FUN_BODY)
+    }
+}
+
+const PARAM_FIRST: TokenSet = setOf([Kind.IDENT, Kind.AT])
+
+fun paramList(p: Parser) {
+    let m = p.start()
+    delimited(p, Kind.L_PAREN, Kind.R_PAREN, "a parameter", PARAM_FIRST) { q ->
+        param(q)
+    }
+    p.complete(m, Kind.PARAM_LIST)
+}
+
+// `@A name: inout Type... = default`, `name: lazy Type`
+fun param(p: Parser) {
+    let m = p.start()
+    while p.at(Kind.AT) {
+        annotation(p)
+    }
+    name(p)
+    if p.expect(Kind.COLON) {
+        if not p.eat(Kind.INOUT_KW) and p.atWord(Kind.LAZY_KW) and p.nthAt(1, Kind.IDENT) {
+            p.bumpAs(Kind.LAZY_KW)
+        }
+        typeExpr(p)
+        p.eat(Kind.DOT3)
+    }
+    if p.eat(Kind.EQ) {
+        expr(p)
+    }
+    p.complete(m, Kind.PARAM)
+}
+
+internal fun typeParams(p: Parser) {
+    let m = p.start()
+    p.bump(Kind.LT)
+    while not p.at(Kind.GT) and not p.at(Kind.SHR) and not p.at(Kind.GTEQ) and not p.atEnd() {
+        let tp = p.start()
+        if p.at(Kind.IN_KW) or (p.at(Kind.IDENT) and p.currentText() == "out" and p.nthAt(1, Kind.IDENT)) {
+            p.bumpAny()
+        }
+        name(p)
+        if p.at(Kind.COLON) {
+            p.bump(Kind.COLON)
+            bound(p)
+        }
+        if p.eat(Kind.EQ) {
+            typeExpr(p)
+        }
+        p.complete(tp, Kind.TYPE_PARAM)
+        if not p.eat(Kind.COMMA) {
+            break
+        }
+    }
+    closeAngle(p)
+    p.complete(m, Kind.TYPE_PARAMS)
+}
+
+// `Ord + Show`
+fun bound(p: Parser) {
+    let m = p.start()
+    typeExpr(p)
+    while p.eat(Kind.PLUS) {
+        typeExpr(p)
+    }
+    p.complete(m, Kind.BOUND)
+}
+
+fun whereClause(p: Parser) {
+    let m = p.start()
+    p.bump(Kind.WHERE_KW)
+    while true {
+        let pred = p.start()
+        name(p)
+        p.expect(Kind.COLON)
+        bound(p)
+        p.complete(pred, Kind.WHERE_PRED)
+        if not p.eat(Kind.COMMA) {
+            break
+        }
+    }
+    p.complete(m, Kind.WHERE_CLAUSE)
+}
+
+// `value Point(x: f64, y: f64) : Show { ... }`
+fun valueDecl(p: Parser): Kind {
+    p.bumpAs(Kind.VALUE_KW)
+    name(p)
+    if p.at(Kind.LT) {
+        typeParams(p)
+    }
+    if p.at(Kind.L_PAREN) {
+        header(p)
+    } else {
+        p.error("a value is declared with its fields: `value Name(field: Type, ...)`")
+    }
+    typeTail(p)
+    return Kind.VALUE_DECL
+}
+
+// `[shared] [open] class Name<T>(fields) : Parent { ... }`
+fun classDecl(p: Parser): Kind {
+    p.bump(Kind.CLASS_KW)
+    nameParamsHeader(p)
+    typeTail(p)
+    return Kind.CLASS_DECL
+}
+
+fun traitDecl(p: Parser): Kind {
+    p.bump(Kind.TRAIT_KW)
+    nameParamsHeader(p)
+    typeTail(p)
+    return Kind.TRAIT_DECL
+}
+
+// `Name<T>(fields)`, the parameters and the fields being optional.
+fun nameParamsHeader(p: Parser) {
+    name(p)
+    if p.at(Kind.LT) {
+        typeParams(p)
+    }
+    if p.at(Kind.L_PAREN) {
+        header(p)
+    }
+}
+
+// `[Parents] [Where] [Body]`, shared by values, classes and traits.
+fun typeTail(p: Parser) {
+    if p.at(Kind.COLON) {
+        parents(p)
+    }
+    if p.at(Kind.WHERE_KW) {
+        whereClause(p)
+    }
+    if p.at(Kind.L_BRACE) {
+        body(p)
+    }
+}
+
+const FIELD_FIRST: TokenSet = setOf([
+    Kind.IDENT, Kind.AT, Kind.VAR_KW, Kind.LET_KW, Kind.PUB_KW, Kind.INTERNAL_KW, Kind.PROTECTED_KW,
+])
+
+fun header(p: Parser) {
+    let m = p.start()
+    delimited(p, Kind.L_PAREN, Kind.R_PAREN, "a field", FIELD_FIRST) { q ->
+        field(q)
+    }
+    p.complete(m, Kind.HEADER)
+}
+
+// `@A pub(read) var name: Type = default`
+fun field(p: Parser) {
+    let m = p.start()
+    while p.at(Kind.AT) {
+        annotation(p)
+    }
+    if atVisibility(p, 0) {
+        visibility(p)
+    }
+    if not p.eat(Kind.VAR_KW) {
+        p.eat(Kind.LET_KW)
+    }
+    name(p)
+    if p.expect(Kind.COLON) {
+        typeExpr(p)
+    }
+    if p.eat(Kind.EQ) {
+        expr(p)
+    }
+    p.complete(m, Kind.FIELD)
+}
+
+// `: Parent(args) by delegate, Other`
+fun parents(p: Parser) {
+    let m = p.start()
+    p.bump(Kind.COLON)
+    while true {
+        let parent = p.start()
+        typeExpr(p)
+        if p.at(Kind.L_PAREN) and not p.atLineBreak() {
+            argList(p)
+        }
+        if p.atWord(Kind.BY_KW) {
+            let d = p.start()
+            p.bumpAs(Kind.BY_KW)
+            headExpr(p)
+            p.complete(d, Kind.DELEGATE)
+        }
+        p.complete(parent, Kind.PARENT)
+        if not p.eat(Kind.COMMA) {
+            break
+        }
+    }
+    p.complete(m, Kind.PARENTS)
+}
+
+fun body(p: Parser) {
+    let m = p.start()
+    p.bump(Kind.L_BRACE)
+    members(p)
+    p.expect(Kind.R_BRACE)
+    p.complete(m, Kind.BODY)
+}
+
+fun members(p: Parser) {
+    while not p.at(Kind.R_BRACE) and not p.atEnd() {
+        let before = p.place()
+        if decl(p, MEMBER) == Kind.EOF {
+            errorLine(p, "expected a member: `fun`, `let`, `var`, `get`, `init`, a nested type, ...")
+        } else {
+            endOfLine(p)
+        }
+        p.progress(before, "expected a member")
+    }
+}
+
+// `enum Name<T> : Parent { Variant(fields) = value  ...  members }`
+fun enumDecl(p: Parser): Kind {
+    p.bump(Kind.ENUM_KW)
+    name(p)
+    if p.at(Kind.LT) {
+        typeParams(p)
+    }
+    if p.at(Kind.COLON) {
+        parents(p)
+    }
+    if not p.at(Kind.L_BRACE) {
+        p.error("expected `{` and the variants")
+        return Kind.ENUM_DECL
+    }
+    let b = p.start()
+    p.bump(Kind.L_BRACE)
+    let list = p.start()
+    while atVariant(p) {
+        variant(p)
+        if not p.eat(Kind.COMMA) and not p.at(Kind.R_BRACE) and not p.atLineBreak() {
+            p.error("expected `,` or a line break between variants")
+            break
+        }
+    }
+    p.complete(list, Kind.VARIANT_LIST)
+    members(p)
+    p.expect(Kind.R_BRACE)
+    p.complete(b, Kind.BODY)
+    return Kind.ENUM_DECL
+}
+
+fun atVariant(p: Parser): Bool {
+    var n = 0
+    while p.nthAt(n, Kind.AT) {
+        n = skipAnnotation(p, n)
+    }
+    return p.nthAt(n, Kind.IDENT) and headAt(p, n, MEMBER) == NO_HEAD
+}
+
+fun variant(p: Parser) {
+    let m = p.start()
+    while p.at(Kind.AT) {
+        annotation(p)
+    }
+    name(p)
+    if p.at(Kind.L_PAREN) {
+        delimited(p, Kind.L_PAREN, Kind.R_PAREN, "a field type", TYPE_FIRST) { q ->
+            variantField(q)
+        }
+    }
+    if p.eat(Kind.EQ) {
+        expr(p)
+    }
+    p.complete(m, Kind.VARIANT)
+}
+
+// `name: Type` or a type alone, inside a variant.
+fun variantField(p: Parser) {
+    let f = p.start()
+    if p.at(Kind.IDENT) and p.nthAt(1, Kind.COLON) {
+        name(p)
+        p.bump(Kind.COLON)
+    }
+    typeExpr(p)
+    p.complete(f, Kind.VARIANT_FIELD)
+}
+
+// `extend<T> List<T> : Show where T: Show { ... }`
+fun extendDecl(p: Parser): Kind {
+    p.bump(Kind.EXTEND_KW)
+    if p.at(Kind.LT) {
+        typeParams(p)
+    }
+    typeExpr(p)
+    typeTail(p)
+    return Kind.EXTEND_DECL
+}
+
+fun typeAlias(p: Parser): Kind {
+    p.bumpAs(Kind.TYPE_KW)
+    name(p)
+    if p.at(Kind.LT) {
+        typeParams(p)
+    }
+    if p.expect(Kind.EQ) {
+        typeExpr(p)
+    }
+    return Kind.TYPE_ALIAS
+}
+
+// `annotation Route(path: String) on fun, class { ... }`
+fun annotationDecl(p: Parser): Kind {
+    p.bumpAs(Kind.ANNOTATION_KW)
+    name(p)
+    if p.at(Kind.L_PAREN) {
+        header(p)
+    }
+    if p.atWord(Kind.ON_KW) {
+        let m = p.start()
+        p.bumpAs(Kind.ON_KW)
+        while true {
+            // Targets are words such as `fun`, `class`, `field`.
+            if p.at(Kind.IDENT) or isKeyword(p.current()) {
+                p.bumpAny()
+            } else {
+                p.error("expected a declaration kind")
+            }
+            if not p.eat(Kind.COMMA) {
+                break
+            }
+        }
+        p.complete(m, Kind.ANNOTATION_TARGETS)
+    }
+    if p.at(Kind.L_BRACE) {
+        body(p)
+    }
+    return Kind.ANNOTATION_DECL
+}
+
+fun constDecl(p: Parser): Kind {
+    p.bump(Kind.CONST_KW)
+    name(p)
+    if p.eat(Kind.COLON) {
+        typeExpr(p)
+    }
+    if p.expect(Kind.EQ) {
+        expr(p)
+    }
+    return Kind.CONST_DECL
+}
+
+// A top-level `let pattern: Type = expr`.
+fun letDecl(p: Parser): Kind {
+    if not p.eat(Kind.LET_KW) {
+        p.error("a top-level binding is declared with `let`; use `var` only inside functions and types")
+        p.bump(Kind.VAR_KW)
+    }
+    pattern(p)
+    if p.eat(Kind.COLON) {
+        typeExpr(p)
+    }
+    if p.expect(Kind.EQ) {
+        expr(p)
+    }
+    return Kind.LET_DECL
+}
+
+// `[lazy | weak] (let | var) name: Type = expr` in a type body.
+fun bodyField(p: Parser): Kind {
+    if not p.eat(Kind.LET_KW) {
+        p.bump(Kind.VAR_KW)
+    }
+    name(p)
+    if p.eat(Kind.COLON) {
+        typeExpr(p)
+    }
+    if p.eat(Kind.EQ) {
+        expr(p)
+    }
+    return Kind.BODY_FIELD
+}
+
+// `get name: Type = expr`, `get String.isBlank: Bool { ... }`
+fun property(p: Parser, ctx: Int): Kind {
+    p.bumpAs(Kind.GET_KW)
+    if ctx == TOP and receiverAndName(p) < 0 {
+        p.error("a top-level property extends a type: `get String.isBlank = ...`")
+    }
+    receiverThenName(p)
+    if p.eat(Kind.COLON) {
+        typeExpr(p)
+    }
+    funBody(p)
+    return Kind.PROPERTY
+}
+
+// `set name(newValue) { ... }`
+fun setter(p: Parser): Kind {
+    p.bumpAs(Kind.SET_KW)
+    name(p)
+    if p.at(Kind.L_PAREN) {
+        let m = p.start()
+        p.bump(Kind.L_PAREN)
+        let param = p.start()
+        name(p)
+        p.complete(param, Kind.PARAM)
+        p.expect(Kind.R_PAREN)
+        p.complete(m, Kind.PARAM_LIST)
+    } else {
+        p.error("expected `(` and the name of the new value")
+    }
+    if p.at(Kind.L_BRACE) {
+        block(p)
+    } else {
+        p.error("expected the setter's block")
+    }
+    return Kind.SETTER
+}
+
+// `test "name" [for pattern in expr] { ... }` and `bench "name" { ... }`.
+fun testDecl(p: Parser, word: Kind, kind: Kind): Kind {
+    p.bumpAs(word)
+    literal(p)
+    if kind == Kind.TEST_DECL and p.at(Kind.FOR_KW) {
+        p.bump(Kind.FOR_KW)
+        pattern(p)
+        p.expect(Kind.IN_KW)
+        headExpr(p)
+    }
+    if p.at(Kind.L_BRACE) {
+        block(p)
+    } else {
+        p.error("expected the test's block")
+    }
+    return kind
+}
