@@ -137,6 +137,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // are seen; and the names a class declared again over its superclass's.
     internal var memberVis: Map<Int, Map<String, Vis>> = [:]
     var replaced: List<String> = []
+    // The members of the type being read that are marked `override`, with
+    // where `override` is written.
+    var overrideNames: List<String> = []
+    var overrideTokens: List<Int> = []
     // Counts the temporaries of a generated `compare`.
     internal var temporaries: Int = 0
 
@@ -1499,6 +1503,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let node = adt.node
         let def = program.adts[id]
         let kind = def.kind
+        overrideNames = []
+        overrideTokens = []
         self.note(file, tree, node, ON_ADT, id, 0, "Type")
         let modifiers = tree.child(node, Kind.MODIFIERS)
         if modifiers >= 0 and kind == AdtKind.Class and tree.token(modifiers, Kind.OPEN_KW) >= 0 {
@@ -1645,7 +1651,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                                 } else {
                                     ok = false
                                 }
-                            } else if k != Kind.OVERRIDE_KW and k != Kind.UNSAFE_KW {
+                            } else if k == Kind.OVERRIDE_KW {
+                                if not overrideNames.contains(name) {
+                                    overrideNames.add(name)
+                                    overrideTokens.add(t)
+                                }
+                            } else if k != Kind.UNSAFE_KW {
                                 ok = false
                             }
                         }
@@ -1692,6 +1703,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     let mods = tree.child(m, Kind.MODIFIERS)
                     if mods >= 0 and tree.token(mods, Kind.OPEN_KW) >= 0 {
                         opened.add(name)
+                    }
+                    let marked = if mods >= 0 then tree.token(mods, Kind.OVERRIDE_KW) else -1
+                    if marked >= 0 and not overrideNames.contains(name) {
+                        overrideNames.add(name)
+                        overrideTokens.add(marked)
                     }
                     if mods >= 0 and hasOtherToken3(tree, mods, Kind.OVERRIDE_KW, Kind.OPEN_KW, Kind.STATIC_KW) {
                         continue
@@ -1812,13 +1828,29 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 names[name] = m
                 continue
             }
+            let pname = program.adts[parent].name
             let pair = (m.kind == METHOD and own.kind == METHOD) or (m.kind == GETTER and own.kind == GETTER)
-            if not pair {
+            if m.kind == FIELD {
+                memberProblem(id, own, name, "`$name` is a field of `$pname` already")
                 continue
             }
+            if not pair {
+                let what = if m.kind == GETTER then "property" else "method"
+                memberProblem(id, own, name, "`$name` is a $what of `$pname`, and here it is not")
+                continue
+            }
+            let marked = overrideNames.contains(name)
             replaced.add(name)
             if not replaceable(parent, m.id) {
+                if marked {
+                    overrideProblem(id, name, "`$pname.$name` is not open, so it cannot be replaced")
+                } else {
+                    memberProblem(id, own, name, "`$pname.$name` is not open, so it cannot be replaced")
+                }
                 continue
+            }
+            if not marked {
+                memberProblem(id, own, name, "`$name` replaces `$pname.$name`")
             }
             sameSignature(own.id, m.id, def.parent ?? ERROR)
             program.overrides[own.id] = m.id
@@ -1826,6 +1858,61 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 program.virtuals[own.id] = true
             }
         }
+    }
+
+    // `override` on a member that replaces nothing.
+    fun nothingToOverride(id: Int, replacedDefaults: List<String>, impls: List<Impl>) {
+        var i = 0
+        while i < overrideNames.count {
+            let name = overrideNames[i]
+            var implemented = false
+            for imp in impls {
+                for m in program.traits[imp.traitRef.id].members {
+                    implemented = implemented or m.name == name
+                }
+            }
+            if not replaced.contains(name) and not replacedDefaults.contains(name) and not implemented {
+                overrideProblem(id, name, "`$name` is marked `override`, and no trait of `${program.adts[id].name}` gives it a default")
+            }
+            i += 1
+        }
+    }
+
+    // A problem at the name of a member of the type `id`.
+    fun memberProblem(id: Int, m: Member, name: String, message: String) {
+        if m.kind == METHOD or m.kind == GETTER or m.kind == STATIC {
+            let spot = funcSpots[m.id]
+            if spot != null {
+                let at = spot.tree.child(spot.node, Kind.NAME)
+                problem(spot.file, spot.tree, if at >= 0 then at else spot.node, message)
+                return
+            }
+        }
+        let a = adtSpot(id) ?? return
+        problem(a.file, a.tree, a.node, message)
+    }
+
+    // A problem at the `override` written on `name`.
+    fun overrideProblem(id: Int, name: String, message: String) {
+        let a = adtSpot(id) ?? return
+        var i = 0
+        while i < overrideNames.count {
+            if overrideNames[i] == name {
+                problem(a.file, a.tree, overrideTokens[i], message)
+                return
+            }
+            i += 1
+        }
+    }
+
+    // Where the type `id` is declared.
+    fun adtSpot(id: Int): AdtSyntax? {
+        for a in syntax {
+            if a.id == id {
+                return a
+            }
+        }
+        return null
     }
 
     // An override without a written result takes the result of what it
@@ -2004,6 +2091,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let inherited = inheritedImpls(id, names)
         let parents = tree.child(adt.node, Kind.PARENTS)
         if parents < 0 {
+            nothingToOverride(id, [], [])
             return inherited
         }
         let def = program.adts[id]
@@ -2013,6 +2101,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var impls: List<Impl> = []
         // Defaults taken from a trait, by name.
         var defaults: List<String> = []
+        var defaultFrom: List<String> = []
+        // Names that replace a trait's default.
+        var replacedDefaults: List<String> = []
         let backing = backingParent(adt)
         // The entries listed, then the traits they extend.
         var listed: List<Int> = []
@@ -2023,9 +2114,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
         }
         var next = 0
+        var impliedAt: List<Int> = []
         while next < listed.count + implied.count {
             var tr = TraitRef(-1, [])
+            var at = -1
             if next >= listed.count {
+                at = impliedAt[next - listed.count]
                 tr = implied[next - listed.count]
                 next += 1
                 var has = false
@@ -2041,10 +2135,25 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             } else {
                 let parent = listed[next]
                 next += 1
-                if parent == backing or parent == superclass or superclassEntry(file, tree, parent) >= 0 {
+                if parent == backing or parent == superclass {
                     continue
                 }
-                if tree.child(parent, Kind.DELEGATE) >= 0 or tree.child(parent, Kind.ARG_LIST) >= 0 {
+                let entry = superclassEntry(file, tree, parent)
+                if entry >= 0 and superclass < 0 {
+                    continue
+                }
+                if entry >= 0 {
+                    problem(file, tree, parent, "`${def.name}` already has a superclass, and a class has at most one")
+                    continue
+                }
+                let delegate = tree.child(parent, Kind.DELEGATE)
+                if delegate >= 0 {
+                    problem(file, tree, delegate, "delegation with `by` is not compiled yet")
+                    continue
+                }
+                let fieldArgs = tree.child(parent, Kind.ARG_LIST)
+                if fieldArgs >= 0 {
+                    problem(file, tree, fieldArgs, "a trait with fields is not compiled yet")
                     continue
                 }
                 let named = typeNode(tree, parent)
@@ -2052,6 +2161,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     continue
                 }
                 tr = self.traitRef(file, tree, named, id) ?? continue
+                at = named
             }
             let t = program.traits[tr.id]
             // An operator trait may be implemented again with another
@@ -2072,11 +2182,18 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             for i in inherited {
                 through = through or i.traitRef.id == tr.id
             }
-            if same or through {
+            if same {
+                problem(file, tree, at, "`${t.name}` is listed twice")
+                continue
+            }
+            if through {
+                problem(file, tree, at, "`${def.name}` implements `${t.name}` through its superclass already")
                 continue
             }
             var funcs: List<Int> = []
+            var missing: List<String> = []
             for member in t.members {
+                let what = if member.getter then "property" else "method"
                 let mine = own[member.name]
                 if isOperator and not member.getter {
                     var chosen = -1
@@ -2099,6 +2216,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         continue
                     }
                     if again {
+                        let r = rhs
+                        let shown = if r != null then program.types.show(r, program.names()) else ""
+                        problem(file, tree, at, "`${def.name}` has no `${member.name}` taking `$shown` for this `${t.name}`")
                         funcs.add(member.func)
                         continue
                     }
@@ -2118,11 +2238,23 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         getter.known = field.ty.kind != TypeKind.Error
                         imp = addFunc(getter)
                     } else {
+                        problem(file, tree, at, "`${t.name}` needs `${member.name}` to be a $what, and in `${def.name}` it is not")
                         funcs.add(member.func)
                         continue
                     }
                 }
                 if imp >= 0 {
+                    let marked = overrideNames.contains(member.name)
+                    if member.required {
+                        if marked {
+                            overrideProblem(id, member.name, "`${member.name}` is required by `${t.name}`, so it is implemented, not replaced")
+                        }
+                    } else {
+                        replacedDefaults.add(member.name)
+                        if not marked and not (mine != null and mine.kind == FIELD) {
+                            memberProblem(id, Member(METHOD, imp), member.name, "`${member.name}` replaces the default $what from `${t.name}`")
+                        }
+                    }
                     // A method without a written result takes the trait's.
                     let f = program.funcs[imp]
                     let theirs = program.funcs[member.func]
@@ -2131,23 +2263,44 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                         f.known = true
                     }
                     funcs.add(imp)
+                } else if member.required {
+                    missing.add(member.name)
+                    funcs.add(member.func)
                 } else {
-                    if not member.required and not defaults.contains(member.name) {
+                    if defaults.contains(member.name) {
+                        var k = 0
+                        while defaults[k] != member.name {
+                            k += 1
+                        }
+                        let a = tree.child(adt.node, Kind.NAME)
+                        problem(file, tree, if a >= 0 then a else adt.node, "both `${defaultFrom[k]}` and `${t.name}` give `${def.name}` a default `${member.name}`")
+                    } else {
                         defaults.add(member.name)
+                        defaultFrom.add(t.name)
                         names[member.name] = Member(if member.getter then GETTER else METHOD, member.func)
                     }
                     funcs.add(member.func)
                 }
             }
+            if missing.count > 0 {
+                var list: List<String> = []
+                for m in missing {
+                    list.add("`$m`")
+                }
+                let s = if missing.count == 1 then "" else "s"
+                problem(file, tree, at, "`${def.name}` does not implement the member$s ${list.join(", ")} that `${t.name}` requires")
+            }
             var first = true
             for s in withSupers(tr, me) {
                 if not first {
                     implied.add(s)
+                    impliedAt.add(at)
                 }
                 first = false
             }
             impls.add(Impl(tr, funcs))
         }
+        nothingToOverride(id, replacedDefaults, impls)
         var all = inherited
         for i in impls {
             all.add(i)
