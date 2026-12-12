@@ -190,6 +190,9 @@ enum Command {
     /// Print what the first pass of checking collects from a file.
     #[command(hide = true)]
     Declarations { file: PathBuf },
+    /// Print the functions the first pass of checking collects from a file.
+    #[command(hide = true)]
+    Signatures { file: PathBuf },
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
@@ -393,6 +396,14 @@ fn command(cli: Cli) -> ExitCode {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {
                 print!("{}", dovy_hir::declarations(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
+        Command::Signatures { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::signatures(&[dovy_syntax::parse(&text)]));
                 ExitCode::SUCCESS
             })
             .map_err(Failure::from)

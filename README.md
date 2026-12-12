@@ -432,7 +432,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 2. Services | 3 to 5 days | 🔄 96% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
 | 3. Tools and plugins | 1 to 2 days | 🔄 97% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
 | 4. Database proof of concept: Dovy-DB | 2 to 3 weeks | 🔄 98% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
-| 5. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 12% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
+| 5. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 14% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
 | 6. AI proof of concept: Dovy-AI | 2 to 4 weeks | 🔄 21% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 7. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
 | 8. Usable 0.x | 2 to 4 weeks | ⬜ 0% | WebAssembly, embedded targets, package registry, Rust and JavaScript interop, stable APIs, outside users |
