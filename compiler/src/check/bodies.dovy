@@ -21,10 +21,12 @@ pub fun bodies(files: List<Tree>): String {
     ck.start()
     let dumper = Dumper(cx.program, ck.names)
     var out = StringBuilder()
+    // Every body, in order, as the compiler written in Rust checks them:
+    // the expansions they ask for are numbered in that order.
+    let declared = cx.program.funcs.count
     var f = 0
-    while f < cx.program.funcs.count {
-        let src = cx.source(f)
-        if src.kind != 0 and src.file == 0 {
+    while f < declared {
+        if cx.source(f).kind != 0 {
             ck.ensure(f)
         }
         f += 1
@@ -35,7 +37,7 @@ pub fun bodies(files: List<Tree>): String {
         let def = cx.program.funcs[f]
         let why = ck.unported[f]
         if src.file == 0 and why != null {
-            out.append("fun $f ${def.name}: unported ($why)\n")
+            out.append("fun ${if isExpansionName(def.name) then "x" else "$f"} ${def.name}: unported ($why)\n")
         } else if src.file == 0 {
             let body = ck.bodies[f]
             if body != null {

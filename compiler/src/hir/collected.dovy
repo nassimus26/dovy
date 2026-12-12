@@ -29,6 +29,9 @@ pub const SOURCE_GENERATED: Int = 5
 pub const SOURCE_LAZY: Int = 6
 // The getter `NAME` of `lazy let NAME = ...`: `node` is its name.
 pub const SOURCE_LAZY_GETTER: Int = 7
+// A property that reads a field, implementing a trait's property: `node`
+// is the field's index.
+pub const SOURCE_FIELD_GETTER: Int = 8
 
 pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
 
@@ -188,6 +191,28 @@ pub class Collected(c: Collector) {
                 }
                 f += 1
             }
+        }
+        fieldGetters()
+    }
+
+    // The properties that read a field, implementing a trait's property.
+    fun fieldGetters() {
+        let funcs = c.program.funcs
+        var f = 0
+        while f < funcs.count {
+            let def = funcs[f]
+            if sources[f].kind == SOURCE_NONE and def.kind == FuncKind.Method and def.owner >= 0 and def.params.count == 0 {
+                let adt = c.program.adts[def.owner]
+                var i = 0
+                while i < adt.fields.count {
+                    if def.name == "${adt.name}.${adt.fields[i].name}" {
+                        sources[f] = FuncSource(SOURCE_FIELD_GETTER, fileOfAdt(def.owner), c.files[fileOfAdt(def.owner)], i)
+                        break
+                    }
+                    i += 1
+                }
+            }
+            f += 1
         }
     }
 
@@ -450,6 +475,35 @@ pub class Collected(c: Collector) {
 
     // Whether `file` is the prelude.
     pub fun isPrelude(file: Int): Bool = c.isPrelude(file)
+
+    // The package of `file`, by its number.
+    pub fun pkgOf(file: Int): Int = c.pkgs.pkgOf(file)
+
+    // The package `adt` is declared in.
+    pub fun adtPkg(adt: Int): Int = c.pkgs.pkgOf(fileOfAdt(adt))
+
+    // The name of the package numbered `pkg`, empty for a file alone.
+    pub fun pkgName(pkg: Int): String = c.pkgs.names[pkg]
+
+    // The prelude's package.
+    pub fun preludePkg(): Int = c.pkgs.prelude
+
+    // Whether `adt` derives a format, such as `@Json`, which reads every
+    // field.
+    pub fun derivesFormat(adt: Int): Bool {
+        for d in c.deriveFormats {
+            if d.adt == adt {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The source of a function the checker adds, such as an expansion.
+    pub fun addSource(src: FuncSource) {
+        source(0)
+        sources.add(src)
+    }
 
     // Whether the built-in annotation `name` is written on the type `adt`.
     pub fun adtHas(adt: Int, name: String): Bool = c.hasBuiltin(ON_ADT, adt, 0, name)
