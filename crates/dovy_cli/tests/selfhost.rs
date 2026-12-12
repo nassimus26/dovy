@@ -317,3 +317,17 @@ fn the_dovy_parser_recovers_as_the_rust_parser_does() {
         panic!("the parsers differ (files kept in {}):\n{}", kept.display(), failures.join("\n"));
     }
 }
+
+/// The tests the compiler written in Dovy has of its own (`*_test.dovy`).
+#[test]
+fn the_dovy_compiler_passes_its_own_tests() {
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("test")
+        .current_dir(root().join("compiler"))
+        .output()
+        .expect("runs dovy");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("test result: ok"), "{stdout}\n{stderr}");
+}
