@@ -1735,6 +1735,62 @@ pub fn declarations(files: &[Parse]) -> String {
     out
 }
 
+/// The functions the first pass collects from a package of `files`, as
+/// text, in the order they are numbered: what each is (a function, a
+/// method, a constructor, a trait member), its name, the type parameters
+/// in its scope, its parameters and its result. Like [`declarations`],
+/// for the compiler written in Dovy to print the same.
+pub fn signatures(files: &[Parse]) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let cx = collect::collect_with(&all, &layout, TyTable::default());
+    let hir = &cx.hir;
+    let mut out = String::new();
+    for (i, f) in hir.funcs.iter().enumerate() {
+        let kind = match f.kind {
+            FuncKind::Free => "fun".to_string(),
+            FuncKind::Method { mutates: true, .. } => "mut method".to_string(),
+            FuncKind::Method { .. } => "method".to_string(),
+            FuncKind::Static { .. } => "static".to_string(),
+            FuncKind::Ctor { .. } => "ctor".to_string(),
+            FuncKind::Trait { index, .. } => format!("member {index}"),
+            FuncKind::Extension { recv, getter } => {
+                format!("{} on {}", if getter { "get" } else { "extension" }, hir.show(recv))
+            }
+        };
+        let generics: Vec<String> = f
+            .generics
+            .iter()
+            .map(|p| {
+                let p = &hir.params[p.0 as usize];
+                if p.size { format!("{}: Int", p.name) } else { p.name.clone() }
+            })
+            .collect();
+        let generics = if generics.is_empty() { String::new() } else { format!("<{}>", generics.join(", ")) };
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| {
+                let how = if p.inout {
+                    "inout "
+                } else if p.lazy {
+                    "lazy "
+                } else {
+                    ""
+                };
+                let more = if p.variadic { "..." } else { "" };
+                let default = if p.default.is_some() { " = default" } else { "" };
+                format!("{how}{}: {}{more}{default}", p.name, hir.show(p.ty))
+            })
+            .collect();
+        let _ = writeln!(out, "{i} {kind} {}{generics}({}): {}", f.name, params.join(", "), hir.show(f.ret));
+    }
+    out
+}
+
 /// Where each file of a check belongs: its package, and its project.
 pub(crate) struct Layout<'a> {
     pub packages: &'a [&'a str],
