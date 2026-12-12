@@ -155,7 +155,7 @@ extend Collector {
             let t = resolveType(file, tree, inner, selfAdt)
             afterAny = false
             if t.kind != TypeKind.Error and program.types.dynOf(t) == null {
-                problem(file, tree, node, "`any` is written before a trait")
+                problem(file, tree, node, "`any` is written before a trait, and `${program.types.show(t, program.names())}` is not one")
                 return ERROR
             }
             return t
@@ -306,6 +306,7 @@ extend Collector {
             }
             afterAny = false
             let tr = traitRef(file, tree, node, selfAdt) ?? return ERROR
+            pendingDyn.add(PendingDyn(tr.id, file, tree, node))
             return program.types.dynamic(tr)
         }
         if found.kind != ADT {
@@ -740,3 +741,37 @@ extend Collector {
         return program.adts[adt].kind != AdtKind.Class
     }
 }
+
+// A trait whose members all work through a method table can be used as a
+// type: none takes or gives `Self` other than as the receiver, and none
+// has type parameters of its own.
+internal fun Collector.checkDyn() {
+    let all = pendingDyn
+    pendingDyn = []
+    for p in all {
+        let def = program.traits[p.traitId]
+        let outer = def.generics.count + 1
+        var why = ""
+        for m in def.members {
+            let f = program.funcs[m.func]
+            if f.generics.count > outer {
+                why = "its member `${m.name}` has type parameters of its own"
+                break
+            }
+            var says = self.mentions(f.ret, def.selfParam)
+            for q in f.params {
+                if self.mentions(q.ty, def.selfParam) {
+                    says = true
+                }
+            }
+            if says {
+                why = "its member `${m.name}` takes or gives `Self`"
+                break
+            }
+        }
+        if why != "" {
+            problem(p.file, p.tree, p.node, "`${def.name}` cannot be used as a type: $why")
+        }
+    }
+}
+

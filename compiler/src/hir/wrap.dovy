@@ -31,6 +31,7 @@ internal value Shape(file: Int, method: Int, name: String, qualified: String, pa
 internal class Wrapped(internal func: Int) {
     internal var applies: List<Int> = []
     internal var uses: List<AnnotationUse> = []
+    internal var spots: List<Spot> = []
 }
 
 // Whether a byte belongs to a word: a letter, a digit, `_`, or part of a
@@ -405,18 +406,18 @@ extend Collector {
 
     // What a function looks like to generated code; null when an
     // annotation cannot act on it, reported.
-    fun shape(f: Int, wrap: Bool): Shape? {
+    fun shape(f: Int, wrap: Bool, at: Spot): Shape? {
         let def = program.funcs[f]
         let spot = funcSpots[f]
         if spot == null {
-            noteAt(f, "an annotation that acts on a function the compiler wrote is not compiled yet")
+            problem(at.file, at.tree, at.node, "an annotation that acts on a function the compiler wrote is not compiled yet")
             return null
         }
         let tree = spot.tree
         let node = spot.node
         var method = -1
         if tree.child(node, Kind.RECEIVER) >= 0 or def.kind == FuncKind.Extension {
-            problem(spot.file, tree, node, "an annotation that acts on an extension is not compiled yet")
+            problem(at.file, at.tree, at.node, "an annotation that acts on an extension is not compiled yet")
             return null
         }
         if def.kind == FuncKind.Free {
@@ -424,23 +425,23 @@ extend Collector {
         } else if def.kind == FuncKind.Method and wrap {
             method = def.owner
         } else if def.kind == FuncKind.MutMethod {
-            problem(spot.file, tree, node, "an annotation that acts on a `mut fun` is not compiled yet")
+            problem(at.file, at.tree, at.node, "an annotation that acts on a `mut fun` is not compiled yet")
             return null
         } else if def.kind == FuncKind.Method {
-            problem(spot.file, tree, node, "an annotation that registers a method is not compiled yet")
+            problem(at.file, at.tree, at.node, "an annotation that registers a method is not compiled yet")
             return null
         } else {
-            problem(spot.file, tree, node, "an annotation that acts on a static function or a trait member is not compiled yet")
+            problem(at.file, at.tree, at.node, "an annotation that acts on a static function or a trait member is not compiled yet")
             return null
         }
         if def.generics.count > 0 {
             let what = if method >= 0 then "a method of a generic type" else "a generic function"
-            problem(spot.file, tree, node, "an annotation that acts on $what is not compiled yet")
+            problem(at.file, at.tree, at.node, "an annotation that acts on $what is not compiled yet")
             return null
         }
         for p in def.params {
             if p.isInout or p.isLazy or p.variadic {
-                problem(spot.file, tree, node, "an annotation that acts on a function with `inout`, `lazy` or `...` parameters is not compiled yet")
+                problem(at.file, at.tree, at.node, "an annotation that acts on a function with `inout`, `lazy` or `...` parameters is not compiled yet")
                 return null
             }
         }
@@ -467,7 +468,7 @@ extend Collector {
         if retType >= 0 {
             ret = tree.textOf(retType)
         } else if wrap and not def.known {
-            problem(spot.file, tree, node, "`${def.name}` is wrapped by an annotation, so its result type is written")
+            problem(at.file, at.tree, at.node, "`${def.name}` is wrapped by an annotation, so its result type is written")
             return null
         }
         let name = lastPart(def.name)
@@ -499,7 +500,9 @@ extend Collector {
         }
         let uses = program.annotations
         var wrapped: List<Wrapped> = []
+        var at = -1
         for u in uses {
+            at += 1
             if u.on != ON_FUNC {
                 continue
             }
@@ -520,6 +523,7 @@ extend Collector {
                 if w.func == u.id {
                     w.applies.add(k)
                     w.uses.add(u)
+                    w.spots.add(useSpots[at])
                     found = true
                 }
             }
@@ -527,6 +531,7 @@ extend Collector {
                 let w = Wrapped(u.id)
                 w.applies.add(k)
                 w.uses.add(u)
+                w.spots.add(useSpots[at])
                 wrapped.add(w)
             }
         }
@@ -551,7 +556,7 @@ extend Collector {
 
     fun wrapFunction(w: Wrapped) {
         let f = w.func
-        let found = shape(f, true)
+        let found = shape(f, true, w.spots[0])
         if found == null {
             return
         }
@@ -700,7 +705,7 @@ extend Collector {
             }
             let a = applies[found]
             let f = u.id
-            let shaped = shape(f, false)
+            let shaped = shape(f, false, useSpots[n - 1])
             if shaped == null {
                 continue
             }

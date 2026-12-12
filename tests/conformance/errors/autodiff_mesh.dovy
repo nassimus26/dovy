@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What compiled derivatives through a mesh refuse (chapters 27.8 and
+// 29.10): an operation not followed by `.must()`, one inside a branch, an
+// operation that is not differentiated, and a mesh value as the result.
+import cluster.{Mesh, ShardedTensor, PerDevice, must}
+import tensor.{Tensor}
+
+@Differentiable
+fun unwrapped(s: ShardedTensor): f32 = s.sum().ok() ?? f32(0)
+
+@Differentiable
+fun branched(s: ShardedTensor, c: f32): f32 = if c > f32(0) { s.sum().must() } else { c }
+
+@Differentiable
+fun summed(p: PerDevice): f32 = p.summed().must().sum().item()
+
+@Differentiable
+fun kept(mesh: Mesh, x: Tensor<f32>): ShardedTensor = mesh.shard(x).must()
+
+fun main() {}

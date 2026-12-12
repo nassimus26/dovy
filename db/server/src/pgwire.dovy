@@ -582,6 +582,23 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         }
         var failed = false
         for piece in pieces {
+            let sub = subscribeCommand(piece)
+            if sub != null {
+                match sub {
+                    Ok(c) -> {
+                        if not subscribe(c) {
+                            failed = true
+                            break
+                        }
+                        continue
+                    }
+                    Err(e) -> {
+                        fail(e)
+                        failed = true
+                        break
+                    }
+                }
+            }
             let notice = noticeCommand(piece)
             if notice != null {
                 match notice {
@@ -637,6 +654,107 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         }
         settle(failed)
         ready()
+    }
+
+    // `SUBSCRIBE`: a live query streamed as `COPY` data, its snapshot's
+    // rows then each change, one line per row: the commit token, +1 or
+    // -1, and the row's columns in text. A changed row is its old values
+    // taken out and its new ones put in. It runs until an error, the
+    // client going away, or with `UP TO n` the first change at token n or
+    // later (the snapshot is always sent); false unless it ended well.
+    internal fun subscribe(c: SubscribeCommand): Bool {
+        if session.status != "I" {
+            fail(SqlError("SUBSCRIBE cannot run inside a transaction block", "25001"))
+            return false
+        }
+        let live = match session.live(c.query) {
+            Ok(v) -> v
+            Err(e) -> {
+                fail(e)
+                return false
+            }
+        }
+        let width = live.columns.count + 2
+        let head = ByteBuffer()
+        head.add(u8(0))
+        head.addU16(width, true)
+        for _ in 0..<width {
+            head.addU16(0, true)
+        }
+        wire.send(72, head.toBytes())
+        var rows = Map<Int, List<Datum>>()
+        var sent = 0
+        var ok = wire.flush()
+        while ok {
+            let r = live.next() ?? break
+            let e = match r {
+                Ok(v) -> v
+                Err(err) -> {
+                    live.close()
+                    fail(SqlError(err.message, err.sqlState))
+                    return false
+                }
+            }
+            let token = match e {
+                LiveEvent.Snapshot(_, t) | LiveEvent.Added(_, t) | LiveEvent.Changed(_, t) | LiveEvent.Removed(_, t) -> t
+            }
+            let bound = c.upTo
+            if bound != null and token >= bound and sent > 0 {
+                break
+            }
+            match e {
+                LiveEvent.Snapshot(all, t) -> {
+                    for row in all {
+                        rows[row.id] = row.values
+                        copyLine(t, 1, row.values)
+                    }
+                }
+                LiveEvent.Added(row, t) -> {
+                    rows[row.id] = row.values
+                    copyLine(t, 1, row.values)
+                }
+                LiveEvent.Changed(row, t) -> {
+                    let old = rows[row.id]
+                    if old != null {
+                        copyLine(t, -1, old)
+                    }
+                    rows[row.id] = row.values
+                    copyLine(t, 1, row.values)
+                }
+                LiveEvent.Removed(id, t) -> {
+                    let old = rows.remove(id)
+                    if old != null {
+                        copyLine(t, -1, old)
+                    }
+                }
+            }
+            sent += 1
+            ok = wire.flush()
+            // Every change after the snapshot comes at a later token.
+            match e {
+                LiveEvent.Snapshot(_, t) -> {
+                    if bound != null and t + 1 >= bound {
+                        break
+                    }
+                }
+                else -> {}
+            }
+        }
+        live.close()
+        if not ok {
+            return false
+        }
+        wire.send(99, Bytes.empty())
+        complete("SUBSCRIBE")
+        return true
+    }
+
+    internal fun copyLine(token: Int, diff: Int, values: List<Datum>) {
+        var line = "$token\t$diff"
+        for v in values {
+            line = line + "\t" + copyText(v)
+        }
+        wire.send(100, "$line\n".bytes())
     }
 
     // `LISTEN`, `UNLISTEN` or `NOTIFY`: a notification sent inside a
@@ -1199,4 +1317,93 @@ internal fun noticeCommand(text: String): Result<NoticeCommand, SqlError>? {
     }
     let payload = literal.drop(1).take(literal.charCount() - 2).replace("''", "'")
     return Ok(NoticeCommand(verb, channel, payload))
+}
+
+// ------------------------------------------------------------ SUBSCRIBE
+
+// A value in `COPY`'s text format: `\N` for null, and backslashes, tabs
+// and line breaks escaped.
+internal fun copyText(d: Datum): String = match d {
+    Datum.Null -> "\\N"
+    else -> textOf(d).replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+}
+
+internal value SubscribeCommand(internal query: String, internal upTo: Int? = null)
+
+// `SUBSCRIBE [TO] (select ...) [UP TO token]`, `SUBSCRIBE [TO] table [UP
+// TO token]`, or either inside `COPY (...) TO STDOUT`; null for any other
+// statement.
+internal fun subscribeCommand(text: String): Result<SubscribeCommand, SqlError>? {
+    var t = text.trim()
+    let lower = t.lower()
+    if lower.startsWith("copy") {
+        let inner = t.drop(4).trim()
+        if not inner.startsWith("(") {
+            return null
+        }
+        let close = matchingParen(inner) ?? return null
+        let body = inner.drop(1).take(close - 1).trim()
+        if not body.lower().startsWith("subscribe") {
+            return null
+        }
+        let tail = inner.drop(close + 1).trim().lower().split(" ").filter { it != "" }
+        if tail != ["to", "stdout"] {
+            return Err(SqlError("COPY of a SUBSCRIBE goes TO STDOUT", "0A000"))
+        }
+        t = body
+    } else if not lower.startsWith("subscribe") {
+        return null
+    }
+    var rest = t.drop(9).trim()
+    if rest.lower().startsWith("to ") or rest.lower().startsWith("to(") {
+        rest = rest.drop(2).trim()
+    }
+    var query = ""
+    if rest.startsWith("(") {
+        let close = matchingParen(rest) ?? return Err(SqlError("a SUBSCRIBE query is closed by `)`", "42601"))
+        query = rest.drop(1).take(close - 1).trim()
+        rest = rest.drop(close + 1).trim()
+    } else {
+        let words = rest.split(" ").filter { it != "" }
+        if words.isEmpty {
+            return Err(SqlError("SUBSCRIBE needs a query or a table", "42601"))
+        }
+        query = "select * from ${words[0]}"
+        rest = rest.drop(words[0].charCount()).trim()
+    }
+    if rest == "" {
+        return Ok(SubscribeCommand(query))
+    }
+    let words = rest.lower().split(" ").filter { it != "" }
+    if words.count == 3 and words[0] == "up" and words[1] == "to" {
+        let n = words[2].toInt() ?? return Err(SqlError("UP TO takes a commit token", "22023"))
+        return Ok(SubscribeCommand(query, n))
+    }
+    return Err(SqlError("syntax error at or near \"${words[0]}\"", "42601"))
+}
+
+// Where the `(` that starts `text` is closed, outside quotes; in chars.
+internal fun matchingParen(text: String): Int? {
+    var depth = 0
+    var quote = ""
+    var i = 0
+    for ch in text.chars() {
+        let c = "$ch"
+        if quote != "" {
+            if c == quote {
+                quote = ""
+            }
+        } else if c == "'" or c == "\"" {
+            quote = c
+        } else if c == "(" {
+            depth += 1
+        } else if c == ")" {
+            depth -= 1
+            if depth == 0 {
+                return i
+            }
+        }
+        i += 1
+    }
+    return null
 }

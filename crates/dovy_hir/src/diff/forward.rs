@@ -27,17 +27,20 @@ struct Dual {
     v: String,
     d: Option<String>,
     tensor: bool,
+    /// A tensor on a mesh (29.10), whose tangent is one too.
+    mesh: bool,
 }
 
 impl Dual {
     fn constant(v: String, tensor: bool) -> Dual {
-        Dual { v, d: None, tensor }
+        Dual { v, d: None, tensor, mesh: false }
     }
 
     /// The tangent, a zero of the value's shape when there is none.
     fn tangent(&self) -> String {
         match &self.d {
             Some(d) => d.clone(),
+            None if self.mesh => format!("{}.zerosLike().must()", self.v),
             None if self.tensor => format!("{}.zerosLike()", self.v),
             None => "0.0".into(),
         }
@@ -55,6 +58,8 @@ struct Fwd<'a> {
     /// with them whatever their first value.
     mutable: HashSet<String>,
     next: usize,
+    /// The `Mesh` parameters.
+    mesh_params: HashSet<String>,
 }
 
 fn tangent_name(name: &str) -> String {
@@ -76,7 +81,7 @@ impl Fwd<'_> {
             self.out.push(format!("let {dt} = {d}"));
             dt
         });
-        Dual { v: t, d, tensor }
+        Dual { v: t, d, tensor, mesh: false }
     }
 
     fn statement(&mut self, st: &SyntaxNode) -> Result<Option<Dual>, Fail> {
@@ -94,14 +99,14 @@ impl Fwd<'_> {
                     self.out.push(format!("var {name} = {}", x.v));
                     self.out.push(format!("var {dn} = {}", x.tangent()));
                     self.mutable.insert(name.clone());
-                    self.locals.insert(name.clone(), Dual { v: name, d: Some(dn), tensor: x.tensor });
+                    self.locals.insert(name.clone(), Dual { v: name, d: Some(dn), tensor: x.tensor, mesh: x.mesh });
                 } else {
                     self.out.push(format!("let {name} = {}", x.v));
                     let d = x.d.map(|d| {
                         self.out.push(format!("let {dn} = {d}"));
                         dn
                     });
-                    self.locals.insert(name.clone(), Dual { v: name, d, tensor: x.tensor });
+                    self.locals.insert(name.clone(), Dual { v: name, d, tensor: x.tensor, mesh: x.mesh });
                 }
                 Ok(None)
             }
@@ -315,7 +320,7 @@ impl Fwd<'_> {
             self.out.push(format!("let {dr} = {d}"));
             dr
         });
-        Ok(Dual { v: r, d, tensor })
+        Ok(Dual { v: r, d, tensor, mesh: false })
     }
 
     /// Positional arguments as text: constants, or values computed before.
@@ -350,7 +355,16 @@ impl Fwd<'_> {
     }
 
     fn method(&mut self, recv: &SyntaxNode, name: &str, args: &[SyntaxNode], at: TextRange) -> Result<Dual, Fail> {
+        if name == "must" && args.is_empty() {
+            return self.mesh_op(recv, at);
+        }
+        if recv.kind() == SyntaxKind::PATH_EXPR && self.mesh_params.contains(recv.text().to_string().trim()) {
+            return Err((at, format!("`.{name}()` on a mesh is written `.{name}(...).must()` here")));
+        }
         let a = self.expr(recv)?;
+        if a.mesh {
+            return Err((at, format!("`.{name}()` on a mesh is written `.{name}(...).must()` here")));
+        }
         if !a.tensor {
             return Err((at, format!("`.{name}()` of a scalar is not differentiated")));
         }
@@ -369,6 +383,20 @@ impl Fwd<'_> {
                 .then(|| format!("{}.concatenated({}, {along})", a.tangent(), b.tangent()));
             return Ok(self.bind(format!("{}.concatenated({}, {along})", a.v, b.v), d, true));
         }
+        if matches!(name, "rowsAdded" | "rowsReplaced" | "placedAt" | "replacedAt") {
+            // Linear in both the tensor written into and what is written.
+            let (Some(index), Some(second)) = (args.first(), args.get(1).and_then(|x| x.children().last())) else {
+                return Err((at, format!("`.{name}()` takes two arguments")));
+            };
+            let index = self.plain(std::slice::from_ref(index))?.remove(0);
+            let b = self.expr(&second)?;
+            if b.tensor != name.starts_with("rows") || args.len() != 2 {
+                return Err((at, format!("`.{name}()` writes rows of a tensor or one scalar at an index")));
+            }
+            let d =
+                (a.d.is_some() || b.d.is_some()).then(|| format!("{}.{name}({index}, {})", a.tangent(), b.tangent()));
+            return Ok(self.bind(format!("{}.{name}({index}, {})", a.v, b.v), d, true));
+        }
         let list = self.plain(args)?.join(", ");
         let value = format!("{}.{name}({list})", a.v);
         let r = self.fresh();
@@ -377,7 +405,7 @@ impl Fwd<'_> {
         let Some(da) = a.d.clone() else { return Ok(Dual::constant(r, tensor)) };
         let d = match name {
             "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" | "row" | "rows"
-            | "at" | "picked" => {
+            | "at" | "picked" | "addedRows" | "placedPicks" => {
                 format!("{da}.{name}({list})")
             }
             "exp" => format!("{da} * {r}"),
@@ -394,14 +422,133 @@ impl Fwd<'_> {
                     at,
                     format!(
                         "`.{name}()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, \
-                         tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at and picked are)"
+                         tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, \
+                         rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)"
                     ),
                 ));
             }
         };
         let dr = tangent_name(&r);
         self.out.push(format!("let {dr} = {d}"));
-        Ok(Dual { v: r, d: Some(dr), tensor })
+        Ok(Dual { v: r, d: Some(dr), tensor, mesh: false })
+    }
+
+    /// An operation on a mesh, `x.op(...).must()`: every one is linear in
+    /// its tangents or has the slope of its element-wise function, so the
+    /// tangent is the same operation, run on the mesh beside the value.
+    fn mesh_op(&mut self, call: &SyntaxNode, at: TextRange) -> Result<Dual, Fail> {
+        use SyntaxKind::*;
+        let wrong = || Err((at, "`.must()` in a @Differentiable function follows an operation on a mesh".to_string()));
+        if call.kind() != CALL_EXPR {
+            return wrong();
+        }
+        let Some(callee) = call.children().next().filter(|c| c.kind() == FIELD_EXPR) else { return wrong() };
+        let (Some(recv), Some(name)) =
+            (callee.children().next(), callee.children().find(|c| c.kind() == NAME_REF).map(|n| n.text().to_string()))
+        else {
+            return wrong();
+        };
+        let name = name.trim().to_string();
+        let args: Vec<SyntaxNode> = call
+            .children()
+            .filter(|c| c.kind() == ARG_LIST)
+            .flat_map(|l| l.children().filter(|a| a.kind() == ARG).collect::<Vec<_>>())
+            .collect();
+        let recv_text = recv.text().to_string().trim().to_string();
+        let mesh = |v: String, d: Option<String>| (v, d, true, true);
+        let (value, d, tensor, on_mesh) = if recv.kind() == PATH_EXPR && self.mesh_params.contains(&recv_text) {
+            let Some(first) = args.first().and_then(|a| a.children().last()) else {
+                return Err((at, format!("`.{name}()` needs a tensor")));
+            };
+            let t = self.expr(&first)?;
+            if t.mesh || !t.tensor || !matches!(name.as_str(), "shard" | "replicate") {
+                return Err((at, format!("`{recv_text}.{name}()` is not differentiated (shard and replicate are)")));
+            }
+            let rest: String = self.plain(&args[1..])?.iter().map(|r| format!(", {r}")).collect();
+            let d = t.d.as_ref().map(|dt| format!("{recv_text}.{name}({dt}{rest}).must()"));
+            mesh(format!("{recv_text}.{name}({}{rest}).must()", t.v), d)
+        } else {
+            let a = self.expr(&recv)?;
+            if !a.mesh {
+                return wrong();
+            }
+            let other = match args.first().and_then(|x| x.children().last()) {
+                Some(v) if matches!(name.as_str(), "add" | "sub" | "mul" | "matmul") => Some(self.expr(&v)?),
+                _ => None,
+            };
+            let list = if other.is_some() { String::new() } else { self.plain(&args)?.join(", ") };
+            let (av, da) = (a.v.clone(), a.d.clone());
+            match (name.as_str(), &other) {
+                ("add" | "sub", Some(b)) => {
+                    let d = (da.is_some() || b.d.is_some())
+                        .then(|| format!("{}.{name}({}).must()", a.tangent(), b.tangent()));
+                    mesh(format!("{av}.{name}({}).must()", b.v), d)
+                }
+                ("mul", Some(b)) => {
+                    let mut terms = Vec::new();
+                    if let Some(da) = &da {
+                        terms.push(format!("{da}.mul({}).must()", b.v));
+                    }
+                    if let Some(db) = &b.d {
+                        terms.push(format!("{av}.mul({db}).must()"));
+                    }
+                    let d = match terms.as_slice() {
+                        [] => None,
+                        [t] => Some(t.clone()),
+                        [x, y] => Some(format!("{x}.add({y}).must()")),
+                        _ => unreachable!(),
+                    };
+                    mesh(format!("{av}.mul({}).must()", b.v), d)
+                }
+                ("matmul", Some(w)) => {
+                    let mut terms = Vec::new();
+                    if let Some(da) = &da {
+                        terms.push(format!("{da}.matmul({}).must()", w.v));
+                    }
+                    if let Some(dw) = &w.d {
+                        terms.push(format!("{av}.matmul({dw}).must()"));
+                    }
+                    let d = match terms.as_slice() {
+                        [] => None,
+                        [t] => Some(t.clone()),
+                        [x, y] => Some(format!("{x}.add({y}).must()")),
+                        _ => unreachable!(),
+                    };
+                    mesh(format!("{av}.matmul({}).must()", w.v), d)
+                }
+                ("scaled" | "allGather" | "reduceScatter" | "allReduce" | "broadcast", None) => {
+                    let d = da.map(|da| format!("{da}.{name}({list}).must()"));
+                    mesh(format!("{av}.{name}({list}).must()"), d)
+                }
+                ("sum" | "gather", None) => {
+                    let d = da.map(|da| format!("{da}.{name}().must()"));
+                    (format!("{av}.{name}().must()"), d, name == "gather", false)
+                }
+                ("relu" | "exp" | "tanh", None) => {
+                    let r = self.fresh();
+                    self.out.push(format!("let {r} = {av}.{name}().must()"));
+                    let slope = match name.as_str() {
+                        "relu" => format!("{av}.step().must()"),
+                        "exp" => r.clone(),
+                        _ => format!("{r}.tanhSlope().must()"),
+                    };
+                    let d = da.map(|da| format!("{da}.mul({slope}).must()"));
+                    mesh(r, d)
+                }
+                _ => {
+                    return Err((
+                        at,
+                        format!(
+                            "`.{name}()` on a mesh is not differentiated in forward mode (add, sub, mul, scaled, relu, \
+                             exp, tanh, matmul, sum, gather, allGather, reduceScatter, allReduce and broadcast are)"
+                        ),
+                    ));
+                }
+            }
+        };
+        let mut r = self.bind(value, d, tensor);
+        r.mesh = on_mesh;
+        Ok(r)
     }
 
     fn call(&mut self, e: &SyntaxNode) -> Result<Dual, Fail> {
@@ -456,7 +603,7 @@ impl Fwd<'_> {
             let dr = tangent_name(&r);
             let all = values.into_iter().chain(tangents).collect::<Vec<_>>().join(", ");
             self.out.push(format!("let ({r}, {dr}) = {path}__jvp({all})"));
-            return Ok(Dual { v: r, d: Some(dr), tensor: sig.ret.tensor });
+            return Ok(Dual { v: r, d: Some(dr), tensor: sig.ret.tensor, mesh: false });
         }
         if let Some(&tensor) = self.returns.get(&path) {
             // A call of no differentiable value is a constant.
@@ -472,7 +619,12 @@ impl Fwd<'_> {
         let [arg] = args.as_slice() else { return Err((at, format!("`{path}` is not @Differentiable"))) };
         if matches!(path.as_str(), "f64" | "f32") {
             let a = self.expr(arg)?;
-            return Ok(Dual { v: format!("{path}({})", a.v), d: a.d.map(|d| format!("{path}({d})")), tensor: false });
+            return Ok(Dual {
+                v: format!("{path}({})", a.v),
+                d: a.d.map(|d| format!("{path}({d})")),
+                tensor: false,
+                mesh: false,
+            });
         }
         let a = self.expr(arg)?;
         if a.tensor {
@@ -492,7 +644,7 @@ impl Fwd<'_> {
         };
         let dr = tangent_name(&r);
         self.out.push(format!("let {dr} = {d}"));
-        Ok(Dual { v: r, d: Some(dr), tensor: false })
+        Ok(Dual { v: r, d: Some(dr), tensor: false, mesh: false })
     }
 
     /// Whether `e` reads a value that has a tangent.
@@ -538,7 +690,7 @@ impl Fwd<'_> {
             arm(&then_lines, &a),
             arm(&else_lines, &b)
         ));
-        Ok(Dual { v: r, d: Some(dr), tensor: a.tensor })
+        Ok(Dual { v: r, d: Some(dr), tensor: a.tensor, mesh: false })
     }
 
     fn arm(&mut self, block: &SyntaxNode) -> Result<Dual, Fail> {
@@ -568,14 +720,18 @@ pub(super) fn jvp(
         params.push((p, Ty::parse(&ty).ok_or((range, format!("`{name}`: a parameter of another type")))?));
     }
     let ret = Ty::parse(&ret_of(f)).ok_or((range, format!("`{name}`: a result of another type")))?;
+    if ret.mesh.is_some() {
+        return Err((range, format!("`{name}` returns a tensor on a mesh")));
+    }
     let locals = params
         .iter()
         .map(|(p, t)| {
             let d = (!t.constant()).then(|| tangent_name(p));
-            (p.clone(), Dual { v: p.clone(), d, tensor: t.tensor })
+            (p.clone(), Dual { v: p.clone(), d, tensor: t.tensor, mesh: t.mesh.is_some() })
         })
         .collect();
-    let mut w = Fwd { sigs, returns, forward, out: Vec::new(), locals, mutable: HashSet::new(), next: 0 };
+    let mesh_params = params.iter().filter(|(_, t)| t.elem == "Mesh").map(|(p, _)| p.clone()).collect();
+    let mut w = Fwd { sigs, returns, forward, out: Vec::new(), locals, mutable: HashSet::new(), next: 0, mesh_params };
     let body = f.children().find(|c| c.kind() == SyntaxKind::FUN_BODY).ok_or((range, "no body".to_string()))?;
     let result = match body.children().next() {
         Some(block) if block.kind() == SyntaxKind::BLOCK => {
