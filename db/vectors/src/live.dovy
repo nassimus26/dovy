@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The reactive API for vectors (db/docs/reactive.md): a watch of a vector
+// index, giving each vector its commits add, replace or remove, decoded,
+// in commit order and, within a commit, in key order, read by pulling as
+// `next()` or a `Seq`. A search index kept elsewhere, a cache of
+// embeddings or a re-ranking service follows the index with it. It starts
+// now or after a commit token (`since`), like the other watches.
+//
+// Only the vectors' records (`V/p/v/<id>`) are read: the graph's
+// neighbour lists change on every add and are not the index's content.
+
+import dovydb.*
+
+// What a commit did to a vector index; each change carries its commit
+// token.
+pub enum VectorChange {
+    // A vector was added or replaced: its id, values (normalized under the
+    // cosine metric) and payload.
+    Set(String, List<f64>, Bytes, Int),
+    Removed(String, Int)
+}
+
+pub class VectorWatch(internal index: VectorIndex, internal watch: KeyWatch) : Closeable {
+    internal var queue = List<VectorChange>()
+    internal var at = 0
+
+    pub get token: Int = watch.token
+
+    pub fun next(): Result<VectorChange, DbError>? {
+        while at >= queue.count {
+            let r = watch.next() ?? return null
+            let e = match r {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            queue = changesOf(e)
+            at = 0
+        }
+        let c = queue[at]
+        at += 1
+        return Ok(c)
+    }
+
+    internal fun changesOf(e: ChangeEvent): List<VectorChange> {
+        let low = "V/${index.physical}/v/".bytes()
+        var out = List<VectorChange>()
+        for c in e.writes {
+            let id = c.key.slice(low.count, c.key.count).decodeUtf8() ?? continue
+            let raw = c.value
+            if raw == null {
+                out.add(VectorChange.Removed(id, e.commit))
+                continue
+            }
+            let n = decodeNode(raw, index.config.dims)
+            out.add(if n.deleted { VectorChange.Removed(id, e.commit) } else { VectorChange.Set(id, n.vector, n.payload, e.commit) })
+        }
+        return out
+    }
+
+    pub fun events(): Seq<VectorChange, DbError> = Seq<VectorChange, DbError>.pulling({ ->
+        let r = next() ?? return Ok(null)
+        match r {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(e)
+        }
+    })
+
+    pub fun close() {
+        watch.close()
+    }
+}
+
+// The changes of this index's vectors, from now or after the commit
+// `since`.
+pub fun VectorIndex.watch(db: Database, since: Int? = null, capacity: Int = 1024): Result<VectorWatch, DbError> {
+    let low = "V/$physical/v/".bytes()
+    let w = db.watchKeys(low, after(low), since, capacity)?
+    return Ok(VectorWatch(self, w))
+}

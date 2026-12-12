@@ -15,6 +15,7 @@ mod affine;
 mod array;
 mod close;
 mod closure;
+mod counter;
 mod eq;
 mod foreign;
 mod fuse;
@@ -134,6 +135,10 @@ pub fn lower(
         l.program.prototypes.push(crate::CPrototype { ret, params });
     }
     let verify = crate::verify::enabled();
+    // `DOVY_MIR_RAW=1` leaves the program as lowering made it, before the
+    // passes below: the compiler written in Dovy is given that program,
+    // and its own passes must give this one's result (`selfhost_mir`).
+    let raw = std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1");
     let mut unoptimized = Vec::new();
     while let Some(work) = l.queue.pop_front() {
         let id = FuncId(l.program.functions.len() as u32);
@@ -158,7 +163,9 @@ pub fn lower(
         if verify {
             unoptimized.push(func.clone());
         }
-        crate::opt::moves(&mut func);
+        if !raw {
+            crate::opt::moves(&mut func);
+        }
         l.program.functions.push(func);
     }
     // Classes named only in debug information get their layouts now.
@@ -166,7 +173,9 @@ pub fn lower(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
-    crate::opt::components(&mut l.program);
+    if !raw {
+        crate::opt::components(&mut l.program);
+    }
     if verify {
         // Each pass is checked on its own output: lowering, then the
         // cancelling of retain/release pairs.
@@ -1376,6 +1385,8 @@ struct FnLower<'l, 'a> {
     /// Set while the copy of a loop whose integers were shown to stay
     /// small is written: its `Int` operations are not checked.
     wrap: bool,
+    /// Locals whose `+= 1` cannot overflow ([`counter`]).
+    counters: HashSet<hir::LocalId>,
     /// This function is the version of a method returning `self` that
     /// is called where the result is dropped (see [`Shim::quiet`]).
     quiet: bool,
@@ -1529,6 +1540,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_place: Vec::new(),
             proven: Vec::new(),
             wrap: false,
+            counters: HashSet::new(),
             quiet: false,
             dropped: None,
             growing: None,
@@ -1639,6 +1651,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.poll();
             f.start_ownership();
             f.count_lists();
+            f.counters = f.bounded_counters();
             f.close_once();
             let v = f.expr(root);
             // The implicit return stops at the end of the body.
@@ -4055,7 +4068,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let v = self.expr(*value);
                 let site = self.site(*value);
                 self.grow = *op == hir::BinOp::Add && self.grows(*target);
+                let counted = matches!(self.body.expr(*target).kind, ExprKind::Local(l) if self.counters.contains(&l));
+                let wrap = self.wrap;
+                self.wrap |= counted;
                 let r = self.binary(site, *op, self.ty(*target), current, v);
+                self.wrap = wrap;
                 self.grow = false;
                 self.replace(p, r, self.ty(*target));
             }

@@ -1,0 +1,405 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How the C convention of each platform passes and returns `@Layout(C)`
+// structs and C enums (chapter 15), as crates/dovy_codegen/src/cabi.rs
+// plans it: in registers split into parts, on the stack, by reference, or
+// through a hidden result pointer.
+
+import mir.{MTy, Program, showTy}
+
+pub enum Arch {
+    SysV64
+    Win64
+    Aapcs64(apple: Bool)
+}
+
+// One part of a struct in a register: its offset and its type.
+pub value Part(pub offset: Int, pub ty: MTy)
+
+// How one parameter is passed.
+pub enum Pass {
+    Scalar
+    // In registers, part by part, after `skip` registers left unused.
+    Parts(skip: List<MTy>, parts: List<Part>)
+    // A copy on the stack of `size` bytes.
+    Stack(size: Int)
+    // The address of a copy.
+    Ref
+    // A C enum, as its integer.
+    Enum(ty: MTy, signed: Bool)
+}
+
+// How the result comes back.
+pub enum Ret {
+    None
+    Scalar
+    Parts(parts: List<Part>)
+    Sret
+    Enum(ty: MTy, signed: Bool)
+}
+
+pub value Plan(pub params: List<Pass>, pub ret: Ret) {
+    // Whether any struct or enum is passed or returned.
+    pub fun hasStructs(): Bool {
+        match ret {
+            Ret.None   -> {}
+            Ret.Scalar -> {}
+            else       -> return true
+        }
+        for p in params {
+            match p {
+                Pass.Scalar -> {}
+                else        -> return true
+            }
+        }
+        return false
+    }
+}
+
+pub fun isSret(r: Ret): Bool = match r {
+    Ret.Sret -> true
+    else     -> false
+}
+
+fun cl(t: MTy): MTy = match t {
+    MTy.Ptr    -> MTy.I64
+    MTy.Agg(_) -> MTy.I64
+    else       -> t
+}
+
+fun isFloat(t: MTy): Bool = match t {
+    MTy.F32 -> true
+    MTy.F64 -> true
+    else    -> false
+}
+
+fun size(t: MTy): Int = match t {
+    MTy.I8  -> 1
+    MTy.I16 -> 2
+    MTy.I32 -> 4
+    MTy.F32 -> 4
+    else    -> 8
+}
+
+fun sameTy(a: MTy, b: MTy): Bool = showTy(a) == showTy(b)
+
+fun ceilDiv(a: Int, b: Int): Int = (a + b - 1) / b
+
+fun roundUp(a: Int, b: Int): Int = ceilDiv(a, b) * b
+
+// The size of a struct and its scalar leaves, for an aggregate.
+value Shape(size: Int, leaves: List<Part>)
+
+fun shape(program: Program, t: MTy): Shape? {
+    match t {
+        MTy.Agg(l) -> {
+            var leaves: List<Part> = []
+            for s in program.cStructs {
+                if s.layout == l {
+                    for f in s.fields {
+                        leaves.add(Part(f.offset, f.ty))
+                    }
+                }
+            }
+            return Shape(program.layouts[l].size, leaves)
+        }
+        else       -> return null
+    }
+}
+
+// The integer type and signedness of a C enum's layout.
+fun enumOf(program: Program, t: MTy): (MTy, Bool)? {
+    match t {
+        MTy.Agg(l) -> {
+            for e in program.cEnums {
+                if e.layout == l {
+                    return (e.ty, e.signed)
+                }
+            }
+            return null
+        }
+        else       -> return null
+    }
+}
+
+fun asInt(program: Program, t: MTy): MTy {
+    let e = enumOf(program, t)
+    if e != null {
+        return e.0
+    }
+    return t
+}
+
+// The plan of a C signature on `arch`, or why it cannot be compiled yet.
+pub fun plan(arch: Arch, program: Program, params: List<MTy>, ret: MTy?): Result<Plan, String> {
+    var ints: List<MTy> = []
+    for t in params {
+        ints.add(asInt(program, t))
+    }
+    let r: MTy? = if ret != null then asInt(program, ret) else null
+    var made = match arch {
+        Arch.SysV64         -> sysv(program, ints, r)
+        Arch.Win64          -> win64(program, ints, r)
+        Arch.Aapcs64(apple) -> match aapcs(program, ints, r, apple) {
+            Ok(p)  -> p
+            Err(e) -> return Err(e)
+        }
+    }
+    var passes = made.params
+    var i = 0
+    while i < passes.count and i < params.count {
+        let e = enumOf(program, params[i])
+        if e != null {
+            passes[i] = Pass.Enum(cl(e.0), e.1)
+        }
+        i += 1
+    }
+    var out = made.ret
+    if ret != null {
+        let e = enumOf(program, ret)
+        if e != null {
+            out = Ret.Enum(cl(e.0), e.1)
+        }
+    }
+    return Ok(Plan(passes, out))
+}
+
+// ---------------------------------------------------------------- System V
+
+// The eightbytes of a struct of at most 16 bytes, each in an SSE register
+// when it holds floats only; none when it goes on the stack.
+fun sysvParts(s: Shape): List<Part>? {
+    if s.size > 16 {
+        return null
+    }
+    for leaf in s.leaves {
+        if leaf.offset % size(leaf.ty) != 0 {
+            return null
+        }
+    }
+    var parts: List<Part> = []
+    var k = 0
+    while k < ceilDiv(s.size, 8) {
+        let lo = k * 8
+        var any = false
+        var floats = true
+        var end = lo
+        for leaf in s.leaves {
+            if leaf.offset >= lo and leaf.offset < lo + 8 {
+                any = true
+                if not isFloat(leaf.ty) {
+                    floats = false
+                }
+                let e = leaf.offset + size(leaf.ty)
+                if e > end {
+                    end = e
+                }
+            }
+        }
+        if any {
+            let ty = if not floats then MTy.I64 else if end - lo <= 4 then MTy.F32 else MTy.F64
+            parts.add(Part(lo, ty))
+        }
+        k += 1
+    }
+    return parts
+}
+
+fun sysv(program: Program, params: List<MTy>, ret: MTy?): Plan {
+    var ints = 6
+    var sses = 8
+    var r = Ret.None
+    if ret != null {
+        let s = shape(program, ret)
+        if s == null {
+            r = Ret.Scalar
+        } else {
+            let parts = sysvParts(s)
+            if parts != null {
+                r = Ret.Parts(parts)
+            } else {
+                ints -= 1
+                r = Ret.Sret
+            }
+        }
+    }
+    var out: List<Pass> = []
+    for t in params {
+        let s = shape(program, t)
+        if s == null {
+            if isFloat(t) {
+                sses = if sses > 0 then sses - 1 else 0
+            } else {
+                ints = if ints > 0 then ints - 1 else 0
+            }
+            out.add(Pass.Scalar)
+            continue
+        }
+        let stack = Pass.Stack(roundUp(s.size, 8))
+        let parts = sysvParts(s)
+        if parts == null {
+            out.add(stack)
+            continue
+        }
+        var needSse = 0
+        for p in parts {
+            if isFloat(p.ty) {
+                needSse += 1
+            }
+        }
+        let needInt = parts.count - needSse
+        if needInt <= ints and needSse <= sses {
+            ints -= needInt
+            sses -= needSse
+            out.add(Pass.Parts([], parts))
+        } else {
+            out.add(stack)
+        }
+    }
+    return Plan(out, r)
+}
+
+// --------------------------------------------------------------- Windows
+
+fun win64Int(s: Shape): MTy? = match s.size {
+    1    -> MTy.I8
+    2    -> MTy.I16
+    4    -> MTy.I32
+    8    -> MTy.I64
+    else -> null
+}
+
+fun win64(program: Program, params: List<MTy>, ret: MTy?): Plan {
+    var r = Ret.None
+    if ret != null {
+        let s = shape(program, ret)
+        if s == null {
+            r = Ret.Scalar
+        } else {
+            let ty = win64Int(s)
+            r = if ty != null then Ret.Parts([Part(0, ty)]) else Ret.Sret
+        }
+    }
+    var out: List<Pass> = []
+    for t in params {
+        let s = shape(program, t)
+        if s == null {
+            out.add(Pass.Scalar)
+        } else {
+            let ty = win64Int(s)
+            out.add(if ty != null then Pass.Parts([], [Part(0, ty)]) else Pass.Ref)
+        }
+    }
+    return Plan(out, r)
+}
+
+// ------------------------------------------------------------------ Arm64
+
+// A homogeneous floating-point aggregate: its lane type and count.
+fun hfa(s: Shape): (MTy, Int)? {
+    if s.leaves.isEmpty {
+        return null
+    }
+    let first = s.leaves[0].ty
+    if not isFloat(first) or s.leaves.count > 4 {
+        return null
+    }
+    let w = size(first)
+    var i = 0
+    while i < s.leaves.count {
+        if not sameTy(s.leaves[i].ty, first) or s.leaves[i].offset != i * w {
+            return null
+        }
+        i += 1
+    }
+    if s.size != w * s.leaves.count {
+        return null
+    }
+    return (cl(first), s.leaves.count)
+}
+
+fun lanes(ty: MTy, n: Int): List<Part> {
+    var out: List<Part> = []
+    var i = 0
+    while i < n {
+        out.add(Part(i * size(ty), ty))
+        i += 1
+    }
+    return out
+}
+
+fun aapcs(program: Program, params: List<MTy>, ret: MTy?, apple: Bool): Result<Plan, String> {
+    var r = Ret.None
+    if ret != null {
+        let s = shape(program, ret)
+        if s == null {
+            r = Ret.Scalar
+        } else {
+            let h = hfa(s)
+            if h != null {
+                r = Ret.Parts(lanes(h.0, h.1))
+            } else if s.size <= 16 {
+                r = Ret.Parts(lanes(MTy.I64, ceilDiv(s.size, 8)))
+            } else {
+                r = Ret.Sret
+            }
+        }
+    }
+    var x = 0
+    var v = 0
+    var out: List<Pass> = []
+    for t in params {
+        let s = shape(program, t)
+        if s == null {
+            if isFloat(t) {
+                v += 1
+            } else {
+                x += 1
+            }
+            out.add(Pass.Scalar)
+            continue
+        }
+        let h = hfa(s)
+        if h != null {
+            let parts = lanes(h.0, h.1)
+            if v + h.1 <= 8 {
+                v += h.1
+                out.add(Pass.Parts([], parts))
+            } else if sameTy(h.0, MTy.F64) or apple {
+                var skip: List<MTy> = []
+                var k = v
+                while k < 8 {
+                    skip.add(MTy.F64)
+                    k += 1
+                }
+                v = 8
+                out.add(Pass.Parts(skip, parts))
+            } else {
+                return Err(
+                    "a C struct of `f32` fields passed after eight floating-point arguments is not compiled yet on Linux on Arm",
+                )
+            }
+            continue
+        }
+        if s.size > 16 {
+            x += 1
+            out.add(Pass.Ref)
+            continue
+        }
+        let n = ceilDiv(s.size, 8)
+        var skip: List<MTy> = []
+        if x + n <= 8 {
+            x += n
+        } else {
+            var k = x
+            while k < 8 {
+                skip.add(MTy.I64)
+                k += 1
+            }
+            x = 8
+        }
+        out.add(Pass.Parts(skip, lanes(MTy.I64, n)))
+    }
+    return Ok(Plan(out, r))
+}

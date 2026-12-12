@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a program reaches from its entry points: functions, runtime
+// functions and type information, as crates/dovy_mir/src/reach.rs finds
+// them. `components` leaves out the runtime components nothing reaches.
+
+pub class Reach {
+    // For each function reached, the one that first reached it; -1 for an
+    // entry point.
+    pub var parent: Map<Int, Int> = [:]
+    // The first function to call each runtime symbol.
+    pub var runtime: Map<String, Int> = [:]
+    // The type information the reached code names.
+    pub var typeInfos: Set<Int> = Set()
+}
+
+fun reachOperand(program: Program, reach: Reach, o: Operand, found: inout List<Int>) {
+    match o {
+        Operand.Const(c) -> match c {
+            Const.FuncAddr(g) -> found.add(g)
+            Const.VTable(v) -> {
+                for g in program.vtables[v].funcs {
+                    found.add(g)
+                }
+            }
+            Const.TypeInfo(t) -> {
+                reach.typeInfos.add(t)
+                let info = program.typeInfos[t]
+                let drop = info.drop
+                if drop != null {
+                    found.add(drop)
+                }
+                let trace = info.trace
+                if trace != null {
+                    found.add(trace)
+                }
+                let close = info.close
+                if close != null {
+                    found.add(close)
+                }
+                for e in info.methods {
+                    match e {
+                        TableEntry.Func(g) -> found.add(g)
+                        TableEntry.VTable(v) -> {
+                            for g in program.vtables[v].funcs {
+                                found.add(g)
+                            }
+                        }
+                    }
+                }
+            }
+            else -> {}
+        }
+        else -> {}
+    }
+}
+
+pub fun reach(program: Program): Reach {
+    let out = Reach()
+    var queue: List<Int> = []
+    let entry = program.entry
+    if entry != null {
+        out.parent[entry] = -1
+        queue.add(entry)
+    }
+    for e in program.exports {
+        if not out.parent.containsKey(e.func) {
+            out.parent[e.func] = -1
+            queue.add(e.func)
+        }
+    }
+    var head = 0
+    while head < queue.count {
+        let f = queue[head]
+        head += 1
+        var found: List<Int> = []
+        for block in program.functions[f].blocks {
+            for s in block.stmts {
+                match s.kind {
+                    Stmt.Assign(_, rv) -> match rv {
+                        Rvalue.Use(o) -> reachOperand(program, out, o, &found)
+                        Rvalue.Splat(o) -> reachOperand(program, out, o, &found)
+                        Rvalue.Un(_, _, o, _) -> reachOperand(program, out, o, &found)
+                        Rvalue.Cast(_, _, o, _) -> reachOperand(program, out, o, &found)
+                        Rvalue.Bin(_, _, a, b, _) -> {
+                            reachOperand(program, out, a, &found)
+                            reachOperand(program, out, b, &found)
+                        }
+                        Rvalue.Offset(a, b, _) -> {
+                            reachOperand(program, out, a, &found)
+                            reachOperand(program, out, b, &found)
+                        }
+                        Rvalue.Fma(_, a, b, c) -> {
+                            reachOperand(program, out, a, &found)
+                            reachOperand(program, out, b, &found)
+                            reachOperand(program, out, c, &found)
+                        }
+                    }
+                    Stmt.Copy(_, _) -> {}
+                    Stmt.Call(_, callee, args) -> {
+                        match callee {
+                            Callee.Func(g) -> found.add(g)
+                            Callee.Runtime(symbol) -> {
+                                if not out.runtime.containsKey(symbol) {
+                                    out.runtime[symbol] = f
+                                }
+                            }
+                            else -> {}
+                        }
+                        for a in args {
+                            reachOperand(program, out, a, &found)
+                        }
+                    }
+                }
+            }
+            match block.term {
+                Terminator.Branch(cond, _, _) -> reachOperand(program, out, cond, &found)
+                else -> {}
+            }
+        }
+        for g in found {
+            if not out.parent.containsKey(g) {
+                out.parent[g] = f
+                queue.add(g)
+            }
+        }
+    }
+    return out
+}

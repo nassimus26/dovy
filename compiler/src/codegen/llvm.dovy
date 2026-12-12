@@ -1,0 +1,533 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The release backend (chapter 21.8): MIR to LLVM IR as text, as
+// crates/dovy_codegen_llvm/src/lib.rs writes it, byte for byte. The
+// LLVM toolchain (`clang`) then optimizes the text and writes the
+// object; that step needs a way to run programs, which the standard
+// library does not have yet, so `dovyc llvm-ir` stops at the text.
+//
+// It keeps every decision MIR made: the same checks with the same
+// messages, the same reference counts, layouts and evaluation order. A
+// Dovy function gives its failure as a second result (a null pointer when
+// it succeeded), and each call checks it and goes to the handler MIR
+// names, or gives the failure to its own caller.
+//
+// Calling convention between Dovy functions: scalars are passed as
+// values; an aggregate argument as the address of the caller's copy,
+// which the callee copies on entry; an aggregate result is written
+// through a hidden first parameter. The result is `{ ptr, T }` for a
+// scalar result and `ptr` (the failure) otherwise. Functions the runtime
+// or C calls use the C convention.
+
+import mir.{Abi, CType, Export, Foreign, Function, MTy, Program, TableEntry, GLOBAL_BYTES}
+
+pub const ENTRY_SYMBOL: String = "dovy_entry"
+pub const PREEMPT_SYMBOL: String = "dovy_rt_preempt"
+pub const LIST_HEAD: Int = 32
+
+// What the target's processor has for dot products of bytes, which
+// `dotAccumulate` uses (`asm::dot_features`, which asks clang).
+pub value DotFeatures(pub vnni512: Bool, pub vnni256: Bool, pub sdot: Bool)
+
+// The thread's pool of small blocks, read from its thread-local slot on
+// x86-64 Linux. Assembly, as in the runtime, so that the read is never
+// merged with an earlier one: a fiber may have moved to another thread
+// since.
+const POOL_SLOT =
+    "call ptr asm \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), \$0\\0Amovq %fs:(\$0), \$0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()"
+
+// The extension attribute of a narrow integer the C convention widens.
+internal fun ext(t: String, signed: Bool): String {
+    let b = intBits(t)
+    if b != null and b < 32 {
+        return if signed then " signext" else " zeroext"
+    }
+    return ""
+}
+
+// A result type with the extension attribute of a narrow integer, which
+// comes before the type.
+internal fun retExt(t: String, signed: Bool): String {
+    let a = ext(t, signed)
+    if a == "" {
+        return t
+    }
+    return "${a.__slice(1, a.byteCount)} $t"
+}
+
+// The result type of a Dovy function.
+internal fun dovyRet(ret: MTy?): String {
+    if ret != null and not isAgg(ret) {
+        return "{ ptr, ${ty(ret)} }"
+    }
+    return "ptr"
+}
+
+// The calling convention of C on the target `triple`.
+internal fun cArch(triple: String): Arch {
+    if triple.startsWith("aarch64") or triple.startsWith("arm64") {
+        return Arch.Aapcs64(isDarwin(triple))
+    }
+    if triple.__find("windows", 0) >= 0 {
+        return Arch.Win64
+    }
+    return Arch.SysV64
+}
+
+internal fun isDarwin(triple: String): Bool = triple.__find("-apple-", 0) >= 0 or triple.__find("darwin", 0) >= 0 or triple.__find("macos", 0) >= 0 or triple.__find("-ios", 0) >= 0
+
+internal class Module(pub program: Program, pub triple: String, pub dot: DotFeatures) {
+    pub var arch: Arch = Arch.SysV64
+    pub var darwin: Bool = false
+    // x86-64 Linux, where generated code reads the thread's pool of small
+    // blocks from its thread-local slot (`dovy_rt_pool_slot`).
+    pub var poolSlot: Bool = false
+    // Declarations of external functions and data, by symbol.
+    pub var decls: Map<String, String> = Map()
+    pub var data = StringBuilder()
+    pub var code = StringBuilder()
+    // Metadata nodes; node `i` is `!i`.
+    pub var meta: List<String> = []
+    pub var unit: Int = 0
+    pub var files: List<Int> = []
+    pub var noFile: Int = 0
+    pub var subTy: Int = 0
+    // Locations, by subprogram, line and column.
+    pub var locs: Map<String, Int> = Map()
+    pub var unlikely: Int = 0
+    pub var likely: Int = 0
+    // Access tags of class fields for alias analysis.
+    pub var fixedField: Int = 0
+    pub var varField: Int = 0
+    pub var fixedType: Int = 0
+    pub var varType: Int = 0
+    pub var fieldTags: Map<String, Int> = Map()
+    // The range of a list's count: `!{i64 0, i64 2^56}`.
+    pub var countRange: Int = 0
+
+    pub fun start() {
+        arch = cArch(triple)
+        darwin = isDarwin(triple)
+        poolSlot = triple.startsWith("x86_64") and triple.__find("linux", 0) >= 0
+        noFile = md("!DIFile(filename: \"<generated>\", directory: \"\")")
+        for f in program.files {
+            let path = if f.path == "x" then f.display else f.path
+            files.add(md("!DIFile(filename: ${mdString(bytesOfHex(path))}, directory: \"\")"))
+        }
+        let first = if files.isEmpty then noFile else files[0]
+        unit = md("distinct !DICompileUnit(language: DW_LANG_C99, file: !$first, producer: \"dovy\", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)")
+        subTy = md("!DISubroutineType(types: !{})")
+        unlikely = md("!{!\"branch_weights\", i32 1, i32 2000}")
+        likely = md("!{!\"branch_weights\", i32 2000, i32 1}")
+        let root = md("!{!\"dovy fields\"}")
+        let fixed = md("!{!\"let field\", !$root, i64 0}")
+        let v = md("!{!\"var field\", !$root, i64 0}")
+        fixedField = md("!{!$fixed, !$fixed, i64 0}")
+        varField = md("!{!$v, !$v, i64 0}")
+        fixedType = fixed
+        varType = v
+        countRange = md("!{i64 0, i64 72057594037927936}")
+    }
+
+    pub fun md(text: String): Int {
+        meta.add(text)
+        return meta.count - 1
+    }
+
+    pub fun fileMd(file: Int): Int = if file < files.count then files[file] else noFile
+
+    pub fun subprogram(func: Function): Int {
+        let file = fileMd(func.loc.file)
+        let line = func.loc.line
+        return md("distinct !DISubprogram(name: ${mdString(bytesOfHex(func.name))}, linkageName: ${mdString(bytesOfHex(func.symbol))}, scope: !$file, file: !$file, line: $line, type: !$subTy, scopeLine: $line, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !$unit)")
+    }
+
+    pub fun loc(sp: Int, line: Int, column: Int): Int {
+        // LLVM keeps columns in 16 bits: a column past that (a long line
+        // of data) is given as the last one it holds.
+        let col = if column > 65535 then 65535 else column
+        let key = "$sp $line $col"
+        let known = locs.get(key)
+        if known != null {
+            return known
+        }
+        let id = md("!DILocation(line: $line, column: $col, scope: !$sp)")
+        locs[key] = id
+        return id
+    }
+
+    pub fun declare(symbol: String, line: String) {
+        if not decls.containsKey(symbol) {
+            decls[symbol] = line
+        }
+    }
+
+    // The function that allocates a block of a size class: the runtime's,
+    // or where the thread's pool is at hand a pop from its free list, then
+    // the next block of the class's current page, which calls the runtime
+    // when that page is full.
+    pub fun poolAlloc(): String {
+        if not poolSlot {
+            return "@\"dovy_rt_alloc_class\""
+        }
+        let name = "@\"dovy.pool.alloc\""
+        declare(name, "define internal ptr $name(i64 %class) #3 {\nentry:\n  %h = $POOL_SLOT\n  %none = icmp eq ptr %h, null\n  br i1 %none, label %slow, label %list\nlist:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  %empty = icmp eq ptr %head, null\n  br i1 %empty, label %page, label %pop\npop:\n  %next = load ptr, ptr %head, align 8\n  store ptr %next, ptr %slot, align 8\n  ret ptr %head\npage:\n  %ni = add i64 %class, 17\n  %ei = add i64 %class, 34\n  %np = getelementptr inbounds ptr, ptr %h, i64 %ni\n  %ep = getelementptr inbounds ptr, ptr %h, i64 %ei\n  %fresh = load ptr, ptr %np, align 8\n  %end = load ptr, ptr %ep, align 8\n  %room = icmp ult ptr %fresh, %end\n  br i1 %room, label %bump, label %slow\nbump:\n  %bytes = shl i64 %class, 4\n  %after = getelementptr inbounds i8, ptr %fresh, i64 %bytes\n  store ptr %after, ptr %np, align 8\n  ret ptr %fresh\nslow:\n  %p = call ptr @\"dovy_rt_alloc_class\"(i64 %class)\n  ret ptr %p\n}")
+        return name
+    }
+
+    // The inline fast path of `Retain` and `Release` (and the trait-type
+    // and exact-class forms), defined in the module on first use; none
+    // for every other runtime function. A block only its own thread uses,
+    // not immortal, not being collected and still alive has its count
+    // changed in place; everything else calls the runtime (chapter 10.4).
+    pub fun counting(rt: String): String? {
+        if rt == "dovy_rt_retain_dyn" or rt == "dovy_rt_release_dyn" {
+            let retain = rt == "dovy_rt_retain_dyn"
+            let plain = if retain then "dovy_rt_retain" else "dovy_rt_release"
+            runtime(plain, ["ptr"], null, false)
+            let inner = counting(plain) ?? fail("a counting helper")
+            let name = if retain then "@\"dovy.rc.retain_dyn\"" else "@\"dovy.rc.release_dyn\""
+            declare(name, "define internal void $name(ptr %data, ptr %table) #3 {\nentry:\n  %none = icmp eq ptr %table, null\n  br i1 %none, label %done, label %go\ndone:\n  ret void\ngo:\n  %op = getelementptr i8, ptr %table, i64 8\n  %off = load i64, ptr %op, align 8\n  %neg = sub i64 0, %off\n  %p = getelementptr i8, ptr %data, i64 %neg\n  call void $inner(ptr %p)\n  ret void\n}")
+            return name
+        }
+        if rt == "dovy_rt_release_exact" {
+            runtime("dovy_rt_release_into", ["ptr", "ptr"], null, false)
+            runtime("dovy_rt_free_dead", ["ptr"], null, false)
+            runtime("dovy_rt_free_class", ["ptr", "i64"], null, false)
+            let inner = counting("dovy_rt_release_into") ?? fail("a counting helper")
+            let name = "@\"dovy.rc.release_exact\""
+            let push = if poolSlot then "  %h = $POOL_SLOT\n  %noh = icmp eq ptr %h, null\n  br i1 %noh, label %call, label %push\npush:\n  %slot = getelementptr inbounds ptr, ptr %h, i64 %class\n  %head = load ptr, ptr %slot, align 8\n  store ptr %head, ptr %p, align 8\n  store ptr %p, ptr %slot, align 8\n  ret void\ncall:\n" else ""
+            declare(name, "define internal void $name(ptr %p, ptr %list, i64 %depth, ptr %drop, i64 %class) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n  %c = load i64, ptr %p, align 8\n  %one = icmp eq i64 %c, 1\n  %shallow = icmp ult i64 %depth, 48\n  %ok = and i1 %one, %shallow\n  br i1 %ok, label %direct, label %generic\ndirect:\n  %none = icmp eq ptr %drop, null\n  br i1 %none, label %free, label %fields\nfields:\n  %d = add i64 %depth, 1\n  call void %drop(ptr %p, ptr %list, i64 %d)\n  br label %free\nfree:\n  %sized = icmp ne i64 %class, 0\n  br i1 %sized, label %pooled, label %any\npooled:\n$push  call void @\"dovy_rt_free_class\"(ptr %p, i64 %class)\n  ret void\nany:\n  call void @\"dovy_rt_free_dead\"(ptr %p)\n  ret void\ngeneric:\n  call void $inner(ptr %p, ptr %list)\n  ret void\n}")
+            return name
+        }
+        var name = ""
+        var body = ""
+        if rt == "dovy_rt_retain" {
+            name = "@\"dovy.rc.retain\""
+            body = "  %c = load atomic i64, ptr %p monotonic, align 8\n  %hi = lshr i64 %c, 59\n  %s = and i64 %c, 4294967295\n  %plain = icmp eq i64 %hi, 0\n  %alive = icmp ne i64 %s, 0\n  %ok = and i1 %plain, %alive\n  br i1 %ok, label %fast, label %slow, !prof !$likely\nfast:\n  %n = add i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\nslow:\n  call void @\"dovy_rt_retain\"(ptr %p)\n  ret void\n"
+        } else if rt == "dovy_rt_release" or rt == "dovy_rt_release_into" {
+            name = if rt == "dovy_rt_release" then "@\"dovy.rc.release\"" else "@\"dovy.rc.release_into\""
+            let slow = if rt == "dovy_rt_release_into" then "call void @\"dovy_rt_release_into\"(ptr %p, ptr %list)" else "call void @\"dovy_rt_release\"(ptr %p)"
+            body = "  %c = load atomic i64, ptr %p monotonic, align 8\n  %hi = lshr i64 %c, 59\n  %s = and i64 %c, 4294967295\n  %plain = icmp eq i64 %hi, 0\n  %more = icmp ugt i64 %s, 1\n  %ok = and i1 %plain, %more\n  br i1 %ok, label %info, label %slow, !prof !$likely\ninfo:\n  %ip = getelementptr i8, ptr %p, i64 8\n  %i = load ptr, ptr %ip, align 8\n  %none = icmp eq ptr %i, null\n  br i1 %none, label %fast, label %flags\nflags:\n  %fp = getelementptr i8, ptr %i, i64 16\n  %f = load i64, ptr %fp, align 8\n  %cyc = and i64 %f, 1\n  %acyclic = icmp eq i64 %cyc, 0\n  br i1 %acyclic, label %fast, label %slow, !prof !$likely\nfast:\n  %n = sub i64 %c, 1\n  store atomic i64 %n, ptr %p monotonic, align 8\n  ret void\nslow:\n  $slow\n  ret void\n"
+        } else {
+            return null
+        }
+        let params = if rt == "dovy_rt_release_into" then "ptr %p, ptr %list" else "ptr %p"
+        declare(name, "define internal void $name($params) #3 {\nentry:\n  %null = icmp eq ptr %p, null\n  br i1 %null, label %done, label %load\ndone:\n  ret void\nload:\n$body}")
+        return name
+    }
+
+    // The inline fast path of `ListReserve`: a list held only by its
+    // variable, with room for `extra` more elements, needs nothing.
+    pub fun reserving(rt: String): String? {
+        if rt != "dovy_rt_list_reserve" {
+            return null
+        }
+        let name = "@\"dovy.list.reserve\""
+        // STRONG | WEAK | IMMORTAL | BUFFERED of the runtime's count word.
+        let mask = "-4035225266123964417"
+        declare(name, "define internal void $name(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info) #3 {\nentry:\n  %old = load ptr, ptr %slot, align 8\n  %null = icmp eq ptr %old, null\n  br i1 %null, label %slow, label %head\nhead:\n  %c = load atomic i64, ptr %old monotonic, align 8\n  %m = and i64 %c, $mask\n  %unique = icmp eq i64 %m, 1\n  %lp = getelementptr i8, ptr %old, i64 16\n  %len = load i64, ptr %lp, align 8\n  %cp = getelementptr i8, ptr %old, i64 24\n  %cap = load i64, ptr %cp, align 8\n  %x = ptrtoint ptr %extra to i64\n  %need = add nuw i64 %len, %x\n  %room = icmp ule i64 %need, %cap\n  %none = icmp eq i64 %x, 0\n  %fits = or i1 %room, %none\n  %ok = and i1 %unique, %fits\n  br i1 %ok, label %done, label %slow, !prof !$likely\ndone:\n  ret void\nslow:\n  call void @\"dovy_rt_list_reserve\"(ptr %slot, ptr %size, ptr %extra, ptr %retain, ptr %info)\n  ret void\n}")
+        return name
+    }
+
+    // Declare a runtime function, with the C convention.
+    pub fun runtime(symbol: String, params: List<String>, ret: String?, cold: Bool) {
+        var ps = StringBuilder()
+        var first = true
+        for t in params {
+            if not first {
+                ps.append(", ")
+            }
+            first = false
+            ps.append(t)
+            ps.append(ext(t, false))
+        }
+        let attrs = if cold then " #1" else ""
+        declare(symbol, "declare ${ret ?? "void"} ${sym(symbol)}(${ps.build()})$attrs")
+    }
+
+    // The names of shared data, private to the object in a whole build.
+    pub fun globalName(i: Int): String = "@.g$i"
+
+    pub fun vtableName(i: Int): String = "@.vt$i"
+
+    pub fun typeInfoName(i: Int): String = "@.ti$i"
+
+    pub fun isExport(index: Int): Export? {
+        for e in program.exports {
+            if e.func == index {
+                return e
+            }
+        }
+        return null
+    }
+
+    // The plan of a function of the C convention that takes or gives a
+    // `@Layout(C)` value; none for one of scalars only.
+    pub fun cPlanOf(func: Function): Result<Plan?, String> {
+        if func.abi != Abi.C {
+            return Ok(null)
+        }
+        var params: List<MTy> = []
+        for p in func.params {
+            params.add(func.locals[p])
+        }
+        return match plan(arch, program, params, func.ret) {
+            Ok(made) -> Ok(if made.hasStructs() then made else null)
+            Err(e)   -> Err(e)
+        }
+    }
+
+    pub fun cPlan(params: List<CType>, ret: CType?): Result<Plan, String> {
+        var ps: List<MTy> = []
+        for p in params {
+            ps.add(p.ty)
+        }
+        let r: MTy? = if ret != null then ret.ty else null
+        return plan(arch, program, ps, r)
+    }
+
+    // The parameter and result types of a C signature under a plan.
+    pub fun planned(made: Plan, params: List<CType>, ret: CType?): (List<String>, String) {
+        var out: List<String> = []
+        if isSret(made.ret) {
+            let size = if ret != null then program.sizeOf(ret.ty) else 0
+            out.add("ptr sret([$size x i8]) align 8")
+        }
+        var i = 0
+        while i < made.params.count and i < params.count {
+            let t = params[i].ty
+            let signed = params[i].signed
+            match made.params[i] {
+                Pass.Scalar             -> out.add("${ty(t)}${ext(ty(t), signed)}")
+                Pass.Parts(skip, parts) -> {
+                    for s in skip {
+                        out.add(ty(s))
+                    }
+                    for p in parts {
+                        out.add(ty(p.ty))
+                    }
+                }
+                Pass.Stack(size)        -> out.add("ptr byval([$size x i8]) align 8")
+                Pass.Ref                -> out.add("ptr")
+                Pass.Enum(et, s)        -> out.add("${ty(et)}${ext(ty(et), s)}")
+            }
+            i += 1
+        }
+        let r = match made.ret {
+            Ret.None         -> "void"
+            Ret.Sret         -> "void"
+            Ret.Scalar       -> if ret != null then retExt(ty(ret.ty), ret.signed) else "void"
+            Ret.Parts(parts) -> partsTy(parts)
+            Ret.Enum(et, s)  -> retExt(ty(et), s)
+        }
+        return (out, r)
+    }
+
+    // Declare a C function with the parameters C declares for it.
+    pub fun foreign(c: Foreign): Result<Unit, String> {
+        let fixed = fixedParams(c)
+        let made = match cPlan(fixed, c.ret) {
+            Ok(p)  -> p
+            Err(e) -> return Err(e)
+        }
+        let (params, ret) = planned(made, fixed, c.ret)
+        let dots = if c.variadic != null then (if params.isEmpty then "..." else ", ...") else ""
+        declare(plainOfHex(c.symbol), "declare $ret ${symHex(c.symbol)}(${joined(params, ", ")}$dots)")
+        return Ok(())
+    }
+
+    // Constant data, method tables, type information and `lazy let` cells.
+    pub fun globals() {
+        let p = program
+        var g = 0
+        while g < p.globals {
+            data.append("${globalName(g)} = internal global [$GLOBAL_BYTES x i8] zeroinitializer, align 8\n")
+            g += 1
+        }
+        var i = 0
+        while i < p.data.count {
+            var contents = bytesOfHex(p.data[i])
+            if contents.isEmpty {
+                contents = [0]
+            }
+            data.append("@.d$i = private unnamed_addr constant [${contents.count} x i8] ${bytesConst(contents)}, align 8\n")
+            i += 1
+        }
+        let linkage = "private unnamed_addr"
+        i = 0
+        while i < p.vtables.count {
+            let vt = p.vtables[i]
+            var tys: List<String> = ["i64", "i64"]
+            var fields: List<String> = ["i64 ${unsignedOf(vt.typeId)}", "i64 ${vt.objOffset}"]
+            for f in vt.funcs {
+                tys.add("ptr")
+                fields.add("ptr ${symHex(p.functions[f].symbol)}")
+            }
+            data.append("${vtableName(i)} = $linkage constant <{ ${joined(tys, ", ")} }> <{ ${joined(fields, ", ")} }>, align 8\n")
+            i += 1
+        }
+        i = 0
+        while i < p.typeInfos.count {
+            let info = p.typeInfos[i]
+            var fields: List<String> = [funcRef(info.drop), funcRef(info.trace)]
+            let flags = (if info.cyclic then 1 else 0) + (if info.shallow then 2 else 0)
+            fields.add("i64 $flags")
+            fields.add(funcRef(info.close))
+            let parent = info.parent
+            fields.add(if parent != null then "ptr ${typeInfoName(parent)}" else "ptr null")
+            for e in info.methods {
+                fields.add(match e {
+                    TableEntry.Func(f)   -> "ptr ${symHex(p.functions[f].symbol)}"
+                    TableEntry.VTable(v) -> "ptr ${vtableName(v)}"
+                })
+            }
+            var tys: List<String> = []
+            for f in fields {
+                tys.add(f.__slice(0, f.__find(" ", 0)))
+            }
+            data.append("${typeInfoName(i)} = $linkage constant <{ ${joined(tys, ", ")} }> <{ ${joined(fields, ", ")} }>, align 8\n")
+            i += 1
+        }
+    }
+
+    fun funcRef(f: Int?): String = if f != null then "ptr ${symHex(program.functions[f].symbol)}" else "ptr null"
+
+    // `dovy_entry`, which the runtime calls to run `fun main`, and the
+    // process's `main`, which calls the runtime's.
+    pub fun entryPoints() {
+        let e = program.entry
+        if e == null {
+            return
+        }
+        let main = program.functions[e]
+        let ret = dovyRet(main.ret)
+        runtime("dovy_rt_uncaught", ["ptr"], null, true)
+        let file = noFile
+        let sp = md("distinct !DISubprogram(name: \"$ENTRY_SYMBOL\", linkageName: \"$ENTRY_SYMBOL\", scope: !$file, file: !$file, line: 0, type: !$subTy, scopeLine: 0, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !$unit)")
+        let at = loc(sp, 0, 0)
+        let r = main.ret
+        let call = if r != null and not isAgg(r) then "  %r = call $ret ${symHex(main.symbol)}(), !dbg !$at\n  %f = extractvalue $ret %r, 0\n" else "  %f = call ptr ${symHex(main.symbol)}(), !dbg !$at\n"
+        code.append("define void ${sym(ENTRY_SYMBOL)}() #0 !dbg !$sp {\n$call  %failed = icmp ne ptr %f, null\n  br i1 %failed, label %bad, label %ok\nbad:\n  call void @dovy_rt_uncaught(ptr %f)\n  unreachable\nok:\n  ret void\n}\n\n")
+        // A program of Dovy code alone has one thread until the runtime
+        // starts another, and says so (chapter 10.4).
+        let closed = program.foreigns.isEmpty and program.exports.isEmpty
+        let start = if closed then "dovy_rt_main_closed" else "dovy_rt_main"
+        runtime(start, ["i32", "ptr", "ptr"], "i32", false)
+        code.append("define i32 @main(i32 %argc, ptr %argv) #0 {\n  %r = call i32 @$start(i32 %argc, ptr %argv, ptr ${sym(ENTRY_SYMBOL)})\n  ret i32 %r\n}\n\n")
+    }
+
+    pub fun finish(): String {
+        var out = StringBuilder()
+        out.append("; Generated by dovy from MIR (chapter 21.8)\n")
+        out.append("target triple = \"$triple\"\n\n")
+        out.append(data.build())
+        out.append("\n")
+        out.append("@$PREEMPT_SYMBOL = external global i8\n")
+        var keys: List<String> = []
+        for (k, _) in decls {
+            keys.add(k)
+        }
+        keys.sort()
+        for k in keys {
+            out.append(decls.get(k) ?? "")
+            out.append("\n")
+        }
+        out.append("declare ptr @llvm.frameaddress.p0(i32)\n")
+        out.append("declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)\n")
+        out.append("declare double @llvm.trunc.f64(double)\n")
+        out.append("declare float @llvm.fabs.f32(float)\n")
+        out.append("declare double @llvm.fabs.f64(double)\n")
+        out.append("declare float @llvm.sqrt.f32(float)\n")
+        out.append("declare double @llvm.sqrt.f64(double)\n")
+        for op in ["sadd", "uadd", "ssub", "usub", "smul", "umul"] {
+            for bits in [8, 16, 32, 64] {
+                out.append("declare { i$bits, i1 } @llvm.$op.with.overflow.i$bits(i$bits, i$bits)\n")
+            }
+        }
+        out.append("\n")
+        out.append(code.build())
+        // Frame pointers, and no tail calls: a failure's stack trace walks
+        // the frames (chapter 21.8).
+        out.append("attributes #0 = { nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\" }\n")
+        out.append("attributes #1 = { cold nounwind }\n")
+        out.append("attributes #2 = { nomerge }\n")
+        out.append("attributes #3 = { alwaysinline nounwind }\n")
+        let base = "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\""
+        out.append("attributes #4 = { alwaysinline $base }\n")
+        out.append("attributes #5 = { noinline $base }\n")
+        out.append("attributes #6 = { cold noinline $base }\n\n")
+        out.append("!llvm.dbg.cu = !{!$unit}\n")
+        let dwarf = if darwin then 4 else 5
+        let flags = meta.count
+        out.append("!llvm.module.flags = !{!$flags, !${flags + 1}}\n")
+        var i = 0
+        while i < meta.count {
+            out.append("!$i = ${meta[i]}\n")
+            i += 1
+        }
+        out.append("!$flags = !{i32 7, !\"Dwarf Version\", i32 $dwarf}\n")
+        out.append("!${flags + 1} = !{i32 2, !\"Debug Info Version\", i32 3}\n")
+        return out.build()
+    }
+}
+
+// The parameters of a C function before its variable ones.
+internal fun fixedParams(c: Foreign): List<CType> {
+    let n = c.variadic
+    if n == null {
+        return c.params
+    }
+    var out: List<CType> = []
+    var i = 0
+    while i < n {
+        out.add(c.params[i])
+        i += 1
+    }
+    return out
+}
+
+internal fun partsTy(parts: List<Part>): String {
+    if parts.count == 1 {
+        return ty(parts[0].ty)
+    }
+    var tys: List<String> = []
+    for p in parts {
+        tys.add(ty(p.ty))
+    }
+    return "{ ${joined(tys, ", ")} }"
+}
+
+internal fun joined(items: List<String>, by: String): String {
+    var out = StringBuilder()
+    var first = true
+    for s in items {
+        if not first {
+            out.append(by)
+        }
+        first = false
+        out.append(s)
+    }
+    return out.build()
+}
+
+// The LLVM IR of a whole program for `triple`, as text.
+pub fun emitIr(program: Program, triple: String, dot: DotFeatures): Result<String, String> {
+    if program.ptrBytes != 8 {
+        return Err("the LLVM backend generates code for 64-bit targets only for now")
+    }
+    var m = Module(program, triple, dot)
+    m.start()
+    m.globals()
+    var i = 0
+    while i < program.functions.count {
+        match runFunction(m, program.functions[i], i) {
+            Ok(_)  -> {}
+            Err(e) -> return Err(e)
+        }
+        i += 1
+    }
+    m.entryPoints()
+    return Ok(m.finish())
+}
