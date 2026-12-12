@@ -1,0 +1,301 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed SciPy (chapter 15.3): optimization, statistics, sparse matrices
+// and signal processing, checked when the program compiles. Objectives,
+// models and integrands are Dovy closures: SciPy calls them through one C
+// callback that reads the closure from the calling fiber's context, so a
+// closure may capture what it needs and runs as compiled Dovy, with the
+// interpreter lock released. Arrays cross without a copy, through
+// `python.numpy`.
+//
+// SciPy comes from the project's `[python-dependencies]`. A computation
+// that may fail to converge or that rejects its input returns a `Result`
+// with SciPy's error; anything not typed here is reached through
+// `scipy.module("scipy.signal")` and the like.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+
+// A SciPy submodule (`scipy.optimize`, `scipy.stats`, ...), imported once.
+pub fun module(name: String): PyObject = python.module(name).orFail("SciPy is not installed: add `scipy` to [python-dependencies]")
+
+// Whether SciPy can be imported, with Python's error if not.
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("scipy")?
+    return Ok(())
+}
+
+// --- Dovy closures called by SciPy ---
+
+lazy let current = ContextKey<(List<f64>) -> f64>()
+
+// SciPy's side of every callback: the point as C memory, the closure from
+// the context of the fiber that made the SciPy call.
+fun trampoline(x: Ptr<f64>?, n: Int): f64 {
+    let g = current.get()
+    if x == null or g == null {
+        return 0.0 / 0.0
+    }
+    let f: (List<f64>) -> f64 = g
+    var xs: List<f64> = []
+    for i in 0..<n {
+        xs.add(unsafe { x.offset(i).read() })
+    }
+    return f(xs)
+}
+
+// `body` given a Python callable that calls `f` with a vector of floats,
+// valid inside `body`.
+pub fun withFunction<T>(f: (List<f64>) -> f64, body: (PyObject) -> T): T {
+    let t: @Convention(C) (Ptr<f64>?, Int) -> f64 = trampoline
+    let make = python.eval(
+        "lambda addr: (lambda ct, np: (lambda f: (lambda x: f(np.ascontiguousarray(np.atleast_1d(x), dtype='float64').ctypes.data_as(ct.POINTER(ct.c_double)), np.size(x))))(ct.CFUNCTYPE(ct.c_double, ct.POINTER(ct.c_double), ct.c_int64)(addr)))(__import__('ctypes'), __import__('numpy'))",
+    ).orFail("callback")
+    let py = make.call(t.address).orFail("callback")
+    return current.with(f) { body(py) }
+}
+
+// --- scipy.optimize ---
+
+// What a minimization found.
+pub value Minimum(pub x: List<f64>, pub value: f64, pub success: Bool, pub iterations: Int, pub message: String)
+
+// The `x` near `x0` where `f` is smallest. `method` is SciPy's: `BFGS`,
+// `Nelder-Mead`, `L-BFGS-B`, `Powell`, `CG`, ...
+pub fun minimize(f: (List<f64>) -> f64, x0: List<f64>, method: String = "BFGS"): Result<Minimum, PyError> =
+    withFunction(f) { py ->
+        let r = named(module("scipy.optimize"), "minimize", [py, numpy.array(x0).obj], ["method": method])?
+        minimum(r)
+    }
+
+// The `x` in [`low`, `high`] where `f` is smallest (bounded Brent).
+pub fun minimizeScalar(f: (f64) -> f64, low: f64, high: f64): Result<Minimum, PyError> =
+    withFunction({ v -> f(v[0]) }) { py ->
+        let scalar = python.eval("lambda g: (lambda x: g(x))").orFail("callback").call(py).orFail("callback")
+        let r = named(module("scipy.optimize"), "minimize_scalar", [scalar], ["bounds": [low, high], "method": "bounded"])?
+        minimum(r)
+    }
+
+// The `x` in [`a`, `b`] where `f(x) == 0`, `f(a)` and `f(b)` of opposite signs (Brent's method).
+pub fun root(f: (f64) -> f64, a: f64, b: f64): Result<f64, PyError> =
+    withFunction({ v -> f(v[0]) }) { py ->
+        let scalar = python.eval("lambda g: (lambda x: g(x))").orFail("callback").call(py).orFail("callback")
+        (module("scipy.optimize").invoke("brentq", scalar, a, b)?).toFloat()
+    }
+
+// The parameters of `model(x, params)` that fit the points (`x[i]`,
+// `y[i]`) best by least squares, starting from `p0`.
+pub fun curveFit(model: (f64, List<f64>) -> f64, x: List<f64>, y: List<f64>, p0: List<f64>): Result<List<f64>, PyError> =
+    withFunction({ v -> model(v[0], rest(v)) }) { py ->
+        let vectorized = python.eval("lambda g: (lambda x, *p: __import__('numpy').array([g([xi, *p]) for xi in x]))").orFail("callback").call(py).orFail("callback")
+        let r = named(module("scipy.optimize"), "curve_fit", [vectorized, numpy.array(x).obj, numpy.array(y).obj], ["p0": p0])?
+        (r.toList()?)[0].toFloats()
+    }
+
+// The `x` that minimizes `c · x` subject to `aUb @ x <= bUb` and `x >= 0`
+// (HiGHS).
+pub fun linprog(c: List<f64>, aUb: List<List<f64>>, bUb: List<f64>): Result<Minimum, PyError> {
+    let r = named(module("scipy.optimize"), "linprog", [c], ["A_ub": aUb, "b_ub": bUb])?
+    return minimum(r)
+}
+
+fun minimum(r: PyObject): Result<Minimum, PyError> {
+    let x = (r.attr("x")?).toFloats()?
+    let value = (r.attr("fun")?).toFloat()?
+    let iterations = if r.has("nit") { (r.attr("nit")?).toInt()? } else { 0 }
+    return Ok(Minimum(x, value, (r.attr("success")?).truthy(), iterations, (r.attr("message")?).show()))
+}
+
+// --- scipy.integrate ---
+
+// The integral of `f` from `a` to `b` (adaptive quadrature) and an
+// estimate of its absolute error.
+pub fun integrate(f: (f64) -> f64, a: f64, b: f64): Result<(f64, f64), PyError> =
+    withFunction({ v -> f(v[0]) }) { py ->
+        let scalar = python.eval("lambda g: (lambda x: g(x))").orFail("callback").call(py).orFail("callback")
+        let parts = (module("scipy.integrate").invoke("quad", scalar, a, b)?).toList()?
+        Ok((parts[0].toFloat()?, parts[1].toFloat()?))
+    }
+
+// --- scipy.stats ---
+
+// Summary statistics of a sample.
+pub value Summary(pub count: Int, pub min: f64, pub max: f64, pub mean: f64, pub variance: f64, pub skewness: f64, pub kurtosis: f64)
+
+pub fun describe(values: List<f64>): Summary {
+    let r = module("scipy.stats").invoke("describe", numpy.array(values).obj).orFail("scipy.stats.describe")
+    let mm = r.attr("minmax").orFail("describe").toList().orFail("describe")
+    return Summary(
+        num(r, "nobs").toInt().orFail("describe"),
+        mm[0].toFloat().orFail("describe"),
+        mm[1].toFloat().orFail("describe"),
+        num(r, "mean").toFloat().orFail("describe"),
+        num(r, "variance").toFloat().orFail("describe"),
+        num(r, "skewness").toFloat().orFail("describe"),
+        num(r, "kurtosis").toFloat().orFail("describe"),
+    )
+}
+
+// A test's statistic and its p-value.
+pub value Test(pub statistic: f64, pub pValue: f64)
+
+// Welch's t-test of two independent samples (unequal variances unless `equalVariances`).
+pub fun ttest(a: List<f64>, b: List<f64>, equalVariances: Bool = false): Test =
+    test(named(module("scipy.stats"), "ttest_ind", [numpy.array(a).obj, numpy.array(b).obj], ["equal_var": equalVariances]), "ttest_ind")
+// Pearson's correlation coefficient and its p-value.
+pub fun pearson(a: List<f64>, b: List<f64>): Test = test(module("scipy.stats").invoke("pearsonr", numpy.array(a).obj, numpy.array(b).obj), "pearsonr")
+// Spearman's rank correlation and its p-value.
+pub fun spearman(a: List<f64>, b: List<f64>): Test = test(module("scipy.stats").invoke("spearmanr", numpy.array(a).obj, numpy.array(b).obj), "spearmanr")
+// The Kolmogorov-Smirnov test of a sample against a named distribution (`norm`, `expon`, ...).
+pub fun kstest(values: List<f64>, distribution: String): Test =
+    test(module("scipy.stats").invoke("kstest", numpy.array(values).obj, distribution), "kstest")
+
+fun test(r: Result<PyObject, PyError>, what: String): Test {
+    let o = r.orFail("scipy.stats.$what")
+    return Test(num(o, "statistic").toFloat().orFail(what), num(o, "pvalue").toFloat().orFail(what))
+}
+
+// A distribution of `scipy.stats` by name, with its shape parameters,
+// `loc` and `scale`: `scipy.distribution("norm", loc = 10.0, scale = 2.0)`,
+// `scipy.distribution("t", [5.0])`.
+pub fun distribution(name: String, shape: List<f64> = [], loc: f64 = 0.0, scale: f64 = 1.0): Distribution {
+    var args: List<dyn> = []
+    for s in shape {
+        args.add(s)
+    }
+    let d = named(module("scipy.stats").attr(name).orFail("no distribution $name"), "__call__", args, ["loc": loc, "scale": scale])
+    return Distribution(d.orFail("scipy.stats.$name"))
+}
+
+// A frozen `scipy.stats` distribution.
+pub class Distribution(pub obj: PyObject) {
+    pub fun pdf(x: f64): f64 = at("pdf", x)
+    pub fun cdf(x: f64): f64 = at("cdf", x)
+    // The inverse of `cdf`.
+    pub fun ppf(q: f64): f64 = at("ppf", q)
+    pub get mean: f64 = obj.invoke("mean").orFail("mean").toFloat().orFail("mean")
+    pub get std: f64 = obj.invoke("std").orFail("std").toFloat().orFail("std")
+    // `count` draws, from a generator seeded with `seed`.
+    pub fun sample(count: Int, seed: Int): NdArray = NdArray(named(obj, "rvs", [], ["size": count, "random_state": seed]).orFail("rvs"))
+
+    fun at(name: String, x: f64): f64 = obj.invoke(name, x).orFail(name).toFloat().orFail(name)
+}
+
+// --- scipy.sparse ---
+
+// A matrix in compressed sparse row form from its nonzero entries: the
+// entry (`rows[k]`, `cols[k]`) is `values[k]`, repeated positions summed.
+pub fun sparse(rows: List<Int>, cols: List<Int>, values: List<f64>, shape: List<Int>): Sparse {
+    let make = python.eval("lambda d, r, c, s: __import__('scipy.sparse').sparse.coo_array((d, (r, c)), shape=tuple(s)).tocsr()").orFail("sparse")
+    return Sparse(make.call(numpy.array(values).obj, numpy.array(rows).obj, numpy.array(cols).obj, shape).orFail("scipy.sparse.coo_array"))
+}
+
+// A matrix in compressed sparse row form from its three arrays, which it
+// shares: row `i`'s entries are `data[indptr[i] ..< indptr[i + 1]]` in the
+// columns `indices[...]`. This is the layout a native sparse matrix takes.
+pub fun csr(data: NdArray, indices: NdArray, indptr: NdArray, shape: List<Int>): Sparse =
+    Sparse(
+        python.eval("lambda d, i, p, s: __import__('scipy.sparse').sparse.csr_array((d, i, p), shape=tuple(s))").orFail("csr")
+            .call(data.obj, indices.obj, indptr.obj, shape).orFail("scipy.sparse.csr_array"),
+    )
+
+// The identity matrix of size `n`, sparse.
+pub fun speye(n: Int): Sparse = Sparse(named(module("scipy.sparse"), "eye_array", [n], ["format": "csr"]).orFail("scipy.sparse.eye_array"))
+
+// The `x` with `a @ x == b`, for a square sparse `a`.
+pub fun spsolve(a: Sparse, b: NdArray): Result<NdArray, PyError> =
+    Ok(NdArray(module("scipy.sparse.linalg").invoke("spsolve", a.obj, b.obj)?))
+
+// A `scipy.sparse` array in CSR form.
+pub class Sparse(pub obj: PyObject) : Add, Sub, Mul<f64, Sparse>, MatMul {
+    pub get py: dyn = obj.toDyn()
+    pub get shape: List<Int> = obj.attr("shape").orFail("shape").toDyn() as List<Int>
+    // The number of stored entries.
+    pub get nnz: Int = obj.attr("nnz").orFail("nnz").toInt().orFail("nnz")
+    // The three CSR arrays, sharing the matrix's memory.
+    pub get data: NdArray = NdArray(obj.attr("data").orFail("data"))
+    pub get indices: NdArray = NdArray(obj.attr("indices").orFail("indices"))
+    pub get indptr: NdArray = NdArray(obj.attr("indptr").orFail("indptr"))
+
+    pub get t: Sparse = Sparse(obj.attr("T").orFail("T").invoke("tocsr").orFail("tocsr"))
+    // The product with a dense vector or matrix.
+    pub fun dot(v: NdArray): NdArray = NdArray(obj.invoke("__matmul__", v.obj).orFail("dot"))
+    pub fun toDense(): NdArray = NdArray(obj.invoke("toarray").orFail("toarray"))
+
+    pub fun add(other: Sparse): Sparse = Sparse(obj.invoke("__add__", other.obj).orFail("add").invoke("tocsr").orFail("tocsr"))
+    pub fun sub(other: Sparse): Sparse = Sparse(obj.invoke("__sub__", other.obj).orFail("sub").invoke("tocsr").orFail("tocsr"))
+    pub fun mul(k: f64): Sparse = Sparse(obj.invoke("__mul__", k).orFail("mul").invoke("tocsr").orFail("tocsr"))
+    pub fun matmul(other: Sparse): Sparse = Sparse(obj.invoke("__matmul__", other.obj).orFail("matmul").invoke("tocsr").orFail("tocsr"))
+}
+
+// --- scipy.signal ---
+
+// A digital filter's coefficients, `b` over `a`.
+pub value Filter(pub b: NdArray, pub a: NdArray)
+
+// A Butterworth filter of `order`; `kind` is `low`, `high`, `bandpass` or
+// `bandstop`, `cutoff` in the units of `fs` (one value, or two for a band).
+pub fun butter(order: Int, cutoff: List<f64>, kind: String = "low", fs: f64 = 2.0): Filter {
+    let wn: dyn = if cutoff.count == 1 { cutoff[0] } else { cutoff }
+    let parts = named(module("scipy.signal"), "butter", [order, wn], ["btype": kind, "fs": fs]).orFail("butter").toList().orFail("butter")
+    return Filter(NdArray(parts[0]), NdArray(parts[1]))
+}
+
+// `x` filtered forwards and backwards, so without phase shift.
+pub fun filtfilt(f: Filter, x: NdArray): NdArray = NdArray(module("scipy.signal").invoke("filtfilt", f.b.obj, f.a.obj, x.obj).orFail("filtfilt"))
+// `x` filtered once, forwards.
+pub fun lfilter(f: Filter, x: NdArray): NdArray = NdArray(module("scipy.signal").invoke("lfilter", f.b.obj, f.a.obj, x.obj).orFail("lfilter"))
+
+// The indices of the local maxima of `x`, at least `height` high when it
+// is given, and `distance` samples apart.
+pub fun findPeaks(x: NdArray, height: f64? = null, distance: Int = 1): List<Int> {
+    var kw: Map<String, dyn> = ["distance": distance]
+    if height != null {
+        kw["height"] = height
+    }
+    let r = named(module("scipy.signal"), "find_peaks", [x.obj], kw).orFail("find_peaks")
+    return r.toList().orFail("find_peaks")[0].toInts().orFail("find_peaks")
+}
+
+// The power spectral density of `x` sampled at `fs` (Welch's method):
+// the frequencies and the power at each.
+pub fun welch(x: NdArray, fs: f64, segment: Int = 256): (NdArray, NdArray) {
+    let parts = named(module("scipy.signal"), "welch", [x.obj], ["fs": fs, "nperseg": segment]).orFail("welch").toList().orFail("welch")
+    return (NdArray(parts[0]), NdArray(parts[1]))
+}
+
+// The convolution of `a` and `b` (`full`, `same` or `valid`), by FFT when faster.
+pub fun convolve(a: NdArray, b: NdArray, mode: String = "full"): NdArray =
+    NdArray(named(module("scipy.signal"), "convolve", [a.obj, b.obj], ["mode": mode]).orFail("convolve"))
+
+// --- Helpers ---
+
+fun rest(v: List<f64>): List<f64> {
+    var out: List<f64> = []
+    for i in 1..<v.count {
+        out.add(v[i])
+    }
+    return out
+}
+
+fun num(o: PyObject, name: String): PyObject = o.attr(name).orFail(name)
+
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)
+
+extend Result<List<f64>, PyError> {
+    fun orFail(what: String): List<f64> = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
+
+extend Result<List<Int>, PyError> {
+    fun orFail(what: String): List<Int> = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
