@@ -47,7 +47,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its share of the work, in the units of the first estimates (Phase 0: 1, Phase 1: 12, Phase 2: 8.7, Phase 3: 12, Phase 4: 0.8, Phase 5: 16.5, Phase 6: 15.3, Phase 7: 5, Phase 8: 11.7, Phase 9: 12, Phase 10: 10; 105 in all; Phase 4 was split out of Phase 2 with the weight of its steps, Phase 6 out of the two phases that then followed it with the weight of its items, and Phase 3, the compiler written in Dovy, was added on 2026-12-12, which moved the later phases up by one). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. The Done column gives the share of each step that is on `main` with its conformance tests passing, so the figures never run ahead of the code, and a phase's percentage is the average of its steps' Done, weighted by their Weight.
 
-**Overall: about 42%** (44.3 of 105 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 30% (31.4 of 105).
+**Overall: about 44%** (45.7 of 105 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 31% (32.8 of 105).
 
 ### Phase 0. Foundation: 100%
 
@@ -152,13 +152,13 @@ Dovy-AI is the second proof of concept, for the AI half as the database is for t
 | ⬜ | A Java application on the embedded H2 database migrated with H2 replaced by Dovy's database in its embedded mode (Phase 5): H2's SQL dialect and JDBC calls mapped to the `sql` package, the schema and its data carried over by `dovy migrate`, the tests passing on the new database | 0% | 10% |
 | ⬜ | Benchmark of memory, startup and throughput against the original, published | 0% | 10% |
 
-### Phase 8. Usable 0.x: 0%
+### Phase 8. Usable 0.x: 12%
 
 | | Item | Done | Weight |
 |---|---|---|---|
 | ⬜ | WebAssembly targets (`wasm32-wasi`, `wasm32-web`) | 0% | 31% |
 | ⬜ | Rust interop, and JavaScript interop for `wasm32-web` | 0% | 19% |
-| ⬜ | Package registry | 0% | 12% |
+| ✅ | Package registry, with no server (12.4, *The registry*): the index is a Git repository with one file per published version, read by `dovy`'s Git client; bare versions (`json = "1.2"`) and named registries resolve through it to the same repositories and lock entries as the Git form, with only published versions chosen and their checksums enforced; `dovy search`, `dovy add <name>`, `dovy release` (version, commit, tag, push) and `dovy publish` (the entry from the pushed tag, proposed by pull request through GitHub's new-file page); the index template in `registry/index-template` with its pull-request checks (Python and Git only) and its GitHub Pages search page. The package manager itself (Git dependencies, tags as versions, `dovy.lock`, the cache, vendoring) was done in Phase 1. Not yet: the public-API check of `dovy release`, and the `dovy-lang/index` repository itself | 100% | 12% |
 | ⬜ | Stable APIs; security review of the runtime and of `crypto` | 0% | 21% |
 | ⬜ | Embedded: the `embedded` and `freestanding` profiles, the Cortex-M and RISC-V targets, `@Interrupt`, `Volatile<T>`, `@NoAlloc`, `dovy bind svd`, flashing, on-board and emulated tests (23.8) | 0% | 17% |
 

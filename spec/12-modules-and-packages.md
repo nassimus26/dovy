@@ -93,7 +93,7 @@ debug = false
 
 ## 12.4 Dependencies, versions and resolution
 
-Dovy dependencies come from Git repositories, addressed by URL, with GitHub as the primary host. Libraries in other languages come from their own ecosystems ([12.11](#1211-foreign-dependencies)). There is no central registry yet; when one exists it will add a shorter form without changing anything below (see *A registry later*).
+Dovy dependencies come from Git repositories, addressed by URL, with GitHub as the primary host. Libraries in other languages come from their own ecosystems ([12.11](#1211-foreign-dependencies)). A registry adds discovery, search and a shorter form on top of the same repositories, with no server: its index is a Git repository too (see *The registry*).
 
 ### Declaring a dependency
 
@@ -101,6 +101,9 @@ Dovy dependencies come from Git repositories, addressed by URL, with GitHub as t
 [dependencies]
 # Short form: repository and version requirement
 http     = "github.com/dovy-lang/http@1.4"
+
+# From the registry: a bare version
+json     = "1.2"
 
 # Long form, for everything else
 orm      = { git = "github.com/acme/orm", version = "=0.9.3" }                 # exact version
@@ -189,12 +192,15 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 | Command | Effect |
 |---|---|
 | `dovy add github.com/acme/orm@0.9` | Add a dependency, resolve and update the lock file. `--branch`, `--rev`, `--tag`, `--dir`, `--dev` and `--features` select the other forms |
+| `dovy add json`, `dovy add json@1.2` | Add a package of the registry; without a requirement, the newest published version's line. `--registry` names another registry |
+| `dovy search json parser` | Search the registry by name, keyword and description |
 | `dovy remove orm` | Remove it |
 | `dovy update`, `dovy update orm` | Move to the newest versions the requirements allow, and follow branches |
 | `dovy outdated` | Show newer versions, including those outside the requirements |
 | `dovy tree`, `dovy why orm` | Show the graph, and why a package is in it |
 | `dovy fetch`, `dovy vendor` | Prefetch, or copy into `vendor/` |
-| `dovy release 1.5.0` | Check the public API against the previous version tag, refuse a breaking change without a major bump, set the version in `dovy.toml` and create the tag `v1.5.0` (or `<dir>/v1.5.0`) |
+| `dovy release 1.5.0` | Check the public API against the previous version tag, refuse a breaking change without a major bump, set the version in `dovy.toml`, commit it and create the tag `v1.5.0` (or `<dir>/v1.5.0`); `--push` pushes both. A version that is not newer than the last tag is refused |
+| `dovy publish` | Make the registry entry of the version in `dovy.toml` from its pushed tag, and propose it to the registry (see *The registry*) |
 
 ### Safety
 
@@ -202,13 +208,22 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 - Compile-time code cannot reach the network or files outside the project ([chapter 13](13-annotations-and-comptime.md)).
 - `dovy audit` checks the locked versions against an advisory database kept in a public Git repository, and reports `unsafe` and foreign code in the graph ([chapter 18](18-tooling.md#1811-supply-chain-safety)).
 
-### A registry later
+### The registry
 
-A registry, when it exists, adds discovery, search and a shorter form, and changes nothing that works today:
+The registry adds discovery, search and a shorter form, and changes nothing above. It needs no server: its index is a public Git repository, read with the built-in Git client, added to by pull request, and searched on a static site built from it.
 
-- A bare version, `http = "1.4"`, will mean "from the default registry". Until then it is an error that suggests the `github.com/...` form.
-- A registry indexes Git repositories and their version tags: each published version records its repository, commit and checksum. A package keeps its identity, its versions and its checksums when it is published, so existing manifests and lock files stay valid, and `dovy` can switch between the Git and registry forms of the same package without a rebuild.
-- `[registries]` in `~/.dovy/config.toml` or in the manifest will name additional or private registries.
+- **A bare version**, `json = "1.2"`, means "the package `json` of the default registry". The long form names another registry or another package name: `serde = { registry = "acme", package = "json", version = "2" }`.
+- **The index.** The default registry's index is `github.com/dovy-lang/index` (`DOVY_REGISTRY` replaces it). It holds one file per published version, `packages/<ab>/<name>/<version>.toml`, where `<ab>` is the name's first two characters, recording the repository, `dir`, tag, full commit hash and checksum, with the description, keywords and license. Resolution reads the package's files from the index's newest commit, fetched without history and cached like any repository, then resolves against the repository as above. Only published versions are chosen; a version whose tag has moved away from the recorded commit is skipped with a warning, and a checksum that differs from the recorded one stops the build.
+- **Identity.** A package from the registry is the repository the index names, so its lock file entry is the same as the Git form's, existing manifests and lock files stay valid, and a project can switch between the two forms without a rebuild. A name belongs to the repository that first published it.
+- **Offline.** The index is cached; `--offline` uses the cached index, and without one, the lock file's repository.
+- **Publishing.** `dovy release 1.5.0 --push` sets the version, commits, tags and pushes. `dovy publish` then fetches that tag as anyone would, checks its `dovy.toml`, computes the checksum, makes sure the name is free or already the package's and the version new, and prints the entry with a link to GitHub's page that proposes it as a new file of the index: GitHub makes the fork and the pull request. `--index <clone>` writes it into a local clone of the index instead.
+- **Checks.** The index's continuous integration checks every pull request without trusting it: the entry is well formed and at its path, merged entries are never changed except to set `yanked = true` and never removed, a package's versions keep one repository, a new name is not one character of `_` away from another, and the tag, the commit, the tagged `dovy.toml` and the checksum match the repository. The checks need only Python and Git.
+- **Yanking.** Setting `yanked = true` in a version's file keeps it out of new resolutions; lock files that already hold it keep building.
+- **Search.** `dovy search` reads the index. Each merge also publishes a search page and `packages.json` with GitHub Pages.
+- **More registries.** `[registries]` in `~/.dovy/config.toml` or in the manifest names other indexes, private ones included: `acme = "github.com/acme/dovy-index"`. A registry named in a dependency's own manifest is found from that manifest.
+- **A package disappears with its repository.** The index keeps its commit and checksum, so a mirror or a vendored copy can still be checked, but the registry does not store sources.
+
+The template of an index repository, with its checks and its search page, is in `registry/index-template` of the Dovy repository.
 
 ## 12.5 Kinds of output
 

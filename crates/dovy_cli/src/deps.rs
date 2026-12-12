@@ -30,6 +30,10 @@ pub struct AddArgs {
     /// The package's directory in the repository.
     #[arg(long)]
     pub dir: Option<String>,
+    /// For a package of the registry (`dovy add json`): a registry other
+    /// than the default one.
+    #[arg(long, conflicts_with_all = ["branch", "rev", "tag", "dir", "path"])]
+    pub registry: Option<String>,
     /// A local package instead of a repository.
     #[arg(long, conflicts_with_all = ["repo", "branch", "rev", "tag", "dir"])]
     pub path: Option<String>,
@@ -72,11 +76,13 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
         let mut t = toml_edit::InlineTable::new();
         t.insert("path", p.as_str().into());
         (key, toml_edit::value(t))
+    } else if let Some(name) = args.repo.as_deref().filter(|r| !r.contains('/') && !r.contains(':')) {
+        registry_dep(args, name, offline)?
     } else {
         let repo = args
             .repo
             .as_deref()
-            .ok_or("name a repository, such as `dovy add github.com/acme/orm@0.9`, or give --path")?;
+            .ok_or("name a package or a repository, such as `dovy add json` or `dovy add github.com/acme/orm@0.9`, or give --path")?;
         let (url, req) = match repo.rsplit_once('@') {
             Some((u, r)) if u.contains('/') => (u, Some(r)),
             _ => (repo, None),
@@ -164,6 +170,65 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
             Err(e)
         }
     }
+}
+
+/// The manifest entry of `dovy add <name>[@requirement]`, a package of
+/// the registry: the newest published version's line when no requirement
+/// is given.
+fn registry_dep(args: &AddArgs, spec: &str, offline: bool) -> Result<(String, toml_edit::Item), String> {
+    if args.branch.is_some() || args.rev.is_some() || args.tag.is_some() || args.dir.is_some() {
+        return Err("--branch, --rev, --tag and --dir select from a repository; name it, like `dovy add github.com/acme/orm --branch main`".into());
+    }
+    let (package, req) = match spec.split_once('@') {
+        Some((p, r)) => (p, Some(r.to_string())),
+        None => (spec, None),
+    };
+    let index = crate::publish::open_index(args.registry.as_deref(), offline)?;
+    let versions = index.versions(package)?;
+    if versions.is_empty() {
+        return Err(format!(
+            "`{package}` is not in the registry {}; find packages with `dovy search`, or add a repository: `dovy add github.com/owner/{package}`",
+            index.url
+        ));
+    }
+    let req = match req {
+        Some(r) => {
+            let parsed = dovy_pkg::version::Req::parse(&r)?;
+            if !versions.iter().any(|e| !e.yanked && parsed.matches(&e.version)) {
+                return Err(format!(
+                    "no published version of `{package}` matches {r} (the newest is {})",
+                    versions[0].version
+                ));
+            }
+            r
+        }
+        None => {
+            let newest = versions.iter().find(|e| !e.yanked && !e.version.is_pre()).ok_or_else(|| {
+                format!("`{package}` has only yanked or pre-release versions; ask for one with `{package}@<version>`")
+            })?;
+            format!("{}.{}", newest.version.major, newest.version.minor)
+        }
+    };
+    let key = args.name.clone().unwrap_or_else(|| package.to_string());
+    if args.registry.is_none() && key == package && args.features.is_empty() {
+        return Ok((key, toml_edit::value(req)));
+    }
+    let mut t = toml_edit::InlineTable::new();
+    t.insert("version", req.as_str().into());
+    if let Some(r) = &args.registry {
+        t.insert("registry", r.as_str().into());
+    }
+    if key != package {
+        t.insert("package", package.into());
+    }
+    if !args.features.is_empty() {
+        let mut a = toml_edit::Array::new();
+        for f in &args.features {
+            a.push(f.as_str());
+        }
+        t.insert("features", a.into());
+    }
+    Ok((key, toml_edit::value(t)))
 }
 
 /// `dovy remove <name>`.
@@ -388,6 +453,7 @@ pub fn outdated() -> Result<(), String> {
                 Select::Version(r) => Some(r.clone()),
                 _ => None,
             },
+            Source::Registry(r) if d.key == p.name => Some(r.req.clone()),
             _ => None,
         });
         let allowed = tags.iter().filter(|v| req.as_ref().is_none_or(|r| r.matches(v))).max();
