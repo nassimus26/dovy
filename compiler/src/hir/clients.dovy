@@ -45,7 +45,7 @@ internal fun annotationString(tree: Tree, a: Int): String? {
 }
 
 // `text` without the `"` at either end.
-fun trimQuotes(text: String): String {
+internal fun trimQuotes(text: String): String {
     var start = 0
     var end = text.byteCount
     while start < end and text.__byte(start) == 0x22 {
@@ -172,23 +172,47 @@ fun clientClasses(tree: Tree): String {
     return out.build()
 }
 
-// The files with the classes generated for `@HttpClient` traits added at
-// their end.
-internal fun withGenerated(files: List<Tree>): List<Tree> {
-    var out: List<Tree> = []
+// The files with the classes generated for `@HttpClient` and
+// `@Repository` traits added at their end, and the members each
+// repository trait's parent gives it, by file and name.
+internal class GeneratedFiles {
+    internal var files: List<Tree> = []
+    internal var inheritedKeys: List<String> = []
+    internal var inheritedTrees: List<Tree> = []
+    internal var errors: List<String> = []
+}
+
+internal fun withGenerated(files: List<Tree>): GeneratedFiles {
+    let out = GeneratedFiles()
+    var file = 0
     for tree in files {
-        if not tree.text.contains("@HttpClient") {
-            out.add(tree)
+        file += 1
+        if not tree.text.contains("@HttpClient") and not tree.text.contains("@Repository") {
+            out.files.add(tree)
             continue
         }
-        let extra = clientClasses(tree)
+        let repos = repositoryClasses(tree, files)
+        var i = 0
+        while i < repos.inheritedNames.count {
+            out.inheritedKeys.add("${file - 1}:${repos.inheritedNames[i]}")
+            out.inheritedTrees.add(parse(repos.inheritedTexts[i]))
+            i += 1
+        }
+        for e in repos.errors {
+            out.errors.add(e)
+        }
+        let extra = clientClasses(tree) + repos.classes
         if extra == "" {
-            out.add(tree)
+            out.files.add(tree)
             continue
         }
         let text = "${tree.text}$extra"
         let full = parse(text)
-        out.add(if full.errors.count == 0 then full else parseSnippet(text))
+        out.files.add(if full.errors.count == 0 then full else parseSnippet(text))
     }
     return out
 }
+
+// The text of the first file once the classes of its traits are written
+// into it, as the first pass reads it (`dovyc expanded`).
+pub fun expanded(files: List<Tree>): String = withGenerated(files).files[0].text
