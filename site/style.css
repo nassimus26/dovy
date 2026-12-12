@@ -236,8 +236,6 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .foot-grid { display: flex; justify-content: space-between; gap: 32px; flex-wrap: wrap; color: var(--ink-2); font-size: .9rem; }
 .foot-grid p { margin: 6px 0; max-width: 560px; }
 .foot-links { display: flex; flex-direction: column; gap: 8px; }
-.taste { grid-template-columns: 0.8fr 1.2fr; }
-@media (max-width: 960px) { .taste { grid-template-columns: 1fr; } }
 .hero-grid > *, .two > * { min-width: 0; }
 .theme { font: inherit; font-size: .9rem; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; cursor: pointer; }
 .theme:focus-visible { outline: 2px solid var(--cyan-deep); outline-offset: 2px; }
@@ -355,6 +353,37 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 :root:not([data-theme="light"]) .why-now strong { color: var(--cyan); }
 
 /* The example tabs above "A neural network in one file". */
-.taste-tabs { margin: 0 0 28px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+/* Home page examples: tabs and panels in one card. */
+.taste-wrap { max-width: 1320px; }
+.taste-shell { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; overflow: hidden;
+  box-shadow: 0 1px 2px rgba(11, 26, 74, .04), 0 24px 60px -32px rgba(11, 26, 74, .35); }
+:root:not([data-theme="light"]) .taste-shell { background: linear-gradient(180deg, #171e34, #121829);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.02) inset, 0 30px 70px -36px rgba(0, 0, 0, .8); }
+.taste-tabs { display: flex; margin: 0; max-width: 100%; overflow-x: auto; scrollbar-width: none;
+  background: var(--band); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 10px 14px; gap: 4px; }
+:root:not([data-theme="light"]) .taste-tabs { background: rgba(255,255,255,.025); }
 .taste-tabs button { flex: none; white-space: nowrap; }
+.taste { grid-template-columns: minmax(0, .82fr) minmax(0, 1.18fr); gap: 44px; align-items: start; padding: 40px 40px 44px; }
 .taste[hidden] { display: none; }
+.taste h2 { margin-top: 4px; }
+.taste > div:first-child > p:first-of-type { color: var(--ink-2); }
+.taste .fine { margin: 24px 0 0; padding-top: 18px; border-top: 1px solid var(--line); }
+.taste .fine .pill { margin-right: 8px; vertical-align: 1px; }
+.taste .code-card { border: 1px solid rgba(255,255,255,.07); box-shadow: 0 18px 40px -22px rgba(11, 26, 74, .6); }
+:root[data-theme="light"] .taste .code-card { border-color: #1c2645; }
+.taste .code-card pre { font-size: 12.6px; }
+.taste .code-head { border-bottom: 1px solid rgba(255,255,255,.06); }
+/* Run output looks like a terminal under the editor. */
+.taste .code-out { background: #060a19; border-top: 1px solid rgba(255,255,255,.08); padding: 10px 20px 16px; color: #b9f6c8; overflow-x: auto; }
+.taste .code-out::before { content: "Terminal"; display: block; margin: 0 0 6px; font: 600 .66rem/1.4 var(--font); letter-spacing: .1em; text-transform: uppercase; color: #5f6b92; }
+.taste .code-out .prompt { color: #7fd8ff; }
+@media (max-width: 960px) {
+  .taste { grid-template-columns: 1fr; gap: 28px; padding: 28px 24px 30px; }
+}
+@media (max-width: 560px) {
+  .taste-wrap { padding: 0 12px; }
+  .taste-shell { border-radius: 14px; }
+  .taste-tabs { padding: 8px; }
+  .taste { padding: 22px 16px 24px; }
+  .taste .code-card pre, .taste .code-out { padding-left: 14px; padding-right: 14px; }
+}

@@ -290,7 +290,7 @@ On Linux these go through `io_uring` and park only the fiber ([11.1](11-concurre
 
 **Walking a tree.** `fs.walk(root, maxDepth = null, followLinks = false, sameDevice = false)` is a lazy `Seq` over everything under `root`, parents before their contents and names in sorted order, so two runs give the same sequence. Each element is `Entry(path, kind, depth)` or `Failed(path, error)`: a directory that cannot be read, or an entry that vanished, is reported in place and the walk goes on. Symbolic links are reported and not followed; with `followLinks = true` a directory already on the current path, known by its device and file number, is reported as `Failed` with `LinkLoop` instead of being entered again. `skip = { entry -> ... }` prunes a directory before it is read. Memory is proportional to the depth, not to the size of the tree.
 
-**Memory.** `memory.Budget(limit = 8.gib)` bounds the memory of one part of a program ([10.10](10-memory.md#1010-allocation)); `Bytes.aligned(size, alignment = 4096)` and `Bytes.allocate(size, hugePages = true)` give buffers for direct I/O and large caches; `memory.stats()` reports the allocator's use per size class, per budget and per fiber.
+**Memory.** `memory.Budget(limit = 8.gib)` bounds the memory of one part of a program ([10.10](10-memory.md#1010-allocation)); `Bytes.aligned(size, alignment = 4096)` and `Bytes.allocate(size, hugePages = true)` give buffers for direct I/O and large caches; `memory.stats()` reports the allocator's use per size class, per budget and per fiber. A refused reservation is kept as the budget's `pressure`, which the caches charged to it give back as they work, then `relieve` ([28.3](28-collections-and-streams.md#283-the-collections)).
 
 ## 17.11 Reading what is not trusted
 

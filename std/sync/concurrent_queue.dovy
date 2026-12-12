@@ -28,7 +28,13 @@ internal shared class QueueNode() : Closeable {
 /// ring of slots, each with a sequence number that says whose turn it is
 /// (Vyukov's bounded queue): each end claims a slot with one
 /// compare-and-swap of its position.
-pub shared class ConcurrentQueue<T>(capacity: Int = 0) : Closeable, Queue<T> {
+pub shared class ConcurrentQueue<T>(capacity: Int = 0) : Closeable, Queue<T>, Buildable<T> {
+    /// Adds `element` as `push` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: T) {
+        require(push(element), "a full or closed queue refused an element")
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: ConcurrentQueue<Int> = [1, 2]`.
     /// Unbounded, holding `elements` first to last.
     pub static fun of(elements: List<T>): ConcurrentQueue<T> {

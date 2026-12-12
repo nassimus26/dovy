@@ -230,11 +230,19 @@ struct Frame {
     at: Loc,
 }
 
+/// How many blocks are freed after one before its number is used again.
+const QUARANTINE: usize = 1 << 20;
+
 struct Machine<'p> {
     p: &'p Program,
     /// Block `i` has address `i << 32`; block 0 is never used, so null is
     /// no block.
     blocks: Vec<Option<Block>>,
+    /// The numbers of freed blocks, oldest first. One is used again only
+    /// once `QUARANTINE` blocks were freed after it, so that a use after
+    /// free still faults in practice, while a program that allocates
+    /// without end does not grow the table without end.
+    freed: std::collections::VecDeque<u32>,
     data: Vec<u64>,
     vtables: Vec<u64>,
     type_infos: Vec<u64>,
@@ -292,6 +300,7 @@ impl<'p> Machine<'p> {
         let mut m = Machine {
             p,
             blocks: vec![None],
+            freed: std::collections::VecDeque::new(),
             data: Vec::new(),
             vtables: Vec::new(),
             type_infos: Vec::new(),
@@ -374,8 +383,15 @@ impl<'p> Machine<'p> {
     // ------------------------------------------------------------ memory
 
     fn block(&mut self, size: usize, kind: Kind) -> u64 {
-        let id = self.blocks.len() as u64;
-        self.blocks.push(Some(Block { bytes: vec![0; size], kind }));
+        let block = Some(Block { bytes: vec![0; size], kind });
+        let id = if self.freed.len() > QUARANTINE {
+            let id = self.freed.pop_front().expect("a freed block") as usize;
+            self.blocks[id] = block;
+            id as u64
+        } else {
+            self.blocks.push(block);
+            (self.blocks.len() - 1) as u64
+        };
         if kind == Kind::Heap {
             self.live += 1;
         }
@@ -390,6 +406,7 @@ impl<'p> Machine<'p> {
                     self.live -= 1;
                 }
                 *slot = None;
+                self.freed.push_back(id as u32);
                 Ok(())
             }
             _ => fault(format!("freeing {a:#x}, which is not a live block")),
@@ -1240,9 +1257,13 @@ impl<'p> Machine<'p> {
                 self.new_str(arg(0)?, &t)?;
                 None
             }
-            // The interpreter gives the text a block of its own in both forms.
-            R::FmtI64 | R::FmtI64In => self.fmt(arg(0)?, (arg(1)? as i64).to_string())?,
-            R::FmtU64 | R::FmtU64In => self.fmt(arg(0)?, arg(1)?.to_string())?,
+            R::FmtI64 => self.fmt(arg(0)?, (arg(1)? as i64).to_string())?,
+            R::FmtU64 => self.fmt(arg(0)?, arg(1)?.to_string())?,
+            // As the runtime does: the text in the caller's room, behind an
+            // immortal header, so that nothing is allocated, and the MIR,
+            // which never releases it, leaks nothing.
+            R::FmtI64In => self.fmt_in(arg(0)?, (arg(1)? as i64).to_string(), arg(2)?)?,
+            R::FmtU64In => self.fmt_in(arg(0)?, arg(1)?.to_string(), arg(2)?)?,
             R::FmtHex => self.fmt(arg(0)?, format!("{:x}", arg(1)?))?,
             R::FmtF64 => self.fmt(arg(0)?, f64::from_bits(arg(1)?).to_string())?,
             R::FmtF32 => self.fmt(arg(0)?, f32::from_bits(arg(1)? as u32).to_string())?,
@@ -1877,6 +1898,19 @@ impl<'p> Machine<'p> {
 
     fn fmt(&mut self, out: u64, text: String) -> Result<Option<u64>, Raise> {
         self.new_str(out, text.as_bytes())?;
+        Ok(None)
+    }
+
+    /// A number's text in `room`, 40 bytes of the caller's: an immortal
+    /// header, then the digits (`dovy_rt_fmt_i64_in`).
+    fn fmt_in(&mut self, out: u64, text: String, room: u64) -> Result<Option<u64>, Raise> {
+        let bytes = text.as_bytes();
+        debug_assert!(bytes.len() <= 24, "a number's text fits its room");
+        self.store(room, MTy::I64, IMMORTAL)?;
+        self.store(room + 8, MTy::Ptr, 0)?;
+        self.bytes_mut(room + 16, bytes.len())?.copy_from_slice(bytes);
+        self.store(out, MTy::Ptr, room + 16)?;
+        self.store(out + 8, MTy::I64, bytes.len() as u64)?;
         Ok(None)
     }
 

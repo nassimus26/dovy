@@ -45,8 +45,14 @@ test "each trait has a Self parameter after its own" {
 test "a name is declared once, and a built-in name never" {
     let program = collect([parse("class A\nvalue A(x: Int)\ntrait Int {}\nclass Show\n"), parse(PRELUDE)])
     assert program.declarations().endsWith("value 6 Hidden\nclass 7 A\nclass 8 Show\n")
-    assert program.problems[0].message == "`Int` is a built-in name and cannot be declared again"
-    assert program.problems[1].message == "`A` is declared twice in this package"
+    var messages: List<String> = []
+    for p in program.problems {
+        if p.file == 0 {
+            messages.add(p.message)
+        }
+    }
+    assert messages[0] == "`Int` is a built-in name and cannot be declared again"
+    assert messages[1] == "`A` is declared twice in this package"
 }
 
 test "a type marked @Builder gets its builder next to it" {

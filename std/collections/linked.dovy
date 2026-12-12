@@ -1,0 +1,350 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+/// A place in a `LinkedList`, given back by every operation that adds an
+/// element: with it, the element is read, replaced, removed, moved or
+/// added next to in O(1). A link stays valid until its element is removed
+/// or the list is cleared; using it afterwards fails, it never reaches
+/// another element. A link belongs to the list that gave it, and its
+/// copies.
+pub value Link(slot: Int, generation: Int) {
+    /// `Link(3)`: the slot, for debugging.
+    pub fun show(): String = "Link($slot)"
+}
+
+/// `LinkedList<T>` (chapter 28.3): a doubly linked list. Adding and
+/// removing at either end, and next to any element through its `Link`
+/// (`linkFirst`, `linkLast`, `insertBefore` and `insertAfter` give one),
+/// is O(1), and moving an element to either end too, which is what an
+/// LRU list or a scheduler's run queue does. Reading by position is not
+/// offered, since it would be O(n): a list that is read by index is a
+/// `List` or a `Deque`.
+///
+/// The nodes live in three lists of the value (elements, next and
+/// previous slots) rather than in an object each, so the list is one
+/// value like the others: copied in O(1), copied for real at its first
+/// change while shared, and sent to other fibers as a snapshot. A removed
+/// node's slot goes on a free list and is reused by the next addition;
+/// its generation changes, so the links to it no longer match.
+pub value LinkedList<T>(
+    items: List<T?> = [],
+    nexts: List<Int> = [],
+    prevs: List<Int> = [],
+    gens: List<Int> = [],
+    head: Int = -1,
+    tail: Int = -1,
+    free: Int = -1,
+    size: Int = 0,
+) : DoubleEnded<T>, Buildable<T> {
+    /// Adds `element` at the end, as `addLast` does: the `Buildable`
+    /// member that `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        _ = linkLast(element)
+    }
+
+    /// A linked list of the elements of `list`, in order; also what a list
+    /// literal builds where a `LinkedList` is expected.
+    pub static fun of(list: List<T>): LinkedList<T> {
+        var out = LinkedList<T>()
+        for e in list {
+            _ = out.linkLast(e)
+        }
+        return out
+    }
+
+    /// The number of elements, in O(1).
+    pub get count: Int = size
+
+    /// Whether there are no elements.
+    pub get isEmpty: Bool = size == 0
+
+    /// The first element, or `null` when empty.
+    pub get first: T? = if head < 0 { null } else { items[head] }
+
+    /// The last element, or `null` when empty.
+    pub get last: T? = if tail < 0 { null } else { items[tail] }
+
+    /// The link of the first element, or `null` when empty.
+    pub get firstLink: Link? = if head < 0 { null } else { Link(head, gens[head]) }
+
+    /// The link of the last element, or `null` when empty.
+    pub get lastLink: Link? = if tail < 0 { null } else { Link(tail, gens[tail]) }
+
+    /// Adds at the front.
+    pub mut fun addFirst(element: T) {
+        _ = linkFirst(element)
+    }
+
+    /// Adds at the back.
+    pub mut fun addLast(element: T) {
+        _ = linkLast(element)
+    }
+
+    /// `add` is `addLast`, so that the list is filled like the others.
+    pub mut fun add(element: T) {
+        _ = linkLast(element)
+    }
+
+    /// Adds at the front and returns the new element's link.
+    pub mut fun linkFirst(element: T): Link {
+        let s = alloc(element)
+        attach(s, -1, head)
+        return Link(s, gens[s])
+    }
+
+    /// Adds at the back and returns the new element's link.
+    pub mut fun linkLast(element: T): Link {
+        let s = alloc(element)
+        attach(s, tail, -1)
+        return Link(s, gens[s])
+    }
+
+    /// Adds `element` just before the element of `at`.
+    pub mut fun insertBefore(at: Link, element: T): Link {
+        let a = check(at)
+        let s = alloc(element)
+        attach(s, prevs[a], a)
+        return Link(s, gens[s])
+    }
+
+    /// Adds `element` just after the element of `at`.
+    pub mut fun insertAfter(at: Link, element: T): Link {
+        let a = check(at)
+        let s = alloc(element)
+        attach(s, a, nexts[a])
+        return Link(s, gens[s])
+    }
+
+    /// The element of `at`. Fails when `at` no longer points into the list.
+    pub fun get(at: Link): T {
+        let s = check(at)
+        return (items[s] ?? fail("a linked list node is missing its element"))
+    }
+
+    /// Replaces the element of `at`; its link stays the same.
+    pub mut fun set(at: Link, element: T) {
+        let s = check(at)
+        items[s] = element
+    }
+
+    /// Whether `at` still points to an element of this list.
+    pub fun isLive(at: Link): Bool {
+        let s = at.slot
+        if s < 0 or s >= gens.count {
+            return false
+        }
+        return gens[s] == at.generation and items[s] != null
+    }
+
+    /// The link of the element after `at`'s, or `null` at the end.
+    pub fun after(at: Link): Link? {
+        let n = nexts[check(at)]
+        return if n < 0 { null } else { Link(n, gens[n]) }
+    }
+
+    /// The link of the element before `at`'s, or `null` at the front.
+    pub fun before(at: Link): Link? {
+        let p = prevs[check(at)]
+        return if p < 0 { null } else { Link(p, gens[p]) }
+    }
+
+    /// Removes the element of `at` and returns it; `at` and its copies are
+    /// no longer valid.
+    pub mut fun remove(at: Link): T {
+        let s = check(at)
+        return unlinkAndFree(s)
+    }
+
+    /// Moves the element of `at` to the front, keeping its link.
+    pub mut fun moveToFront(at: Link) {
+        let s = check(at)
+        if s == head {
+            return
+        }
+        detach(s)
+        attach(s, -1, head)
+    }
+
+    /// Moves the element of `at` to the back, keeping its link.
+    pub mut fun moveToBack(at: Link) {
+        let s = check(at)
+        if s == tail {
+            return
+        }
+        detach(s)
+        attach(s, tail, -1)
+    }
+
+    /// Removes the first element and returns it, or `null` when empty.
+    pub mut fun removeFirst(): T? = if head < 0 { null } else { unlinkAndFree(head) }
+
+    /// Removes the last element and returns it, or `null` when empty.
+    pub mut fun removeLast(): T? = if tail < 0 { null } else { unlinkAndFree(tail) }
+
+    /// The queue name of `addLast`: always `true`, the list has no bound.
+    pub mut fun offer(element: T): Bool {
+        _ = linkLast(element)
+        return true
+    }
+
+    /// Removes and returns the first element, or `null` when empty.
+    pub mut fun pop(): T? = removeFirst()
+
+    /// The first element, without removing it.
+    pub fun peek(): T? = first
+
+    /// Removes every element; every link given so far is no longer valid.
+    /// The slots are kept for the elements added next.
+    pub mut fun clear() {
+        var i = 0
+        while i < items.count {
+            if items[i] != null {
+                items[i] = null
+                gens[i] = gens[i] + 1
+            }
+            prevs[i] = -1
+            nexts[i] = free
+            free = i
+            i += 1
+        }
+        head = -1
+        tail = -1
+        size = 0
+    }
+
+    /// The elements from first to last, in a list.
+    pub fun toList(): List<T> {
+        var out: List<T> = []
+        out.reserve(size)
+        var s = head
+        while s >= 0 {
+            out.add((items[s] ?? fail("a linked list node is missing its element")))
+            s = nexts[s]
+        }
+        return out
+    }
+
+    /// The elements from last to first, in a list.
+    pub fun toReversedList(): List<T> {
+        var out: List<T> = []
+        out.reserve(size)
+        var s = tail
+        while s >= 0 {
+            out.add((items[s] ?? fail("a linked list node is missing its element")))
+            s = prevs[s]
+        }
+        return out
+    }
+
+    /// `for x in list` goes from first to last, over the list as it was
+    /// when the loop started.
+    pub fun iterator(): LinkedCursor<T> = LinkedCursor(items, nexts, head)
+
+    /// `[1, 2, 3]`.
+    pub fun show(): String = toList().show()
+
+    // The slot of a live link, or a failure that says what went wrong.
+    fun check(at: Link): Int {
+        require(isLive(at), "the link no longer points into this list: its element was removed")
+        return at.slot
+    }
+
+    // A slot holding `element`, from the free list when it has one.
+    mut fun alloc(element: T): Int {
+        if free >= 0 {
+            let s = free
+            free = nexts[s]
+            items[s] = element
+            nexts[s] = -1
+            prevs[s] = -1
+            return s
+        }
+        items.add(element)
+        nexts.add(-1)
+        prevs.add(-1)
+        gens.add(0)
+        return items.count - 1
+    }
+
+    // Puts slot `s` between `p` and `n` (-1 for an end).
+    mut fun attach(s: Int, p: Int, n: Int) {
+        prevs[s] = p
+        nexts[s] = n
+        if p >= 0 {
+            nexts[p] = s
+        } else {
+            head = s
+        }
+        if n >= 0 {
+            prevs[n] = s
+        } else {
+            tail = s
+        }
+        size += 1
+    }
+
+    // Takes slot `s` out of the chain, keeping its element.
+    mut fun detach(s: Int) {
+        let p = prevs[s]
+        let n = nexts[s]
+        if p >= 0 {
+            nexts[p] = n
+        } else {
+            head = n
+        }
+        if n >= 0 {
+            prevs[n] = p
+        } else {
+            tail = p
+        }
+        size -= 1
+    }
+
+    // Takes slot `s` out, frees it and returns its element.
+    mut fun unlinkAndFree(s: Int): T {
+        detach(s)
+        let e = (items[s] ?? fail("a linked list node is missing its element"))
+        items[s] = null
+        gens[s] = gens[s] + 1
+        prevs[s] = -1
+        nexts[s] = free
+        free = s
+        return e
+    }
+}
+
+/// `list.contains(x)`, in O(n).
+pub fun LinkedList<T>.contains<T: Eq>(element: T): Bool {
+    for e in self {
+        if e == element {
+            return true
+        }
+    }
+    return false
+}
+
+/// The link of the first element equal to `element`, or `null`, in O(n).
+pub fun LinkedList<T>.linkOf<T: Eq>(element: T): Link? {
+    var at = firstLink
+    while true {
+        let l = at ?? return null
+        if get(l) == element {
+            return l
+        }
+        at = after(l)
+    }
+    return null
+}
+
+/// The elements of a linked list, first to last.
+pub value LinkedCursor<T>(items: List<T?>, nexts: List<Int>, at: Int) : Iterator<T> {
+    /// The next element, or `null` at the end.
+    pub mut fun next(): T? {
+        if at < 0 {
+            return null
+        }
+        let e = items[at]
+        at = nexts[at]
+        return e
+    }
+}

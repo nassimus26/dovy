@@ -1,0 +1,558 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy.toml` (chapter 12.3): the package and its dependencies, read as
+// crates/dovy_pkg/src/manifest.rs reads it, with the same messages. What
+// building needs beyond the unit's files (`[c-dependencies]`,
+// `[python-dependencies]`) is left to the compiler written in Rust for now.
+
+import fs
+import json.{JsonValue, JsonMember}
+import toml
+
+// How a Git dependency picks its commit.
+internal enum Select {
+    Version(req: Req)
+    Tag(name: String)
+    Branch(name: String)
+    Rev(commit: String)
+    // None given: the newest version tag.
+    Newest
+}
+
+internal fun selectText(s: Select): String = match s {
+    Select.Version(r) -> r.text
+    Select.Tag(t) -> "tag $t"
+    Select.Branch(b) -> "branch $b"
+    Select.Rev(c) -> "commit $c"
+    Select.Newest -> "the newest version"
+}
+
+// Where a dependency comes from.
+internal enum Source {
+    // `{ path = "../utils" }`, joined to the manifest's directory.
+    Path(path: String)
+    // A repository: the URL fetched, the identity (normalized URL and
+    // directory), the directory of the package in it, and the selection.
+    Git(url: String, id: String, dir: String, pick: Select)
+    // `http = "1.4"`: a package of a registry.
+    Registry(package: String, registry: String?, index: String?, req: Req)
+}
+
+internal value Dep(key: String, source: Source)
+
+internal class Manifest(pub name: String) {
+    pub var version: Version? = null
+    pub var dependencies: List<Dep> = []
+    pub var devDependencies: List<Dep> = []
+    pub var libType: String? = null
+    pub var migrated: Bool = false
+    pub var license: String? = null
+    pub var injectProfile: String? = null
+    pub var features: List<(String, List<String>)> = []
+    pub var registries: List<(String, String)> = []
+    pub var patches: List<(String, Source)> = []
+    pub var releaseDeps: Bool = false
+    pub var embedSbom: Bool = false
+    pub var hasCDependencies: Bool = false
+}
+
+// The members of a table, or null when `v` is not one.
+internal fun tableOf(v: JsonValue?): List<JsonMember>? = match v {
+    JsonValue.Object(members) -> members
+    else -> null
+}
+
+internal fun memberOf(t: List<JsonMember>, key: String): JsonValue? {
+    for m in t {
+        if m.key == key {
+            return m.value
+        }
+    }
+    return null
+}
+
+internal fun stringOf(v: JsonValue?): String? = match v {
+    JsonValue.Str(s) -> s
+    else -> null
+}
+
+fun boolOf(v: JsonValue): Bool? = match v {
+    JsonValue.Bool(b) -> b
+    else -> null
+}
+
+fun isArray(v: JsonValue): Bool = match v {
+    JsonValue.Array(_) -> true
+    else -> false
+}
+
+// The members sorted by key, as Rust's `toml::Table` iterates them.
+fun sortedMembers(t: List<JsonMember>): List<JsonMember> = t.sortedWith { a, b -> compareBytes(a.key, b.key) }
+
+// A TOML value as `toml` shows it in messages: strings quoted.
+fun shown(v: JsonValue): String = match v {
+    JsonValue.Str(s) -> quoteToml(s)
+    JsonValue.Bool(b) -> if b then "true" else "false"
+    JsonValue.Integer(n) -> "$n"
+    else -> v.show()
+}
+
+internal fun isImportName(s: String): Bool {
+    if s.byteCount == 0 {
+        return false
+    }
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        let lower = (b >= 97 and b <= 122) or b == 95
+        if not (lower or (i > 0 and b >= 48 and b <= 57)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fun lowerAscii(s: String): String {
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    var out = StringBuilder()
+    var start = 0
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b >= 65 and b <= 90 {
+            out.append(s.__slice(start, i))
+            out.append(letters.__slice(b - 65, b - 64))
+            start = i + 1
+        }
+        i += 1
+    }
+    out.append(s.__slice(start, s.byteCount))
+    return out.build()
+}
+
+fun stripGit(s: String): String = if s.endsWith(".git") then s.__slice(0, s.byteCount - 4) else s
+
+// A repository URL normalized: the URL to fetch and the identity, which
+// ignores the scheme and the case of GitHub paths (`normalize_url`).
+internal fun normalizeUrl(written: String): Result<(String, String), String> {
+    var raw = written.trim()
+    while raw.endsWith("/") {
+        raw = raw.__slice(0, raw.byteCount - 1)
+    }
+    if raw.startsWith("http://") or raw.startsWith("git://") {
+        return Err("`$raw` is not fetched: plain `http://` and `git://` are refused; use `https://` or SSH")
+    }
+    var url = raw
+    var hostPath = ""
+    if raw.startsWith("https://") {
+        let rest = raw.__slice(8, raw.byteCount)
+        url = "https://${stripGit(rest)}"
+        hostPath = stripGit(rest)
+    } else if raw.startsWith("ssh://") {
+        var rest = raw.__slice(6, raw.byteCount)
+        let at = splitOnce(rest, "@")
+        if at != null {
+            rest = at.1
+        }
+        hostPath = stripGit(rest)
+    } else if raw.startsWith("file://") {
+        var path = stripGit(raw.__slice(7, raw.byteCount))
+        while path.startsWith("/") {
+            path = path.__slice(1, path.byteCount)
+        }
+        hostPath = "file/$path"
+    } else {
+        let colon = splitOnce(raw, ":")
+        if colon != null and colon.0.contains("@") {
+            let host = splitOnce(colon.0, "@")?.1 ?? colon.0
+            hostPath = "$host/${stripGit(colon.1)}"
+        } else if raw.contains("/") and raw.split("/")[0].contains(".") {
+            url = "https://${stripGit(raw)}"
+            hostPath = stripGit(raw)
+        } else {
+            return Err("`$raw` is not a repository URL; write it like `github.com/owner/repo`")
+        }
+    }
+    let cut = splitOnce(hostPath, "/") ?? (hostPath, "")
+    let host = lowerAscii(cut.0)
+    let path = if host == "github.com" then lowerAscii(cut.1) else cut.1
+    return Ok((url, "$host/$path"))
+}
+
+fun strField(t: List<JsonMember>, key: String, ctx: String): Result<String?, String> {
+    let v = memberOf(t, key)
+    if v == null {
+        return Ok(null)
+    }
+    let s = stringOf(v)
+    if s == null {
+        return Err("$ctx: `$key` must be a string")
+    }
+    return Ok(s)
+}
+
+fun hasKey(t: List<JsonMember>, key: String): Bool = memberOf(t, key) != null
+
+fun isHex(s: String): Bool {
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if not ((b >= 48 and b <= 57) or (b >= 65 and b <= 70) or (b >= 97 and b <= 102)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fun trimSlashes(s: String): String {
+    var a = 0
+    var b = s.byteCount
+    while a < b and s.__byte(a) == 47 {
+        a += 1
+    }
+    while b > a and s.__byte(b - 1) == 47 {
+        b -= 1
+    }
+    return s.__slice(a, b)
+}
+
+// One entry of `[dependencies]`, its path joined to `base` (`parse_dep`).
+internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, String> {
+    let ctx = "dependency `$key`"
+    if not isImportName(key) {
+        return Err("$ctx: the key is the name the code imports, so it is a lowercase identifier (`http`, `my_utils`)")
+    }
+    let s = stringOf(value)
+    if s != null {
+        var repo = s
+        var req = ""
+        var hasReq = false
+        let cut = rsplitOnce(s, "@")
+        if cut != null and (not cut.0.contains(":") or cut.0.contains("/")) {
+            repo = cut.0
+            req = cut.1
+            hasReq = true
+        }
+        if not s.contains("/") {
+            let r = parseReq(s)
+            return match r {
+                Ok(parsed) -> Ok(Dep(key, Source.Registry(key, null, null, parsed)))
+                Err(e) -> Err("$ctx: $e; write a version requirement such as \"1.4\", or a repository such as \"github.com/owner/$key@1.4\"")
+            }
+        }
+        let normal = normalizeUrl(repo)
+        let pair = match normal {
+            Ok(p) -> p
+            Err(e) -> return Err("$ctx: $e")
+        }
+        var pick = Select.Newest
+        if hasReq {
+            pick = match parseReq(req) {
+                Ok(r) -> Select.Version(r)
+                Err(e) -> return Err("$ctx: $e")
+            }
+        }
+        return Ok(Dep(key, Source.Git(pair.0, pair.1, "", pick)))
+    }
+    let t = tableOf(value)
+    if t == null {
+        return Err("$ctx: write a string such as \"github.com/owner/repo@1.0\", or a table")
+    }
+    let known = ["git", "path", "version", "tag", "branch", "rev", "dir", "features", "optional", "link", "load", "registry", "package"]
+    for m in sortedMembers(t) {
+        if not known.contains(m.key) {
+            return Err("$ctx: unknown field `${m.key}`")
+        }
+    }
+    let registry = strField(t, "registry", ctx)?
+    let package = strField(t, "package", ctx)?
+    if registry != null or package != null {
+        for k in ["git", "path", "tag", "branch", "rev", "dir"] {
+            if hasKey(t, k) {
+                return Err("$ctx: a registry dependency takes `version`, and `registry` or `package`, but not `git`, `path`, `tag`, `branch`, `rev` or `dir`")
+            }
+        }
+    }
+    if not hasKey(t, "git") and not hasKey(t, "path") and hasKey(t, "version") {
+        let v = strField(t, "version", ctx)? ?? ""
+        let r = match parseReq(v) {
+            Ok(r) -> r
+            Err(e) -> return Err("$ctx: $e")
+        }
+        let name = package ?? key
+        if not isImportName(name) {
+            return Err("$ctx: `$name` is not a package name")
+        }
+        return Ok(Dep(key, Source.Registry(name, registry, null, r)))
+    }
+    if registry != null or package != null {
+        return Err("$ctx: a registry dependency needs a `version`")
+    }
+    let git = strField(t, "git", ctx)?
+    let path = strField(t, "path", ctx)?
+    if git != null and path != null {
+        return Err("$ctx: give `git` or `path`, not both")
+    }
+    if path != null {
+        for k in ["version", "tag", "branch", "rev", "dir"] {
+            if hasKey(t, k) {
+                return Err("$ctx: a `path` dependency is used as it is, without a version")
+            }
+        }
+        return Ok(Dep(key, Source.Path(joinPath(base, path))))
+    }
+    if git == null {
+        return Err("$ctx: give `git = \"...\"` or `path = \"...\"`")
+    }
+    let pair = match normalizeUrl(git) {
+        Ok(p) -> p
+        Err(e) -> return Err("$ctx: $e")
+    }
+    var picks: List<String> = []
+    for k in ["version", "tag", "branch", "rev"] {
+        if hasKey(t, k) {
+            picks.add(k)
+        }
+    }
+    if picks.count > 1 {
+        return Err("$ctx: give exactly one of `version`, `tag`, `branch` or `rev`, not `${picks.join("` and `")}`")
+    }
+    var pick = Select.Newest
+    if picks.count == 1 {
+        let k = picks[0]
+        let v = strField(t, k, ctx)? ?? ""
+        if k == "version" {
+            pick = match parseReq(v) {
+                Ok(r) -> Select.Version(r)
+                Err(e) -> return Err("$ctx: $e")
+            }
+        } else if k == "tag" {
+            pick = Select.Tag(v)
+        } else if k == "branch" {
+            pick = Select.Branch(v)
+        } else {
+            if v.byteCount < 7 or not isHex(v) {
+                return Err("$ctx: `rev` is a commit hash, at least 7 hex digits")
+            }
+            pick = Select.Rev(lowerAscii(v))
+        }
+    }
+    let dir = trimSlashes(strField(t, "dir", ctx)? ?? "")
+    let id = if dir == "" then pair.1 else "${pair.1}#$dir"
+    return Ok(Dep(key, Source.Git(pair.0, id, dir, pick)))
+}
+
+// Whether `dir`'s manifest is a workspace without a package of its own
+// (`workspace::is_virtual`).
+internal fun isVirtual(dir: String): Bool {
+    let text = fs.readText(joinPath(dir, "dovy.toml")).ok() ?? return false
+    let tree = toml.parse(text).ok() ?? return false
+    let t = tableOf(tree) ?? return false
+    return hasKey(t, "workspace") and not hasKey(t, "package")
+}
+
+fun depsOf(table: List<JsonMember>, section: String, dir: String, registries: List<(String, String)>): Result<List<Dep>, String> {
+    let v = memberOf(table, section)
+    if v == null {
+        return Ok([])
+    }
+    let t = tableOf(v) ?? return Err("[$section] must be a table")
+    var out: List<Dep> = []
+    for m in sortedMembers(t) {
+        var d = parseDep(m.key, m.value, dir)?
+        // A registry the manifest declares is found from the manifest.
+        match d.source {
+            Source.Registry(package, registry, _, req) -> {
+                if registry != null {
+                    var index: String? = null
+                    for r in registries {
+                        if r.0 == registry {
+                            index = r.1
+                        }
+                    }
+                    d = Dep(d.key, Source.Registry(package, registry, index, req))
+                }
+            }
+            else -> {}
+        }
+        out.add(d)
+    }
+    return Ok(out)
+}
+
+// Only `keys` may be in table `t`, which is named `name` in messages.
+fun onlyKeys(t: List<JsonMember>, keys: List<String>, name: String, takes: String): Result<Unit, String> {
+    for m in sortedMembers(t) {
+        if not keys.contains(m.key) {
+            return Err("$name: unknown key `${m.key}`; $name takes $takes")
+        }
+    }
+    return Ok(Unit)
+}
+
+// Parse a manifest; `dir` is its directory, which `path` entries are
+// joined to (`manifest::parse`).
+internal fun parseManifest(text: String, dir: String): Result<Manifest, String> {
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Err("dovy.toml is not valid TOML")
+    let package = tableOf(memberOf(table, "package")) ?? return Err("dovy.toml has no [package] table")
+    let name = stringOf(memberOf(package, "name")) ?? return Err("dovy.toml has no [package] name")
+    let m = Manifest(name)
+    let version = memberOf(package, "version")
+    if version != null {
+        let s = stringOf(version) ?? return Err("[package] version must be a string")
+        m.version = parseVersion(s) ?? return Err("[package] version `$s` is not a version like `1.4.2`")
+    }
+    let license = memberOf(package, "license")
+    if license != null {
+        m.license = stringOf(license) ?? return Err("[package] license is an SPDX expression, like \"MIT OR Apache-2.0\"")
+    }
+    for k in ["description", "repository"] {
+        let v = memberOf(package, k)
+        if v != null and stringOf(v) == null {
+            return Err("[package] $k must be a string")
+        }
+    }
+    let repository = stringOf(memberOf(package, "repository"))
+    if repository != null {
+        match normalizeUrl(repository) {
+            Err(e) -> return Err("[package] repository: $e")
+            else -> {}
+        }
+    }
+    let keywords = memberOf(package, "keywords")
+    if keywords != null {
+        match keywords {
+            JsonValue.Array(items) -> {
+                for x in items {
+                    if stringOf(x) == null {
+                        return Err("[package] keywords lists strings")
+                    }
+                }
+            }
+            else -> return Err("[package] keywords lists strings, like [\"web\", \"http\"]")
+        }
+    }
+    let registries = memberOf(table, "registries")
+    if registries != null {
+        let t = tableOf(registries) ?? return Err("[registries] must be a table, like `acme = \"github.com/acme/dovy-index\"`")
+        for r in sortedMembers(t) {
+            let u = stringOf(r.value) ?? return Err("[registries] ${r.key} is the repository of an index, as a string")
+            match normalizeUrl(u) {
+                Err(e) -> return Err("[registries] ${r.key}: $e")
+                else -> {}
+            }
+            m.registries.add((r.key, u))
+        }
+    }
+    let migrated = memberOf(package, "migrated")
+    if migrated != null {
+        m.migrated = boolOf(migrated) ?? return Err("[package] migrated must be `true` or `false`")
+    }
+    let inject = tableOf(memberOf(table, "inject"))
+    if inject != null {
+        let p = memberOf(inject, "profile")
+        if p != null {
+            m.injectProfile = stringOf(p) ?? return Err("[inject] profile is the name of a profile, like \"prod\"")
+        }
+    }
+    let features = memberOf(table, "features")
+    if features != null {
+        let t = tableOf(features) ?? return Err("[features] must be a table of features, like `search = [\"json\"]`")
+        for f in sortedMembers(t) {
+            let items = match f.value {
+                JsonValue.Array(items) -> items
+                else -> return Err("[features] ${f.key} lists the features it enables, like `${f.key} = []`")
+            }
+            var list: List<String> = []
+            for x in items {
+                list.add(stringOf(x) ?? return Err("[features] ${f.key} lists names as strings"))
+            }
+            m.features.add((f.key, list))
+        }
+    }
+    m.dependencies = depsOf(table, "dependencies", dir, m.registries)?
+    m.devDependencies = depsOf(table, "dev-dependencies", dir, m.registries)?
+    for d in m.devDependencies {
+        for x in m.dependencies {
+            if x.key == d.key {
+                return Err("`${d.key}` is in both [dependencies] and [dev-dependencies]")
+            }
+        }
+    }
+    let patch = memberOf(table, "patch")
+    if patch != null {
+        let t = tableOf(patch) ?? return Err("[patch] must be a table")
+        for p in sortedMembers(t) {
+            let id = match normalizeUrl(p.key) {
+                Ok(pair) -> pair.1
+                Err(e) -> return Err("[patch] \"${p.key}\": $e")
+            }
+            let dep = match parseDep("patch", p.value, dir) {
+                Ok(d) -> d
+                Err(e) -> return Err(e.replace("dependency `patch`", "[patch] \"${p.key}\""))
+            }
+            m.patches.add((id, dep.source))
+        }
+    }
+    let cdeps = memberOf(table, "c-dependencies")
+    if cdeps != null {
+        let t = tableOf(cdeps) ?? return Err("[c-dependencies] must be a table")
+        m.hasCDependencies = t.count > 0
+    }
+    let lib = memberOf(table, "lib")
+    if lib != null {
+        let t = tableOf(lib) ?? return Err("[lib] must be a table, like `[lib]` then `type = \"c\"`")
+        onlyKeys(t, ["type"], "[lib]", "`type`")?
+        let ty = memberOf(t, "type") ?? return Err("[lib] needs a `type`: \"c\", \"python\", \"dynamic\" or \"plugin\"")
+        let s = stringOf(ty)
+        if s == null or not ["c", "python", "dynamic", "plugin"].contains(s) {
+            return Err("[lib] type = ${shown(ty)} is not a kind of library; write \"c\", \"python\", \"dynamic\" or \"plugin\"")
+        }
+        m.libType = s
+    }
+    let build = memberOf(table, "build")
+    if build != null {
+        let t = tableOf(build) ?? return Err("[build] must be a table")
+        onlyKeys(t, ["embed-sbom"], "[build]", "`embed-sbom`")?
+        let e = memberOf(t, "embed-sbom")
+        if e != null {
+            m.embedSbom = boolOf(e) ?? return Err("[build] embed-sbom = ${shown(e)}: write true or false")
+        }
+    }
+    let profile = memberOf(table, "profile")
+    if profile != null {
+        let t = tableOf(profile) ?? return Err("[profile] must be a table, like `[profile.dev]`")
+        for p in sortedMembers(t) {
+            if p.key != "dev" and p.key != "release" {
+                return Err("[profile.${p.key}]: unknown profile; the profiles are `dev` and `release`")
+            }
+        }
+        let release = memberOf(t, "release")
+        if release != null {
+            let r = tableOf(release) ?? return Err("[profile.release] must be a table")
+            onlyKeys(r, ["size-budget"], "[profile.release]", "`size-budget`")?
+        }
+        let dev = memberOf(t, "dev")
+        if dev != null {
+            let d = tableOf(dev) ?? return Err("[profile.dev] must be a table")
+            onlyKeys(d, ["deps"], "[profile.dev]", "`deps`")?
+            let deps = memberOf(d, "deps")
+            if deps != null {
+                let s = stringOf(deps) ?? ""
+                if s == "release" {
+                    m.releaseDeps = true
+                } else if s != "dev" {
+                    return Err("[profile.dev] deps = ${shown(deps)}: write \"release\" to compile dependencies with the release backend, or \"dev\"")
+                }
+            }
+        }
+    }
+    return Ok(m)
+}

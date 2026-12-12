@@ -4,7 +4,13 @@
 /// `BitSet` (chapter 28.3): a set of small non-negative integers, one bit
 /// each, packed in 64-bit words. Adding, removing and testing cost O(1);
 /// the set operations go a word at a time; iteration is ascending.
-pub value BitSet(words: List<u64> = []) : MutableDistinct<Int> {
+pub value BitSet(words: List<u64> = []) : MutableDistinct<Int>, Buildable<Int> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: Int) {
+        _ = add(element)
+    }
+
     /// A set of the integers of `list`.
     pub static fun of(list: List<Int>): BitSet {
         var s = BitSet()

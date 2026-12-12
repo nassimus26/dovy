@@ -95,9 +95,15 @@ pub trait Closeable {
 /// elements until one of them changes, so passing or storing a list costs
 /// nothing. The members whose body is `intrinsic()` are built into the
 /// compiler; the others are written here.
-pub value List<T>() : MutableIndexed<T> {
+pub value List<T>() : MutableIndexed<T>, Buildable<T> {
     /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
+
+    /// Appends `element`: the list's `Buildable` member, `add` by another
+    /// name.
+    pub mut fun include(element: T) {
+        add(element)
+    }
 
     /// A cursor over the elements as they are now. A `for` loop over a
     /// list needs none; this is for code generic over `Iterable`.
@@ -1114,6 +1120,36 @@ fun __mergeSort<T>(list: List<T>, compare: (T, T) -> Int): List<T> {
 }
 
 /// A sorted copy, in the order of `Ord` (chapter 25: floats by totalOrder).
+/// The elements added to `into` in order, with its `include`: any
+/// `Buildable` collection, `xs.collect(into = SortedSet())` (chapter 28.5).
+/// `into` may already hold elements; the result is `into` with these too.
+pub fun List<T>.collect<T, C: Buildable<T>>(into: C): C {
+    var out = into
+    for x in self {
+        out.include(x)
+    }
+    return out
+}
+
+/// The elements in insertion order, added to `into` (chapter 28.5).
+pub fun Set<T>.collect<T: Hash, C: Buildable<T>>(into: C): C {
+    var out = into
+    for x in self {
+        out.include(x)
+    }
+    return out
+}
+
+/// The entries, `(key, value)`, in insertion order, added to `into`
+/// (chapter 28.5): `prices.collect(into = SortedMap())`.
+pub fun Map<K, V>.collect<K: Hash, V, C: Buildable<(K, V)>>(into: C): C {
+    var out = into
+    for e in self {
+        out.include(e)
+    }
+    return out
+}
+
 pub fun List<T>.sorted<T: Ord>(): List<T> = __mergeSortOrd(self)
 
 /// A copy sorted from the largest to the smallest.
@@ -1452,6 +1488,18 @@ pub trait DoubleEnded<T> : Queue<T> {
     mut fun removeLast(): T?
 }
 
+/// A collection built one element at a time: what `collect(into = ...)`
+/// fills (chapter 28.2). `include` adds an element the way the collection
+/// adds: at the end of a list or deque, once to a set, as an entry of a
+/// map, replacing the value its key had, and by priority to a queue. It is
+/// not part of the tree above, since what a collection is built from is
+/// not always what it is read as: a `MultiMap` is built from pairs and
+/// also read as pairs, while a `RangeSet` is built from ranges.
+pub trait Buildable<T> {
+    /// Adds `element` as the collection's own adding operation does.
+    mut fun include(element: T)
+}
+
 // A fixed number of elements stored inline (chapter 2.8): an
 // `Array<f64, 16>` is 128 bytes wherever it is, in a local, a field or a
 // list, with no heap block of its own. It is a value, copied whole, and
@@ -1779,10 +1827,16 @@ pub value Map<K: Hash, V>(
     entryLive: List<Bool> = [],
     slots: List<Int> = [],
     live: Int = 0,
-) : MutableKeyed<K, V> {
+) : MutableKeyed<K, V>, Buildable<(K, V)> {
     /// A cursor over the entries, `(key, value)`, in insertion order, as
     /// they are now. Made in O(1).
     pub fun iterator(): MapIterator<K, V> = MapIterator(pairs, entryLive, 0)
+
+    /// Sets the entry's key to its value: the map's `Buildable` member. A
+    /// key given twice keeps the later value.
+    pub mut fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
 
     /// The number of elements, in O(1).
     pub get count: Int = live
@@ -2068,9 +2122,14 @@ fun mapStart(liveTag: Int): Int {
 }
 
 /// A hash set that keeps insertion order (chapter 28.3).
-pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T> {
+pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildable<T> {
     /// A cursor over the elements in insertion order, as they are now.
     pub fun iterator(): SetIterator<T> = SetIterator(map.iterator())
+
+    /// Adds `element` unless it is there: the set's `Buildable` member.
+    pub mut fun include(element: T) {
+        _ = add(element)
+    }
 
     /// Built from a literal too (chapter 28.3): `let x: Set<Int> = [1, 2]`.
     pub static fun of(elements: List<T>): Set<T> {

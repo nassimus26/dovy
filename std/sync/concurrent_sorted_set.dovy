@@ -3,9 +3,21 @@
 
 import collections.{ListCursor}
 
-/// A sorted set for many fibers, ordered by the element type's `Ord`: the
-/// skip list of `ConcurrentSortedMap` without values.
-pub shared class ConcurrentSortedSet<T>() : MutableSortedDistinct<T> {
+/// A sorted set for many fibers, ordered by the element type's `Ord` or
+/// by `order` (`by(key)` orders by a key of each element): the skip list
+/// of `ConcurrentSortedMap` without values.
+pub shared class ConcurrentSortedSet<T>(order: (shared (T, T) -> Int)? = null) : MutableSortedDistinct<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: T) {
+        _ = add(element)
+    }
+
+    /// A set ordered by `key` of each element; elements with equal
+    /// `key`s are one element.
+    pub static fun by<P>(key: shared (T) -> P): ConcurrentSortedSet<T> =
+        ConcurrentSortedSet(order = { a, b -> __compare(key(a), key(b)) })
+
     /// Built from a literal too (chapter 28.3): `let x: ConcurrentSortedSet<Int> = [1, 2]`.
     pub static fun of(elements: List<T>): ConcurrentSortedSet<T> {
         let out = ConcurrentSortedSet<T>()
@@ -61,6 +73,10 @@ pub shared class ConcurrentSortedSet<T>() : MutableSortedDistinct<T> {
         while list.pollFirst(natural()) != null {}
     }
 
+    /// The elements from `start` up to, not including, `end`, in key
+    /// order, in O(log n + k) for the k elements returned.
+    pub fun range(start: T, end: T): List<T> = list.entriesBetween(natural(), start, end).map { it.0 }
+
     /// The elements at one instant, as a plain collection.
     pub fun snapshot(): List<T> = list.entries().map { it.0 }
 
@@ -70,5 +86,9 @@ pub shared class ConcurrentSortedSet<T>() : MutableSortedDistinct<T> {
     /// The contents as text.
     pub fun show(): String = snapshot().show()
 
-    fun natural(): (T, T) -> Int = { a, b -> __compare(a, b) }
+    // The order: the one given, or the elements' own.
+    fun natural(): (T, T) -> Int {
+        let given = order ?? return { a, b -> __compare(a, b) }
+        return { a, b -> given(a, b) }
+    }
 }
