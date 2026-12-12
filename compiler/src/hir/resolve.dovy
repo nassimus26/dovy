@@ -394,7 +394,7 @@ extend Collector {
     }
 
     // A trait named with its type arguments: `Shape`, `Into<String>`.
-    fun traitRef(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? {
+    internal fun traitRef(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? {
         var names: List<Int> = []
         if tree.kinds[node] == Kind.PATH_TYPE {
             let path = tree.child(node, Kind.PATH)

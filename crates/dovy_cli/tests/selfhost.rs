@@ -7,7 +7,7 @@
 //! repository, and on damaged copies of them, where recovery decides the
 //! tree. Its first pass must declare the traits and types `dovy_hir`
 //! declares for each of them, with the same superclasses, fields and
-//! variants.
+//! variants, and collect the same function signatures.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -320,13 +320,14 @@ fn the_dovy_parser_recovers_as_the_rust_parser_does() {
     }
 }
 
-/// What `dovyc declarations` prints for each of `files`.
-fn declared_by_dovy(exe: &Path, files: &[PathBuf]) -> Vec<String> {
+/// What `dovyc declarations` (or `dovyc signatures`) prints for each of
+/// `files`.
+fn collected_by_dovy(exe: &Path, command: &str, files: &[PathBuf]) -> Vec<String> {
     let mut all = Vec::new();
     // In lots, and never one file alone: with several, each gets a header.
     for lot in files.chunks(200) {
         let out = Command::new(exe)
-            .arg("declarations")
+            .arg(command)
             .arg(root().join("crates/dovy_hir/src"))
             .args(lot)
             .arg(&lot[0])
@@ -383,7 +384,7 @@ fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
         files.push(file);
         texts.push(text);
     }
-    let got = declared_by_dovy(&exe, &files);
+    let got = collected_by_dovy(&exe, "declarations", &files);
     let expected: Vec<String> = std::thread::scope(|scope| {
         let lots: Vec<_> = texts
             .chunks(texts.len().div_ceil(4))
@@ -421,6 +422,90 @@ fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
         let kept = dir.keep();
         failures.truncate(20);
         panic!("the declarations differ (files kept in {}):\n{}", kept.display(), failures.join("\n"));
+    }
+}
+
+/// The functions the compiler written in Dovy collects are the first the
+/// Rust compiler collects, with the same signatures: those declared at
+/// the top of the files, the members of the traits, then the members and
+/// the constructor of each type. What the Rust compiler adds after them
+/// (extensions for traits, derived members) comes with a later stage.
+#[test]
+fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut files = Vec::new();
+    for part in ["tests/conformance", "std", "db", "db-drivers", "compiler", "tutorials", "bench"] {
+        sources(&root().join(part), &mut files);
+    }
+    files.sort();
+    // Generated classes and derivatives come with a later stage.
+    let mut texts: Vec<String> = Vec::new();
+    files.retain(|f| {
+        let text = std::fs::read_to_string(f).unwrap();
+        let kept = !["@HttpClient", "@Repository", "@Differentiable"].iter().any(|a| text.contains(a));
+        if kept {
+            texts.push(text);
+        }
+        kept
+    });
+    assert!(files.len() > 500, "only {} sources found", files.len());
+    let mut numbers = Numbers(0x1234_5678_9ABC_DEF1);
+    let small: Vec<usize> = (0..files.len()).filter(|i| texts[*i].len() < 6000).collect();
+    for round in 0..300 {
+        let text = damaged(&texts[small[numbers.next(small.len())]], &mut numbers);
+        let file = dir.path().join(format!("damaged{round}.dovy"));
+        std::fs::write(&file, &text).unwrap();
+        files.push(file);
+        texts.push(text);
+    }
+    let got = collected_by_dovy(&exe, "signatures", &files);
+    // The signatures, and how many values and classes the program
+    // declares: each has a constructor.
+    let collected = |text: &String| {
+        let files = [dovy_syntax::parse(text)];
+        let declared = dovy_hir::declarations(&files);
+        let types = declared
+            .lines()
+            .filter(|l| ["value ", "class ", "shared class "].iter().any(|k| l.starts_with(k)) && !l.contains(".parts"))
+            .count();
+        (dovy_hir::signatures(&files), types)
+    };
+    let (expected, types): (Vec<String>, Vec<usize>) = std::thread::scope(|scope| {
+        let lots: Vec<_> = texts
+            .chunks(texts.len().div_ceil(4))
+            .map(|lot| scope.spawn(move || lot.iter().map(collected).collect::<Vec<_>>()))
+            .collect();
+        lots.into_iter().flat_map(|l| l.join().unwrap()).unzip()
+    });
+    let mut failures = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        // Every constructor is there: the last functions of the stage.
+        let ctors = got[i].lines().filter(|l| l.split(' ').nth(1) == Some("ctor")).count();
+        if expected[i].starts_with(&got[i]) && ctors == types[i] {
+            continue;
+        }
+        let line = expected[i].lines().zip(got[i].lines()).position(|(a, b)| a != b);
+        failures.push(match line {
+            Some(n) => format!(
+                "{}: line {}:\n  rust: {}\n  dovy: {}",
+                file.display(),
+                n + 1,
+                expected[i].lines().nth(n).unwrap(),
+                got[i].lines().nth(n).unwrap()
+            ),
+            None => format!(
+                "{}: {} lines from Rust, {} from Dovy",
+                file.display(),
+                expected[i].lines().count(),
+                got[i].lines().count()
+            ),
+        });
+    }
+    if !failures.is_empty() {
+        let kept = dir.keep();
+        failures.truncate(20);
+        panic!("the signatures differ (files kept in {}):\n{}", kept.display(), failures.join("\n"));
     }
 }
 

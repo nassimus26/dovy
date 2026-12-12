@@ -33,19 +33,27 @@ class Names {
     internal var declared: Map<String, Declared> = [:]
 }
 
-// Where a type is written.
+// Where a type, or a trait, is written.
 value AdtSyntax(id: Int, file: Int, tree: Tree, node: Int)
 
 // The default of a type parameter, until something needs it: where it is
 // written and the type parameters it may name.
 class PendingDefault(internal file: Int, internal tree: Tree, internal node: Int, internal var scope: List<Int>)
 
-// What a member of a type is, as far as a clash of names goes.
+// A member of a type: what it is, and its number among the functions
+// (or, for a field or a variant, in the type).
+value Member(kind: Int, id: Int)
+
 const FIELD: Int = 0
 const METHOD: Int = 1
 const GETTER: Int = 2
 const STATIC: Int = 3
 const VARIANT: Int = 4
+const STATIC_GETTER: Int = 5
+
+// What an enum can be backed by, besides C's integer types.
+const BACKING_TYPES: List<String> = ["Int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "String"]
+const C_INTEGERS: List<String> = ["Char", "SChar", "UChar", "Short", "UShort", "Int", "UInt", "Long", "ULong", "LongLong", "ULongLong", "Size", "SSize", "IntPtr", "UIntPtr", "PtrDiff"]
 
 internal class Collector(internal files: List<Tree>) {
     internal var program: Program = Program()
@@ -64,12 +72,14 @@ internal class Collector(internal files: List<Tree>) {
     internal var someParams: List<Int> = []
     // The types in the order they are declared, then superclasses first.
     var syntax: List<AdtSyntax> = []
+    // The traits in the order they are declared.
+    var traitSyntax: List<AdtSyntax> = []
     // For a class with a superclass: the entry of its parent list, and
     // the superclass.
     var superNodes: Map<Int, Int> = [:]
     var superClasses: Map<Int, Int> = [:]
     // The members of each type, by name.
-    var members: List<Map<String, Int>> = []
+    var members: List<Map<String, Member>> = []
     // The types marked `@Layout(C)`.
     internal var layoutC: Map<Int, Bool> = [:]
 
@@ -139,7 +149,7 @@ internal class Collector(internal files: List<Tree>) {
         result.variants.add(VariantDef("Ok", [FieldDef("value", paramType(generics[0]), true, false)], true))
         result.variants.add(VariantDef("Err", [FieldDef("error", paramType(generics[1]), true, false)], true))
         program.adts.add(result)
-        members.add(["Ok": VARIANT, "Err": VARIANT])
+        members.add(["Ok": Member(VARIANT, 0), "Err": Member(VARIANT, 1)])
         prelude.items["Result"] = Item(ADT, program.result)
         prelude.items["Ok"] = Item(OTHER, 0)
         prelude.items["Err"] = Item(OTHER, 1)
@@ -265,6 +275,7 @@ internal class Collector(internal files: List<Tree>) {
                 }
                 program.traits.add(TraitDef(name, generics, selfParam))
                 namesOf(file).items[name] = Item(TRAIT, id)
+                traitSyntax.add(AdtSyntax(id, file, tree, decl))
             }
         }
         // `Result<T>` is `Result<T, any Error>`.
@@ -763,6 +774,110 @@ internal class Collector(internal files: List<Tree>) {
         return id
     }
 
+    // The traits a trait extends, and its members.
+    fun traitMembers(written: AdtSyntax) {
+        let id = written.id
+        let file = written.file
+        let tree = written.tree
+        let node = written.node
+        let def = program.traits[id]
+        scope = def.generics
+        scope.add(def.selfParam)
+        let parents = tree.child(node, Kind.PARENTS)
+        if parents >= 0 {
+            var supers: List<TraitRef> = []
+            for parent in tree.nodes(parents) {
+                if tree.kinds[parent] != Kind.PARENT or tree.child(parent, Kind.ARG_LIST) >= 0 {
+                    continue
+                }
+                let named = typeNode(tree, parent)
+                if named < 0 {
+                    continue
+                }
+                let tr = self.traitRef(file, tree, named, -1) ?? continue
+                var twice = tr.id == id
+                for s in supers {
+                    twice = twice or s.id == tr.id
+                }
+                if twice {
+                    problem(file, tree, named, "`${def.name}` extends a trait twice, or itself")
+                    continue
+                }
+                supers.add(tr)
+            }
+            def.supers = supers
+        }
+        var members: List<TraitMember> = []
+        let body = tree.child(node, Kind.BODY)
+        if body >= 0 {
+            for m in tree.nodes(body) {
+                let what = tree.kinds[m]
+                let at = tree.child(m, Kind.NAME)
+                if (what != Kind.FUN_DECL and what != Kind.PROPERTY) or at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                let modifiers = tree.child(m, Kind.MODIFIERS)
+                var mutates = false
+                if modifiers >= 0 {
+                    mutates = tree.token(modifiers, Kind.MUT_KW) >= 0
+                    let allowed = if what == Kind.FUN_DECL then Kind.MUT_KW else Kind.OVERRIDE_KW
+                    if hasOtherToken2(tree, modifiers, Kind.OVERRIDE_KW, allowed) {
+                        continue
+                    }
+                }
+                var twice = false
+                for x in members {
+                    twice = twice or x.name == name
+                }
+                if twice {
+                    problem(file, tree, at, "`$name` is declared twice in `${def.name}`")
+                    continue
+                }
+                var func = -1
+                if what == Kind.PROPERTY {
+                    if tree.child(m, Kind.RECEIVER) >= 0 {
+                        continue
+                    }
+                    func = propertySignature(file, tree, m, def.name, FuncKind.Member, -1)
+                } else {
+                    func = funSignature(file, tree, m, "${def.name}.$name", FuncKind.Member, -1)
+                    if func < 0 {
+                        continue
+                    }
+                }
+                program.funcs[func].owner = id
+                program.funcs[func].index = members.count
+                members.add(TraitMember(name, func, tree.child(m, Kind.FUN_BODY) < 0, what == Kind.PROPERTY, mutates))
+            }
+        }
+        def.members = members
+        scope = []
+    }
+
+    // The class an entry of a parent list names, or -1.
+    fun superclassEntry(file: Int, tree: Tree, parent: Int): Int {
+        let written = typeNode(tree, parent)
+        if written < 0 {
+            return -1
+        }
+        let path = tree.child(written, Kind.PATH)
+        if path < 0 {
+            return -1
+        }
+        var names: List<String> = []
+        for n in tree.nodes(path) {
+            if tree.kinds[n] == Kind.NAME_REF {
+                names.add(tree.textOf(n))
+            }
+        }
+        if names.count != 1 {
+            return -1
+        }
+        let found = lookup(file, names[0]) ?? return -1
+        return if found.kind == ADT and program.adts[found.id].kind == AdtKind.Class then found.id else -1
+    }
+
     // The class that the parent list of the type at `node` names, with
     // the entry that names it; nothing is recorded when there is none.
     fun readSuperclass(adt: AdtSyntax) {
@@ -775,27 +890,10 @@ internal class Collector(internal files: List<Tree>) {
             if tree.kinds[p] != Kind.PARENT or tree.child(p, Kind.DELEGATE) >= 0 {
                 continue
             }
-            let written = typeNode(tree, p)
-            if written < 0 {
-                continue
-            }
-            let path = tree.child(written, Kind.PATH)
-            if path < 0 {
-                continue
-            }
-            var names: List<String> = []
-            for n in tree.nodes(path) {
-                if tree.kinds[n] == Kind.NAME_REF {
-                    names.add(tree.textOf(n))
-                }
-            }
-            if names.count != 1 {
-                continue
-            }
-            let found = lookup(adt.file, names[0]) ?? continue
-            if found.kind == ADT and program.adts[found.id].kind == AdtKind.Class {
+            let found = superclassEntry(adt.file, tree, p)
+            if found >= 0 {
                 superNodes[adt.id] = p
-                superClasses[adt.id] = found.id
+                superClasses[adt.id] = found
                 return
             }
         }
@@ -902,7 +1000,8 @@ internal class Collector(internal files: List<Tree>) {
         return true
     }
 
-    // The fields and the variants of a type.
+    // The members of a type: its fields, its variants, its methods and
+    // properties, the traits it implements, and its constructor.
     fun adtMembers(adt: AdtSyntax) {
         let id = adt.id
         let file = adt.file
@@ -916,19 +1015,27 @@ internal class Collector(internal files: List<Tree>) {
         }
         scope = def.generics
         let inherited = inherit(adt)
-        // The superclass's members a subclass may not name again.
-        var passedOn: Map<String, Int> = [:]
+        // The superclass's fields, methods and properties.
+        var passedOn: Map<String, Member> = [:]
         if inherited {
             let theirs = members[superClasses[id] ?? id]
             for name in theirs.keys {
-                let what = theirs[name] ?? VARIANT
-                if what == FIELD or what == METHOD or what == GETTER {
-                    passedOn[name] = what
+                let m = theirs[name] ?? continue
+                if m.kind == FIELD or m.kind == METHOD or m.kind == GETTER {
+                    passedOn[name] = m
                 }
             }
         }
         var fields = def.fields
-        var names: Map<String, Int> = [:]
+        var names: Map<String, Member> = [:]
+        // The constructor takes the header's fields.
+        var params: List<Param> = []
+        // Second operator methods, for further implementations of
+        // their trait: the name and the function of each.
+        var overloads: List<Member> = []
+        var overloadNames: List<String> = []
+        // The members marked `open`.
+        var opened: List<String> = []
         let header = tree.child(node, Kind.HEADER)
         if header >= 0 {
             for f in tree.nodes(header) {
@@ -951,12 +1058,18 @@ internal class Collector(internal files: List<Tree>) {
                     problem(file, tree, at, "`$name` is declared twice in `${def.name}`")
                     continue
                 }
+                var fallback = -1
+                if initializer(tree, f) >= 0 {
+                    fallback = addFunc(FuncDef("${def.name}.$name\$default", FuncKind.Free, [], ty, scope))
+                }
+                params.add(Param(name, ty, fallback, false, false, false))
                 // Named like an inherited field: passed on to the
                 // superclass, not a field of its own.
-                if (passedOn[name] ?? VARIANT) == FIELD {
+                let theirs = passedOn[name]
+                if theirs != null and theirs.kind == FIELD {
                     continue
                 }
-                names[name] = FIELD
+                names[name] = Member(FIELD, fields.count)
                 fields.add(FieldDef(name, ty, kind == AdtKind.Value or tree.token(f, Kind.VAR_KW) >= 0, false))
             }
         }
@@ -996,25 +1109,88 @@ internal class Collector(internal files: List<Tree>) {
                             inside.add(FieldDef(fname, ty, true, false))
                             index += 1
                         }
-                        names[name] = VARIANT
+                        names[name] = Member(VARIANT, variants.count)
                         variants.add(VariantDef(name, inside, named))
                     }
                 } else if what == Kind.FUN_DECL {
-                    // Its signature comes with a later stage; its name
-                    // is taken from here on.
                     let at = tree.child(m, Kind.NAME)
-                    if at >= 0 and not names.containsKey(tree.textOf(at)) {
-                        let mods = tree.child(m, Kind.MODIFIERS)
-                        let isStatic = mods >= 0 and tree.token(mods, Kind.STATIC_KW) >= 0
-                        names[tree.textOf(at)] = if isStatic then STATIC else METHOD
+                    if at < 0 {
+                        continue
+                    }
+                    let name = tree.textOf(at)
+                    var isStatic = false
+                    var mutates = false
+                    var isOpen = false
+                    var ok = true
+                    let mods = tree.child(m, Kind.MODIFIERS)
+                    var t = if mods >= 0 then tree.first(mods) else -1
+                    while t >= 0 {
+                        let k = tree.kinds[t]
+                        if tree.isToken(t) and not isTrivia(k) {
+                            if k == Kind.STATIC_KW {
+                                isStatic = true
+                            } else if k == Kind.MUT_KW {
+                                mutates = mutates or kind != AdtKind.Class
+                            } else if k == Kind.OPEN_KW {
+                                if kind == AdtKind.Class and not isStatic {
+                                    isOpen = true
+                                } else {
+                                    ok = false
+                                }
+                            } else if k != Kind.OVERRIDE_KW and k != Kind.UNSAFE_KW {
+                                ok = false
+                            }
+                        }
+                        t = tree.next(t)
+                    }
+                    if isOpen {
+                        opened.add(name)
+                    }
+                    // A second `mul` (or other operator method) may
+                    // implement another `Mul<Rhs>` of the type.
+                    let before = names[name]
+                    if ok and not isStatic and OPERATOR_METHODS.contains(name) and before != null and before.kind == METHOD {
+                        var k = 1
+                        for o in overloadNames {
+                            if o == name {
+                                k += 1
+                            }
+                        }
+                        let how = if mutates then FuncKind.MutMethod else FuncKind.Method
+                        let second = funSignature(file, tree, m, "${def.name}.$name\$$k", how, id)
+                        if second >= 0 {
+                            overloadNames.add(name)
+                            overloads.add(Member(METHOD, second))
+                        }
+                        continue
+                    }
+                    if not ok or taken(names, file, tree, at, name, def.name) {
+                        continue
+                    }
+                    let how = if isStatic then FuncKind.Static else if mutates then FuncKind.MutMethod else FuncKind.Method
+                    let func = funSignature(file, tree, m, "${def.name}.$name", how, id)
+                    if func >= 0 {
+                        names[name] = Member(if isStatic then STATIC else METHOD, func)
                     }
                 } else if what == Kind.PROPERTY {
                     let at = tree.child(m, Kind.NAME)
-                    if at >= 0 and tree.child(m, Kind.RECEIVER) < 0 and not names.containsKey(tree.textOf(at)) {
-                        let mods = tree.child(m, Kind.MODIFIERS)
-                        let isStatic = mods >= 0 and tree.token(mods, Kind.STATIC_KW) >= 0
-                        names[tree.textOf(at)] = if isStatic then STATIC else GETTER
+                    if at < 0 or tree.child(m, Kind.RECEIVER) >= 0 {
+                        continue
                     }
+                    let name = tree.textOf(at)
+                    let mods = tree.child(m, Kind.MODIFIERS)
+                    if mods >= 0 and tree.token(mods, Kind.OPEN_KW) >= 0 {
+                        opened.add(name)
+                    }
+                    if mods >= 0 and hasOtherToken3(tree, mods, Kind.OVERRIDE_KW, Kind.OPEN_KW, Kind.STATIC_KW) {
+                        continue
+                    }
+                    let isStatic = mods >= 0 and tree.token(mods, Kind.STATIC_KW) >= 0
+                    if taken(names, file, tree, at, name, def.name) {
+                        continue
+                    }
+                    let func = propertySignature(file, tree, m, def.name, if isStatic then FuncKind.Static else FuncKind.Method, id)
+                    names[name] = Member(if isStatic then STATIC_GETTER else GETTER, func)
                 } else if what == Kind.BODY_FIELD and kind == AdtKind.Class {
                     let at = tree.child(m, Kind.NAME)
                     if at < 0 {
@@ -1033,29 +1209,404 @@ internal class Collector(internal files: List<Tree>) {
                     // constructor is checked.
                     let ty = if written >= 0 then self.resolveType(file, tree, written, id) else ERROR
                     let isWeak = mods >= 0 and tree.token(mods, Kind.WEAK_KW) >= 0
-                    names[name] = FIELD
+                    names[name] = Member(FIELD, fields.count)
                     fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak))
                 }
             }
         }
         def.fields = fields
         def.variants = variants
-        // What the superclass gives and the class does not replace.
-        for name in passedOn.keys {
-            if not names.containsKey(name) {
-                names[name] = passedOn[name] ?? FIELD
+        if inherited {
+            merge(id, passedOn, &names)
+        }
+        // An `open` member can be replaced when the class is open and
+        // the member has no type parameters of its own.
+        for name in opened {
+            let m = names[name] ?? continue
+            if (m.kind == METHOD or m.kind == GETTER) and def.open and program.funcs[m.id].generics.count <= def.generics.count {
+                program.virtuals[m.id] = true
             }
         }
+        def.impls = adtImpls(adt, &names, &overloads, &overloadNames)
         members[id] = names
+        if kind != AdtKind.Enum {
+            let ctor = FuncDef(def.name, FuncKind.Ctor, params, selfOf(id), scope)
+            ctor.owner = id
+            addFunc(ctor)
+        }
         scope = []
     }
 
-    fun taken(names: Map<String, Int>, file: Int, tree: Tree, at: Int, name: String, owner: String): Bool {
+    fun taken(names: Map<String, Member>, file: Int, tree: Tree, at: Int, name: String, owner: String): Bool {
         if names.containsKey(name) {
             problem(file, tree, at, "`$name` is declared twice in `$owner`")
             return true
         }
         return false
+    }
+
+    // The type itself, with its own parameters as arguments.
+    fun selfOf(id: Int): Type {
+        var args: List<Type> = []
+        for g in program.adts[id].generics {
+            args.add(paramType(g))
+        }
+        return program.types.app(id, args)
+    }
+
+    // Whether a subclass of `adt` may replace its member `f`.
+    fun replaceable(adt: Int, f: Int): Bool =
+        program.virtuals.containsKey(f) or (program.adts[adt].open and program.funcs[f].kind == FuncKind.Member)
+
+    // The inherited members put beside the class's own: one the class
+    // declares again replaces the superclass's when that one is open.
+    fun merge(id: Int, theirs: Map<String, Member>, names: inout Map<String, Member>) {
+        let def = program.adts[id]
+        let parent = superClasses[id] ?? return
+        for name in theirs.keys.sorted() {
+            let m = theirs[name] ?? continue
+            let own = names[name]
+            if own == null {
+                names[name] = m
+                continue
+            }
+            let pair = (m.kind == METHOD and own.kind == METHOD) or (m.kind == GETTER and own.kind == GETTER)
+            if not pair or not replaceable(parent, m.id) {
+                continue
+            }
+            sameSignature(own.id, m.id, def.parent ?? ERROR)
+            program.overrides[own.id] = m.id
+            if def.open {
+                program.virtuals[own.id] = true
+            }
+        }
+    }
+
+    // An override without a written result takes the result of what it
+    // replaces, with the superclass's type arguments put in.
+    fun sameSignature(f: Int, g: Int, parent: Type) {
+        let padt = program.types.adtOf(parent)
+        if padt < 0 {
+            return
+        }
+        let pargs = program.types.argsOf(parent)
+        let pdef = program.adts[padt]
+        var binds: List<Bind> = []
+        var i = 0
+        while i < pdef.generics.count and i < pargs.count {
+            binds.add(Bind(pdef.generics[i], pargs[i]))
+            i += 1
+        }
+        let gdef = program.funcs[g]
+        let fdef = program.funcs[f]
+        if gdef.kind == FuncKind.Member {
+            // A trait's default: `Self` is the class.
+            let t = program.traits[gdef.owner]
+            if fdef.kind == FuncKind.Method or fdef.kind == FuncKind.MutMethod {
+                binds.add(Bind(t.selfParam, selfOf(fdef.owner)))
+            }
+            for imp in pdef.impls {
+                if imp.traitRef.id == gdef.owner {
+                    var k = 0
+                    while k < t.generics.count and k < imp.traitRef.args.count {
+                        binds.add(Bind(t.generics[k], imp.traitRef.args[k]))
+                        k += 1
+                    }
+                    break
+                }
+            }
+        }
+        if not fdef.known and gdef.known {
+            fdef.ret = program.types.subst(gdef.ret, binds)
+            fdef.known = true
+        }
+    }
+
+    // The first parent of an enum when it names a backing type, an
+    // integer type or `String`, rather than a trait: `enum Level: Int`.
+    fun backingParent(adt: AdtSyntax): Int {
+        if program.adts[adt.id].kind != AdtKind.Enum {
+            return -1
+        }
+        let parents = adt.tree.child(adt.node, Kind.PARENTS)
+        let parent = if parents >= 0 then adt.tree.child(parents, Kind.PARENT) else -1
+        if parent < 0 {
+            return -1
+        }
+        let text = squeezed(adt.tree.textOf(parent))
+        if BACKING_TYPES.contains(text) {
+            return parent
+        }
+        return if text.startsWith("c.") and C_INTEGERS.contains(text.__slice(2, text.byteCount)) then parent else -1
+    }
+
+    // The implementations a class has through its superclass, with the
+    // methods it replaces put in.
+    fun inheritedImpls(id: Int, names: Map<String, Member>): List<Impl> {
+        var out: List<Impl> = []
+        let parent = program.adts[id].parent ?? return out
+        let padt = program.types.adtOf(parent)
+        if padt < 0 {
+            return out
+        }
+        let pargs = program.types.argsOf(parent)
+        let pdef = program.adts[padt]
+        var binds: List<Bind> = []
+        var i = 0
+        while i < pdef.generics.count and i < pargs.count {
+            binds.add(Bind(pdef.generics[i], pargs[i]))
+            i += 1
+        }
+        for imp in pdef.impls {
+            var args: List<Type> = []
+            for a in imp.traitRef.args {
+                args.add(program.types.subst(a, binds))
+            }
+            let theirs = program.traits[imp.traitRef.id].members
+            var funcs: List<Int> = []
+            var k = 0
+            while k < imp.funcs.count and k < theirs.count {
+                var func = imp.funcs[k]
+                let m = names[theirs[k].name]
+                if m != null and (m.kind == METHOD or m.kind == GETTER) and (program.overrides[m.id] ?? -1) == func {
+                    func = m.id
+                }
+                funcs.add(func)
+                k += 1
+            }
+            out.add(Impl(TraitRef(imp.traitRef.id, args), funcs))
+        }
+        return out
+    }
+
+    // A trait with the traits it extends, their arguments put in.
+    fun withSupers(tr: TraitRef, me: Type): List<TraitRef> {
+        var out: List<TraitRef> = [tr]
+        var i = 0
+        while i < out.count {
+            let cur = out[i]
+            let def = program.traits[cur.id]
+            var binds: List<Bind> = []
+            var k = 0
+            while k < def.generics.count and k < cur.args.count {
+                binds.add(Bind(def.generics[k], cur.args[k]))
+                k += 1
+            }
+            binds.add(Bind(def.selfParam, me))
+            for s in def.supers {
+                var seen = false
+                for o in out {
+                    seen = seen or o.id == s.id
+                }
+                if seen {
+                    continue
+                }
+                var args: List<Type> = []
+                for a in s.args {
+                    args.add(program.types.subst(a, binds))
+                }
+                out.add(TraitRef(s.id, args))
+            }
+            i += 1
+        }
+        return out
+    }
+
+    // What takes the place of the trait's type parameters, of `Self` and
+    // of the member's own type parameters in an implementation.
+    fun implBinds(me: Type, tr: TraitRef, member: Int, imp: Int): List<Bind> {
+        let t = program.traits[tr.id]
+        var binds: List<Bind> = []
+        var k = 0
+        while k < t.generics.count and k < tr.args.count {
+            binds.add(Bind(t.generics[k], tr.args[k]))
+            k += 1
+        }
+        binds.add(Bind(t.selfParam, me))
+        let theirs = program.funcs[member].generics
+        let mine = program.funcs[imp]
+        var outer = 0
+        if mine.kind == FuncKind.Method or mine.kind == FuncKind.MutMethod or mine.kind == FuncKind.Static {
+            outer = program.adts[mine.owner].generics.count
+        }
+        var a = t.generics.count + 1
+        var b = outer
+        while a < theirs.count and b < mine.generics.count {
+            binds.add(Bind(theirs[a], paramType(mine.generics[b])))
+            a += 1
+            b += 1
+        }
+        return binds
+    }
+
+    // Whether the first parameter of `f` has the type `rhs` (or there is
+    // neither).
+    fun takes(f: Int, rhs: Type?): Bool {
+        let params = program.funcs[f].params
+        if params.count == 0 {
+            return rhs == null
+        }
+        return rhs != null and params[0].ty == rhs
+    }
+
+    // The traits a type implements: those it lists, then those they
+    // extend, each with the function that implements each member.
+    fun adtImpls(adt: AdtSyntax, names: inout Map<String, Member>, overloads: inout List<Member>, overloadNames: inout List<String>): List<Impl> {
+        let id = adt.id
+        let file = adt.file
+        let tree = adt.tree
+        let inherited = inheritedImpls(id, names)
+        let parents = tree.child(adt.node, Kind.PARENTS)
+        if parents < 0 {
+            return inherited
+        }
+        let def = program.adts[id]
+        let own = names
+        let me = selfOf(id)
+        let superclass = superNodes[id] ?? -1
+        var impls: List<Impl> = []
+        // Defaults taken from a trait, by name.
+        var defaults: List<String> = []
+        let backing = backingParent(adt)
+        // The entries listed, then the traits they extend.
+        var listed: List<Int> = []
+        var implied: List<TraitRef> = []
+        for p in tree.nodes(parents) {
+            if tree.kinds[p] == Kind.PARENT {
+                listed.add(p)
+            }
+        }
+        var next = 0
+        while next < listed.count + implied.count {
+            var tr = TraitRef(-1, [])
+            if next >= listed.count {
+                tr = implied[next - listed.count]
+                next += 1
+                var has = false
+                for i in impls {
+                    has = has or i.traitRef.id == tr.id
+                }
+                for i in inherited {
+                    has = has or i.traitRef.id == tr.id
+                }
+                if has {
+                    continue
+                }
+            } else {
+                let parent = listed[next]
+                next += 1
+                if parent == backing or parent == superclass or superclassEntry(file, tree, parent) >= 0 {
+                    continue
+                }
+                if tree.child(parent, Kind.DELEGATE) >= 0 or tree.child(parent, Kind.ARG_LIST) >= 0 {
+                    continue
+                }
+                let named = typeNode(tree, parent)
+                if named < 0 {
+                    continue
+                }
+                tr = self.traitRef(file, tree, named, id) ?? continue
+            }
+            let t = program.traits[tr.id]
+            // An operator trait may be implemented again with another
+            // right operand.
+            let found = prelude.items[t.name]
+            let isOperator = t.members.count == 1 and OPERATOR_METHODS.contains(t.members[0].name) and found != null and found.kind == TRAIT and found.id == tr.id
+            let rhs: Type? = if tr.args.count > 0 then tr.args[0] else null
+            var same = false
+            var again = false
+            for i in impls {
+                if i.traitRef.id == tr.id {
+                    again = true
+                    let theirs: Type? = if i.traitRef.args.count > 0 then i.traitRef.args[0] else null
+                    same = same or not isOperator or theirs == rhs
+                }
+            }
+            var through = false
+            for i in inherited {
+                through = through or i.traitRef.id == tr.id
+            }
+            if same or through {
+                continue
+            }
+            var funcs: List<Int> = []
+            for member in t.members {
+                let mine = own[member.name]
+                if isOperator and not member.getter {
+                    var chosen = -1
+                    if mine != null and mine.kind == METHOD and takes(mine.id, rhs) {
+                        chosen = mine.id
+                    } else {
+                        var at = 0
+                        while at < overloads.count {
+                            if overloadNames[at] == member.name and takes(overloads[at].id, rhs) {
+                                chosen = overloads[at].id
+                                overloads.removeAt(at)
+                                overloadNames.removeAt(at)
+                                break
+                            }
+                            at += 1
+                        }
+                    }
+                    if chosen >= 0 {
+                        funcs.add(chosen)
+                        continue
+                    }
+                    if again {
+                        funcs.add(member.func)
+                        continue
+                    }
+                }
+                var imp = -1
+                if mine != null {
+                    if mine.kind == METHOD and not member.getter {
+                        imp = mine.id
+                    } else if mine.kind == GETTER and member.getter {
+                        imp = mine.id
+                    } else if mine.kind == FIELD and member.getter {
+                        // A field read through the trait: a method that
+                        // gives it.
+                        let field = def.fields[mine.id]
+                        let getter = FuncDef("${def.name}.${field.name}", FuncKind.Method, [], field.ty, scope)
+                        getter.owner = id
+                        getter.known = field.ty.kind != TypeKind.Error
+                        imp = addFunc(getter)
+                    } else {
+                        funcs.add(member.func)
+                        continue
+                    }
+                }
+                if imp >= 0 {
+                    // A method without a written result takes the trait's.
+                    let f = program.funcs[imp]
+                    let theirs = program.funcs[member.func]
+                    if not f.known and theirs.known {
+                        f.ret = program.types.subst(theirs.ret, implBinds(me, tr, member.func, imp))
+                        f.known = true
+                    }
+                    funcs.add(imp)
+                } else {
+                    if not member.required and not defaults.contains(member.name) {
+                        defaults.add(member.name)
+                        names[member.name] = Member(if member.getter then GETTER else METHOD, member.func)
+                    }
+                    funcs.add(member.func)
+                }
+            }
+            var first = true
+            for s in withSupers(tr, me) {
+                if not first {
+                    implied.add(s)
+                }
+                first = false
+            }
+            impls.add(Impl(tr, funcs))
+        }
+        var all = inherited
+        for i in impls {
+            all.add(i)
+        }
+        return all
     }
 
     // For each class that has subclasses, the value type that holds its
@@ -1114,6 +1665,9 @@ internal class Collector(internal files: List<Tree>) {
         declareTraits()
         declareAdts()
         topLevel()
+        for t in traitSyntax {
+            traitMembers(t)
+        }
         parentsFirst()
         for adt in syntax {
             adtMembers(adt)
@@ -1129,6 +1683,21 @@ fun hasOtherToken(tree: Tree, node: Int, kind: Kind): Bool {
     var at = tree.first(node)
     while at >= 0 {
         if tree.isToken(at) and tree.kinds[at] != kind and not isTrivia(tree.kinds[at]) {
+            return true
+        }
+        at = tree.next(at)
+    }
+    return false
+}
+
+// The methods that operators call.
+const OPERATOR_METHODS: List<String> = ["add", "sub", "mul", "div", "rem", "pow", "bitAnd", "bitOr", "bitXor", "shl", "shr", "matmul"]
+
+fun hasOtherToken3(tree: Tree, node: Int, a: Kind, b: Kind, c: Kind): Bool {
+    var at = tree.first(node)
+    while at >= 0 {
+        let k = tree.kinds[at]
+        if tree.isToken(at) and k != a and k != b and k != c and not isTrivia(k) {
             return true
         }
         at = tree.next(at)

@@ -25,7 +25,15 @@ pub class GenericParam(pub name: String) {
     pub var size: Bool = false
 }
 
-pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int)
+// A member of a trait: `func` is its signature; `required` when it has
+// no body; `getter` for a property; `mutates` for a `mut fun`.
+pub value TraitMember(pub name: String, pub func: Int, pub required: Bool, pub getter: Bool, pub mutates: Bool)
+
+pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int) {
+    pub var members: List<TraitMember> = []
+    // The traits it extends.
+    pub var supers: List<TraitRef> = []
+}
 
 // A field of a type or of an enum's variant.
 pub value FieldDef(pub name: String, pub ty: Type, pub mutable: Bool, pub isWeak: Bool)
@@ -44,7 +52,14 @@ pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int
     pub var parent: Type? = null
     // How many of `fields` come from the superclass.
     pub var inherited: Int = 0
+    // The traits it implements.
+    pub var impls: List<Impl> = []
 }
+
+// A trait implemented by a type: for each member of the trait, the
+// function that implements it, or the trait's own when it is not
+// replaced.
+pub value Impl(pub traitRef: TraitRef, pub funcs: List<Int>)
 
 // What a function is.
 pub enum FuncKind: Int {
@@ -90,6 +105,10 @@ pub class Program {
     pub var traits: List<TraitDef> = []
     pub var adts: List<AdtDef> = []
     pub var funcs: List<FuncDef> = []
+    // For a method that replaces one of its superclass: that one.
+    pub var overrides: Map<Int, Int> = [:]
+    // The methods a subclass may replace, or that replace one.
+    pub var virtuals: Map<Int, Bool> = [:]
     // The function the program starts at, or -1.
     pub var entry: Int = -1
     pub var types: TypeTable = TypeTable()
