@@ -11,7 +11,7 @@
 //! own, which call themselves for the nested values, rather than inline,
 //! which would never end.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dovy_hir::{AdtKind, Ty};
 
@@ -160,6 +160,7 @@ impl<'a> Lower<'a> {
             in_place: Vec::new(),
             proven: Vec::new(),
             wrap: false,
+            counters: HashSet::new(),
             quiet: false,
             dropped: None,
             growing: None,
