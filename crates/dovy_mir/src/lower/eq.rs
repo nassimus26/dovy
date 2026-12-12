@@ -209,9 +209,9 @@ impl<'a> Lower<'a> {
             f.func.params = vec![p];
             let v = Place { base: Base::Deref(p), offset: 0, ty: mty };
             let acc = Place::local(r, MTy::I64);
-            let seed = f.int(0x2545_f491_4f6c_dd1d, MTy::I64);
-            f.assign(acc, Rvalue::Use(seed));
+            f.hash_start(acc);
             f.hash_adt(acc, at(v), ty);
+            f.hash_finish(acc);
             f.term(Terminator::Return);
         })
     }
@@ -405,9 +405,23 @@ impl FnLower<'_, '_> {
             None => Val::None,
         };
         let acc = self.temp(MTy::I64);
-        let seed = self.int(0x2545_f491_4f6c_dd1d, MTy::I64);
-        self.assign(acc, Rvalue::Use(seed));
-        self.hash_into(acc, value, ty);
+        match (ty, self.l.mty(ty)) {
+            // An integer is its own hash before the last step, a multiply
+            // and add with random keys: keys that are close together then
+            // spread evenly over a table, and which keys collide is as
+            // unpredictable as with any other type (multiply-shift
+            // hashing is universal).
+            (Ty::Int(_) | Ty::Bool | Ty::Char, Some(mty)) => {
+                let x = self.op(value, mty);
+                let x = self.widen(x, self.l.num(ty));
+                self.assign(acc, Rvalue::Use(x));
+            }
+            _ => {
+                self.hash_start(acc);
+                self.hash_into(acc, value, ty);
+            }
+        }
+        self.hash_finish(acc);
         if let Some(r) = self.func.ret_local {
             self.assign(Place::local(r, MTy::I64), Rvalue::Use(Operand::Copy(acc)));
         }
@@ -494,13 +508,13 @@ impl FnLower<'_, '_> {
         let (ty, ptrs) = self.class_params();
         let (adt, _) = self.l.tys.adt_of(ty).unwrap();
         let acc = self.temp(MTy::I64);
-        let seed = self.int(0x2545_f491_4f6c_dd1d, MTy::I64);
-        self.assign(acc, Rvalue::Use(seed));
+        self.hash_start(acc);
         for i in self.l.hir.eq_fields(adt) {
             if let Some((f, fty)) = self.object_field(ptrs[0], ty, i) {
                 self.hash_into(acc, at(f), fty);
             }
         }
+        self.hash_finish(acc);
         if let Some(r) = self.func.ret_local {
             self.assign(Place::local(r, MTy::I64), Rvalue::Use(Operand::Copy(acc)));
         }
@@ -546,6 +560,20 @@ impl FnLower<'_, '_> {
             self.assign(Place::local(r, MTy::I64), Rvalue::Use(Operand::Copy(out)));
         }
         self.term(Terminator::Return);
+    }
+
+    /// Start a hash at the process's random key (chapter 28.3).
+    fn hash_start(&mut self, acc: Place) {
+        self.push(Stmt::Call { dest: Some(acc), callee: Callee::Runtime(RuntimeFn::HashSeed), args: vec![] });
+    }
+
+    /// End a hash with the process's other keys.
+    fn hash_finish(&mut self, acc: Place) {
+        self.push(Stmt::Call {
+            dest: Some(acc),
+            callee: Callee::Runtime(RuntimeFn::HashFinish),
+            args: vec![Operand::Copy(acc)],
+        });
     }
 
     fn mix(&mut self, acc: Place, x: Operand) {

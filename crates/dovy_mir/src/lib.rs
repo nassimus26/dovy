@@ -1062,6 +1062,12 @@ pub enum RuntimeFn {
     HashMix,
     HashStr,
     HashF64,
+    /// The process's random key that every hash starts from (chapter
+    /// 28.3).
+    HashSeed,
+    /// The last step of a hash: mix in the process's other keys, so that
+    /// which keys collide cannot be worked out ahead of a run.
+    HashFinish,
     /// Weak references to class instances (chapter 10.5).
     WeakRetain,
     WeakRelease,
@@ -1296,6 +1302,8 @@ impl RuntimeFn {
             RuntimeFn::HashMix => "dovy_rt_hash_mix",
             RuntimeFn::HashStr => "dovy_rt_hash_str",
             RuntimeFn::HashF64 => "dovy_rt_hash_f64",
+            RuntimeFn::HashSeed => "dovy_rt_hash_seed",
+            RuntimeFn::HashFinish => "dovy_rt_hash_finish",
             RuntimeFn::WeakRetain => "dovy_rt_weak_retain",
             RuntimeFn::WeakRelease => "dovy_rt_weak_release",
             RuntimeFn::WeakLoad => "dovy_rt_weak_load",
@@ -1423,6 +1431,8 @@ impl RuntimeFn {
             RuntimeFn::HashMix => (&[I64, I64], Some(I64)),
             RuntimeFn::HashStr => (&[Ptr], Some(I64)),
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
+            RuntimeFn::HashSeed => (&[], Some(I64)),
+            RuntimeFn::HashFinish => (&[I64], Some(I64)),
             RuntimeFn::WeakRetain | RuntimeFn::WeakRelease => (&[Ptr], None),
             RuntimeFn::ReleaseInto => (&[Ptr, Ptr], None),
             RuntimeFn::ReleaseExact => (&[Ptr, Ptr, I64, Ptr, I64], None),

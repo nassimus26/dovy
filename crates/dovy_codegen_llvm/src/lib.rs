@@ -76,6 +76,10 @@ impl Backend for Llvm {
 /// build copy for their inliners; LLVM's own threshold is near this size.
 const COPY_LIMIT: usize = 80;
 
+/// The runtime's four hash keys (chapter 28.3): the start of every hash,
+/// the two of its last step, and the key of string hashes.
+const HASH_KEYS: &str = "dovy_rt_hash_keys";
+
 /// The LLVM IR of a program, as text.
 pub fn emit_ir(program: &Program, triple: &Triple) -> Result<String, Error> {
     emit_ir_with(program, triple, &Options::new("module"))
@@ -1140,6 +1144,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
         t
     }
 
+    /// The two halves of the 128-bit product of `a` and `b`, xored.
+    fn fold_mul(&mut self, a: &str, b: &str) -> String {
+        let wa = self.ins(format!("zext i64 {a} to i128"));
+        let wb = self.ins(format!("zext i64 {b} to i128"));
+        let p = self.ins(format!("mul i128 {wa}, {wb}"));
+        let lo = self.ins(format!("trunc i128 {p} to i64"));
+        let hs = self.ins(format!("lshr i128 {p}, 64"));
+        let hi = self.ins(format!("trunc i128 {hs} to i64"));
+        self.ins(format!("xor i64 {hi}, {lo}"))
+    }
+
     /// An instruction without a result.
     fn emit(&mut self, text: String) {
         let _ = writeln!(self.out, "  {text}, !dbg !{}", self.dbg);
@@ -1860,12 +1875,32 @@ impl<'m, 'p> FnGen<'m, 'p> {
             // `dovy_rt_hash_mix`, inline: it runs once per hashed field,
             // in every map lookup.
             let (h, x) = (&vals[0].text, &vals[1].text);
-            let rot = self.ins(format!("call i64 @llvm.fshl.i64(i64 {x}, i64 {x}, i64 23)"));
-            let a = self.ins(format!("xor i64 {h}, {rot}"));
-            let v = self.ins(format!("mul i64 {a}, -7046029254386353131"));
-            let s = self.ins(format!("lshr i64 {v}, 29"));
-            let out = self.ins(format!("xor i64 {v}, {s}"));
-            self.m.declare("@llvm.fshl.i64", "declare i64 @llvm.fshl.i64(i64, i64, i64)".to_string());
+            let a = self.ins(format!("xor i64 {h}, {x}"));
+            let out = self.fold_mul(&a, "-7046029254386353131");
+            if let Some(d) = dest {
+                self.store(d, V::new(out, "i64"));
+            }
+            return;
+        }
+        if matches!(rt, RuntimeFn::HashSeed | RuntimeFn::HashFinish) {
+            // The process's hash keys, which the runtime sets before
+            // `main` and never changes, read inline (chapter 28.3).
+            self.m.declare(HASH_KEYS, format!("@{HASH_KEYS} = external global [4 x i64]"));
+            let out = if rt == RuntimeFn::HashSeed {
+                self.ins(format!("load i64, ptr @{HASH_KEYS}, align 8"))
+            } else {
+                // `dovy_rt_hash_finish`: a multiply and add with keys,
+                // the upper half folded into the lower one.
+                let h = &vals[0].text;
+                let p1 = self.ins(format!("getelementptr inbounds i8, ptr @{HASH_KEYS}, i64 8"));
+                let k1 = self.ins(format!("load i64, ptr {p1}, align 8"));
+                let p2 = self.ins(format!("getelementptr inbounds i8, ptr @{HASH_KEYS}, i64 16"));
+                let k2 = self.ins(format!("load i64, ptr {p2}, align 8"));
+                let m = self.ins(format!("mul i64 {h}, {k1}"));
+                let m = self.ins(format!("add i64 {m}, {k2}"));
+                let hi = self.ins(format!("lshr i64 {m}, 32"));
+                self.ins(format!("xor i64 {m}, {hi}"))
+            };
             if let Some(d) = dest {
                 self.store(d, V::new(out, "i64"));
             }
