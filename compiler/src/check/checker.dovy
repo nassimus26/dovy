@@ -1453,6 +1453,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let adef = program.adts[adt]
             let field = adef.fields[e.b]
+            let inside = selfAdt == adt
+            if not inside and (ck.cx.memberVis(adt, field.name) ?? Vis.Private) == Vis.PubRead {
+                return "`${field.name}` is `pub(read)`, so only `${adef.name}` can assign it"
+            }
+            if not inside and ck.cx.isReadOnly(adt) {
+                return "`${adef.name}` is `pub(read)`, so only `${adef.name}` can change it"
+            }
             if adef.kind == AdtKind.Class {
                 return if field.mutable then null else "`${field.name}` is not a `var` field of `${adef.name}`"
             }
@@ -1469,9 +1476,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             return "this changes a field of a temporary value, which is then lost"
         }
-        if e.kind == E_CALL {
-            notPorted("assigning a property")
-            return null
+        if e.kind == E_CALL and e.a >= 0 {
+            let fd = program.funcs[e.a]
+            if fd.owner >= 0 and (fd.kind == FuncKind.Method or fd.kind == FuncKind.Static) {
+                let pieces = fd.name.split(".")
+                let m = ck.cx.member(fd.owner, pieces[pieces.count - 1])
+                if m != null and (m.kind == MEMBER_GETTER or m.kind == MEMBER_STATIC_GETTER) and m.id == e.a {
+                    return "a property without a setter cannot be assigned"
+                }
+            }
         }
         return "this cannot be assigned to"
     }
@@ -4259,7 +4272,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if m.kind == MEMBER_METHOD {
                 checkVis(adt, name, nameAt)
                 if program.funcs[m.id].kind == FuncKind.MutMethod {
-                    let why = changeable(recv)
+                    let why = changeable(recv, m.id)
                     if why != null {
                         error(nameAt, mutMessage(recv, name, why))
                     }
@@ -4361,13 +4374,41 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     // Why a `mut fun` cannot be called on `recv`, or null.
-    internal fun changeable(recv: Int): String? {
-        let e = body.exprs[recv]
-        if e.kind == E_LOCAL or e.kind == E_FIELD {
+    internal fun changeable(recv: Int, f: Int): String? {
+        if not rowOfRows(recv) {
             return assignable(recv)
         }
-        notPorted("a `mut fun` called on a temporary")
-        return null
+        // The element is found after the arguments are evaluated, and
+        // nothing else may run until the call ends: no lambda.
+        for p in program.funcs[f].params {
+            if p.ty.kind == TypeKind.Fn or p.ty.kind == TypeKind.Dyn {
+                return "it takes a function, which could change the list this element is in while it runs"
+            }
+        }
+        var at = recv
+        while rowOfRows(at) {
+            at = body.exprs[at].b
+        }
+        let k = body.exprs[at].kind
+        if k == E_LOCAL or k == E_FIELD or k == E_ERROR {
+            return assignable(at)
+        }
+        return "this changes an element of a temporary list, which is then lost"
+    }
+
+    // Whether `e` is `rows[i]`, read by the list's own `get`, with
+    // elements that are lists themselves.
+    internal fun rowOfRows(e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.a < 0 {
+            return false
+        }
+        let def = program.funcs[x.a]
+        let list = preludeAdt("List")
+        if def.kind != FuncKind.Method or def.owner != list or not def.name.endsWith(".get") {
+            return false
+        }
+        return x.items.count == 1 and x.more.count == 0 and types.adtOf(ty(x.b)) == list and types.adtOf(ty(e)) == list
     }
 
     internal fun field(node: Int, expect: Expect): Int {
