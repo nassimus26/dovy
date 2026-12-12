@@ -1,0 +1,202 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The incremental query engine (chapter 21.3): every fact of a build is a
+// query, recomputed only when what it read has changed.
+//
+// Inputs (a file's text, a manifest) are set from outside, each with a
+// fingerprint: a string equal for equal values. A derived query is
+// computed by the function registered for its kind, the part of its key
+// before the first `:`, and the engine records every query it reads
+// while it runs. Each change to an input starts a new revision. A derived
+// query is reused when it was verified in this revision, or when each
+// query it read is unchanged since it was last verified; those are
+// brought up to date first, so a change deep down travels up only as far
+// as it changes results. That is early cut-off: a query recomputed to
+// the same fingerprint as before counts as unchanged for its readers, so
+// editing a function body that keeps the function's signature does not
+// reach what reads only signatures.
+//
+// The values themselves live with the code that computes them, keyed the
+// same way; the engine keeps only fingerprints, revisions and
+// dependencies, so it serves queries of every type. Every query is a pure
+// function of what it reads, so a result never depends on the order in
+// which queries are asked.
+
+// What the engine knows of one query.
+class Slot(pub key: String, pub input: Bool) {
+    pub var fingerprint: String = ""
+    // The revision in which its fingerprint last changed.
+    pub var changedAt: Int = 0
+    // The last revision in which it was known to be up to date.
+    pub var verifiedAt: Int = 0
+    // The queries it read when last computed, in order.
+    pub var deps: List<String> = []
+    pub var computing: Bool = false
+}
+
+// How many queries were computed, reused, or cut off early (computed to
+// the fingerprint they had), since the engine was made.
+pub class QueryStats {
+    pub var computed: Int = 0
+    pub var reused: Int = 0
+    pub var cutOff: Int = 0
+    // The derived queries computed since `clear`, each listed when it is
+    // done, so after what it read.
+    pub var recent: List<String> = []
+
+    pub fun clear() {
+        recent = []
+    }
+}
+
+pub class Engine {
+    pub var revision: Int = 1
+    pub let stats: QueryStats = QueryStats()
+    var slots: Map<String, Slot> = [:]
+    var computes: Map<String, (String) -> String> = [:]
+    // The reads of the queries being computed, innermost last.
+    var frames: List<List<String>> = []
+    var computingKeys: List<String> = []
+
+    // Register how queries of `kind` (`parse` for `parse:src/main.dovy`)
+    // are computed: from the key to the fingerprint of the result, which
+    // the function stores where its readers find it.
+    pub fun define(kind: String, compute: (String) -> String) {
+        computes[kind] = compute
+    }
+
+    // Set an input. A new fingerprint starts a new revision; the same one
+    // changes nothing. Returns whether it changed.
+    pub fun set(key: String, fingerprint: String): Bool {
+        let old = slots[key]
+        if old != null {
+            if not old.input {
+                fail("`$key` is a derived query, and only inputs are set")
+            }
+            if old.fingerprint == fingerprint {
+                return false
+            }
+        }
+        revision += 1
+        let slot = old ?? Slot(key, true)
+        slot.fingerprint = fingerprint
+        slot.changedAt = revision
+        slot.verifiedAt = revision
+        slots[key] = slot
+        return true
+    }
+
+    // Remove an input, like a deleted file: its readers see it changed to
+    // nothing.
+    pub fun remove(key: String) {
+        let old = slots[key] ?? return
+        if old.input and old.fingerprint != "\u{0}removed" {
+            revision += 1
+            old.fingerprint = "\u{0}removed"
+            old.changedAt = revision
+            old.verifiedAt = revision
+        }
+    }
+
+    // Whether `key` is an input that is set.
+    pub fun has(key: String): Bool {
+        let slot = slots[key] ?? return false
+        return not slot.input or slot.fingerprint != "\u{0}removed"
+    }
+
+    // The fingerprint of `key`, brought up to date, recorded as read by the
+    // query being computed.
+    pub fun get(key: String): String {
+        if frames.count > 0 {
+            var frame = frames.removeLast() ?? []
+            if not frame.contains(key) {
+                frame.add(key)
+            }
+            frames.add(frame)
+        }
+        return refresh(key).fingerprint
+    }
+
+    // The keys `key` read when last computed.
+    pub fun depsOf(key: String): List<String> = slots[key]?.deps ?? []
+
+    // The slot of `key`, verified or computed again in this revision.
+    fun refresh(key: String): Slot {
+        let existing = slots[key]
+        if existing != null {
+            if existing.input or existing.verifiedAt == revision {
+                return existing
+            }
+            if existing.computing {
+                fail("the query `$key` reads itself: ${cycleText(key)}")
+            }
+            if unchanged(existing) {
+                existing.verifiedAt = revision
+                stats.reused += 1
+                return existing
+            }
+        }
+        let slot = existing ?? Slot(key, false)
+        if not slot.input and existing == null {
+            slots[key] = slot
+        }
+        let colon = key.__find(":", 0)
+        let kind = if colon < 0 then key else key.__slice(0, colon)
+        let compute = computes[kind] ?? fail("no query of kind `$kind` is defined, for `$key`")
+        slot.computing = true
+        computingKeys.add(key)
+        frames.add([])
+        let fingerprint = compute(key)
+        let deps = frames.removeLast() ?? []
+        computingKeys.removeLast()
+        slot.computing = false
+        stats.computed += 1
+        stats.recent.add(key)
+        if existing != null and existing.changedAt > 0 and slot.fingerprint == fingerprint {
+            stats.cutOff += 1
+        } else {
+            slot.fingerprint = fingerprint
+            slot.changedAt = revision
+        }
+        slot.deps = deps
+        slot.verifiedAt = revision
+        return slot
+    }
+
+    // Whether every query `slot` read is unchanged since it was verified,
+    // each brought up to date first.
+    fun unchanged(slot: Slot): Bool {
+        if slot.changedAt == 0 {
+            return false
+        }
+        for d in slot.deps {
+            let dep = slots[d]
+            if dep == null {
+                return false
+            }
+            if dep.input and dep.fingerprint == "\u{0}removed" {
+                return false
+            }
+            let now = refresh(d)
+            if now.changedAt > slot.verifiedAt {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun cycleText(key: String): String {
+        var at = 0
+        while at < computingKeys.count and computingKeys[at] != key {
+            at += 1
+        }
+        var out: List<String> = []
+        while at < computingKeys.count {
+            out.add(computingKeys[at])
+            at += 1
+        }
+        out.add(key)
+        return out.join(" → ")
+    }
+}

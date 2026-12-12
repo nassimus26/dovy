@@ -9,7 +9,7 @@
 import fs
 
 // A source file of the unit.
-internal class SourceFile(pub path: String, pub text: String, pub package: String) {
+pub class SourceFile(pub path: String, pub text: String, pub package: String) {
     // Written by the compiler, like the standard library's files.
     pub var generated: Bool = false
     // A file outside any project, which may be a script (chapter 18.7).
@@ -19,13 +19,13 @@ internal class SourceFile(pub path: String, pub text: String, pub package: Strin
 // A project of the unit (`ProjectScope`): the prefix of its packages,
 // its dependencies as `key` and the prefix they import, its name, and
 // whether it was migrated or is a Python module.
-internal class Scope(pub prefix: String, pub name: String) {
+pub class Scope(pub prefix: String, pub name: String) {
     pub var deps: List<(String, String)> = []
     pub var migrated: Bool = false
     pub var pythonModule: Bool = false
 }
 
-internal class BuildUnit(pub name: String) {
+pub class BuildUnit(pub name: String) {
     pub var files: List<SourceFile> = []
     // The project of each file, in `scopes`: the root, then each
     // dependency, then the standard library.
@@ -201,7 +201,7 @@ internal fun foreignImport(text: String): String? {
 // Find the project or file to build: a `.dovy` file, or a directory in a
 // project (`load`). `std` is the directory of the standard library's
 // sources; `dev` adds `[dev-dependencies]` and `tests/`, for tests.
-internal fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String> {
+pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String> {
     if extensionOf(path) == "dovy" {
         let text = match fs.readText(path) {
             Ok(t) -> t

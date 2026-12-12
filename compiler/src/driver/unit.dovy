@@ -14,7 +14,7 @@ import fs
 fun flag(b: Bool): String = if b then "1" else "0"
 
 // The text of `layout.txt` for `unit`.
-internal fun unitLayout(unit: BuildUnit): String {
+pub fun unitLayout(unit: BuildUnit): String {
     var out = StringBuilder()
     out.append("library ${flag(unit.library or unit.packageOnly)}\n")
     for s in unit.scopes {

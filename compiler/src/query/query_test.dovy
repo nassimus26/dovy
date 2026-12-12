@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import fs
+import os
+import syntax.{parse, Tree}
+
+// A small graph: `len:X` is the length of input X, `sum` adds `len:a`
+// and `len:b`, `parity` is whether `sum` is even.
+class Lengths {
+    let engine: Engine = Engine()
+
+    fun define() {
+        engine.define("len") { key -> "${engine.get(key.__slice(4, key.byteCount)).byteCount}" }
+        engine.define("sum") { key ->
+            let a = engine.get("len:a").toInt(10) ?? 0
+            let b = engine.get("len:b").toInt(10) ?? 0
+            "${a + b}"
+        }
+        engine.define("parity") { key -> if (engine.get("sum").toInt(10) ?? 0) % 2 == 0 then "even" else "odd" }
+    }
+}
+
+test "a query is computed once, then reused until what it read changes" {
+    let l = Lengths()
+    l.define()
+    let e = l.engine
+    e.set("a", "xx")
+    e.set("b", "yyy")
+    assert e.get("parity") == "odd"
+    // Each is listed once it is computed, so what it reads comes first.
+    assert e.stats.recent == ["len:a", "len:b", "sum", "parity"]
+    e.stats.clear()
+    assert e.get("parity") == "odd"
+    assert e.stats.recent == []
+    // The same text again starts no revision.
+    assert not e.set("a", "xx")
+    assert e.get("parity") == "odd"
+    assert e.stats.recent == []
+    assert e.depsOf("sum") == ["len:a", "len:b"]
+}
+
+test "a result computed again to the same value stops there" {
+    let l = Lengths()
+    l.define()
+    let e = l.engine
+    e.set("a", "xx")
+    e.set("b", "yyy")
+    assert e.get("parity") == "odd"
+    e.stats.clear()
+    // Same length: `len:a` is computed again, and nothing after it.
+    assert e.set("a", "zz")
+    assert e.get("parity") == "odd"
+    assert e.stats.recent == ["len:a"]
+    assert e.stats.cutOff == 1
+    e.stats.clear()
+    // Another length with the same parity: `sum` changes, `parity` is
+    // computed again to the same value.
+    e.set("a", "zzzz")
+    assert e.get("parity") == "odd"
+    assert e.stats.recent == ["len:a", "sum", "parity"]
+    e.stats.clear()
+    e.set("b", "")
+    assert e.get("parity") == "even"
+    assert e.get("sum") == "4"
+}
+
+test "a removed input changes what read it" {
+    let l = Lengths()
+    l.define()
+    let e = l.engine
+    e.set("a", "xx")
+    e.set("b", "y")
+    assert e.get("sum") == "3"
+    e.remove("b")
+    assert not e.has("b")
+    e.stats.clear()
+    e.get("sum")
+    assert e.stats.recent.contains("sum")
+}
+
+const ON_WINDOWS: Bool = Target.os() == "windows"
+
+// The prelude every program sees, put together from its three files.
+fun prelude(): Tree {
+    var text = ""
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy"] {
+        let part = fs.readText("../crates/dovy_hir/src/$name").ok() ?? fail("no $name")
+        text = if text == "" then part else "$text\n$part"
+    }
+    return parse(text)
+}
+
+fun scratch(): String {
+    let dir = "${os.env("TMPDIR") ?? "/tmp"}/dovyc-session-${os.env("USER") ?? "test"}"
+    _ = fs.createDir("$dir/src/shop", parents = true)
+    fs.writeText("$dir/dovy.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").orFail("write")
+    fs.writeText("$dir/src/main.dovy", "import shop.total\nfun main() {\n    print(total([1, 2]))\n}\n").orFail("write")
+    fs.writeText("$dir/src/shop/cart.dovy", "pub fun total(xs: List<Int>): Int {\n    return xs.count\n}\n").orFail("write")
+    return dir
+}
+
+test "a session collects again only when items change" {
+    // The scratch project's paths are written the Unix way.
+    if ON_WINDOWS {
+        return Ok(Unit)
+    }
+    let dir = scratch()
+    let s = Session("../std", prelude())
+    s.load(dir).orFail("the project loads")
+    let first = s.signatures()
+    assert first.contains("total")
+    let cart = "$dir/src/shop/cart.dovy"
+    s.engine.stats.clear()
+    // A body edit: parsed again, items the same, nothing collected.
+    s.edit(cart, "pub fun total(xs: List<Int>): Int {\n    // counted\n    return xs.count + 0\n}\n").orFail("edit")
+    assert s.signatures() == first
+    assert not s.engine.stats.recent.contains("signatures")
+    assert s.engine.stats.recent.contains("parse:$cart")
+    s.engine.stats.clear()
+    // A header edit: collected again, as a fresh session collects it.
+    let header = "pub fun total(xs: List<Int>, extra: Int = 0): Int {\n    return xs.count\n}\n"
+    s.edit(cart, header).orFail("edit")
+    let second = s.signatures()
+    assert s.engine.stats.recent.contains("signatures")
+    assert second != first
+    fs.writeText(cart, header).orFail("write")
+    let fresh = Session("../std", prelude())
+    fresh.load(dir).orFail("the project loads")
+    assert fresh.signatures() == second
+    s.engine.stats.clear()
+    assert s.tree(cart) != null
+    assert s.engine.stats.recent == []
+}

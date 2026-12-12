@@ -10,7 +10,7 @@ import hir.{collectProject, Layout, ProjectScope}
 import syntax.{parse, parseSnippet, Tree}
 
 // The layout of `unit` for the first pass.
-internal fun layoutOf(unit: BuildUnit): Layout {
+pub fun layoutOf(unit: BuildUnit): Layout {
     let layout = Layout()
     layout.library = unit.library or unit.packageOnly
     for s in unit.scopes {
