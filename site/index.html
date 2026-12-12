@@ -243,13 +243,9 @@ fun inputs(): Tensor&lt;f64&gt; =
     matrix([[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]])
 fun targets(): Tensor&lt;f64&gt; = matrix([[0.0], [1.0], [1.0], [0.0]])
 
-@Differentiable
-fun predict(w1: Tensor&lt;f64&gt;, w2: Tensor&lt;f64&gt;): Tensor&lt;f64&gt; =
-    (inputs() @ w1).tanh() @ w2
-
 @Differentiable    // the compiler writes its gradient
 fun loss(w1: Tensor&lt;f64&gt;, w2: Tensor&lt;f64&gt;): f64 {
-    let err = predict(w1, w2) - targets()
+    let err = (inputs() @ w1).tanh() @ w2 - targets()
     return (err * err).mean().item()
 }
 
@@ -260,22 +256,20 @@ fun main() {
         let (g1, g2) = grad(loss)(w1, w2)
         (w1, w2) = (w1 - g1 * 0.1, w2 - g2 * 0.1)
     }
-    let classes = predict(w1, w2).toList().map { it &gt; 0.5 }
-    print("$classes, loss under 0.01: ${loss(w1, w2) &lt; 0.01}")
+    print("learned XOR, loss under 0.01: ${loss(w1, w2) &lt; 0.01}")
 }</code></pre>
         <div class="code-out"><span class="prompt">$ dovy run xor.dovy</span>
-[false, true, true, false], loss under 0.01: true</div>
+learned XOR, loss under 0.01: true</div>
       </div>
     </div>
     <div class="wrap two taste" id="panel-web" role="tabpanel" aria-labelledby="tab-web" hidden>
       <div>
         <h2>A web service in one file</h2>
-        <p>An HTTP API with validation, JSON, concurrent requests with a deadline and typed errors, running today. Words starting with <code>@</code> are read by the compiler, which generates what they describe at build time. Nothing is looked up by reflection at run time.</p>
+        <p>An HTTP API with validation, JSON and concurrent requests, running today. Words starting with <code>@</code> are read by the compiler, which generates what they describe at build time. Nothing is looked up by reflection at run time.</p>
         <ul class="ticks">
           <li>Invalid input gets a 400 naming the violation, from <code>@Length</code> alone.</li>
-          <li><code>parMap</code> sends the requests at once on fibers, with no <code>async</code> function colouring; <code>timeout</code> cancels them all if they take too long.</li>
+          <li><code>parMap</code> sends the requests at once on fibers, with no <code>async</code> function colouring.</li>
           <li>The <code>shared class</code> keeps the list safe across fibers, its lock taken by the compiler.</li>
-          <li>Errors are values: <code>?</code> hands a bad response body back to the caller as a typed <code>Result</code>.</li>
           <li>Routes and JSON encoding are generated at build time; the program is one executable that starts in milliseconds.</li>
         </ul>
         <p class="fine"><span class="pill done">Works today</span> This program and its output are checked against the compiler.</p>
@@ -283,11 +277,9 @@ fun main() {
       <div class="code-card">
         <div class="code-head"><span></span><span></span><span></span><em>todo.dovy</em></div>
 <pre><code class="dovy">import http.{Request}
-import json
 import web
 
 value Todo(@Length(1..200) pub title: String)
-
 @Controller("/todos")
 shared class TodoApi() {
     var todos: List&lt;Todo&gt; = []
@@ -298,18 +290,13 @@ shared class TodoApi() {
     }
 }
 
-fun main(): Result&lt;Unit, json.DecodeError&gt; {
-    let api = TodoApi().router()
-    let statuses: List&lt;Int&gt; = timeout(1s) {  // in parallel
-        ["Ship it", "Write docs", ""].parMap { title -&gt;
-            let body = "{\"title\": \"$title\"}".bytes()
-            api.handle(Request("POST", "/todos", body = body)).status
-        }
-    } ?? []
-    let page = api.handle(Request("GET", "/todos")).body
-    let saved = json.decode&lt;List&lt;Todo&gt;&gt;(page.decodeUtf8() ?? "")?
-    print("$statuses, ${saved.count} todos saved")
-    return Ok(())
+fun main() {
+    let service = TodoApi()
+    let statuses = ["Ship it", "Write docs", ""].parMap { title -&gt;  // in parallel
+        let body = "{\"title\": \"$title\"}".bytes()
+        service.router().handle(Request("POST", "/todos", body = body)).status
+    }
+    print("$statuses, ${service.list().count} todos saved")
 }</code></pre>
         <div class="code-out"><span class="prompt">$ dovy run todo.dovy</span>
 [201, 201, 400], 2 todos saved</div>
@@ -340,14 +327,11 @@ fun main() {
     // 4 consumers on a bounded channel: the producer waits when full.
     let pages = Channel&lt;Int&gt;(capacity = 4)
     let total = Counter()
-    let consumers = [1, 2, 3, 4].map {
-        async { for p in pages { total.add(fetch(p)) } }
-    }
+    let consumers = [1, 2, 3, 4].map { async { for p in pages { total.add(fetch(p)) } } }
     for p in 1..20 { pages.send(p) }
     pages.close()
     for c in consumers { await c }
     print("sum ${total.sum()}")
-
     // Past the deadline, every fiber still running is cancelled.
     let fast: List&lt;Int&gt;? = timeout(50ms) { [1, 2, 3].parMap { fetch(it) } }
     let slow: List&lt;Int&gt;? = timeout(5ms) { [1, 2, 3].parMap { fetch(it) } }
@@ -401,7 +385,7 @@ fun main() {
     <div class="wrap two taste" id="panel-db" role="tabpanel" aria-labelledby="tab-db" hidden>
       <div>
         <h2>A database that streams its changes</h2>
-        <p>Dovy-DB is a transactional database written in Dovy, embedded or served. A live query sends the rows that match now, then every change to them, as other sessions commit.</p>
+        <p>Dovy-DB is a transactional database written in Dovy, embedded or served. Here the program subscribes to a live query first. Another fiber then writes, and each commit reaches the loop as an event: the rows that match at the start, then every change to them.</p>
         <ul class="ticks">
           <li><code>live</code> turns any <code>select</code> into a stream of snapshot, added, changed and removed events.</li>
           <li>Row and columnar tables, and SQL with transactions and isolation levels.</li>
@@ -414,32 +398,30 @@ fun main() {
         <div class="code-head"><span></span><span></span><span></span><em>jobs.dovy</em></div>
 <pre><code class="dovy">import dovydb.*
 import dovydb_sql.*
-
 fun main(): Result&lt;Unit&gt; {
     let db = Database.open("jobs.db")?
     let s = Session(db)
     s.execute("create table jobs (id integer, state text)")?
-    s.execute("insert into jobs values (1, 'ready'), (2, 'done')")?
-
-    // A live query: the rows now, then every change to them.
+    s.execute("insert into jobs values (1, 'ready')")?
+    // Subscribe first: the rows now, then each change as it commits.
     let live = s.live("select id from jobs where state = 'ready'")?
-    let other = Session(db)
-    other.execute("insert into jobs values (3, 'ready')")?
-    other.execute("update jobs set state = 'done' where id = 1")?
-    for _ in 0..&lt;3 {
+    _ = async {                         // another session, on a fiber
+        _ = Session(db).execute("insert into jobs values (2, 'ready')")
+        _ = Session(db).execute("update jobs set state = 'done' where id = 1")
+    }
+    for _ in 0..&lt;3 {                    // read as they arrive
         match (live.next() ?? break)? {
-            LiveEvent.Snapshot(rows, _) -&gt; print("now ${rows.count} ready")
-            LiveEvent.Added(_, _) -&gt; print("added a ready job")
-            LiveEvent.Changed(_, _) -&gt; print("changed")
-            LiveEvent.Removed(id, _) -&gt; print("removed row $id")
+            LiveEvent.Snapshot(rows, _) -&gt; print("ready now: ${rows.count}")
+            LiveEvent.Removed(id, _) -&gt; print("row $id is no longer ready")
+            else -&gt; print("a job became ready")
         }
     }
     return Ok(Unit)
 }</code></pre>
         <div class="code-out"><span class="prompt">$ dovy run</span>
-now 1 ready
-added a ready job
-removed row 1</div>
+ready now: 1
+a job became ready
+row 1 is no longer ready</div>
       </div>
     </div>
     <div class="wrap two taste" id="panel-c" role="tabpanel" aria-labelledby="tab-c" hidden>
