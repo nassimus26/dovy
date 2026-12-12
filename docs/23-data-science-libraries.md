@@ -1,0 +1,210 @@
+# Data science libraries
+
+Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under `python.` that wraps the library through the Python bridge of the [interoperability guide](15-interoperability.md), with arrays lent between Dovy and NumPy without a copy. The table below is the list of what is bound today, and is kept up to date as each binding lands.
+
+## What is bound
+
+| Library | Dovy package | What is typed | Status |
+|---|---|---|---|
+| NumPy | `python.numpy` | `NdArray` with operators and `@`, reductions, element-wise functions, `linalg`, Dovy lists and tensors lent without a copy | ✅ Bound and tested |
+| pandas | `python.pandas` | `DataFrame`, `Series` and `GroupBy`: typed columns, filters with `&` `\|` `~`, group-by, joins, queries, CSV, Parquet and JSON | ✅ Bound and tested |
+| Polars | `python.polars` | `DataFrame`, `LazyFrame`, `Series` and expressions (`col`, `lit`, `ifElse`) with Dovy's operators; lazy queries over CSV and Parquet scans | ✅ Bound and tested |
+| matplotlib | `python.matplotlib` | `Figure` and `Axes`: lines, scatter, bars, histograms, box plots, images; saved as PNG, SVG or PDF, shown in notebooks | ✅ Bound and tested |
+| Jupyter | `dovy jupyter`, `jupyter` | A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell | ✅ Working, tested with a Jupyter client |
+| SciPy | `python.scipy` | `optimize` (with Dovy closures as objectives, models and integrands), `stats`, `sparse`, `signal`, `integrate` | ✅ Bound and tested |
+| XGBoost | `python.xgboost` | `Matrix`, typed `Params`, training with early stopping, `Booster` predictions, importances, saving and loading | ✅ Bound and tested |
+| LightGBM | `python.lightgbm` | `Dataset`, typed `Params`, training with early stopping, `Booster` predictions, importances, saving and loading | ✅ Bound and tested |
+| ONNX and ONNX Runtime | `python.onnx` | Inference sessions on any `.onnx` model; Dovy's `ml` layers exported to ONNX and imported back | ✅ Bound and tested |
+| Hugging Face | `python.huggingface` | `tokenizers` (typed encodings, training, files), Hub downloads, `transformers` pipelines with typed results | ✅ Tokenizers and Hub tested; 🔄 pipelines written, not yet tested (they need PyTorch) |
+| OpenCV | `python.opencv` | `Image` (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades), `VideoReader`, `VideoWriter` | ✅ Bound and tested |
+
+Next: XGBoost, LightGBM and ONNX Runtime through their C APIs, so a trained model runs from a Dovy binary with no Python; and a Jupyter kernel that keeps one running process instead of running earlier cells again (see [Notebooks](#notebooks)).
+
+## Installing the libraries
+
+Each binding uses the library from the project's `[python-dependencies]` (12.11), which `dovy` installs into the project's own environment:
+
+```toml
+[python-dependencies]
+numpy = ">=2.0"
+pandas = ">=2.2"
+polars = ">=1.0"
+matplotlib = ">=3.8"
+scipy = ">=1.13"
+xgboost = ">=2.0"
+lightgbm = ">=4.0"
+onnx = ">=1.16"
+onnxruntime = ">=1.18"
+tokenizers = ">=0.19"
+opencv-python-headless = ">=4.10"
+```
+
+Every package has `ready()`, which says whether its library can be imported, and `.py` on each wrapped object for the parts of the library not typed here, as a `dyn`.
+
+## Dataframes
+
+`pandas.columns()` and `polars.columns()` build a frame one typed column at a time. Numbers reach the library through NumPy's view of Dovy's own buffer. A Polars series and the array it came from share memory both ways; pandas copies once into its own blocks.
+
+```kotlin dovy preview
+import python.polars
+import python.polars.{col, lit}
+
+fun main() {
+    let df = polars.columns()
+        .add("city", ["Paris", "Lyon", "Paris", "Nice"])
+        .add("price", [10.0, 8.0, 12.0, 20.0])
+        .add("qty", [3, 5, 2, 7])
+        .frame()
+    let sales = df.withColumns([(col("price") * col("qty")).alias("revenue")])
+        .filter(col("qty").gt(2) & col("city").ne("Nice"))
+    print(sales.col("revenue").toFloats())
+    let byCity = df.groupBy(["city"]).agg([col("price").mean().alias("avg"), col("qty").sum().alias("n")])
+    print(byCity.records())
+    let sizes = df.lazy()
+        .filter(col("price").ge(10.0))
+        .select([col("city"), polars.ifElse(col("qty").gt(4), lit("big"), lit("small")).alias("size")])
+        .collect()
+    print(sizes.ok()?.col("size").toStrings())
+}
+```
+
+```text
+[30, 40]
+[[city: Paris, avg: 11, n: 5], [city: Lyon, avg: 8, n: 5], [city: Nice, avg: 20, n: 7]]
+[small, small, big]
+```
+
+pandas reads the same way: `df.filter(df.col("temp").gt(10.0) & df.col("city").ne("Nice"))`, `df.groupBy(["city"]).agg(["temp": "mean", "sold": "sum"])`, `df.withColumn("revenue", df.col("sold") * 2.5)`, `df.query("sold > 2")`, and `pandas.readCsv(path)`, which returns a `Result`.
+
+## Plotting
+
+```kotlin dovy preview
+import python.matplotlib
+
+fun main() {
+    let fig = matplotlib.grid(1, 2, width = 8.0, height = 3.0)
+    let xs = [0.0, 1.0, 2.0, 3.0]
+    fig.axes[0].line(xs, [0.0, 1.0, 4.0, 9.0], label = "x²").scatter(xs, [1.0, 2.0, 3.0, 4.0], label = "x + 1").legend().grid()
+    fig.axes[1].bar(["a", "b", "c"], [3, 5, 2]).ylabel("count")
+    fig.title("Demo").tight()
+    _ = fig.save("demo.png")
+    fig.close()
+}
+```
+
+Figures are drawn without a window, so the same code runs on a server. `fig.svg()` and `fig.png()` give the figure as text or bytes, and the last expression of a notebook cell that is a figure is drawn under the cell.
+
+## Notebooks
+
+`dovy jupyter install` registers the Dovy kernel with Jupyter (JupyterLab, Notebook, VS Code), for the Python that `DOVY_PYTHON` names, or `python3`; `--prefix` installs it into a virtual environment instead. The kernel needs `ipykernel`.
+
+Each cell is compiled with Cranelift together with the cells before it, so functions, types and values carry from cell to cell:
+
+- Imports are gathered at the top, and each is kept once.
+- Declarations (functions, types, constants) are kept by name: declaring `fun f` again in a later cell replaces it everywhere, in the cells run again too.
+- A cell may bind a name that an earlier cell bound: its statements run inside the earlier cells' scope.
+- The value of a cell's last expression is shown under it: a figure as SVG, a pandas or Polars frame as a table, an OpenCV image as a PNG, anything else as text. A type of your own gets a look of its own by implementing `jupyter.Rich`, with `jupyter.html`, `markdown`, `svg` or `png`.
+- A cell that does not compile, or fails while it runs, shows the error and is not kept.
+
+The cells before the new one run again with their output hidden, so a cell that writes a file or draws random numbers does so again at each later cell. A kernel that keeps one running process between cells, so each cell runs once, is the next step; it needs the JIT that `dovy repl` will use (18.7).
+
+## SciPy
+
+Objectives, models and integrands are Dovy closures. SciPy calls them through one C callback that finds the closure in the calling fiber's context, so a closure may capture what it needs and runs as compiled Dovy:
+
+```kotlin dovy preview
+import python.scipy
+
+fun main() {
+    let target = [3.0, -1.0]
+    let m = scipy.minimize({ x -> (x[0] - target[0]) * (x[0] - target[0]) + (x[1] - target[1]) * (x[1] - target[1]) }, [0.0, 0.0])
+    print(m.ok()?.success)
+    print(scipy.root({ x -> x * x - 2.0 }, 0.0, 2.0).ok())
+    let line = scipy.curveFit({ x, p -> p[0] * x + p[1] }, [0.0, 1.0, 2.0, 3.0], [1.0, 3.0, 5.0, 7.0], [1.0, 0.0])
+    print(scipy.integrate({ x -> x * x }, 0.0, 3.0).ok())
+    let a = scipy.sparse([0, 1, 2], [0, 1, 2], [2.0, 4.0, 8.0], [3, 3])
+    print("${a.nnz} ${a.indptr.toInts()}")
+}
+```
+
+`scipy.describe`, `ttest`, `pearson`, `spearman`, `kstest` and `distribution("norm", loc = 0.0, scale = 1.0)` cover statistics; `sparse`, `csr` (from its three arrays, shared), `speye` and `spsolve` sparse matrices, with `@`; `butter`, `filtfilt`, `lfilter`, `findPeaks`, `welch` and `convolve` signals.
+
+## Gradient boosting
+
+```kotlin dovy preview
+import python.numpy
+import python.xgboost
+import python.lightgbm
+
+fun main() {
+    let x = numpy.randn([200, 2], seed = 1)
+    let y = x.sum(axis = 1)
+    let model = xgboost.train(xgboost.Params(maxDepth = 4, eta = 0.3), xgboost.matrix(x, y), rounds = 50).ok()
+    print(model?.predict(xgboost.matrix(x)).shape)
+    let lgb = lightgbm.train(lightgbm.Params(numLeaves = 8), lightgbm.dataset(x, y), rounds = 100).ok()
+    print(lgb?.importance())
+}
+```
+
+Training on bad input, such as an unknown objective, returns XGBoost's or LightGBM's error. `fromFrame` takes a pandas frame and keeps its column names.
+
+## ONNX
+
+`onnx.session(path)` runs any ONNX model with ONNX Runtime, on the first execution provider this machine has. Dovy's own `ml` layers go to ONNX and come back:
+
+```kotlin dovy preview
+import python.numpy
+import python.onnx
+import ml.{Layer, Linear, ReLU, Tanh, Sequential}
+
+fun main() {
+    let layers: List<any Layer> = [Linear(3, 4, seed = 1), ReLU(), Linear(4, 2, seed = 2), Tanh()]
+    let model = onnx.export(layers, inputs = 3).ok() ?? fail("export")
+    print(model.ops)                               // [Gemm, Relu, Gemm, Tanh]
+    _ = model.save("net.onnx")
+    let s = onnx.session("net.onnx").ok() ?? fail("session")
+    print(s.inputs[0].shape)                       // [-1, 3]: any batch size
+    let back = onnx.importLayers("net.onnx").ok() ?? []
+    print(Sequential(back).forward(...))           // the same outputs as `layers`
+}
+```
+
+Export covers `Linear`, `ReLU`, `Tanh`, `Sigmoid` and `GELU` (opset 20). Import reads `Gemm`, `MatMul` then `Add`, and those activations.
+
+## Hugging Face
+
+```kotlin dovy preview
+import python.huggingface
+
+fun main() {
+    let tok = huggingface.tokenizer("bert-base-uncased").ok() ?? fail("tokenizer")
+    let e = tok.encode("Dovy compiles ahead of time")
+    print("${e.tokens} ${e.ids} ${e.attentionMask}")
+    let classify = huggingface.pipeline("text-classification").ok() ?? fail("pipeline")
+    print(classify.classify("I love this language").ok())
+    let onnxFile = huggingface.download("org/model", "model.onnx")
+}
+```
+
+`trainBpe` trains a tokenizer on your own texts. Pipelines (`classify`, `generate`, `embed`, `answer`) need PyTorch as well as `transformers`; to run a model without PyTorch, download its ONNX export with `download` and run it with `python.onnx`.
+
+## Images and video
+
+```kotlin dovy preview
+import python.opencv
+import python.opencv.{Rect, rgb}
+
+fun main() {
+    let img = opencv.read("photo.jpg").ok() ?? fail("read")
+    let shapes = img.gaussianBlur(5).threshold(0.0, otsu = true).contours()
+    let marked = img.copy()
+    for s in shapes {
+        marked.rectangle(img.boundingRect(s), rgb(255, 0, 0))
+    }
+    _ = marked.write("marked.jpg")
+    let video = opencv.video("clip.mp4").ok() ?? fail("video")
+    video.each { frame -> print(frame.mean()) }
+}
+```
+
+`image.array` is the pixels as an `NdArray` sharing the image's memory, and `opencv.fromArray` makes an image of an array. `faces()` returns a `Result`, since some OpenCV builds leave out the cascades it reads.
