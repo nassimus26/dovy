@@ -363,3 +363,94 @@ test "LISTEN and NOTIFY between connections, sent at commit" {
     server.close()
     db.close()
 }
+
+// The messages of a raw connection, read one at a time.
+class Messages(let tcp: TcpStream) {
+    var buffer = Bytes.empty()
+
+    fun next(): (String, String) {
+        while buffer.count < 5 or buffer.count < 1 + buffer.readU32(1, true) {
+            let got = match tcp.read(65536) {
+                Ok(b) -> b
+                Err(e) -> fail(e.message)
+            }
+            if got.count == 0 {
+                return ("<closed>", "")
+            }
+            buffer = buffer.add(got)
+        }
+        let kind = buffer.readU8(0)
+        let length = buffer.readU32(1, true)
+        let body = buffer.slice(5, 1 + length)
+        buffer = buffer.drop(1 + length)
+        return ("${Char(kind)}", body.decodeUtf8() ?? "")
+    }
+
+    // The next line of COPY data, without the token.
+    fun line(): String {
+        let (kind, body) = next()
+        assert kind == "d"
+        let tab = body.indexOf("\t") ?? fail("no token")
+        return body.slice(tab).drop(1).trim()
+    }
+
+    // The kinds of the messages up to the next ready one.
+    fun kinds(): String {
+        var out = ""
+        while true {
+            let (kind, _) = next()
+            out = out + kind
+            if kind == "Z" or kind == "<closed>" {
+                return out
+            }
+        }
+        return out
+    }
+}
+
+fun sendQuery(tcp: TcpStream, text: String) {
+    let q = ByteBuffer()
+    q.add(u8(81)).addU32(text.bytes().count + 5, true).addBytes(text.bytes()).add(u8(0))
+    _ = tcp.write(q.toBytes())
+}
+
+test "SUBSCRIBE streams a live query over the wire: its rows, then each change as it commits" {
+    let (db, server) = serverFor("subscribe")
+    let writer = rawClient(server)
+    assert simpleQuery(writer, "create table jobs (id int, state text, prio int); insert into jobs values (1, 'ready', 5), (2, 'done', 1), (3, 'ready', 9)") == "CCZ"
+    let tcp = rawClient(server)
+    let reader = Messages(tcp)
+    sendQuery(tcp, "SUBSCRIBE (select id, state from jobs where state = 'ready')")
+    let (kind, _) = reader.next()
+    assert kind == "H"
+    var snapshot = [reader.line(), reader.line()]
+    snapshot = snapshot.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+    assert snapshot == ["1\t1\tready", "1\t3\tready"]
+    // A row comes in, one changes (out with its old values, in with its
+    // new), one leaves.
+    assert simpleQuery(writer, "update jobs set state = 'ready' where id = 2") == "CZ"
+    assert reader.line() == "1\t2\tready"
+    assert simpleQuery(writer, "update jobs set prio = 7 where id = 1") == "CZ"
+    assert reader.line() == "-1\t1\tready"
+    assert reader.line() == "1\t1\tready"
+    assert simpleQuery(writer, "delete from jobs where id = 3") == "CZ"
+    assert reader.line() == "-1\t3\tready"
+    tcp.close()
+    // The server sees the subscriber gone at its next write, and goes on.
+    assert simpleQuery(writer, "insert into jobs values (4, 'ready', 1)") == "CZ"
+    // COPY (SUBSCRIBE ...) TO STDOUT, with UP TO a token already passed:
+    // the snapshot, then the end of the copy.
+    let other = rawClient(server)
+    let lines = Messages(other)
+    sendQuery(other, "copy (subscribe to jobs up to 1) to stdout")
+    assert lines.kinds() == "HdddcCZ"
+    // Refused: what a live query cannot follow, and inside a block.
+    assert simpleQuery(other, "subscribe (select * from jobs order by id)") == "EZ"
+    assert simpleQuery(other, "begin; subscribe jobs") == "CEZ"
+    assert simpleQuery(other, "rollback") == "CZ"
+    assert simpleQuery(other, "subscribe jobs up to soon") == "EZ"
+    other.close()
+    writer.close()
+    server.close()
+    db.close()
+}

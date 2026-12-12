@@ -26,6 +26,18 @@ A watch starts now unless it is given a commit token (`since`). It gives the com
 
 Over the PostgreSQL wire protocol, `LISTEN channel`, `UNLISTEN channel` (or `*`) and `NOTIFY channel, 'payload'` work as in PostgreSQL in the simple query protocol: a notification sent inside a transaction block is sent when it commits and dropped when it rolls back, and a listening connection receives it (a `NotificationResponse`) between transactions, before its next ready message. Channel names are lowercased unless quoted.
 
+## SUBSCRIBE over the wire
+
+A client of the PostgreSQL wire protocol follows a live query with `SUBSCRIBE`, in the simple query protocol and outside a transaction block:
+
+```sql
+SUBSCRIBE (select id, state from jobs where state = 'ready');
+SUBSCRIBE TO jobs UP TO 120;
+COPY (SUBSCRIBE (select id, state from jobs where state = 'ready')) TO STDOUT;
+```
+
+The answer is a `COPY` out in the text format, one line per row: the commit token, `1` for a row that comes in or `-1` for one that goes, then the row's columns. The snapshot's rows come first at its token; then each commit's changes, a changed row as its old values out and its new values in, so summing the lines up to a token gives the result at that token. It takes the queries `session.live` takes (one table, a filter the scan decides exactly) and runs until the client goes away, an error, or with `UP TO n` the first change at token `n` or later; the snapshot is always sent. `psql` shows it with `COPY (SUBSCRIBE ...) TO STDOUT`. A subscriber that leaves is noticed at the next line the server writes to it.
+
 ## Live queries
 
 A live query's first event is `LiveEvent.Snapshot(rows, token)`: the rows that match at one snapshot, and that snapshot's commit token. After it, each commit that touches the table gives, for each row it touches:
@@ -77,4 +89,4 @@ Every watch reads the change feed. A row watch keeps the writes under the table'
 - Live queries over a cluster: each range has its own feed, and one token for the whole cluster comes with cluster-wide change feeds.
 - Live queries with joins and `order by ... limit` (a live top-n); live aggregates from SQL, and folded by change rather than again over the result.
 - Live nearest-neighbour queries of vectors, and live graph patterns (`follow` kept up to date).
-- Live queries over the wire protocol, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).
+- `SUBSCRIBE` in the extended query protocol and over a cluster, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).
