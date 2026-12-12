@@ -70,7 +70,7 @@ urls.parEach(limit = 8) { warm(it) }                        // for the effect on
 let page  = raceOk([{ fetchFrom(primary) }, { fetchFrom(mirror) }])   // first Ok; all Err = Errors
 ```
 
-**Status (2026-12-11).** `list.parMap(limit) { ... }`, `race(first, second)` and `raceAll(bodies)` are in the prelude (`run/par_map_race.dovy`): `parMap` runs its block on `limit` fibers at once (one per element when `limit` is 0), each taking the next element, and gives the values in the elements' order; a body of a race that fails does not win, and the race fails only when every body does, with the last failure.
+**Status (2026-12-11).** `list.parMap(limit) { ... }`, `race(first, second)` and `raceAll(bodies)` are in the prelude (`run/par_map_race.dovy`): `parMap` runs its block on `limit` fibers at once (one per element when `limit` is 0), each taking the next element, and gives the values in the elements' order, a failure in one cancelling the others; a body of a race that fails does not win, and the race fails only when every body does, with the last failure.
 
 ## 11.3 Structured concurrency
 
@@ -113,7 +113,7 @@ A loop whose iterations run at once must say what one error does to the others. 
 
 This takes the policies Java's `StructuredTaskScope` joiners (`allSuccessfulOrThrow`, `anySuccessfulOrThrow`, `awaitAll`), Python's `TaskGroup`/`gather(return_exceptions=True)` and Dart's `Future.wait(eagerError:)`/`ParallelWaitError` offer, keeps them as values in the result type instead of exceptions, and leaves no unstructured form: there is no `gather` that lets the other tasks run on after the first error.
 
-**Status (2026-12-11):** `tryParMap`, `parEach`, `tryParEach`, `raceOk`, `Errors<E>`, `allOk`, `oks` and `errs` are in the prelude (`run/par_errors.dovy`). `parMap` itself still lets the other elements finish after a failure before it goes on.
+**Status (2026-12-11):** `tryParMap`, `parEach`, `tryParEach`, `raceOk`, `Errors<E>`, `allOk`, `oks` and `errs` are in the prelude (`run/par_errors.dovy`). `parMap` runs on the same core, so a failure in one element cancels the others.
 
 ## 11.4 Cancellation and timeouts
 
