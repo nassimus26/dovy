@@ -371,6 +371,9 @@ pub class Collected(c: Collector) {
     // Whether `file` is the prelude.
     pub fun isPrelude(file: Int): Bool = c.isPrelude(file)
 
+    // Whether the type `adt` is `@Layout(C)`.
+    pub fun layoutC(adt: Int): Bool = c.layoutC[adt] ?? false
+
     // Whether `file` is in a package of the standard library.
     pub fun inStd(file: Int): Bool = file < c.pkgs.filePkg.count and c.pkgs.names[c.pkgs.pkgOf(file)].startsWith("std.")
 }

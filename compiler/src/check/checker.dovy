@@ -667,6 +667,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var ownIterator: Bool = false
     // How many `unsafe` blocks are open around the code being checked.
     internal var unsafeDepth: Int = 0
+    // For each open `unsafe` block, whether it made C strings.
+    internal var unsafeStrings: List<Bool> = []
     // The type arguments of `Type<Args>.name(...)`, for its static call.
     internal var typeTargs: List<Type>? = null
     // The locals passed `inout`, and where: none may be captured.
@@ -3910,7 +3912,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
-            return notPorted("`String.fromC`")
+            return self.textFromC(args, start, end)
         }
         let adt = staticBase(base)
         if adt >= 0 {
@@ -4307,7 +4309,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return finishCall(f2, recv, args, start, end, expect)
         }
         if rt == STR and name == "toC" {
-            return notPorted("`toC`")
+            return self.textToC(recv, args, start, end)
         }
         if rt == STR and name == "charCount" {
             let b = alloc(E_BUILTIN, INT, start, end)
@@ -4637,6 +4639,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let t = inf.apply(types, r)
         let targs = inf.solution()
         self.checkBounds(fd.name, generics, targs, start)
+        self.checkPtrElem(f, targs, start)
         var defaults: List<Int> = []
         var i = 0
         while i < fd.params.count {
