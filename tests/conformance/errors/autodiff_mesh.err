@@ -3,19 +3,19 @@ error: `.sum()` on a mesh is written `.sum(...).must()` in a @Differentiable fun
    |
 11 | fun unwrapped(s: ShardedTensor): f32 = s.sum().ok() ?? f32(0)
    |                                        ^^^^^^^
-error: an operation on a mesh is differentiated outside loops and branches only yet
-  --> autodiff_mesh.dovy:17:25
+error: an operation on a mesh is differentiated outside branches only yet
+  --> autodiff_mesh.dovy:14:63
    |
-17 |         total = total + s.sum().must()
-   |                         ^^^^^^^
+14 | fun branched(s: ShardedTensor, c: f32): f32 = if c > f32(0) { s.sum().must() } else { c }
+   |                                                               ^^^^^^^
 error: `.summed()` of a `PerDevice` is not differentiated (add, sub, mul, scaled, relu, exp, tanh, matmul, sum, gather and allGather of a ShardedTensor; add, reduceScatter, allReduce and broadcast of a PerDevice are)
-  --> autodiff_mesh.dovy:23:33
+  --> autodiff_mesh.dovy:17:33
    |
-23 | fun summed(p: PerDevice): f32 = p.summed().must().sum().item()
+17 | fun summed(p: PerDevice): f32 = p.summed().must().sum().item()
    |                                 ^^^^^^^^^^
 error: @Differentiable `kept` returns a scalar or a `Tensor`; gather a mesh's result first
-  --> autodiff_mesh.dovy:25:1
+  --> autodiff_mesh.dovy:19:1
    |
-25 | @Differentiable
+19 | @Differentiable
    | ^^^^^^^^^^^^^^^
 error: could not compile `autodiff_mesh`: 4 errors

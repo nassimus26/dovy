@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // What compiled derivatives through a mesh refuse (chapters 27.8 and
-// 29.10): an operation not followed by `.must()`, one inside a loop, an
+// 29.10): an operation not followed by `.must()`, one inside a branch, an
 // operation that is not differentiated, and a mesh value as the result.
 import cluster.{Mesh, ShardedTensor, PerDevice, must}
 import tensor.{Tensor}
@@ -11,13 +11,7 @@ import tensor.{Tensor}
 fun unwrapped(s: ShardedTensor): f32 = s.sum().ok() ?? f32(0)
 
 @Differentiable
-fun looped(s: ShardedTensor): f32 {
-    var total = f32(0)
-    for i in 0..<2 {
-        total = total + s.sum().must()
-    }
-    return total
-}
+fun branched(s: ShardedTensor, c: f32): f32 = if c > f32(0) { s.sum().must() } else { c }
 
 @Differentiable
 fun summed(p: PerDevice): f32 = p.summed().must().sum().item()
