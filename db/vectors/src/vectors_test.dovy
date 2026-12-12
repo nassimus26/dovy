@@ -165,3 +165,36 @@ test "vectors commit and roll back with the rest" {
     after.commit().got()
     db.close()
 }
+
+fun nextVector(w: VectorWatch): String = match w.next() ?? fail("ended") {
+    Ok(VectorChange.Set(id, v, payload, _)) -> "set $id ${v.count} ${payload.decodeUtf8() ?? ""}"
+    Ok(VectorChange.Removed(id, _)) -> "removed $id"
+    Err(e) -> fail(e.message)
+}
+
+test "a watch of a vector index gives each vector its commits add, replace or remove" {
+    let db = vectorDb("watch")
+    let t = db.begin()
+    let index = createVectorIndex(models(), t, "points", VectorConfig(3, Metric.L2)).got()
+    index.add(t, "a", [1.0, 0.0, 0.0], "A".bytes()).got()
+    _ = t.commit().got()
+    let w = index.watch(db).got()
+    let u = db.begin()
+    index.add(u, "b", [0.0, 1.0, 0.0], "B".bytes()).got()
+    index.add(u, "c", [0.0, 0.0, 1.0]).got()
+    let made = u.commit().got()
+    assert nextVector(w) == "set b 3 B"
+    assert nextVector(w) == "set c 3 "
+    assert w.token == made
+    let v = db.begin()
+    _ = index.remove(v, "a").got()
+    index.add(v, "b", [0.5, 0.5, 0.0], "B2".bytes()).got()
+    _ = v.commit().got()
+    assert nextVector(w) == "removed a"
+    assert nextVector(w) == "set b 3 B2"
+    w.close()
+    let again = index.watch(db, since = made).got()
+    assert nextVector(again) == "removed a"
+    again.close()
+    db.close()
+}

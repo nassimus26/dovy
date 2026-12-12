@@ -385,7 +385,11 @@ mod imp {
         #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "realpath$DARWIN_EXTSN")]
         fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char;
         fn rename(from: *const c_char, to: *const c_char) -> c_int;
+        // On Intel Macs the plain names keep 32-bit inodes, whose
+        // `dirent` puts the name at 8, not at `flags::NAME`.
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "opendir$INODE64")]
         fn opendir(path: *const c_char) -> *mut c_void;
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "readdir$INODE64")]
         fn readdir(dir: *mut c_void) -> *const u8;
         fn closedir(dir: *mut c_void) -> c_int;
         #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "stat$INODE64")]

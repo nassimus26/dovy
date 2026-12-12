@@ -127,3 +127,56 @@ test "series commit and roll back with the rest" {
     r.commit().sure()
     db.close()
 }
+
+fun nextPoint(q: LiveSeries): String = match q.next() ?? fail("ended") {
+    Ok(SeriesEvent.Snapshot(points, _)) -> "snapshot ${points.count}"
+    Ok(SeriesEvent.Added(ts, v, _)) -> "added $ts=$v"
+    Ok(SeriesEvent.Changed(ts, v, _)) -> "changed $ts=$v"
+    Ok(SeriesEvent.Removed(ts, _)) -> "removed $ts"
+    Err(e) -> fail(e.message)
+}
+
+test "a live window of a series gives its points, then each point that comes, changes or goes" {
+    let db = Database.open(".dovy-build/ts-test-live-${__wallNanos()}").sure()
+    let t = db.begin()
+    let store = createTimeSeries(tsModels(), t, "metrics").sure()
+    for i in 0..<10 {
+        store.append(t, "cpu", i * 10, f64(i)).sure()
+    }
+    store.append(t, "mem", 5, 1.0).sure()
+    store.seal(t, "cpu").sure()
+    store.append(t, "cpu", 100, 10.0).sure()
+    _ = t.commit().sure()
+    // The window from 50 on: five points sealed in a chunk, one in the head.
+    let q = store.live(db, "cpu", from = 50).sure()
+    assert nextPoint(q) == "snapshot 6"
+    // New points, one before the window, another series: only the new one
+    // in the window comes.
+    let u = db.begin()
+    store.append(u, "cpu", 110, 11.0).sure()
+    store.append(u, "cpu", 20, 99.0).sure()
+    store.append(u, "mem", 120, 2.0).sure()
+    _ = u.commit().sure()
+    assert nextPoint(q) == "added 110=11"
+    // A late point replaces a sealed one; sealing moves points without an
+    // event.
+    let v = db.begin()
+    store.append(v, "cpu", 60, 66.0).sure()
+    _ = v.commit().sure()
+    assert nextPoint(q) == "changed 60=66"
+    let s = db.begin()
+    store.seal(s, "cpu").sure()
+    _ = s.commit().sure()
+    let w = db.begin()
+    store.append(w, "cpu", 130, 13.0).sure()
+    _ = w.commit().sure()
+    assert nextPoint(q) == "added 130=13"
+    // Retention trims the chunk the window starts in.
+    let r = db.begin()
+    _ = store.dropBefore(r, 65).sure()
+    _ = r.commit().sure()
+    assert nextPoint(q) == "removed 50"
+    assert nextPoint(q) == "removed 60"
+    q.close()
+    db.close()
+}

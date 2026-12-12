@@ -197,3 +197,76 @@ internal fun geoPlainIn(dir: String, text: String): Bool {
     }
     return false
 }
+
+fun nextPlace(q: LivePlaces): GeoEvent = match q.next() ?? fail("ended") {
+    Ok(e) -> e
+    Err(e) -> fail(e.message)
+}
+
+fun shown(e: GeoEvent): String = match e {
+    GeoEvent.Snapshot(hits, _) -> "snapshot ${sortedIds(hits).join(",")}"
+    GeoEvent.Entered(h, _) -> "entered ${h.id}"
+    GeoEvent.Moved(h, _) -> "moved ${h.id}"
+    GeoEvent.Left(id, _) -> "left $id"
+}
+
+fun liveOver(encrypted: Bool) {
+    let d = if encrypted {
+        let master = MasterKey("m", crypto.AeadKey.generate(crypto.Aead.Aes256Gcm))
+        Database.open(".dovy-build/geo-test-live-sealed-${__wallNanos()}", Options(encryption = Encryption([master], files = false))).done()
+    } else {
+        geoDb("live")
+    }
+    let t = d.begin()
+    let index = createGeoIndex(geoModels(), t, "places", encrypted = encrypted).done()
+    cities(index, t)
+    _ = t.commit().done()
+    // A circle of 350 km around Paris: Paris, London, Brussels.
+    let q = index.live(d, GeoRegion.Circle(GeoPoint(48.8566, 2.3522), 350000.0)).done()
+    assert shown(nextPlace(q)) == "snapshot brussels,london,paris"
+    // Lyon moves into the circle, London's payload changes, Brussels moves
+    // out, Madrid is removed (it was never inside), Lille is added inside.
+    let u = d.begin()
+    index.put(u, "lyon", GeoPoint(47.0, 2.5), "LYON".bytes()).done()
+    index.put(u, "london", GeoPoint(51.5074, -0.1278), "big".bytes()).done()
+    index.put(u, "brussels", GeoPoint(55.0, 10.0), Bytes.empty()).done()
+    _ = index.remove(u, "madrid").done()
+    index.put(u, "lille", GeoPoint(50.6292, 3.0573), Bytes.empty()).done()
+    let token = u.commit().done()
+    var seen = List<String>()
+    for _ in 0..<4 {
+        let e = nextPlace(q)
+        match e {
+            GeoEvent.Entered(_, at) -> { assert at == token }
+            GeoEvent.Moved(h, at) -> { assert at == token and h.distance > 0.0 }
+            GeoEvent.Left(_, at) -> { assert at == token }
+            else -> fail("expected a change")
+        }
+        seen.add(shown(e))
+    }
+    seen = seen.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+    assert seen == ["entered lille", "entered lyon", "left brussels", "moved london"]
+    // Removing a place inside: it leaves. A write outside gives nothing,
+    // so the next event is the removal.
+    let v = d.begin()
+    index.put(v, "rome", GeoPoint(41.0, 12.0), Bytes.empty()).done()
+    _ = v.commit().done()
+    let w = d.begin()
+    _ = index.remove(w, "paris").done()
+    _ = w.commit().done()
+    assert shown(nextPlace(q)) == "left paris"
+    // The events applied to the snapshot give what the query gives now.
+    let r = d.begin()
+    assert sortedIds(index.within(r, GeoPoint(48.8566, 2.3522), 350000.0).done()) == ["lille", "london", "lyon"]
+    r.rollback()
+    q.close()
+    d.close()
+}
+
+test "a live query of a region gives its places, then each place that enters, moves in it or leaves" {
+    liveOver(false)
+}
+
+test "a live query of an encrypted geo index names its places" {
+    liveOver(true)
+}

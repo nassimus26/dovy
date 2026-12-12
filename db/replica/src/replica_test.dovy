@@ -478,6 +478,7 @@ test "a replica behind the trimmed log, or joining after it, copies the database
 internal shared class Down() {
     var ids = Set<Int>()
     var stopped = false
+    var acks = 0
 
     internal fun kill(id: Int) {
         ids.add(id)
@@ -490,6 +491,12 @@ internal shared class Down() {
     }
 
     internal fun isStopped(): Bool = stopped
+
+    internal fun acked() {
+        acks += 1
+    }
+
+    internal fun ackCount(): Int = acks
 }
 
 test "the leader's node lost under load: writers move to the new leader and no acknowledged commit is lost" {
@@ -520,20 +527,23 @@ test "the leader's node lost under load: writers move to the new leader and no a
                 }
                 if done.ok() != null {
                     acked.send(key)
+                    down.acked()
                 }
                 n += 1
                 sleep(Duration(2000000))
             }
         }
     }
-    sleep(Duration(300000000))
+    // Progress, not a rate: a slow machine commits fewer per second.
+    assert eventually { down.ackCount() >= 15 }
     let first = leaderIn(t)
     down.kill(first.id)
     first.close()
     t.nodes[first.id - 1].close()
     let rest = t.dbs.filter { it.id != first.id }
     assert eventually { rest.any({ it.isLeader() }) }
-    sleep(Duration(400000000))
+    let before = down.ackCount()
+    assert eventually { down.ackCount() >= before + 15 }
     down.stop()
     load.join()
     load.close()
@@ -542,7 +552,7 @@ test "the leader's node lost under load: writers move to the new leader and no a
     while true {
         keys.add(acked.receive() ?? break)
     }
-    assert keys.count > 30
+    assert keys.count >= 30
     let next = rest.find { it.isLeader() } ?? fail("no leader")
     let w = next.begin()
     w.put(rk("end"), rk("1")).must()

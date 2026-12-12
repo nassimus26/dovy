@@ -142,3 +142,42 @@ test "a graph and a table in one transaction" {
     r.commit().ok2()
     db.close()
 }
+
+fun nextChange(w: GraphWatch): String = match w.next() ?? fail("ended") {
+    Ok(GraphChange.NodeSet(n, _)) -> "node ${n.id} ${n.labels.join(",")}"
+    Ok(GraphChange.NodeRemoved(id, _)) -> "node $id removed"
+    Ok(GraphChange.EdgeSet(e, _)) -> "edge ${e.id} ${e.from}-${e.type}->${e.to}"
+    Ok(GraphChange.EdgeRemoved(e, _)) -> "edge ${e.id} ${e.from}-${e.type}->${e.to} removed"
+    Err(e) -> fail(e.message)
+}
+
+test "a watch of a graph gives each node and edge its commits set or remove" {
+    let db = Database.open(".dovy-build/graph-test-watch-${__wallNanos()}").ok2()
+    let t = db.begin()
+    let g = createGraph(graphModels(), t, "social").ok2()
+    social(g, t)
+    let start = t.commit().ok2()
+    let w = g.watch(db).ok2()
+    let u = db.begin()
+    g.addNode(u, "fay", ["Person"]).ok2()
+    _ = g.addEdge(u, "fay", "WORKS_AT", "acme", id = "w4").ok2()
+    let first = u.commit().ok2()
+    assert nextChange(w) == "edge w4 fay-WORKS_AT->acme"
+    assert nextChange(w) == "node fay Person"
+    assert w.token == first
+    // Removing a node removes its edges: each removal names its ends.
+    let v = db.begin()
+    _ = g.removeNode(v, "acme").ok2()
+    _ = v.commit().ok2()
+    var seen = List<String>()
+    for _ in 0..<4 {
+        seen.add(nextChange(w))
+    }
+    assert sortedNames(seen) == ["edge w1 ann-WORKS_AT->acme removed", "edge w2 bob-WORKS_AT->acme removed", "edge w4 fay-WORKS_AT->acme removed", "node acme removed"]
+    w.close()
+    // A watch from a commit token replays what came after it.
+    let again = g.watch(db, since = start).ok2()
+    assert nextChange(again) == "edge w4 fay-WORKS_AT->acme"
+    again.close()
+    db.close()
+}
