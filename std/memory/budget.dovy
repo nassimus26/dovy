@@ -22,11 +22,16 @@ shared class Meter(limit: Int, name: String) {
     var used = 0
     var peak = 0
     var refused = 0
+    // Bytes refused and not yet given back by the caches charged here.
+    var wanted = 0
 
     // Take `bytes`, or the error if it would pass the limit.
-    internal fun take(bytes: Int): BudgetError? {
+    internal fun take(bytes: Int, pressing: Bool): BudgetError? {
         if used + bytes > limit {
             refused += 1
+            if pressing {
+                wanted += used + bytes - limit
+            }
             return BudgetError(name, bytes, limit, used)
         }
         used += bytes
@@ -38,6 +43,13 @@ shared class Meter(limit: Int, name: String) {
 
     internal fun give(bytes: Int) {
         used -= bytes
+    }
+
+    internal get wantedBytes: Int = wanted
+
+    // Less pressure: `bytes` were given back for it.
+    internal fun relieve(bytes: Int) {
+        wanted = if bytes >= wanted { 0 } else { wanted - bytes }
     }
 
     internal get usedBytes: Int = used
@@ -91,7 +103,11 @@ pub shared class Budget(pub limit: Int, pub name: String = "budget", pub parent:
     }
 
     // Reserve `bytes` here and in every budget above, or none of them.
-    pub fun reserve(bytes: Int): Result<Lease, BudgetError> {
+    pub fun reserve(bytes: Int): Result<Lease, BudgetError> = reserveFor(bytes, true)
+
+    // A reservation; one refused without `pressing` asks no holder to give
+    // memory back, for a holder that makes room itself.
+    internal fun reserveFor(bytes: Int, pressing: Bool): Result<Lease, BudgetError> {
         require(bytes >= 0, "a reservation of $bytes bytes")
         register()
         var taken: List<Budget> = []
@@ -101,7 +117,7 @@ pub shared class Budget(pub limit: Int, pub name: String = "budget", pub parent:
             if here == null {
                 break
             }
-            let problem = here.meter.take(bytes)
+            let problem = here.meter.take(bytes, pressing)
             if problem != null {
                 for b in taken {
                     b.meter.give(bytes)
@@ -129,8 +145,10 @@ pub shared class Budget(pub limit: Int, pub name: String = "budget", pub parent:
 
     // Charge `bytes` with no lease, for an owner that counts what it holds
     // itself, such as a shared cache: it gives them back with `refund`.
-    pub fun charge(bytes: Int): Result<Unit, BudgetError> {
-        let lease = reserve(bytes)?
+    // With `pressing = false`, a refusal asks no holder to give memory
+    // back: for a holder that makes room by itself, as a cache evicting.
+    pub fun charge(bytes: Int, pressing: Bool = true): Result<Unit, BudgetError> {
+        let lease = reserveFor(bytes, pressing)?
         lease.forget()
         return Ok(Unit)
     }
@@ -159,6 +177,41 @@ pub shared class Budget(pub limit: Int, pub name: String = "budget", pub parent:
 
     // How many reservations it refused.
     pub get refusals: Int = meter.refusals
+
+    // Memory pressure: the bytes this budget and those above it refused,
+    // past their limits, that nothing has given back since. A holder of
+    // memory that can shrink, such as a `Cache`, reads it as it works and
+    // gives back that much when it can, then calls `relieve`, so that the
+    // reservation refused succeeds when it is tried again (a
+    // `BudgetError` is transient). 0 when nothing is wanted.
+    pub get pressure: Int {
+        var total = 0
+        var at: Budget? = self
+        while true {
+            let here = at
+            if here == null {
+                break
+            }
+            total += here.meter.wantedBytes
+            at = here.parent
+        }
+        return total
+    }
+
+    // `bytes` were given back (refunded) for the pressure: it goes down
+    // by as much here and in every budget above.
+    pub fun relieve(bytes: Int) {
+        require(bytes >= 0, "relieving $bytes bytes")
+        var at: Budget? = self
+        while true {
+            let here = at
+            if here == null {
+                break
+            }
+            here.meter.relieve(bytes)
+            at = here.parent
+        }
+    }
 
     // Its use now, with its children's that are still alive (17.10). It
     // reads no `var`, so it holds no lock while its children are read.

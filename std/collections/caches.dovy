@@ -8,7 +8,9 @@ import memory.{Budget}
 /// recently used entries; with a `budget` it charges its bytes there, and
 /// when the budget refuses more it evicts until they fit,
 /// so a cache gives memory back to the rest of the program instead of
-/// failing. An entry's size is what `sizeOf` says, 64 bytes without it.
+/// failing. When the budget, or one above it, refuses a reservation made
+/// elsewhere, the cache sees the pressure at its next operation and
+/// evicts its least recently used entries to give that much back. An entry's size is what `sizeOf` says, 64 bytes without it.
 /// It is the use other languages make of soft references, with a size
 /// that can be planned. It may be used from any fiber.
 pub shared class Cache<K: Hash, V>(
@@ -42,7 +44,10 @@ pub shared class Cache<K: Hash, V>(
 
     /// The value for `key`, or null; the entry becomes the most recently
     /// used.
-    pub fun get(key: K): V? = map.get(key)?.0
+    pub fun get(key: K): V? {
+        giveBack()
+        return map.get(key)?.0
+    }
 
     /// The value for `key`, or null, without changing the order.
     pub fun peek(key: K): V? = map.peek(key)?.0
@@ -74,6 +79,7 @@ pub shared class Cache<K: Hash, V>(
 
     /// The value for `key`, made with `make` and put when absent.
     pub fun getOrPut(key: K, make: () -> V): V {
+        giveBack()
         let found = map.get(key)
         if found != null {
             return found.0
@@ -127,8 +133,25 @@ pub shared class Cache<K: Hash, V>(
         evicted += 1
     }
 
+    // Gives back to the budget what it refused elsewhere: least recently
+    // used entries evicted until that many bytes are freed, or none left.
+    fun giveBack() {
+        let b = budget ?? return
+        let want = b.pressure
+        if want <= 0 or bytes == 0 {
+            return
+        }
+        let before = bytes
+        while before - bytes < want and map.count > 0 {
+            evictOldest()
+        }
+        charge()
+        b.relieve(before - bytes)
+    }
+
     // Stay within `maxBytes`, then within the budget.
     fun trim() {
+        giveBack()
         while bytes > maxBytes and map.count > 0 {
             evictOldest()
         }
@@ -139,7 +162,7 @@ pub shared class Cache<K: Hash, V>(
     fun charge() {
         let b = budget ?? return
         while bytes > charged {
-            match b.charge(bytes - charged) {
+            match b.charge(bytes - charged, pressing = false) {
                 Ok(_) -> {
                     charged = bytes
                 }
