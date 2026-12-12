@@ -2581,6 +2581,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.checkExtensions()
         self.checkShared()
         self.checkDyn()
+        self.checkValueCycles()
         self.checkCloseable()
         self.generatedMembers()
         // Only a program that writes `dyn` somewhere reaches methods by
@@ -2890,6 +2891,87 @@ internal fun fieldNode(tree: Tree, decl: Int, name: String): Int {
         at += 1
     }
     return -1
+}
+
+// A value is stored inline, so it cannot contain itself.
+internal fun Collector.checkValueCycles() {
+    for a in syntax {
+        let def = program.adts[a.id]
+        if def.kind == AdtKind.Class {
+            continue
+        }
+        var seen: List<Int> = []
+        if not self.holdsValue(a.id, a.id, &seen) {
+            continue
+        }
+        let n = a.tree.child(a.node, Kind.NAME)
+        let at = if n >= 0 then n else a.node
+        if def.kind == AdtKind.Enum {
+            problem(a.file, a.tree, at, "a recursive enum is not compiled yet")
+        } else {
+            problem(a.file, a.tree, at, "the value `${def.name}` contains itself, so it would have no size")
+        }
+        // Break the cycle so later passes terminate.
+        var i = 0
+        while i < def.fields.count {
+            def.fields[i] = brokenField(def.fields[i])
+            i += 1
+        }
+        var v = 0
+        while v < def.variants.count {
+            let old = def.variants[v]
+            var fs: List<FieldDef> = []
+            for f in old.fields {
+                fs.add(brokenField(f))
+            }
+            def.variants[v] = VariantDef(old.name, fs, old.named)
+            v += 1
+        }
+    }
+}
+
+// `f`, with the error type when its type is a declared type or nullable.
+fun brokenField(f: FieldDef): FieldDef {
+    if f.ty.kind == TypeKind.Adt or f.ty.kind == TypeKind.Nullable {
+        return FieldDef(f.name, ERROR, f.mutable, f.isWeak)
+    }
+    return f
+}
+
+// Whether the value or enum `id` holds `target` inline.
+internal fun Collector.holdsValue(id: Int, target: Int, seen: inout List<Int>): Bool {
+    let def = program.adts[id]
+    var fields: List<FieldDef> = def.fields
+    for v in def.variants {
+        for f in v.fields {
+            fields.add(f)
+        }
+    }
+    for f in fields {
+        // A nullable value is stored inline too.
+        var ty = f.ty
+        while true {
+            let i = program.types.inner(ty) ?? break
+            ty = i
+        }
+        if ty.kind != TypeKind.Adt {
+            continue
+        }
+        let inner = ty.id
+        if program.adts[inner].kind == AdtKind.Class {
+            continue
+        }
+        if inner == target {
+            return true
+        }
+        if not seen.contains(inner) {
+            seen.add(inner)
+            if self.holdsValue(inner, target, &seen) {
+                return true
+            }
+        }
+    }
+    return false
 }
 
 // The fields of a `shared class` are safe to share, and its `var` fields
