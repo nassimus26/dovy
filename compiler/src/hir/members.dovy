@@ -1,0 +1,654 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Generated members: written as Dovy source, parsed, and declared like
+// members the author wrote. `==` and `hash()` of a class that derives
+// them, `compare`, `default()`, `builder()`, `show()`, and the `name`,
+// `parse`, `all`, `raw` and `fromRaw` of an enum without fields. It
+// follows crates/dovy_hir/src/derive.rs of the compiler written in Rust.
+
+import syntax.{Tree, Kind, parse}
+import types.{Type, TypeKind, intBits, intSigned}
+
+// The backing type of an enum and the value of each variant, as written
+// in a program: `1`, `"low"`.
+internal value Backing(ty: Type, values: List<String>)
+
+// A type with generated members: where it is declared.
+value Shown(id: Int, file: Int)
+
+const INT_MAX: Int = 9223372036854775807
+
+// The first token under `node`.
+fun firstToken(tree: Tree, node: Int): Int {
+    var at = node + 1
+    while at < tree.afters[node] {
+        if tree.isToken(at) {
+            return at
+        }
+        at += 1
+    }
+    return -1
+}
+
+fun digitOf(b: Int): Int =
+    if b >= 48 and b <= 57 then b - 48 else if b >= 97 and b <= 102 then b - 87 else if b >= 65 and b <= 70 then b - 55 else 99
+
+// An integer literal, maybe negative: `1`, `-1`, `0xFF`. One that does
+// not fit in 64 bits is not read (the compiler written in Rust reads up
+// to 128 bits, which only a `u64` backing value past 2^63 needs).
+fun intLiteral(tree: Tree, e: Int): Int? {
+    var negative = false
+    var literal = e
+    if tree.kinds[e] == Kind.PREFIX_EXPR {
+        let first = firstToken(tree, e)
+        if first < 0 or tree.kinds[first] != Kind.MINUS {
+            return null
+        }
+        negative = true
+        literal = tree.child(e, Kind.LITERAL)
+        if literal < 0 {
+            return null
+        }
+    } else if tree.kinds[e] != Kind.LITERAL {
+        return null
+    }
+    let token = firstToken(tree, literal)
+    if token < 0 or tree.kinds[token] != Kind.INT_NUMBER {
+        return null
+    }
+    let text = tree.textOf(token).replace("_", "")
+    var base = 10
+    var i = 0
+    if text.startsWith("0x") {
+        base = 16
+        i = 2
+    } else if text.startsWith("0b") {
+        base = 2
+        i = 2
+    } else if text.startsWith("0o") {
+        base = 8
+        i = 2
+    }
+    let n = text.byteCount
+    if i >= n {
+        return null
+    }
+    var v = 0
+    while i < n {
+        let d = digitOf(text.__byte(i))
+        if d >= base or v > (INT_MAX - d) / base {
+            return null
+        }
+        v = v * base + d
+        i += 1
+    }
+    return if negative then -v else v
+}
+
+fun intFits(int: Int, n: Int): Bool {
+    let bits = intBits(int)
+    if bits == 64 {
+        return intSigned(int) or n >= 0
+    }
+    if intSigned(int) {
+        let half = 1 << (bits - 1)
+        return n >= -half and n < half
+    }
+    return n >= 0 and n < (1 << bits)
+}
+
+extend Collector {
+    // Read an enum's backing type and its variants' values: an integer
+    // counts up from the previous one (from 0), a string defaults to
+    // the variant's name.
+    internal fun backingValues(adt: AdtSyntax, parent: Int, variants: List<VariantDef>, inits: List<Int>) {
+        let tree = adt.tree
+        if parent < 0 {
+            for e in inits {
+                if e >= 0 {
+                    problem(adt.file, tree, e, "a variant has a backing value only when the enum names its type")
+                    break
+                }
+            }
+            return
+        }
+        let written = typeNode(tree, parent)
+        if written < 0 {
+            return
+        }
+        let ty = self.resolveType(adt.file, tree, written, adt.id)
+        for v in variants {
+            if v.fields.count > 0 {
+                problem(adt.file, tree, parent, "an enum with a backing value has no fields in its variants, and `${v.name}` has some")
+                return
+            }
+        }
+        var values: List<String> = []
+        var last = -1
+        var i = 0
+        while i < variants.count {
+            let v = variants[i]
+            let e = inits[i]
+            var value = ""
+            if ty.kind == TypeKind.Int {
+                var n = last + 1
+                if e >= 0 {
+                    n = intLiteral(tree, e) ?? {
+                        problem(adt.file, tree, e, "a backing value is an integer literal, such as `1` or `-1`")
+                        return
+                    }
+                }
+                if not intFits(ty.id, n) {
+                    problem(adt.file, tree, if e >= 0 then e else adt.node, "the value of `${v.name}`, $n, does not fit in its type")
+                    return
+                }
+                last = n
+                value = "$n"
+            } else if ty.kind == TypeKind.Str {
+                if e < 0 {
+                    value = "\"${v.name}\""
+                } else if tree.kinds[e] == Kind.STRING_LIT and tree.child(e, Kind.INTERP) < 0 {
+                    value = tree.textOf(e)
+                    // An unterminated literal is already a syntax error,
+                    // and would not parse again inside generated members.
+                    if parse("const X = $value\n").errors.count > 0 {
+                        return
+                    }
+                } else {
+                    problem(adt.file, tree, e, "a backing value is a string literal without `\${...}`")
+                    return
+                }
+            } else {
+                return
+            }
+            if values.contains(value) {
+                problem(adt.file, tree, adt.node, "`${v.name}` has the backing value of another variant")
+                return
+            }
+            values.add(value)
+            i += 1
+        }
+        backings[adt.id] = Backing(ty, values)
+    }
+
+    fun setMember(id: Int, name: String, member: Member) {
+        var all = members[id]
+        all[name] = member
+        members[id] = all
+    }
+
+    // Parse `text`, a member of `id` written by the compiler, and
+    // declare it: its function, or -1.
+    fun addMember(id: Int, file: Int, member: String, text: String, isStatic: Bool): Int {
+        let name = program.adts[id].name
+        let written = parse(text)
+        var node = -1
+        for n in written.nodes(0) {
+            if written.kinds[n] == Kind.FUN_DECL {
+                node = n
+                break
+            }
+        }
+        if node < 0 {
+            return -1
+        }
+        program.generated.add(written)
+        let outer = scope
+        scope = program.adts[id].generics
+        let f = funSignature(file, written, node, "$name.$member", if isStatic then FuncKind.Static else FuncKind.Method, id)
+        scope = outer
+        if f >= 0 {
+            setMember(id, member, Member(if isStatic then STATIC else METHOD, f))
+        }
+        return f
+    }
+
+    // A generated property, `get` or `static get`, written as Dovy text.
+    fun addProperty(id: Int, file: Int, member: String, text: String, isStatic: Bool) {
+        // A property is written inside a type.
+        let written = parse("class __Generated {\n$text}\n")
+        var node = -1
+        var at = 0
+        while at < written.count {
+            if not written.isToken(at) and written.kinds[at] == Kind.PROPERTY {
+                node = at
+                break
+            }
+            at += 1
+        }
+        if node < 0 {
+            return
+        }
+        program.generated.add(written)
+        let outer = scope
+        scope = program.adts[id].generics
+        let f = propertySignature(file, written, node, program.adts[id].name, if isStatic then FuncKind.Static else FuncKind.Method, id)
+        scope = outer
+        setMember(id, member, Member(if isStatic then STATIC_GETTER else GETTER, f))
+    }
+
+    fun derivesTrait(adt: Int, traitId: Int): Bool {
+        if traitId < 0 {
+            return false
+        }
+        for d in derives {
+            if d.adt == adt and d.traitId == traitId {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether `adt` shows its contents: values and enums always, classes
+    // with `@Data` or `@Derive(Show)`.
+    fun showsContents(adt: Int): Bool =
+        program.adts[adt].kind != AdtKind.Class or self.hasBuiltin(ON_ADT, adt, 0, "Data") or derivesTrait(adt, showTrait)
+
+    // Whether `adt` derives `Eq` and `Hash`: `@Data`, or `@Derive`
+    // naming either.
+    fun derivesEquality(adt: Int): Bool =
+        self.hasBuiltin(ON_ADT, adt, 0, "Data") or derivesTrait(adt, eqTrait) or derivesTrait(adt, hashTrait)
+
+    // The type `adt` names inside its own declaration: `Box<T>`.
+    fun ownType(adt: Int): String {
+        let def = program.adts[adt]
+        if def.generics.count == 0 {
+            return def.name
+        }
+        var names: List<String> = []
+        for p in def.generics {
+            names.add(program.params[p].name)
+        }
+        return "${def.name}<${names.join(", ")}>"
+    }
+
+    // The fields `==` and `hash()` read: the `@Key` fields if any;
+    // otherwise every field of a value, and the header fields of a class.
+    fun eqFields(adt: Int): List<Int> {
+        let def = program.adts[adt]
+        var keys: List<Int> = []
+        var i = 0
+        while i < def.fields.count {
+            if self.hasBuiltin(ON_FIELD, adt, i, "Key") {
+                keys.add(i)
+            }
+            i += 1
+        }
+        if keys.count > 0 {
+            return keys
+        }
+        let n = if def.kind == AdtKind.Class and def.ctor >= 0 then program.funcs[def.ctor].params.count else def.fields.count
+        i = 0
+        while i < n and i < def.fields.count {
+            keys.add(i)
+            i += 1
+        }
+        return keys
+    }
+
+    // `@Data` and `@Derive(Eq, Hash)` on classes: a class compares and
+    // hashes its header fields, or its `@Key` fields.
+    fun equality(all: List<Shown>) {
+        for a in all {
+            let def = program.adts[a.id]
+            if def.kind != AdtKind.Class or not derivesEquality(a.id) {
+                continue
+            }
+            addMember(a.id, a.file, "__eq", "fun __eq(other: ${ownType(a.id)}): Bool = intrinsic()\n", false)
+            if not members[a.id].containsKey("hash") {
+                addMember(a.id, a.file, "hash", "pub fun hash(): Int = intrinsic()\n", false)
+            }
+        }
+    }
+
+    // Whether values of `ty` have an order, given the types that derive
+    // one.
+    fun ordered(ty: Type, deriving: List<Int>): Bool {
+        let k = ty.kind
+        if k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Char or k == TypeKind.Str or k == TypeKind.Bool {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            let inner = program.types.inner(ty) ?? return false
+            return ordered(inner, deriving)
+        }
+        if k == TypeKind.Param {
+            for b in program.params[ty.id].bounds {
+                if b.id == ordTrait {
+                    return true
+                }
+            }
+            return false
+        }
+        let adt = program.types.adtOf(ty)
+        if adt < 0 {
+            return false
+        }
+        if deriving.contains(adt) {
+            return true
+        }
+        for i in program.adts[adt].impls {
+            if i.traitRef.id == ordTrait {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Statements that return early when `x` and `y`, of type `ty`,
+    // differ in order; `temporaries` keeps their names apart.
+    fun compareText(x: String, y: String, ty: Type): String {
+        temporaries += 1
+        if ty.kind == TypeKind.Bool {
+            return "if not $x and $y {\n return -1\n }\nif $x and not $y {\n return 1\n }\n"
+        }
+        let inner = program.types.inner(ty)
+        if inner != null {
+            let a = "__a$temporaries"
+            let b = "__b$temporaries"
+            let rest = compareText(a, b, inner)
+            return "let $a = $x\nlet $b = $y\nif $a == null {\n if $b != null {\n return -1\n }\n } else if $b == null {\n return 1\n } else {\n$rest }\n"
+        }
+        return "if $x < $y {\n return -1\n }\nif $x > $y {\n return 1\n }\n"
+    }
+
+    // `@Derive(Ord)`: `compare(other)` orders by the compared fields in
+    // declaration order; an enum by variant first, then by the variant's
+    // fields.
+    fun orders(all: List<Shown>) {
+        var deriving: List<Int> = []
+        for d in derives {
+            if d.traitId == ordTrait {
+                deriving.add(d.adt)
+            }
+        }
+        for a in all {
+            let id = a.id
+            if not deriving.contains(id) or members[id].containsKey("compare") {
+                continue
+            }
+            let def = program.adts[id]
+            var fields: List<FieldDef> = []
+            if def.kind == AdtKind.Enum {
+                for v in def.variants {
+                    for f in v.fields {
+                        fields.add(f)
+                    }
+                }
+            } else {
+                for i in eqFields(id) {
+                    fields.add(def.fields[i])
+                }
+            }
+            var ok = true
+            for f in fields {
+                if not ordered(f.ty, deriving) {
+                    problem(a.file, files[a.file], 0, "`Ord` compares `${f.name}`, whose type has no order")
+                    ok = false
+                }
+            }
+            if not ok {
+                continue
+            }
+            temporaries = 0
+            var body = StringBuilder()
+            if def.kind == AdtKind.Enum {
+                var arms = StringBuilder()
+                var some = false
+                for v in def.variants {
+                    if v.fields.count == 0 {
+                        continue
+                    }
+                    some = true
+                    var xs: List<String> = []
+                    var ys: List<String> = []
+                    var i = 0
+                    while i < v.fields.count {
+                        xs.add("__x$i")
+                        ys.add("__y$i")
+                        i += 1
+                    }
+                    var cmps = StringBuilder()
+                    i = 0
+                    while i < v.fields.count {
+                        cmps.append(compareText(xs[i], ys[i], v.fields[i].ty))
+                        i += 1
+                    }
+                    arms.append("        ${def.name}.${v.name}(${xs.join(", ")}) -> match other {\n            ${def.name}.${v.name}(${ys.join(", ")}) -> {\n${cmps.build()}            }\n            else -> { }\n        }\n")
+                }
+                body.append("    let __t = __tag(self) - __tag(other)\n    if __t != 0 {\n        return __t\n    }\n")
+                if some {
+                    body.append("    match self {\n${arms.build()}        else -> { }\n    }\n")
+                }
+            } else {
+                for f in fields {
+                    body.append(compareText("self.${f.name}", "other.${f.name}", f.ty))
+                }
+            }
+            addMember(id, a.file, "compare", "pub fun compare(other: ${ownType(id)}): Int {\n${body.build()}    return 0\n}\n", false)
+        }
+    }
+
+    // The value `@Derive(Default)` gives a field of type `ty`, if its
+    // type has one: zero, empty, `false` or `null`.
+    fun defaultText(ty: Type): String? {
+        let k = ty.kind
+        if k == TypeKind.Int {
+            return "0"
+        }
+        if k == TypeKind.Float {
+            return "0.0"
+        }
+        if k == TypeKind.Bool {
+            return "false"
+        }
+        if k == TypeKind.Str {
+            return "\"\""
+        }
+        if k == TypeKind.Nullable {
+            return "null"
+        }
+        let adt = program.types.adtOf(ty)
+        if adt < 0 {
+            return null
+        }
+        if adt == preludeAdt("List") {
+            return "[]"
+        }
+        if adt == preludeAdt("Map") {
+            return "[:]"
+        }
+        if adt == preludeAdt("Set") {
+            return "Set()"
+        }
+        if deriveDefault.contains(adt) and program.types.argsOf(ty).count == 0 {
+            return "${program.adts[adt].name}.default()"
+        }
+        return null
+    }
+
+    // `@Derive(Default)`: `static fun default()` calls the constructor
+    // with each header field's default, or its type's.
+    fun defaults(all: List<Shown>) {
+        for a in all {
+            let id = a.id
+            let def = program.adts[id]
+            if not deriveDefault.contains(id) or def.kind == AdtKind.Enum or members[id].containsKey("default") or def.ctor < 0 {
+                continue
+            }
+            var args: List<String> = []
+            var ok = true
+            for p in program.funcs[def.ctor].params {
+                if p.fallback >= 0 {
+                    continue
+                }
+                let v = defaultText(p.ty) ?? {
+                    problem(a.file, files[a.file], 0, "`Default` needs a value for `${p.name}`, whose type has no default")
+                    ok = false
+                    continue
+                }
+                args.add("${p.name} = $v")
+            }
+            if not ok {
+                continue
+            }
+            let vis = if readOnly.contains(id) then "" else "pub "
+            addMember(id, a.file, "default", "${vis}static fun default(): ${ownType(id)} = ${def.name}(${args.join(", ")})\n", true)
+        }
+    }
+
+    // `T.builder()` on each type marked `@Builder`.
+    fun builderMembers() {
+        for b in builders {
+            let target = b.target
+            if members[target].containsKey("builder") {
+                continue
+            }
+            let name = program.adts[b.builder].name
+            var own: List<String> = []
+            for p in program.adts[target].generics {
+                own.add(program.params[p].name)
+            }
+            let ret = if own.count == 0 then name else "$name<${own.join(", ")}>"
+            addMember(target, b.file, "builder", "pub static fun builder(): $ret = $name()\n", true)
+        }
+    }
+
+    // The text of a part of `show()` reading `expr`, of type `ty`.
+    fun part(expr: String, ty: Type): String =
+        if program.types.isFunction(ty) then "<function>" else "\${$expr}"
+
+    // The generated `show()` of each type that does not write one.
+    fun shows(all: List<Shown>) {
+        for a in all {
+            let id = a.id
+            if members[id].containsKey("show") {
+                continue
+            }
+            let def = program.adts[id]
+            let name = def.name
+            var body = ""
+            if def.kind == AdtKind.Enum {
+                var arms = StringBuilder()
+                for v in def.variants {
+                    if v.fields.count == 0 {
+                        arms.append("        $name.${v.name} -> \"${v.name}\"\n")
+                        continue
+                    }
+                    var binds: List<String> = []
+                    var shown: List<String> = []
+                    var i = 0
+                    while i < v.fields.count {
+                        binds.add("__$i")
+                        let p = part("__$i", v.fields[i].ty)
+                        shown.add(if v.named and id != program.result then "${v.fields[i].name}=$p" else p)
+                        i += 1
+                    }
+                    arms.append("        $name.${v.name}(${binds.join(", ")}) -> \"${v.name}(${shown.join(", ")})\"\n")
+                }
+                body = "match self {\n${arms.build()}    }"
+            } else if showsContents(id) {
+                // The header's fields: a class's body fields are its own
+                // business.
+                let header = if def.ctor >= 0 then program.funcs[def.ctor].params.count else 0
+                var shown: List<String> = []
+                var i = 0
+                while i < header and i < def.fields.count {
+                    let f = def.fields[i]
+                    if not self.hasBuiltin(ON_FIELD, id, i, "Hidden") {
+                        shown.add("${f.name}=${part("self.${f.name}", f.ty)}")
+                    }
+                    i += 1
+                }
+                body = "\"$name(${shown.join(", ")})\""
+            } else {
+                body = "\"$name@\${__identity(self)}\""
+            }
+            addMember(id, a.file, "show", "pub fun show(): String = $body\n", false)
+        }
+    }
+
+    // The members of an enum whose variants carry no fields: `name`,
+    // `parse` and `all`, and with a backing value `raw` and `fromRaw`.
+    // A member the enum declares itself wins.
+    fun enumMembers(all: List<Shown>) {
+        for a in all {
+            let id = a.id
+            let def = program.adts[id]
+            if def.kind != AdtKind.Enum or def.variants.count == 0 or def.generics.count > 0 {
+                continue
+            }
+            var plain = true
+            for v in def.variants {
+                if v.fields.count > 0 {
+                    plain = false
+                }
+            }
+            if not plain {
+                continue
+            }
+            let parts = def.name.split(".")
+            let short = parts[parts.count - 1]
+            if not members[id].containsKey("name") {
+                var arms = StringBuilder()
+                for v in def.variants {
+                    arms.append("        $short.${v.name} -> \"${v.name}\"\n")
+                }
+                addProperty(id, a.file, "name", "pub get name: String = match self {\n${arms.build()}    }\n", false)
+            }
+            if not members[id].containsKey("parse") {
+                var arms = StringBuilder()
+                for v in def.variants {
+                    arms.append("        \"${v.name}\" -> $short.${v.name}\n")
+                }
+                addMember(id, a.file, "parse", "pub static fun parse(text: String): $short? = match text {\n${arms.build()}        else -> null\n    }\n", true)
+            }
+            if not members[id].containsKey("all") {
+                var list: List<String> = []
+                for v in def.variants {
+                    list.add("$short.${v.name}")
+                }
+                addProperty(id, a.file, "all", "pub static get all: List<$short> = [${list.join(", ")}]\n", true)
+            }
+            let backing = backings[id] ?? continue
+            let ty = program.types.show(backing.ty, program.names())
+            if not members[id].containsKey("raw") {
+                var arms = StringBuilder()
+                var i = 0
+                while i < def.variants.count {
+                    arms.append("        $short.${def.variants[i].name} -> ${backing.values[i]}\n")
+                    i += 1
+                }
+                addProperty(id, a.file, "raw", "pub get raw: $ty = match self {\n${arms.build()}    }\n", false)
+            }
+            if not members[id].containsKey("fromRaw") {
+                var arms = StringBuilder()
+                var i = 0
+                while i < def.variants.count {
+                    arms.append("        ${backing.values[i]} -> $short.${def.variants[i].name}\n")
+                    i += 1
+                }
+                addMember(id, a.file, "fromRaw", "pub static fun fromRaw(raw: $ty): $short? = match raw {\n${arms.build()}        else -> null\n    }\n", true)
+            }
+        }
+    }
+
+    // Every generated member, once the prelude's types are known.
+    internal fun generatedMembers() {
+        var all: List<Shown> = []
+        for a in syntax {
+            all.add(Shown(a.id, a.file))
+        }
+        // `Result` has no declaration: it belongs to the prelude.
+        if program.result >= 0 {
+            all.add(Shown(program.result, files.count - 1))
+        }
+        equality(all)
+        orders(all)
+        defaults(all)
+        builderMembers()
+        shows(all)
+        enumMembers(all)
+    }
+}

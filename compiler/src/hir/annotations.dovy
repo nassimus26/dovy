@@ -1,0 +1,314 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The annotations written on declarations, read once every name is
+// known: each `@Name(args)` is checked against `annotation Name`, and
+// each argument given becomes a function that computes it. `@Derive` is
+// read here too. It follows crates/dovy_hir/src/annotations.rs of the
+// compiler written in Rust.
+
+import syntax.{Tree, Kind}
+
+// What an annotation is written on.
+internal const ON_FUNC: Int = 0
+internal const ON_ADT: Int = 1
+internal const ON_TRAIT: Int = 2
+internal const ON_FIELD: Int = 3
+internal const ON_VARIANT: Int = 4
+internal const ON_PARAM: Int = 5
+
+// The kinds of declaration `annotation Name on Kind` may list.
+internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter", "Variant", "Property", "Constant", "Import"]
+
+// A declaration with annotations, kept until every name is known.
+internal value Noted(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String)
+
+// `@Derive(Trait)` on a type.
+internal value Derived(adt: Int, traitId: Int)
+
+fun annotated(tree: Tree, node: Int): Bool = tree.child(node, Kind.ANNOTATION) >= 0
+
+extend Collector {
+    // Remember the annotations of `node`, and of its parameters for a
+    // function.
+    internal fun note(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String) {
+        var found = annotated(tree, node)
+        let list = tree.child(node, Kind.PARAM_LIST)
+        if not found and list >= 0 {
+            for p in tree.nodes(list) {
+                if annotated(tree, p) {
+                    found = true
+                    break
+                }
+            }
+        }
+        if found {
+            noted.add(Noted(file, tree, node, on, id, index, target))
+        }
+    }
+
+    // The kinds of declaration an annotation lists after `on`.
+    internal fun targetsOf(tree: Tree, list: Int): List<String> {
+        var out: List<String> = []
+        var at = tree.first(list)
+        while at >= 0 {
+            let text = tree.textOf(at)
+            let k = tree.kinds[at]
+            if tree.isToken(at) and not isTrivia(k) and k != Kind.ON_KW and k != Kind.COMMA and text != "on" {
+                if TARGETS.contains(text) and not out.contains(text) {
+                    out.add(text)
+                }
+            }
+            at = tree.next(at)
+        }
+        return out
+    }
+
+    // The use of the prelude's annotation `name` on a declaration.
+    internal fun hasBuiltin(on: Int, id: Int, index: Int, name: String): Bool {
+        for u in program.annotations {
+            if u.on == on and u.id == id and u.index == index {
+                let def = program.annotationDefs[u.ann]
+                if def.builtin and def.name == name {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Every annotation written, in the order the declarations were read.
+    internal fun annotations() {
+        let saved = scope
+        scope = []
+        for p in noted {
+            readUses(p.file, p.tree, p.node, p.on, p.id, p.index, p.target)
+            let list = paramList(p.tree, p.node)
+            if p.on == ON_FUNC and list >= 0 {
+                var i = 0
+                for param in p.tree.nodes(list) {
+                    if p.tree.kinds[param] != Kind.PARAM {
+                        continue
+                    }
+                    readUses(p.file, p.tree, param, ON_PARAM, p.id, i, "Parameter")
+                    i += 1
+                }
+            }
+        }
+        noted = []
+        scope = saved
+    }
+
+    // The annotations of one declaration: one written twice counts once.
+    fun readUses(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String) {
+        var seen: List<Int> = []
+        for a in tree.nodes(node) {
+            if tree.kinds[a] != Kind.ANNOTATION {
+                continue
+            }
+            let ann = readUse(file, tree, a, on, id, index, target)
+            if ann < 0 {
+                continue
+            }
+            if seen.contains(ann) {
+                problem(file, tree, a, "`@${program.annotationDefs[ann].name}` is written twice here")
+                program.annotations.removeAt(program.annotations.count - 1)
+            } else {
+                seen.add(ann)
+            }
+        }
+    }
+
+    // One `@Name(args)`: the annotation, or -1.
+    fun readUse(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String): Int {
+        let path = tree.child(node, Kind.PATH)
+        if path < 0 {
+            return -1
+        }
+        var names: List<Int> = []
+        for n in tree.nodes(path) {
+            if tree.kinds[n] == Kind.NAME_REF {
+                names.add(n)
+            }
+        }
+        if names.count != 1 {
+            // A package's annotation comes with packages.
+            return -1
+        }
+        let last = names[0]
+        let name = tree.textOf(last)
+        let found = lookup(file, name)
+        let isAnnotation = found != null and found.kind == ANNOTATION
+        if name == "Derive" and not isAnnotation {
+            derive(file, tree, node, on, id)
+            return -1
+        }
+        if found == null or found.kind != ANNOTATION {
+            if found != null {
+                problem(file, tree, last, "`$name` is not an annotation")
+            } else {
+                problem(file, tree, last, "there is no annotation `$name`")
+            }
+            return -1
+        }
+        let ann = found.id
+        let def = program.annotationDefs[ann]
+        if def.limited and not def.targets.contains(target) {
+            problem(file, tree, node, "`@$name` is not used on this kind of declaration")
+            return -1
+        }
+        var given: List<Int> = []
+        for p in def.params {
+            given.add(-1)
+        }
+        var ok = true
+        let lo = def.position("min")
+        let hi = def.position("max")
+        let list = tree.child(node, Kind.ARG_LIST)
+        if list >= 0 {
+            var positional = 0
+            var seenNamed = false
+            for a in tree.nodes(list) {
+                if tree.kinds[a] != Kind.ARG {
+                    continue
+                }
+                let named = tree.child(a, Kind.NAME)
+                var expr = -1
+                for e in tree.nodes(a) {
+                    if tree.kinds[e] != Kind.NAME {
+                        expr = e
+                        break
+                    }
+                }
+                if expr < 0 {
+                    continue
+                }
+                if tree.token(a, Kind.DOT3) >= 0 {
+                    problem(file, tree, a, "an annotation takes no spread arguments")
+                    ok = false
+                    continue
+                }
+                // `@Length(3..30)`: an inclusive range fills `min` and `max`.
+                if named < 0 and not seenNamed and positional == 0 and tree.kinds[expr] == Kind.RANGE_EXPR and lo >= 0 and hi >= 0 {
+                    let ends = tree.nodes(expr)
+                    if ends.count != 2 or tree.token(expr, Kind.DOT2) < 0 {
+                        problem(file, tree, a, "`@$name` takes an inclusive range with both ends, such as `3..30`")
+                        ok = false
+                        continue
+                    }
+                    positional = (if lo > hi then lo else hi) + 1
+                    given[lo] = ends[0]
+                    given[hi] = ends[1]
+                    continue
+                }
+                var slot = -1
+                if named >= 0 {
+                    seenNamed = true
+                    slot = def.position(tree.textOf(named))
+                    if slot < 0 {
+                        problem(file, tree, named, "`@$name` has no parameter named `${tree.textOf(named)}`")
+                        ok = false
+                        continue
+                    }
+                } else if seenNamed {
+                    problem(file, tree, a, "positional arguments come before named ones")
+                    ok = false
+                    continue
+                } else {
+                    positional += 1
+                    if positional > def.params.count {
+                        problem(file, tree, a, "too many arguments for `@$name`")
+                        ok = false
+                        continue
+                    }
+                    slot = positional - 1
+                }
+                if given[slot] >= 0 {
+                    problem(file, tree, a, "`${def.params[slot].name}` is given twice")
+                    ok = false
+                    continue
+                }
+                given[slot] = expr
+            }
+        }
+        var args: List<Int> = []
+        var i = 0
+        while i < def.params.count {
+            let p = def.params[i]
+            if given[i] >= 0 {
+                // Unique: each use has its own.
+                args.add(addFunc(FuncDef("@$name.${p.name}\$${program.funcs.count}", FuncKind.Free, [], p.ty, [])))
+            } else if p.fallback >= 0 {
+                args.add(p.fallback)
+            } else {
+                problem(file, tree, node, "`@$name` needs a value for `${p.name}`")
+                ok = false
+            }
+            i += 1
+        }
+        if not ok {
+            return -1
+        }
+        program.annotations.add(AnnotationUse(on, id, index, ann, args))
+        return ann
+    }
+
+    // `@Derive(Trait, ...)` on a type.
+    fun derive(file: Int, tree: Tree, node: Int, on: Int, adt: Int) {
+        let list = tree.child(node, Kind.ARG_LIST)
+        if on != ON_ADT or list < 0 {
+            problem(file, tree, node, "`@Derive` lists the traits a type implements: `@Derive(Eq, Hash)`")
+            return
+        }
+        for a in tree.nodes(list) {
+            if tree.kinds[a] != Kind.ARG {
+                continue
+            }
+            var expr = -1
+            for e in tree.nodes(a) {
+                if tree.kinds[e] != Kind.NAME {
+                    expr = e
+                    break
+                }
+            }
+            if expr < 0 {
+                continue
+            }
+            if tree.child(a, Kind.NAME) >= 0 or tree.kinds[expr] != Kind.PATH_EXPR {
+                continue
+            }
+            let tname = tree.textOf(expr)
+            let found = if tname.contains(".") then null else lookup(file, tname)
+            // `Default` has a static function, which a trait cannot
+            // declare yet: the type gets `static fun default()`.
+            if tname == "Default" and found == null {
+                if deriveDefault.contains(adt) {
+                    problem(file, tree, expr, "`Default` is listed twice")
+                } else {
+                    deriveDefault.add(adt)
+                }
+                continue
+            }
+            if found == null or found.kind != TRAIT {
+                continue
+            }
+            let t = found.id
+            var twice = false
+            for d in derives {
+                if d.adt == adt and d.traitId == t {
+                    twice = true
+                }
+            }
+            if twice {
+                problem(file, tree, expr, "`$tname` is listed twice")
+                continue
+            }
+            if t != showTrait and t != eqTrait and t != hashTrait and t != ordTrait {
+                continue
+            }
+            derives.add(Derived(adt, t))
+        }
+    }
+}
+
+fun paramList(tree: Tree, node: Int): Int = tree.child(node, Kind.PARAM_LIST)

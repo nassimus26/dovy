@@ -425,11 +425,12 @@ fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
     }
 }
 
-/// The functions the compiler written in Dovy collects are the first the
-/// Rust compiler collects, with the same signatures: those declared at
-/// the top of the files, the members of the traits, then the members and
-/// the constructor of each type. What the Rust compiler adds after them
-/// (derived members, generated classes) comes with a later stage.
+/// The functions the compiler written in Dovy collects are those the Rust
+/// compiler collects, with the same signatures and numbers: the declared
+/// ones, the arguments of annotations, and the derived members (`show`,
+/// `==`, `compare`, an enum's `name`). Where the Rust compiler goes on,
+/// its next function is from a generator that comes with a later stage:
+/// methods reached by name from `dyn`, injection, wrapping annotations.
 #[test]
 fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
     let dir = tempfile::tempdir().unwrap();
@@ -460,31 +461,32 @@ fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
         texts.push(text);
     }
     let got = collected_by_dovy(&exe, "signatures", &files);
-    // The signatures, and how many values and classes the program
-    // declares: each has a constructor.
-    let collected = |text: &String| {
-        let files = [dovy_syntax::parse(text)];
-        let declared = dovy_hir::declarations(&files);
-        let types = declared
-            .lines()
-            .filter(|l| ["value ", "class ", "shared class "].iter().any(|k| l.starts_with(k)) && !l.contains(".parts"))
-            .count();
-        (dovy_hir::signatures(&files), types)
-    };
-    let (expected, types): (Vec<String>, Vec<usize>) = std::thread::scope(|scope| {
+    let collected = |text: &String| dovy_hir::signatures(&[dovy_syntax::parse(text)]);
+    let expected: Vec<String> = std::thread::scope(|scope| {
         let lots: Vec<_> = texts
             .chunks(texts.len().div_ceil(4))
             .map(|lot| scope.spawn(move || lot.iter().map(collected).collect::<Vec<_>>()))
             .collect();
-        lots.into_iter().flat_map(|l| l.join().unwrap()).unzip()
+        lots.into_iter().flat_map(|l| l.join().unwrap()).collect()
     });
+    // The first function of a generator not written in Dovy yet.
+    let later = |line: &str| {
+        let mut words = line.split(' ').skip(1);
+        let (kind, name) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        let name = name.split('(').next().unwrap();
+        name.ends_with(".__dynCall")
+            || (kind == "fun" && (name.starts_with("wire<") || name.starts_with('@') || name.ends_with(".all")))
+    };
+    let mut whole = 0;
     let mut failures = Vec::new();
     for (i, file) in files.iter().enumerate() {
-        // Every constructor is there: the last functions of the stage.
-        // The functions that fill the parent's part of a subclass are of
-        // the same kind and come later: they are not counted.
-        let ctors = got[i].lines().filter(|l| l.split(' ').nth(1) == Some("ctor") && !l.ends_with(".parts")).count();
-        if expected[i].starts_with(&got[i]) && ctors == types[i] {
+        if expected[i] == got[i] {
+            whole += 1;
+            continue;
+        }
+        if let Some(rest) = expected[i].strip_prefix(&got[i])
+            && rest.lines().next().is_some_and(later)
+        {
             continue;
         }
         let line = expected[i].lines().zip(got[i].lines()).position(|(a, b)| a != b);
@@ -503,6 +505,10 @@ fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
                 got[i].lines().count()
             ),
         });
+    }
+    // Nearly every program has none of those generators.
+    if failures.is_empty() && whole * 10 < files.len() * 9 {
+        failures.push(format!("only {whole} of {} lists are whole", files.len()));
     }
     if !failures.is_empty() {
         let kept = dir.keep();
