@@ -235,3 +235,92 @@ internal fun overlapping(a: List<Int>, b: List<Int>): Bool {
     }
     return true
 }
+
+// `x.copy(field = value)` (chapter 2.10).
+extend BodyCk {
+    internal fun copyCall(recv: Int, adt: Int, nameAt: Int, args: List<Int>, start: Int, end: Int): Int {
+        let t = self.ty(recv)
+        let def = program.adts[adt]
+        let ctor = def.ctor
+        if self.ck.cx.isReadOnly(adt) and selfAdt != adt {
+            return self.notPorted("`copy` of a `pub(read)` type")
+        }
+        let subst = self.adtSubst(t)
+        var names: List<String> = []
+        var tys: List<Type> = []
+        for p in program.funcs[ctor].params {
+            names.add(p.name)
+            tys.add(self.types.subst(p.ty, subst))
+        }
+        var given: List<Int> = []
+        for _ in names {
+            given.add(-1)
+        }
+        var ok = true
+        for a in args {
+            let e = self.argExpr(a)
+            if e < 0 {
+                continue
+            }
+            let n = tree.child(a, Kind.NAME)
+            if n < 0 {
+                self.error(tree.starts[a], "`copy` takes the fields to change by name")
+                self.expr(e, INFER)
+                ok = false
+                continue
+            }
+            let text = tree.textOf(n)
+            var i = -1
+            var j = 0
+            while j < names.count {
+                if names[j] == text and i < 0 {
+                    i = j
+                }
+                j += 1
+            }
+            if i < 0 {
+                self.error(tree.starts[n], "`${def.name}` has no field `$text` to copy")
+                self.expr(e, INFER)
+                ok = false
+                continue
+            }
+            if given[i] >= 0 {
+                self.error(tree.starts[a], "`$text` is given twice")
+                ok = false
+            }
+            given[i] = self.expr(e, want(tys[i]))
+        }
+        if not ok {
+            return self.errorExpr(start, end)
+        }
+        let tmp = self.temp(t)
+        var items: List<Int> = []
+        var places: List<Int> = []
+        var i = 0
+        while i < given.count {
+            var v = given[i]
+            if v < 0 {
+                let b = self.alloc(E_LOCAL, t, start, end)
+                b.a = tmp
+                let base = body.exprs.count - 1
+                let f = self.alloc(E_FIELD, tys[i], start, end)
+                f.a = base
+                f.b = i
+                v = body.exprs.count - 1
+            }
+            items.add(v)
+            places.add(i)
+            i += 1
+        }
+        let c = self.alloc(E_CALL, t, start, end)
+        c.a = ctor
+        c.items = items
+        c.places = places
+        c.tys = self.types.argsOf(t)
+        let call = body.exprs.count - 1
+        let blk = self.alloc(E_BLOCK, t, start, end)
+        blk.stmts = [Stmt(S_LET, tmp, recv, -1)]
+        blk.a = call
+        return body.exprs.count - 1
+    }
+}
