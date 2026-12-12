@@ -212,7 +212,8 @@ fun main() {
   </section>
 
   <section id="taste">
-    <div class="wrap">
+    <div class="wrap taste-wrap">
+      <div class="taste-shell">
       <div class="seg taste-tabs" role="tablist" aria-label="Examples">
         <button type="button" role="tab" id="tab-ai" aria-controls="panel-ai" aria-selected="true" aria-pressed="true">AI model</button>
         <button type="button" role="tab" id="tab-web" aria-controls="panel-web" aria-selected="false" aria-pressed="false">Web service</button>
@@ -221,8 +222,7 @@ fun main() {
         <button type="button" role="tab" id="tab-db" aria-controls="panel-db" aria-selected="false" aria-pressed="false">Live database</button>
         <button type="button" role="tab" id="tab-c" aria-controls="panel-c" aria-selected="false" aria-pressed="false">C library</button>
       </div>
-    </div>
-    <div class="wrap two taste" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai">
+    <div class="two taste" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai">
       <div>
         <h2>A neural network in one file</h2>
         <p>A small network learns XOR with tensors and gradients the compiler writes, running today. The model is ordinary Dovy code, compiled ahead of time into one native executable, with no Python runtime.</p>
@@ -262,7 +262,7 @@ fun main() {
 learned XOR, loss under 0.01: true</div>
       </div>
     </div>
-    <div class="wrap two taste" id="panel-web" role="tabpanel" aria-labelledby="tab-web" hidden>
+    <div class="two taste" id="panel-web" role="tabpanel" aria-labelledby="tab-web" hidden>
       <div>
         <h2>A web service in one file</h2>
         <p>An HTTP API with validation, JSON and concurrent requests, running today. Words starting with <code>@</code> are read by the compiler, which generates what they describe at build time. Nothing is looked up by reflection at run time.</p>
@@ -302,7 +302,7 @@ fun main() {
 [201, 201, 400], 2 todos saved</div>
       </div>
     </div>
-    <div class="wrap two taste" id="panel-fibers" role="tabpanel" aria-labelledby="tab-fibers" hidden>
+    <div class="two taste" id="panel-fibers" role="tabpanel" aria-labelledby="tab-fibers" hidden>
       <div>
         <h2>Concurrency without coloured functions</h2>
         <p>Millions of lightweight fibers on every core. A function that waits simply parks its fiber, so the same function is called from plain or concurrent code, with no <code>async</code> in its type.</p>
@@ -342,7 +342,7 @@ sum 2870
 [1, 4, 9], cancelled: true</div>
       </div>
     </div>
-    <div class="wrap two taste" id="panel-cluster" role="tabpanel" aria-labelledby="tab-cluster" hidden>
+    <div class="two taste" id="panel-cluster" role="tabpanel" aria-labelledby="tab-cluster" hidden>
       <div>
         <h2>A cluster, programmed like a list</h2>
         <p><code>distributed</code> splits a collection over the nodes of a cluster; <code>filter</code>, <code>groupBy</code> and <code>map</code> are written as on a list, and each partition runs on its own node.</p>
@@ -382,7 +382,7 @@ fun main() {
 [tea=14, cake=7, jam=17]</div>
       </div>
     </div>
-    <div class="wrap two taste" id="panel-db" role="tabpanel" aria-labelledby="tab-db" hidden>
+    <div class="two taste" id="panel-db" role="tabpanel" aria-labelledby="tab-db" hidden>
       <div>
         <h2>A database that streams its changes</h2>
         <p>Dovy-DB is a transactional database written in Dovy, embedded or served. Here the program subscribes to a live query first. Another fiber then writes, and each commit reaches the loop as an event: the rows that match at the start, then every change to them.</p>
@@ -425,7 +425,7 @@ a job became ready
 row 1 is no longer ready</div>
       </div>
     </div>
-    <div class="wrap two taste" id="panel-c" role="tabpanel" aria-labelledby="tab-c" hidden>
+    <div class="two taste" id="panel-c" role="tabpanel" aria-labelledby="tab-c" hidden>
       <div>
         <h2>C libraries, called directly</h2>
         <p><code>import c</code> reads a C header and exposes its functions, types and constants to Dovy. No bindings to write, and no wrapper in the way of each call.</p>
@@ -463,6 +463,8 @@ fun main() {
 }</code></pre>
         <div class="code-out"><span class="prompt">$ dovy run native.dovy</span>
 [9, 7, 5, 3, 1]</div>
+      </div>
+    </div>
       </div>
     </div>
   </section>
