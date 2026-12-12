@@ -403,23 +403,23 @@ fun main(): Result&lt;Unit&gt; {
     let s = Session(db)
     s.execute("create table jobs (id integer, state text)")?
     s.execute("insert into jobs values (1, 'ready')")?
-    // Subscribe first: the rows now, then each change as it commits.
-    let live = s.live("select id from jobs where state = 'ready'")?
-    _ = async {                         // another session, on a fiber
+    let live = s.live("select id from jobs where state = 'ready'")?  // subscribe
+    _ = async {                      // a writer on another fiber
         _ = Session(db).execute("insert into jobs values (2, 'ready')")
         _ = Session(db).execute("update jobs set state = 'done' where id = 1")
     }
-    for _ in 0..&lt;3 {                    // read as they arrive
+    for _ in 0..&lt;3 {                 // each event arrives as the writer commits
         match (live.next() ?? break)? {
-            LiveEvent.Snapshot(rows, _) -&gt; print("ready now: ${rows.count}")
+            LiveEvent.Snapshot(rows, _) -&gt; print("matching now: ${rows.count}")  // first event
+            LiveEvent.Added(_, _) -&gt; print("a job became ready")
+            LiveEvent.Changed(_, _) -&gt; print("a ready job changed")
             LiveEvent.Removed(id, _) -&gt; print("row $id is no longer ready")
-            else -&gt; print("a job became ready")
         }
     }
     return Ok(Unit)
 }</code></pre>
         <div class="code-out"><span class="prompt">$ dovy run</span>
-ready now: 1
+matching now: 1
 a job became ready
 row 1 is no longer ready</div>
       </div>
