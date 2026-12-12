@@ -949,7 +949,7 @@ class Prover(program: Program, func: Function, pass: String) {
 
     // Explore every path. False when the state limit stopped it.
     pub fun run(): Bool {
-        var seen: Set<String> = Set()
+        var seen: Set<List<Int>> = Set()
         var work: List<Work> = []
         let none: List<Int> = []
         work.add(Work(0, State(), none))
@@ -986,8 +986,7 @@ class Prover(program: Program, func: Function, pass: String) {
             let pos = Pos(b, 0, path)
             holders(st, pos)
             gc(st)
-            let key = "$b|${canon(st)}"
-            if not seen.add(key) {
+            if not seen.add(canon(b, st)) {
                 continue
             }
             explored += 1
@@ -1535,31 +1534,54 @@ class Prover(program: Program, func: Function, pass: String) {
 
     // Every reference the frame owns must be held by one of its locals.
     fun holders(st: State, pos: Pos) {
-        var held: Set<Int> = Set()
+        // The symbols the frame owns a reference to, in order: few.
+        var owned: List<Int> = []
+        var sorted = true
+        for (s, i) in st.syms {
+            if i.strong > 0 or i.weakOwned > 0 {
+                if owned.count > 0 and owned[owned.count - 1] > s {
+                    sorted = false
+                }
+                owned.add(s)
+            }
+        }
+        if owned.count == 0 {
+            return
+        }
+        if not sorted {
+            owned.sort()
+        }
+        var held: List<Bool> = []
+        var at: Map<Int, Int> = [:]
+        var n = 0
+        while n < owned.count {
+            held.add(false)
+            at[owned[n]] = n
+            n += 1
+        }
         for (_, cells) in st.mem {
             for c in cells {
-                match c.v {
-                    Av.Sym(s) -> held.add(s)
-                    Av.Ptr(r, _) -> {
-                        if r.obj {
-                            held.add(r.id)
-                        }
+                let s = match c.v {
+                    Av.Sym(x) -> x
+                    Av.Ptr(r, _) -> if r.obj then r.id else -1
+                    else -> -1
+                }
+                if s >= 0 {
+                    let i = at[s]
+                    if i != null {
+                        held[i] = true
                     }
-                    else -> {}
                 }
             }
         }
-        var owned = 0
-        for s in st.symbols() {
-            let i = st.syms[s] ?? fail("a symbol")
-            if i.strong > 0 or i.weakOwned > 0 {
-                owned += 1
-                if not (held.contains(s) and s <= st.next) and not void(st, s) {
-                    refuse(pos, "loses ${describe(st, s)}: nothing holds it any more and it was never released")
-                }
+        n = 0
+        while n < owned.count {
+            if not held[n] and not void(st, owned[n]) {
+                refuse(pos, "loses ${describe(st, owned[n])}: nothing holds it any more and it was never released")
             }
+            n += 1
         }
-        if owned > ownedLimit {
+        if owned.count > ownedLimit {
             refuse(pos, "owns more and more references (a loop that never releases what it makes)")
         }
     }
@@ -2275,35 +2297,67 @@ class Prover(program: Program, func: Function, pass: String) {
         return order.count - 1
     }
 
-    fun renamed(v: Av, names: inout Map<Int, Int>, order: inout List<Int>): String = match v {
-        Av.Int(x) -> "i$x"
-        Av.Sym(s) -> "s${nameOf(s, &names, &order)}"
-        Av.Cmp(a, k, eq) -> "c${nameOf(a, &names, &order)},$k,$eq"
-        Av.Ptr(r, o) -> if r.obj then "o${nameOf(r.id, &names, &order)},$o" else "l${r.id},$o"
-    }
-
-    fun writeGuard(out: StringBuilder, guard: List<Guarded>, names: inout Map<Int, Int>, order: inout List<Int>) {
-        for g in guard {
-            out.append(renamed(g.v, &names, &order))
-            match g.test {
-                Cond.NonZero -> out.append("?")
-                Cond.In(ks) -> {
-                    for k in ks {
-                        out.append("=$k")
-                    }
-                }
+    // A value with its symbols renamed, as three numbers after its kind.
+    fun renamed(v: Av, out: inout List<Int>, names: inout Map<Int, Int>, order: inout List<Int>) {
+        match v {
+            Av.Int(x) -> {
+                out.add(0)
+                out.add(x)
+                out.add(0)
             }
-            out.append(",")
+            Av.Sym(s) -> {
+                out.add(1)
+                out.add(nameOf(s, &names, &order))
+                out.add(0)
+            }
+            Av.Cmp(a, k, eq) -> {
+                out.add(if eq then 2 else 3)
+                out.add(nameOf(a, &names, &order))
+                out.add(k)
+            }
+            Av.Ptr(r, o) -> {
+                if r.obj {
+                    out.add(4)
+                    out.add(nameOf(r.id, &names, &order))
+                } else {
+                    out.add(5)
+                    out.add(r.id)
+                }
+                out.add(o)
+            }
         }
     }
 
+    fun writeGuard(out: inout List<Int>, guard: List<Guarded>, names: inout Map<Int, Int>, order: inout List<Int>) {
+        out.add(guard.count)
+        for g in guard {
+            renamed(g.v, &out, &names, &order)
+            match g.test {
+                Cond.NonZero -> out.add(-1)
+                Cond.In(ks) -> {
+                    out.add(ks.count)
+                    for k in ks {
+                        out.add(k)
+                    }
+                }
+            }
+        }
+    }
+
+    fun flag(b: Bool): Int = if b then 1 else 0
+
     // The canonical form of a state, for finding states already explored:
     // symbols are named in the order the locals, then the blocks, hold
-    // them, so two states that differ only in their numbers are one.
-    fun canon(st: State): String {
+    // them, so two states that differ only in their numbers are one. It
+    // is a list of numbers: the block, the cells of the locals and of the
+    // blocks, the symbols and the facts, each part after its length.
+    fun canon(b: Int, st: State): List<Int> {
         var names: Map<Int, Int> = [:]
         var order: List<Int> = []
-        var out = StringBuilder()
+        var out: List<Int> = []
+        var scratch: List<Int> = []
+        out.add(b)
+        out.add(st.cells)
         var locals: List<Int> = []
         for (key, _) in st.mem {
             if key % 2 == 0 {
@@ -2313,9 +2367,10 @@ class Prover(program: Program, func: Function, pass: String) {
         locals.sort()
         for l in locals {
             for c in st.region(localRegion(l)) {
-                out.append("L$l,${c.off},${showTy(c.ty)}=")
-                out.append(renamed(c.v, &names, &order))
-                out.append(";")
+                out.add(l * 2)
+                out.add(c.off)
+                out.add(tyRank(c.ty))
+                renamed(c.v, &out, &names, &order)
             }
         }
         // Blocks, in the order their symbols got their names.
@@ -2323,18 +2378,19 @@ class Prover(program: Program, func: Function, pass: String) {
         while i < order.count {
             let s = order[i]
             for c in st.region(objRegion(s)) {
-                out.append("O$i,${c.off},${showTy(c.ty)}=")
-                out.append(renamed(c.v, &names, &order))
-                out.append(";")
+                out.add(i * 2 + 1)
+                out.add(c.off)
+                out.add(tyRank(c.ty))
+                renamed(c.v, &out, &names, &order)
             }
             let info = st.syms[s]
             if info != null {
                 for g in info.guard {
-                    renamed(g.v, &names, &order)
+                    renamed(g.v, &scratch, &names, &order)
                 }
                 for alt in info.alts {
                     for g in alt {
-                        renamed(g.v, &names, &order)
+                        renamed(g.v, &scratch, &names, &order)
                     }
                 }
             }
@@ -2346,23 +2402,27 @@ class Prover(program: Program, func: Function, pass: String) {
                 nameOf(s, &names, &order)
             }
         }
-        out.append("|")
         let count = order.count
+        out.add(count)
         i = 0
         while i < count {
             let found = st.syms[order[i]]
             // Where a symbol was made only names it in messages.
             let info = found ?? newInfo(Origin.Plain, 0, 0)
-            out.append("${info.origin.name},${info.strong},${info.weakOwned},${info.held},${info.heldWeak},${info.stored},${info.dropped},${info.detached},${info.fresh},${info.counted},${info.locks}[")
-            writeGuard(out, info.guard, &names, &order)
+            out.add(originRank(info.origin))
+            out.add(info.strong)
+            out.add(info.weakOwned)
+            out.add(info.held)
+            out.add(info.heldWeak)
+            out.add(flag(info.stored) + 2 * flag(info.dropped) + 4 * flag(info.detached) + 8 * flag(info.fresh) + 16 * flag(info.counted))
+            out.add(info.locks)
+            writeGuard(&out, info.guard, &names, &order)
+            out.add(info.alts.count)
             for alt in info.alts {
-                out.append("/")
-                writeGuard(out, alt, &names, &order)
+                writeGuard(&out, alt, &names, &order)
             }
-            out.append("];")
             i += 1
         }
-        out.append("|")
         var facts: List<Int> = []
         var byName: Map<Int, Int> = [:]
         for (s, _) in st.facts {
@@ -2373,20 +2433,34 @@ class Prover(program: Program, func: Function, pass: String) {
             }
         }
         facts.sort()
+        out.add(facts.count)
         for n in facts {
             let f = st.facts[byName[n] ?? 0] ?? fail("a fact")
-            out.append("$n:")
+            out.add(n)
             let eq = f.eq
             if eq != null {
-                out.append("$eq")
+                out.add(1)
+                out.add(eq)
+            } else {
+                out.add(0)
             }
+            out.add(f.ne.count)
             for k in f.ne {
-                out.append("!$k")
+                out.add(k)
             }
-            out.append(";")
         }
-        return out.build()
+        return out
     }
+}
+
+fun originRank(origin: Origin): Int = match origin {
+    Origin.Static -> 0
+    Origin.Param -> 1
+    Origin.Heap -> 2
+    Origin.Owned -> 3
+    Origin.Uninit -> 4
+    Origin.Plain -> 5
+    Origin.Data -> 6
 }
 
 // Prove the ownership of one function, which the contract check found
