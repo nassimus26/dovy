@@ -1768,6 +1768,28 @@ pub fn signatures(files: &[Parse]) -> String {
     let cx = collect::collect_with(&all, &layout, TyTable::default());
     let hir = &cx.hir;
     let mut out = String::new();
+    // The bounds of every type parameter, with the traits they bring, first:
+    // a list cut short by a generator not written in Dovy yet still has
+    // them whole.
+    for (i, p) in hir.params.iter().enumerate() {
+        if p.bounds.is_empty() {
+            continue;
+        }
+        let bounds: Vec<String> = p
+            .bounds
+            .iter()
+            .map(|b| {
+                let name = &hir.traits[b.trait_.0 as usize].name;
+                if b.args.is_empty() {
+                    name.clone()
+                } else {
+                    let args: Vec<String> = b.args.iter().map(|a| hir.show(*a)).collect();
+                    format!("{name}<{}>", args.join(", "))
+                }
+            })
+            .collect();
+        let _ = writeln!(out, "bound {i} {}: {}", p.name, bounds.join(" + "));
+    }
     for (i, f) in hir.funcs.iter().enumerate() {
         let kind = match f.kind {
             FuncKind::Free => "fun".to_string(),
