@@ -294,11 +294,42 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     // The `Mesh` parameters.
     internal var meshParams: List<String> = []
 
+    // The node being written, where a failure is reported, and the
+    // place of the first failure.
+    internal var cur: Int = -1
+    internal var curStarts: List<Int> = []
+    internal var curEnds: List<Int> = []
+    internal var failStart: Int = 0
+    internal var failEnd: Int = 0
+
     fun fail(m: String): DOp {
         if failed == "" {
             failed = m
+            if cur >= 0 and cur < curStarts.count {
+                failStart = curStarts[cur]
+                failEnd = curEnds[cur]
+            }
         }
         return NO_OP
+    }
+
+    // A failure reported at `node` rather than at the node being written.
+    fun failOn(tree: Tree, node: Int, m: String): DOp {
+        if failed == "" {
+            failed = m
+            failStart = tree.starts[node]
+            failEnd = tree.ends[node]
+        }
+        return NO_OP
+    }
+
+    // Moves the place of failures to `node`, giving the one before.
+    fun enter(tree: Tree, node: Int): Int {
+        let saved = cur
+        curStarts = tree.starts
+        curEnds = tree.ends
+        cur = node
+        return saved
     }
 
     fun ty(tensor: Bool): String = if tensor then "Tensor<$elem>" else elem
@@ -410,7 +441,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             } else if callee and (name == "f64" or name == "f32" or name == "Int") {
                 // A conversion keeps its name.
             } else {
-                fail("`$name` is not a parameter or a `let` of this function")
+                failOn(tree, n, "`$name` is not a parameter or a `let` of this function")
                 return ""
             }
         }
@@ -420,6 +451,13 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
 
     // A statement of the body: its value when it is a `return`.
     internal fun statement(tree: Tree, st: Int): DOp? {
+        let saved = enter(tree, st)
+        let out = statementIn(tree, st)
+        cur = saved
+        return out
+    }
+
+    fun statementIn(tree: Tree, st: Int): DOp? {
         let only = "a @Differentiable function can only hold `let`s, `var`s, assignments, `for` loops and a `return` yet"
         let k = tree.kinds[st]
         if k == Kind.LOCAL_DECL {
@@ -460,7 +498,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             let target = kids[0]
             let name = tree.textOf(target).trim()
             if tree.kinds[target] != Kind.PATH_EXPR or not mutable.contains(name) {
-                fail("`$name` is not a `var` of this function")
+                failOn(tree, target, "`$name` is not a `var` of this function")
                 return null
             }
             let op = opToken(tree, st)
@@ -500,12 +538,12 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             let r = firstKid(tree, st)
             if r >= 0 and tree.kinds[r] == Kind.RETURN_EXPR {
                 if frame != null {
-                    fail("a `return` inside a loop of a @Differentiable function")
+                    failOn(tree, r, "a `return` inside a loop of a @Differentiable function")
                     return null
                 }
                 let v = firstKid(tree, r)
                 if v < 0 {
-                    fail("`return` needs a value")
+                    failOn(tree, r, "`return` needs a value")
                     return null
                 }
                 let out = expr(tree, v)
@@ -546,7 +584,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             if tree.kinds[pat] == Kind.BIND_PAT {
                 index = tree.textOf(pat).trim()
             } else if tree.kinds[pat] != Kind.WILDCARD_PAT {
-                fail("a loop of a @Differentiable function goes over numbers")
+                failOn(tree, pat, "a loop of a @Differentiable function goes over numbers")
                 return
             }
             iter = condition(tree, kids[1])
@@ -841,12 +879,19 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let stmts = tree.nodes(block)
         if stmts.count == 1 and tree.kinds[stmts[0]] == Kind.EXPR_STMT {
             let e = firstKid(tree, stmts[0])
-            return if e >= 0 then expr(tree, e) else fail("an empty branch")
+            return if e >= 0 then expr(tree, e) else failOn(tree, stmts[0], "an empty branch")
         }
-        return fail("a branch of an `if` in a @Differentiable function must be one expression yet")
+        return failOn(tree, block, "a branch of an `if` in a @Differentiable function must be one expression yet")
     }
 
     internal fun expr(tree: Tree, e: Int): DOp {
+        let saved = enter(tree, e)
+        let out = exprIn(tree, e)
+        cur = saved
+        return out
+    }
+
+    fun exprIn(tree: Tree, e: Int): DOp {
         let k = tree.kinds[e]
         if k == Kind.LITERAL {
             let t = tree.textOf(e).trim()
@@ -1147,7 +1192,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         var values: List<Int> = []
         for arg in args {
             if isNamedArg(tree, arg) {
-                fail("`.$name()` takes its arguments by position here")
+                failOn(tree, arg, "`.$name()` takes its arguments by position here")
                 return null
             }
             let value = argValue(tree, arg)
@@ -1168,6 +1213,13 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     // replicated right side gives that side the sum over the devices of
     // each shard's `xᵀ @ dy`.
     fun meshOp(tree: Tree, call: Int): DOp {
+        let saved = enter(tree, call)
+        let out = meshOpIn(tree, call)
+        cur = saved
+        return out
+    }
+
+    fun meshOpIn(tree: Tree, call: Int): DOp {
         let wrong = "`.must()` in a @Differentiable function follows an operation on a mesh"
         if tree.kinds[call] != Kind.CALL_EXPR {
             return fail(wrong)
@@ -1451,7 +1503,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         var values: List<Int> = []
         for arg in args {
             if isNamedArg(tree, arg) {
-                return fail("`.$name()` takes its arguments by position here")
+                return failOn(tree, arg, "`.$name()` takes its arguments by position here")
             }
             let value = argValue(tree, arg)
             if value < 0 {
@@ -1520,7 +1572,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         var values: List<String> = []
         for arg in args {
             if isNamedArg(tree, arg) {
-                return fail("`.$name()` takes its arguments by position here")
+                return failOn(tree, arg, "`.$name()` takes its arguments by position here")
             }
             let value = argValue(tree, arg)
             if value < 0 {
@@ -1588,7 +1640,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 slot = i
             }
             if slot < 0 {
-                return fail("`.$name()` has no such argument")
+                return failOn(tree, arg, "`.$name()` has no such argument")
             }
             values[slot] = condition(tree, value)
             if failed != "" {
@@ -1841,7 +1893,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             }
             sub(a, "$dr * ${s2.text}")
         } else {
-            return fail("`$path` is not @Differentiable")
+            return fail("`$path` is not @Differentiable (exp, log, sqrt and tanh of `math.diff`, and sin and cos called through the package, are)")
         }
         return r
     }
@@ -1869,7 +1921,7 @@ fun reversed(lines: List<String>): List<String> {
 }
 
 // Generated text, or why it could not be written.
-internal value DText(text: String, error: String)
+internal value DText(text: String, error: String, start: Int = 0, end: Int = 0)
 
 // The derivatives of one function, or why it has none.
 fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>): DText {
@@ -1877,21 +1929,21 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
     var pnames: List<String> = []
     var ptys: List<DTy> = []
     for p in dparamsOf(tree, f) {
-        let t = dtyParse(p.ty) ?? return DText("", "@Differentiable `$name`: parameter `${p.name}` must be `f64`, `f32` or a `Tensor` of them for now")
+        let t = dtyParse(p.ty) ?? return DText("", "@Differentiable `$name`: parameter `${p.name}` must be `f64`, `f32` or a `Tensor` of them for now", tree.starts[f], tree.ends[f])
         pnames.add(p.name)
         ptys.add(t)
     }
-    let ret = dtyParse(retOf(tree, f)) ?? return DText("", "@Differentiable `$name` must return `f64`, `f32` or a `Tensor` of them for now")
+    let ret = dtyParse(retOf(tree, f)) ?? return DText("", "@Differentiable `$name` must return `f64`, `f32` or a `Tensor` of them for now", tree.starts[f], tree.ends[f])
     var allConstant = true
     for t in ptys {
         allConstant = allConstant and dtyConstant(t)
     }
     if allConstant or dtyConstant(ret) {
-        return DText("", "@Differentiable `$name` has no parameter to differentiate")
+        return DText("", "@Differentiable `$name` has no parameter to differentiate", tree.starts[f], tree.ends[f])
     }
     for t in ptys {
         if not dtyConstant(t) and t.elem != ret.elem {
-            return DText("", "@Differentiable `$name`: the parameters and the result must all be `${ret.elem}`")
+            return DText("", "@Differentiable `$name`: the parameters and the result must all be `${ret.elem}`", tree.starts[f], tree.ends[f])
         }
     }
     let w = DiffWriter(sigs, returns, ret.elem)
@@ -1908,36 +1960,36 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
     }
     let body = tree.child(f, Kind.FUN_BODY)
     if body < 0 {
-        return DText("", "`$name` has no body")
+        return DText("", "`$name` has no body", tree.starts[f], tree.ends[f])
     }
     let first = firstKid(tree, body)
     if first < 0 {
-        return DText("", "`$name` has no body")
+        return DText("", "`$name` has no body", tree.starts[f], tree.ends[f])
     }
     var result = NO_OP
     if tree.kinds[first] == Kind.BLOCK {
         var found: DOp? = null
         for st in tree.nodes(first) {
             if found != null {
-                return DText("", "a statement after `return` is never run")
+                return DText("", "a statement after `return` is never run", tree.starts[st], tree.ends[st])
             }
             found = w.statement(tree, st)
             if w.failed != "" {
-                return DText("", w.failed)
+                return DText("", w.failed, w.failStart, w.failEnd)
             }
         }
-        result = found ?? return DText("", "`$name` must end with `return`")
+        result = found ?? return DText("", "`$name` must end with `return`", tree.starts[f], tree.ends[f])
     } else {
         result = w.expr(tree, first)
         if w.failed != "" {
-            return DText("", w.failed)
+            return DText("", w.failed, w.failStart, w.failEnd)
         }
     }
     if ret.mesh != "" or result.mesh != "" {
-        return DText("", "@Differentiable `$name` returns a scalar or a `Tensor`; gather a mesh's result first")
+        return DText("", "@Differentiable `$name` returns a scalar or a `Tensor`; gather a mesh's result first", tree.starts[f], tree.ends[f])
     }
     if result.tensor != ret.tensor {
-        return DText("", "@Differentiable `$name` must return a `${dtyText(ret)}`")
+        return DText("", "@Differentiable `$name` must return a `${dtyText(ret)}`", tree.starts[f], tree.ends[f])
     }
     let retTy = dtyText(ret)
     let vis = if isPublicFun(tree, f) then "pub" else "internal"
@@ -2046,23 +2098,23 @@ fun supplied(of: String, gTree: Tree, g: Int, files: List<Tree>): DText {
     }
     let ft = fTree
     if ft == null or f < 0 {
-        return DText("", "`@Derivative(of = $of)`: there is no function `$of`")
+        return DText("", "`@Derivative(of = $of)`: there is no function `$of`", gTree.starts[g], gTree.ends[g])
     }
     if isDifferentiable(ft, f) {
-        return DText("", "`$of` is @Differentiable: its derivative is compiled, not supplied")
+        return DText("", "`$of` is @Differentiable: its derivative is compiled, not supplied", gTree.starts[g], gTree.ends[g])
     }
     var params: List<String> = []
     var names: List<String> = []
     var tys: List<DTy> = []
     for p in dparamsOf(ft, f) {
-        let t = dtyParse(p.ty) ?? return DText("", "`$of`: parameter `${p.name}` must be `f64`, `f32`, a `Tensor` of them, or an `Int`")
+        let t = dtyParse(p.ty) ?? return DText("", "`$of`: parameter `${p.name}` must be `f64`, `f32`, a `Tensor` of them, or an `Int`", gTree.starts[g], gTree.ends[g])
         params.add("${p.name}: ${dtyText(t)}")
         names.add(p.name)
         tys.add(t)
     }
-    let ret = dtyParse(retOf(ft, f)) ?? return DText("", "`$of` must return `f64`, `f32` or a `Tensor` of them")
+    let ret = dtyParse(retOf(ft, f)) ?? return DText("", "`$of` must return `f64`, `f32` or a `Tensor` of them", gTree.starts[g], gTree.ends[g])
     if dtyConstant(ret) {
-        return DText("", "`$of` must return `f64`, `f32` or a `Tensor` of them")
+        return DText("", "`$of` must return `f64`, `f32` or a `Tensor` of them", gTree.starts[g], gTree.ends[g])
     }
     let gName = nameOf(gTree, g) ?? ""
     let vis = if isPublicFun(ft, f) then "pub" else "internal"
@@ -2077,7 +2129,7 @@ internal value Site(start: Int, end: Int, with: String)
 
 // `grad(f)`, `valueAndGrad(f)`, `vjp(f)`, `jacobian(f)` and `jvp(f)`
 // where `f` names a differentiable function.
-fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>): List<Site> {
+fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, sink: DiffErrors, file: Int): List<Site> {
     var out: List<Site> = []
     for call in selfAndBelow(tree, 0, Kind.CALL_EXPR) {
         let callee = firstKid(tree, call)
@@ -2106,7 +2158,9 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>): 
         let nd = lastIndexOfDot(name)
         let last = if nd >= 0 then name.__slice(nd + 1, name.byteCount) else name
         let sig = sigs[name] ?? sigs[last] ?? continue
-        if which == "jvp" and noJvp.containsKey(last) {
+        let why = noJvp[last]
+        if which == "jvp" and why != null {
+            sink.add(file, tree.starts[call], tree.ends[call], "`jvp($name)`: $why")
             continue
         }
         if which == "jacobian" {
@@ -2117,6 +2171,7 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>): 
                 }
             }
             if n != 1 {
+                sink.add(file, tree.starts[call], tree.ends[call], "`jacobian` takes a function of one differentiable parameter; `$name` has several")
                 continue
             }
         }
@@ -2124,6 +2179,7 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>): 
             continue
         }
         if sig.ret.tensor and (which == "grad" or which == "valueAndGrad") {
+            sink.add(file, tree.starts[call], tree.ends[call], "`$which` needs a scalar result; `$name` returns a tensor: use `vjp($name)` with a seed")
             continue
         }
         let generated = "${name}__$which"
@@ -2138,7 +2194,18 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>): 
 
 // The files with derivatives written after their own text and the calls
 // to `grad` and the others replaced.
-internal fun withDerivatives(files: List<Tree>): List<Tree> {
+// The problems found while writing derivatives, with the file of each.
+internal class DiffErrors {
+    internal var errors: List<GenError> = []
+    internal var files: List<Int> = []
+
+    internal fun add(file: Int, start: Int, end: Int, message: String) {
+        errors.add(GenError(start, end, message))
+        files.add(file)
+    }
+}
+
+internal fun withDerivatives(files: List<Tree>, sink: DiffErrors): List<Tree> {
     var any = false
     for tree in files {
         any = any or tree.text.contains("@Differentiable") or tree.text.contains("@Derivative")
@@ -2215,13 +2282,15 @@ internal fun withDerivatives(files: List<Tree>): List<Tree> {
     var out: List<Tree> = []
     fi = 0
     for tree in files {
-        let sites = callSites(tree, sigs, noJvp)
+        let sites = callSites(tree, sigs, noJvp, sink, fi)
         var extra = StringBuilder()
         for f in funsOf(tree) {
             if isDifferentiable(tree, f) {
                 let made = derivatives(tree, f, sigs, returns)
                 if made.error == "" {
                     extra.append(made.text)
+                } else {
+                    sink.add(fi, made.start, made.end, made.error)
                 }
             }
         }
@@ -2229,6 +2298,8 @@ internal fun withDerivatives(files: List<Tree>): List<Tree> {
             let made = supplied(c.of, tree, c.node, files)
             if made.error == "" {
                 extra.append(made.text)
+            } else {
+                sink.add(fi, made.start, made.end, made.error)
             }
         }
         let t = tangents[fi]
