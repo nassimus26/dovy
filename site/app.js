@@ -8,6 +8,10 @@
 const LANGS = ["C", "Rust", "Go", "Java", "C#", "JavaScript", "PHP", "Python"];
 // The languages shown per program until the reader picks others.
 const CLOSE = new Set(["C", "Rust", "Go", "Java", "C#", "Python"]);
+// Languages with no build. Their start time is not a build time, so the
+// build charts leave them out; the table still lists it.
+const INTERPRETED = new Set(["JavaScript", "PHP", "Python"]);
+const charted = () => LANGS.filter((l) => !(state.metric === "build" && INTERPRETED.has(l)));
 const SVG = "http://www.w3.org/2000/svg";
 
 const state = { metric: "seconds", view: "overall", group: "all", shown: new Set(CLOSE), data: null };
@@ -162,7 +166,7 @@ function hover(target, mark, html) {
 function drawOverall() {
   const { data, metric } = state;
   const rows = [];
-  for (const lang of LANGS) {
+  for (const lang of charted()) {
     const rs = programs().map((b) => ratio(b, lang, metric)).filter((r) => r);
     if (rs.length) rows.push({ lang, r: geomean(rs), n: rs.length });
   }
@@ -199,7 +203,7 @@ function drawOverall() {
 
 function drawPerBench() {
   const { data, metric } = state;
-  const langs = LANGS.filter((l) => state.shown.has(l));
+  const langs = charted().filter((l) => state.shown.has(l));
   const width = Math.max(chart.clientWidth, 320);
   const narrow = width < 560;
   const left = narrow ? 96 : 170, right = 60, top = 30, barH = 11, gap = 3, groupGap = 18;
@@ -275,7 +279,7 @@ function draw() {
   const note = state.metric === "build"
     ? "<strong>Dovy's figures are those of today's compiler, which is written in Rust; the compiler written in Dovy itself is meant to build faster.</strong> "
       + "<strong>A build and an interpreter's start are not the same thing and should not be compared:</strong> "
-      + "JavaScript, PHP and Python have no build, so theirs is the time from launch to the output at the smallest size, with no cache. "
+      + "JavaScript, PHP and Python have no build, so the charts leave them out; the table lists their time from launch to the output at the smallest size, with no cache. "
       + "For the compiled languages it is the best of two builds from the source alone. "
     : "";
   document.getElementById("chart-sub").innerHTML = note + (state.view === "table"
@@ -283,6 +287,12 @@ function draw() {
     : "");
   remember();
   document.getElementById("chips").style.display = state.view === "bench" ? "" : "none";
+  document.querySelectorAll("#chips .chip").forEach((b) => {
+    const off = state.metric === "build" && INTERPRETED.has(b.dataset.lang);
+    b.disabled = off;
+    b.style.opacity = off ? "0.35" : "";
+    b.title = off ? "No build: an interpreter's start is not a build time" : "";
+  });
   if (state.view === "overall") drawOverall();
   else if (state.view === "bench") drawPerBench();
   else drawTable();
@@ -318,6 +328,7 @@ function setup(data) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "chip";
+    b.dataset.lang = lang;
     b.setAttribute("aria-pressed", String(state.shown.has(lang)));
     b.innerHTML = `<i style="background:${color(lang)}"></i>${lang}`;
     b.addEventListener("click", () => {
