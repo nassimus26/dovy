@@ -9,9 +9,15 @@
 /// key that starts `text`.
 ///
 /// Nodes live in parallel lists: the bytes on the edge from the parent,
-/// the children sorted by their first byte, and the position of the
-/// node's value, if it has one, in `vals`. A removed value's place is
-/// filled with the last value, so the lists never hold a removed one.
+/// the children sorted by their first byte, the position of the node's
+/// value, if it has one, in `vals`, and the number of values in the
+/// node's subtree. A removed value's place is filled with the last value,
+/// so the lists never hold a removed one.
+///
+/// `withPrefix(p)` is a view: the same lists, shared, with `prefix` set,
+/// so it is made in O(1) and counts in O(p) through the subtree counts.
+/// Like every view (chapter 28.3) it is a value of its own: changing it
+/// changes only it, and a key put into it must start with its prefix.
 pub value Trie<V>(
     label: List<String> = [""],
     kids: List<List<Int>> = [[]],
@@ -20,7 +26,15 @@ pub value Trie<V>(
     vals: List<V> = [],
     owner: List<Int> = [],
     free: List<Int> = [],
-) : MutableKeyed<String, V> {
+    under: List<Int> = [0],
+    prefix: String = "",
+) : MutableKeyed<String, V>, Buildable<(String, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (String, V)) {
+        set(element.0, element.1)
+    }
+
     /// A trie of the pairs of `entries`.
     pub static fun of(entries: List<(String, V)>): Trie<V> {
         var t = Trie<V>()
@@ -31,13 +45,26 @@ pub value Trie<V>(
     }
 
     /// The number of elements.
-    pub get count: Int = vals.count
+    pub get count: Int {
+        if prefix.byteCount == 0 {
+            return vals.count
+        }
+        let n = anchor()
+        return if n < 0 { 0 } else { under[n] }
+    }
 
     /// Whether there are no elements.
-    pub get isEmpty: Bool = vals.count == 0
+    pub get isEmpty: Bool = count == 0
+
+    /// The prefix every key of this trie starts with: `""`, or the one
+    /// given to `withPrefix`.
+    pub get keyPrefix: String = prefix
 
     /// `trie[key]`: the value for `key`, or null.
     pub fun get(key: String): V? {
+        if not key.startsWith(prefix) {
+            return null
+        }
         let n = locate(key)
         if n < 0 or valueAt[n] < 0 {
             return null
@@ -47,6 +74,9 @@ pub value Trie<V>(
 
     /// Whether `key` has a value.
     pub fun containsKey(key: String): Bool {
+        if not key.startsWith(prefix) {
+            return false
+        }
         let n = locate(key)
         return n >= 0 and valueAt[n] >= 0
     }
@@ -57,7 +87,9 @@ pub value Trie<V>(
     }
 
     /// Puts `value` under `key` and returns the value it replaces, or null.
+    /// In a view, `key` must start with the view's prefix.
     pub mut fun put(key: String, value: V): V? {
+        require(key.startsWith(prefix), "the key \"$key\" is outside this view, whose keys start with \"$prefix\"")
         var n = 0
         var pos = 0
         let len = key.byteCount
@@ -78,6 +110,7 @@ pub value Trie<V>(
             } else {
                 // Split the edge: a node for the shared bytes, above `c`.
                 let mid = newNode(edge.__slice(0, common), n)
+                under[mid] = under[c]
                 replaceKid(n, c, mid)
                 label[c] = edge.__slice(common, edge.byteCount)
                 parent[c] = mid
@@ -95,11 +128,19 @@ pub value Trie<V>(
         valueAt[n] = vals.count
         vals.add(value)
         owner.add(n)
+        var up = n
+        while up >= 0 {
+            under[up] = under[up] + 1
+            up = parent[up]
+        }
         return null
     }
 
     /// Removes `key` and returns its value, or null.
     pub mut fun remove(key: String): V? {
+        if not key.startsWith(prefix) {
+            return null
+        }
         let n = locate(key)
         if n < 0 or valueAt[n] < 0 {
             return null
@@ -115,6 +156,11 @@ pub value Trie<V>(
         }
         vals.removeLast()
         owner.removeLast()
+        var up = n
+        while up >= 0 {
+            under[up] = under[up] - 1
+            up = parent[up]
+        }
         prune(n)
         return value
     }
@@ -128,13 +174,18 @@ pub value Trie<V>(
         vals = []
         owner = []
         free = []
+        under = [0]
     }
 
     /// The longest key that `text` starts with, or null.
     pub fun longestPrefixOf(text: String): String? {
+        if not text.startsWith(prefix) {
+            return null
+        }
+        let least = prefix.byteCount
         var n = 0
         var pos = 0
-        var best = if valueAt[0] >= 0 { 0 } else { -1 }
+        var best = if valueAt[0] >= 0 and least == 0 { 0 } else { -1 }
         let len = text.byteCount
         while pos < len {
             let c = childStarting(n, text.__byte(pos))
@@ -147,44 +198,64 @@ pub value Trie<V>(
             }
             n = c
             pos += edge.byteCount
-            if valueAt[n] >= 0 {
+            if valueAt[n] >= 0 and pos >= least {
                 best = pos
             }
         }
         return if best < 0 { null } else { text.__slice(0, best) }
     }
 
-    /// The keys that start with `prefix`, with their values: a trie of
-    /// its own.
-    pub fun withPrefix(prefix: String): Trie<V> {
-        var out = Trie<V>()
+    /// The keys that start with `p`, with their values: a view made in
+    /// O(1) that shares this trie's storage. It is a value of its own;
+    /// keys put into it must start with `p`.
+    pub fun withPrefix(p: String): Trie<V> {
+        if p.startsWith(prefix) {
+            return Trie(label, kids, parent, valueAt, vals, owner, free, under, p)
+        }
+        if prefix.startsWith(p) {
+            return self
+        }
+        return Trie(prefix = p)
+    }
+
+    // The node whose subtree holds exactly the keys that start with
+    // `prefix` (its edge may go past the prefix's end), or -1 when no key
+    // does.
+    fun anchor(): Int {
         var n = 0
         var pos = 0
         let len = prefix.byteCount
         while pos < len {
             let c = childStarting(n, prefix.__byte(pos))
             if c < 0 {
-                return out
+                return -1
             }
             let edge = label[c]
             let common = commonPrefix(edge, prefix, pos)
             if common < edge.byteCount and pos + common < len {
-                return out
+                return -1
             }
             n = c
             pos += edge.byteCount
         }
-        // `pos` may pass the end of `prefix` inside the last edge.
-        var base = prefix
-        if pos > len {
-            base = prefix + label[n].__slice(label[n].byteCount - (pos - len), label[n].byteCount)
+        return n
+    }
+
+    // The path spelled from the root to `n`.
+    fun pathTo(n: Int): String {
+        var parts: List<String> = []
+        var m = n
+        while m > 0 {
+            parts.add(label[m])
+            m = parent[m]
         }
-        var found: List<(String, V)> = []
-        walk(n, base, &found)
-        for (k, v) in found {
-            out[k] = v
+        let out = StringBuilder()
+        var i = parts.count - 1
+        while i >= 0 {
+            out.append(parts[i])
+            i -= 1
         }
-        return out
+        return out.build()
     }
 
     /// The keys in order.
@@ -196,8 +267,16 @@ pub value Trie<V>(
     /// The entries in key order.
     pub get entries: List<(String, V)> {
         var out: List<(String, V)> = []
-        out.reserve(vals.count)
-        walk(0, "", &out)
+        if prefix.byteCount == 0 {
+            out.reserve(vals.count)
+            walk(0, "", &out)
+            return out
+        }
+        let n = anchor()
+        if n >= 0 {
+            out.reserve(under[n])
+            walk(n, pathTo(n), &out)
+        }
         return out
     }
 
@@ -206,7 +285,7 @@ pub value Trie<V>(
 
     /// `[a: 1, ab: 2]`, in key order; `[:]` when empty.
     pub fun show(): String {
-        if vals.count == 0 {
+        if count == 0 {
             return "[:]"
         }
         let out = StringBuilder()
@@ -292,12 +371,14 @@ pub value Trie<V>(
             parent[reused] = up
             valueAt[reused] = -1
             kids[reused] = []
+            under[reused] = 0
             return reused
         }
         label.add(edge)
         kids.add([])
         parent.add(up)
         valueAt.add(-1)
+        under.add(0)
         return label.count - 1
     }
 

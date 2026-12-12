@@ -1,0 +1,373 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The dependency graph of a project (chapter 12.4), as
+// crates/dovy_pkg/src/resolve.rs and `project::graph` build it: the root
+// first, then its dependencies breadth first, each named by the key that
+// first required it, made unique; the lock file written when it changes.
+//
+// Path dependencies are resolved here completely. Git and registry
+// dependencies are taken from the lock file and the cache (or `vendor/`),
+// as an offline build of the compiler written in Rust takes them; one
+// that is in neither is fetched by `dovy fetch` until this compiler
+// speaks Git itself.
+
+import fs
+import os
+
+internal class Package(pub name: String, pub root: String, pub manifest: Manifest) {
+    // Its dependencies, by the key it imports them under.
+    pub var deps: List<(String, Int)> = []
+    // Its entry in the lock file; null for the root.
+    pub var locked: Locked? = null
+}
+
+internal class Graph(pub packages: List<Package>, pub lock: List<Locked>, pub warnings: List<String>)
+
+// `~/.dovy`, or `DOVY_HOME`.
+internal fun dovyHome(): String {
+    let home = os.env("DOVY_HOME")
+    if home != null {
+        return home
+    }
+    return joinPath(os.env("HOME") ?? os.env("USERPROFILE") ?? "", ".dovy")
+}
+
+// Where the cache keeps a package's source by its checksum (`src_dir`).
+internal fun srcDir(cache: String, checksum: String): String {
+    let sum = if checksum.startsWith("sha256:") then checksum.__slice(7, checksum.byteCount) else checksum
+    return joinPath(joinPath(cache, "src"), if sum.byteCount >= 32 then sum.__slice(0, 32) else checksum)
+}
+
+// The packages `vendor/<dir>/.dovy-checksum` names, by checksum.
+fun readVendor(dir: String): Map<String, String> {
+    var out: Map<String, String> = [:]
+    for name in fs.list(dir).ok() ?? [] {
+        let sum = fs.readText(joinPath(joinPath(dir, name), ".dovy-checksum")).ok()
+        if sum != null {
+            out[sum.trim()] = joinPath(dir, name)
+        }
+    }
+    return out
+}
+
+// A package picked for a requirement: where its source is and how it is
+// pinned.
+class Choice(pub key: String, pub root: String, pub manifest: Manifest, pub locked: Locked?)
+
+class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, pub dev: Bool) {
+    pub var cache: String = joinPath(dovyHome(), "cache")
+    pub var vendor: Map<String, String> = [:]
+    pub var choices: Map<String, Choice> = [:]
+    pub var warnings: List<String> = []
+
+    pub fun patched(s: Source): Source {
+        match s {
+            Source.Git(_, id, _, _) -> {
+                for p in root.patches {
+                    if p.0 == id {
+                        return p.1
+                    }
+                }
+            }
+            else -> {}
+        }
+        return s
+    }
+
+    // A registry requirement as the Git repository the lock file names
+    // for it, offline (`concrete`).
+    pub fun concrete(from: String, d: Dep): Result<Source, String> {
+        match d.source {
+            Source.Registry(package, _, _, req) -> {
+                for l in lock {
+                    if l.name == d.key and l.source.startsWith("git+") {
+                        let pair = normalizeUrl(l.source.__slice(4, l.source.byteCount))?
+                        let id = if l.dir == "" then pair.1 else "${pair.1}#${l.dir}"
+                        return Ok(patched(Source.Git(pair.0, id, l.dir, Select.Version(req))))
+                    }
+                }
+                return Err("`$from` needs `${d.key}` ${req.text} from a registry, which is not in dovy.lock yet; run `dovy fetch` once to resolve it")
+            }
+            else -> return Ok(patched(d.source))
+        }
+    }
+
+    pub fun manifestIn(dir: String, what: String): Result<Manifest, String> {
+        let text = fs.readText(joinPath(dir, "dovy.toml")).ok() ?? return Err("$what has no dovy.toml")
+        return match parseManifest(text, dir) {
+            Ok(m) -> Ok(m)
+            Err(e) -> Err("$what: $e")
+        }
+    }
+
+    // Whether a locked entry fits a selection.
+    pub fun fits(l: Locked, pick: Select): Bool = match pick {
+        Select.Version(req) -> l.tag != null and versionFits(l.version, req)
+        Select.Newest -> l.tag != null and versionFits(l.version, null)
+        Select.Tag(t) -> (l.tag ?? "") == t
+        Select.Branch(b) -> (l.branch ?? "") == b
+        Select.Rev(c) -> (l.commit ?? "").startsWith(c)
+    }
+
+    pub fun versionFits(text: String?, req: Req?): Bool {
+        let v = parseVersion(text ?? "") ?? return false
+        return if req != null then req.matches(v) else not v.isPre()
+    }
+
+    // The node a requirement lands on, with its choice made the first
+    // time: a path dependency by its directory, a Git one by its identity
+    // and compatibility line, or the tag, branch or commit it fixes.
+    pub fun settle(from: String, key: String, source: Source): Result<String, String> {
+        match source {
+            Source.Path(p) -> {
+                let dir = canonical(p)
+                if not fs.isDirectory(dir) {
+                    return Err("`$from` needs the path dependency $p: No such file or directory (os error 2)")
+                }
+                let node = "path $dir"
+                if not choices.containsKey(node) {
+                    let m = manifestIn(dir, "the path dependency $dir")?
+                    let l = Locked(key, "path+$p")
+                    choices[node] = Choice(key, dir, m, l)
+                }
+                return Ok(node)
+            }
+            Source.Git(url, id, dir, pick) -> {
+                var best: Locked? = null
+                var bestVersion: Version? = null
+                for l in lock {
+                    if (l.id() ?? "") != id or not fits(l, pick) {
+                        continue
+                    }
+                    let v = parseVersion(l.version ?? "")
+                    let known = bestVersion
+                    if best == null or (v != null and (known == null or v.compare(known) > 0)) {
+                        best = l
+                        bestVersion = v
+                    }
+                }
+                let picked = best ?? return Err("`$from` needs `$key` (${selectText(pick)} of $url), which dovy.lock does not pin yet; run `dovy fetch` once to resolve it")
+                let node = match pick {
+                    Select.Version(_) -> "line $id ${lineText(bestVersion)}"
+                    Select.Newest -> "line $id ${lineText(bestVersion)}"
+                    else -> "fixed $id ${selectText(pick)}"
+                }
+                if not choices.containsKey(node) {
+                    let sum = picked.checksum ?? return Err("dovy.lock pins `${picked.name}` without a checksum; run `dovy update ${picked.name}`")
+                    var at = vendor[sum]
+                    if at == null {
+                        let cached = srcDir(cache, sum)
+                        if isFile(joinPath(cached, "dovy.toml")) {
+                            at = cached
+                        }
+                    }
+                    let found = at ?? return Err("fetching ${picked.tag ?? picked.branch ?? picked.commit ?? ""} of $url needs the network, and this compiler reads only the cache and `vendor/`; run `dovy fetch` while online")
+                    let m = manifestIn(found, "`$key` at $url")?
+                    choices[node] = Choice(key, found, m, picked)
+                }
+                return Ok(node)
+            }
+            Source.Registry(package, _, _, _) -> return Err("`$package` from a registry was not looked up")
+        }
+    }
+
+    pub fun lineText(v: Version?): String {
+        if v == null {
+            return "?"
+        }
+        let l = lineOf(v)
+        return "${l.0}.${l.1}"
+    }
+
+    // Name every package breadth first from the root, so direct
+    // dependencies keep their keys as names (`graph`).
+    pub fun graph(): Result<Graph, String> {
+        var packages: List<Package> = [Package("", rootDir, root)]
+        var index: Map<String, Int> = [:]
+        var used: Map<String, Bool> = [:]
+        var head = 0
+        while head < packages.count {
+            let p = head
+            head += 1
+            var deps = packages[p].manifest.dependencies
+            if p == 0 and dev {
+                deps = joined(deps, root.devDependencies)
+            }
+            for d in deps {
+                let from = if p == 0 then root.name else packages[p].name
+                let source = concrete(from, d)?
+                let node = settle(from, d.key, source)?
+                var i = index[node] ?? -1
+                if i < 0 {
+                    let c = choices[node] ?? return Err("`${d.key}` was not resolved")
+                    var name = d.key
+                    var n = 2
+                    while used.containsKey(name) {
+                        name = "${d.key}~$n"
+                        n += 1
+                    }
+                    used[name] = true
+                    let pkg = Package(name, c.root, c.manifest)
+                    pkg.locked = match source {
+                        Source.Path(path) -> Locked(name, "path+$path")
+                        else -> c.locked?.renamed(name)
+                    }
+                    packages.add(pkg)
+                    i = packages.count - 1
+                    index[node] = i
+                }
+                packages[p].deps.add((d.key, i))
+            }
+        }
+        let cycle = dependencyCycle(packages)
+        if cycle != null {
+            return Err("dependencies may not depend on each other in a cycle: ${cycle.join(" → ")}; packages of one project may, so merge them into one project or move what they share into a third library")
+        }
+        var i = 1
+        while i < packages.count {
+            let p = packages[i]
+            for d in p.manifest.dependencies {
+                match d.source {
+                    Source.Git(_, _, _, pick) -> {
+                        let loose = match pick {
+                            Select.Branch(_) -> true
+                            Select.Rev(_) -> true
+                            else -> false
+                        }
+                        if loose {
+                            warnings.add("`${p.name}` depends on `${d.key}` by branch or commit, so its users cannot share a version of it")
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            i += 1
+        }
+        var locked: List<Locked> = []
+        i = 1
+        while i < packages.count {
+            let l = packages[i].locked
+            if l != null {
+                locked.add(l)
+            }
+            i += 1
+        }
+        return Ok(Graph(packages, locked, warnings))
+    }
+}
+
+fun joined(a: List<Dep>, b: List<Dep>): List<Dep> {
+    var out = a
+    for d in b {
+        out.add(d)
+    }
+    return out
+}
+
+// The first cycle among the packages' dependencies, by name, or null.
+fun dependencyCycle(packages: List<Package>): List<String>? {
+    let search = CycleSearch(packages)
+    for _ in packages {
+        search.state.add(0)
+    }
+    let found = search.visit(0) ?? return null
+    var out: List<String> = []
+    for i in found {
+        out.add(if packages[i].name == "" then packages[i].manifest.name else packages[i].name)
+    }
+    return out
+}
+
+class CycleSearch(pub packages: List<Package>) {
+    pub var state: List<Int> = []
+    pub var stack: List<Int> = []
+
+    pub fun visit(p: Int): List<Int>? {
+        state[p] = 1
+        stack.add(p)
+        for dep in packages[p].deps {
+            let q = dep.1
+            if state[q] == 1 {
+                var start = 0
+                while start < stack.count and stack[start] != q {
+                    start += 1
+                }
+                var c: List<Int> = []
+                var k = start
+                while k < stack.count {
+                    c.add(stack[k])
+                    k += 1
+                }
+                c.add(q)
+                return c
+            }
+            if state[q] == 0 {
+                let c = visit(q)
+                if c != null {
+                    return c
+                }
+            }
+        }
+        stack.removeLast()
+        state[p] = 2
+        return null
+    }
+}
+
+// Read the manifest and resolve the graph against the lock file, writing
+// the lock file when it changes (`project::graph`). Warnings are printed.
+internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
+    let text = fs.readText(joinPath(root, "dovy.toml")).ok() ?? return Err("cannot read dovy.toml: No such file or directory (os error 2)")
+    if isVirtual(root) {
+        return Err("$root is a workspace without a package of its own; build its members with `dovy build`, `--group <name>` or `-p <member>` (chapter 12.6)")
+    }
+    let manifest = parseManifest(text, root)?
+    for d in joined(manifest.dependencies, manifest.devDependencies) {
+        if fs.isDirectory(joinPath(joinPath(root, "src"), d.key)) {
+            return Err("the dependency `${d.key}` has the name of the package src/${d.key}; rename the key in dovy.toml or the directory")
+        }
+    }
+    let lockPath = joinPath(root, "dovy.lock")
+    let old = fs.readText(lockPath).ok()
+    let locked = if old != null then parseLock(old)? else []
+    let foreign = if old != null then foreignPart(old) else ""
+    let r = Resolver(root, manifest, locked, dev)
+    r.vendor = readVendor(joinPath(root, "vendor"))
+    let g = r.graph()?
+    for w in g.warnings {
+        let _ = fs.appendText("/dev/stderr", "warning: $w\n")
+    }
+    var lock = g.lock
+    if not dev {
+        let new = writeLock(lock, foreign)
+        let hasDeps = manifest.dependencies.count > 0 or old != null
+        if hasDeps and (old ?? "\u{0}") != new {
+            match fs.writeText(lockPath, new) {
+                Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
+                else -> {}
+            }
+        }
+    } else {
+        // Dev-only resolutions keep the lock's other entries (`dovy test`).
+        for l in locked {
+            var kept = false
+            for x in lock {
+                if x.source == l.source and x.version == l.version {
+                    kept = true
+                }
+            }
+            if not kept {
+                lock.add(l)
+            }
+        }
+        let new = writeLock(lock, foreign)
+        if (old ?? "\u{0}") != new and lock.count > 0 {
+            match fs.writeText(lockPath, new) {
+                Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
+                else -> {}
+            }
+        }
+    }
+    return Ok(g)
+}

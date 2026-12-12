@@ -15,7 +15,13 @@ pub value MultiMap<K: Hash, V>(
     lists: List<List<V>> = [],
     free: List<Int> = [],
     total: Int = 0,
-) : MutableCollection<(K, V)> {
+) : MutableCollection<(K, V)>, Buildable<(K, V)> {
+    /// Adds `element` as `put` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, V)) {
+        put(element.0, element.1)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: MultiMap<String, Int> = ["a": 1]`.
     pub static fun of(entries: List<(K, V)>): MultiMap<K, V> {
         var out = MultiMap<K, V>()
@@ -167,9 +173,17 @@ pub value MultiMap<K: Hash, V>(
 /// `multi.containsEntry(key, value)`.
 pub fun MultiMap<K, V>.containsEntry<K: Hash, V: Eq>(key: K, value: V): Bool = get(key).contains(value)
 
-/// A set that counts its elements: `add(x)` twice makes `count(x)` 2. No
-/// element is held with a count of zero.
-pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
+/// A set that counts its elements: `add(x)` twice makes `countOf(x)` 2.
+/// No element is held with a count of zero. As a collection it holds each
+/// element as many times as it was added: `count` is the total and `for`
+/// gives repeats, so it is a `MutableCollection` of its elements.
+pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) : MutableCollection<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        _ = add(element)
+    }
+
     /// A multiset of the elements of `list`, counted.
     pub static fun of(list: List<T>): MultiSet<T> {
         var s = MultiSet<T>()
@@ -179,8 +193,9 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
         return s
     }
 
-    /// The number of elements, each counted as many times as it is there.
-    pub get size: Int = total
+    /// The number of elements, each counted as many times as it is there,
+    /// in O(1): `MultiSet.of(["a", "a"]).count` is 2.
+    pub get count: Int = total
 
     /// The number of distinct elements.
     pub get distinctCount: Int = counts.count
@@ -189,7 +204,7 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
     pub get isEmpty: Bool = total == 0
 
     /// How many times `element` is there; 0 when absent.
-    pub fun count(element: T): Int = counts[element] ?? 0
+    pub fun countOf(element: T): Int = counts[element] ?? 0
 
     /// Whether the element is in the collection.
     pub fun contains(element: T): Bool = counts.containsKey(element)
@@ -262,9 +277,9 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
     /// with equal counts in insertion order.
     pub fun mostCommon(n: Int): List<(T, Int)> = counts.entries.sortedWith { a, b -> b.1 - a.1 }.take(n)
 
-    /// `for (x, n) in multiset` goes over each distinct element and its
-    /// count.
-    pub fun iterator(): ListCursor<(T, Int)> = ListCursor(counts.entries, 0)
+    /// `for x in multiset` goes over each element as many times as it is
+    /// there, in the order they were first added; `entries` gives each distinct element with its count.
+    pub fun iterator(): CountedCursor<T> = CountedCursor(counts.entries, 0, 0)
 
     /// `[a: 2, b: 1]`.
     pub fun show(): String = counts.show()
@@ -272,7 +287,13 @@ pub value MultiSet<T: Hash>(counts: Map<T, Int> = Map(), total: Int = 0) {
 
 /// A map that is also a map from values to keys: each value belongs to one
 /// key. `inverse` is the other way round, made in O(1).
-pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K> = Map()) : MutableKeyed<K, V> {
+pub value BiMap<K: Hash, V: Hash>(forward: Map<K, V> = Map(), backward: Map<V, K> = Map()) : MutableKeyed<K, V>, Buildable<(K, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: BiMap<String, Int> = ["a": 1]`.
     pub static fun of(entries: List<(K, V)>): BiMap<K, V> {
         var out = BiMap<K, V>()
@@ -391,7 +412,13 @@ pub value Table<R: Hash, C: Hash, V>(
     columnMaps: List<Map<R, V>> = [],
     columnFree: List<Int> = [],
     cells: Int = 0,
-) : MutableCollection<(R, C, V)> {
+) : MutableCollection<(R, C, V)>, Buildable<(R, C, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (R, C, V)) {
+        set(element.0, element.1, element.2)
+    }
+
     /// The number of cells that have a value.
     pub get count: Int = cells
 
@@ -577,5 +604,22 @@ pub value Table<R: Hash, C: Hash, V>(
         }
         columnIndex[column] = at
         return at
+    }
+}
+
+/// The elements of a multiset, each as many times as its count says.
+pub value CountedCursor<T>(entries: List<(T, Int)>, at: Int, given: Int) : Iterator<T> {
+    /// The next element, or `null` at the end.
+    pub mut fun next(): T? {
+        if at >= entries.count {
+            return null
+        }
+        let (e, n) = entries[at]
+        given += 1
+        if given >= n {
+            at += 1
+            given = 0
+        }
+        return e
     }
 }

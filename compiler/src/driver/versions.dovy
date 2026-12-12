@@ -1,0 +1,272 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Versions and version requirements (chapter 12.4), as
+// crates/dovy_pkg/src/version.rs reads and compares them: `1.4.2`,
+// `2.0.0-rc.1`; `1.4`, `~1.4.2`, `=1.4.2`, `>=1.2, <1.6`.
+
+// A version: three numbers and the parts of its pre-release.
+internal class Version(pub major: Int, pub minor: Int, pub patch: Int, pub pre: List<String>) {
+    pub fun isPre(): Bool = pre.count > 0
+
+    pub fun text(): String {
+        let core = "$major.$minor.$patch"
+        return if pre.count == 0 then core else "$core-${pre.join(".")}"
+    }
+
+    // Negative, zero or positive, as `Ord for Version` orders them: by
+    // release, and a pre-release before its release.
+    pub fun compare(other: Version): Int {
+        if major != other.major {
+            return major - other.major
+        }
+        if minor != other.minor {
+            return minor - other.minor
+        }
+        if patch != other.patch {
+            return patch - other.patch
+        }
+        if pre.count == 0 or other.pre.count == 0 {
+            return other.pre.count - pre.count
+        }
+        var i = 0
+        while i < pre.count and i < other.pre.count {
+            let a = digitsValue(pre[i])
+            let b = digitsValue(other.pre[i])
+            var o = 0
+            if a != null and b != null {
+                o = a - b
+            } else if a != null {
+                o = -1
+            } else if b != null {
+                o = 1
+            } else {
+                o = compareBytes(pre[i], other.pre[i])
+            }
+            if o != 0 {
+                return o
+            }
+            i += 1
+        }
+        return pre.count - other.pre.count
+    }
+
+    pub fun sameRelease(other: Version): Bool = major == other.major and minor == other.minor and patch == other.patch
+}
+
+// The number written in `s` with digits only, or null.
+fun digitsValue(s: String): Int? {
+    if s.byteCount == 0 or s.byteCount > 18 {
+        return null
+    }
+    var n = 0
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b < 48 or b > 57 {
+            return null
+        }
+        n = n * 10 + (b - 48)
+        i += 1
+    }
+    return n
+}
+
+fun isAlnum(s: String): Bool {
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if not ((b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// `s` cut at the first `sep`: before and after, or null.
+internal fun splitOnce(s: String, sep: String): (String, String)? {
+    let at = s.__find(sep, 0)
+    if at < 0 {
+        return null
+    }
+    return (s.__slice(0, at), s.__slice(at + sep.byteCount, s.byteCount))
+}
+
+// `s` cut at the last `sep`, or null.
+internal fun rsplitOnce(s: String, sep: String): (String, String)? {
+    var at = -1
+    var from = 0
+    while true {
+        let found = s.__find(sep, from)
+        if found < 0 {
+            break
+        }
+        at = found
+        from = found + 1
+    }
+    if at < 0 {
+        return null
+    }
+    return (s.__slice(0, at), s.__slice(at + sep.byteCount, s.byteCount))
+}
+
+// A version written `MAJOR.MINOR.PATCH[-PRE]`, or null.
+internal fun parseVersion(s: String): Version? {
+    var core = s
+    var pre: List<String> = []
+    let cut = splitOnce(s, "-")
+    if cut != null {
+        core = cut.0
+        pre = cut.1.split(".")
+    }
+    for p in pre {
+        if p == "" or not isAlnum(p) {
+            return null
+        }
+    }
+    let nums = core.split(".")
+    if nums.count != 3 {
+        return null
+    }
+    var values: List<Int> = []
+    for n in nums {
+        if n.byteCount > 1 and n.startsWith("0") {
+            return null
+        }
+        values.add(digitsValue(n) ?? return null)
+    }
+    return Version(values[0], values[1], values[2], pre)
+}
+
+// The version a tag names, `v1.4.2` or `dir/v1.4.2` for a package in a
+// directory of its repository.
+internal fun versionFromTag(tag: String, dir: String): Version? {
+    var rest = tag
+    if dir != "" {
+        if not tag.startsWith("$dir/") {
+            return null
+        }
+        rest = tag.__slice(dir.byteCount + 1, tag.byteCount)
+    }
+    if rest.startsWith("v") {
+        rest = rest.__slice(1, rest.byteCount)
+    }
+    return parseVersion(rest)
+}
+
+// How a bound compares: `=`, `>`, `>=`, `<`, `<=`.
+internal enum BoundOp { Eq, Gt, Ge, Lt, Le }
+
+internal value Bound(op: BoundOp, version: Version)
+
+// A requirement: its text and the bounds every matching version is in.
+internal class Req(pub text: String, pub bounds: List<Bound>) {
+    pub fun matches(v: Version): Bool {
+        if v.isPre() {
+            var allowed = false
+            for b in bounds {
+                if b.version.isPre() and b.version.sameRelease(v) {
+                    allowed = true
+                }
+            }
+            if not allowed {
+                return false
+            }
+        }
+        for b in bounds {
+            let c = v.compare(b.version)
+            let ok = match b.op {
+                BoundOp.Eq -> c == 0
+                BoundOp.Gt -> c > 0
+                BoundOp.Ge -> c >= 0
+                BoundOp.Lt -> c < 0 and not (v.isPre() and not b.version.isPre() and v.sameRelease(b.version))
+                BoundOp.Le -> c <= 0
+            }
+            if not ok {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether it spans several compatibility lines: `>=1.2, <3`.
+    pub fun isRange(): Bool = text.contains("<") or text.contains(">")
+}
+
+fun plain(a: Int, b: Int, c: Int): Version = Version(a, b, c, [])
+
+// A requirement as `Req::parse` reads it, or why it is not one.
+internal fun parseReq(s: String): Result<Req, String> {
+    let bad = "`$s` is not a version requirement; write one like `1.4`, `~1.4.2`, `=1.4.2` or `>=1.2, <1.6`"
+    var bounds: List<Bound> = []
+    for raw in s.split(",") {
+        let part = raw.trim()
+        if part == "" {
+            return Err(bad)
+        }
+        var op = "^"
+        var rest = part
+        for candidate in [">=", "<=", ">", "<", "=", "~", "^"] {
+            if part.startsWith(candidate) {
+                op = candidate
+                rest = part.__slice(candidate.byteCount, part.byteCount)
+                break
+            }
+        }
+        rest = rest.trim()
+        var core = rest
+        var pre = ""
+        var hasPre = false
+        let cut = splitOnce(rest, "-")
+        if cut != null {
+            core = cut.0
+            pre = cut.1
+            hasPre = true
+        }
+        var nums: List<Int> = []
+        for n in core.split(".") {
+            nums.add(digitsValue(n) ?? return Err(bad))
+        }
+        if nums.count == 0 or nums.count > 3 or (hasPre and nums.count != 3) {
+            return Err(bad)
+        }
+        let preParts: List<String> = if hasPre then pre.split(".") else []
+        let low = Version(nums[0], if nums.count > 1 then nums[1] else 0, if nums.count > 2 then nums[2] else 0, preParts)
+        if op == "=" {
+            if nums.count != 3 {
+                return Err(bad)
+            }
+            bounds.add(Bound(BoundOp.Eq, low))
+        } else if op == ">=" {
+            bounds.add(Bound(BoundOp.Ge, low))
+        } else if op == ">" {
+            bounds.add(Bound(BoundOp.Gt, low))
+        } else if op == "<=" {
+            bounds.add(Bound(BoundOp.Le, low))
+        } else if op == "<" {
+            bounds.add(Bound(BoundOp.Lt, low))
+        } else if op == "~" {
+            let high = if nums.count == 1 then plain(nums[0] + 1, 0, 0) else plain(nums[0], nums[1] + 1, 0)
+            bounds.add(Bound(BoundOp.Ge, low))
+            bounds.add(Bound(BoundOp.Lt, high))
+        } else {
+            var high = plain(nums[0] + 1, 0, 0)
+            if nums[0] == 0 {
+                if nums.count == 1 {
+                    high = plain(1, 0, 0)
+                } else if nums[1] == 0 {
+                    high = if nums.count == 3 then plain(0, 0, nums[2] + 1) else plain(0, 1, 0)
+                } else {
+                    high = plain(0, nums[1] + 1, 0)
+                }
+            }
+            bounds.add(Bound(BoundOp.Ge, low))
+            bounds.add(Bound(BoundOp.Lt, high))
+        }
+    }
+    return Ok(Req(s.trim(), bounds))
+}
+
+// The compatibility line of a version: its major, or its minor before 1.0.
+internal fun lineOf(v: Version): (Int, Int) = if v.major == 0 then (0, v.minor) else (v.major, 0)

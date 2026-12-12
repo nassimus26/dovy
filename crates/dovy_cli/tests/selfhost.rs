@@ -622,3 +622,34 @@ fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
         }
     }
 }
+
+/// The problems the first pass records, word for word and at the same
+/// places. Not every check is written in Dovy yet, so this counts the
+/// files on which both compilers agree, and the count may only grow.
+#[test]
+fn the_dovy_compiler_records_the_problems_of_the_rust_compiler() {
+    const AGREED: usize = 646;
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut files = Vec::new();
+    for part in ["tests/conformance", "std", "db", "db-drivers", "compiler", "tutorials", "bench"] {
+        sources(&root().join(part), &mut files);
+    }
+    files.sort();
+    let got = collected_by_dovy(&exe, "problems", &files);
+    let mut agreed = 0;
+    let mut differing = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        let text = std::fs::read_to_string(file).unwrap();
+        if dovy_hir::problems(&[dovy_syntax::parse(&text)]) == got[i] {
+            agreed += 1;
+        } else {
+            differing.push(file.display().to_string());
+        }
+    }
+    assert!(
+        agreed >= AGREED,
+        "the compilers agree on the problems of {agreed} files, fewer than {AGREED}; they differ on:\n{}",
+        differing.join("\n")
+    );
+}

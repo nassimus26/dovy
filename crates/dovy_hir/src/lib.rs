@@ -1861,6 +1861,23 @@ pub fn project_signatures(
     out
 }
 
+/// The problems the first pass records in the first of `files`, one per
+/// line as `start..end message`, in the order they are found. The compiler
+/// written in Dovy prints the same (`dovyc problems`).
+pub fn problems(files: &[Parse]) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let cx = collect::collect_with(&all, &layout, TyTable::default());
+    let mut out = String::new();
+    for d in cx.diags.iter().filter(|d| d.file == 0) {
+        let _ = writeln!(out, "{}..{} {}", u32::from(d.range.start()), u32::from(d.range.end()), d.message);
+    }
+    out
+}
+
 /// Where each file of a check belongs: its package, and its project.
 pub(crate) struct Layout<'a> {
     pub packages: &'a [&'a str],

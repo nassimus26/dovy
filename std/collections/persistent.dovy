@@ -19,7 +19,13 @@ shared class VectorNode<T>(internal kids: List<VectorNode<T>>, internal items: L
 /// A list as a 32-way tree of its elements with the last up to 32 kept
 /// apart, so that adding at the end is O(1) amortized and reading,
 /// changing and removing at the end are O(log32 n).
-pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? = null, tail: List<T> = []) : MutableIndexed<T> {
+pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? = null, tail: List<T> = []) : MutableIndexed<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        add(element)
+    }
+
     /// A list of the elements of `list`.
     pub static fun of(list: List<T>): PersistentList<T> {
         var p = PersistentList<T>()
@@ -260,7 +266,13 @@ shared class HashNode<K, V>(
 /// A hash map as a compressed hash array mapped trie: lookups, puts and
 /// removals cost O(log32 n) and share all but one path with the version
 /// before. Iteration order is unspecified.
-pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []), size: Int = 0) : MutableKeyed<K, V> {
+pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []), size: Int = 0) : MutableKeyed<K, V>, Buildable<(K, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
+
     /// Built from the elements of the list, in order.
     pub static fun of(entries: List<(K, V)>): PersistentMap<K, V> {
         var m = PersistentMap<K, V>()
@@ -455,7 +467,13 @@ pub value PersistentMap<K: Hash, V>(root: HashNode<K, V> = HashNode(0, 0, [], []
 fun below(map: Int, bit: Int): Int = onesIn(u64(map & (bit - 1)))
 
 /// A hash set sharing structure between versions, as `PersistentMap`.
-pub value PersistentSet<T: Hash>(map: PersistentMap<T, Bool> = PersistentMap()) : MutableDistinct<T> {
+pub value PersistentSet<T: Hash>(map: PersistentMap<T, Bool> = PersistentMap()) : MutableDistinct<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        _ = add(element)
+    }
+
     /// Built from the elements of the list, in order.
     pub static fun of(list: List<T>): PersistentSet<T> {
         var s = PersistentSet<T>()

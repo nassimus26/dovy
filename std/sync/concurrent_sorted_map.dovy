@@ -3,10 +3,23 @@
 
 import collections.{ListCursor, SortedMap}
 
-/// A sorted map for many fibers, ordered by the key type's `Ord`, with
-/// the navigation of `SortedMap`: a lock-free skip list (`skip_list.dovy`),
-/// so every operation is lock-free and reads write nothing.
-pub shared class ConcurrentSortedMap<K, V>() : MutableSortedKeyed<K, V>, ConcurrentKeyed<K, V> {
+/// A sorted map for many fibers, ordered by the key type's `Ord` or by
+/// `order` (`by(key)` orders by a key of each key), with the navigation of
+/// `SortedMap`: a lock-free skip list (`skip_list.dovy`), so every
+/// operation is lock-free and reads write nothing. `order` must be a total
+/// order that does not change, and is called from many threads at once.
+pub shared class ConcurrentSortedMap<K, V>(order: (shared (K, K) -> Int)? = null) : MutableSortedKeyed<K, V>, ConcurrentKeyed<K, V>, Buildable<(K, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
+
+    /// A map ordered by `key` of each key; keys with equal `key`s are one
+    /// key.
+    pub static fun by<P>(key: shared (K) -> P): ConcurrentSortedMap<K, V> =
+        ConcurrentSortedMap(order = { a, b -> __compare(key(a), key(b)) })
+
     /// Built from a literal too (chapter 28.3): `let x: ConcurrentSortedMap<String, Int> = ["a": 1]`.
     pub static fun of(entries: List<(K, V)>): ConcurrentSortedMap<K, V> {
         let out = ConcurrentSortedMap<K, V>()
@@ -101,20 +114,20 @@ pub shared class ConcurrentSortedMap<K, V>() : MutableSortedKeyed<K, V>, Concurr
     /// The entries as a plain sorted map; each entry present for the whole
     /// call is in it.
     pub fun snapshot(): SortedMap<K, V> {
-        var out = SortedMap<K, V>()
+        var out = SortedMap<K, V>(order = natural())
         for (k, v) in list.entries() {
             out[k] = v
         }
         return out
     }
 
-    /// The entries with keys from `start` up to, not including, `end`.
+    /// The entries with keys from `start` up to, not including, `end`, in
+    /// O(log n + k) for the k entries returned; each entry present for
+    /// the whole call is in it.
     pub fun range(start: K, end: K): SortedMap<K, V> {
-        var out = SortedMap<K, V>()
-        for (k, v) in list.entries() {
-            if __compare(k, start) >= 0 and __compare(k, end) < 0 {
-                out[k] = v
-            }
+        var out = SortedMap<K, V>(order = natural())
+        for (k, v) in list.entriesBetween(natural(), start, end) {
+            out[k] = v
         }
         return out
     }
@@ -128,5 +141,9 @@ pub shared class ConcurrentSortedMap<K, V>() : MutableSortedKeyed<K, V>, Concurr
     /// The contents as text.
     pub fun show(): String = snapshot().show()
 
-    fun natural(): (K, K) -> Int = { a, b -> __compare(a, b) }
+    // The order: the one given, or the keys' own.
+    fun natural(): (K, K) -> Int {
+        let given = order ?? return { a, b -> __compare(a, b) }
+        return { a, b -> given(a, b) }
+    }
 }

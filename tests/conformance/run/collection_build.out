@@ -1,0 +1,33 @@
+[pear, fig, apple, fig, kiwi]
+[pear, fig, apple, kiwi]
+[apple, fig, kiwi, pear]
+2
+[apple: 1, fig: 2, kiwi: 1, pear: 1]
+[pear, fig, apple, fig, kiwi]
+4
+[pear, fig, apple, fig, kiwi]
+[a, b, c]
+[2, 2, 3, 1, 2]
+1 2
+[b: 3, a: 1]
+[a: 1, b: 3]
+3
+[b: [2, 3], a: [1]]
+two
+[b: 3]
+1
+[[1, 6), [10, 12)]
+2
+bun
+[7, 9, 8]
+[1, 3]
+Ok([1, 2])
+3
+2
+2
+7
+[a, a, b] 3 2 [(a, 2), (b, 1)]
+3
+[1, 4, 9, 16]
+[1, 4, 9, 16]
+9

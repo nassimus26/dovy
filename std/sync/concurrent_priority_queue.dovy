@@ -4,8 +4,19 @@
 import collections.{ListCursor}
 
 /// A priority queue for many fibers, smallest first by the element type's
-/// `Ord`.
-pub shared class ConcurrentPriorityQueue<T>() : Queue<T> {
+/// `Ord` or by `priority` (`by(key)` orders by a key of each element);
+/// equal elements leave in the order they came.
+pub shared class ConcurrentPriorityQueue<T>(priority: (shared (T, T) -> Int)? = null) : Queue<T>, Buildable<T> {
+    /// Adds `element` as `push` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: T) {
+        push(element)
+    }
+
+    /// A queue ordered by `key` of each element, smallest first.
+    pub static fun by<P>(key: shared (T) -> P): ConcurrentPriorityQueue<T> =
+        ConcurrentPriorityQueue(priority = { a, b -> __compare(key(a), key(b)) })
+
     /// Built from a literal too (chapter 28.3): `let x: ConcurrentPriorityQueue<Int> = [3, 1]`.
     pub static fun of(elements: List<T>): ConcurrentPriorityQueue<T> {
         let out = ConcurrentPriorityQueue<T>()
@@ -55,8 +66,14 @@ pub shared class ConcurrentPriorityQueue<T>() : Queue<T> {
     /// The elements, first to last.
     pub fun snapshot(): List<T> = list.entries().map { it.0.0 }
 
-    fun order(): ((T, Int), (T, Int)) -> Int = { a, b ->
-        let c = __compare(a.0, b.0)
-        if c != 0 { c } else { __compare(a.1, b.1) }
+    fun order(): ((T, Int), (T, Int)) -> Int {
+        let given = priority ?? return { a, b ->
+            let c = __compare(a.0, b.0)
+            if c != 0 { c } else { __compare(a.1, b.1) }
+        }
+        return { a, b ->
+            let c = given(a.0, b.0)
+            if c != 0 { c } else { __compare(a.1, b.1) }
+        }
     }
 }

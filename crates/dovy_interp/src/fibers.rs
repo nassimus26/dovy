@@ -262,12 +262,17 @@ impl Machine<'_> {
             }
             Some(Park::Condition(obj)) => {
                 // Back to waiting for the lock: it fails once it holds it.
+                // A fiber that a change already moved to the lock's queue,
+                // or that holds the lock, is there already: queueing it
+                // twice would hand it the lock a second time later.
                 self.sched.fibers[f].parked = Some(Park::Lock);
                 let m = self.sched.monitors.entry(obj).or_default();
-                m.waiting.retain(|&w| w != f);
-                m.queue.push_back(f);
-                if m.owner.is_none() {
-                    self.hand_over(obj);
+                if m.waiting.contains(&f) {
+                    m.waiting.retain(|&w| w != f);
+                    m.queue.push_back(f);
+                    if m.owner.is_none() {
+                        self.hand_over(obj);
+                    }
                 }
             }
         }
