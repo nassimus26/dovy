@@ -115,7 +115,7 @@ print(saved)              // [write, test]</code></pre></div>
 <div class="table"><table>
 <tr><th>Place</th><th>What is there</th><th>How to use it</th></tr>
 <tr><td>The prelude</td><td><code>List</code>, <code>Map</code>, <code>Set</code>, <code>Array</code>, and the collection traits of section 3</td><td>Nothing to import</td></tr>
-<tr><td>The <code>collections</code> package (<code>std/collections/</code>)</td><td>Every other plain collection: <code>Deque</code>, <code>PriorityQueue</code>, <code>SortedMap</code>, <code>SortedSet</code>, <code>BitSet</code>, <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityMap</code>, <code>IdentitySet</code>, <code>WeakMap</code>, <code>BiMap</code>, <code>MultiMap</code>, <code>MultiSet</code>, <code>Table</code>, <code>RangeMap</code>, <code>RangeSet</code>, <code>RecencyMap</code>, <code>Cache</code>, <code>Trie</code>, <code>SmallList</code>, the persistent collections and the sketches</td><td><code>import collections.{Deque, SortedMap}</code></td></tr>
+<tr><td>The <code>collections</code> package (<code>std/collections/</code>)</td><td>Every other plain collection: <code>Deque</code>, <code>LinkedList</code>, <code>PriorityQueue</code>, <code>SortedMap</code>, <code>SortedSet</code>, <code>BitSet</code>, <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityMap</code>, <code>IdentitySet</code>, <code>WeakMap</code>, <code>BiMap</code>, <code>MultiMap</code>, <code>MultiSet</code>, <code>Table</code>, <code>RangeMap</code>, <code>RangeSet</code>, <code>RecencyMap</code>, <code>Cache</code>, <code>Trie</code>, <code>SmallList</code>, the persistent collections and the sketches</td><td><code>import collections.{Deque, SortedMap}</code></td></tr>
 <tr><td>The <code>sync</code> package (<code>std/sync/</code>)</td><td>The thread-safe collections: <code>ConcurrentMap</code>, <code>ConcurrentSet</code>, <code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code>, <code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code>, <code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentDeque</code>, <code>WorkStealingDeque</code>, <code>ConcurrentPriorityQueue</code>, and the atomics</td><td><code>import sync.{ConcurrentMap}</code></td></tr>
 </table></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import collections.{Deque, SortedMap}
@@ -155,7 +155,9 @@ let sessions = ConcurrentMap&lt;String, Int&gt;()   // thread-safe: shared, chan
                                          first, last, addFirst, addLast,
                                          removeFirst, removeLast
 
-    Every MUTABLE trait also extends MutableCollection&lt;T&gt; (clear).</code></pre></div>
+    Every MUTABLE trait also extends MutableCollection&lt;T&gt; (clear).
+
+Buildable&lt;T&gt;                         include(x)        beside the tree: what collect(into = ...) fills</code></pre></div>
 <p>How to read it:</p>
 <ul>
 <li><strong>An arrow <code>──▶</code> means "extends".</strong> <code>MutableIndexed&lt;T&gt;</code> has every member of <code>Indexed&lt;T&gt;</code> plus its own, so a function that asks for <code>Indexed&lt;T&gt;</code> accepts a mutable list too. Going down the tree also extends: a <code>SortedKeyed</code> is a <code>Keyed</code>, a <code>Collection</code> and an <code>Iterable</code>.</li>
@@ -174,8 +176,10 @@ let sessions = ConcurrentMap&lt;String, Int&gt;()   // thread-safe: shared, chan
 <tr><td><code>MutableSortedKeyed</code></td><td><code>SortedMap</code></td><td><code>ConcurrentSortedMap</code> (also <code>ConcurrentKeyed</code>)</td></tr>
 <tr><td><code>ConcurrentKeyed</code></td><td><code>ConcurrentMap</code>, <code>ConcurrentSortedMap</code></td></tr>
 <tr><td><code>Queue</code></td><td><code>PriorityQueue</code></td><td><code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentPriorityQueue</code></td></tr>
-<tr><td><code>DoubleEnded</code></td><td><code>Deque</code></td><td><code>ConcurrentDeque</code></td></tr>
+<tr><td><code>DoubleEnded</code></td><td><code>Deque</code>, <code>LinkedList</code></td><td><code>ConcurrentDeque</code></td></tr>
 <tr><td><code>MutableCollection</code> of entries</td><td><code>MultiMap</code>, <code>Table</code>, <code>RangeSet</code>, <code>RangeMap</code>, <code>SortedMultiMap</code>, <code>RecencyMap</code></td><td></td></tr>
+<tr><td><code>MutableCollection</code> of elements, repeats included</td><td><code>MultiSet</code>, <code>SortedMultiSet</code></td><td></td></tr>
+<tr><td><code>Buildable</code></td><td>Every collection above, and <code>Cache</code></td><td>Every collection above, and <code>WorkStealingDeque</code></td></tr>
 </table></div>
 <h3 id="no-optional-operations">No optional operations</h3>
 <p>Every member of a trait works on every type that implements it. Nothing throws "unsupported operation" at run time: a type that cannot do something does not implement the trait that has it, and the compiler says so.</p>
@@ -184,6 +188,15 @@ let sessions = ConcurrentMap&lt;String, Int&gt;()   // thread-safe: shared, chan
 <li><code>RecencyMap.get</code> moves the entry it reads to the newest end, so <code>get</code> changes the map. It is therefore not <code>Keyed</code>, whose <code>get</code> is a read; it has <code>peek</code> for that.</li>
 <li>A <code>Set</code> has no index, so passing one where an <code>Indexed</code> is expected is a compile error, not a crash.</li>
 </ul>
+<h3 id="building-a-collection-buildable-and-collect">Building a collection: <code>Buildable</code> and <code>collect</code></h3>
+<p><code>Buildable&lt;T&gt;</code> has one member, <code>include(x)</code>, which adds the way the collection adds: at the end of a list, once to a set, as an entry of a map (a later value for a key wins), by priority to a queue. <code>collect(into = ...)</code> fills any <code>Buildable</code> from a list, a set, a map or a sequence:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import collections.{MultiSet, SortedMap, SortedSet}
+
+let words = ["pear", "fig", "apple", "fig"]
+let sorted = words.collect(into = SortedSet&lt;String&gt;())     // [apple, fig, pear]
+let counts = words.collect(into = MultiSet&lt;String&gt;())      // counts.countOf("fig") == 2
+let byName = [("b", 2), ("a", 1)].collect(into = SortedMap&lt;String, Int&gt;())</code></pre></div>
+<p>The target may already hold elements; they stay. A thread-safe target is a shared object, so the one passed in is the one filled. On a sequence that can fail, <code>collect</code> returns a <code>Result</code>. Each collection is built from its own element shape: pairs for maps, <code>(start, end)</code> for a <code>RangeSet</code>, <code>(row, column, value)</code> for a <code>Table</code>.</p>
 <h3 id="writing-functions-over-collections">Writing functions over collections</h3>
 <p>Take the weakest trait that does the job, as a type parameter:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// Reads only: accepts a list, a set, a deque, a range, a ConcurrentSet...
@@ -212,6 +225,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td>A fixed, small number of elements inline</td><td><code>Array&lt;T, N&gt;</code></td><td>No heap allocation at all</td></tr>
 <tr><td>A list that is usually small</td><td><code>SmallList&lt;T, N&gt;</code></td><td>Inline up to <code>N</code>, then a heap list</td></tr>
 <tr><td>A queue, a stack, or both ends</td><td><code>Deque&lt;T&gt;</code></td><td>O(1) at both ends</td></tr>
+<tr><td>Removing or moving elements in the middle, by handle (LRU order, schedulers)</td><td><code>LinkedList&lt;T&gt;</code></td><td>O(1) through the <code>Link</code> each addition returns</td></tr>
 <tr><td>The smallest (or largest) element next</td><td><code>PriorityQueue&lt;T&gt;</code></td><td>Binary heap: O(log n) push and pop</td></tr>
 <tr><td>Membership tests</td><td><code>Set&lt;T&gt;</code></td><td>O(1) average, keeps insertion order</td></tr>
 <tr><td>Small integers or enum values as a set</td><td><code>BitSet</code>, <code>EnumSet&lt;E&gt;</code></td><td>One bit per element, set operations with SIMD</td></tr>
@@ -221,6 +235,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td>An LRU cache</td><td><code>RecencyMap(capacity = n)</code> or <code>Cache(maxBytes = ...)</code></td><td>Evicts the least recently used</td></tr>
 <tr><td>Many versions that each change a little</td><td><code>PersistentList</code>, <code>PersistentMap</code>, <code>PersistentSet</code></td><td>Each version shares almost all of its structure</td></tr>
 <tr><td>Several values per key</td><td><code>MultiMap&lt;K, V&gt;</code></td><td>Empty lists removed for you</td></tr>
+<tr><td>Counting occurrences</td><td><code>MultiSet&lt;T&gt;</code></td><td><code>countOf(x)</code>, <code>mostCommon(n)</code></td></tr>
 <tr><td>Strings by prefix</td><td><code>Trie&lt;V&gt;</code></td><td><code>withPrefix(p)</code> in O(p + k)</td></tr>
 <tr><td>Many fibers changing one collection</td><td>See section 6</td><td></td></tr>
 </table></div>
@@ -269,6 +284,8 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <h2 id="7-what-changed-in-the-reorganization">7. What changed in the reorganization</h2>
 <p>The collections were reorganized in December 2026 around the trait tree above. What it means for existing code:</p>
 <ul>
+<li><strong><code>Buildable</code>, <code>collect(into = ...)</code> and <code>LinkedList</code> are new.</strong> See above.</li>
+<li><strong><code>MultiSet</code> and <code>SortedMultiSet</code> count repeats as elements.</strong> <code>count</code> is now the total (it was <code>size</code>), <code>for x in bag</code> gives each element as many times as it is there, and counting one element is <code>countOf(x)</code> (it was <code>count(x)</code>). Loops over <code>(element, count)</code> pairs use <code>bag.entries</code>.</li>
 <li><strong>No collection type was renamed or moved between packages.</strong> <code>List</code>, <code>Map</code> and <code>Set</code> are still in the prelude, the others still come from <code>collections</code> and <code>sync</code>, and every <code>import</code> keeps working.</li>
 <li><strong>The traits are new.</strong> Before, a function that wanted "any list" had to take a <code>List&lt;T&gt;</code>. It still can, but it can now take <code>Indexed&lt;T&gt;</code> (or <code>Iterable&lt;T&gt;</code>) and accept every list-like collection, plain or thread-safe. Change parameters to the weakest trait as you touch the code; nothing forces it.</li>
 <li><strong><code>std/sync/collections.dovy</code> was split</strong> into one file per thread-safe collection. Programs import <code>sync.{...}</code> and are not affected; only links into the source change.</li>
@@ -299,6 +316,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td><code>TreeMap</code></td><td><code>SortedMap</code> (<code>collections</code>)</td></tr>
 <tr><td><code>TreeSet</code></td><td><code>SortedSet</code> (<code>collections</code>)</td></tr>
 <tr><td><code>ArrayDeque</code>, <code>Stack</code>, <code>LinkedList</code> used as a queue</td><td><code>Deque</code> (<code>collections</code>)</td></tr>
+<tr><td><code>LinkedList</code> with <code>ListIterator.remove</code>/<code>add</code> in the middle</td><td><code>LinkedList</code> (<code>collections</code>), with <code>Link</code>s</td></tr>
 <tr><td><code>PriorityQueue</code></td><td><code>PriorityQueue</code> (<code>collections</code>)</td></tr>
 <tr><td><code>EnumMap</code>, <code>EnumSet</code>, <code>BitSet</code>, <code>IdentityHashMap</code>, <code>WeakHashMap</code></td><td><code>EnumMap</code>, <code>EnumSet</code>, <code>BitSet</code>, <code>IdentityMap</code>, <code>WeakMap</code> (<code>collections</code>)</td></tr>
 <tr><td><code>ConcurrentHashMap</code></td><td><code>ConcurrentMap</code> (<code>sync</code>)</td></tr>
@@ -313,6 +331,8 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td><code>Collections.unmodifiableList(xs)</code></td><td><code>let</code>, or a function taking <code>Indexed&lt;T&gt;</code></td></tr>
 <tr><td><code>UnsupportedOperationException</code></td><td>A compile error: the type lacks the trait</td></tr>
 <tr><td><code>list.stream().collect(...)</code></td><td><code>list.map { ... }.filter { ... }</code>, fused into one loop</td></tr>
+<tr><td><code>stream.collect(Collectors.toCollection(TreeSet::new))</code></td><td><code>xs.collect(into = SortedSet())</code></td></tr>
+<tr><td>Guava <code>Multiset.count(e)</code></td><td><code>MultiSet.countOf(e)</code></td></tr>
 </table></div>
 <h2 id="9-coming-from-python-kotlin-or-rust">9. Coming from Python, Kotlin or Rust</h2>
 <div class="table"><table>
@@ -324,7 +344,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td><code>collections.deque</code></td><td><code>ArrayDeque</code></td><td><code>VecDeque</code></td><td><code>Deque</code></td></tr>
 <tr><td><code>heapq</code></td><td><code>PriorityQueue</code> (Java)</td><td><code>BinaryHeap</code></td><td><code>PriorityQueue</code></td></tr>
 <tr><td><code>sortedcontainers.SortedDict</code></td><td><code>TreeMap</code> (Java)</td><td><code>BTreeMap</code></td><td><code>SortedMap</code></td></tr>
-<tr><td><code>collections.Counter</code></td><td></td><td><code>MultiSet</code></td></tr>
+<tr><td><code>collections.Counter</code></td><td></td><td><code>MultiSet</code> (<code>countOf</code>, <code>mostCommon</code>)</td></tr>
 <tr><td><code>functools.lru_cache</code> storage</td><td><code>LinkedHashMap</code> with eviction</td><td><code>lru::LruCache</code></td><td><code>RecencyMap</code>, <code>Cache</code></td></tr>
 <tr><td><code>typing.Iterable[T]</code></td><td><code>Iterable&lt;T&gt;</code></td><td><code>impl IntoIterator&lt;Item = T&gt;</code></td><td><code>Iterable&lt;T&gt;</code></td></tr>
 </table></div>

@@ -15,7 +15,13 @@ pub value SmallList<T, N: Int>(
     size: Int = 0,
     // Every element while there are more than `N`; empty otherwise.
     spill: List<T> = [],
-) : MutableIndexed<T> {
+) : MutableIndexed<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        add(element)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: SmallList<Int, 4> = [1, 2]`.
     pub static fun of(elements: List<T>): SmallList<T, N> = smallListOf<T, N>(elements)
 

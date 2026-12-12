@@ -10,7 +10,13 @@
 /// the rest in order. When one end runs out, the elements are split in
 /// half between the two, which keeps every operation at both ends
 /// amortized O(1) and never keeps a removed element alive.
-pub value Deque<T>(front: List<T> = [], back: List<T> = []) : MutableIndexed<T>, DoubleEnded<T> {
+pub value Deque<T>(front: List<T> = [], back: List<T> = []) : MutableIndexed<T>, DoubleEnded<T>, Buildable<T> {
+    /// Adds `element` as `addLast` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        addLast(element)
+    }
+
     /// A deque of the elements of `list`, in order.
     pub static fun of(list: List<T>): Deque<T> = Deque(List(), list)
 

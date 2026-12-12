@@ -22,7 +22,13 @@ pub value RecencyMap<K: Hash, V>(
     next: List<Int> = [],
     oldest: Int = -1,
     newest: Int = -1,
-) : MutableCollection<(K, V)> {
+) : MutableCollection<(K, V)>, Buildable<(K, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: RecencyMap<String, Int> = ["a": 1]`.
     /// The first entry is the least recently used; the map has no bound.
     pub static fun of(entries: List<(K, V)>): RecencyMap<K, V> {

@@ -9,7 +9,13 @@
 
 /// A set of keys made of ranges. Ranges that overlap or touch are merged
 /// when added, and removing a range splits the one around it.
-pub value RangeSet<K>(map: SortedMap<K, K> = SortedMap()) : MutableCollection<(K, K)> {
+pub value RangeSet<K>(map: SortedMap<K, K> = SortedMap()) : MutableCollection<(K, K)>, Buildable<(K, K)> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, K)) {
+        add(element.0, element.1)
+    }
+
     /// A set of the ranges of `ranges`, each `(start, end)`.
     pub static fun of(ranges: List<(K, K)>): RangeSet<K> {
         var s = RangeSet<K>()
@@ -157,7 +163,13 @@ pub value RangeSet<K>(map: SortedMap<K, K> = SortedMap()) : MutableCollection<(K
 
 /// A map from disjoint ranges of keys to values. Putting a range replaces
 /// whatever the map held for its keys, splitting the ranges it cuts.
-pub value RangeMap<K, V>(map: SortedMap<K, (K, V)> = SortedMap()) : MutableCollection<(K, K, V)> {
+pub value RangeMap<K, V>(map: SortedMap<K, (K, V)> = SortedMap()) : MutableCollection<(K, K, V)>, Buildable<(K, K, V)> {
+    /// Adds `element` as `put` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, K, V)) {
+        put(element.0, element.1, element.2)
+    }
+
     /// The number of disjoint ranges.
     pub get count: Int = map.count
 

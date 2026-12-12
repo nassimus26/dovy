@@ -111,7 +111,7 @@ false 2
 
 ## Sorted maps and sets, and the priority queue
 
-`ConcurrentSortedMap<K, V>` and `ConcurrentSortedSet<T>` are lock-free skip lists, in key order, with the navigation of `SortedMap`: `first`, `last`, `floor`, `ceiling`, `lower`, `higher`, `pollFirst`, `pollLast` and `range(start, end)` (start included, end excluded). `ConcurrentPriorityQueue<T>` is built on the same skip list, ordered by the element type's `Ord`, smallest first, and equal elements leave in the order they came.
+`ConcurrentSortedMap<K, V>` and `ConcurrentSortedSet<T>` are lock-free skip lists, in key order, with the navigation of `SortedMap`: `first`, `last`, `floor`, `ceiling`, `lower`, `higher`, `pollFirst`, `pollLast` and `range(start, end)` (start included, end excluded), which costs O(log n + k) for the k entries it returns. `ConcurrentPriorityQueue<T>` is built on the same skip list, smallest first, and equal elements leave in the order they came. All three use the element type's `Ord` unless given another order: `ConcurrentSortedMap<Int, V>(order = { a, b -> b - a })`, `ConcurrentPriorityQueue<T>(priority = ...)`, or `by(key)`, as in `ConcurrentSortedSet<String>.by { it.lower() }`. The order is a shared function, called from many threads at once, and must not change.
 
 ```kotlin dovy
 import sync.{ConcurrentSortedMap, ConcurrentPriorityQueue, CopyOnWriteList, ConcurrentDeque}
