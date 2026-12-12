@@ -123,8 +123,16 @@ internal value Launch(task: String, nodes: List<Node>, args: List<List<Bytes>>, 
 internal value PartInput(inline: List<Bytes>, fetch: List<BucketAt>, merge: List<StageRef>, read: Int, chunk: Int)
 
 // A bucket kept on a node; with a `slot`, `node` is the caller of the job,
-// which tells which node keeps it once that node made it.
-internal value BucketAt(node: Node, key: String, slot: String, chunked: Bool)
+// which tells which node keeps it once that node made it. With `pushed`,
+// its chunks are sent to the node of the task that needs them as they are
+// made, so that task reads them where it runs.
+internal value BucketAt(node: Node, key: String, slot: String, chunked: Bool, pushed: Bool = false)
+
+// Where the chunks of the buckets of a job's phases go: for each task of
+// each launch, its arguments (a chunked partition's with the node of each
+// bucket's taker added), whether it takes pushed chunks, and, for a
+// chunked partition, the nodes its buckets go to.
+internal value PushPlan(args: List<List<List<Bytes>>>, takes: List<List<Bool>>, targets: List<List<List<Node>>>)
 
 // A distributed collection: partitions of encoded elements, and the steps
 // they go through when a job runs. Each operator gives a new one; nothing
@@ -944,6 +952,11 @@ fun runLaunches<T>(d: Distributed<T>, launches: List<Launch>, used: JobNodes): R
     let all = launches
     let ls = which
     let at = index
+    let planned = pushPlan(launches)
+    let plan = match planned {
+        Ok(x) -> x
+        Err(e) -> return Err(JobError(JobErrorKind.Incompatible, e))
+    }
     let results = order.parMap { k ->
         let launch = all[ls[k]]
         let i = at[k]
@@ -951,9 +964,10 @@ fun runLaunches<T>(d: Distributed<T>, launches: List<Launch>, used: JobNodes): R
         if launch.early {
             directory.put(slot, launch.nodes[i])
         }
-        let r = runPartition(on, launch.nodes[i], checked, launch.task, launch.args[i], pure and not launch.pinned, i, used)
+        let takes = plan.takes[ls[k]][i]
+        let r = runPartition(on, launch.nodes[i], checked, launch.task, plan.args[ls[k]][i], pure and not launch.pinned and not takes, i, used)
         if launch.early {
-            stopChunks(on, launch.nodes[i], slot, r)
+            stopChunks(on, launch.nodes[i], slot, r, plan.targets[ls[k]][i])
         } else if launch.slots != "" {
             announce(slot, r)
         }
@@ -967,6 +981,90 @@ fun runLaunches<T>(d: Distributed<T>, launches: List<Launch>, used: JobNodes): R
         outs[which[k]].add(results[k]?)
     }
     return Ok(outs)
+}
+
+// Plans the pushing of chunks for launches run together: each chunked
+// bucket whose taker is among them goes straight to the taker's node.
+// A taker of pushed chunks is not moved to another node when its node is
+// lost (its chunks were sent there): the job runs again instead.
+fun pushPlan(launches: List<Launch>): Result<PushPlan, String> {
+    // The node of the task that takes each chunked bucket, by bucket key.
+    var takers: Map<String, Node> = [:]
+    var inputs: List<List<PartInput>> = []
+    for l in launches {
+        var these: List<PartInput> = []
+        for i in 0..<l.args.count {
+            let input = decodeArg<PartInput>(l.args[i][0])?
+            for b in input.fetch {
+                if b.chunked {
+                    takers[b.key] = l.nodes[i]
+                }
+            }
+            these.add(input)
+        }
+        inputs.add(these)
+    }
+    var args: List<List<List<Bytes>>> = []
+    var takes: List<List<Bool>> = []
+    var targets: List<List<List<Node>>> = []
+    // Which chunked partitions push, by slot.
+    var pushing: Map<String, Bool> = [:]
+    for l in launches {
+        var la: List<List<Bytes>> = []
+        var lt: List<List<Node>> = []
+        for i in 0..<l.args.count {
+            var a = l.args[i]
+            var to: List<Node> = []
+            if l.early and l.task == "__shuffleMap" and a.count == 6 {
+                let count = decodeArg<Int>(a[4])?
+                let slot = "${l.slots}/$i"
+                for j in 0..<count {
+                    let node = takers["$slot/$j"] ?? break
+                    to.add(node)
+                }
+                if to.count == count {
+                    a.add(encodeArg(to))
+                    pushing[slot] = true
+                } else {
+                    to = []
+                }
+            }
+            la.add(a)
+            lt.add(to)
+        }
+        args.add(la)
+        targets.add(lt)
+    }
+    // The takers read pushed buckets where they run.
+    for l in 0..<launches.count {
+        var lk: List<Bool> = []
+        for i in 0..<launches[l].args.count {
+            let input = inputs[l][i]
+            var fetch: List<BucketAt> = []
+            var any = false
+            for b in input.fetch {
+                if b.chunked and pushing[b.slot] != null {
+                    fetch.add(BucketAt(b.node, b.key, b.slot, true, true))
+                    any = true
+                } else {
+                    fetch.add(b)
+                }
+            }
+            if any {
+                args[l][i] = replaceFirst(args[l][i], encodeArg(PartInput(input.inline, fetch, input.merge, input.read, input.chunk)))
+            }
+            lk.add(any)
+        }
+        takes.add(lk)
+    }
+    return Ok(PushPlan(args, takes, targets))
+}
+
+// `items` with its first one replaced.
+fun replaceFirst(items: List<Bytes>, first: Bytes): List<Bytes> {
+    var out = [first]
+    out.addAll(items.drop(1))
+    return out
 }
 
 // Tells the tasks waiting for a partition's buckets where they are, or
@@ -984,14 +1082,33 @@ fun announce(slot: String, r: Result<Bytes, JobError>) {
 // Tells the node of a chunked partition that failed before it bucketed
 // all its chunks, so the tasks fetching them stop waiting; a node that is
 // gone has told them already.
-fun stopChunks(on: Cluster, node: Node, slot: String, r: Result<Bytes, JobError>) {
+fun stopChunks(on: Cluster, node: Node, slot: String, r: Result<Bytes, JobError>, targets: List<Node>) {
     match r {
         Ok(_) -> {}
         Err(e) -> {
             let why = if e.kind == JobErrorKind.Lost { "lost: ${e.message}" } else { "an earlier phase failed: ${e.message}" }
-            _ = timeout(Duration(200000000)) { sendTask(on, node, "__chunkFail", [encodeArg(slot), encodeArg(why)]) }
+            if targets.isEmpty {
+                _ = timeout(Duration(200000000)) { sendTask(on, node, "__chunkFail", [encodeArg(slot), encodeArg(why)]) }
+            } else {
+                // The nodes its chunks were pushed to.
+                let args = [encodeArg(slot), encodeArg(why), encodeArg(true)]
+                _ = distinctNodes(targets).parMap { n -> timeout(Duration(200000000)) { sendTask(on, n, "__chunkFail", args) } }
+            }
         }
     }
+}
+
+// Each node once, in first-seen order.
+fun distinctNodes(nodes: List<Node>): List<Node> {
+    var out: List<Node> = []
+    for n in nodes {
+        let id = n.id
+        let seen = out.any { it.id == id }
+        if not seen {
+            out.add(n)
+        }
+    }
+    return out
 }
 
 // Where the buckets of the partitions of running jobs are, on the caller
@@ -1220,6 +1337,21 @@ fun partitionOf(input: PartInput): Result<Bytes, String> {
 // A bucket, from this node or the node that keeps it, asking the job's
 // caller first which node that is when the bucket was not made yet.
 fun fetchBucket(me: Cluster, at: BucketAt): Result<Bytes, String> {
+    if at.pushed {
+        // Its chunks, pushed to this node as they are made, joined.
+        var chunks: List<Bytes> = []
+        while true {
+            let next = chunkStore.take(pushedId(me), at.slot, at.key, chunks.count)?
+            if next.isEmpty {
+                break
+            }
+            chunks.add(next[0])
+        }
+        if chunks.isEmpty {
+            return Err("lost: no chunks for ${at.key}")
+        }
+        return Ok(joinLists(chunks))
+    }
     var node = at.node
     if at.slot != "" {
         node = locate(me, at.node, at.slot)?
@@ -1303,7 +1435,10 @@ const CHUNKS_AHEAD: Int = 4
 // The chunked map side: each chunk through the stages and bucketed, its
 // buckets kept as they are made; the tasks fetching them are told of a
 // failure.
-fun mapChunks(me: Cluster, input: PartInput, stages: List<StageRef>, key: String, bucket: StageRef, countArg: Bytes, count: Int): Result<Bytes, String> {
+fun mapChunks(me: Cluster, input: PartInput, stages: List<StageRef>, key: String, bucket: StageRef, countArg: Bytes, count: Int, to: List<Node>): Result<Bytes, String> {
+    if not to.isEmpty {
+        return pushChunks(me, input, stages, key, bucket, countArg, count, to)
+    }
     let mapKey = "${me.node.id}|$key"
     let made = bucketChunks(me, input, stages, key, bucket, countArg, count)
     match made {
@@ -1330,18 +1465,113 @@ fun bucketChunks(me: Cluster, input: PartInput, stages: List<StageRef>, key: Str
     return Ok(c)
 }
 
+// The key under which a node keeps the chunks pushed to it, apart from
+// the ones it makes (the nodes of a simulation share one store).
+fun pushedId(me: Cluster): String = "${me.node.id}<"
+
+// The pushed map side: each chunk through the stages and bucketed, each
+// bucket sent to the node of the task that takes it, which holds the send
+// while that task is more than `CHUNKS_AHEAD` chunks behind; the takers
+// are told when the partition ends or fails.
+fun pushChunks(me: Cluster, input: PartInput, stages: List<StageRef>, key: String, bucket: StageRef, countArg: Bytes, count: Int, to: List<Node>): Result<Bytes, String> {
+    let nodes = distinctNodes(to)
+    let made = pushAll(me, input, stages, key, bucket, countArg, count, to, nodes)
+    match made {
+        Ok(n) -> {
+            for node in nodes {
+                let sent = deliver(me, node, "__chunkEnd", [encodeArg(key), encodeArg(n)])
+                if sent.isErr() {
+                    return Err("lost: ${node} took no end of $key")
+                }
+            }
+        }
+        Err(e) -> {
+            let why = if e.startsWith("lost: ") { e } else { "an earlier phase failed: $e" }
+            let args = [encodeArg(key), encodeArg(why), encodeArg(true)]
+            _ = nodes.parMap { n -> timeout(Duration(200000000)) { deliver(me, n, "__chunkFail", args) } }
+        }
+    }
+    _ = made?
+    return Ok(encodeArg<List<Bytes>>([]))
+}
+
+fun pushAll(me: Cluster, input: PartInput, stages: List<StageRef>, key: String, bucket: StageRef, countArg: Bytes, count: Int, to: List<Node>, nodes: List<Node>): Result<Int, String> {
+    var c = 0
+    for chunk in chunksOf(input)? {
+        let data = throughStages(chunk, stages)?
+        var a = bucket.args
+        a.add(data)
+        a.add(countArg)
+        let split = decodeArg<List<Bytes>>(runTask(bucket.task, a)?)?
+        // Each node's buckets of this chunk at once.
+        let at = c
+        let sent = nodes.parMap { node ->
+            var js: List<Int> = []
+            var datas: List<Bytes> = []
+            for j in 0..<count {
+                if to[j].id == node.id {
+                    js.add(j)
+                    datas.add(split[j])
+                }
+            }
+            deliver(me, node, "__chunkPush", [encodeArg(key), encodeArg(at), encodeArg(js), encodeArg(datas)])
+        }
+        for i in 0..<sent.count {
+            match sent[i] {
+                Ok(_) -> {}
+                Err(e) -> return Err(if e.startsWith("lost: ") { e } else { "lost: chunk $c of $key to ${nodes[i]}: $e" })
+            }
+        }
+        c += 1
+    }
+    return Ok(c)
+}
+
+// A chunk task run on `node`: here when it is this node.
+fun deliver(me: Cluster, node: Node, task: String, args: List<Bytes>): Result<Bytes, String> {
+    if node.id == me.node.id {
+        return runChunkTask(me, task, args)
+    }
+    return match sendTask(me, node, task, args) {
+        Ok(b) -> Ok(b)
+        Err(e) -> Err(if e.kind == RemoteErrorKind.Failed { e.detail } else { "lost: ${node}: ${e.message}" })
+    }
+}
+
+// The `__chunkPush`, `__chunkEnd` and `__chunkFail` tasks on this node.
+fun runChunkTask(me: Cluster, task: String, args: List<Bytes>): Result<Bytes, String> {
+    let mapKey = "${pushedId(me)}|${decodeArg<String>(args[0])?}"
+    if task == "__chunkPush" {
+        let js = decodeArg<List<Int>>(args[2])?
+        chunkStore.putSome(mapKey, decodeArg<Int>(args[1])?, js, decodeArg<List<Bytes>>(args[3])?)
+        chunkStore.waitRoom(mapKey, CHUNKS_AHEAD * js.count)
+    } else if task == "__chunkEnd" {
+        chunkStore.end(mapKey, decodeArg<Int>(args[1])?)
+    } else {
+        chunkStore.failed(mapKey, decodeArg<String>(args[1])?)
+    }
+    return Ok(Bytes.empty())
+}
+
+// The `__chunkPush` task: a chunk of some buckets pushed to this node.
+internal fun runChunkPush(args: List<Bytes>): Result<Bytes, String> = runChunkTask(taskNode()?, "__chunkPush", args)
+
+// The `__chunkEnd` task: a partition pushing to this node made all its chunks.
+internal fun runChunkEnd(args: List<Bytes>): Result<Bytes, String> = runChunkTask(taskNode()?, "__chunkEnd", args)
+
 // The `__shuffleMap` task on a node: a partition through its stages, then
 // bucketed, the buckets kept on this node for the next phase.
 internal fun runShuffleMap(args: List<Bytes>): Result<Bytes, String> {
-    if args.count != 6 {
-        return Err("incompatible: a shuffle takes a partition, its stages, a key, a bucketing, a count and a mode")
+    if args.count != 6 and args.count != 7 {
+        return Err("incompatible: a shuffle takes a partition, its stages, a key, a bucketing, a count, a mode and where its chunks go")
     }
     let input = decodeArg<PartInput>(args[0])?
     let stages = decodeArg<List<StageRef>>(args[1])?
     let key = decodeArg<String>(args[2])?
     let bucket = decodeArg<StageRef>(args[3])?
     if decodeArg<Bool>(args[5])? {
-        return mapChunks(taskNode()?, input, stages, key, bucket, args[4], decodeArg<Int>(args[4])?)
+        let to = if args.count == 7 { decodeArg<List<Node>>(args[6])? } else { [] }
+        return mapChunks(taskNode()?, input, stages, key, bucket, args[4], decodeArg<Int>(args[4])?, to)
     }
     let data = throughStages(partitionOf(input)?, stages)?
     var a = bucket.args
@@ -1390,6 +1620,7 @@ internal fun runShuffleDrop(args: List<Bytes>): Result<Bytes, String> {
     let me = taskNode()?
     buckets.drop("${me.node.id}|$job/")
     chunkStore.drop("${me.node.id}|$job/")
+    chunkStore.drop("${pushedId(me)}|$job/")
     return Ok(Bytes.empty())
 }
 
@@ -1404,6 +1635,9 @@ internal fun runChunkFetch(args: List<Bytes>): Result<Bytes, String> {
 // The `__chunkFail` task: a partition this node was to bucket failed.
 internal fun runChunkFail(args: List<Bytes>): Result<Bytes, String> {
     let me = taskNode()?
+    if args.count == 3 {
+        return runChunkTask(me, "__chunkFail", args)
+    }
     chunkStore.failed("${me.node.id}|${decodeArg<String>(args[0])?}", decodeArg<String>(args[1])?)
     return Ok(Bytes.empty())
 }
@@ -1426,6 +1660,16 @@ shared class ChunkStore() {
         }
         made[mapKey] = c + 1
         waiting[mapKey] = (waiting[mapKey] ?? 0) + split.count
+        turns += 1
+    }
+
+    // Chunk `c` of the buckets `js` of a partition, pushed here.
+    internal fun putSome(mapKey: String, c: Int, js: List<Int>, datas: List<Bytes>) {
+        for k in 0..<js.count {
+            kept["$mapKey/${js[k]}#$c"] = datas[k]
+        }
+        made[mapKey] = c + 1
+        waiting[mapKey] = (waiting[mapKey] ?? 0) + js.count
         turns += 1
     }
 

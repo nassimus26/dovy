@@ -446,6 +446,8 @@ internal fun runTask(id: String, args: List<Bytes>): Result<Bytes, String> = mat
     "__mesh" -> runMesh(args)
     "__chunkFetch" -> runChunkFetch(args)
     "__chunkFail" -> runChunkFail(args)
+    "__chunkPush" -> runChunkPush(args)
+    "__chunkEnd" -> runChunkEnd(args)
     else -> Err("gone:$id")
 }
 
