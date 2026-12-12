@@ -3,32 +3,31 @@
 
 // The todo example on dovy.cc, kept here so it stays true.
 import http.{Request}
+import json
 import web
-import web.{Created}
 
-value Todo(pub id: Int, @Length(1..200) pub title: String)
+value Todo(@Length(1..200) pub title: String)
 
 @Controller("/todos")
 shared class TodoApi() {
     var todos: List<Todo> = []
-
     @Get pub fun list(): List<Todo> = todos
-
-    @Post fun add(@Body todo: Todo): Created<Todo> {
-        let saved = Todo(todos.count + 1, todo.title)
-        todos.add(saved)
-        return Created(saved)
+    @Post fun add(@Body todo: Todo): web.Created<Todo> {
+        todos.add(todo)
+        return web.Created(todo)
     }
 }
 
-fun main() {
-    let api = TodoApi()
-    let routes = api.router()
-    let titles = ["Ship the tutorials", "Write the docs", ""]
-    let statuses = titles.parMap { title ->    // three requests at once
-        let body = "{\"id\": 0, \"title\": \"${title}\"}"
-        routes.handle(Request("POST", "/todos", body = body.bytes())).status
-    }
-    print(statuses)
-    print("${api.list().count} todos saved")
+fun main(): Result<Unit, json.DecodeError> {
+    let api = TodoApi().router()
+    let statuses: List<Int> = timeout(1s) {  // in parallel
+        ["Ship it", "Write docs", ""].parMap { title ->
+            let body = "{\"title\": \"$title\"}".bytes()
+            api.handle(Request("POST", "/todos", body = body)).status
+        }
+    } ?? []
+    let page = api.handle(Request("GET", "/todos")).body
+    let saved = json.decode<List<Todo>>(page.decodeUtf8() ?? "")?
+    print("$statuses, ${saved.count} todos saved")
+    return Ok(())
 }

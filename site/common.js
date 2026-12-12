@@ -107,3 +107,15 @@ showTheme();
     mark(heads[0].id);
   }
 }
+
+// The home page's example tabs: AI model and web service.
+{
+  const tabs = [...document.querySelectorAll(".taste-tabs [role=tab]")];
+  const show = (tab) => tabs.forEach((t) => {
+    const on = t === tab;
+    t.setAttribute("aria-selected", on);
+    t.setAttribute("aria-pressed", on);
+    document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+  });
+  tabs.forEach((t) => t.addEventListener("click", () => show(t)));
+}
