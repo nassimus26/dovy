@@ -1,0 +1,583 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The functions the runtime library provides, with their symbols, their
+// parameters and their results. Written by compiler/tools/runtime.py from
+// `RuntimeFn` in crates/dovy_mir/src/lib.rs, so both compilers know the
+// same ones. A call names its function by its symbol (`Callee.Runtime`).
+
+pub enum RuntimeFn {
+    Print
+    Concat
+    ConcatGrow
+    Concat3
+    Concat4
+    FmtI64
+    FmtU64
+    FmtI64In
+    FmtU64In
+    FmtHex
+    FfiCall
+    ToC
+    FromC
+    CMark
+    BufferHold
+    BufferRelease
+    DedicatedEnter
+    DedicatedLeave
+    SimEnter
+    SimLeave
+    CRelease
+    CallbackEnter
+    RunForeign
+    CallbackLeave
+    CallbackFailed
+    FmtF64
+    FmtF32
+    FmtF16
+    FmtBf16
+    F16ToF32
+    Bf16ToF32
+    F32ToF16
+    F32ToBf16
+    F64ToF16
+    F64ToBf16
+    FmtBool
+    FmtChar
+    StrEq
+    StrCmp
+    StrCount
+    StrSlice
+    StrFind
+    StrFromBytes
+    StrAsciiState
+    StrAsciiCase
+    SortStrs
+    CompareBytes
+    AppendBytes
+    AppendWords
+    ReadBytes
+    Crc32c
+    OrderStrs
+    StrCuts
+    SplitInto
+    Rehash
+    StrToFloat
+    CopyBytes
+    Alloc
+    RemF64
+    RemF32
+    Retain
+    Release
+    ReleaseInto
+    ReleaseExact
+    RetainStr
+    ReleaseStr
+    RetainDyn
+    ReleaseDyn
+    ListReserve
+    HashMix
+    HashStr
+    HashF64
+    WeakRetain
+    WeakRelease
+    WeakLoad
+    FiberStart
+    FiberWait
+    FiberJoin
+    Sleep
+    MonitorEnter
+    MonitorExit
+    MonitorWait
+    MonitorRewait
+    MonitorEnterPair
+    MonitorExitPair
+    Rethrow
+    TaskFailure
+    TaskDropFailure
+    FailureText
+    CheckCancelled
+    TaskCancel
+    TimeoutArm
+    TimeoutDisarm
+    TimeoutFire
+    IsTimeout
+    Now
+    WallNow
+    CpuNow
+    ReadLine
+    ArgCount
+    ArgAt
+    SetExitStatus
+    PrintError
+    Fs
+    FsStatus
+    ContextGet
+    ContextSwap
+    FiberScopeGet
+    FiberScopeSwap
+    IsA
+    OnceBegin
+    OnceDone
+    OnceFail
+    OnceFailed
+    OnceFailure
+    OnceValue
+    CloseFailed
+    Suppress
+    Poll
+    EffectNew
+    MainEnd
+    Cover
+    UseCycles
+    AtomicLoad
+    AtomicStore
+    AtomicSwap
+    AtomicCas
+    AtomicAdd
+    WordOf
+    WordRef
+    WordRelease
+    WordRetire
+    EpochEnter
+    EpochLeave
+    Stripe
+}
+
+// The parameter types and the result type of a runtime function.
+pub value Signature(pub params: List<MTy>, pub ret: MTy?)
+
+pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
+    RuntimeFn.Print -> "dovy_rt_print"
+    RuntimeFn.Concat -> "dovy_rt_concat"
+    RuntimeFn.ConcatGrow -> "dovy_rt_concat_grow"
+    RuntimeFn.Concat3 -> "dovy_rt_concat3"
+    RuntimeFn.Concat4 -> "dovy_rt_concat4"
+    RuntimeFn.FmtI64 -> "dovy_rt_fmt_i64"
+    RuntimeFn.FmtU64 -> "dovy_rt_fmt_u64"
+    RuntimeFn.FmtI64In -> "dovy_rt_fmt_i64_in"
+    RuntimeFn.FmtU64In -> "dovy_rt_fmt_u64_in"
+    RuntimeFn.FmtHex -> "dovy_rt_fmt_hex"
+    RuntimeFn.FfiCall -> "dovy_rt_ffi_call"
+    RuntimeFn.ToC -> "dovy_rt_to_c"
+    RuntimeFn.FromC -> "dovy_rt_from_c"
+    RuntimeFn.CMark -> "dovy_rt_c_mark"
+    RuntimeFn.BufferHold -> "dovy_rt_buffer_hold"
+    RuntimeFn.BufferRelease -> "dovy_rt_buffer_release"
+    RuntimeFn.DedicatedEnter -> "dovy_rt_dedicated_enter"
+    RuntimeFn.DedicatedLeave -> "dovy_rt_dedicated_leave"
+    RuntimeFn.SimEnter -> "dovy_rt_sim_enter"
+    RuntimeFn.SimLeave -> "dovy_rt_sim_leave"
+    RuntimeFn.CRelease -> "dovy_rt_c_release"
+    RuntimeFn.CallbackEnter -> "dovy_rt_callback_enter"
+    RuntimeFn.RunForeign -> "dovy_rt_run_foreign"
+    RuntimeFn.CallbackLeave -> "dovy_rt_callback_leave"
+    RuntimeFn.CallbackFailed -> "dovy_rt_callback_failed"
+    RuntimeFn.FmtF64 -> "dovy_rt_fmt_f64"
+    RuntimeFn.FmtF32 -> "dovy_rt_fmt_f32"
+    RuntimeFn.FmtF16 -> "dovy_rt_fmt_f16"
+    RuntimeFn.FmtBf16 -> "dovy_rt_fmt_bf16"
+    RuntimeFn.F16ToF32 -> "dovy_rt_f16_to_f32"
+    RuntimeFn.Bf16ToF32 -> "dovy_rt_bf16_to_f32"
+    RuntimeFn.F32ToF16 -> "dovy_rt_f32_to_f16"
+    RuntimeFn.F32ToBf16 -> "dovy_rt_f32_to_bf16"
+    RuntimeFn.F64ToF16 -> "dovy_rt_f64_to_f16"
+    RuntimeFn.F64ToBf16 -> "dovy_rt_f64_to_bf16"
+    RuntimeFn.FmtBool -> "dovy_rt_fmt_bool"
+    RuntimeFn.FmtChar -> "dovy_rt_fmt_char"
+    RuntimeFn.StrEq -> "dovy_rt_str_eq"
+    RuntimeFn.StrCmp -> "dovy_rt_str_cmp"
+    RuntimeFn.StrCount -> "dovy_rt_str_count"
+    RuntimeFn.StrSlice -> "dovy_rt_str_slice"
+    RuntimeFn.StrFind -> "dovy_rt_str_find"
+    RuntimeFn.StrFromBytes -> "dovy_rt_str_from_bytes"
+    RuntimeFn.StrAsciiState -> "dovy_rt_str_ascii_state"
+    RuntimeFn.StrAsciiCase -> "dovy_rt_str_ascii_case"
+    RuntimeFn.SortStrs -> "dovy_rt_sort_strs"
+    RuntimeFn.CompareBytes -> "dovy_rt_compare_bytes"
+    RuntimeFn.AppendBytes -> "dovy_rt_append_bytes"
+    RuntimeFn.AppendWords -> "dovy_rt_append_words"
+    RuntimeFn.ReadBytes -> "dovy_rt_read_bytes"
+    RuntimeFn.Crc32c -> "dovy_rt_crc32c"
+    RuntimeFn.OrderStrs -> "dovy_rt_order_strs"
+    RuntimeFn.StrCuts -> "dovy_rt_str_cuts"
+    RuntimeFn.SplitInto -> "dovy_rt_split_into"
+    RuntimeFn.Rehash -> "dovy_rt_rehash"
+    RuntimeFn.StrToFloat -> "dovy_rt_str_to_f64"
+    RuntimeFn.CopyBytes -> "dovy_rt_copy_bytes"
+    RuntimeFn.Alloc -> "dovy_rt_alloc"
+    RuntimeFn.RemF64 -> "dovy_rt_rem_f64"
+    RuntimeFn.RemF32 -> "dovy_rt_rem_f32"
+    RuntimeFn.Retain -> "dovy_rt_retain"
+    RuntimeFn.Release -> "dovy_rt_release"
+    RuntimeFn.ReleaseInto -> "dovy_rt_release_into"
+    RuntimeFn.ReleaseExact -> "dovy_rt_release_exact"
+    RuntimeFn.RetainStr -> "dovy_rt_retain_str"
+    RuntimeFn.ReleaseStr -> "dovy_rt_release_str"
+    RuntimeFn.RetainDyn -> "dovy_rt_retain_dyn"
+    RuntimeFn.ReleaseDyn -> "dovy_rt_release_dyn"
+    RuntimeFn.ListReserve -> "dovy_rt_list_reserve"
+    RuntimeFn.HashMix -> "dovy_rt_hash_mix"
+    RuntimeFn.HashStr -> "dovy_rt_hash_str"
+    RuntimeFn.HashF64 -> "dovy_rt_hash_f64"
+    RuntimeFn.WeakRetain -> "dovy_rt_weak_retain"
+    RuntimeFn.WeakRelease -> "dovy_rt_weak_release"
+    RuntimeFn.WeakLoad -> "dovy_rt_weak_load"
+    RuntimeFn.FiberStart -> "dovy_rt_fiber_start"
+    RuntimeFn.FiberWait -> "dovy_rt_fiber_wait"
+    RuntimeFn.FiberJoin -> "dovy_rt_fiber_join"
+    RuntimeFn.Sleep -> "dovy_rt_sleep"
+    RuntimeFn.MonitorEnter -> "dovy_rt_monitor_enter"
+    RuntimeFn.MonitorExit -> "dovy_rt_monitor_exit"
+    RuntimeFn.MonitorWait -> "dovy_rt_monitor_wait"
+    RuntimeFn.MonitorRewait -> "dovy_rt_monitor_rewait"
+    RuntimeFn.MonitorEnterPair -> "dovy_rt_monitor_enter_pair"
+    RuntimeFn.MonitorExitPair -> "dovy_rt_monitor_exit_pair"
+    RuntimeFn.Rethrow -> "dovy_rt_rethrow"
+    RuntimeFn.TaskFailure -> "dovy_rt_task_failure"
+    RuntimeFn.TaskDropFailure -> "dovy_rt_task_drop_failure"
+    RuntimeFn.FailureText -> "dovy_rt_failure_text"
+    RuntimeFn.CheckCancelled -> "dovy_rt_check_cancelled"
+    RuntimeFn.TaskCancel -> "dovy_rt_task_cancel"
+    RuntimeFn.TimeoutArm -> "dovy_rt_timeout_arm"
+    RuntimeFn.TimeoutDisarm -> "dovy_rt_timeout_disarm"
+    RuntimeFn.TimeoutFire -> "dovy_rt_timeout_fire"
+    RuntimeFn.IsTimeout -> "dovy_rt_is_timeout"
+    RuntimeFn.Now -> "dovy_rt_now"
+    RuntimeFn.WallNow -> "dovy_rt_wall_now"
+    RuntimeFn.CpuNow -> "dovy_rt_cpu_now"
+    RuntimeFn.ReadLine -> "dovy_rt_read_line"
+    RuntimeFn.ArgCount -> "dovy_rt_arg_count"
+    RuntimeFn.ArgAt -> "dovy_rt_arg_at"
+    RuntimeFn.SetExitStatus -> "dovy_rt_set_exit_status"
+    RuntimeFn.PrintError -> "dovy_rt_print_error"
+    RuntimeFn.Fs -> "dovy_rt_fs"
+    RuntimeFn.FsStatus -> "dovy_rt_fs_status"
+    RuntimeFn.ContextGet -> "dovy_rt_context_get"
+    RuntimeFn.ContextSwap -> "dovy_rt_context_swap"
+    RuntimeFn.FiberScopeGet -> "dovy_rt_fiber_scope_get"
+    RuntimeFn.FiberScopeSwap -> "dovy_rt_fiber_scope_swap"
+    RuntimeFn.IsA -> "dovy_rt_is_a"
+    RuntimeFn.OnceBegin -> "dovy_rt_once_begin"
+    RuntimeFn.OnceDone -> "dovy_rt_once_done"
+    RuntimeFn.OnceFail -> "dovy_rt_once_fail"
+    RuntimeFn.OnceFailed -> "dovy_rt_once_failed"
+    RuntimeFn.OnceFailure -> "dovy_rt_once_failure"
+    RuntimeFn.OnceValue -> "dovy_rt_once_value"
+    RuntimeFn.CloseFailed -> "dovy_rt_close_failed"
+    RuntimeFn.Suppress -> "dovy_rt_suppress"
+    RuntimeFn.Poll -> "dovy_rt_preempt_poll"
+    RuntimeFn.EffectNew -> "dovy_rt_effect_new"
+    RuntimeFn.MainEnd -> "dovy_rt_main_end"
+    RuntimeFn.Cover -> "dovy_rt_cover"
+    RuntimeFn.UseCycles -> "dovy_rt_use_cycles"
+    RuntimeFn.AtomicLoad -> "dovy_rt_atomic_load"
+    RuntimeFn.AtomicStore -> "dovy_rt_atomic_store"
+    RuntimeFn.AtomicSwap -> "dovy_rt_atomic_swap"
+    RuntimeFn.AtomicCas -> "dovy_rt_atomic_cas"
+    RuntimeFn.AtomicAdd -> "dovy_rt_atomic_add"
+    RuntimeFn.WordOf -> "dovy_rt_word_of"
+    RuntimeFn.WordRef -> "dovy_rt_word_ref"
+    RuntimeFn.WordRelease -> "dovy_rt_word_release"
+    RuntimeFn.WordRetire -> "dovy_rt_word_retire"
+    RuntimeFn.EpochEnter -> "dovy_rt_epoch_enter"
+    RuntimeFn.EpochLeave -> "dovy_rt_epoch_leave"
+    RuntimeFn.Stripe -> "dovy_rt_stripe"
+}
+
+fun symbolTable(): Map<String, RuntimeFn> {
+    var out: Map<String, RuntimeFn> = [:]
+    out["dovy_rt_print"] = RuntimeFn.Print
+    out["dovy_rt_concat"] = RuntimeFn.Concat
+    out["dovy_rt_concat_grow"] = RuntimeFn.ConcatGrow
+    out["dovy_rt_concat3"] = RuntimeFn.Concat3
+    out["dovy_rt_concat4"] = RuntimeFn.Concat4
+    out["dovy_rt_fmt_i64"] = RuntimeFn.FmtI64
+    out["dovy_rt_fmt_u64"] = RuntimeFn.FmtU64
+    out["dovy_rt_fmt_i64_in"] = RuntimeFn.FmtI64In
+    out["dovy_rt_fmt_u64_in"] = RuntimeFn.FmtU64In
+    out["dovy_rt_fmt_hex"] = RuntimeFn.FmtHex
+    out["dovy_rt_ffi_call"] = RuntimeFn.FfiCall
+    out["dovy_rt_to_c"] = RuntimeFn.ToC
+    out["dovy_rt_from_c"] = RuntimeFn.FromC
+    out["dovy_rt_c_mark"] = RuntimeFn.CMark
+    out["dovy_rt_buffer_hold"] = RuntimeFn.BufferHold
+    out["dovy_rt_buffer_release"] = RuntimeFn.BufferRelease
+    out["dovy_rt_dedicated_enter"] = RuntimeFn.DedicatedEnter
+    out["dovy_rt_dedicated_leave"] = RuntimeFn.DedicatedLeave
+    out["dovy_rt_sim_enter"] = RuntimeFn.SimEnter
+    out["dovy_rt_sim_leave"] = RuntimeFn.SimLeave
+    out["dovy_rt_c_release"] = RuntimeFn.CRelease
+    out["dovy_rt_callback_enter"] = RuntimeFn.CallbackEnter
+    out["dovy_rt_run_foreign"] = RuntimeFn.RunForeign
+    out["dovy_rt_callback_leave"] = RuntimeFn.CallbackLeave
+    out["dovy_rt_callback_failed"] = RuntimeFn.CallbackFailed
+    out["dovy_rt_fmt_f64"] = RuntimeFn.FmtF64
+    out["dovy_rt_fmt_f32"] = RuntimeFn.FmtF32
+    out["dovy_rt_fmt_f16"] = RuntimeFn.FmtF16
+    out["dovy_rt_fmt_bf16"] = RuntimeFn.FmtBf16
+    out["dovy_rt_f16_to_f32"] = RuntimeFn.F16ToF32
+    out["dovy_rt_bf16_to_f32"] = RuntimeFn.Bf16ToF32
+    out["dovy_rt_f32_to_f16"] = RuntimeFn.F32ToF16
+    out["dovy_rt_f32_to_bf16"] = RuntimeFn.F32ToBf16
+    out["dovy_rt_f64_to_f16"] = RuntimeFn.F64ToF16
+    out["dovy_rt_f64_to_bf16"] = RuntimeFn.F64ToBf16
+    out["dovy_rt_fmt_bool"] = RuntimeFn.FmtBool
+    out["dovy_rt_fmt_char"] = RuntimeFn.FmtChar
+    out["dovy_rt_str_eq"] = RuntimeFn.StrEq
+    out["dovy_rt_str_cmp"] = RuntimeFn.StrCmp
+    out["dovy_rt_str_count"] = RuntimeFn.StrCount
+    out["dovy_rt_str_slice"] = RuntimeFn.StrSlice
+    out["dovy_rt_str_find"] = RuntimeFn.StrFind
+    out["dovy_rt_str_from_bytes"] = RuntimeFn.StrFromBytes
+    out["dovy_rt_str_ascii_state"] = RuntimeFn.StrAsciiState
+    out["dovy_rt_str_ascii_case"] = RuntimeFn.StrAsciiCase
+    out["dovy_rt_sort_strs"] = RuntimeFn.SortStrs
+    out["dovy_rt_compare_bytes"] = RuntimeFn.CompareBytes
+    out["dovy_rt_append_bytes"] = RuntimeFn.AppendBytes
+    out["dovy_rt_append_words"] = RuntimeFn.AppendWords
+    out["dovy_rt_read_bytes"] = RuntimeFn.ReadBytes
+    out["dovy_rt_crc32c"] = RuntimeFn.Crc32c
+    out["dovy_rt_order_strs"] = RuntimeFn.OrderStrs
+    out["dovy_rt_str_cuts"] = RuntimeFn.StrCuts
+    out["dovy_rt_split_into"] = RuntimeFn.SplitInto
+    out["dovy_rt_rehash"] = RuntimeFn.Rehash
+    out["dovy_rt_str_to_f64"] = RuntimeFn.StrToFloat
+    out["dovy_rt_copy_bytes"] = RuntimeFn.CopyBytes
+    out["dovy_rt_alloc"] = RuntimeFn.Alloc
+    out["dovy_rt_rem_f64"] = RuntimeFn.RemF64
+    out["dovy_rt_rem_f32"] = RuntimeFn.RemF32
+    out["dovy_rt_retain"] = RuntimeFn.Retain
+    out["dovy_rt_release"] = RuntimeFn.Release
+    out["dovy_rt_release_into"] = RuntimeFn.ReleaseInto
+    out["dovy_rt_release_exact"] = RuntimeFn.ReleaseExact
+    out["dovy_rt_retain_str"] = RuntimeFn.RetainStr
+    out["dovy_rt_release_str"] = RuntimeFn.ReleaseStr
+    out["dovy_rt_retain_dyn"] = RuntimeFn.RetainDyn
+    out["dovy_rt_release_dyn"] = RuntimeFn.ReleaseDyn
+    out["dovy_rt_list_reserve"] = RuntimeFn.ListReserve
+    out["dovy_rt_hash_mix"] = RuntimeFn.HashMix
+    out["dovy_rt_hash_str"] = RuntimeFn.HashStr
+    out["dovy_rt_hash_f64"] = RuntimeFn.HashF64
+    out["dovy_rt_weak_retain"] = RuntimeFn.WeakRetain
+    out["dovy_rt_weak_release"] = RuntimeFn.WeakRelease
+    out["dovy_rt_weak_load"] = RuntimeFn.WeakLoad
+    out["dovy_rt_fiber_start"] = RuntimeFn.FiberStart
+    out["dovy_rt_fiber_wait"] = RuntimeFn.FiberWait
+    out["dovy_rt_fiber_join"] = RuntimeFn.FiberJoin
+    out["dovy_rt_sleep"] = RuntimeFn.Sleep
+    out["dovy_rt_monitor_enter"] = RuntimeFn.MonitorEnter
+    out["dovy_rt_monitor_exit"] = RuntimeFn.MonitorExit
+    out["dovy_rt_monitor_wait"] = RuntimeFn.MonitorWait
+    out["dovy_rt_monitor_rewait"] = RuntimeFn.MonitorRewait
+    out["dovy_rt_monitor_enter_pair"] = RuntimeFn.MonitorEnterPair
+    out["dovy_rt_monitor_exit_pair"] = RuntimeFn.MonitorExitPair
+    out["dovy_rt_rethrow"] = RuntimeFn.Rethrow
+    out["dovy_rt_task_failure"] = RuntimeFn.TaskFailure
+    out["dovy_rt_task_drop_failure"] = RuntimeFn.TaskDropFailure
+    out["dovy_rt_failure_text"] = RuntimeFn.FailureText
+    out["dovy_rt_check_cancelled"] = RuntimeFn.CheckCancelled
+    out["dovy_rt_task_cancel"] = RuntimeFn.TaskCancel
+    out["dovy_rt_timeout_arm"] = RuntimeFn.TimeoutArm
+    out["dovy_rt_timeout_disarm"] = RuntimeFn.TimeoutDisarm
+    out["dovy_rt_timeout_fire"] = RuntimeFn.TimeoutFire
+    out["dovy_rt_is_timeout"] = RuntimeFn.IsTimeout
+    out["dovy_rt_now"] = RuntimeFn.Now
+    out["dovy_rt_wall_now"] = RuntimeFn.WallNow
+    out["dovy_rt_cpu_now"] = RuntimeFn.CpuNow
+    out["dovy_rt_read_line"] = RuntimeFn.ReadLine
+    out["dovy_rt_arg_count"] = RuntimeFn.ArgCount
+    out["dovy_rt_arg_at"] = RuntimeFn.ArgAt
+    out["dovy_rt_set_exit_status"] = RuntimeFn.SetExitStatus
+    out["dovy_rt_print_error"] = RuntimeFn.PrintError
+    out["dovy_rt_fs"] = RuntimeFn.Fs
+    out["dovy_rt_fs_status"] = RuntimeFn.FsStatus
+    out["dovy_rt_context_get"] = RuntimeFn.ContextGet
+    out["dovy_rt_context_swap"] = RuntimeFn.ContextSwap
+    out["dovy_rt_fiber_scope_get"] = RuntimeFn.FiberScopeGet
+    out["dovy_rt_fiber_scope_swap"] = RuntimeFn.FiberScopeSwap
+    out["dovy_rt_is_a"] = RuntimeFn.IsA
+    out["dovy_rt_once_begin"] = RuntimeFn.OnceBegin
+    out["dovy_rt_once_done"] = RuntimeFn.OnceDone
+    out["dovy_rt_once_fail"] = RuntimeFn.OnceFail
+    out["dovy_rt_once_failed"] = RuntimeFn.OnceFailed
+    out["dovy_rt_once_failure"] = RuntimeFn.OnceFailure
+    out["dovy_rt_once_value"] = RuntimeFn.OnceValue
+    out["dovy_rt_close_failed"] = RuntimeFn.CloseFailed
+    out["dovy_rt_suppress"] = RuntimeFn.Suppress
+    out["dovy_rt_preempt_poll"] = RuntimeFn.Poll
+    out["dovy_rt_effect_new"] = RuntimeFn.EffectNew
+    out["dovy_rt_main_end"] = RuntimeFn.MainEnd
+    out["dovy_rt_cover"] = RuntimeFn.Cover
+    out["dovy_rt_use_cycles"] = RuntimeFn.UseCycles
+    out["dovy_rt_atomic_load"] = RuntimeFn.AtomicLoad
+    out["dovy_rt_atomic_store"] = RuntimeFn.AtomicStore
+    out["dovy_rt_atomic_swap"] = RuntimeFn.AtomicSwap
+    out["dovy_rt_atomic_cas"] = RuntimeFn.AtomicCas
+    out["dovy_rt_atomic_add"] = RuntimeFn.AtomicAdd
+    out["dovy_rt_word_of"] = RuntimeFn.WordOf
+    out["dovy_rt_word_ref"] = RuntimeFn.WordRef
+    out["dovy_rt_word_release"] = RuntimeFn.WordRelease
+    out["dovy_rt_word_retire"] = RuntimeFn.WordRetire
+    out["dovy_rt_epoch_enter"] = RuntimeFn.EpochEnter
+    out["dovy_rt_epoch_leave"] = RuntimeFn.EpochLeave
+    out["dovy_rt_stripe"] = RuntimeFn.Stripe
+    return out
+}
+
+lazy let SYMBOLS: Map<String, RuntimeFn> = symbolTable()
+
+// The runtime function with this symbol, if there is one.
+pub fun runtimeNamed(symbol: String): RuntimeFn? = SYMBOLS[symbol]
+
+fun signature(params: List<MTy>, ret: MTy?): Signature = Signature(params, ret)
+
+fun signatureTable(): Map<String, Signature> {
+    var out: Map<String, Signature> = [:]
+    let none: List<MTy> = []
+    out["dovy_rt_print"] = signature([MTy.Ptr], null)
+    out["dovy_rt_concat"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_concat_grow"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_concat3"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_concat4"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_fmt_i64"] = signature([MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_fmt_u64"] = signature([MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_fmt_i64_in"] = signature([MTy.Ptr, MTy.I64, MTy.Ptr], null)
+    out["dovy_rt_fmt_u64_in"] = signature([MTy.Ptr, MTy.I64, MTy.Ptr], null)
+    out["dovy_rt_fmt_hex"] = signature([MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_ffi_call"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_to_c"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_from_c"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_c_mark"] = signature(none, MTy.I64)
+    out["dovy_rt_buffer_hold"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_buffer_release"] = signature([MTy.Ptr], null)
+    out["dovy_rt_dedicated_enter"] = signature(none, MTy.I8)
+    out["dovy_rt_dedicated_leave"] = signature(none, null)
+    out["dovy_rt_sim_enter"] = signature([MTy.I64, MTy.I64], MTy.I8)
+    out["dovy_rt_sim_leave"] = signature(none, null)
+    out["dovy_rt_c_release"] = signature([MTy.I64], null)
+    out["dovy_rt_callback_enter"] = signature(none, MTy.I8)
+    out["dovy_rt_run_foreign"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_callback_leave"] = signature(none, null)
+    out["dovy_rt_callback_failed"] = signature([MTy.Ptr], null)
+    out["dovy_rt_fmt_f64"] = signature([MTy.Ptr, MTy.F64], null)
+    out["dovy_rt_fmt_f32"] = signature([MTy.Ptr, MTy.F32], null)
+    out["dovy_rt_fmt_f16"] = signature([MTy.Ptr, MTy.I16], null)
+    out["dovy_rt_fmt_bf16"] = signature([MTy.Ptr, MTy.I16], null)
+    out["dovy_rt_f16_to_f32"] = signature([MTy.I16], MTy.F32)
+    out["dovy_rt_bf16_to_f32"] = signature([MTy.I16], MTy.F32)
+    out["dovy_rt_f32_to_f16"] = signature([MTy.F32], MTy.I16)
+    out["dovy_rt_f32_to_bf16"] = signature([MTy.F32], MTy.I16)
+    out["dovy_rt_f64_to_f16"] = signature([MTy.F64], MTy.I16)
+    out["dovy_rt_f64_to_bf16"] = signature([MTy.F64], MTy.I16)
+    out["dovy_rt_fmt_bool"] = signature([MTy.Ptr, MTy.I8], null)
+    out["dovy_rt_fmt_char"] = signature([MTy.Ptr, MTy.I32], null)
+    out["dovy_rt_str_eq"] = signature([MTy.Ptr, MTy.Ptr], MTy.I8)
+    out["dovy_rt_str_cmp"] = signature([MTy.Ptr, MTy.Ptr], MTy.I32)
+    out["dovy_rt_str_count"] = signature([MTy.Ptr], MTy.I64)
+    out["dovy_rt_str_slice"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
+    out["dovy_rt_str_find"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], MTy.I64)
+    out["dovy_rt_str_from_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_str_ascii_state"] = signature([MTy.Ptr, MTy.I64], MTy.I64)
+    out["dovy_rt_str_ascii_case"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_sort_strs"] = signature([MTy.Ptr], null)
+    out["dovy_rt_compare_bytes"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
+    out["dovy_rt_append_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
+    out["dovy_rt_append_words"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
+    out["dovy_rt_read_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], MTy.I64)
+    out["dovy_rt_crc32c"] = signature([MTy.Ptr, MTy.I64], MTy.I64)
+    out["dovy_rt_order_strs"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_str_cuts"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
+    out["dovy_rt_split_into"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_rehash"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_str_to_f64"] = signature([MTy.Ptr], MTy.F64)
+    out["dovy_rt_copy_bytes"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_alloc"] = signature([MTy.Ptr, MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_rem_f64"] = signature([MTy.F64, MTy.F64], MTy.F64)
+    out["dovy_rt_rem_f32"] = signature([MTy.F32, MTy.F32], MTy.F32)
+    out["dovy_rt_retain"] = signature([MTy.Ptr], null)
+    out["dovy_rt_release"] = signature([MTy.Ptr], null)
+    out["dovy_rt_release_into"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_release_exact"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_retain_str"] = signature([MTy.Ptr], null)
+    out["dovy_rt_release_str"] = signature([MTy.Ptr], null)
+    out["dovy_rt_retain_dyn"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_release_dyn"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_list_reserve"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_hash_mix"] = signature([MTy.I64, MTy.I64], MTy.I64)
+    out["dovy_rt_hash_str"] = signature([MTy.Ptr], MTy.I64)
+    out["dovy_rt_hash_f64"] = signature([MTy.F64], MTy.I64)
+    out["dovy_rt_weak_retain"] = signature([MTy.Ptr], null)
+    out["dovy_rt_weak_release"] = signature([MTy.Ptr], null)
+    out["dovy_rt_weak_load"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_fiber_start"] = signature([MTy.Ptr, MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_fiber_wait"] = signature([MTy.Ptr], null)
+    out["dovy_rt_fiber_join"] = signature([MTy.Ptr], null)
+    out["dovy_rt_sleep"] = signature([MTy.I64], null)
+    out["dovy_rt_monitor_enter"] = signature([MTy.Ptr], null)
+    out["dovy_rt_monitor_exit"] = signature([MTy.Ptr], null)
+    out["dovy_rt_monitor_wait"] = signature([MTy.Ptr], null)
+    out["dovy_rt_monitor_rewait"] = signature([MTy.Ptr], null)
+    out["dovy_rt_monitor_enter_pair"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_monitor_exit_pair"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_rethrow"] = signature([MTy.Ptr], null)
+    out["dovy_rt_task_failure"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_task_drop_failure"] = signature([MTy.Ptr], null)
+    out["dovy_rt_failure_text"] = signature([MTy.Ptr, MTy.I32, MTy.Ptr], null)
+    out["dovy_rt_check_cancelled"] = signature(none, null)
+    out["dovy_rt_task_cancel"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_timeout_arm"] = signature([MTy.I64], MTy.I64)
+    out["dovy_rt_timeout_disarm"] = signature([MTy.I64], null)
+    out["dovy_rt_timeout_fire"] = signature([MTy.I64], null)
+    out["dovy_rt_is_timeout"] = signature([MTy.Ptr, MTy.I64], MTy.I8)
+    out["dovy_rt_now"] = signature(none, MTy.I64)
+    out["dovy_rt_wall_now"] = signature(none, MTy.I64)
+    out["dovy_rt_cpu_now"] = signature(none, MTy.I64)
+    out["dovy_rt_read_line"] = signature([MTy.Ptr], MTy.I8)
+    out["dovy_rt_arg_count"] = signature(none, MTy.I64)
+    out["dovy_rt_arg_at"] = signature([MTy.Ptr, MTy.I64], null)
+    out["dovy_rt_set_exit_status"] = signature([MTy.I64], null)
+    out["dovy_rt_print_error"] = signature([MTy.Ptr], null)
+    out["dovy_rt_fs"] = signature([MTy.Ptr, MTy.I64, MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_fs_status"] = signature(none, MTy.I64)
+    out["dovy_rt_context_get"] = signature(none, MTy.Ptr)
+    out["dovy_rt_context_swap"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_fiber_scope_get"] = signature(none, MTy.Ptr)
+    out["dovy_rt_fiber_scope_swap"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_is_a"] = signature([MTy.Ptr, MTy.Ptr], MTy.I8)
+    out["dovy_rt_once_begin"] = signature([MTy.Ptr, MTy.Ptr], MTy.I8)
+    out["dovy_rt_once_done"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_once_fail"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_once_failed"] = signature([MTy.Ptr], MTy.I8)
+    out["dovy_rt_once_failure"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_once_value"] = signature([MTy.Ptr], MTy.Ptr)
+    out["dovy_rt_close_failed"] = signature([MTy.Ptr], null)
+    out["dovy_rt_suppress"] = signature([MTy.Ptr, MTy.Ptr], null)
+    out["dovy_rt_preempt_poll"] = signature(none, null)
+    out["dovy_rt_effect_new"] = signature(none, null)
+    out["dovy_rt_main_end"] = signature(none, null)
+    out["dovy_rt_cover"] = signature([MTy.I64], null)
+    out["dovy_rt_use_cycles"] = signature(none, null)
+    out["dovy_rt_atomic_load"] = signature([MTy.I64, MTy.I64], MTy.I64)
+    out["dovy_rt_atomic_store"] = signature([MTy.I64, MTy.I64, MTy.I64], null)
+    out["dovy_rt_atomic_swap"] = signature([MTy.I64, MTy.I64, MTy.I64], MTy.I64)
+    out["dovy_rt_atomic_cas"] = signature([MTy.I64, MTy.I64, MTy.I64, MTy.I64], MTy.I64)
+    out["dovy_rt_atomic_add"] = signature([MTy.I64, MTy.I64, MTy.I64], MTy.I64)
+    out["dovy_rt_word_of"] = signature([MTy.Ptr], MTy.I64)
+    out["dovy_rt_word_ref"] = signature([MTy.I64], MTy.Ptr)
+    out["dovy_rt_word_release"] = signature([MTy.I64], null)
+    out["dovy_rt_word_retire"] = signature([MTy.I64], null)
+    out["dovy_rt_epoch_enter"] = signature(none, null)
+    out["dovy_rt_epoch_leave"] = signature(none, null)
+    out["dovy_rt_stripe"] = signature(none, MTy.I64)
+    return out
+}
+
+lazy let SIGNATURES: Map<String, Signature> = signatureTable()
+
+// The signature of the runtime function with this symbol.
+pub fun runtimeSignature(symbol: String): Signature? = SIGNATURES[symbol]
+
+// Whether a runtime function may raise a failure: `Rethrow`, and the
+// functions that park, which fail when the fiber is cancelled (11.4).
+pub fun runtimeRaises(symbol: String): Bool = symbol == "dovy_rt_rethrow" or symbol == "dovy_rt_sleep" or symbol == "dovy_rt_fiber_wait" or symbol == "dovy_rt_monitor_wait" or symbol == "dovy_rt_monitor_rewait" or symbol == "dovy_rt_check_cancelled"

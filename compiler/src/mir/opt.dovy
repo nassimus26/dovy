@@ -16,9 +16,6 @@ const RELEASE_STR = "dovy_rt_release_str"
 const POLL = "dovy_rt_preempt_poll"
 const USE_CYCLES = "dovy_rt_use_cycles"
 
-// Whether a runtime function may raise a failure where it is called.
-pub fun runtimeRaises(symbol: String): Bool = symbol == "dovy_rt_rethrow" or symbol == "dovy_rt_sleep" or symbol == "dovy_rt_fiber_wait" or symbol == "dovy_rt_monitor_wait" or symbol == "dovy_rt_monitor_rewait" or symbol == "dovy_rt_check_cancelled"
-
 pub fun isComparison(op: BinOp): Bool = op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
 
 fun isInt(num: Num): Bool = match num {

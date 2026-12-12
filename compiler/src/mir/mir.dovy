@@ -374,3 +374,14 @@ pub fun hexOf(text: String): String {
     }
     return out.build()
 }
+
+// The text a hex word of the text form stands for.
+pub fun textOf(word: String): String {
+    var bytes: List<u8> = []
+    var i = 1
+    while i + 1 < word.byteCount {
+        bytes.add(u8(word.__slice(i, i + 2).toInt(16) ?? 0))
+        i += 2
+    }
+    return bytes.decodeUtf8() ?? word
+}
