@@ -221,6 +221,8 @@ def main():
     ap.add_argument("--render", default="", help="only write the report of an earlier run's JSON")
     ap.add_argument("--merge", default="",
                     help="a JSON of an earlier run: its benchmarks not run now are kept, and the report covers all")
+    ap.add_argument("--builds", default="",
+                    help="time the build of every program of this JSON of an earlier run, and write the JSON and report again")
     ap.add_argument("--dovy", default=os.path.join(REPO, "target", "release", "dovy"))
     args = ap.parse_args()
 
@@ -229,6 +231,13 @@ def main():
     SUITES.update({b["name"]: b["suite"] for b in manifest["bench"]})
     only = {s for s in args.only.split(",") if s}
     runs = 1 if args.quick else args.runs
+    if args.builds:
+        import json
+        old = json.load(open(args.builds))
+        time_builds(args, manifest, old)
+        with open(args.builds, "w") as f:
+            json.dump(old, f, indent=1)
+        args.render = args.builds
     if args.render:
         import json
         old = json.load(open(args.render))
@@ -237,6 +246,7 @@ def main():
         rows = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
                 for b in old["benchmarks"]]
         keep_samples(old, set())
+        keep_builds(old)
         report = render(rows, {}, old["runs"], old.get("date"), old.get("machine"), old.get("commit"))
         if args.out:
             with open(args.out, "w") as f:
@@ -338,6 +348,7 @@ def main():
         kept = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
                 for b in old["benchmarks"] if b["name"] not in fresh]
         keep_samples(old, fresh)
+        keep_builds(old, fresh)
         order = [b["name"] for b in old["benchmarks"]]
         rows = sorted(kept + rows, key=lambda r: order.index(r[0]) if r[0] in order else len(order))
     report = render(rows, skipped, runs)
@@ -354,6 +365,7 @@ def main():
                 "versions": {k: {"version": v, "build": b} for k, (v, b) in VERSIONS.items()},
                 "benchmarks": [{"name": n, "size": s, "suite": SUITES.get(n, ""), "results": [
                     {"language": l, "seconds": t, "mib": m, "note": note,
+                     **({"build": BUILDS[(n, l)]} if (n, l) in BUILDS else {}),
                      **({"samples": SAMPLES[(n, l)], "median": median(SAMPLES[(n, l)])} if (n, l) in SAMPLES else {})}
                     for l, t, m, note in res]}
                     for n, s, res in rows]}
@@ -363,6 +375,69 @@ def main():
 
 # Every timed run of each program: (benchmark, language) -> seconds.
 SAMPLES = {}
+
+# How long each program takes to build: (benchmark, language) -> seconds.
+BUILDS = {}
+BUILT = ["Dovy", "C", "Rust", "Go", "Java", "C#"]
+
+
+def keep_builds(old, fresh=()):
+    for b in old["benchmarks"]:
+        if b["name"] in fresh:
+            continue
+        for r in b["results"]:
+            if r.get("build") is not None:
+                BUILDS[(b["name"], r["language"])] = r["build"]
+
+
+def time_builds(args, manifest, data):
+    """Time the build of each program in the languages that have one: the
+    best of two builds from the program's source alone, with the
+    toolchain's own libraries already built, as after a first build on
+    the machine. Nothing of an earlier build of the program is reused: a
+    C# build starts without its output folders, and a Go build gets a
+    source that differs by a comment, which its build cache has not seen."""
+    import time
+    work = os.path.join(REPO, "target", "bench-compare")
+    sizes = {b["name"]: b["size"] for b in data["benchmarks"]}
+    for bench in manifest["bench"]:
+        name = bench["name"]
+        entry = next((b for b in data["benchmarks"] if b["name"] == name), None)
+        if entry is None:
+            continue
+        src_dir = os.path.join(ROOT, bench["dir"])
+        out_dir = os.path.join(work, name, "build")
+        for file, label, build, run in LANGUAGES:
+            src = os.path.join(src_dir, file)
+            result = next((r for r in entry["results"] if r["language"] == label), None)
+            if label not in BUILT or result is None or not os.path.exists(src):
+                continue
+            best = None
+            for turn in range(2):
+                shutil.rmtree(out_dir, ignore_errors=True)
+                os.makedirs(out_dir)
+                if label == "Dovy":
+                    text = re.sub(r"const SIZE: Int = \d+", f"const SIZE: Int = {sizes[name]}", open(src).read(), count=1)
+                    src_now = os.path.join(out_dir, "main.dovy")
+                    open(src_now, "w").write(text)
+                    cmd = [args.dovy, "build", "--release", src_now, "-o", os.path.join(out_dir, "dovy_main")]
+                else:
+                    src_now = src
+                    if label == "Go":
+                        src_now = os.path.join(out_dir, "main.go")
+                        open(src_now, "w").write(open(src).read() + f"\n// build {time.time_ns()}\n")
+                    sub = {"{src}": src_now, "{dir}": out_dir, "{out}": os.path.join(out_dir, "program")}
+                    cmd = []
+                    for a in build:
+                        for k, v in sub.items():
+                            a = a.replace(k, v)
+                        cmd.append(a)
+                start = time.perf_counter()
+                subprocess.run(cmd, check=True, capture_output=True, cwd=out_dir)
+                took = time.perf_counter() - start
+                best = took if best is None else min(best, took)
+            result["build"] = round(best, 3)
+            print(f"{name}: {label}: built in {best:.3f} s", file=sys.stderr)
 
 
 def median(xs):
@@ -492,6 +567,25 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
                 if checked:
                     last = f" {k[1]:.3f} s ({k[1] / d[1]:.2f}x) |" if k and k[1] else " |"
                 lines.append(f"| {name} ({size}) | {d[1]:.3f} s | {c[1]:.3f} s ({c[1] / d[1]:.2f}x) |{last}")
+    if BUILDS:
+        built = [l for l in BUILT if l in labels]
+        lines += ["", "Build time, best of two builds of the program's source alone (the toolchain's own libraries are"
+                  " already built; nothing of an earlier build of the program is reused):", "",
+                  "| Benchmark | " + " | ".join(built) + " |", "|---|" + "---|" * len(built)]
+        slower = {l: [] for l in built}
+        for name, size, results in rows:
+            d = BUILDS.get((name, "Dovy"))
+            cells = []
+            for l in built:
+                t = BUILDS.get((name, l))
+                if t is None:
+                    cells.append("")
+                    continue
+                if d:
+                    slower[l].append(t / d)
+                cells.append(f"{t:.2f} s" + (f" ({t / d:.2f}x)" if d and l != "Dovy" else ""))
+            lines.append(f"| {name} | " + " | ".join(cells) + " |")
+        lines.append(mean_row("Geometric mean, build time relative to Dovy", slower))
     lines += ["", "Peak memory (MiB):", ""]
     lines.append("| Benchmark | " + " | ".join(labels) + " |")
     lines.append("|---|" + "---|" * len(labels))
