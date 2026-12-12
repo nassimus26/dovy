@@ -199,7 +199,7 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 | `dovy outdated` | Show newer versions, including those outside the requirements |
 | `dovy tree`, `dovy why orm` | Show the graph, and why a package is in it |
 | `dovy fetch`, `dovy vendor` | Prefetch, or copy into `vendor/` |
-| `dovy release 1.5.0` | Check the public API against the previous version tag, refuse a breaking change without a major bump, set the version in `dovy.toml`, commit it and create the tag `v1.5.0` (or `<dir>/v1.5.0`); `--push` pushes both. A version that is not newer than the last tag is refused |
+| `dovy release 1.5.0` | Check the public API against the previous version tag, refuse a breaking change without a major bump, set the version in `dovy.toml`, commit it and create the tag `v1.5.0` (or `<dir>/v1.5.0`); `--push` pushes both. A version that is not newer than the last tag is refused. The API compared is every `pub` and `protected` declaration under `src/` with its signature, bodies and initial values left out: one removed or changed is a breaking change, one added is not |
 | `dovy publish` | Make the registry entry of the version in `dovy.toml` from its pushed tag, and propose it to the registry (see *The registry*) |
 
 ### Safety
