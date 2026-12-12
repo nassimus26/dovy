@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The checked program: what the declarations of a package come to once
+// their names are known. Traits, declared types and type parameters are
+// numbered in the order the first pass meets them, as the compiler
+// written in Rust numbers them (crates/dovy_hir/src/lib.rs).
+
+import syntax.Tree
+import types.{Type, TypeTable, TraitRef}
+
+pub enum AdtKind: Int {
+    Value = 0
+    Class = 1
+    Enum = 2
+}
+
+// A type parameter of a trait, a type or a function.
+pub class GenericParam(pub name: String) {
+    // The traits it must implement.
+    pub var bounds: List<TraitRef> = []
+    // The type taken when none is written: `Result<T, E = any Error>`.
+    pub var fallback: Type? = null
+    // `N: Int`: a size known at compile time, not a type.
+    pub var size: Bool = false
+}
+
+pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int)
+
+// A `value`, a `class` or an `enum`.
+pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int>, pub shared: Bool)
+
+// Something wrong in a file, between two byte offsets.
+pub value Problem(pub file: Int, pub start: Int, pub end: Int, pub message: String)
+
+pub class Program {
+    pub var params: List<GenericParam> = []
+    pub var traits: List<TraitDef> = []
+    pub var adts: List<AdtDef> = []
+    pub var types: TypeTable = TypeTable()
+    // The built-in `Result<T, E>`.
+    pub var result: Int = -1
+    // `dyn`, declared in the prelude as `Dynamic`.
+    pub var dynamic: Int = -1
+    pub var problems: List<Problem> = []
+    // The declarations the compiler wrote itself, parsed.
+    pub var generated: List<Tree> = []
+
+    fun generics(ids: List<Int>, out: StringBuilder) {
+        if ids.count == 0 {
+            return
+        }
+        out.append("<")
+        var i = 0
+        while i < ids.count {
+            if i > 0 {
+                out.append(", ")
+            }
+            let p = params[ids[i]]
+            out.append(p.name)
+            if p.size {
+                out.append(": Int")
+            }
+            i += 1
+        }
+        out.append(">")
+    }
+
+    // The traits and the types in the order they are numbered, each with
+    // its type parameters: what `dovy declarations` prints.
+    pub fun declarations(): String {
+        var out = StringBuilder()
+        var i = 0
+        while i < traits.count {
+            out.append("trait $i ${traits[i].name}")
+            generics(traits[i].generics, out)
+            out.append("\n")
+            i += 1
+        }
+        i = 0
+        while i < adts.count {
+            let adt = adts[i]
+            let kind = match adt.kind {
+                AdtKind.Value -> "value"
+                AdtKind.Class -> "class"
+                AdtKind.Enum -> "enum"
+            }
+            out.append("$kind $i ${adt.name}")
+            generics(adt.generics, out)
+            out.append("\n")
+            i += 1
+        }
+        return out.build()
+    }
+}

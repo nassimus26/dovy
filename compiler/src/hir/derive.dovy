@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Declarations the compiler writes for the program: so far the builder of
+// a type marked `@Builder`. It is written as Dovy text and parsed, as in
+// the compiler written in Rust (crates/dovy_hir/src/derive.rs).
+
+import syntax.{Tree, Kind}
+
+// How far a declaration can be seen.
+pub enum Vis: Int {
+    Private = 0
+    Protected = 1
+    Internal = 2
+    PubRead = 3
+    Pub = 4
+}
+
+pub fun visOf(tree: Tree, decl: Int): Vis {
+    let v = tree.child(decl, Kind.VISIBILITY)
+    if v < 0 {
+        return Vis.Private
+    }
+    if tree.token(v, Kind.PUB_KW) >= 0 {
+        // `pub(read)`.
+        return if tree.token(v, Kind.L_PAREN) >= 0 then Vis.PubRead else Vis.Pub
+    }
+    if tree.token(v, Kind.INTERNAL_KW) >= 0 {
+        return Vis.Internal
+    }
+    if tree.token(v, Kind.PROTECTED_KW) >= 0 {
+        return Vis.Protected
+    }
+    return Vis.Private
+}
+
+pub fun isTypeNode(kind: Kind): Bool = match kind {
+    Kind.PATH_TYPE -> true
+    Kind.NULLABLE_TYPE -> true
+    Kind.TUPLE_TYPE -> true
+    Kind.FUN_TYPE -> true
+    Kind.DYN_TYPE -> true
+    Kind.ANY_TYPE -> true
+    Kind.SOME_TYPE -> true
+    Kind.SELF_TYPE -> true
+    _ -> false
+}
+
+// The type node written among the children of `node`, or -1.
+pub fun typeNode(tree: Tree, node: Int): Int {
+    for n in tree.nodes(node) {
+        if isTypeNode(tree.kinds[n]) {
+            return n
+        }
+    }
+    return -1
+}
+
+// The node written after `=` among the children of `node`, or -1.
+pub fun initializer(tree: Tree, node: Int): Int {
+    var afterEq = false
+    var at = tree.first(node)
+    while at >= 0 {
+        if tree.isToken(at) {
+            if tree.kinds[at] == Kind.EQ {
+                afterEq = true
+            }
+        } else if afterEq {
+            return at
+        }
+        at = tree.next(at)
+    }
+    return -1
+}
+
+// What `@Builder` on a type comes to: the text of the builder's
+// declaration, or why there is none (`refused`, said at the annotation
+// `at`), or neither when the type cannot have one and says why elsewhere.
+pub value Builder(pub at: Int, pub text: String, pub refused: String)
+
+// The builder of the type declared at `decl` when it is marked
+// `@Builder`: a value holding each header field, required ones as `T?`
+// until set, with one method per field and `build()`.
+pub fun builderOf(tree: Tree, decl: Int): Builder? {
+    var marked = -1
+    for a in tree.nodes(decl) {
+        if marked < 0 and tree.kinds[a] == Kind.ANNOTATION {
+            let path = tree.child(a, Kind.PATH)
+            if path >= 0 and tree.textOf(path) == "Builder" {
+                marked = a
+            }
+        }
+    }
+    if marked < 0 {
+        return null
+    }
+    let nameAt = tree.child(decl, Kind.NAME)
+    if nameAt < 0 {
+        return null
+    }
+    let name = tree.textOf(nameAt)
+    let vis = visOf(tree, decl)
+    if vis == Vis.PubRead {
+        return Builder(marked, "", "`@Builder` on a `pub(read)` type")
+    }
+    let builder = "${name}Builder"
+    let params = tree.child(decl, Kind.TYPE_PARAMS)
+    var args = ""
+    var paramsText = ""
+    if params >= 0 {
+        paramsText = tree.textOf(params)
+        var names: List<String> = []
+        for tp in tree.nodes(params) {
+            if tree.kinds[tp] == Kind.TYPE_PARAM {
+                let n = tree.child(tp, Kind.NAME)
+                if n >= 0 {
+                    names.add(tree.textOf(n))
+                }
+            }
+        }
+        if names.count > 0 {
+            args = "<${names.join(", ")}>"
+        }
+    }
+    let header = tree.child(decl, Kind.HEADER)
+    if header < 0 {
+        return Builder(marked, "", "")
+    }
+    var fields: List<String> = []
+    var methods = StringBuilder()
+    var checks = StringBuilder()
+    var ctorArgs: List<String> = []
+    for f in tree.nodes(header) {
+        if tree.kinds[f] != Kind.FIELD {
+            continue
+        }
+        let fieldName = tree.child(f, Kind.NAME)
+        let typeAt = typeNode(tree, f)
+        if fieldName < 0 or typeAt < 0 {
+            return Builder(marked, "", "")
+        }
+        let fname = tree.textOf(fieldName)
+        let ty = tree.textOf(typeAt)
+        if ty.contains("->") {
+            return Builder(marked, "", "`@Builder` with a field of function type")
+        }
+        let slot = "__${fname}"
+        let init = initializer(tree, f)
+        if init >= 0 {
+            fields.add("    ${slot}: ${ty} = ${tree.textOf(init)},")
+            ctorArgs.add("${fname} = ${slot}")
+            methods.append("    pub fun ${fname}(value: ${ty}): ${builder}${args} = self.copy(${slot} = value)\n")
+        } else if ty.trimEnd().endsWith("?") {
+            fields.add("    ${slot}: ${ty} = null,")
+            fields.add("    __has_${fname}: Bool = false,")
+            ctorArgs.add("${fname} = ${slot}")
+            methods.append("    pub fun ${fname}(value: ${ty}): ${builder}${args} = self.copy(${slot} = value, __has_${fname} = true)\n")
+            checks.append("        if not __has_${fname} {\n            return Err(BuildError.MissingField(\"${fname}\"))\n        }\n")
+        } else {
+            fields.add("    ${slot}: ${ty}? = null,")
+            ctorArgs.add("${fname} = __v_${fname}")
+            methods.append("    pub fun ${fname}(value: ${ty}): ${builder}${args} = self.copy(${slot} = value)\n")
+            checks.append("        let __v_${fname} = ${slot}\n        if __v_${fname} == null {\n            return Err(BuildError.MissingField(\"${fname}\"))\n        }\n")
+        }
+    }
+    let shown = match vis {
+        Vis.Pub -> "pub "
+        Vis.Internal -> "internal "
+        _ -> ""
+    }
+    var text = StringBuilder()
+    text.append("${shown}value ${builder}${paramsText}(\n${fields.join("\n")}\n) {\n")
+    text.append(methods.build())
+    text.append("    pub fun build(): Result<${name}${args}, BuildError> {\n")
+    text.append(checks.build())
+    text.append("        return Ok(${name}(${ctorArgs.join(", ")}))\n    }\n}\n")
+    return Builder(marked, text.build(), "")
+}
