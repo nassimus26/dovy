@@ -1,0 +1,373 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Types, as the checker and everything after it see them.
+//
+// A type is a small value: its kind and one number. For a simple type the
+// number says which one (which integer, which declared type, which type
+// parameter). A type built from other types (`T?`, `List<Int>`,
+// `any Shape`, `(Int) -> Bool`) is made once in the `TypeTable` and the
+// number is its place there, so two equal types are equal values.
+
+pub enum TypeKind: Int {
+    Unit = 0
+    Never = 1
+    Bool = 2
+    Char = 3
+    Str = 4
+    Int = 5
+    Float = 6
+    // A declared type without type arguments; `id` is the declaration.
+    Adt = 7
+    // `T?`; `id` is its place in the table.
+    Nullable = 8
+    // A declared type with its arguments; `id` is its place in the table.
+    App = 9
+    // A type parameter; `id` is the parameter.
+    Param = 10
+    // `any Trait<...>`; `id` is its place in the table.
+    Dyn = 11
+    // A function type; `id` is its place in the table.
+    Fn = 12
+    // The type of `null` before it meets a nullable type.
+    Null = 13
+    // A size used as a type argument, `Array<Int, 4>`; `id` is the size.
+    Size = 14
+    // What could not be checked: no further error is reported on it.
+    Error = 15
+}
+
+pub value Type(pub kind: TypeKind, pub id: Int) {
+    pub get isNumeric: Bool = kind == TypeKind.Int or kind == TypeKind.Float
+
+    // Whether the type is built from other types and kept in the table.
+    pub get isBuilt: Bool =
+        kind == TypeKind.Nullable or kind == TypeKind.App or kind == TypeKind.Dyn or kind == TypeKind.Fn
+}
+
+// The integer types, as the `id` of a `TypeKind.Int`.
+pub const I8: Int = 0
+pub const I16: Int = 1
+pub const I32: Int = 2
+pub const I64: Int = 3
+pub const U8: Int = 4
+pub const U16: Int = 5
+pub const U32: Int = 6
+pub const U64: Int = 7
+
+// The floating-point types, as the `id` of a `TypeKind.Float`.
+pub const F32: Int = 0
+pub const F64: Int = 1
+pub const F16: Int = 2
+pub const BF16: Int = 3
+
+pub const UNIT: Type = Type(TypeKind.Unit, 0)
+pub const NEVER: Type = Type(TypeKind.Never, 0)
+pub const BOOL: Type = Type(TypeKind.Bool, 0)
+pub const CHAR: Type = Type(TypeKind.Char, 0)
+pub const STR: Type = Type(TypeKind.Str, 0)
+pub const INT: Type = Type(TypeKind.Int, I64)
+pub const FLOAT: Type = Type(TypeKind.Float, F64)
+pub const NULL: Type = Type(TypeKind.Null, 0)
+pub const ERROR: Type = Type(TypeKind.Error, 0)
+
+pub fun adtType(adt: Int): Type = Type(TypeKind.Adt, adt)
+
+pub fun paramType(param: Int): Type = Type(TypeKind.Param, param)
+
+pub fun sizeType(size: Int): Type = Type(TypeKind.Size, size)
+
+// How many bits an integer type has.
+pub fun intBits(int: Int): Int = match int {
+    0 | 4 -> 8
+    1 | 5 -> 16
+    2 | 6 -> 32
+    else -> 64
+}
+
+pub fun intSigned(int: Int): Bool = int <= I64
+
+// The type a primitive type's name stands for, or null.
+pub fun primitive(name: String): Type? = match name {
+    "Bool" -> BOOL
+    "Char" -> CHAR
+    "String" -> STR
+    "Unit" -> UNIT
+    "Never" -> NEVER
+    "Int" | "i64" -> INT
+    "i8" -> Type(TypeKind.Int, I8)
+    "i16" -> Type(TypeKind.Int, I16)
+    "i32" -> Type(TypeKind.Int, I32)
+    "u8" -> Type(TypeKind.Int, U8)
+    "u16" -> Type(TypeKind.Int, U16)
+    "u32" -> Type(TypeKind.Int, U32)
+    "u64" -> Type(TypeKind.Int, U64)
+    "Float" | "f64" -> FLOAT
+    "f32" -> Type(TypeKind.Float, F32)
+    "f16" -> Type(TypeKind.Float, F16)
+    "bf16" -> Type(TypeKind.Float, BF16)
+    else -> null
+}
+
+// A simple type as messages name it.
+pub fun simpleName(ty: Type): String = match ty.kind {
+    TypeKind.Unit -> "Unit"
+    TypeKind.Never -> "Never"
+    TypeKind.Bool -> "Bool"
+    TypeKind.Char -> "Char"
+    TypeKind.Str -> "String"
+    TypeKind.Int -> match ty.id {
+        0 -> "i8"
+        1 -> "i16"
+        2 -> "i32"
+        3 -> "Int"
+        4 -> "u8"
+        5 -> "u16"
+        6 -> "u32"
+        else -> "u64"
+    }
+    TypeKind.Float -> match ty.id {
+        0 -> "f32"
+        1 -> "f64"
+        2 -> "f16"
+        else -> "bf16"
+    }
+    TypeKind.Null -> "Null"
+    TypeKind.Size -> "${ty.id}"
+    TypeKind.Error -> "{error}"
+    else -> "{compound}"
+}
+
+// A trait with its type arguments: `Iterator<Int>`.
+pub value TraitRef(pub id: Int, pub args: List<Type>)
+
+// A type parameter and the type that takes its place.
+pub value Bind(pub param: Int, pub ty: Type)
+
+// The names that showing a type needs: of the declared types, the traits
+// and the type parameters, by their numbers; which declared types are the
+// tuples; and which one is `CFunction` (-1 before it is known).
+pub class TypeNames {
+    pub var adts: List<String> = []
+    pub var traits: List<String> = []
+    pub var params: List<String> = []
+    pub var tuples: List<Int> = []
+    pub var cfn: Int = -1
+}
+
+// What a built type is made of.
+const NULLABLE: Int = 0
+const APP: Int = 1
+const DYN: Int = 2
+const FN: Int = 3
+
+// The types built from other types, each made once. Places never change,
+// so a copy of the table taken after checking (by code generation, which
+// makes instances of generic types) agrees with the checked program.
+pub class TypeTable {
+    // For each built type: what it is; the declared type or the trait it
+    // names, or for a function 1 when it is `shared`; its arguments or
+    // parameters; and the type inside a nullable or a function's result.
+    var shapes: List<Int> = []
+    var heads: List<Int> = []
+    var lists: List<List<Type>> = []
+    var inners: List<Type> = []
+    var places: Map<String, Int> = [:]
+
+    pub get count: Int = shapes.count
+
+    fun key(ty: Type): String = "${ty.kind.raw}.${ty.id}"
+
+    fun intern(shape: Int, head: Int, list: List<Type>, inner: Type): Int {
+        var text = StringBuilder()
+        text.append("$shape:$head:${key(inner)}")
+        for item in list {
+            text.append(",")
+            text.append(key(item))
+        }
+        let k = text.build()
+        let found = places[k]
+        if found != null {
+            return found
+        }
+        let place = shapes.count
+        shapes.add(shape)
+        heads.add(head)
+        lists.add(list)
+        inners.add(inner)
+        places[k] = place
+        return place
+    }
+
+    // `inner?`. An error or `Never` stays what it is.
+    pub fun nullable(inner: Type): Type {
+        if inner.kind == TypeKind.Error or inner.kind == TypeKind.Never {
+            return inner
+        }
+        return Type(TypeKind.Nullable, intern(NULLABLE, 0, [], inner))
+    }
+
+    // The declared type `adt` with `args`.
+    pub fun app(adt: Int, args: List<Type>): Type {
+        if args.count == 0 {
+            return adtType(adt)
+        }
+        return Type(TypeKind.App, intern(APP, adt, args, UNIT))
+    }
+
+    // `any Trait<args>`.
+    pub fun dynamic(of: TraitRef): Type = Type(TypeKind.Dyn, intern(DYN, of.id, of.args, UNIT))
+
+    // `(params) -> result`, `shared` or not.
+    pub fun function(params: List<Type>, result: Type, shared: Bool = false): Type =
+        Type(TypeKind.Fn, intern(FN, if shared then 1 else 0, params, result))
+
+    // The type inside `T?`, or null when `ty` is not nullable.
+    pub fun inner(ty: Type): Type? = if ty.kind == TypeKind.Nullable then inners[ty.id] else null
+
+    // The declared type `ty` names, with or without arguments, or -1.
+    pub fun adtOf(ty: Type): Int {
+        if ty.kind == TypeKind.Adt {
+            return ty.id
+        }
+        if ty.kind == TypeKind.App {
+            return heads[ty.id]
+        }
+        return -1
+    }
+
+    // The type arguments of `ty`, a declared type; none for any other type.
+    pub fun argsOf(ty: Type): List<Type> = if ty.kind == TypeKind.App then lists[ty.id] else []
+
+    // The trait of `any Trait<...>`, or null.
+    pub fun dynOf(ty: Type): TraitRef? = if ty.kind == TypeKind.Dyn then TraitRef(heads[ty.id], lists[ty.id]) else null
+
+    pub fun isFunction(ty: Type): Bool = ty.kind == TypeKind.Fn
+
+    // The parameters of a function type; none for any other type.
+    pub fun paramsOf(ty: Type): List<Type> = if ty.kind == TypeKind.Fn then lists[ty.id] else []
+
+    // The result of a function type, or null.
+    pub fun resultOf(ty: Type): Type? = if ty.kind == TypeKind.Fn then inners[ty.id] else null
+
+    pub fun isShared(ty: Type): Bool = ty.kind == TypeKind.Fn and heads[ty.id] == 1
+
+    // The function type `ty` made `shared` or not; another type is given back.
+    pub fun withShared(ty: Type, shared: Bool): Type {
+        if ty.kind != TypeKind.Fn {
+            return ty
+        }
+        return function(lists[ty.id], inners[ty.id], shared)
+    }
+
+    // `ty` with each type parameter of `binds` replaced by its type.
+    pub fun subst(ty: Type, binds: List<Bind>): Type {
+        if binds.count == 0 {
+            return ty
+        }
+        if ty.kind == TypeKind.Param {
+            for b in binds {
+                if b.param == ty.id {
+                    return b.ty
+                }
+            }
+            return ty
+        }
+        if ty.kind == TypeKind.Nullable {
+            return nullable(subst(inners[ty.id], binds))
+        }
+        if ty.kind == TypeKind.App {
+            return app(heads[ty.id], substAll(lists[ty.id], binds))
+        }
+        if ty.kind == TypeKind.Dyn {
+            return dynamic(TraitRef(heads[ty.id], substAll(lists[ty.id], binds)))
+        }
+        if ty.kind == TypeKind.Fn {
+            let shared = heads[ty.id] == 1
+            let params = substAll(lists[ty.id], binds)
+            return function(params, subst(inners[ty.id], binds), shared)
+        }
+        return ty
+    }
+
+    fun substAll(list: List<Type>, binds: List<Bind>): List<Type> {
+        var out: List<Type> = []
+        for item in list {
+            out.add(subst(item, binds))
+        }
+        return out
+    }
+
+    // Whether `ty` mentions a type parameter.
+    pub fun hasParams(ty: Type): Bool {
+        if ty.kind == TypeKind.Param {
+            return true
+        }
+        if not ty.isBuilt {
+            return false
+        }
+        if ty.kind == TypeKind.Nullable {
+            return hasParams(inners[ty.id])
+        }
+        for item in lists[ty.id] {
+            if hasParams(item) {
+                return true
+            }
+        }
+        return ty.kind == TypeKind.Fn and hasParams(inners[ty.id])
+    }
+
+    // `ty` as a message writes it.
+    pub fun show(ty: Type, names: TypeNames): String {
+        if ty.kind == TypeKind.Adt {
+            return names.adts[ty.id]
+        }
+        if ty.kind == TypeKind.Param {
+            return names.params[ty.id]
+        }
+        if ty.kind == TypeKind.Nullable {
+            let within = inners[ty.id]
+            let text = show(within, names)
+            if within.kind == TypeKind.Fn or (names.cfn >= 0 and adtOf(within) == names.cfn) {
+                return "($text)?"
+            }
+            return "$text?"
+        }
+        if ty.kind == TypeKind.Fn {
+            let shared = if heads[ty.id] == 1 then "shared " else ""
+            return "$shared(${showAll(lists[ty.id], names)}) -> ${show(inners[ty.id], names)}"
+        }
+        if ty.kind == TypeKind.App {
+            let adt = heads[ty.id]
+            let args = lists[ty.id]
+            if adt == names.cfn {
+                return "@Convention(C) ${show(args[0], names)}"
+            }
+            if names.tuples.contains(adt) {
+                return "(${showAll(args, names)})"
+            }
+            return "${names.adts[adt]}<${showAll(args, names)}>"
+        }
+        if ty.kind == TypeKind.Dyn {
+            let name = names.traits[heads[ty.id]]
+            if lists[ty.id].count == 0 {
+                return "any $name"
+            }
+            return "any $name<${showAll(lists[ty.id], names)}>"
+        }
+        return simpleName(ty)
+    }
+
+    fun showAll(list: List<Type>, names: TypeNames): String {
+        var out = StringBuilder()
+        var first = true
+        for item in list {
+            if not first {
+                out.append(", ")
+            }
+            first = false
+            out.append(show(item, names))
+        }
+        return out.build()
+    }
+}

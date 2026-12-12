@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The first pass numbers the prelude's declarations before the
+// program's, leaves out a name declared twice, and writes the builder of
+// a type marked `@Builder`.
+
+import syntax.parse
+
+const PRELUDE: String = r"""
+trait Show { fun show(): String }
+trait Add<Rhs, Out> { fun add(other: Rhs): Out }
+value List<T>
+class Dynamic(text: String)
+enum BuildError { MissingField(name: String) }
+"""
+
+fun declared(source: String): String = collect([parse(source), parse(PRELUDE)]).declarations()
+
+test "the prelude comes first, after the built-in Result" {
+    let got = declared("trait Shape {}\nclass Box<T, N: Int>(item: T)\nenum Colour { Red }\n")
+    assert got == "trait 0 Show\ntrait 1 Add<Rhs, Out>\ntrait 2 Shape\nenum 0 Result<T, E>\nvalue 1 List<T>\nclass 2 dyn\nenum 3 BuildError\nclass 4 Box<T, N: Int>\nenum 5 Colour\n"
+}
+
+test "each trait has a Self parameter after its own" {
+    let program = collect([parse("trait Into<T> {}\n"), parse(PRELUDE)])
+    let into = program.traits[2]
+    assert program.params[into.selfParam].name == "Self"
+    assert into.selfParam == into.generics[0] + 1
+    assert program.params[into.selfParam].bounds[0].id == 2
+}
+
+test "a name is declared once, and a built-in name never" {
+    let program = collect([parse("class A\nvalue A(x: Int)\ntrait Int {}\nclass Show\n"), parse(PRELUDE)])
+    assert program.declarations().endsWith("enum 3 BuildError\nclass 4 A\nclass 5 Show\n")
+    assert program.problems.count == 2
+    assert program.problems[0].message == "`Int` is a built-in name and cannot be declared again"
+    assert program.problems[1].message == "`A` is declared twice in this package"
+}
+
+test "a type marked @Builder gets its builder next to it" {
+    let source = "@Builder\npub value Request<T>(url: String, body: T?, retries: Int = 3)\nclass After\n"
+    let program = collect([parse(source), parse(PRELUDE)])
+    assert program.declarations().endsWith("value 4 Request<T>\nvalue 5 RequestBuilder<T>\nclass 6 After\n")
+    assert program.generated.count == 1
+    assert program.generated[0].text.contains("pub fun build(): Result<Request<T>, BuildError>")
+}

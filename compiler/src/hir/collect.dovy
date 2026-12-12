@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The first pass over a package: every trait and type is declared with
+// its type parameters before anything names one, so that a signature can
+// name a type declared further down. It follows `collect_with` of the
+// compiler written in Rust (crates/dovy_hir/src/collect.rs), phase by
+// phase; what is not ported yet is listed in compiler/README.md.
+
+import syntax.{Tree, Kind, parse}
+import types.{Type, TraitRef, primitive, paramType}
+
+// What a name of a package stands for.
+const TRAIT: Int = 0
+const ADT: Int = 1
+
+value Item(kind: Int, id: Int)
+
+// The names declared in one package.
+class Names {
+    internal var items: Map<String, Item> = [:]
+}
+
+class Collector(files: List<Tree>) {
+    internal var program: Program = Program()
+    // The package of the files, and the prelude's: the last file.
+    var own: Names = Names()
+    var prelude: Names = Names()
+
+    fun namesOf(file: Int): Names = if file + 1 == files.count then prelude else own
+
+    fun problem(file: Int, tree: Tree, node: Int, message: String) {
+        program.problems.add(Problem(file, tree.starts[node], tree.ends[node], message))
+    }
+
+    // The files in the order every phase reads them: the prelude first.
+    fun order(): List<Int> {
+        var out: List<Int> = []
+        if files.count == 0 {
+            return out
+        }
+        out.add(files.count - 1)
+        var i = 0
+        while i + 1 < files.count {
+            out.add(i)
+            i += 1
+        }
+        return out
+    }
+
+    // The declarations of a file: the nodes under its root, but those the
+    // parser could make nothing of.
+    fun decls(file: Int): List<Int> {
+        let tree = files[file]
+        var out: List<Int> = []
+        for node in tree.nodes(0) {
+            if tree.kinds[node] != Kind.ERROR {
+                out.add(node)
+            }
+        }
+        return out
+    }
+
+    // `Result<T, E>` is declared by the compiler, before any file.
+    fun builtinResult() {
+        var generics: List<Int> = []
+        for name in ["T", "E"] {
+            generics.add(program.params.count)
+            program.params.add(GenericParam(name))
+        }
+        program.result = program.adts.count
+        program.adts.add(AdtDef("Result", AdtKind.Enum, generics, false))
+        prelude.items["Result"] = Item(ADT, program.result)
+    }
+
+    // Whether `name` can be declared in the package of `file`. A
+    // package's own declaration hides the prelude's name inside it.
+    fun declare(file: Int, tree: Tree, name: String, at: Int): Bool {
+        if namesOf(file).items.containsKey(name) {
+            problem(file, tree, at, "`$name` is declared twice in this package")
+            return false
+        }
+        if primitive(name) != null or name == "print" or name == "require" or name == "fail" {
+            problem(file, tree, at, "`$name` is a built-in name and cannot be declared again")
+            return false
+        }
+        return true
+    }
+
+    // The type parameters written on a declaration, numbered.
+    fun typeParams(file: Int, tree: Tree, decl: Int): List<Int> {
+        var out: List<Int> = []
+        let list = tree.child(decl, Kind.TYPE_PARAMS)
+        if list < 0 {
+            return out
+        }
+        for tp in tree.nodes(list) {
+            if tree.kinds[tp] != Kind.TYPE_PARAM {
+                continue
+            }
+            let at = tree.child(tp, Kind.NAME)
+            if at < 0 {
+                continue
+            }
+            let name = tree.textOf(at)
+            var twice = false
+            for p in out {
+                if program.params[p].name == name {
+                    twice = true
+                }
+            }
+            if twice {
+                problem(file, tree, at, "there are two type parameters named `$name`")
+                continue
+            }
+            let param = GenericParam(name)
+            let bound = tree.child(tp, Kind.BOUND)
+            if bound >= 0 {
+                // `N: Int`: a compile-time integer.
+                for written in tree.nodes(bound) {
+                    if isTypeNode(tree.kinds[written]) and tree.textOf(written) == "Int" {
+                        param.size = true
+                    }
+                }
+            }
+            out.add(program.params.count)
+            program.params.add(param)
+        }
+        return out
+    }
+
+    // Every phase, in the order of the compiler written in Rust.
+    internal fun run() {
+        builtinResult()
+        declareTraits()
+        declareAdts()
+        wellKnown()
+    }
+
+    // The prelude's types that the compiler itself knows.
+    fun wellKnown() {
+        let found = prelude.items["Dynamic"]
+        if found != null and found.kind == ADT {
+            program.dynamic = found.id
+            // Shown, and reflected on, as it is written.
+            program.adts[found.id].name = "dyn"
+        }
+    }
+
+    fun declareTraits() {
+        for file in order() {
+            let tree = files[file]
+            for decl in decls(file) {
+                if tree.kinds[decl] != Kind.TRAIT_DECL {
+                    continue
+                }
+                let at = tree.child(decl, Kind.NAME)
+                if at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                if not declare(file, tree, name, at) {
+                    continue
+                }
+                let id = program.traits.count
+                let generics = typeParams(file, tree, decl)
+                // `Self` inside the trait: a type that implements it.
+                let selfParam = program.params.count
+                var args: List<Type> = []
+                for g in generics {
+                    args.add(paramType(g))
+                }
+                let me = GenericParam("Self")
+                me.bounds.add(TraitRef(id, args))
+                program.params.add(me)
+                program.traits.add(TraitDef(name, generics, selfParam))
+                namesOf(file).items[name] = Item(TRAIT, id)
+            }
+        }
+    }
+
+    // A `value`, `class` or `enum` written at `decl` of `tree`: its
+    // number, or -1 when its name is taken.
+    fun declareAdt(file: Int, tree: Tree, decl: Int, kind: AdtKind): Int {
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return -1
+        }
+        let name = tree.textOf(at)
+        if not declare(file, tree, name, at) {
+            return -1
+        }
+        let id = program.adts.count
+        let generics = typeParams(file, tree, decl)
+        let modifiers = tree.child(decl, Kind.MODIFIERS)
+        let shared = modifiers >= 0 and tree.token(modifiers, Kind.SHARED_KW) >= 0
+        program.adts.add(AdtDef(name, kind, generics, shared and kind == AdtKind.Class))
+        namesOf(file).items[name] = Item(ADT, id)
+        return id
+    }
+
+    fun declareAdts() {
+        for file in order() {
+            let tree = files[file]
+            for decl in decls(file) {
+                let kind = match tree.kinds[decl] {
+                    Kind.VALUE_DECL -> AdtKind.Value
+                    Kind.CLASS_DECL -> AdtKind.Class
+                    Kind.ENUM_DECL -> AdtKind.Enum
+                    _ -> continue
+                }
+                if declareAdt(file, tree, decl, kind) < 0 or kind == AdtKind.Enum {
+                    continue
+                }
+                // `@Builder`: a value type declared next to it.
+                let builder = builderOf(tree, decl) ?? continue
+                if builder.refused != "" {
+                    problem(file, tree, builder.at, "${builder.refused} is not compiled yet")
+                }
+                if builder.text == "" {
+                    continue
+                }
+                let written = parse(builder.text)
+                if written.errors.count > 0 {
+                    problem(file, tree, builder.at, "`@Builder` on this type is not compiled yet")
+                    continue
+                }
+                for node in written.nodes(0) {
+                    if written.kinds[node] == Kind.VALUE_DECL {
+                        declareAdt(file, written, node, AdtKind.Value)
+                        program.generated.add(written)
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The program declared by `files`, the prelude being the last of them.
+pub fun collect(files: List<Tree>): Program {
+    let c = Collector(files)
+    c.run()
+    return c.program
+}

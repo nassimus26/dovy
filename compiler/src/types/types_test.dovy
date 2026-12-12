@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+fun names(): TypeNames {
+    let n = TypeNames()
+    n.adts = ["List", "Map", "Tuple2", "CFunction", "Point"]
+    n.traits = ["Show", "Iterator"]
+    n.params = ["T", "K", "V"]
+    n.tuples = [2]
+    n.cfn = 3
+    return n
+}
+
+test "a built type is made once" {
+    let t = TypeTable()
+    let a = t.app(0, [INT])
+    let b = t.app(0, [INT])
+    assert a == b
+    assert t.app(0, [STR]) != a
+    assert t.nullable(a) == t.nullable(b)
+    assert t.function([INT, a], BOOL) == t.function([INT, b], BOOL)
+    assert t.function([INT], BOOL, shared = true) != t.function([INT], BOOL)
+    assert t.count == 6
+    assert t.app(4, []) == adtType(4)
+    assert t.nullable(ERROR) == ERROR
+    assert t.nullable(NEVER) == NEVER
+}
+
+test "the parts of a built type are read back" {
+    let t = TypeTable()
+    let list = t.app(0, [INT])
+    assert t.adtOf(list) == 0
+    assert t.argsOf(list) == [INT]
+    assert t.adtOf(adtType(4)) == 4
+    assert t.adtOf(INT) == -1
+    assert (t.inner(t.nullable(list)) ?? ERROR) == list
+    assert t.inner(list) == null
+    let f = t.function([INT, STR], BOOL, shared = true)
+    assert t.paramsOf(f) == [INT, STR]
+    assert (t.resultOf(f) ?? ERROR) == BOOL
+    assert t.isShared(f)
+    assert not t.isShared(t.withShared(f, false))
+    assert (t.dynOf(t.dynamic(TraitRef(1, [INT])))?.id ?? -1) == 1
+}
+
+test "type parameters are replaced" {
+    let t = TypeTable()
+    let map = t.app(1, [paramType(1), t.nullable(paramType(2))])
+    let binds = [Bind(1, STR), Bind(2, INT)]
+    assert t.subst(map, binds) == t.app(1, [STR, t.nullable(INT)])
+    assert t.subst(t.function([paramType(1)], paramType(0)), binds) == t.function([STR], paramType(0))
+    assert t.hasParams(map)
+    assert not t.hasParams(t.subst(map, binds))
+    assert t.hasParams(t.function([INT], paramType(0)))
+}
+
+test "types are shown as they are written" {
+    let t = TypeTable()
+    let n = names()
+    assert t.show(INT, n) == "Int"
+    assert t.show(Type(TypeKind.Int, U8), n) == "u8"
+    assert t.show(Type(TypeKind.Float, BF16), n) == "bf16"
+    assert t.show(t.app(1, [STR, t.nullable(paramType(0))]), n) == "Map<String, T?>"
+    assert t.show(t.app(2, [INT, adtType(4)]), n) == "(Int, Point)"
+    assert t.show(t.nullable(t.function([INT], BOOL)), n) == "((Int) -> Bool)?"
+    assert t.show(t.function([], UNIT, shared = true), n) == "shared () -> Unit"
+    assert t.show(t.dynamic(TraitRef(1, [INT])), n) == "any Iterator<Int>"
+    assert t.show(t.dynamic(TraitRef(0, [])), n) == "any Show"
+    assert t.show(t.app(3, [t.function([INT], INT)]), n) == "@Convention(C) (Int) -> Int"
+    assert t.show(sizeType(4), n) == "4"
+    assert (primitive("u16") ?? ERROR) == Type(TypeKind.Int, U16)
+    assert primitive("Point") == null
+}
