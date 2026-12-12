@@ -8,7 +8,7 @@
 //! it, and `dovyc llvm-ir` must write the same IR, byte for byte, from the
 //! MIR text. The host's triple is compared, then the other platforms
 //! whose C conventions differ (Arm on macOS and Linux, Windows), on a few
-//! programs that call C.
+//! programs that call C, and release builds split into parts.
 //!
 //! One conformance program in eight is taken, with every benchmark;
 //! `DOVY_SELFHOST_ALL=1` takes them all.
@@ -63,7 +63,7 @@ fn programs() -> Vec<PathBuf> {
 
 /// Compare the IR of `program` for `target` (the host's when `None`);
 /// false when this compiler rejects the program here.
-fn compare(exe: &Path, dir: &Path, program: &Path, target: Option<&str>) -> bool {
+fn compare(exe: &Path, dir: &Path, program: &Path, target: Option<&str>, parts: Option<usize>) -> bool {
     let mir = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("mir-text").arg(program).output().expect("runs dovy");
     if !mir.status.success() {
         return false;
@@ -72,6 +72,9 @@ fn compare(exe: &Path, dir: &Path, program: &Path, target: Option<&str>) -> bool
     command.arg("llvm-ir").arg(program);
     if let Some(t) = target {
         command.arg("--target").arg(t);
+    }
+    if let Some(n) = parts {
+        command.arg("--parts").arg(n.to_string());
     }
     let want = command.output().expect("runs dovy");
     if !want.status.success() {
@@ -87,7 +90,12 @@ fn compare(exe: &Path, dir: &Path, program: &Path, target: Option<&str>) -> bool
         .expect("a target triple");
     let path = dir.join("program.mir");
     std::fs::write(&path, &mir.stdout).unwrap();
-    let got = Command::new(exe).arg("llvm-ir").arg(&path).arg(triple).args(&dot).output().expect("runs dovyc");
+    let mut command = Command::new(exe);
+    command.arg("llvm-ir").arg(&path).arg(triple).args(&dot);
+    if let Some(n) = parts {
+        command.arg(n.to_string());
+    }
+    let got = command.output().expect("runs dovyc");
     assert!(
         got.status.success(),
         "dovyc llvm-ir failed on {} for {triple}:\n{}{}",
@@ -117,7 +125,7 @@ fn the_dovy_compiler_writes_the_llvm_ir_of_the_rust_compiler() {
     let exe = dovyc(dir.path());
     let mut compared = 0;
     for program in &programs() {
-        compared += usize::from(compare(&exe, dir.path(), program, None));
+        compared += usize::from(compare(&exe, dir.path(), program, None, None));
     }
     assert!(compared > 40, "only {compared} programs compared");
     // The C conventions of the other platforms, on programs that pass
@@ -129,8 +137,18 @@ fn the_dovy_compiler_writes_the_llvm_ir_of_the_rust_compiler() {
     let mut other = 0;
     for target in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"] {
         for program in &ffi {
-            other += usize::from(compare(&exe, dir.path(), program, Some(target)));
+            other += usize::from(compare(&exe, dir.path(), program, Some(target), None));
         }
     }
     assert!(other > 0, "no program calling C was compared on another platform");
+    // A release build split across cores: the functions shared out as
+    // this compiler shares them, each part with its declarations of the
+    // others' functions and copies of their small ones.
+    let mut split = 0;
+    for program in sorted(root().join("bench/general"), Some("main.dovy")) {
+        for parts in [2, 5] {
+            split += usize::from(compare(&exe, dir.path(), &program, None, Some(parts)));
+        }
+    }
+    assert!(split > 10, "only {split} split builds compared");
 }

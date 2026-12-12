@@ -20,7 +20,7 @@
 // scalar result and `ptr` (the failure) otherwise. Functions the runtime
 // or C calls use the C convention.
 
-import mir.{Abi, CType, Export, Foreign, Function, MTy, Program, TableEntry, GLOBAL_BYTES}
+import mir.{Abi, CType, Export, Foreign, Inline, Function, MTy, Program, TableEntry, GLOBAL_BYTES}
 
 pub const ENTRY_SYMBOL: String = "dovy_entry"
 pub const PREEMPT_SYMBOL: String = "dovy_rt_preempt"
@@ -79,6 +79,10 @@ internal fun isDarwin(triple: String): Bool = triple.__find("-apple-", 0) >= 0 o
 
 internal class Module(pub program: Program, pub triple: String, pub dot: DotFeatures) {
     pub var arch: Arch = Arch.SysV64
+    // In a build split into parts: which functions this part holds, and
+    // whether it is the first part, which defines the shared data. None
+    // in a whole build.
+    pub var part: SplitPart? = null
     pub var darwin: Bool = false
     // x86-64 Linux, where generated code reads the thread's pool of small
     // blocks from its thread-local slot (`dovy_rt_pool_slot`).
@@ -247,12 +251,46 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         declare(symbol, "declare ${ret ?? "void"} ${sym(symbol)}(${ps.build()})$attrs")
     }
 
-    // The names of shared data, private to the object in a whole build.
-    pub fun globalName(i: Int): String = "@.g$i"
+    // The names of shared data: private to the object in a whole build,
+    // shared by name between the parts of a split one.
+    pub fun globalName(i: Int): String = if part != null then sym("dovy\$g\$$i") else "@.g$i"
 
-    pub fun vtableName(i: Int): String = "@.vt$i"
+    pub fun vtableName(i: Int): String = if part != null then sym("dovy\$vt\$$i") else "@.vt$i"
 
-    pub fun typeInfoName(i: Int): String = "@.ti$i"
+    pub fun typeInfoName(i: Int): String = if part != null then sym("dovy\$ti\$$i") else "@.ti$i"
+
+    // Whether this object holds the shared data and the entry points: a
+    // whole build, or the first part of a split one.
+    pub fun primary(): Bool {
+        let p = part
+        return p == null or p.index == 0
+    }
+
+    // Whether this object compiles function `index`.
+    pub fun holds(index: Int): Bool {
+        let p = part
+        return p == null or p.functions[index]
+    }
+
+    // Whether this part has a copy of another part's function for its
+    // inliner: a small function, or one marked `@Inline`, whose body is
+    // given as `available_externally`, so that splitting a program into
+    // parts loses none of the inlining a whole build does (chapter 21.8).
+    pub fun copies(func: Function, index: Int): Bool {
+        let p = part
+        if p == null or not p.allRelease {
+            return false
+        }
+        if p.functions[index] or func.abi != Abi.Dovy or func.dotAccumulate or isExport(index) != null {
+            return false
+        }
+        return match func.inline {
+            Inline.Always  -> true
+            Inline.Never   -> false
+            Inline.Cold    -> false
+            Inline.Default -> statementCount(func) <= COPY_LIMIT
+        }
+    }
 
     pub fun isExport(index: Int): Export? {
         for e in program.exports {
@@ -341,21 +379,35 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     // Constant data, method tables, type information and `lazy let` cells.
     pub fun globals() {
         let p = program
+        if not primary() {
+            // Another part defines them.
+            var k = 0
+            while k < p.globals {
+                data.append("${globalName(k)} = external hidden global i8\n")
+                k += 1
+            }
+            k = 0
+            while k < p.vtables.count {
+                data.append("${vtableName(k)} = external hidden global i8\n")
+                k += 1
+            }
+            k = 0
+            while k < p.typeInfos.count {
+                data.append("${typeInfoName(k)} = external hidden global i8\n")
+                k += 1
+            }
+            constants()
+            return
+        }
+        let linkage = if part != null then "hidden" else "private unnamed_addr"
+        let writable = if part != null then "hidden" else "internal"
         var g = 0
         while g < p.globals {
-            data.append("${globalName(g)} = internal global [$GLOBAL_BYTES x i8] zeroinitializer, align 8\n")
+            data.append("${globalName(g)} = $writable global [$GLOBAL_BYTES x i8] zeroinitializer, align 8\n")
             g += 1
         }
+        constants()
         var i = 0
-        while i < p.data.count {
-            var contents = bytesOfHex(p.data[i])
-            if contents.isEmpty {
-                contents = [0]
-            }
-            data.append("@.d$i = private unnamed_addr constant [${contents.count} x i8] ${bytesConst(contents)}, align 8\n")
-            i += 1
-        }
-        let linkage = "private unnamed_addr"
         i = 0
         while i < p.vtables.count {
             let vt = p.vtables[i]
@@ -388,6 +440,19 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
                 tys.add(f.__slice(0, f.__find(" ", 0)))
             }
             data.append("${typeInfoName(i)} = $linkage constant <{ ${joined(tys, ", ")} }> <{ ${joined(fields, ", ")} }>, align 8\n")
+            i += 1
+        }
+    }
+
+    // The program's constant data.
+    fun constants() {
+        var i = 0
+        while i < program.data.count {
+            var contents = bytesOfHex(program.data[i])
+            if contents.isEmpty {
+                contents = [0]
+            }
+            data.append("@.d$i = private unnamed_addr constant [${contents.count} x i8] ${bytesConst(contents)}, align 8\n")
             i += 1
         }
     }
@@ -512,12 +577,35 @@ internal fun joined(items: List<String>, by: String): String {
     return out.build()
 }
 
+// The most MIR statements of a function that the other parts of a split
+// build copy for their inliners; LLVM's own threshold is near this size.
+const COPY_LIMIT = 80
+
+// The statements of a function, each block's terminator counted as one.
+internal fun statementCount(f: Function): Int {
+    var n = 0
+    for b in f.blocks {
+        n += b.stmts.count + 1
+    }
+    return n
+}
+
+// The part of a split build an object holds: its index, and per function
+// of the program whether it compiles it. `allRelease` when every part is
+// compiled by this backend (a release build split across cores, not a
+// mixed one), which then copies small functions of the other parts.
+pub value SplitPart(pub index: Int, pub functions: List<Bool>, pub allRelease: Bool)
+
 // The LLVM IR of a whole program for `triple`, as text.
-pub fun emitIr(program: Program, triple: String, dot: DotFeatures): Result<String, String> {
+pub fun emitIr(program: Program, triple: String, dot: DotFeatures): Result<String, String> = emitPart(program, triple, dot, null)
+
+// The LLVM IR of a program, or of the part of it `part` names, as text.
+pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: SplitPart?): Result<String, String> {
     if program.ptrBytes != 8 {
         return Err("the LLVM backend generates code for 64-bit targets only for now")
     }
     var m = Module(program, triple, dot)
+    m.part = part
     m.start()
     m.globals()
     var i = 0
@@ -528,6 +616,8 @@ pub fun emitIr(program: Program, triple: String, dot: DotFeatures): Result<Strin
         }
         i += 1
     }
-    m.entryPoints()
+    if m.primary() {
+        m.entryPoints()
+    }
     return Ok(m.finish())
 }

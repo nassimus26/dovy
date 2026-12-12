@@ -185,8 +185,9 @@ fun intMax(bits: Int, signed: Bool): Int = if signed then (if bits >= 64 then 92
 fun showMax(bits: Int, signed: Bool): String = if not signed and bits >= 64 then showUnsigned(-1) else "${intMax(bits, signed)}"
 
 internal fun runFunction(m: Module, func: Function, index: Int): Result<Unit, String> {
-    let sp = m.subprogram(func)
-    let dbg = m.loc(sp, func.loc.line, func.loc.col)
+    let held = m.holds(index) or m.copies(func, index)
+    let sp = if held then m.subprogram(func) else 0
+    let dbg = if held then m.loc(sp, func.loc.line, func.loc.col) else 0
     let made = match m.cPlanOf(func) {
         Ok(p)  -> p
         Err(e) -> return Err(e)
@@ -333,7 +334,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
 
     pub fun body(): Result<Unit, String> {
         let export = m.isExport(index)
-        let linkage = if export != null then "" else "internal "
+        let copied = m.copies(func, index)
+        let held = copied or m.holds(index)
+        // In a split build the parts call each other's functions by name.
+        let linkage = if copied then "available_externally " else if export != null then "" else if m.part != null then "hidden " else "internal "
         var params: List<String> = []
         var incoming: List<V> = []
         var n = 0
@@ -376,6 +380,11 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             } else {
                 retText = dovyRet(r)
             }
+        }
+        if not held {
+            // Another part of the build compiles it.
+            out.append("declare $retText ${symHex(func.symbol)}(${joined(params, ", ")}) #0\n\n")
+            return Ok(())
         }
         // A function the backend computes its own way keeps its body under
         // another name, for the cases its own way leaves to it.

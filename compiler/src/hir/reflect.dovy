@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The generic functions that reflect on their type parameters, and those
+// that pass their type parameters on to them (chapter 13.5): each is
+// expanded for the types it is called with, so its result type must be
+// written.
+
+import syntax.{Kind, Tree}
+import types.ERROR
+
+// A generic function written in the program, with its type parameters'
+// names.
+internal value ReflectCandidate(func: Int, file: Int, tree: Tree, node: Int, names: List<String>)
+
+// A function's package and its last name.
+internal value PkgName(pkg: Int, name: String)
+
+extend Collector {
+    internal fun detectReflection() {
+        var candidates: List<ReflectCandidate> = []
+        var f = 0
+        while f < program.funcs.count {
+            let spot = funcSpots[f]
+            f += 1
+            if spot == null {
+                continue
+            }
+            let tree = spot.tree
+            let list = tree.child(spot.node, Kind.TYPE_PARAMS)
+            if list < 0 {
+                continue
+            }
+            var names: List<String> = []
+            for tp in tree.nodes(list) {
+                if tree.kinds[tp] != Kind.TYPE_PARAM {
+                    continue
+                }
+                // A size parameter `N: Int` read as a value is a number,
+                // not a reflection on a type.
+                var size = false
+                for b in tree.nodes(tp) {
+                    if tree.kinds[b] == Kind.BOUND {
+                        for t in tree.nodes(b) {
+                            size = size or trimmed(tree, t) == "Int"
+                        }
+                    }
+                }
+                let n = tree.child(tp, Kind.NAME)
+                if not size and n >= 0 {
+                    names.add(trimmed(tree, n))
+                }
+            }
+            if names.count > 0 {
+                candidates.add(ReflectCandidate(f - 1, spot.file, tree, spot.node, names))
+            }
+        }
+        var found: List<Int> = []
+        for c in candidates {
+            if reflects(c.tree, c.node, c.names) {
+                found.add(c.func)
+            }
+        }
+        // A generic function calling a reflective one is expanded too, so
+        // the type it passes on is known.
+        while true {
+            var named: List<PkgName> = []
+            for g in found {
+                let spot = funcSpots[g] ?? continue
+                named.add(PkgName(pkgs.pkgOf(spot.file), lastPart(program.funcs[g].name)))
+            }
+            let before = found.count
+            for c in candidates {
+                if not found.contains(c.func) and self.callsAny(c, named) {
+                    found.add(c.func)
+                }
+            }
+            if found.count == before {
+                break
+            }
+        }
+        for g in found.sorted() {
+            let spot = funcSpots[g] ?? continue
+            let def = program.funcs[g]
+            let n = spot.tree.child(spot.node, Kind.NAME)
+            let at = if n >= 0 then n else spot.node
+            // A method or static function of a type that has no type
+            // parameters of its own is expanded like a free function: the
+            // only types to fill in are the function's.
+            var expandable = def.kind == FuncKind.Free
+            if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static {
+                expandable = def.owner >= 0 and program.adts[def.owner].generics.count == 0
+            }
+            if not expandable {
+                problem(spot.file, spot.tree, at, "compile-time reflection in an extension, a trait member or a method of a generic type is not compiled yet")
+                continue
+            }
+            if not def.known {
+                problem(spot.file, spot.tree, at, "`${def.name}` reflects on its types, so its result type must be written")
+                def.known = true
+                def.ret = ERROR
+            }
+        }
+    }
+
+    // Whether the function at `c` calls one of `named`.
+    fun callsAny(c: ReflectCandidate, named: List<PkgName>): Bool {
+        let own = pkgs.pkgOf(c.file)
+        let prelude = pkgs.prelude
+        let tree = c.tree
+        let end = tree.afters[c.node]
+        // A value converted to `dyn` goes through the prelude's `__toDyn`.
+        if named.contains(PkgName(prelude, "__toDyn")) {
+            var at = c.node
+            while at < end {
+                if not tree.isToken(at) and tree.kinds[at] == Kind.DYN_TYPE {
+                    return true
+                }
+                at += 1
+            }
+        }
+        var at = c.node
+        while at < end {
+            if tree.isToken(at) or tree.kinds[at] != Kind.CALL_EXPR {
+                at += 1
+                continue
+            }
+            let callee = tree.firstNode(at)
+            at += 1
+            if callee < 0 {
+                continue
+            }
+            if tree.kinds[callee] == Kind.PATH_EXPR {
+                let text = trimmed(tree, callee)
+                if named.contains(PkgName(own, text)) or named.contains(PkgName(prelude, text)) {
+                    return true
+                }
+            } else if tree.kinds[callee] == Kind.FIELD_EXPR {
+                // `json.fromJson<T>(v)`: a function of another package.
+                let n = tree.child(callee, Kind.NAME_REF)
+                let base = tree.firstNode(callee)
+                if n >= 0 and base >= 0 and tree.kinds[base] == Kind.PATH_EXPR {
+                    let pkg = pkgs.alias(c.file, trimmed(tree, base))
+                    if pkg >= 0 and named.contains(PkgName(pkg, trimmed(tree, n))) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+// `comptime for`, `comptime if`, or a type parameter used as a value
+// (`T.fields`, `T.name`).
+fun reflects(tree: Tree, node: Int, params: List<String>): Bool {
+    var at = node
+    let end = tree.afters[node]
+    while at < end {
+        if not tree.isToken(at) {
+            if tree.kinds[at] == Kind.COMPTIME_EXPR {
+                for c in tree.nodes(at) {
+                    if tree.kinds[c] == Kind.FOR_STMT or tree.kinds[c] == Kind.IF_EXPR {
+                        return true
+                    }
+                }
+            } else if tree.kinds[at] == Kind.PATH_EXPR and params.contains(trimmed(tree, at)) {
+                return true
+            }
+        }
+        at += 1
+    }
+    return false
+}
