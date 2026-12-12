@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Indexing in compiled derivatives (chapter 27.8): `picked` (element
+// `indices[i]` of row `i`, as in a hand-written cross-entropy) and `at`
+// (one element, indices computed in a loop), in reverse mode against
+// finite differences and in forward mode.
+
+import math.diff
+import math.diff.{grad, jvp}
+import tensor.{Tensor, tensor, randn}
+
+// Cross-entropy written by hand: the log-probability of each row's class.
+@Differentiable
+fun nll(logits: Tensor<f64>, w: Tensor<f64>): f64 {
+    let p = (logits @ w).softmax(-1)
+    return -(p.log().picked([2, 0, 1, 2])).mean().item()
+}
+
+// Single elements read in a loop, one index computed from the counter.
+@Differentiable
+fun corners(x: Tensor<f64>, k: Int): f64 {
+    var total = 0.0
+    for i in 0..<3 {
+        total = total + x.at([i, k - i]) * x.at([i + 1, 0])
+    }
+    return total + diff.tanh(x.at([0, 0]))
+}
+
+fun close(a: f64, b: f64): Bool = a - b < 0.00001 and b - a < 0.00001
+
+fun numeric(f: (Tensor<f64>) -> f64, x: Tensor<f64>): Tensor<f64> {
+    let h = 0.000001
+    var out: List<f64> = []
+    for i in 0..<x.count {
+        var up = x.toList()
+        var down = x.toList()
+        up[i] = up[i] + h
+        down[i] = down[i] - h
+        out.add((f(tensor(up, x.shape)) - f(tensor(down, x.shape))) / (2.0 * h))
+    }
+    return tensor(out, x.shape)
+}
+
+fun allClose(a: Tensor<f64>, b: Tensor<f64>): Bool {
+    let (l, r) = (a.toList(), b.toList())
+    for i in 0..<l.count {
+        if not close(l[i], r[i]) {
+            return false
+        }
+    }
+    return a.shape == b.shape
+}
+
+fun main() {
+    let x: Tensor<f64> = randn([4, 3], seed = 1)
+    let w: Tensor<f64> = randn([3, 3], seed = 2)
+    let (gx, gw) = grad(nll)(x, w)
+    print("picked ${allClose(gx, numeric({ t -> nll(t, w) }, x))} ${allClose(gw, numeric({ t -> nll(x, t) }, w))}")
+    let g = grad(corners)(x, 2)
+    print("at ${allClose(g, numeric({ t -> corners(t, 2) }, x))}")
+    let dx: Tensor<f64> = randn([4, 3], seed = 3)
+    let dw: Tensor<f64> = randn([3, 3], seed = 4)
+    let (_, t1) = jvp(nll)(x, w, dx, dw)
+    print("jvp ${close(t1, (gx * dx).sum().item() + (gw * dw).sum().item())}")
+}

@@ -373,10 +373,10 @@ impl Fwd<'_> {
         let value = format!("{}.{name}({list})", a.v);
         let r = self.fresh();
         self.out.push(format!("let {r} = {value}"));
-        let tensor = name != "item";
+        let tensor = !matches!(name, "item" | "at");
         let Some(da) = a.d.clone() else { return Ok(Dual::constant(r, tensor)) };
         let d = match name {
-            "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" | "row" | "rows" => {
+            "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" | "row" | "rows" | "at" | "picked" => {
                 format!("{da}.{name}({list})")
             }
             "exp" => format!("{da} * {r}"),
@@ -393,7 +393,7 @@ impl Fwd<'_> {
                     at,
                     format!(
                         "`.{name}()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, \
-                         tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows and concatenated are)"
+                         tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at and picked are)"
                     ),
                 ));
             }
