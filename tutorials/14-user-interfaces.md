@@ -2,7 +2,7 @@
 
 **Level 14 · Advanced.** One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.
 
-> **Under development.** Dovy-UI is specified ([chapter 30](../spec/30-user-interfaces.md)) and scheduled for Phase 9 of the roadmap: the desktop and the web first, then iOS and Android. The examples on this page show the toolkit as it is designed; they do not compile yet. The page will become a series of tutorials, one per kind of device, as the toolkit lands.
+> **Under development.** Dovy-UI is specified ([chapter 30](../spec/30-user-interfaces.md)) and scheduled for Phase 10 of the roadmap: the desktop and the web first, then iOS and Android. The examples on this page show the toolkit as it is designed; they do not compile yet. The page will become a series of tutorials, one per kind of device, as the toolkit lands.
 
 Dovy-UI is the `ui` package. It lays out and draws the interface itself, on the GPU (Metal, Direct3D 12, Vulkan, WebGPU), so an application looks and behaves the same everywhere, while what users expect from their system stays native: text input, the clipboard, menus, accessibility, dark mode and text size.
 
