@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Dovy compiler written in Dovy (roadmap, Phase 5).
+//
+// It grows stage by stage beside the compiler written in Rust, which
+// builds it; each stage is checked against the same stage of the Rust
+// compiler. So far: `dovyc parse FILE` prints the syntax tree of a source
+// file, in the form `dovy parse` prints it.
+
+import fs
+import syntax.parse
+
+fun main(args: List<String>): Int {
+    if args.count != 2 or args[0] != "parse" {
+        print("usage: dovyc parse FILE")
+        return 2
+    }
+    let text = fs.readText(args[1]).ok() ?? ""
+    let tree = parse(text)
+    // `print` ends the line itself, so the last line break is left out.
+    let shown = tree.dump()
+    print(shown.__slice(0, shown.byteCount - 1))
+    return if tree.errors.count == 0 then 0 else 1
+}
