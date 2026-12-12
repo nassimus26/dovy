@@ -321,3 +321,51 @@ internal fun docPlainIn(dir: String, text: String): Bool {
     }
     return false
 }
+
+fun nextDoc(q: LiveDocs): DocEvent = match q.next() ?? fail("ended") {
+    Ok(e) -> e
+    Err(e) -> fail(e.message)
+}
+
+test "a live query of a collection gives its documents, then each change of its result" {
+    let db = openDocs("live")
+    let t = db.begin()
+    let c = createCollection(Catalog([Tables(), Buckets(), Documents()]), t, "jobs").need()
+    _ = c.insert(t, doc("{\"_id\":\"a\",\"state\":\"ready\"}")).need()
+    _ = c.insert(t, doc("{\"_id\":\"b\",\"state\":\"done\"}")).need()
+    _ = t.commit().need()
+    let q = c.live(db, doc("{\"state\":\"ready\"}")).need()
+    match nextDoc(q) {
+        DocEvent.Snapshot(docs, _) -> {
+            assert docs.count == 1 and (idOf(docs[0]) ?? "") == "a"
+        }
+        else -> fail("expected the snapshot")
+    }
+    let u = db.begin()
+    _ = c.replace(u, "b", doc("{\"state\":\"ready\"}")).need()
+    _ = c.replace(u, "a", doc("{\"state\":\"ready\",\"n\":2}")).need()
+    _ = u.commit().need()
+    var seen = List<String>()
+    for _ in 0..<2 {
+        match nextDoc(q) {
+            DocEvent.Added(d, _) -> seen.add("added ${idOf(d) ?? ""}")
+            DocEvent.Changed(d, _) -> seen.add("changed ${idOf(d) ?? ""}")
+            else -> seen.add("other")
+        }
+    }
+    assert seen.contains("added b") and seen.contains("changed a")
+    let v = db.begin()
+    _ = c.delete(v, "a").need()
+    _ = c.replace(v, "b", doc("{\"state\":\"done\"}")).need()
+    _ = v.commit().need()
+    var removed = List<String>()
+    for _ in 0..<2 {
+        match nextDoc(q) {
+            DocEvent.Removed(id, _) -> removed.add(id)
+            else -> removed.add("other")
+        }
+    }
+    assert removed.contains("a") and removed.contains("b")
+    q.close()
+    db.close()
+}
