@@ -216,6 +216,10 @@ fun main() {
       <div class="seg taste-tabs" role="tablist" aria-label="Examples">
         <button type="button" role="tab" id="tab-ai" aria-controls="panel-ai" aria-selected="true" aria-pressed="true">AI model</button>
         <button type="button" role="tab" id="tab-web" aria-controls="panel-web" aria-selected="false" aria-pressed="false">Web service</button>
+        <button type="button" role="tab" id="tab-fibers" aria-controls="panel-fibers" aria-selected="false" aria-pressed="false">Concurrency</button>
+        <button type="button" role="tab" id="tab-cluster" aria-controls="panel-cluster" aria-selected="false" aria-pressed="false">Cluster</button>
+        <button type="button" role="tab" id="tab-db" aria-controls="panel-db" aria-selected="false" aria-pressed="false">Live database</button>
+        <button type="button" role="tab" id="tab-c" aria-controls="panel-c" aria-selected="false" aria-pressed="false">C library</button>
       </div>
     </div>
     <div class="wrap two taste" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai">
@@ -309,6 +313,173 @@ fun main(): Result&lt;Unit, json.DecodeError&gt; {
 }</code></pre>
         <div class="code-out"><span class="prompt">$ dovy run todo.dovy</span>
 [201, 201, 400], 2 todos saved</div>
+      </div>
+    </div>
+    <div class="wrap two taste" id="panel-fibers" role="tabpanel" aria-labelledby="tab-fibers" hidden>
+      <div>
+        <h2>Concurrency without coloured functions</h2>
+        <p>Millions of lightweight fibers on every core. A function that waits simply parks its fiber, so the same function is called from plain or concurrent code, with no <code>async</code> in its type.</p>
+        <ul class="ticks">
+          <li><code>Channel</code> connects producers and consumers; a full buffer makes the producer wait (backpressure).</li>
+          <li><code>shared class</code> types such as <code>Counter</code> are safe across fibers; the compiler takes the locks.</li>
+          <li><code>timeout</code> cancels every fiber started inside it when the deadline passes.</li>
+          <li><code>parMap</code>, <code>select</code>, task scopes and thread-safe collections are in the standard library.</li>
+        </ul>
+        <p class="fine"><span class="pill done">Works today</span> This program and its output are checked against the compiler.</p>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span></span><span></span><span></span><em>fibers.dovy</em></div>
+<pre><code class="dovy">import sync.{Counter}
+
+fun fetch(page: Int): Int {
+    sleep(10ms)                // parks this fiber, not a thread
+    return page * page
+}
+
+fun main() {
+    // 4 consumers on a bounded channel: the producer waits when full.
+    let pages = Channel&lt;Int&gt;(capacity = 4)
+    let total = Counter()
+    let consumers = [1, 2, 3, 4].map {
+        async { for p in pages { total.add(fetch(p)) } }
+    }
+    for p in 1..20 { pages.send(p) }
+    pages.close()
+    for c in consumers { await c }
+    print("sum ${total.sum()}")
+
+    // Past the deadline, every fiber still running is cancelled.
+    let fast: List&lt;Int&gt;? = timeout(50ms) { [1, 2, 3].parMap { fetch(it) } }
+    let slow: List&lt;Int&gt;? = timeout(5ms) { [1, 2, 3].parMap { fetch(it) } }
+    print("$fast, cancelled: ${slow == null}")
+}</code></pre>
+        <div class="code-out"><span class="prompt">$ dovy run fibers.dovy</span>
+sum 2870
+[1, 4, 9], cancelled: true</div>
+      </div>
+    </div>
+    <div class="wrap two taste" id="panel-cluster" role="tabpanel" aria-labelledby="tab-cluster" hidden>
+      <div>
+        <h2>A cluster, programmed like a list</h2>
+        <p><code>distributed</code> splits a collection over the nodes of a cluster; <code>filter</code>, <code>groupBy</code> and <code>map</code> are written as on a list, and each partition runs on its own node.</p>
+        <ul class="ticks">
+          <li>Groups are exchanged between nodes, then reduced where they land.</li>
+          <li>When a node is lost, its partitions run again elsewhere and the result is unchanged.</li>
+          <li><code>cluster.simulate</code> runs a whole cluster in one process, for tests, with crashes on demand.</li>
+          <li>Remote objects, remote tasks, sharding and replicated state use the same compiled entry points.</li>
+        </ul>
+        <p class="fine"><span class="pill done">Works today</span> This program and its output are checked against the compiler.</p>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span></span><span></span><span></span><em>cluster.dovy</em></div>
+<pre><code class="dovy">import cluster
+
+value Sale(country: String, product: String, amount: Int)
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    let ready = { -&gt; sim.running().all { it.nodes().count == 3 } }
+    while not ready() { sleep(50ms) }
+    let node = sim.at(0) ?? fail("node")
+    let sales = node.distributed([
+        Sale("FR", "tea", 3), Sale("DE", "tea", 5), Sale("FR", "cake", 7),
+        Sale("FR", "tea", 11), Sale("IT", "cake", 13), Sale("FR", "jam", 17),
+    ])
+    // Written like list code; each partition runs on its own node.
+    let totals = sales.filter { it.country == "FR" }.groupBy { it.product }
+        .map { g -&gt; "${g.key}=${g.items.sumOf { it.amount }}" }
+    print(totals.collect().ok() ?? [])
+    sim.crash(2)                       // a node is lost: its work is redone
+    print(totals.collect().ok() ?? [])
+    sim.close()
+}</code></pre>
+        <div class="code-out"><span class="prompt">$ dovy run cluster.dovy</span>
+[tea=14, cake=7, jam=17]
+[tea=14, cake=7, jam=17]</div>
+      </div>
+    </div>
+    <div class="wrap two taste" id="panel-db" role="tabpanel" aria-labelledby="tab-db" hidden>
+      <div>
+        <h2>A database that streams its changes</h2>
+        <p>Dovy-DB is a transactional database written in Dovy, embedded or served. A live query sends the rows that match now, then every change to them, as other sessions commit.</p>
+        <ul class="ticks">
+          <li><code>live</code> turns any <code>select</code> into a stream of snapshot, added, changed and removed events.</li>
+          <li>Row and columnar tables, and SQL with transactions and isolation levels.</li>
+          <li>Watches on key ranges and live tables are there for code that skips SQL.</li>
+          <li>It speaks the PostgreSQL wire protocol, so existing clients connect.</li>
+        </ul>
+        <p class="fine"><span class="pill done">Works today</span> This output comes from running the program in a project that depends on Dovy-DB.</p>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span></span><span></span><span></span><em>jobs.dovy</em></div>
+<pre><code class="dovy">import dovydb.*
+import dovydb_sql.*
+
+fun main(): Result&lt;Unit&gt; {
+    let db = Database.open("jobs.db")?
+    let s = Session(db)
+    s.execute("create table jobs (id integer, state text)")?
+    s.execute("insert into jobs values (1, 'ready'), (2, 'done')")?
+
+    // A live query: the rows now, then every change to them.
+    let live = s.live("select id from jobs where state = 'ready'")?
+    let other = Session(db)
+    other.execute("insert into jobs values (3, 'ready')")?
+    other.execute("update jobs set state = 'done' where id = 1")?
+    for _ in 0..&lt;3 {
+        match (live.next() ?? break)? {
+            LiveEvent.Snapshot(rows, _) -&gt; print("now ${rows.count} ready")
+            LiveEvent.Added(_, _) -&gt; print("added a ready job")
+            LiveEvent.Changed(_, _) -&gt; print("changed")
+            LiveEvent.Removed(id, _) -&gt; print("removed row $id")
+        }
+    }
+    return Ok(Unit)
+}</code></pre>
+        <div class="code-out"><span class="prompt">$ dovy run</span>
+now 1 ready
+added a ready job
+removed row 1</div>
+      </div>
+    </div>
+    <div class="wrap two taste" id="panel-c" role="tabpanel" aria-labelledby="tab-c" hidden>
+      <div>
+        <h2>C libraries, called directly</h2>
+        <p><code>import c</code> reads a C header and exposes its functions, types and constants to Dovy. No bindings to write, and no wrapper in the way of each call.</p>
+        <ul class="ticks">
+          <li>A Dovy function is passed to C as a callback: here, the comparator of C's own <code>qsort</code>.</li>
+          <li>Code touching raw memory sits inside <code>unsafe</code>; everything around it stays checked.</li>
+          <li>Structs by value, enums, variadic functions and callbacks that park their fiber all work.</li>
+          <li>C libraries are built from Git, vcpkg or Conan, for every target.</li>
+        </ul>
+        <p class="fine"><span class="pill done">Works today</span> This program and its output are checked against the compiler.</p>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span></span><span></span><span></span><em>native.dovy</em></div>
+<pre><code class="dovy">import c "stdlib.h"           // C's own header: no bindings to write
+
+// A Dovy function passed to C's qsort as its comparator.
+fun descending(a: Ptr&lt;Unit&gt;?, b: Ptr&lt;Unit&gt;?): c.Int {
+    let x = unsafe { a?.cast&lt;i64&gt;()?.read() ?? 0 }
+    let y = unsafe { b?.cast&lt;i64&gt;()?.read() ?? 0 }
+    return if x &gt; y { -1 } else if x &lt; y { 1 } else { 0 }
+}
+
+fun main() {
+    let values = [3, 9, 1, 7, 5]
+    let sorted = unsafe {
+        let p = stdlib.calloc(u64(values.count), 8) ?? fail("no memory")
+        let q = p.cast&lt;i64&gt;()
+        for (i, v) in values.indexed() { q.offset(i).write(v) }
+        stdlib.qsort(p, u64(values.count), 8, descending)
+        let out = values.indexed().map { q.offset(it.0).read() }
+        stdlib.free(p)
+        out
+    }
+    print(sorted)
+}</code></pre>
+        <div class="code-out"><span class="prompt">$ dovy run native.dovy</span>
+[9, 7, 5, 3, 1]</div>
       </div>
     </div>
   </section>
