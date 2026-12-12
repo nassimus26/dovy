@@ -1575,6 +1575,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.LAMBDA {
             return lambda(node, expect)
         }
+        if k == Kind.CAST_EXPR {
+            return self.castExpr(node)
+        }
         if k == Kind.INDEX_EXPR {
             let ut = updateText
             if ut != null and squeezed(tree.textOf(node)) == ut {

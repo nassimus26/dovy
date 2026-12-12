@@ -526,15 +526,93 @@ extend BodyCk {
         let a = types.adtOf(inner)
         let b = types.adtOf(to)
         if a >= 0 and b >= 0 and program.adts[a].kind == AdtKind.Class and program.adts[b].kind == AdtKind.Class {
-            notPorted("a type test on a class")
+            let up = self.ancestor(to, a)
+            if up != null and up == inner {
+                return true
+            }
+            error(at, "${pronoun(fs)} `$fs` is never ${pronoun(ts)} `$ts`")
             return false
         }
-        if inner.kind == TypeKind.Dyn {
-            notPorted("a type test on a trait value")
+        let d = types.dynOf(inner)
+        if d != null {
+            if self.implements(to, d) {
+                return true
+            }
+            error(at, "`$ts` does not implement `${self.showTrait(d)}`, so ${pronoun(fs)} `$fs` is never one")
             return false
         }
         error(at, "${pronoun(fs)} `$fs` is always ${pronoun(fs)} `$fs`, never ${pronoun(ts)} `$ts`")
         return false
+    }
+
+    // `x as T` and `x as? T` (typetest.rs).
+    internal fun castExpr(node: Int): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let optional = tree.token(node, Kind.QUESTION) >= 0
+        let subject = tree.firstNode(node)
+        if subject < 0 {
+            return errorExpr(start, end)
+        }
+        var tnode = -1
+        for c in tree.nodes(node) {
+            if c != subject and tnode < 0 and self.isTypeKind(tree.kinds[c]) {
+                tnode = c
+            }
+        }
+        if tnode < 0 {
+            return errorExpr(start, end)
+        }
+        let value = expr(subject, INFER)
+        let from = ty(value)
+        let to = self.resolve(tnode)
+        if from.kind == TypeKind.Error or to.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if isDyn(from) and not ck.cx.isPrelude(file) and not types.hasParams(to) and not isDyn(to) {
+            return notPorted("a `dyn` converted with `as`")
+        }
+        let inner = types.inner(from) ?? from
+        let held = types.dynOf(inner) != null or isDyn(inner)
+        if ((to.kind == TypeKind.Int or to.kind == TypeKind.Float) and not held) or from.kind == TypeKind.Int or from.kind == TypeKind.Float {
+            error(start, "numbers convert with the type's name, not `as`")
+            return errorExpr(start, end)
+        }
+        let result = if optional then types.nullable(to) else to
+        // Up the hierarchy, or into a trait value: always succeeds.
+        if self.converts(from, to) {
+            coerce(value, to)
+            if optional {
+                let l = alloc(E_LIFT, result, start, end)
+                l.a = value
+                return body.exprs.count - 1
+            }
+            return value
+        }
+        if not testable(from, to, start) {
+            return errorExpr(start, end)
+        }
+        let c = alloc(E_CAST, result, start, end)
+        c.a = value
+        c.target = to
+        c.flag = optional
+        return body.exprs.count - 1
+    }
+
+    // Whether a value of `from` is a `to` without a test.
+    internal fun converts(from: Type, to: Type): Bool {
+        if from == to {
+            return true
+        }
+        let base = types.adtOf(to)
+        if base >= 0 {
+            let up = self.ancestor(from, base)
+            if up != null and up == to {
+                return true
+            }
+        }
+        let d = types.dynOf(to) ?? return false
+        return types.inner(from) == null and self.implements(from, d)
     }
 
     // The article before a type's name, as typetest.rs gives it.
