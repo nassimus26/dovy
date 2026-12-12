@@ -117,6 +117,7 @@
 <tr><td>ONNX and ONNX Runtime</td><td><code>python.onnx</code></td><td>Inference sessions on any <code>.onnx</code> model; Dovy's <code>ml</code> layers exported to ONNX and imported back</td><td>✅ Bound and tested</td></tr>
 <tr><td>Hugging Face</td><td><code>python.huggingface</code></td><td><code>tokenizers</code> (typed encodings, training, files), Hub downloads, <code>transformers</code> pipelines with typed results</td><td>✅ Tokenizers and Hub tested; 🔄 pipelines written, not yet tested (they need PyTorch)</td></tr>
 <tr><td>OpenCV</td><td><code>python.opencv</code></td><td><code>Image</code> (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades), <code>VideoReader</code>, <code>VideoWriter</code></td><td>✅ Bound and tested</td></tr>
+<tr><td>scikit-learn</td><td><code>learn</code> (planned)</td><td>A native port in Dovy of scikit-learn's estimators, over the same CSR layout as <code>python.scipy</code></td><td>⬜ Planned, in the AI phase</td></tr>
 </table></div>
 <p>Next: XGBoost, LightGBM and ONNX Runtime through their C APIs, so a trained model runs from a Dovy binary with no Python; and a Jupyter kernel that keeps one running process instead of running earlier cells again (see <a href="#notebooks">Notebooks</a>).</p>
 <h2 id="installing-the-libraries">Installing the libraries</h2>
