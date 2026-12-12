@@ -179,7 +179,8 @@ internal class GeneratedFiles {
     internal var files: List<Tree> = []
     internal var inheritedKeys: List<String> = []
     internal var inheritedTrees: List<Tree> = []
-    internal var errors: List<String> = []
+    internal var errors: List<GenError> = []
+    internal var errorFiles: List<Int> = []
 }
 
 internal fun withGenerated(files: List<Tree>): GeneratedFiles {
@@ -200,6 +201,7 @@ internal fun withGenerated(files: List<Tree>): GeneratedFiles {
         }
         for e in repos.errors {
             out.errors.add(e)
+            out.errorFiles.add(file - 1)
         }
         let extra = clientClasses(tree) + repos.classes
         if extra == "" {
