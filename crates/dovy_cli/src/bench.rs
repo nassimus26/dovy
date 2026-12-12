@@ -90,6 +90,12 @@ pub fn run(args: &GateArgs) -> Result<ExitCode, String> {
         if args.filter.as_ref().is_some_and(|f| !b.name.contains(f.as_str())) {
             continue;
         }
+        if cfg!(windows) && posix_only(&args.suite.join(&b.dir).join("reference.c")) {
+            // Windows has no POSIX headers such as `regex.h` to build the
+            // reference with.
+            eprintln!("{}: skipped, its C reference needs POSIX headers", b.name);
+            continue;
+        }
         eprintln!("{}: building", b.name);
         let work = scratch.join(&b.name);
         let (dovy, reference, hash) = build(&args.suite, b, &defaults, &work)?;
@@ -198,6 +204,12 @@ fn parse(table: &toml::Table, quick: bool) -> Result<(Defaults, BTreeMap<String,
         });
     }
     Ok((defaults, suites, benches))
+}
+
+/// Whether a C reference includes headers only POSIX systems have.
+fn posix_only(reference: &Path) -> bool {
+    let text = std::fs::read_to_string(reference).unwrap_or_default();
+    ["<regex.h>", "<unistd.h>", "<pthread.h>", "<sys/time.h>"].iter().any(|h| text.contains(&format!("#include {h}")))
 }
 
 /// Build the Dovy program with its size written in, and the reference.
