@@ -1,0 +1,144 @@
+// `async` blocks (chapter 11): the task a block becomes, and what it may
+// capture (`async_expr` of check.rs, `shareable` of lib.rs).
+
+import syntax.{Kind}
+import types.{Type, TypeKind, Bind}
+import hir.{AdtKind}
+
+extend BodyCk {
+    // Whether values of `t` can be used from two fibers at once without
+    // a data race (chapter 11.5).
+    internal fun shareable(t: Type, seen: List<Type>): Bool {
+        if t.kind == TypeKind.Nullable {
+            let inner = self.types.inner(t) ?? return true
+            return self.shareable(inner, seen)
+        }
+        if t.kind == TypeKind.Dyn {
+            return false
+        }
+        if t.kind == TypeKind.Fn {
+            return self.types.isShared(t)
+        }
+        if t.kind != TypeKind.Adt and t.kind != TypeKind.App {
+            return true
+        }
+        if seen.contains(t) {
+            return true
+        }
+        var now = seen
+        now.add(t)
+        let id = self.types.adtOf(t)
+        if id < 0 {
+            return true
+        }
+        let args = self.types.argsOf(t)
+        let def = program.adts[id]
+        if id == self.preludeAdt("Task") {
+            return false
+        }
+        if id == self.preludeAdt("Provider") {
+            return true
+        }
+        if def.kind == AdtKind.Class {
+            return def.shared
+        }
+        // A value is copied, so it is safe when what it holds is.
+        var subst: List<Bind> = []
+        var i = 0
+        while i < def.generics.count and i < args.count {
+            subst.add(Bind(def.generics[i], args[i]))
+            i += 1
+        }
+        for a in args {
+            if not self.shareable(a, now) {
+                return false
+            }
+        }
+        for f in def.fields {
+            if not self.shareable(self.types.subst(f.ty, subst), now) {
+                return false
+            }
+        }
+        for v in def.variants {
+            for f in v.fields {
+                if not self.shareable(self.types.subst(f.ty, subst), now) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    // `async { ... }`: the block as a lambda, run as a `Task`.
+    internal fun asyncExpr(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let blk = tree.child(node, Kind.BLOCK)
+        let task = self.preludeAdt("Task")
+        if blk < 0 or task < 0 {
+            return self.errorExpr(start, end)
+        }
+        var wantedTy: Type? = null
+        let h = expect.hint
+        if h != null and self.types.adtOf(h) == task {
+            let args = self.types.argsOf(h)
+            if args.count > 0 {
+                wantedTy = args[0]
+            }
+        }
+        let w = wantedTy
+        let lexp = if w != null then want(self.types.function([], w, false)) else INFER
+        let f = self.lambda(blk, lexp)
+        let fx = body.exprs[f]
+        if fx.kind == E_LAMBDA {
+            // The prelude's `deterministic` hands a thread's own fiber's
+            // block to a task it awaits at once: the block stays confined.
+            let trusted = self.ck.cx.isPrelude(file)
+            for c in fx.places {
+                let l = body.locals[c]
+                if not trusted and not l.boxed and not self.shareable(l.ty, []) {
+                    self.error(start, "an `async` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`")
+                }
+            }
+            for c in fx.places {
+                let l = body.locals[c]
+                if l.boxed {
+                    self.error(start, "an `async` block cannot capture the `var` `${l.name}`: two fibers would change it at once")
+                }
+            }
+        }
+        let ft = self.ty(f)
+        if ft.kind != TypeKind.Fn {
+            return self.errorExpr(start, end)
+        }
+        let r = self.types.resultOf(ft) ?? return self.errorExpr(start, end)
+        let e = self.alloc(E_ASYNC, self.types.app(task, [r]), start, end)
+        e.a = f
+        return body.exprs.count - 1
+    }
+
+    // `await t`: the value of the task `t`.
+    internal fun awaitExpr(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let inner = tree.firstNode(node)
+        if inner < 0 {
+            return self.errorExpr(start, end)
+        }
+        let task = self.preludeAdt("Task")
+        let h = expect.hint
+        let hint = if h != null and task >= 0 then hintOf(self.types.app(task, [h])) else INFER
+        let e = self.expr(inner, hint)
+        let t = self.ty(e)
+        if task >= 0 and self.types.adtOf(t) == task {
+            let args = self.types.argsOf(t)
+            let a = self.alloc(E_AWAIT, args[0], start, end)
+            a.a = e
+            return body.exprs.count - 1
+        }
+        if t.kind != TypeKind.Error {
+            self.error(tree.starts[inner], "`await` waits for a `Task`, not a value of type `${self.show(t)}`")
+        }
+        return self.errorExpr(start, end)
+    }
+}

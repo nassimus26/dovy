@@ -1588,6 +1588,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.LAMBDA {
             return lambda(node, expect)
         }
+        if k == Kind.AWAIT_EXPR {
+            return self.awaitExpr(node, expect)
+        }
+        if k == Kind.ASYNC_EXPR {
+            return self.asyncExpr(node, expect)
+        }
         if k == Kind.CAST_EXPR {
             return self.castExpr(node)
         }
