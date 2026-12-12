@@ -1,0 +1,771 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Annotations that act (chapter 13.6): `apply` that wraps a function with
+// `target.wrap { call -> ... }`, and `apply` that adds an entry to a
+// compile-time registry with `registry.add(entry)`. A wrap block becomes
+// a function of the annotation's package, generic over the arguments and
+// the result of the function it wraps; the annotated function keeps its
+// name and its body moves to `name$body`. A registry,
+// `comptime let jobs = Registry<Job>()`, becomes a `lazy let` holding
+// every entry. It follows crates/dovy_hir/src/wrap.rs of the compiler
+// written in Rust, and writes the same text.
+
+import syntax.{Tree, Kind, parse}
+
+// What an annotation's `apply` does: wrap the function (`lambda` is the
+// block, `call` its parameter) or add an entry to `registry`.
+internal value Apply(ann: Int, file: Int, tree: Tree, target: String, paramNames: List<String>, paramTypes: List<String>, isWrap: Bool, call: String, lambda: Int, registry: String, entry: Int)
+
+// The functions made for a wrap: the block, and the initializer of each
+// `lazy let` at its start, with its name.
+internal value Made(template: Int, stateNames: List<String>, stateFuncs: List<Int>, shows: Bool)
+
+// `comptime let name = Registry<E>()`.
+internal value RegistryDecl(file: Int, tree: Tree, node: Int, name: String, elem: String, public: Bool)
+
+// What a wrapped or registered function looks like to generated code.
+internal value Shape(file: Int, method: Int, name: String, qualified: String, paramNames: List<String>, paramTypes: List<String>, ret: String)
+
+// The uses of wrap annotations on one function, in the order written.
+internal class Wrapped(internal func: Int) {
+    internal var applies: List<Int> = []
+    internal var uses: List<AnnotationUse> = []
+}
+
+// Whether a byte belongs to a word: a letter, a digit, `_`, or part of a
+// letter beyond ASCII.
+fun wordByte(b: Int): Bool =
+    (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F or b >= 0x80
+
+// Replace `target.argsType` and `target.returnType` by the type
+// parameters of the generated function, `target_argsType` and
+// `target_returnType`: names of the same length, so the code keeps its
+// positions.
+fun typesNamed(text: String, target: String): String {
+    var out = text
+    for from in ["argsType", "returnType"] {
+        let pat = "$target.$from"
+        var result = StringBuilder()
+        var at = 0
+        while true {
+            let i = out.__find(pat, at)
+            if i < 0 {
+                break
+            }
+            let before = i > 0 and wordByte(out.__byte(i - 1))
+            let end = i + pat.byteCount
+            let after = end < out.byteCount and wordByte(out.__byte(end))
+            result.append(out.__slice(at, i))
+            if before or after {
+                result.append(pat)
+            } else {
+                result.append("${target}_$from")
+            }
+            at = end
+        }
+        result.append(out.__slice(at, out.byteCount))
+        out = result.build()
+    }
+    return out
+}
+
+// The first `fun` declared in a tree, or -1.
+fun firstFun(tree: Tree): Int {
+    for d in tree.nodes(0) {
+        if tree.kinds[d] == Kind.FUN_DECL {
+            return d
+        }
+    }
+    return -1
+}
+
+// The first node of `kind` under `node`, at any depth, or -1.
+fun descendant(tree: Tree, node: Int, kind: Kind): Int {
+    var at = node + 1
+    while at < tree.afters[node] {
+        if not tree.isToken(at) and tree.kinds[at] == kind {
+            return at
+        }
+        at += 1
+    }
+    return -1
+}
+
+// The first token under `node` that is not trivia, or -1.
+fun leadToken(tree: Tree, node: Int): Int {
+    var at = node + 1
+    while at < tree.afters[node] {
+        if tree.isToken(at) and not isTrivia(tree.kinds[at]) {
+            return at
+        }
+        at += 1
+    }
+    return -1
+}
+
+// The name declared by a node, or "".
+fun nameText(tree: Tree, node: Int): String {
+    let at = tree.child(node, Kind.NAME)
+    return if at >= 0 then tree.textOf(at) else ""
+}
+
+// The arguments' type, as generated code writes it: one parameter's
+// type, a tuple of several, or `Unit`.
+fun argsTypeText(types: List<String>): String {
+    if types.count == 0 {
+        return "Unit"
+    }
+    if types.count == 1 {
+        return types[0]
+    }
+    return "(${types.join(", ")})"
+}
+
+fun targetText(s: Shape): String {
+    var names: List<String> = []
+    for n in s.paramNames {
+        names.add("\"$n\"")
+    }
+    return "WrapTarget(\"${s.name}\", \"${s.qualified}\", [${names.join(", ")}])"
+}
+
+extend Collector {
+    // Read the body of `annotation Name(...) on ... { comptime fun apply(target: FunctionDecl) ... }`.
+    internal fun readApply(file: Int, tree: Tree, ann: Int, decl: Int, body: Int) {
+        var applyFun = -1
+        var at = body + 1
+        while at < tree.afters[body] {
+            if not tree.isToken(at) and tree.kinds[at] == Kind.FUN_DECL and nameText(tree, at) == "apply" {
+                applyFun = at
+                break
+            }
+            at += 1
+        }
+        if applyFun < 0 {
+            problem(file, tree, body, "an annotation's body declares `comptime fun apply(target: FunctionDecl)`")
+            return
+        }
+        let list = tree.child(applyFun, Kind.PARAM_LIST)
+        let param = if list >= 0 then tree.child(list, Kind.PARAM) else -1
+        let target = if param >= 0 then nameText(tree, param) else ""
+        if target == "" {
+            problem(file, tree, applyFun, "`apply` takes the declaration: `apply(target: FunctionDecl)`")
+            return
+        }
+        var names: List<String> = []
+        var types: List<String> = []
+        let header = tree.child(decl, Kind.HEADER)
+        if header >= 0 {
+            for f in tree.nodes(header) {
+                if tree.kinds[f] != Kind.FIELD {
+                    continue
+                }
+                let pname = nameText(tree, f)
+                let t = typeNode(tree, f)
+                if pname == "" or t < 0 {
+                    continue
+                }
+                names.add(pname)
+                types.add(tree.textOf(t))
+            }
+        }
+        var calls: List<Int> = []
+        at = applyFun + 1
+        while at < tree.afters[applyFun] {
+            if not tree.isToken(at) and tree.kinds[at] == Kind.CALL_EXPR {
+                calls.add(at)
+            }
+            at += 1
+        }
+        for c in calls {
+            let callee = tree.firstNode(c)
+            if callee < 0 or tree.textOf(callee) != "$target.wrap" {
+                continue
+            }
+            let lambda = descendant(tree, c, Kind.LAMBDA)
+            if lambda < 0 {
+                problem(file, tree, c, "`target.wrap` takes a block: `target.wrap { call -> ... }`")
+                return
+            }
+            let ps = tree.child(lambda, Kind.LAMBDA_PARAMS)
+            let p = if ps >= 0 then tree.child(ps, Kind.LAMBDA_PARAM) else -1
+            if p < 0 {
+                problem(file, tree, lambda, "the wrap block names the call: `{ call -> ... }`")
+                return
+            }
+            let call = tree.textOf(p).trim()
+            applies.add(Apply(ann, file, tree, target, names, types, true, call, lambda, "", -1))
+            return
+        }
+        for c in calls {
+            let callee = tree.firstNode(c)
+            if callee < 0 or tree.kinds[callee] != Kind.FIELD_EXPR {
+                continue
+            }
+            let base = tree.firstNode(callee)
+            if base < 0 or tree.kinds[base] != Kind.PATH_EXPR {
+                continue
+            }
+            let name = tree.child(callee, Kind.NAME_REF)
+            if name < 0 or tree.textOf(name) != "add" {
+                continue
+            }
+            let args = tree.child(c, Kind.ARG_LIST)
+            let arg = if args >= 0 then tree.child(args, Kind.ARG) else -1
+            let entry = if arg >= 0 then tree.firstNode(arg) else -1
+            if entry < 0 {
+                continue
+            }
+            applies.add(Apply(ann, file, tree, target, names, types, false, "", -1, tree.textOf(base), entry))
+            return
+        }
+        problem(file, tree, applyFun, "an `apply` that neither wraps the function (`target.wrap { }`) nor adds it to a registry is not compiled yet")
+    }
+
+    // `comptime let name = Registry<E>()` at the top of a file.
+    internal fun comptimeLet(file: Int, tree: Tree, decl: Int) {
+        let pattern = tree.child(decl, Kind.BIND_PAT)
+        let at = if pattern >= 0 then tree.child(pattern, Kind.NAME) else -1
+        if at < 0 {
+            problem(file, tree, decl, "a `comptime let` binds one name")
+            return
+        }
+        let name = tree.textOf(at)
+        let value = initializer(tree, decl)
+        var elem = ""
+        if value >= 0 {
+            let squeezed = StringBuilder()
+            for c in tree.textOf(value).chars() {
+                if not c.isWhitespace {
+                    squeezed.appendChar(c)
+                }
+            }
+            let text = squeezed.build()
+            if text.startsWith("Registry<") and text.endsWith(">()") and text.byteCount >= 12 {
+                elem = text.__slice(9, text.byteCount - 3)
+            }
+        }
+        if elem == "" {
+            problem(file, tree, at, "a `comptime let` other than a registry, `Registry<Entry>()`, is not compiled yet")
+            return
+        }
+        var public = false
+        var k = decl + 1
+        while k < tree.afters[decl] {
+            if tree.isToken(k) and tree.kinds[k] == Kind.PUB_KW {
+                public = true
+            }
+            k += 1
+        }
+        registries.add(RegistryDecl(file, tree, at, name, elem, public))
+    }
+
+    // Declare a generated function: its number, or -1 when its text does
+    // not parse, reported at `node`.
+    fun generatedFun(file: Int, tree: Tree, node: Int, name: String, text: String): Int {
+        let written = parse(text)
+        if written.errors.count > 0 {
+            problem(file, tree, node, "the code generated for this annotation is not compiled yet")
+            return -1
+        }
+        let decl = firstFun(written)
+        if decl < 0 {
+            return -1
+        }
+        program.generated.add(written)
+        let f = funSignature(file, written, decl, name, FuncKind.Free, -1)
+        if f >= 0 {
+            funcSpots.remove(f)
+        }
+        return f
+    }
+
+    // A function made from code of the annotation's own file: `header`,
+    // then `body` at the position it has in that file. When the header
+    // does not fit before it, the function is written loosely instead.
+    fun placedFun(file: Int, tree: Tree, node: Int, name: String, header: String, offset: Int, body: String): Int {
+        let loose = "$header\n$body\n}\n"
+        if header.byteCount + 1 > offset {
+            return generatedFun(file, tree, node, name, loose)
+        }
+        let text = "$header${" ".repeat(offset - header.byteCount)}$body\n}\n"
+        let written = parse(text)
+        if written.errors.count > 0 {
+            return generatedFun(file, tree, node, name, loose)
+        }
+        let decl = firstFun(written)
+        if decl < 0 {
+            return -1
+        }
+        program.generated.add(written)
+        return funSignature(file, written, decl, name, FuncKind.Free, -1)
+    }
+
+    // The name generated code reaches a function by.
+    fun bindName(file: Int, name: String, f: Int): String {
+        namesOf(file).items[name] = Item(FUNC, f)
+        return name
+    }
+
+    // Make the functions of a wrap annotation, once; null when its code
+    // has an error, reported.
+    fun make(k: Int): Made? {
+        let done = made[k]
+        if done != null {
+            return done
+        }
+        let a = applies[k]
+        let tree = a.tree
+        let lambda = a.lambda
+        let n = a.ann
+        var stmts: List<Int> = []
+        for s in tree.nodes(lambda) {
+            if tree.kinds[s] != Kind.LAMBDA_PARAMS {
+                stmts.add(s)
+            }
+        }
+        var leading = 0
+        while leading < stmts.count {
+            let t = leadToken(tree, stmts[leading])
+            if t < 0 or tree.textOf(t) != "lazy" {
+                break
+            }
+            leading += 1
+        }
+        let tparams = "<${a.target}_argsType, ${a.target}_returnType>"
+        var params = StringBuilder()
+        var i = 0
+        while i < a.paramNames.count {
+            params.append(", ${a.paramNames[i]}: ${typesNamed(a.paramTypes[i], a.target)}")
+            i += 1
+        }
+        let annName = program.annotationDefs[a.ann].name
+        var stateNames: List<String> = []
+        var stateFuncs: List<Int> = []
+        var stateParams = StringBuilder()
+        var j = 0
+        while j < leading {
+            let s = stmts[j]
+            let nameAt = descendant(tree, s, Kind.NAME)
+            let ty = writtenType(tree, s)
+            let init = initializer(tree, s)
+            if nameAt < 0 or ty < 0 or init < 0 {
+                problem(a.file, tree, s, "a `lazy let` of a wrap block names its type: `lazy let cache: Cache<target.argsType, target.returnType> = ...`")
+                return null
+            }
+            let name = tree.textOf(nameAt)
+            let tyText = typesNamed(tree.textOf(ty), a.target)
+            let offset = tree.starts[init]
+            let initText = typesNamed(tree.textOf(init), a.target)
+            let header = "fun __dovy_winit${n}_$j$tparams(${a.target}: WrapTarget${params.build()}): $tyText { return"
+            let f = placedFun(a.file, tree, s, "@$annName.$name", header, offset, initText)
+            if f < 0 {
+                return null
+            }
+            stateParams.append(", $name: $tyText")
+            stateNames.add(name)
+            stateFuncs.add(f)
+            j += 1
+        }
+        // The text after the arrow, or after the last `lazy let`.
+        var start = tree.starts[lambda] + 1
+        if leading > 0 {
+            start = tree.ends[stmts[leading - 1]]
+        } else {
+            var t = lambda + 1
+            while t < tree.afters[lambda] {
+                if tree.isToken(t) and tree.kinds[t] == Kind.ARROW {
+                    start = tree.ends[t]
+                    break
+                }
+                t += 1
+            }
+        }
+        var end = tree.ends[lambda]
+        var t = tree.first(lambda)
+        while t >= 0 {
+            if tree.isToken(t) and tree.kinds[t] == Kind.R_BRACE {
+                end = tree.starts[t]
+            }
+            t = tree.next(t)
+        }
+        let rest = typesNamed(tree.text.__slice(start, end), a.target)
+        let shows = rest.contains("${a.call}.argument(")
+        let tg = a.target
+        let header = "fun __dovy_wrap$n$tparams($tg: WrapTarget, ${a.call}: WrappedCall<${tg}_argsType, ${tg}_returnType>${stateParams.build()}${params.build()}): ${tg}_returnType {"
+        let template = placedFun(a.file, tree, lambda, "@$annName", header, start, rest)
+        if template < 0 {
+            return null
+        }
+        let m = Made(template, stateNames, stateFuncs, shows)
+        made[k] = m
+        return m
+    }
+
+    // What a function looks like to generated code; null when an
+    // annotation cannot act on it, reported.
+    fun shape(f: Int, wrap: Bool): Shape? {
+        let def = program.funcs[f]
+        let spot = funcSpots[f]
+        if spot == null {
+            noteAt(f, "an annotation that acts on a function the compiler wrote is not compiled yet")
+            return null
+        }
+        let tree = spot.tree
+        let node = spot.node
+        var method = -1
+        if tree.child(node, Kind.RECEIVER) >= 0 or def.kind == FuncKind.Extension {
+            problem(spot.file, tree, node, "an annotation that acts on an extension is not compiled yet")
+            return null
+        }
+        if def.kind == FuncKind.Free {
+            method = -1
+        } else if def.kind == FuncKind.Method and wrap {
+            method = def.owner
+        } else if def.kind == FuncKind.MutMethod {
+            problem(spot.file, tree, node, "an annotation that acts on a `mut fun` is not compiled yet")
+            return null
+        } else if def.kind == FuncKind.Method {
+            problem(spot.file, tree, node, "an annotation that registers a method is not compiled yet")
+            return null
+        } else {
+            problem(spot.file, tree, node, "an annotation that acts on a static function or a trait member is not compiled yet")
+            return null
+        }
+        if def.generics.count > 0 {
+            let what = if method >= 0 then "a method of a generic type" else "a generic function"
+            problem(spot.file, tree, node, "an annotation that acts on $what is not compiled yet")
+            return null
+        }
+        for p in def.params {
+            if p.isInout or p.isLazy or p.variadic {
+                problem(spot.file, tree, node, "an annotation that acts on a function with `inout`, `lazy` or `...` parameters is not compiled yet")
+                return null
+            }
+        }
+        var names: List<String> = []
+        var types: List<String> = []
+        let list = tree.child(node, Kind.PARAM_LIST)
+        if list >= 0 {
+            for p in tree.nodes(list) {
+                if tree.kinds[p] != Kind.PARAM {
+                    continue
+                }
+                let pname = nameText(tree, p)
+                let t = writtenType(tree, p)
+                if pname == "" or t < 0 {
+                    return null
+                }
+                names.add(pname)
+                types.add(tree.textOf(t))
+            }
+        }
+        var ret = "Unit"
+        let retAt = tree.child(node, Kind.RET_TYPE)
+        let retType = if retAt >= 0 then typeNode(tree, retAt) else -1
+        if retType >= 0 {
+            ret = tree.textOf(retType)
+        } else if wrap and not def.known {
+            problem(spot.file, tree, node, "`${def.name}` is wrapped by an annotation, so its result type is written")
+            return null
+        }
+        let name = lastPart(def.name)
+        return Shape(spot.file, method, name, def.name, names, types, ret)
+    }
+
+    // Report a problem at a function's declaration, when it has one.
+    fun noteAt(f: Int, message: String) {
+        let spot = funcSpots[f]
+        if spot != null {
+            problem(spot.file, spot.tree, spot.node, message)
+        }
+    }
+
+    // The annotation's arguments, each a function of the use, called by
+    // generated code in `file`.
+    fun argsText(file: Int, args: List<Int>): String {
+        var out = StringBuilder()
+        for a in args {
+            out.append(", ${bindName(file, "__dovy_warg$a", a)}()")
+        }
+        return out.build()
+    }
+
+    // Generate every wrap and registry, once every annotation is read.
+    internal fun generateWraps() {
+        if applies.count == 0 and registries.count == 0 {
+            return
+        }
+        let uses = program.annotations
+        var wrapped: List<Wrapped> = []
+        for u in uses {
+            if u.on != ON_FUNC {
+                continue
+            }
+            var k = -1
+            var i = 0
+            while i < applies.count {
+                if applies[i].ann == u.ann and applies[i].isWrap {
+                    k = i
+                    break
+                }
+                i += 1
+            }
+            if k < 0 {
+                continue
+            }
+            var found = false
+            for w in wrapped {
+                if w.func == u.id {
+                    w.applies.add(k)
+                    w.uses.add(u)
+                    found = true
+                }
+            }
+            if not found {
+                let w = Wrapped(u.id)
+                w.applies.add(k)
+                w.uses.add(u)
+                wrapped.add(w)
+            }
+        }
+        for w in wrapped {
+            wrapFunction(w)
+        }
+        let all = registries
+        for r in all {
+            registry(r, uses)
+        }
+    }
+
+    // A copy of a function's signature under another name.
+    fun copied(def: FuncDef, name: String): Int {
+        let d = FuncDef(name, def.kind, def.params, def.ret, def.generics)
+        d.owner = def.owner
+        d.index = def.index
+        d.recv = def.recv
+        d.known = def.known
+        return addFunc(d)
+    }
+
+    fun wrapFunction(w: Wrapped) {
+        let f = w.func
+        let found = shape(f, true)
+        if found == null {
+            return
+        }
+        let s = found
+        var mades: List<Made> = []
+        for k in w.applies {
+            let m = make(k) ?? return
+            mades.add(m)
+        }
+        let uf = s.file
+        let def = program.funcs[f]
+        let spot = funcSpots[f] ?? return
+        // The body as written, under a name of its own.
+        var next = copied(def, "${def.name}\$body")
+        funcSpots[next] = spot
+        var header: List<String> = []
+        var i = 0
+        while i < s.paramNames.count {
+            header.add("${s.paramNames[i]}: ${s.paramTypes[i]}")
+            i += 1
+        }
+        let names = s.paramNames
+        let atext = argsTypeText(s.paramTypes)
+        var args = "()"
+        if names.count == 1 {
+            args = names[0]
+        } else if names.count > 1 {
+            args = "(${names.join(", ")})"
+        }
+        var hidden: List<Bool> = []
+        i = 0
+        while i < names.count {
+            var h = false
+            for u in program.annotations {
+                if u.on == ON_PARAM and u.id == f and u.index == i and program.annotationDefs[u.ann].name == "Hidden" {
+                    h = true
+                }
+            }
+            hidden.add(h)
+            i += 1
+        }
+        let target = targetText(s)
+        var level = w.applies.count - 1
+        while level >= 0 {
+            let k = w.applies[level]
+            let u = w.uses[level]
+            let m = mades[level]
+            let a = applies[k]
+            let template = bindName(uf, "__dovy_wrap${a.ann}", m.template)
+            var inner = ""
+            if s.method >= 0 {
+                // A method calls the next level as a method of its own
+                // type, under a name only generated code uses.
+                let name = "__dovy_next${f}_$level"
+                setMember(s.method, name, Member(METHOD, next))
+                var vis = memberVis[s.method] ?? [:]
+                vis[name] = Vis.Private
+                memberVis[s.method] = vis
+                inner = "self.$name"
+            } else {
+                inner = bindName(uf, "__dovy_next${f}_$level", next)
+            }
+            let annargs = argsText(uf, u.args)
+            var states = StringBuilder()
+            var j = 0
+            while j < m.stateFuncs.count {
+                let init = bindName(uf, "__dovy_winit${a.ann}_$j", m.stateFuncs[j])
+                let gname = "__dovy_wstate${f}_${level}_$j"
+                let text = "lazy let $gname = $init<$atext, ${s.ret}>($target$annargs)\n"
+                let written = parse(text)
+                var decl = -1
+                for d in written.nodes(0) {
+                    if written.kinds[d] == Kind.LET_DECL {
+                        decl = d
+                        break
+                    }
+                }
+                if decl < 0 {
+                    return
+                }
+                if written.errors.count > 0 {
+                    noteAt(f, "the state `${m.stateNames[j]}` generated for this annotation is not compiled yet")
+                    return
+                }
+                program.generated.add(written)
+                lazyLet(uf, written, decl)
+                states.append(", $gname")
+                j += 1
+            }
+            var shown = ""
+            if m.shows {
+                var values: List<String> = []
+                var quoted: List<String> = []
+                var q = 0
+                while q < names.count {
+                    values.add(if hidden[q] then "null" else "\"\${${names[q]}}\"")
+                    quoted.add("\"${names[q]}\"")
+                    q += 1
+                }
+                shown = ", names = [${quoted.join(", ")}], shown = { -> [${values.join(", ")}] }"
+            }
+            let text = "fun ${s.name}(${header.join(", ")}): ${s.ret} = $template($target, WrappedCall($args$shown) { $inner(${names.join(", ")}) }${states.build()}$annargs)\n"
+            let written = parse(text)
+            if written.errors.count > 0 {
+                noteAt(f, "the code generated for this annotation is not compiled yet")
+                return
+            }
+            let node = firstFun(written)
+            if node < 0 {
+                return
+            }
+            program.generated.add(written)
+            var id = f
+            if level == 0 {
+                funcSpots.remove(f)
+            } else {
+                id = copied(def, "${def.name}\$wrap$level")
+            }
+            next = id
+            level -= 1
+        }
+    }
+
+    fun registry(r: RegistryDecl, uses: List<AnnotationUse>) {
+        let prelude = isPrelude(r.file)
+        var entries: List<String> = []
+        var n = 0
+        while n < uses.count {
+            let u = uses[n]
+            n += 1
+            if u.on != ON_FUNC {
+                continue
+            }
+            var found = -1
+            var i = 0
+            while i < applies.count {
+                let a = applies[i]
+                if a.ann == u.ann and not a.isWrap and a.registry == r.name and isPrelude(a.file) == prelude {
+                    found = i
+                    break
+                }
+                i += 1
+            }
+            if found < 0 {
+                continue
+            }
+            let a = applies[found]
+            let f = u.id
+            let shaped = shape(f, false)
+            if shaped == null {
+                continue
+            }
+            let s = shaped
+            let reference = bindName(a.file, "__dovy_ref$f", f)
+            var text = a.tree.textOf(a.entry)
+            // The function as a value: a lambda calling it.
+            let lambda = if s.paramNames.count == 0 then "{ -> $reference() }" else "{ ${s.paramNames.join(", ")} -> $reference(${s.paramNames.join(", ")}) }"
+            text = text.replace("${a.target}.reference", lambda)
+            let atext = argsTypeText(s.paramTypes)
+            let typed = text.contains("${a.target}.argsType")
+            var params = StringBuilder()
+            var p = 0
+            while p < a.paramNames.count {
+                params.append(", ${a.paramNames[p]}: ${a.paramTypes[p]}")
+                p += 1
+            }
+            let index = n - 1
+            let fname = "__dovy_entry$index"
+            let label = "@${program.annotationDefs[a.ann].name}"
+            if not typed {
+                let ftext = "fun $fname(${a.target}: WrapTarget${params.build()}): ${r.elem} = $text\n"
+                let ef = generatedFun(a.file, a.tree, a.entry, label, ftext)
+                if ef < 0 {
+                    continue
+                }
+                let call = bindName(r.file, fname, ef)
+                let annargs = argsText(r.file, u.args)
+                entries.add("$call(${targetText(s)}$annargs)")
+                continue
+            }
+            // An entry naming the function's argument types: generic over
+            // them, and called from the function's file.
+            text = text.replace("${a.target}.argsType", "${a.target}_argsType")
+            let ftext = "fun $fname<${a.target}_argsType>(${a.target}: WrapTarget${params.build()}): ${r.elem} = $text\n"
+            let ef = generatedFun(a.file, a.tree, a.entry, label, ftext)
+            if ef < 0 {
+                continue
+            }
+            let entryName = bindName(s.file, fname, ef)
+            let annargs = argsText(s.file, u.args)
+            let cname = "__dovy_entrycall$index"
+            let ctext = "fun $cname() = $entryName<$atext>(${targetText(s)}$annargs)\n"
+            let spot = funcSpots[f] ?? continue
+            let cf = generatedFun(s.file, spot.tree, spot.node, label, ctext)
+            if cf < 0 {
+                continue
+            }
+            entries.add("${bindName(r.file, cname, cf)}()")
+        }
+        let list = "fun __dovy_registry_${r.name}(): List<${r.elem}> = [${entries.join(", ")}]\n"
+        let allFun = generatedFun(r.file, r.tree, r.node, "${r.name}.all", list)
+        if allFun < 0 {
+            return
+        }
+        let all = bindName(r.file, "__dovy_registry_${r.name}", allFun)
+        let vis = if r.public then "pub " else ""
+        let text = "${vis}lazy let ${r.name}: Registry<${r.elem}> = Registry($all())\n"
+        let written = parse(text)
+        for d in written.nodes(0) {
+            if written.kinds[d] == Kind.LET_DECL {
+                program.generated.add(written)
+                lazyLet(r.file, written, d)
+                return
+            }
+        }
+    }
+}

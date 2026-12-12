@@ -172,7 +172,7 @@ extend Collector {
         backings[adt.id] = Backing(ty, values)
     }
 
-    fun setMember(id: Int, name: String, member: Member) {
+    internal fun setMember(id: Int, name: String, member: Member) {
         var all = members[id]
         all[name] = member
         members[id] = all
@@ -202,6 +202,7 @@ extend Collector {
         let f = funSignature(file, written, node, "$name.$member", if isStatic then FuncKind.Static else FuncKind.Method, id)
         scope = outer
         if f >= 0 {
+            funcSpots.remove(f)
             setMember(id, member, Member(if isStatic then STATIC else METHOD, f))
         }
         return f
