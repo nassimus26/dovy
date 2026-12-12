@@ -184,6 +184,49 @@ ValueError: 7 is odd</code></pre></div>
 <li>Typed bindings come from <code>.pyi</code> stubs: their functions return <code>Result</code> with the stub's types, their classes become Dovy types with their methods, <code>tuple[A, B]</code> becomes a Dovy tuple, and the compiler checks every call.</li>
 <li>Fibers take turns on the interpreter (it has one lock), so Python calls from many fibers are safe; with a free-threaded Python build, they run in parallel.</li>
 </ul>
+<h3 id="typed-numpy">Typed NumPy</h3>
+<p><code>import py "numpy" as np</code> works as it does for any module, with every value a <code>dyn</code>. The <code>python.numpy</code> package types NumPy instead, so the compiler checks each call and editors complete them:</p>
+<ul>
+<li><code>NdArray</code> wraps a <code>numpy.ndarray</code>. It has <code>shape</code>, <code>dtype</code>, <code>reshaped</code>, <code>t</code>, <code>astype</code>, <code>rows</code>, <code>at</code>, <code>item</code>, the reductions <code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>std</code> and <code>argmax</code> (whole array or along an <code>axis</code>), the element-wise <code>sqrt</code>, <code>exp</code>, <code>log</code>, <code>abs</code>, <code>tanh</code> and <code>clip</code>, and the operators <code>+ - * /</code> (with arrays or numbers), unary <code>-</code> and <code>@</code>.</li>
+<li><code>numpy.array(values, shape)</code> and <code>numpy.fromTensor(t)</code> lend Dovy's own buffer to NumPy without a copy. The array is read-only, and a later change on the Dovy side copies first, so NumPy never sees it change (<code>copy()</code> gives a writable array). <code>numpy.toTensor&lt;T&gt;(a)</code> brings an array back as a <code>Tensor</code> of <code>f64</code>, <code>f32</code> or <code>Int</code>, with one copy.</li>
+<li><code>zeros</code>, <code>ones</code>, <code>full</code>, <code>eye</code>, <code>arange</code>, <code>linspace</code>, <code>random</code> and <code>randn</code> (seeded), <code>concatenate</code>, <code>stack</code>, <code>select</code> (NumPy's <code>where</code>, a Dovy keyword), <code>einsum</code> and <code>load</code>.</li>
+<li>From <code>numpy.linalg</code>: <code>inv</code>, <code>solve</code>, <code>det</code> and <code>svd</code> return a <code>Result</code>, since a singular matrix is an ordinary outcome. <code>norm</code> returns a plain number.</li>
+<li>Any other NumPy error, such as shapes that do not broadcast, fails the program with NumPy's own message (<code>numpy.add: ValueError: operands could not be broadcast together...</code>), as a <code>Tensor</code> does. <code>numpy.ready()</code> checks that NumPy can be imported, and <code>a.py</code> gives the array as a <code>dyn</code> for the rest of NumPy.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.numpy
+import tensor.{Tensor, matrix}
+
+fun main() {
+    // Dovy's buffer, lent to NumPy: no copy, read-only.
+    var values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let a = numpy.array(values, [2, 3])
+    print("${a.shape} ${a.dtype} owns its data: ${a.ownsData}, writable: ${a.writable}")
+    values[0] = 100.0                          // Dovy copies first: NumPy still sees 1
+    print("${a.at([0, 0])} ${values[0]}")
+
+    // Typed operators and reductions, checked by the compiler.
+    let w = numpy.randn([3, 2], seed = 7)
+    let y = (a @ w).tanh() * 2.0 + 1.0
+    print("${y.shape} ${y.sum(axis = 1).shape} ${y.argmax().item()}")
+
+    // Tensors cross both ways.
+    let t: Tensor&lt;f64&gt; = matrix([[2.0, 1.0], [1.0, 3.0]])
+    let x = numpy.solve(numpy.fromTensor(t), numpy.array([3.0, 5.0])).ok() ?? numpy.zeros([2])
+    let back: Tensor&lt;f64&gt; = numpy.toTensor(x)
+    let d = numpy.det(numpy.fromTensor(t)).ok() ?? 0.0
+    print("${(numpy.fromTensor(back) * 10.0 + 0.5).astype("int64").toInts()} det near 5: ${d &gt; 4.999 and d &lt; 5.001}")
+    let (u, s, vt) = numpy.svd(numpy.fromTensor(t)).ok() ?? (x, x, x)
+    print("${u.shape} ${s.shape} ${vt.shape}")
+    print(numpy.einsum("ij,ij-&gt;", [a, a]).item())
+    print(numpy.inv(numpy.zeros([2, 2])).ok() == null)
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[2, 3] float64 owns its data: false, writable: false
+1 100
+[2, 2] [2] 0
+[8, 14] det near 5: true
+[2, 2] [2] [2, 2]
+91
+true</code></pre></div>
 <h3 id="python-dependencies">Python dependencies</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[python]
 version = "3.13"               # a pinned interpreter that dovy downloads; "system" uses the installed one

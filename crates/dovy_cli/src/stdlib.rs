@@ -114,6 +114,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("ml", "ml/distributed.dovy", include_str!("../../../std/ml/distributed.dovy")),
     ("ml", "ml/functional.dovy", include_str!("../../../std/ml/functional.dovy")),
     ("python", "python/python.dovy", include_str!("../../../std/python/python.dovy")),
+    ("python.numpy", "python/numpy.dovy", include_str!("../../../std/python/numpy.dovy")),
     ("resilience", "resilience/resilience.dovy", include_str!("../../../std/resilience/resilience.dovy")),
     ("schedule", "schedule/cron.dovy", include_str!("../../../std/schedule/cron.dovy")),
     ("schedule", "schedule/scheduler.dovy", include_str!("../../../std/schedule/scheduler.dovy")),
