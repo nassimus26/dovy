@@ -636,6 +636,7 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
             "13-ai-and-numbers",
             "14-testing",
             "15-interoperability",
+            "23-data-science-libraries",
             "16-distributed-systems",
             "17-security",
             "18-performance",

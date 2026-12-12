@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data science libraries · Dovy documentation</title>
+<meta name="description" content="Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under python. that wra…">
+<link rel="canonical" href="https://dovy.cc/docs/23-data-science-libraries.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, documentation, Data science libraries">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Data science libraries · Dovy documentation">
+<meta property="og:description" content="Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under python. that wra…">
+<meta property="og:url" content="https://dovy.cc/docs/23-data-science-libraries.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Data science libraries",
+  "description": "Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under python. that wra…",
+  "url": "https://dovy.cc/docs/23-data-science-libraries.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Data science libraries", "item": "https://dovy.cc/docs/23-data-science-libraries.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html" aria-current="page">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html" aria-current="page">Docs</a><a href="../tutorials/index.html">Tutorials</a></nav>
+<details class="side-menu" open>
+<summary>Documentation</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
+<li><a href="08-language-guide.html">Language guide</a></li>
+<li><a href="06-the-dovy-command.html">The dovy command</a></li>
+<li><a href="07-standard-library.html">The standard library</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="09-concurrency.html">Concurrency: fibers, threads and shared state</a></li>
+<li><a href="21-producer-consumer.html">Producers and consumers</a></li>
+<li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
+<li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="11-application-services.html">Application services</a></li>
+<li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
+<li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
+<li><a href="14-testing.html">Testing</a></li>
+<li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html" aria-current="page">Data science libraries</a></li>
+<li><a href="16-distributed-systems.html">Distributed systems</a></li>
+<li><a href="17-security.html">Security and cryptography</a></li>
+<li><a href="18-performance.html">Performance</a></li>
+<li><a href="19-user-interfaces.html">User interfaces: Dovy-UI</a></li>
+</ul>
+<p class="side-group">In depth</p>
+<ul>
+<li><a href="04-collections.html">Collections</a></li>
+<li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
+<li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
+<li><a href="03-building-by-module.html">Building by module</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="index.html">Documentation</a></p>
+<h1>Data science libraries</h1>
+<p class="hero-lead">Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV. Each binding is a package under <code>python.</code> that wraps the library through the Python bridge of the <a href="15-interoperability.html">interoperability guide</a>, with arrays lent between Dovy and NumPy without a copy. The table below is the list of what is bound today, and is kept up to date as each binding lands.</p>
+</header>
+<h2 id="what-is-bound">What is bound</h2>
+<div class="table"><table>
+<tr><th>Library</th><th>Dovy package</th><th>What is typed</th><th>Status</th></tr>
+<tr><td>---|---|---|---</td></tr>
+<tr><td>NumPy</td><td><code>python.numpy</code></td><td><code>NdArray</code> with operators and <code>@</code>, reductions, element-wise functions, <code>linalg</code>, Dovy lists and tensors lent without a copy</td><td>✅ Bound and tested</td></tr>
+<tr><td>pandas</td><td><code>python.pandas</code></td><td><code>DataFrame</code>, <code>Series</code> and <code>GroupBy</code>: typed columns, filters with <code>&amp;</code> <code>\|</code> <code>~</code>, group-by, joins, queries, CSV, Parquet and JSON</td><td>✅ Bound and tested</td></tr>
+<tr><td>Polars</td><td><code>python.polars</code></td><td><code>DataFrame</code>, <code>LazyFrame</code>, <code>Series</code> and expressions (<code>col</code>, <code>lit</code>, <code>ifElse</code>) with Dovy's operators; lazy queries over CSV and Parquet scans</td><td>✅ Bound and tested</td></tr>
+<tr><td>matplotlib</td><td><code>python.matplotlib</code></td><td><code>Figure</code> and <code>Axes</code>: lines, scatter, bars, histograms, box plots, images; saved as PNG, SVG or PDF, shown in notebooks</td><td>✅ Bound and tested</td></tr>
+<tr><td>Jupyter</td><td><code>dovy jupyter</code>, <code>jupyter</code></td><td>A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell</td><td>✅ Working, tested with a Jupyter client</td></tr>
+<tr><td>SciPy</td><td><code>python.scipy</code></td><td><code>optimize</code> (with Dovy closures as objectives, models and integrands), <code>stats</code>, <code>sparse</code>, <code>signal</code>, <code>integrate</code></td><td>✅ Bound and tested</td></tr>
+<tr><td>XGBoost</td><td><code>python.xgboost</code></td><td><code>Matrix</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading</td><td>✅ Bound and tested</td></tr>
+<tr><td>LightGBM</td><td><code>python.lightgbm</code></td><td><code>Dataset</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading</td><td>✅ Bound and tested</td></tr>
+<tr><td>ONNX and ONNX Runtime</td><td><code>python.onnx</code></td><td>Inference sessions on any <code>.onnx</code> model; Dovy's <code>ml</code> layers exported to ONNX and imported back</td><td>✅ Bound and tested</td></tr>
+<tr><td>Hugging Face</td><td><code>python.huggingface</code></td><td><code>tokenizers</code> (typed encodings, training, files), Hub downloads, <code>transformers</code> pipelines with typed results</td><td>✅ Tokenizers and Hub tested; 🔄 pipelines written, not yet tested (they need PyTorch)</td></tr>
+<tr><td>OpenCV</td><td><code>python.opencv</code></td><td><code>Image</code> (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades), <code>VideoReader</code>, <code>VideoWriter</code></td><td>✅ Bound and tested</td></tr>
+</table></div>
+<p>Next: XGBoost, LightGBM and ONNX Runtime through their C APIs, so a trained model runs from a Dovy binary with no Python; and a Jupyter kernel that keeps one running process instead of running earlier cells again (see <a href="#notebooks">Notebooks</a>).</p>
+<h2 id="installing-the-libraries">Installing the libraries</h2>
+<p>Each binding uses the library from the project's <code>[python-dependencies]</code> (12.11), which <code>dovy</code> installs into the project's own environment:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[python-dependencies]
+numpy = "&gt;=2.0"
+pandas = "&gt;=2.2"
+polars = "&gt;=1.0"
+matplotlib = "&gt;=3.8"
+scipy = "&gt;=1.13"
+xgboost = "&gt;=2.0"
+lightgbm = "&gt;=4.0"
+onnx = "&gt;=1.16"
+onnxruntime = "&gt;=1.18"
+tokenizers = "&gt;=0.19"
+opencv-python-headless = "&gt;=4.10"</code></pre></div>
+<p>Every package has <code>ready()</code>, which says whether its library can be imported, and <code>.py</code> on each wrapped object for the parts of the library not typed here, as a <code>dyn</code>.</p>
+<h2 id="dataframes">Dataframes</h2>
+<p><code>pandas.columns()</code> and <code>polars.columns()</code> build a frame one typed column at a time. Numbers reach the library through NumPy's view of Dovy's own buffer. A Polars series and the array it came from share memory both ways; pandas copies once into its own blocks.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.polars
+import python.polars.{col, lit}
+
+fun main() {
+    let df = polars.columns()
+        .add("city", ["Paris", "Lyon", "Paris", "Nice"])
+        .add("price", [10.0, 8.0, 12.0, 20.0])
+        .add("qty", [3, 5, 2, 7])
+        .frame()
+    let sales = df.withColumns([(col("price") * col("qty")).alias("revenue")])
+        .filter(col("qty").gt(2) &amp; col("city").ne("Nice"))
+    print(sales.col("revenue").toFloats())
+    let byCity = df.groupBy(["city"]).agg([col("price").mean().alias("avg"), col("qty").sum().alias("n")])
+    print(byCity.records())
+    let sizes = df.lazy()
+        .filter(col("price").ge(10.0))
+        .select([col("city"), polars.ifElse(col("qty").gt(4), lit("big"), lit("small")).alias("size")])
+        .collect()
+    print(sizes.ok()?.col("size").toStrings())
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">[30, 40]
+[[city: Paris, avg: 11, n: 5], [city: Lyon, avg: 8, n: 5], [city: Nice, avg: 20, n: 7]]
+[small, small, big]</code></pre></div>
+<p>pandas reads the same way: <code>df.filter(df.col("temp").gt(10.0) &amp; df.col("city").ne("Nice"))</code>, <code>df.groupBy(["city"]).agg(["temp": "mean", "sold": "sum"])</code>, <code>df.withColumn("revenue", df.col("sold") * 2.5)</code>, <code>df.query("sold &gt; 2")</code>, and <code>pandas.readCsv(path)</code>, which returns a <code>Result</code>.</p>
+<h2 id="plotting">Plotting</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.matplotlib
+
+fun main() {
+    let fig = matplotlib.grid(1, 2, width = 8.0, height = 3.0)
+    let xs = [0.0, 1.0, 2.0, 3.0]
+    fig.axes[0].line(xs, [0.0, 1.0, 4.0, 9.0], label = "x²").scatter(xs, [1.0, 2.0, 3.0, 4.0], label = "x + 1").legend().grid()
+    fig.axes[1].bar(["a", "b", "c"], [3, 5, 2]).ylabel("count")
+    fig.title("Demo").tight()
+    _ = fig.save("demo.png")
+    fig.close()
+}</code></pre></div>
+<p>Figures are drawn without a window, so the same code runs on a server. <code>fig.svg()</code> and <code>fig.png()</code> give the figure as text or bytes, and the last expression of a notebook cell that is a figure is drawn under the cell.</p>
+<h2 id="notebooks">Notebooks</h2>
+<p><code>dovy jupyter install</code> registers the Dovy kernel with Jupyter (JupyterLab, Notebook, VS Code), for the Python that <code>DOVY_PYTHON</code> names, or <code>python3</code>; <code>--prefix</code> installs it into a virtual environment instead. The kernel needs <code>ipykernel</code>.</p>
+<p>Each cell is compiled with Cranelift together with the cells before it, so functions, types and values carry from cell to cell:</p>
+<ul>
+<li>Imports are gathered at the top, and each is kept once.</li>
+<li>Declarations (functions, types, constants) are kept by name: declaring <code>fun f</code> again in a later cell replaces it everywhere, in the cells run again too.</li>
+<li>A cell may bind a name that an earlier cell bound: its statements run inside the earlier cells' scope.</li>
+<li>The value of a cell's last expression is shown under it: a figure as SVG, a pandas or Polars frame as a table, an OpenCV image as a PNG, anything else as text. A type of your own gets a look of its own by implementing <code>jupyter.Rich</code>, with <code>jupyter.html</code>, <code>markdown</code>, <code>svg</code> or <code>png</code>.</li>
+<li>A cell that does not compile, or fails while it runs, shows the error and is not kept.</li>
+</ul>
+<p>The cells before the new one run again with their output hidden, so a cell that writes a file or draws random numbers does so again at each later cell. A kernel that keeps one running process between cells, so each cell runs once, is the next step; it needs the JIT that <code>dovy repl</code> will use (18.7).</p>
+<h2 id="scipy">SciPy</h2>
+<p>Objectives, models and integrands are Dovy closures. SciPy calls them through one C callback that finds the closure in the calling fiber's context, so a closure may capture what it needs and runs as compiled Dovy:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.scipy
+
+fun main() {
+    let target = [3.0, -1.0]
+    let m = scipy.minimize({ x -&gt; (x[0] - target[0]) * (x[0] - target[0]) + (x[1] - target[1]) * (x[1] - target[1]) }, [0.0, 0.0])
+    print(m.ok()?.success)
+    print(scipy.root({ x -&gt; x * x - 2.0 }, 0.0, 2.0).ok())
+    let line = scipy.curveFit({ x, p -&gt; p[0] * x + p[1] }, [0.0, 1.0, 2.0, 3.0], [1.0, 3.0, 5.0, 7.0], [1.0, 0.0])
+    print(scipy.integrate({ x -&gt; x * x }, 0.0, 3.0).ok())
+    let a = scipy.sparse([0, 1, 2], [0, 1, 2], [2.0, 4.0, 8.0], [3, 3])
+    print("${a.nnz} ${a.indptr.toInts()}")
+}</code></pre></div>
+<p><code>scipy.describe</code>, <code>ttest</code>, <code>pearson</code>, <code>spearman</code>, <code>kstest</code> and <code>distribution("norm", loc = 0.0, scale = 1.0)</code> cover statistics; <code>sparse</code>, <code>csr</code> (from its three arrays, shared), <code>speye</code> and <code>spsolve</code> sparse matrices, with <code>@</code>; <code>butter</code>, <code>filtfilt</code>, <code>lfilter</code>, <code>findPeaks</code>, <code>welch</code> and <code>convolve</code> signals.</p>
+<h2 id="gradient-boosting">Gradient boosting</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.numpy
+import python.xgboost
+import python.lightgbm
+
+fun main() {
+    let x = numpy.randn([200, 2], seed = 1)
+    let y = x.sum(axis = 1)
+    let model = xgboost.train(xgboost.Params(maxDepth = 4, eta = 0.3), xgboost.matrix(x, y), rounds = 50).ok()
+    print(model?.predict(xgboost.matrix(x)).shape)
+    let lgb = lightgbm.train(lightgbm.Params(numLeaves = 8), lightgbm.dataset(x, y), rounds = 100).ok()
+    print(lgb?.importance())
+}</code></pre></div>
+<p>Training on bad input, such as an unknown objective, returns XGBoost's or LightGBM's error. <code>fromFrame</code> takes a pandas frame and keeps its column names.</p>
+<h2 id="onnx">ONNX</h2>
+<p><code>onnx.session(path)</code> runs any ONNX model with ONNX Runtime, on the first execution provider this machine has. Dovy's own <code>ml</code> layers go to ONNX and come back:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.numpy
+import python.onnx
+import ml.{Layer, Linear, ReLU, Tanh, Sequential}
+
+fun main() {
+    let layers: List&lt;any Layer&gt; = [Linear(3, 4, seed = 1), ReLU(), Linear(4, 2, seed = 2), Tanh()]
+    let model = onnx.export(layers, inputs = 3).ok() ?? fail("export")
+    print(model.ops)                               // [Gemm, Relu, Gemm, Tanh]
+    _ = model.save("net.onnx")
+    let s = onnx.session("net.onnx").ok() ?? fail("session")
+    print(s.inputs[0].shape)                       // [-1, 3]: any batch size
+    let back = onnx.importLayers("net.onnx").ok() ?? []
+    print(Sequential(back).forward(...))           // the same outputs as `layers`
+}</code></pre></div>
+<p>Export covers <code>Linear</code>, <code>ReLU</code>, <code>Tanh</code>, <code>Sigmoid</code> and <code>GELU</code> (opset 20). Import reads <code>Gemm</code>, <code>MatMul</code> then <code>Add</code>, and those activations.</p>
+<h2 id="hugging-face">Hugging Face</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.huggingface
+
+fun main() {
+    let tok = huggingface.tokenizer("bert-base-uncased").ok() ?? fail("tokenizer")
+    let e = tok.encode("Dovy compiles ahead of time")
+    print("${e.tokens} ${e.ids} ${e.attentionMask}")
+    let classify = huggingface.pipeline("text-classification").ok() ?? fail("pipeline")
+    print(classify.classify("I love this language").ok())
+    let onnxFile = huggingface.download("org/model", "model.onnx")
+}</code></pre></div>
+<p><code>trainBpe</code> trains a tokenizer on your own texts. Pipelines (<code>classify</code>, <code>generate</code>, <code>embed</code>, <code>answer</code>) need PyTorch as well as <code>transformers</code>; to run a model without PyTorch, download its ONNX export with <code>download</code> and run it with <code>python.onnx</code>.</p>
+<h2 id="images-and-video">Images and video</h2>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import python.opencv
+import python.opencv.{Rect, rgb}
+
+fun main() {
+    let img = opencv.read("photo.jpg").ok() ?? fail("read")
+    let shapes = img.gaussianBlur(5).threshold(0.0, otsu = true).contours()
+    let marked = img.copy()
+    for s in shapes {
+        marked.rectangle(img.boundingRect(s), rgb(255, 0, 0))
+    }
+    _ = marked.write("marked.jpg")
+    let video = opencv.video("clip.mp4").ok() ?? fail("video")
+    video.each { frame -&gt; print(frame.mean()) }
+}</code></pre></div>
+<p><code>image.array</code> is the pixels as an <code>NdArray</code> sharing the image's memory, and <code>opencv.fromArray</code> makes an image of an array. <code>faces()</code> returns a <code>Result</code>, since some OpenCV builds leave out the cascades it reads.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="15-interoperability.html"><small>Previous</small>Interoperability: Python and C</a><a class="next" href="16-distributed-systems.html"><small>Next</small>Distributed systems</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#what-is-bound">What is bound</a></li>
+<li><a href="#installing-the-libraries">Installing the libraries</a></li>
+<li><a href="#dataframes">Dataframes</a></li>
+<li><a href="#plotting">Plotting</a></li>
+<li><a href="#notebooks">Notebooks</a></li>
+<li><a href="#scipy">SciPy</a></li>
+<li><a href="#gradient-boosting">Gradient boosting</a></li>
+<li><a href="#onnx">ONNX</a></li>
+<li><a href="#hugging-face">Hugging Face</a></li>
+<li><a href="#images-and-video">Images and video</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>
