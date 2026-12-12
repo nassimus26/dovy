@@ -1,0 +1,799 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// MIR as text: `readMir` builds a `Program` from the text that
+// `dovy mir-text` writes (crates/dovy_cli/src/mirtext.rs), and
+// `writeMir` writes a `Program` in the same form, byte for byte. The
+// passes ported here are checked through it: the compiler written in
+// Rust writes a program, this one reads it, runs its own pass and writes
+// the result, and the two texts are compared.
+//
+// A line is words separated by one space; `-` stands for nothing; text is
+// in hexadecimal after an `x`. In the order they come:
+//
+//   mir 1
+//   ptr BYTES
+//   globals COUNT
+//   entry FUNC
+//   file DISPLAY PATH
+//   data BYTES
+//   layout NAME SIZE ALIGN CLASS      then its `field`, `variant` (each
+//                                     followed by its own `field`s) and
+//                                     `ref` lines
+//   field NAME OFFSET DBG
+//   variant NAME
+//   ref SLOT
+//   vtable TYPE_ID OBJ_OFFSET DYN_KEY FUNC...
+//   typeinfo NAME DROP TRACE CYCLIC SHALLOW CLOSE PARENT ENTRY...
+//   tag NAME BYTES COUNT VARIANT... VALUE...
+//   foreign SYMBOL VARIADIC RET PARAM...        a C type is `MTY:SIGNED`
+//   cstruct LAYOUT (OFFSET MTY)...
+//   cenum LAYOUT MTY SIGNED
+//   export FUNC RET_SIGNED
+//   proto RET (NAME TYPE)...
+//   cdecl NAME FILE COUNT (NAME TYPE)... then `-` or TYPE (NAME VALUE)...
+//   fn NAME SYMBOL ABI INLINE OPTIMIZE HOT IDIOM RET RET_LOCAL EXN FILE LINE COL
+//   params LOCAL...
+//   locals MTY...
+//   var NAME LOCAL DBG PARAM BY_REF
+//   retref SLOT
+//   localref LOCAL KIND
+//   byref LOCAL COUNT
+//   byrefslot LOCAL SLOT
+//   fields LOCAL LET
+//   fieldat LOCAL OFFSET
+//   listblock LOCAL
+//   elemrange LOCAL LOW HIGH
+//   vcall LOCAL KEY
+//   block UNWIND FILE LINE COL
+//   s UNWIND FILE LINE COL assign PLACE RVALUE
+//   s UNWIND FILE LINE COL copy PLACE PLACE
+//   s UNWIND FILE LINE COL call DEST CALLEE ARG...
+//   term goto BLOCK | branch COND THEN ELSE | return | fail MESSAGE SITE
+//        | trap KIND SITE | unreachable
+//   end
+//
+// A SLOT is `OFFSET KIND COUNT` and four words a guard: `OFFSET MTY eq
+// VALUE` or `OFFSET MTY nz 0`. A PLACE is `l3.16.i64` (local 3 at offset
+// 16) or `d3.16.i64` (what local 3 points to). An operand is `=PLACE`,
+// `&PLACE` or a constant: `int.VALUE.MTY`, `f32.BITS`, `f64.BITS`,
+// `data.N`, `dataat.N.OFFSET`, `vtable.N`, `func.N`, `foreign.N`,
+// `typeinfo.N`, `global.N`.
+
+fun number(word: String): Int = word.toInt(10) ?? fail("MIR text: `$word` is not a number")
+
+fun optional(word: String): Int? = if word == "-" then null else number(word)
+
+fun truth(word: String): Bool = word == "1"
+
+fun after(word: String, from: Int): String = word.__slice(from, word.byteCount)
+
+fun readLane(word: String): Lane = match word {
+    "i8" -> Lane.I8
+    "i16" -> Lane.I16
+    "i32" -> Lane.I32
+    "i64" -> Lane.I64
+    "f32" -> Lane.F32
+    "f64" -> Lane.F64
+    else -> fail("MIR text: `$word` is not a lane")
+}
+
+fun readTy(word: String): MTy {
+    if word.startsWith("agg") {
+        return MTy.Agg(number(after(word, 3)))
+    }
+    if word.startsWith("vec") {
+        let x = word.__find("x", 3)
+        return MTy.Vec(readLane(word.__slice(3, x)), number(after(word, x + 1)))
+    }
+    return match word {
+        "i8" -> MTy.I8
+        "i16" -> MTy.I16
+        "i32" -> MTy.I32
+        "i64" -> MTy.I64
+        "f32" -> MTy.F32
+        "f64" -> MTy.F64
+        "ptr" -> MTy.Ptr
+        else -> fail("MIR text: `$word` is not a type")
+    }
+}
+
+fun readNum(word: String): Num {
+    if word == "half" {
+        return Num.Half(false)
+    }
+    if word == "bhalf" {
+        return Num.Half(true)
+    }
+    let bits = number(after(word, 1))
+    if word.startsWith("f") {
+        return Num.Float(bits)
+    }
+    return Num.Int(bits, word.startsWith("s"))
+}
+
+fun readDbg(word: String): DbgTy {
+    if word == "bool" {
+        return DbgTy.Bool
+    }
+    if word == "char" {
+        return DbgTy.Char
+    }
+    if word == "string" {
+        return DbgTy.String
+    }
+    if word == "bytes" {
+        return DbgTy.Bytes
+    }
+    if word.startsWith("value") {
+        return DbgTy.Value(number(after(word, 5)))
+    }
+    if word.startsWith("class") {
+        return DbgTy.Class(number(after(word, 5)))
+    }
+    if word.startsWith("tag") {
+        return DbgTy.Tag(number(after(word, 3)))
+    }
+    let bits = number(after(word, 1))
+    if word.startsWith("f") {
+        return DbgTy.Float(bits)
+    }
+    return DbgTy.Int(bits, word.startsWith("s"))
+}
+
+fun readPlace(word: String): Place {
+    let parts = word.split(".")
+    if parts.count != 3 {
+        fail("MIR text: `$word` is not a place")
+    }
+    return Place(parts[0].startsWith("d"), number(after(parts[0], 1)), number(parts[1]), readTy(parts[2]))
+}
+
+fun readOperand(word: String): Operand {
+    if word.startsWith("=") {
+        return Operand.Copy(readPlace(after(word, 1)))
+    }
+    if word.startsWith("&") {
+        return Operand.Addr(readPlace(after(word, 1)))
+    }
+    let parts = word.split(".")
+    return Operand.Const(match parts[0] {
+        "int" -> Const.Int(number(parts[1]), readTy(parts[2]))
+        "f32" -> Const.F32(parts[1])
+        "f64" -> Const.F64(parts[1])
+        "data" -> Const.Data(number(parts[1]))
+        "dataat" -> Const.DataAt(number(parts[1]), number(parts[2]))
+        "vtable" -> Const.VTable(number(parts[1]))
+        "func" -> Const.FuncAddr(number(parts[1]))
+        "foreign" -> Const.ForeignAddr(number(parts[1]))
+        "typeinfo" -> Const.TypeInfo(number(parts[1]))
+        "global" -> Const.Global(number(parts[1]))
+        else -> fail("MIR text: `$word` is not an operand")
+    })
+}
+
+// The slot written from word `at` of `words`.
+fun readSlot(words: List<String>, at: Int): RefSlot {
+    let slot = RefSlot(number(words[at]), RcKind.parse(words[at + 1]) ?? fail("MIR text: `${words[at + 1]}` is not a kind of reference"))
+    let count = number(words[at + 2])
+    var i = 0
+    while i < count {
+        let w = at + 3 + 4 * i
+        let test = if words[w + 2] == "eq" then GuardTest.Eq(number(words[w + 3])) else GuardTest.NonZero
+        slot.guards.add(Guard(number(words[w]), readTy(words[w + 1]), test))
+        i += 1
+    }
+    return slot
+}
+
+fun readCType(word: String): CType {
+    let colon = word.__find(":", 0)
+    return CType(readTy(word.__slice(0, colon)), truth(after(word, colon + 1)))
+}
+
+fun readLoc(words: List<String>, at: Int): Loc = Loc(number(words[at]), number(words[at + 1]), number(words[at + 2]))
+
+fun readRvalue(w: List<String>, at: Int): Rvalue = match w[at] {
+    "use" -> Rvalue.Use(readOperand(w[at + 1]))
+    "bin" -> Rvalue.Bin(
+        BinOp.parse(w[at + 1]) ?? fail("MIR text: `${w[at + 1]}` is not an operator"),
+        readNum(w[at + 2]),
+        readOperand(w[at + 3]),
+        readOperand(w[at + 4]),
+        number(w[at + 5]),
+    )
+    "un" -> Rvalue.Un(
+        UnOp.parse(w[at + 1]) ?? fail("MIR text: `${w[at + 1]}` is not an operator"),
+        readNum(w[at + 2]),
+        readOperand(w[at + 3]),
+        number(w[at + 4]),
+    )
+    "offset" -> Rvalue.Offset(readOperand(w[at + 1]), readOperand(w[at + 2]), number(w[at + 3]))
+    "splat" -> Rvalue.Splat(readOperand(w[at + 1]))
+    "fma" -> Rvalue.Fma(readNum(w[at + 1]), readOperand(w[at + 2]), readOperand(w[at + 3]), readOperand(w[at + 4]))
+    "cast" -> Rvalue.Cast(readNum(w[at + 1]), readNum(w[at + 2]), readOperand(w[at + 3]), number(w[at + 4]))
+    else -> fail("MIR text: `${w[at]}` is not a computation")
+}
+
+// The statement written from word 5 of an `s` line.
+fun readStmt(w: List<String>): Stmt {
+    if w[5] == "assign" {
+        return Stmt.Assign(readPlace(w[6]), readRvalue(w, 7))
+    }
+    if w[5] == "copy" {
+        return Stmt.Copy(readPlace(w[6]), readPlace(w[7]))
+    }
+    if w[5] != "call" {
+        fail("MIR text: `${w[5]}` is not a statement")
+    }
+    let dest: Place? = if w[6] == "-" then null else readPlace(w[6])
+    var at = 9
+    let callee = match w[7] {
+        "func" -> Callee.Func(number(w[8]))
+        "rt" -> Callee.Runtime(w[8])
+        "ind" -> Callee.Indirect(readPlace(w[8]))
+        "indc" -> Callee.IndirectC(readPlace(w[8]))
+        "foreign" -> Callee.Foreign(number(w[8]))
+        "foreignptr" -> {
+            at = 10
+            Callee.ForeignPtr(number(w[8]), readPlace(w[9]))
+        }
+        else -> fail("MIR text: `${w[7]}` is not a callee")
+    }
+    var args: List<Operand> = []
+    while at < w.count {
+        args.add(readOperand(w[at]))
+        at += 1
+    }
+    return Stmt.Call(dest, callee, args)
+}
+
+fun readTerm(w: List<String>): Terminator = match w[1] {
+    "goto" -> Terminator.Goto(number(w[2]))
+    "branch" -> Terminator.Branch(readOperand(w[2]), number(w[3]), number(w[4]))
+    "return" -> Terminator.Return
+    "fail" -> Terminator.Fail(readOperand(w[2]), number(w[3]))
+    "trap" -> Terminator.Trap(TrapKind.parse(w[2]) ?? fail("MIR text: `${w[2]}` is not a kind of failure"), number(w[3]))
+    "unreachable" -> Terminator.Unreachable
+    else -> fail("MIR text: `${w[1]}` does not end a block")
+}
+
+fun readFunction(w: List<String>): Function {
+    let f = Function(w[1], w[2])
+    f.abi = if w[3] == "c" then Abi.C else Abi.Dovy
+    f.inline = match w[4] {
+        "always" -> Inline.Always
+        "never" -> Inline.Never
+        "cold" -> Inline.Cold
+        else -> Inline.Default
+    }
+    f.optimize = truth(w[5])
+    f.hot = truth(w[6])
+    f.dotAccumulate = w[7] == "dotaccumulate"
+    f.ret = if w[8] == "-" then null else readTy(w[8])
+    f.retLocal = optional(w[9])
+    f.exn = optional(w[10])
+    f.loc = readLoc(w, 11)
+    return f
+}
+
+// The program that `text` describes. A text this compiler or the one
+// written in Rust did not write fails.
+pub fun readMir(text: String): Program {
+    let program = Program(8)
+    var layout: Layout? = null
+    var variant: LayoutVariant? = null
+    var func: Function? = null
+    var block: Block? = null
+    for line in text.split("\n") {
+        if line == "" {
+            continue
+        }
+        let w = line.split(" ")
+        match w[0] {
+            "mir" -> {
+                if w[1] != "1" {
+                    fail("MIR text: version ${w[1]} is not read")
+                }
+            }
+            "ptr" -> {
+                program.ptrBytes = number(w[1])
+            }
+            "globals" -> {
+                program.globals = number(w[1])
+            }
+            "entry" -> {
+                program.entry = optional(w[1])
+            }
+            "file" -> program.files.add(SourceFile(w[1], w[2]))
+            "data" -> program.data.add(w[1])
+            "layout" -> {
+                let l = Layout(w[1], number(w[2]), number(w[3]), truth(w[4]))
+                program.layouts.add(l)
+                layout = l
+                variant = null
+            }
+            "field" -> {
+                let f = LayoutField(w[1], number(w[2]), readDbg(w[3]))
+                let v = variant
+                if v != null {
+                    v.fields.add(f)
+                } else {
+                    let l = layout
+                    if l != null {
+                        l.fields.add(f)
+                    }
+                }
+            }
+            "variant" -> {
+                let v = LayoutVariant(w[1])
+                let l = layout
+                if l != null {
+                    l.variants.add(v)
+                }
+                variant = v
+            }
+            "ref" -> {
+                let l = layout
+                if l != null {
+                    l.refs.add(readSlot(w, 1))
+                }
+            }
+            "vtable" -> {
+                let v = VTable(w[1], number(w[2]), number(w[3]))
+                var i = 4
+                while i < w.count {
+                    v.funcs.add(number(w[i]))
+                    i += 1
+                }
+                program.vtables.add(v)
+            }
+            "typeinfo" -> {
+                let t = TypeInfo(w[1])
+                t.drop = optional(w[2])
+                t.trace = optional(w[3])
+                t.cyclic = truth(w[4])
+                t.shallow = truth(w[5])
+                t.close = optional(w[6])
+                t.parent = optional(w[7])
+                var i = 8
+                while i < w.count {
+                    let n = number(after(w[i], 1))
+                    t.methods.add(if w[i].startsWith("f") then TableEntry.Func(n) else TableEntry.VTable(n))
+                    i += 1
+                }
+                program.typeInfos.add(t)
+            }
+            "tag" -> {
+                let t = TagNames(w[1], number(w[2]))
+                let count = number(w[3])
+                var i = 4
+                while i < 4 + count {
+                    t.variants.add(w[i])
+                    i += 1
+                }
+                while i < w.count {
+                    t.values.add(number(w[i]))
+                    i += 1
+                }
+                program.tags.add(t)
+            }
+            "foreign" -> {
+                let c = Foreign(w[1])
+                c.variadic = optional(w[2])
+                c.ret = if w[3] == "-" then null else readCType(w[3])
+                var i = 4
+                while i < w.count {
+                    c.params.add(readCType(w[i]))
+                    i += 1
+                }
+                program.foreigns.add(c)
+            }
+            "cstruct" -> {
+                let s = CStruct(number(w[1]))
+                var i = 2
+                while i + 1 < w.count {
+                    s.fields.add(CField(number(w[i]), readTy(w[i + 1])))
+                    i += 2
+                }
+                program.cStructs.add(s)
+            }
+            "cenum" -> program.cEnums.add(CEnum(number(w[1]), readTy(w[2]), truth(w[3])))
+            "export" -> program.exports.add(Export(number(w[1]), if w[2] == "-" then -1 else number(w[2])))
+            "proto" -> {
+                let p = CPrototype(w[1])
+                var i = 2
+                while i + 1 < w.count {
+                    p.params.add(Named(w[i], w[i + 1]))
+                    i += 2
+                }
+                program.prototypes.add(p)
+            }
+            "cdecl" -> {
+                let d = CStructDecl(w[1], number(w[2]))
+                let count = number(w[3])
+                var i = 4
+                while i < 4 + 2 * count {
+                    d.fields.add(Named(w[i], w[i + 1]))
+                    i += 2
+                }
+                if w[i] != "-" {
+                    d.valuesTy = w[i]
+                    i += 1
+                    while i + 1 < w.count {
+                        d.values.add(NamedValue(w[i], number(w[i + 1])))
+                        i += 2
+                    }
+                }
+                program.cStructDecls.add(d)
+            }
+            "fn" -> {
+                let f = readFunction(w)
+                program.functions.add(f)
+                func = f
+                block = null
+            }
+            "end" -> {
+                func = null
+                block = null
+            }
+            else -> {
+                let f = func ?? fail("MIR text: `${w[0]}` outside a function")
+                match w[0] {
+                    "params" -> {
+                        var i = 1
+                        while i < w.count {
+                            f.params.add(number(w[i]))
+                            i += 1
+                        }
+                    }
+                    "locals" -> {
+                        var i = 1
+                        while i < w.count {
+                            f.locals.add(readTy(w[i]))
+                            i += 1
+                        }
+                    }
+                    "var" -> f.vars.add(Var(w[1], number(w[2]), readDbg(w[3]), truth(w[4]), truth(w[5])))
+                    "retref" -> f.retRefs.add(readSlot(w, 1))
+                    "localref" -> f.localRefs.add(LocalKind(number(w[1]), RcKind.parse(w[2]) ?? fail("MIR text: `${w[2]}` is not a kind of reference")))
+                    "byref" -> f.byRef.add(ByRef(number(w[1])))
+                    "byrefslot" -> f.byRef[f.byRef.count - 1].slots.add(readSlot(w, 2))
+                    "fields" -> f.fields.add(LocalFlag(number(w[1]), truth(w[2])))
+                    "fieldat" -> f.fieldAt.add(LocalNumber(number(w[1]), number(w[2])))
+                    "listblock" -> f.listBlocks.add(number(w[1]))
+                    "elemrange" -> f.elemRanges.add(LocalRange(number(w[1]), number(w[2]), number(w[3])))
+                    "vcall" -> f.vcalls.add(LocalNumber(number(w[1]), number(w[2])))
+                    "block" -> {
+                        let b = Block(optional(w[1]), readLoc(w, 2))
+                        f.blocks.add(b)
+                        block = b
+                    }
+                    "s" -> {
+                        let b = block ?? fail("MIR text: a statement outside a block")
+                        b.stmts.add(Statement(readStmt(w), readLoc(w, 2), optional(w[1])))
+                    }
+                    "term" -> {
+                        let b = block ?? fail("MIR text: an end outside a block")
+                        b.term = readTerm(w)
+                    }
+                    else -> fail("MIR text: `${w[0]}` is not read")
+                }
+            }
+        }
+    }
+    return program
+}
+
+// ------------------------------------------------------------------ writing
+
+fun showOptional(n: Int?): String {
+    let v = n
+    if v != null {
+        return "$v"
+    }
+    return "-"
+}
+
+fun showFlag(b: Bool): String = if b then "1" else "0"
+
+fun showLane(lane: Lane): String = match lane {
+    Lane.I8 -> "i8"
+    Lane.I16 -> "i16"
+    Lane.I32 -> "i32"
+    Lane.I64 -> "i64"
+    Lane.F32 -> "f32"
+    Lane.F64 -> "f64"
+}
+
+pub fun showTy(ty: MTy): String = match ty {
+    MTy.I8 -> "i8"
+    MTy.I16 -> "i16"
+    MTy.I32 -> "i32"
+    MTy.I64 -> "i64"
+    MTy.F32 -> "f32"
+    MTy.F64 -> "f64"
+    MTy.Ptr -> "ptr"
+    MTy.Agg(l) -> "agg$l"
+    MTy.Vec(lane, n) -> "vec${showLane(lane)}x$n"
+}
+
+fun showNum(num: Num): String = match num {
+    Num.Int(bits, signed) -> if signed then "s$bits" else "u$bits"
+    Num.Float(bits) -> "f$bits"
+    Num.Half(brain) -> if brain then "bhalf" else "half"
+}
+
+fun showDbg(ty: DbgTy): String = match ty {
+    DbgTy.Bool -> "bool"
+    DbgTy.Char -> "char"
+    DbgTy.Int(bits, signed) -> if signed then "s$bits" else "u$bits"
+    DbgTy.Float(bits) -> "f$bits"
+    DbgTy.String -> "string"
+    DbgTy.Bytes -> "bytes"
+    DbgTy.Value(l) -> "value$l"
+    DbgTy.Class(l) -> "class$l"
+    DbgTy.Tag(t) -> "tag$t"
+}
+
+pub fun showPlace(p: Place): String = "${if p.deref then "d" else "l"}${p.local}.${p.offset}.${showTy(p.ty)}"
+
+pub fun showOperand(o: Operand): String = match o {
+    Operand.Copy(p) -> "=${showPlace(p)}"
+    Operand.Addr(p) -> "&${showPlace(p)}"
+    Operand.Const(c) -> match c {
+        Const.Int(v, t) -> "int.$v.${showTy(t)}"
+        Const.F32(bits) -> "f32.$bits"
+        Const.F64(bits) -> "f64.$bits"
+        Const.Data(d) -> "data.$d"
+        Const.DataAt(d, at) -> "dataat.$d.$at"
+        Const.VTable(v) -> "vtable.$v"
+        Const.FuncAddr(f) -> "func.$f"
+        Const.ForeignAddr(f) -> "foreign.$f"
+        Const.TypeInfo(t) -> "typeinfo.$t"
+        Const.Global(g) -> "global.$g"
+    }
+}
+
+fun showSlot(slot: RefSlot): String {
+    var out = StringBuilder()
+    out.append("${slot.offset} ${slot.kind.name} ${slot.guards.count}")
+    for g in slot.guards {
+        out.append(" ${g.offset} ${showTy(g.ty)} ")
+        out.append(match g.test {
+            GuardTest.Eq(k) -> "eq $k"
+            GuardTest.NonZero -> "nz 0"
+        })
+    }
+    return out.build()
+}
+
+fun showCType(c: CType): String = "${showTy(c.ty)}:${showFlag(c.signed)}"
+
+fun showLoc(loc: Loc): String = "${loc.file} ${loc.line} ${loc.col}"
+
+fun writeField(out: StringBuilder, f: LayoutField) {
+    out.append("field ${f.name} ${f.offset} ${showDbg(f.ty)}\n")
+}
+
+fun showRvalue(rv: Rvalue): String = match rv {
+    Rvalue.Use(a) -> "use ${showOperand(a)}"
+    Rvalue.Bin(op, n, a, b, site) -> "bin ${op.name} ${showNum(n)} ${showOperand(a)} ${showOperand(b)} $site"
+    Rvalue.Un(op, n, a, site) -> "un ${op.name} ${showNum(n)} ${showOperand(a)} $site"
+    Rvalue.Offset(a, b, k) -> "offset ${showOperand(a)} ${showOperand(b)} $k"
+    Rvalue.Splat(a) -> "splat ${showOperand(a)}"
+    Rvalue.Fma(n, a, b, c) -> "fma ${showNum(n)} ${showOperand(a)} ${showOperand(b)} ${showOperand(c)}"
+    Rvalue.Cast(from, to, v, site) -> "cast ${showNum(from)} ${showNum(to)} ${showOperand(v)} $site"
+}
+
+fun writeStmt(out: StringBuilder, kind: Stmt) {
+    match kind {
+        Stmt.Assign(dst, rv) -> out.append("assign ${showPlace(dst)} ${showRvalue(rv)}\n")
+        Stmt.Copy(dst, src) -> out.append("copy ${showPlace(dst)} ${showPlace(src)}\n")
+        Stmt.Call(dest, callee, args) -> {
+            out.append("call ")
+            let d = dest
+            if d != null {
+                out.append(showPlace(d))
+            } else {
+                out.append("-")
+            }
+            out.append(match callee {
+                Callee.Func(f) -> " func $f"
+                Callee.Runtime(symbol) -> " rt $symbol"
+                Callee.Indirect(p) -> " ind ${showPlace(p)}"
+                Callee.IndirectC(p) -> " indc ${showPlace(p)}"
+                Callee.Foreign(f) -> " foreign $f"
+                Callee.ForeignPtr(f, p) -> " foreignptr $f ${showPlace(p)}"
+            })
+            for a in args {
+                out.append(" ")
+                out.append(showOperand(a))
+            }
+            out.append("\n")
+        }
+    }
+}
+
+fun writeFunction(out: StringBuilder, f: Function) {
+    let abi = if f.abi == Abi.C then "c" else "dovy"
+    let inline = match f.inline {
+        Inline.Default -> "default"
+        Inline.Always -> "always"
+        Inline.Never -> "never"
+        Inline.Cold -> "cold"
+    }
+    out.append("fn ${f.name} ${f.symbol} $abi $inline ${showFlag(f.optimize)} ${showFlag(f.hot)} ")
+    out.append(if f.dotAccumulate then "dotaccumulate " else "- ")
+    let r = f.ret
+    if r != null {
+        out.append(showTy(r))
+    } else {
+        out.append("-")
+    }
+    out.append(" ${showOptional(f.retLocal)} ${showOptional(f.exn)} ${showLoc(f.loc)}\n")
+    out.append("params")
+    for p in f.params {
+        out.append(" $p")
+    }
+    out.append("\nlocals")
+    for t in f.locals {
+        out.append(" ")
+        out.append(showTy(t))
+    }
+    out.append("\n")
+    for v in f.vars {
+        out.append("var ${v.name} ${v.local} ${showDbg(v.ty)} ${showFlag(v.param)} ${showFlag(v.byRef)}\n")
+    }
+    for r in f.retRefs {
+        out.append("retref ${showSlot(r)}\n")
+    }
+    for r in f.localRefs {
+        out.append("localref ${r.local} ${r.kind.name}\n")
+    }
+    for b in f.byRef {
+        out.append("byref ${b.local} ${b.slots.count}\n")
+        for r in b.slots {
+            out.append("byrefslot ${b.local} ${showSlot(r)}\n")
+        }
+    }
+    for x in f.fields {
+        out.append("fields ${x.local} ${showFlag(x.flag)}\n")
+    }
+    for x in f.fieldAt {
+        out.append("fieldat ${x.local} ${x.number}\n")
+    }
+    for l in f.listBlocks {
+        out.append("listblock $l\n")
+    }
+    for r in f.elemRanges {
+        out.append("elemrange ${r.local} ${r.low} ${r.high}\n")
+    }
+    for x in f.vcalls {
+        out.append("vcall ${x.local} ${x.number}\n")
+    }
+    for b in f.blocks {
+        out.append("block ${showOptional(b.unwind)} ${showLoc(b.termLoc)}\n")
+        for s in b.stmts {
+            out.append("s ${showOptional(s.unwind)} ${showLoc(s.loc)} ")
+            writeStmt(out, s.kind)
+        }
+        out.append(match b.term {
+            Terminator.Goto(t) -> "term goto $t\n"
+            Terminator.Branch(cond, yes, no) -> "term branch ${showOperand(cond)} $yes $no\n"
+            Terminator.Return -> "term return\n"
+            Terminator.Fail(message, site) -> "term fail ${showOperand(message)} $site\n"
+            Terminator.Trap(kind, site) -> "term trap ${kind.name} $site\n"
+            Terminator.Unreachable -> "term unreachable\n"
+        })
+    }
+    out.append("end\n")
+}
+
+// `program` as text, in the form `readMir` reads.
+pub fun writeMir(program: Program): String {
+    var out = StringBuilder()
+    out.append("mir 1\nptr ${program.ptrBytes}\nglobals ${program.globals}\nentry ${showOptional(program.entry)}\n")
+    for f in program.files {
+        out.append("file ${f.display} ${f.path}\n")
+    }
+    for d in program.data {
+        out.append("data $d\n")
+    }
+    for l in program.layouts {
+        out.append("layout ${l.name} ${l.size} ${l.align} ${showFlag(l.isClass)}\n")
+        for f in l.fields {
+            writeField(out, f)
+        }
+        for v in l.variants {
+            out.append("variant ${v.name}\n")
+            for f in v.fields {
+                writeField(out, f)
+            }
+        }
+        for r in l.refs {
+            out.append("ref ${showSlot(r)}\n")
+        }
+    }
+    for v in program.vtables {
+        out.append("vtable ${v.typeId} ${v.objOffset} ${v.dynKey}")
+        for f in v.funcs {
+            out.append(" $f")
+        }
+        out.append("\n")
+    }
+    for t in program.typeInfos {
+        out.append("typeinfo ${t.name} ${showOptional(t.drop)} ${showOptional(t.trace)} ${showFlag(t.cyclic)} ${showFlag(t.shallow)} ${showOptional(t.close)} ${showOptional(t.parent)}")
+        for m in t.methods {
+            out.append(match m {
+                TableEntry.Func(f) -> " f$f"
+                TableEntry.VTable(v) -> " v$v"
+            })
+        }
+        out.append("\n")
+    }
+    for t in program.tags {
+        out.append("tag ${t.name} ${t.bytes} ${t.variants.count}")
+        for v in t.variants {
+            out.append(" $v")
+        }
+        for v in t.values {
+            out.append(" $v")
+        }
+        out.append("\n")
+    }
+    for c in program.foreigns {
+        out.append("foreign ${c.symbol} ${showOptional(c.variadic)} ")
+        let r = c.ret
+        if r != null {
+            out.append(showCType(r))
+        } else {
+            out.append("-")
+        }
+        for p in c.params {
+            out.append(" ")
+            out.append(showCType(p))
+        }
+        out.append("\n")
+    }
+    for s in program.cStructs {
+        out.append("cstruct ${s.layout}")
+        for f in s.fields {
+            out.append(" ${f.offset} ${showTy(f.ty)}")
+        }
+        out.append("\n")
+    }
+    for e in program.cEnums {
+        out.append("cenum ${e.layout} ${showTy(e.ty)} ${showFlag(e.signed)}\n")
+    }
+    for e in program.exports {
+        out.append("export ${e.func} ${if e.retSigned < 0 then "-" else "${e.retSigned}"}\n")
+    }
+    for p in program.prototypes {
+        out.append("proto ${p.ret}")
+        for n in p.params {
+            out.append(" ${n.name} ${n.ty}")
+        }
+        out.append("\n")
+    }
+    for d in program.cStructDecls {
+        out.append("cdecl ${d.name} ${d.file} ${d.fields.count}")
+        for n in d.fields {
+            out.append(" ${n.name} ${n.ty}")
+        }
+        let ty = d.valuesTy
+        if ty != null {
+            out.append(" $ty")
+            for v in d.values {
+                out.append(" ${v.name} ${v.value}")
+            }
+        } else {
+            out.append(" -")
+        }
+        out.append("\n")
+    }
+    for f in program.functions {
+        writeFunction(out, f)
+    }
+    return out.build()
+}

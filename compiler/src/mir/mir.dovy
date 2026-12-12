@@ -1,0 +1,376 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// MIR: the program after checking, as blocks of simple statements over
+// typed places, which the ownership passes, the verifier and the code
+// generators work on (chapter 21.4). This is the data of
+// crates/dovy_mir/src/lib.rs, type by type and field by field.
+//
+// Functions, blocks, locals, layouts, data, method tables and type
+// information are named by their place in the program's lists, as there.
+// Text (names, symbols, the bytes of `data`) is kept as the text form
+// writes it, in hexadecimal after an `x` (`hexOf`), so that bytes that
+// are not UTF-8 pass through unchanged.
+
+// One lane of a vector.
+pub enum Lane { I8, I16, I32, I64, F32, F64 }
+
+// The machine type of a place.
+pub enum MTy {
+    I8
+    I16
+    I32
+    I64
+    F32
+    F64
+    Ptr
+    // A value laid out by a layout of the program.
+    Agg(layout: Int)
+    // `n` lanes side by side: a view of a `Simd`'s memory.
+    Vec(lane: Lane, n: Int)
+}
+
+// The numeric type an operation computes in.
+pub enum Num {
+    Int(bits: Int, signed: Bool)
+    Float(bits: Int)
+    // `f16`, or `bf16` when `brain`.
+    Half(brain: Bool)
+}
+
+// How a reference in memory is counted.
+pub enum RcKind { Strong, Str, Dyn, Weak }
+
+// What a guard tests of the bytes it reads.
+pub enum GuardTest {
+    Eq(value: Int)
+    NonZero
+}
+
+// A reference slot holds a reference only when its guards all hold.
+pub value Guard(pub offset: Int, pub ty: MTy, pub test: GuardTest)
+
+// Where a value holds a counted reference.
+pub class RefSlot(pub offset: Int, pub kind: RcKind) {
+    pub var guards: List<Guard> = []
+}
+
+// The type of a field or variable, for debuggers.
+pub enum DbgTy {
+    Bool
+    Char
+    Int(bits: Int, signed: Bool)
+    Float(bits: Int)
+    String
+    Bytes
+    Value(layout: Int)
+    Class(layout: Int)
+    Tag(tag: Int)
+}
+
+pub value LayoutField(pub name: String, pub offset: Int, pub ty: DbgTy)
+
+// An enum's variant in a layout: its name and its fields.
+pub class LayoutVariant(pub name: String) {
+    pub var fields: List<LayoutField> = []
+}
+
+pub class Layout(pub name: String, pub size: Int, pub align: Int, pub isClass: Bool) {
+    pub var fields: List<LayoutField> = []
+    pub var variants: List<LayoutVariant> = []
+    pub var refs: List<RefSlot> = []
+}
+
+// The method table of a type seen through a trait type. `typeId` is
+// 64 bits without a sign, kept as written.
+pub class VTable(pub typeId: String, pub objOffset: Int, pub dynKey: Int) {
+    pub var funcs: List<Int> = []
+}
+
+// An entry of a class's table of methods.
+pub enum TableEntry {
+    Func(func: Int)
+    VTable(vtable: Int)
+}
+
+pub class TypeInfo(pub name: String) {
+    pub var drop: Int? = null
+    pub var trace: Int? = null
+    pub var cyclic: Bool = false
+    pub var shallow: Bool = false
+    pub var close: Int? = null
+    pub var parent: Int? = null
+    pub var methods: List<TableEntry> = []
+}
+
+// The names of an enum's tags, for debuggers.
+pub class TagNames(pub name: String, pub bytes: Int) {
+    pub var variants: List<String> = []
+    pub var values: List<Int> = []
+}
+
+pub value SourceFile(pub display: String, pub path: String)
+
+pub value Loc(pub file: Int, pub line: Int, pub col: Int)
+
+// A type of a C signature, and whether it is signed.
+pub value CType(pub ty: MTy, pub signed: Bool)
+
+pub class Foreign(pub symbol: String) {
+    pub var params: List<CType> = []
+    pub var ret: CType? = null
+    // How many parameters come before the variable ones.
+    pub var variadic: Int? = null
+}
+
+pub value CField(pub offset: Int, pub ty: MTy)
+
+// A `@Layout(C)` struct: its layout and the fields C sees.
+pub class CStruct(pub layout: Int) {
+    pub var fields: List<CField> = []
+}
+
+pub value CEnum(pub layout: Int, pub ty: MTy, pub signed: Bool)
+
+// `retSigned`: 0 or 1 for an integer result, -1 when it has none.
+pub value Export(pub func: Int, pub retSigned: Int)
+
+pub value Named(pub name: String, pub ty: String)
+
+pub class CPrototype(pub ret: String) {
+    pub var params: List<Named> = []
+}
+
+pub value NamedValue(pub name: String, pub value: Int)
+
+pub class CStructDecl(pub name: String, pub file: Int) {
+    pub var fields: List<Named> = []
+    // A C enum: its type and its constants.
+    pub var valuesTy: String? = null
+    pub var values: List<NamedValue> = []
+}
+
+// A place: a local, or the memory a pointer local names, at an offset.
+pub value Place(pub deref: Bool, pub local: Int, pub offset: Int, pub ty: MTy) {
+    pub fun field(by: Int, to: MTy): Place = Place(deref, local, offset + by, to)
+}
+
+pub fun localPlace(local: Int, ty: MTy): Place = Place(false, local, 0, ty)
+
+pub enum Const {
+    Int(value: Int, ty: MTy)
+    // The bits of the float, as written.
+    F32(bits: String)
+    F64(bits: String)
+    Data(data: Int)
+    DataAt(data: Int, offset: Int)
+    VTable(vtable: Int)
+    FuncAddr(func: Int)
+    ForeignAddr(foreign: Int)
+    TypeInfo(info: Int)
+    Global(global: Int)
+}
+
+pub enum Operand {
+    Copy(place: Place)
+    Addr(place: Place)
+    Const(value: Const)
+}
+
+pub enum BinOp { Add, AddWrap, SubWrap, MulWrap, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr, Eq, Ne, Lt, Le, Gt, Ge }
+
+pub enum UnOp { Neg, Not, Sqrt }
+
+pub enum TrapKind {
+    Overflow
+    DivideByZero
+    ShiftOutOfRange
+    LossyConversion
+    NegativeExponent
+    Requirement
+    Assertion
+    IndexOutOfRange
+}
+
+// What an assignment computes. A `site` is the data that names where a
+// failure happened.
+pub enum Rvalue {
+    Use(value: Operand)
+    Bin(op: BinOp, num: Num, a: Operand, b: Operand, site: Int)
+    Un(op: UnOp, num: Num, a: Operand, site: Int)
+    // `a + b * scale`, an element's address.
+    Offset(a: Operand, b: Operand, scale: Int)
+    Splat(value: Operand)
+    Fma(num: Num, a: Operand, b: Operand, c: Operand)
+    Cast(from: Num, to: Num, value: Operand, site: Int)
+}
+
+pub enum Callee {
+    Func(func: Int)
+    // A function of the runtime, by its symbol.
+    Runtime(symbol: String)
+    Indirect(place: Place)
+    IndirectC(place: Place)
+    Foreign(foreign: Int)
+    ForeignPtr(foreign: Int, place: Place)
+}
+
+pub enum Stmt {
+    Assign(dst: Place, value: Rvalue)
+    Copy(dst: Place, src: Place)
+    Call(dest: Place?, callee: Callee, args: List<Operand>)
+}
+
+// A statement, where it comes from, and the block a failure it raises
+// goes to.
+pub class Statement(pub var kind: Stmt, pub loc: Loc, pub unwind: Int?)
+
+pub enum Terminator {
+    Goto(block: Int)
+    Branch(cond: Operand, yes: Int, no: Int)
+    Return
+    Fail(message: Operand, site: Int)
+    Trap(kind: TrapKind, site: Int)
+    Unreachable
+}
+
+pub class Block(pub unwind: Int?, pub termLoc: Loc) {
+    pub var stmts: List<Statement> = []
+    pub var term: Terminator = Terminator.Unreachable
+}
+
+pub class Var(pub name: String, pub local: Int, pub ty: DbgTy, pub param: Bool, pub byRef: Bool)
+
+pub enum Abi { Dovy, C }
+
+pub enum Inline { Default, Always, Never, Cold }
+
+pub value LocalKind(pub local: Int, pub kind: RcKind)
+
+// A parameter passed by reference, and the references of what it names.
+pub class ByRef(pub local: Int) {
+    pub var slots: List<RefSlot> = []
+}
+
+pub value LocalFlag(pub local: Int, pub flag: Bool)
+
+pub value LocalNumber(pub local: Int, pub number: Int)
+
+pub value LocalRange(pub local: Int, pub low: Int, pub high: Int)
+
+pub class Function(pub name: String, pub symbol: String) {
+    pub var abi: Abi = Abi.Dovy
+    pub var inline: Inline = Inline.Default
+    pub var optimize: Bool = false
+    pub var hot: Bool = false
+    // `Idiom::DotAccumulate`, the one idiom there is.
+    pub var dotAccumulate: Bool = false
+    pub var ret: MTy? = null
+    pub var retLocal: Int? = null
+    // The local that holds a failure on its way to a handler.
+    pub var exn: Int? = null
+    pub var loc: Loc = Loc(0, 0, 0)
+    pub var params: List<Int> = []
+    pub var locals: List<MTy> = []
+    pub var vars: List<Var> = []
+    pub var retRefs: List<RefSlot> = []
+    // The maps below are kept in the order of their locals.
+    pub var localRefs: List<LocalKind> = []
+    pub var byRef: List<ByRef> = []
+    // Pointer locals that name a class instance: whether through a `let`.
+    pub var fields: List<LocalFlag> = []
+    pub var fieldAt: List<LocalNumber> = []
+    pub var listBlocks: List<Int> = []
+    pub var elemRanges: List<LocalRange> = []
+    pub var vcalls: List<LocalNumber> = []
+    pub var blocks: List<Block> = []
+
+    pub fun isVar(local: Int): Bool {
+        for v in vars {
+            if v.local == local {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+pub class Program(pub var ptrBytes: Int) {
+    pub var globals: Int = 0
+    pub var entry: Int? = null
+    pub var files: List<SourceFile> = []
+    pub var data: List<String> = []
+    pub var layouts: List<Layout> = []
+    pub var vtables: List<VTable> = []
+    pub var typeInfos: List<TypeInfo> = []
+    pub var tags: List<TagNames> = []
+    pub var foreigns: List<Foreign> = []
+    pub var cStructs: List<CStruct> = []
+    pub var cEnums: List<CEnum> = []
+    pub var exports: List<Export> = []
+    pub var prototypes: List<CPrototype> = []
+    pub var cStructDecls: List<CStructDecl> = []
+    pub var functions: List<Function> = []
+
+    pub fun sizeOf(ty: MTy): Int = match ty {
+        MTy.I8 -> 1
+        MTy.I16 -> 2
+        MTy.I32 -> 4
+        MTy.F32 -> 4
+        MTy.I64 -> 8
+        MTy.F64 -> 8
+        MTy.Ptr -> ptrBytes
+        MTy.Agg(l) -> layouts[l].size
+        MTy.Vec(lane, n) -> laneSize(lane) * n
+    }
+
+    pub fun alignOf(ty: MTy): Int = match ty {
+        MTy.Agg(l) -> layouts[l].align
+        MTy.Vec(lane, _) -> laneSize(lane)
+        else -> sizeOf(ty)
+    }
+}
+
+pub fun laneSize(lane: Lane): Int = match lane {
+    Lane.I8 -> 1
+    Lane.I16 -> 2
+    Lane.I32 -> 4
+    Lane.F32 -> 4
+    Lane.I64 -> 8
+    Lane.F64 -> 8
+}
+
+// The machine type a numeric type is computed in.
+pub fun numTy(num: Num): MTy = match num {
+    Num.Int(bits, _) -> if bits == 8 then MTy.I8 else if bits == 16 then MTy.I16 else if bits == 32 then MTy.I32 else MTy.I64
+    Num.Float(bits) -> if bits == 32 then MTy.F32 else MTy.F64
+    Num.Half(_) -> MTy.I16
+}
+
+// The size class of a block of `size` bytes, or 0 for a large one.
+pub fun sizeClass(size: Int): Int = if size <= 256 then (if size <= 16 then 1 else (size + 15) / 16) else 0
+
+// The bytes of an object's header, and where a list's block keeps its
+// length and its elements.
+pub const OBJECT_HEADER: Int = 16
+pub const LIST_LEN: Int = 16
+pub const LIST_ELEMS: Int = 32
+pub const TYPE_INFO_WORDS: Int = 5
+pub const VTABLE_HEADER_WORDS: Int = 2
+pub const GLOBAL_BYTES: Int = 40
+// The layout of `String`, the first of every program.
+pub const STRING_LAYOUT: Int = 0
+
+// `text` as the text form writes it.
+pub fun hexOf(text: String): String {
+    var out = StringBuilder()
+    out.append("x")
+    var i = 0
+    while i < text.byteCount {
+        let b = text.__byte(i)
+        out.append("0123456789abcdef".__slice(b / 16, b / 16 + 1))
+        out.append("0123456789abcdef".__slice(b % 16, b % 16 + 1))
+        i += 1
+    }
+    return out.build()
+}

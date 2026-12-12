@@ -20,6 +20,7 @@ mod jupyter;
 mod link;
 mod lsp;
 mod migrate;
+mod mirtext;
 mod openapi;
 mod project;
 mod proto;
@@ -235,6 +236,10 @@ enum Command {
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
+    /// Print the MIR of a program whole, in the form the compiler written
+    /// in Dovy reads (`compiler/src/mir`).
+    #[command(hide = true)]
+    MirText { path: Option<PathBuf> },
     /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
     #[command(hide = true)]
     BenchGate(bench::GateArgs),
@@ -480,6 +485,10 @@ fn command(cli: Cli) -> ExitCode {
         Command::BenchGate(args) => bench::run(&args).map_err(Failure::from),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
             print!("{program}");
+            ExitCode::SUCCESS
+        }),
+        Command::MirText { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
+            print!("{}", mirtext::write(&program));
             ExitCode::SUCCESS
         }),
     };
