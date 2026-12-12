@@ -1,0 +1,655 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The MIR verifier (chapter 21.4), as crates/dovy_mir/src/verify.rs.
+//
+// It is independent of lowering, of the optimization passes and of the
+// backends: it reads only the MIR and its ownership contract, which is
+// three facts the MIR states about itself: where memory of a layout holds
+// counted references (`Layout.refs`), the references a result gives its
+// caller (`Function.retRefs`), and which scalar locals hold counted
+// references (`Function.localRefs`).
+//
+// This file is the *contract check*: every function is well formed for
+// any backend, with places inside their locals, operands of the type
+// their operation reads, calls that match their callee, branch targets
+// that exist and results where results are declared. The *ownership
+// proof* is in prove.dovy.
+
+// A broken invariant: a compiler bug, found before code generation.
+pub class VerifyError(
+    // The pass after which the MIR was checked.
+    pub pass: String,
+    pub func: String,
+    pub block: Int,
+    // The statement in the block, or null for its terminator.
+    pub stmt: Int?,
+    // The blocks of the path that leads there, from the entry.
+    pub path: List<Int>,
+    pub message: String,
+) {
+    pub fun show(): String {
+        var out = StringBuilder()
+        out.append("MIR verifier, after $pass: `$func` at b$block")
+        let s = stmt
+        if s != null {
+            out.append("[$s]")
+        } else {
+            out.append(" (terminator)")
+        }
+        out.append(": $message")
+        if path.count > 0 {
+            out.append("\n  path: ")
+            var i = 0
+            while i < path.count {
+                if i > 0 {
+                    out.append(" -> ")
+                }
+                out.append("b${path[i]}")
+                i += 1
+            }
+        }
+        return out.build()
+    }
+}
+
+// A function whose ownership proof stopped at the state limit, with the
+// number of states it explored.
+pub value Incomplete(pub func: String, pub states: Int)
+
+// What the verifier found in a program.
+pub class Report {
+    pub var errors: List<VerifyError> = []
+    pub var incomplete: List<Incomplete> = []
+    // States explored, over all functions.
+    pub var states: Int = 0
+
+    pub fun isOk(): Bool = errors.count == 0
+}
+
+// A type as the messages write it.
+pub fun debugTy(ty: MTy): String = match ty {
+    MTy.I8 -> "I8"
+    MTy.I16 -> "I16"
+    MTy.I32 -> "I32"
+    MTy.I64 -> "I64"
+    MTy.F32 -> "F32"
+    MTy.F64 -> "F64"
+    MTy.Ptr -> "Ptr"
+    MTy.Agg(l) -> "Agg(LayoutId($l))"
+    MTy.Vec(lane, n) -> "Vec(${lane.name}, $n)"
+}
+
+fun debugNum(num: Num): String = match num {
+    Num.Int(bits, signed) -> "Int { bits: $bits, signed: $signed }"
+    Num.Float(bits) -> "Float { bits: $bits }"
+    Num.Half(brain) -> "Half { brain: $brain }"
+}
+
+// A place as the messages write it.
+pub fun displayPlace(p: Place): String {
+    let base = if p.deref then "*_${p.local}" else "_${p.local}"
+    let off = if p.offset != 0 then "+${p.offset}" else ""
+    return "$base$off:${debugTy(p.ty)}"
+}
+
+fun isAggTy(ty: MTy): Bool = match ty {
+    MTy.Agg(_) -> true
+    else -> false
+}
+
+fun isVecTy(ty: MTy): Bool = match ty {
+    MTy.Vec(_, _) -> true
+    else -> false
+}
+
+fun laneTy(lane: Lane): MTy = match lane {
+    Lane.I8 -> MTy.I8
+    Lane.I16 -> MTy.I16
+    Lane.I32 -> MTy.I32
+    Lane.I64 -> MTy.I64
+    Lane.F32 -> MTy.F32
+    Lane.F64 -> MTy.F64
+}
+
+fun isFloat(num: Num): Bool = match num {
+    Num.Float(_) -> true
+    else -> false
+}
+
+fun isAddr(o: Operand): Bool = match o {
+    Operand.Addr(_) -> true
+    else -> false
+}
+
+fun sameSlots(a: List<RefSlot>, b: List<RefSlot>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    var i = 0
+    while i < a.count {
+        if showSlot(a[i]) != showSlot(b[i]) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+fun checkProgram(program: Program, pass: String, report: Report) {
+    let none: List<Int> = []
+    var i = 0
+    while i < program.layouts.count {
+        let l = program.layouts[i]
+        let name = textOf(l.name)
+        for r in l.refs {
+            let width = if r.kind == RcKind.Dyn then 2 * program.ptrBytes else program.ptrBytes
+            if r.offset + width > l.size {
+                report.errors.add(VerifyError(pass, "<program>", 0, null, none, "layout $i ($name): reference at ${r.offset} is outside it"))
+            }
+            for g in r.guards {
+                if isAggTy(g.ty) or g.offset + program.sizeOf(g.ty) > l.size {
+                    report.errors.add(VerifyError(pass, "<program>", 0, null, none, "layout $i ($name): guard at ${g.offset} is outside it"))
+                }
+            }
+        }
+        i += 1
+    }
+    let e = program.entry
+    if e != null {
+        if e >= program.functions.count {
+            report.errors.add(VerifyError(pass, "<program>", 0, null, none, "the entry function does not exist"))
+        } else if program.functions[e].params.count > 0 {
+            report.errors.add(VerifyError(pass, "<program>", 0, null, none, "the entry function takes parameters"))
+        }
+    }
+}
+
+// Two machine types an operation may use for one another: a pointer and
+// the integer of its width.
+pub fun sameTy(program: Program, a: MTy, b: MTy): Bool {
+    let word = if program.ptrBytes == 8 then MTy.I64 else MTy.I32
+    return a == b or (a == MTy.Ptr and b == word) or (a == word and b == MTy.Ptr)
+}
+
+class Contract(program: Program, func: Function, pass: String, report: Report) {
+    let name: String = textOf(func.name)
+
+    fun err(block: Int, stmt: Int?, message: String) {
+        let none: List<Int> = []
+        report.errors.add(VerifyError(pass, name, block, stmt, none, message))
+    }
+
+    fun localTy(l: Int): MTy? = if l >= 0 and l < func.locals.count then func.locals[l] else null
+
+    fun localIs(l: Int, ty: MTy): Bool = l >= 0 and l < func.locals.count and func.locals[l] == ty
+
+    pub fun check() {
+        let f = func
+        let n = f.locals.count
+        var i = 0
+        while i < n {
+            if isVecTy(f.locals[i]) {
+                err(0, null, "_$i is a vector: vectors are places in memory, not locals")
+            }
+            i += 1
+        }
+        var seen: Set<Int> = Set()
+        for p in f.params {
+            if p >= n or not seen.add(p) {
+                err(0, null, "parameter _$p is not a distinct local")
+            }
+        }
+        let ret = f.ret
+        let retLocal = f.retLocal
+        if ret != null and retLocal != null and localIs(retLocal, ret) {
+        } else if ret == null and retLocal == null {
+            if f.retRefs.count > 0 {
+                err(0, null, "declares references in a result it does not have")
+            }
+        } else {
+            err(0, null, "its result and its result local disagree")
+        }
+        if ret != null {
+            match ret {
+                MTy.Agg(l) -> {
+                    if not sameSlots(program.layouts[l].refs, f.retRefs) {
+                        err(0, null, "the references of its result differ from its layout's")
+                    }
+                }
+                else -> {}
+            }
+        }
+        for r in f.localRefs {
+            let t = localTy(r.local)
+            if t == null or isAggTy(t) {
+                err(0, null, "_${r.local} is declared to hold a reference but is not a scalar local")
+            }
+        }
+        for v in f.vars {
+            if v.local >= n {
+                err(0, null, "variable `${textOf(v.name)}` has no local")
+            }
+        }
+        let exn = f.exn
+        if exn != null and not localIs(exn, MTy.Ptr) {
+            err(0, null, "its failure local is not a pointer")
+        }
+        if f.blocks.count == 0 {
+            err(0, null, "has no blocks")
+            return
+        }
+        var bi = 0
+        while bi < f.blocks.count {
+            let b = f.blocks[bi]
+            var si = 0
+            while si < b.stmts.count {
+                let s = b.stmts[si]
+                let h = s.unwind
+                if h != null {
+                    target(bi, si, h)
+                    if f.exn == null {
+                        err(bi, si, "has a handler but the function has no failure local")
+                    }
+                }
+                stmt(bi, si, s.kind)
+                // Checked arithmetic in glue (a loop's index) traps rather
+                // than unwinding; calls must not raise through C frames.
+                if f.abi == Abi.C and h == null and mayRaise(s.kind) and callsCode(s.kind) {
+                    err(bi, si, "may raise a failure in a function the runtime calls")
+                }
+                si += 1
+            }
+            let h = b.unwind
+            if h != null {
+                target(bi, null, h)
+            }
+            term(bi, b)
+            bi += 1
+        }
+    }
+
+    fun callsCode(s: Stmt): Bool = match s {
+        Stmt.Call(_, callee, _) -> match callee {
+            Callee.Func(_) -> true
+            Callee.Runtime(_) -> true
+            else -> false
+        }
+        else -> false
+    }
+
+    fun target(bi: Int, si: Int?, t: Int) {
+        if t >= func.blocks.count {
+            err(bi, si, "goes to b$t, which does not exist")
+        }
+    }
+
+    fun place(bi: Int, si: Int?, p: Place) {
+        let l = p.local
+        let lty = localTy(l)
+        if lty == null {
+            err(bi, si, "uses _$l, which does not exist")
+            return
+        }
+        if p.deref {
+            if lty != MTy.Ptr {
+                err(bi, si, "goes through _$l, which is not a pointer")
+            }
+            return
+        }
+        let size = program.sizeOf(p.ty)
+        match lty {
+            MTy.Agg(lid) -> {
+                if p.offset + size > program.layouts[lid].size {
+                    err(bi, si, "${displayPlace(p)} is outside _$l")
+                }
+            }
+            else -> {
+                if p.offset != 0 or not sameTy(program, lty, p.ty) {
+                    err(bi, si, "${displayPlace(p)} reads _$l (${debugTy(lty)}) as another type")
+                }
+            }
+        }
+    }
+
+    fun opTy(bi: Int, si: Int?, o: Operand): MTy {
+        match o {
+            Operand.Copy(p) -> {
+                place(bi, si, p)
+                if isAggTy(p.ty) {
+                    err(bi, si, "reads the aggregate ${displayPlace(p)} as a scalar")
+                }
+                return p.ty
+            }
+            Operand.Addr(p) -> {
+                place(bi, si, p)
+                return MTy.Ptr
+            }
+            Operand.Const(c) -> {
+                match c {
+                    Const.Int(_, t) -> return t
+                    Const.F32(_) -> return MTy.F32
+                    Const.F64(_) -> return MTy.F64
+                    Const.Data(d) -> {
+                        if d >= program.data.count {
+                            err(bi, si, "names data d$d, which does not exist")
+                        }
+                    }
+                    Const.DataAt(d, _) -> {
+                        if d >= program.data.count {
+                            err(bi, si, "names data d$d, which does not exist")
+                        }
+                    }
+                    Const.VTable(v) -> {
+                        if v >= program.vtables.count {
+                            err(bi, si, "names vtable $v, which does not exist")
+                        }
+                    }
+                    Const.FuncAddr(id) -> {
+                        if id >= program.functions.count {
+                            err(bi, si, "names f$id, which does not exist")
+                        }
+                    }
+                    Const.ForeignAddr(id) -> {
+                        if id >= program.foreigns.count {
+                            err(bi, si, "names C function $id, which does not exist")
+                        }
+                    }
+                    Const.Global(g) -> {
+                        if g >= program.globals {
+                            err(bi, si, "names global $g, which does not exist")
+                        }
+                    }
+                    Const.TypeInfo(t) -> {
+                        if t >= program.typeInfos.count {
+                            err(bi, si, "names type information $t, which does not exist")
+                        }
+                    }
+                }
+                return MTy.Ptr
+            }
+        }
+    }
+
+    fun expect(bi: Int, si: Int?, what: String, got: MTy, want: MTy) {
+        if not sameTy(program, got, want) {
+            err(bi, si, "$what is ${debugTy(got)} where ${debugTy(want)} is expected")
+        }
+    }
+
+    fun vectorLane(bi: Int, at: Int, dst: Place, num: Num) {
+        match dst.ty {
+            MTy.Vec(lane, _) -> expect(bi, at, "a lane", laneTy(lane), numTy(num))
+            else -> {}
+        }
+    }
+
+    fun assign(bi: Int, at: Int, dst: Place, rv: Rvalue) {
+        let vec = isVecTy(dst.ty)
+        match rv {
+            Rvalue.Use(o) -> {
+                let t = opTy(bi, at, o)
+                expect(bi, at, "the value", t, dst.ty)
+            }
+            Rvalue.Bin(op, num, a, b, _) -> {
+                let ta = opTy(bi, at, a)
+                let tb = opTy(bi, at, b)
+                if vec {
+                    // Lane by lane: only operations that cannot fail.
+                    expect(bi, at, "the left operand", ta, dst.ty)
+                    expect(bi, at, "the right operand", tb, dst.ty)
+                    vectorLane(bi, at, dst, num)
+                    let ok = match num {
+                        Num.Float(_) -> op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul or op == BinOp.Div
+                        Num.Int(_, _) -> op == BinOp.And or op == BinOp.Or or op == BinOp.Xor
+                        Num.Half(_) -> false
+                    }
+                    if not ok {
+                        err(bi, at, "${op.name} on a vector of ${debugNum(num)}")
+                    }
+                } else {
+                    expect(bi, at, "the left operand", ta, numTy(num))
+                    expect(bi, at, "the right operand", tb, numTy(num))
+                    let want = if isComparison(op) then MTy.I8 else numTy(num)
+                    expect(bi, at, "the result", dst.ty, want)
+                    if isFloat(num) and (op == BinOp.And or op == BinOp.Or or op == BinOp.Xor or op == BinOp.Shl or op == BinOp.Shr) {
+                        err(bi, at, "${op.name} on floats")
+                    }
+                }
+            }
+            Rvalue.Un(op, num, a, _) -> {
+                let t = opTy(bi, at, a)
+                if vec {
+                    expect(bi, at, "the operand", t, dst.ty)
+                    vectorLane(bi, at, dst, num)
+                    if not isFloat(num) {
+                        err(bi, at, "${op.name} on a vector of ${debugNum(num)}")
+                    }
+                } else {
+                    expect(bi, at, "the operand", t, numTy(num))
+                    expect(bi, at, "the result", dst.ty, numTy(num))
+                }
+            }
+            Rvalue.Fma(num, a, b, c) -> {
+                // On floats only, scalar or vector: it cannot fail.
+                var want = numTy(num)
+                if vec {
+                    vectorLane(bi, at, dst, num)
+                    want = dst.ty
+                }
+                expect(bi, at, "the first operand", opTy(bi, at, a), want)
+                expect(bi, at, "the second operand", opTy(bi, at, b), want)
+                expect(bi, at, "the addend", opTy(bi, at, c), want)
+                expect(bi, at, "the result", dst.ty, want)
+                if not isFloat(num) {
+                    err(bi, at, "fma on ${debugNum(num)}")
+                }
+            }
+            Rvalue.Splat(o) -> {
+                let t = opTy(bi, at, o)
+                match dst.ty {
+                    MTy.Vec(lane, _) -> expect(bi, at, "the lane", t, laneTy(lane))
+                    else -> err(bi, at, "splats into ${displayPlace(dst)}, which is not a vector")
+                }
+            }
+            Rvalue.Offset(a, b, _) -> {
+                let ta = opTy(bi, at, a)
+                let tb = opTy(bi, at, b)
+                expect(bi, at, "the base", ta, MTy.Ptr)
+                expect(bi, at, "the index", tb, MTy.Ptr)
+                expect(bi, at, "the result", dst.ty, MTy.Ptr)
+            }
+            Rvalue.Cast(from, to, value, _) -> {
+                let t = opTy(bi, at, value)
+                expect(bi, at, "the converted value", t, numTy(from))
+                expect(bi, at, "the result", dst.ty, numTy(to))
+            }
+        }
+    }
+
+    fun stmt(bi: Int, at: Int, s: Stmt) {
+        match s {
+            Stmt.Assign(dst, rv) -> {
+                place(bi, at, dst)
+                if isAggTy(dst.ty) {
+                    err(bi, at, "assigns a scalar to the aggregate ${displayPlace(dst)}")
+                    return
+                }
+                assign(bi, at, dst, rv)
+            }
+            Stmt.Copy(dst, src) -> {
+                place(bi, at, dst)
+                place(bi, at, src)
+                if not isAggTy(dst.ty) or dst.ty != src.ty {
+                    err(bi, at, "copies ${displayPlace(src)} to ${displayPlace(dst)}: not one aggregate type")
+                }
+            }
+            Stmt.Call(dest, callee, args) -> {
+                var tys: List<MTy> = []
+                for a in args {
+                    tys.add(opTy(bi, at, a))
+                }
+                if dest != null {
+                    place(bi, at, dest)
+                }
+                call(bi, at, dest, callee, args, tys)
+            }
+        }
+    }
+
+    fun call(bi: Int, at: Int, dest: Place?, callee: Callee, args: List<Operand>, tys: List<MTy>) {
+        match callee {
+            Callee.Func(id) -> {
+                if id >= program.functions.count {
+                    err(bi, at, "calls f$id, which does not exist")
+                    return
+                }
+                let c = program.functions[id]
+                let cname = textOf(c.name)
+                if c.abi != Abi.Dovy {
+                    err(bi, at, "calls `$cname`, which only the runtime calls")
+                }
+                if c.params.count != args.count {
+                    err(bi, at, "passes ${args.count} arguments to `$cname`, which takes ${c.params.count}")
+                    return
+                }
+                var i = 0
+                while i < args.count {
+                    let t = c.locals[c.params[i]]
+                    if isAggTy(t) {
+                        if not isAddr(args[i]) {
+                            err(bi, at, "passes argument $i of `$cname` by value, not by address")
+                        }
+                    } else {
+                        expect(bi, at, "argument $i of `$cname`", tys[i], t)
+                    }
+                    i += 1
+                }
+                if dest != null {
+                    let r = c.ret
+                    if r != null {
+                        expect(bi, at, "the destination", dest.ty, r)
+                    } else {
+                        err(bi, at, "takes a result from `$cname`, which has none")
+                    }
+                }
+            }
+            Callee.Runtime(symbol) -> {
+                let sig = runtimeSignature(symbol) ?? fail("MIR verifier: `$symbol` is not a runtime function")
+                if sig.params.count != args.count {
+                    err(bi, at, "passes ${args.count} arguments to $symbol, which takes ${sig.params.count}")
+                    return
+                }
+                var i = 0
+                while i < args.count {
+                    expect(bi, at, "argument $i of $symbol", tys[i], sig.params[i])
+                    i += 1
+                }
+                if dest != null {
+                    let r = sig.ret
+                    if r != null {
+                        expect(bi, at, "the destination", dest.ty, r)
+                    } else {
+                        err(bi, at, "takes a result from $symbol, which has none")
+                    }
+                }
+            }
+            Callee.Indirect(p) -> indirect(bi, at, p)
+            Callee.IndirectC(p) -> indirect(bi, at, p)
+            Callee.Foreign(id) -> foreign(bi, at, dest, id, args, tys)
+            Callee.ForeignPtr(id, p) -> {
+                place(bi, at, p)
+                foreign(bi, at, dest, id, args, tys)
+            }
+        }
+    }
+
+    fun indirect(bi: Int, at: Int, p: Place) {
+        place(bi, at, p)
+        if p.ty != MTy.Ptr {
+            err(bi, at, "calls through ${displayPlace(p)}, which is not a pointer")
+        }
+    }
+
+    fun foreign(bi: Int, at: Int, dest: Place?, id: Int, args: List<Operand>, tys: List<MTy>) {
+        let c = program.foreigns[id]
+        let symbol = textOf(c.symbol)
+        if c.params.count != args.count {
+            err(bi, at, "passes ${args.count} arguments to `$symbol`")
+            return
+        }
+        var i = 0
+        while i < args.count {
+            let p = c.params[i].ty
+            // A `@Layout(C)` value goes by address, as to Dovy.
+            if isAggTy(p) {
+                if not isAddr(args[i]) {
+                    err(bi, at, "passes argument $i of `$symbol` by value, not by address")
+                }
+            } else {
+                expect(bi, at, "argument $i of `$symbol`", tys[i], p)
+            }
+            i += 1
+        }
+        let r = c.ret
+        if dest != null and r != null {
+            expect(bi, at, "the destination", dest.ty, r.ty)
+        }
+    }
+
+    fun term(bi: Int, b: Block) {
+        match b.term {
+            Terminator.Goto(t) -> target(bi, null, t)
+            Terminator.Branch(cond, yes, no) -> {
+                let t = opTy(bi, null, cond)
+                expect(bi, null, "the condition", t, MTy.I8)
+                target(bi, null, yes)
+                target(bi, null, no)
+            }
+            Terminator.Fail(message, _) -> {
+                let t = opTy(bi, null, message)
+                expect(bi, null, "the message", t, MTy.Ptr)
+            }
+            else -> {}
+        }
+    }
+}
+
+// Check that one function is well formed; the errors go to `report`.
+pub fun checkContract(program: Program, func: Function, pass: String, report: Report) {
+    Contract(program, func, pass, report).check()
+}
+
+// Verify one function, which may be a version of one of the program's
+// functions from before a pass: calls are checked against the program.
+pub fun verifyFunction(program: Program, func: Function, pass: String, report: Report) {
+    let before = report.errors.count
+    checkContract(program, func, pass, report)
+    if report.errors.count > before {
+        // The proof assumes a well-formed function.
+        return
+    }
+}
+
+// Verify every function of a program.
+pub fun verify(program: Program, pass: String): Report {
+    let report = Report()
+    checkProgram(program, pass, report)
+    for f in program.functions {
+        verifyFunction(program, f, pass, report)
+    }
+    return report
+}
+
+// A report as `dovy mir-verify` prints it.
+pub fun showReport(report: Report): String {
+    var out = StringBuilder()
+    for e in report.errors {
+        out.append(e.show())
+        out.append("\n")
+    }
+    for i in report.incomplete {
+        out.append("incomplete ${i.func} ${i.states}\n")
+    }
+    return out.build()
+}

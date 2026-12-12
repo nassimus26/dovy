@@ -555,7 +555,7 @@ pub fun showOperand(o: Operand): String = match o {
     }
 }
 
-fun showSlot(slot: RefSlot): String {
+pub fun showSlot(slot: RefSlot): String {
     var out = StringBuilder()
     out.append("${slot.offset} ${slot.kind.name} ${slot.guards.count}")
     for g in slot.guards {
