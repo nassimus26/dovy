@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-The compiler is written in Rust, with three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is **Locked** as well. Why three, and what each must do, is in [21.8](#218-three-backends-one-behaviour).
+The compiler is written in Rust today and is rewritten in Dovy in Phase 5 of the [roadmap](roadmap.md), keeping the architecture of this chapter. It is built with three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is **Locked** as well. Why three, and what each must do, is in [21.8](#218-three-backends-one-behaviour).
 
 ## 21.1 Pipeline
 

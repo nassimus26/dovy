@@ -208,7 +208,7 @@ The figures above illustrate the format. They are not measurements.
 
 Every migrated declaration records the file and line it came from. Stack traces, the debugger and `dovy blame` can show the original Java, Python, PHP or Rust next to the Dovy code.
 
-## 16.9 Expected gains, to be proven in Phase 6
+## 16.9 Expected gains, to be proven in Phase 7
 
 | From | Speed | Memory | Note |
 |---|---|---|---|
