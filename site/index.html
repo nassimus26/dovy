@@ -388,6 +388,7 @@ fun main() {
         <p>Dovy-DB is a transactional database written in Dovy, embedded or served. Here the program subscribes to a live query first. Another fiber then writes, and each commit reaches the loop as an event: the rows that match at the start, then every change to them.</p>
         <ul class="ticks">
           <li><code>live</code> turns any <code>select</code> into a stream of snapshot, added, changed and removed events.</li>
+          <li>No <code>await</code> anywhere: a call that waits, like <code>live.next()</code>, only pauses its own fiber, never a thread.</li>
           <li>Row and columnar tables, and SQL with transactions and isolation levels.</li>
           <li>Watches on key ranges and live tables are there for code that skips SQL.</li>
           <li>It speaks the PostgreSQL wire protocol, so existing clients connect.</li>
@@ -409,7 +410,7 @@ fun main(): Result&lt;Unit&gt; {
         _ = Session(db).execute("update jobs set state = 'done' where id = 1")
     }
     for _ in 0..&lt;3 {                 // each event arrives as the writer commits
-        match (live.next() ?? break)? {
+        match (live.next() ?? break)? {  // parks this fiber only: no await
             LiveEvent.Snapshot(rows, _) -&gt; print("matching now: ${rows.count}")  // first event
             LiveEvent.Added(_, _) -&gt; print("a job became ready")
             LiveEvent.Changed(_, _) -&gt; print("a ready job changed")
