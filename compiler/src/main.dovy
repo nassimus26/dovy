@@ -6,20 +6,59 @@
 // It grows stage by stage beside the compiler written in Rust, which
 // builds it; each stage is checked against the same stage of the Rust
 // compiler. So far: `dovyc parse FILE` prints the syntax tree of a source
-// file, in the form `dovy parse` prints it.
+// file, in the form `dovy parse` prints it, and `dovyc declarations
+// PRELUDE_DIR FILE...` the traits and types each file declares, in the
+// form `dovy declarations` prints them. The prelude is read from the
+// directory that holds it, crates/dovy_hir/src, until this compiler
+// carries its own.
 
 import fs
+import hir.collect
 import syntax.parse
 
-fun main(args: List<String>): Int {
-    if args.count != 2 or args[0] != "parse" {
-        print("usage: dovyc parse FILE")
-        return 2
+// The prelude every program sees, as the compiler written in Rust puts
+// it together from its three files.
+fun preludeText(dir: String): String {
+    var out = StringBuilder()
+    var first = true
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy"] {
+        if not first {
+            out.append("\n")
+        }
+        first = false
+        out.append(fs.readText("$dir/$name").ok() ?? fail("no $name in $dir"))
     }
-    let text = fs.readText(args[1]).ok() ?? ""
-    let tree = parse(text)
+    return out.build()
+}
+
+fun show(text: String) {
     // `print` ends the line itself, so the last line break is left out.
-    let shown = tree.dump()
-    print(shown.__slice(0, shown.byteCount - 1))
-    return if tree.errors.count == 0 then 0 else 1
+    if text.byteCount > 0 {
+        print(text.__slice(0, text.byteCount - 1))
+    }
+}
+
+fun main(args: List<String>): Int {
+    if args.count == 2 and args[0] == "parse" {
+        let tree = parse(fs.readText(args[1]).ok() ?? "")
+        show(tree.dump())
+        return if tree.errors.count == 0 then 0 else 1
+    }
+    if args.count >= 3 and args[0] == "declarations" {
+        // The prelude is parsed once; each file is a program of its own.
+        let prelude = parse(preludeText(args[1]))
+        var i = 2
+        while i < args.count {
+            if args.count > 3 {
+                print("== ${args[i]}")
+            }
+            let file = parse(fs.readText(args[i]).ok() ?? "")
+            show(collect([file, prelude]).declarations())
+            i += 1
+        }
+        return 0
+    }
+    print("usage: dovyc parse FILE")
+    print("       dovyc declarations PRELUDE_DIR FILE...")
+    return 2
 }
