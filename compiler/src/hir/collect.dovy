@@ -10,13 +10,17 @@
 // resolved in resolve.dovy.
 
 import syntax.{Tree, Kind, parse}
-import types.{Type, TraitRef, Bind, TypeKind, primitive, paramType, ERROR}
+import types.{Type, TraitRef, Bind, TypeKind, primitive, paramType, ERROR, UNIT, STR, INT}
 
 // What a name of a package stands for.
 internal const TRAIT: Int = 0
 internal const ADT: Int = 1
-// Anything that is not a type: a function, a constant, a variant.
+// A variant of the built-in `Result`.
 internal const OTHER: Int = 2
+// A function or a constant; `id` is its number among the functions.
+internal const FUNC: Int = 3
+internal const CONST: Int = 4
+internal const ANNOTATION: Int = 5
 
 internal value Item(kind: Int, id: Int)
 
@@ -54,6 +58,10 @@ internal class Collector(internal files: List<Tree>) {
     internal var resolving: List<Int> = []
     // `any` was just read: the trait that follows is used as a type.
     internal var afterAny: Bool = false
+    // Inside a function's parameters: `some Trait` makes a type
+    // parameter, kept here.
+    internal var someOpen: Bool = false
+    internal var someParams: List<Int> = []
     // The types in the order they are declared, then superclasses first.
     var syntax: List<AdtSyntax> = []
     // For a class with a superclass: the entry of its parent list, and
@@ -369,34 +377,390 @@ internal class Collector(internal files: List<Tree>) {
         }
     }
 
-    // The other top-level names: a function or a constant of the package
-    // hides a type of the prelude that has its name.
-    fun declareOthers() {
+    // The functions, constants, extensions and lazy values declared at
+    // the top of each file, and the `main` of a script.
+    fun topLevel() {
         for file in order() {
             let tree = files[file]
+            var statements = 0
             for decl in decls(file) {
                 let kind = tree.kinds[decl]
-                let at = tree.child(decl, Kind.NAME)
-                if at < 0 {
-                    continue
-                }
-                if kind == Kind.FUN_DECL {
+                if isStatement(kind) {
+                    statements += 1
+                } else if kind == Kind.FUN_DECL {
+                    topFunction(file, tree, decl)
+                } else if kind == Kind.CONST_DECL {
+                    let at = tree.child(decl, Kind.NAME)
+                    if at < 0 or not declare(file, tree, tree.textOf(at), at) {
+                        continue
+                    }
+                    let written = writtenType(tree, decl)
+                    let def = FuncDef(tree.textOf(at), FuncKind.Free, [], ERROR, [])
+                    if written >= 0 {
+                        def.ret = self.resolveType(file, tree, written, -1)
+                    } else {
+                        def.known = false
+                    }
+                    namesOf(file).items[tree.textOf(at)] = Item(CONST, addFunc(def))
+                } else if kind == Kind.ANNOTATION_DECL {
+                    annotationDecl(file, tree, decl)
+                } else if kind == Kind.EXTEND_DECL {
+                    extendBlock(file, tree, decl)
+                } else if kind == Kind.PROPERTY {
+                    let at = tree.child(decl, Kind.NAME)
+                    let receiver = tree.child(decl, Kind.RECEIVER)
+                    let written = if receiver >= 0 then typeNode(tree, receiver) else -1
+                    if at < 0 or written < 0 {
+                        continue
+                    }
+                    let recv = self.resolveType(file, tree, written, -1)
+                    let owner = program.types.show(recv, program.names())
+                    let id = propertySignature(file, tree, decl, owner, FuncKind.Getter, -1)
+                    program.funcs[id].recv = recv
+                } else if kind == Kind.LET_DECL {
                     let modifiers = tree.child(decl, Kind.MODIFIERS)
-                    if modifiers >= 0 and hasOtherToken(tree, modifiers, Kind.UNSAFE_KW) {
-                        continue
+                    let comptime = modifiers >= 0 and tree.token(modifiers, Kind.COMPTIME_KW) >= 0
+                    let isLazy = modifiers >= 0 and tree.token(modifiers, Kind.LAZY_KW) >= 0
+                    if not comptime and isLazy and tree.token(decl, Kind.LET_KW) >= 0 {
+                        lazyLet(file, tree, decl)
                     }
-                    if tree.child(decl, Kind.RECEIVER) >= 0 {
-                        continue
-                    }
-                } else if kind != Kind.CONST_DECL {
+                }
+            }
+            if statements > 0 {
+                scriptMain(file)
+            }
+        }
+    }
+
+    // `annotation Name(param: Type = value)`: its name, and a function
+    // for each default value.
+    fun annotationDecl(file: Int, tree: Tree, decl: Int) {
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return
+        }
+        let name = tree.textOf(at)
+        if not declare(file, tree, name, at) {
+            return
+        }
+        let header = tree.child(decl, Kind.HEADER)
+        if header >= 0 {
+            var seen: List<String> = []
+            for f in tree.nodes(header) {
+                let nameAt = tree.child(f, Kind.NAME)
+                if tree.kinds[f] != Kind.FIELD or nameAt < 0 {
                     continue
                 }
-                let name = tree.textOf(at)
-                if declare(file, tree, name, at) {
-                    namesOf(file).items[name] = Item(OTHER, 0)
+                let pname = tree.textOf(nameAt)
+                if seen.contains(pname) {
+                    problem(file, tree, nameAt, "`$pname` is declared twice in `$name`")
+                    continue
+                }
+                seen.add(pname)
+                let written = typeNode(tree, f)
+                let ty = if written >= 0 then self.resolveType(file, tree, written, -1) else ERROR
+                if initializer(tree, f) >= 0 {
+                    addFunc(FuncDef("@$name.$pname\$default", FuncKind.Free, [], ty, scope))
                 }
             }
         }
+        namesOf(file).items[name] = Item(ANNOTATION, 0)
+    }
+
+    internal fun addFunc(def: FuncDef): Int {
+        program.funcs.add(def)
+        return program.funcs.count - 1
+    }
+
+    fun topFunction(file: Int, tree: Tree, decl: Int) {
+        let modifiers = tree.child(decl, Kind.MODIFIERS)
+        if modifiers >= 0 and hasOtherToken(tree, modifiers, Kind.UNSAFE_KW) {
+            return
+        }
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return
+        }
+        let name = tree.textOf(at)
+        if tree.child(decl, Kind.RECEIVER) >= 0 {
+            funSignature(file, tree, decl, name, FuncKind.Free, -1)
+            return
+        }
+        if not declare(file, tree, name, at) {
+            return
+        }
+        let id = funSignature(file, tree, decl, name, FuncKind.Free, -1)
+        if id < 0 {
+            return
+        }
+        namesOf(file).items[name] = Item(FUNC, id)
+        // The program starts at `main` of the root package.
+        if name == "main" and not isPrelude(file) {
+            program.entry = entryOf(file, id)
+        }
+    }
+
+    // The signature of a `fun` declaration: its number, or -1. `selfAdt`
+    // is the type it is a member of, or -1.
+    internal fun funSignature(file: Int, tree: Tree, decl: Int, written: String, how: FuncKind, selfAdt: Int): Int {
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return -1
+        }
+        let receiver = tree.child(decl, Kind.RECEIVER)
+        if receiver >= 0 and how != FuncKind.Free {
+            problem(file, tree, decl, "an extension function declared inside a type is not compiled yet")
+            return -1
+        }
+        let own = typeParams(file, tree, decl)
+        let outer = scope
+        for p in own {
+            scope.add(p)
+        }
+        // `fun List<T>.second<T>()`: the receiver may name the function's
+        // own type parameters.
+        var kind = how
+        var name = written
+        var recv = ERROR
+        let receiverType = if receiver >= 0 then typeNode(tree, receiver) else -1
+        if receiverType >= 0 {
+            recv = self.resolveType(file, tree, receiverType, -1)
+            kind = FuncKind.Extension
+            name = "${program.types.show(recv, program.names())}.$written"
+        }
+        var generics = scope
+        var params: List<Param> = []
+        let outerSome = someParams
+        let outerOpen = someOpen
+        someParams = []
+        someOpen = true
+        var listed: List<Int> = []
+        let list = tree.child(decl, Kind.PARAM_LIST)
+        if list >= 0 {
+            for p in tree.nodes(list) {
+                if tree.kinds[p] == Kind.PARAM {
+                    listed.add(p)
+                }
+            }
+        }
+        var k = 0
+        while k < listed.count {
+            let p = listed[k]
+            k += 1
+            let nameAt = tree.child(p, Kind.NAME)
+            if nameAt < 0 {
+                continue
+            }
+            let pname = tree.textOf(nameAt)
+            let isInout = tree.token(p, Kind.INOUT_KW) >= 0
+            let typeAt = writtenType(tree, p)
+            // `args: c.Arg...`: C's `...`, which is not a parameter.
+            if typeAt >= 0 and tokensOf(tree, typeAt) == "c.Arg" {
+                continue
+            }
+            let isLazy = tree.token(p, Kind.LAZY_KW) >= 0
+            var variadic = tree.token(p, Kind.DOT3) >= 0
+            if (isLazy and variadic) or (variadic and isInout) {
+                variadic = false
+            }
+            var ty = ERROR
+            if typeAt >= 0 {
+                ty = self.resolveType(file, tree, typeAt, selfAdt)
+            } else {
+                problem(file, tree, nameAt, "the parameter `$pname` needs a type: `$pname: Type`")
+            }
+            if ty.kind != TypeKind.Error {
+                if isLazy and preludeAdt("Lazy") >= 0 {
+                    ty = program.types.app(preludeAdt("Lazy"), [ty])
+                } else if variadic and preludeAdt("List") >= 0 {
+                    ty = program.types.app(preludeAdt("List"), [ty])
+                }
+            }
+            var fallback = -1
+            if not isInout and not isLazy and not variadic and initializer(tree, p) >= 0 {
+                fallback = addFunc(FuncDef("$name.$pname\$default", FuncKind.Free, [], ty, scope))
+            }
+            params.add(Param(pname, ty, fallback, isInout, isLazy, variadic))
+        }
+        for p in someParams {
+            generics.add(p)
+        }
+        someParams = outerSome
+        someOpen = outerOpen
+        var ret = UNIT
+        var known = true
+        let retAt = tree.child(decl, Kind.RET_TYPE)
+        let retType = if retAt >= 0 then typeNode(tree, retAt) else -1
+        if retType >= 0 {
+            ret = self.resolveType(file, tree, retType, selfAdt)
+        } else {
+            let body = tree.child(decl, Kind.FUN_BODY)
+            if body >= 0 and tree.token(body, Kind.EQ) >= 0 and tree.nodes(body).count > 0 {
+                // An expression body gives the result.
+                ret = ERROR
+                known = false
+            }
+        }
+        scope = outer
+        let def = FuncDef(name, kind, params, ret, generics)
+        def.recv = recv
+        def.owner = selfAdt
+        def.known = known
+        return addFunc(def)
+    }
+
+    // The signature of a `get`: its number.
+    internal fun propertySignature(file: Int, tree: Tree, decl: Int, owner: String, kind: FuncKind, selfAdt: Int): Int {
+        let name = tree.textOf(tree.child(decl, Kind.NAME))
+        let written = writtenType(tree, decl)
+        let def = FuncDef("$owner.$name", kind, [], ERROR, scope)
+        if written >= 0 {
+            def.ret = self.resolveType(file, tree, written, selfAdt)
+        } else {
+            let body = tree.child(decl, Kind.FUN_BODY)
+            def.known = not (body >= 0 and tree.token(body, Kind.EQ) >= 0)
+        }
+        def.owner = selfAdt
+        return addFunc(def)
+    }
+
+    // `lazy let name = value`: the function that computes the value and
+    // the one that gives it, computing it the first time.
+    fun lazyLet(file: Int, tree: Tree, decl: Int) {
+        let pattern = tree.child(decl, Kind.BIND_PAT)
+        let at = if pattern >= 0 then tree.child(pattern, Kind.NAME) else -1
+        if at < 0 {
+            problem(file, tree, decl, "a `lazy let` binds one name")
+            return
+        }
+        let name = tree.textOf(at)
+        if not declare(file, tree, name, at) {
+            return
+        }
+        let written = writtenType(tree, decl)
+        let ret = if written >= 0 then self.resolveType(file, tree, written, -1) else ERROR
+        if initializer(tree, decl) < 0 {
+            problem(file, tree, at, "`lazy let $name` needs its value: `lazy let $name = ...`")
+            return
+        }
+        let init = FuncDef("$name.init", FuncKind.Free, [], ret, [])
+        init.known = written >= 0
+        addFunc(init)
+        let getter = FuncDef(name, FuncKind.Free, [], ret, [])
+        getter.known = written >= 0
+        namesOf(file).items[name] = Item(CONST, addFunc(getter))
+    }
+
+    // `extend Type { ... }`: each method and property is an extension of
+    // `Type`, with the block's type parameters. `extend Type : Trait` is
+    // joined to the type with its members, in a later stage.
+    fun extendBlock(file: Int, tree: Tree, decl: Int) {
+        let written = typeNode(tree, decl)
+        if written < 0 {
+            return
+        }
+        let own = typeParams(file, tree, decl)
+        let outer = scope
+        scope = own
+        let recv = self.resolveType(file, tree, written, -1)
+        if tree.child(decl, Kind.PARENTS) >= 0 {
+            scope = outer
+            return
+        }
+        let shown = program.types.show(recv, program.names())
+        let body = tree.child(decl, Kind.BODY)
+        if recv.kind != TypeKind.Error and body >= 0 {
+            for m in tree.nodes(body) {
+                let at = tree.child(m, Kind.NAME)
+                if at < 0 {
+                    continue
+                }
+                let inside = scope
+                if tree.kinds[m] == Kind.FUN_DECL {
+                    let modifiers = tree.child(m, Kind.MODIFIERS)
+                    if modifiers >= 0 and hasOtherToken2(tree, modifiers, Kind.PUB_KW, Kind.INTERNAL_KW) {
+                        continue
+                    }
+                    let id = funSignature(file, tree, m, "$shown.${tree.textOf(at)}", FuncKind.Extension, -1)
+                    if id >= 0 {
+                        program.funcs[id].recv = recv
+                    }
+                } else if tree.kinds[m] == Kind.PROPERTY {
+                    let id = propertySignature(file, tree, m, shown, FuncKind.Getter, -1)
+                    program.funcs[id].recv = recv
+                }
+                scope = inside
+            }
+        }
+        scope = outer
+    }
+
+    // The `main` of a script: its statements, with the command line as
+    // `args`.
+    fun scriptMain(file: Int) {
+        let found = lookup(file, "main")
+        if found != null and found.kind == FUNC {
+            return
+        }
+        let written = parse("fun main(args: List<String>): Result<Unit> {\n    Ok(Unit)\n}\n")
+        for node in written.nodes(0) {
+            if written.kinds[node] == Kind.FUN_DECL {
+                let id = funSignature(file, written, node, "main", FuncKind.Free, -1)
+                if id >= 0 {
+                    program.generated.add(written)
+                    namesOf(file).items["main"] = Item(FUNC, id)
+                    program.entry = entryOf(file, id)
+                }
+                return
+            }
+        }
+    }
+
+    // The function the program starts at: `main` itself, or, when it
+    // takes the command line or returns `Int` or `Result<Unit>`, a
+    // generated `__entry` that passes the arguments and turns the result
+    // into the exit status.
+    fun entryOf(file: Int, id: Int): Int {
+        let f = program.funcs[id]
+        if f.generics.count > 0 {
+            return id
+        }
+        var args = ""
+        if f.params.count == 1 {
+            let p = f.params[0]
+            let list = preludeAdt("List")
+            if list >= 0 and p.ty == program.types.app(list, [STR]) and not p.isInout and not p.isLazy and not p.variadic {
+                args = "__programArgs()"
+            } else {
+                return id
+            }
+        } else if f.params.count > 1 {
+            return id
+        }
+        let ret = f.ret
+        var body = "main($args)"
+        if not f.known or ret.kind == TypeKind.Unit or ret.kind == TypeKind.Never or ret.kind == TypeKind.Error {
+            if args == "" {
+                return id
+            }
+        } else if ret == INT {
+            body = "__setExitStatus(main($args))"
+        } else if program.types.adtOf(ret) == program.result and program.types.argsOf(ret).count == 2 and program.types.argsOf(ret)[0].kind == TypeKind.Unit {
+            body = "match main($args) {\n        Ok(_) -> {}\n        Err(e) -> {\n            __printError(\"error: \${e.message}\")\n            __setExitStatus(1)\n        }\n    }"
+        } else {
+            return id
+        }
+        let written = parse("fun __entry() {\n    $body\n}\n")
+        for node in written.nodes(0) {
+            if written.kinds[node] == Kind.FUN_DECL {
+                let entry = funSignature(file, written, node, "__entry", FuncKind.Free, -1)
+                if entry >= 0 {
+                    program.generated.add(written)
+                    return entry
+                }
+            }
+        }
+        return id
     }
 
     // The class that the parent list of the type at `node` names, with
@@ -749,7 +1113,7 @@ internal class Collector(internal files: List<Tree>) {
         readVisibility()
         declareTraits()
         declareAdts()
-        declareOthers()
+        topLevel()
         parentsFirst()
         for adt in syntax {
             adtMembers(adt)
@@ -770,6 +1134,31 @@ fun hasOtherToken(tree: Tree, node: Int, kind: Kind): Bool {
         at = tree.next(at)
     }
     return false
+}
+
+// Whether a node under `node` holds a token that is neither kind.
+fun hasOtherToken2(tree: Tree, node: Int, kind: Kind, other: Kind): Bool {
+    var at = tree.first(node)
+    while at >= 0 {
+        if tree.isToken(at) and tree.kinds[at] != kind and tree.kinds[at] != other and not isTrivia(tree.kinds[at]) {
+            return true
+        }
+        at = tree.next(at)
+    }
+    return false
+}
+
+// The text of the tokens under `node`, without spaces or comments.
+fun tokensOf(tree: Tree, node: Int): String {
+    var out = StringBuilder()
+    var at = node + 1
+    while at < tree.afters[node] {
+        if tree.isToken(at) and not isTrivia(tree.kinds[at]) {
+            out.append(tree.textOf(at))
+        }
+        at += 1
+    }
+    return out.build()
 }
 
 fun isTrivia(kind: Kind): Bool =

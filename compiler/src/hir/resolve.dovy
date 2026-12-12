@@ -95,6 +95,31 @@ fun cType(c: Collector, name: String): Type {
     }
 }
 
+// `text` with each run of white space made one space, and none at its
+// ends.
+fun spaced(text: String): String {
+    var out = StringBuilder()
+    var from = -1
+    var i = 0
+    let n = text.byteCount
+    var any = false
+    while i <= n {
+        let space = i == n or text.__byte(i) == 32 or (text.__byte(i) >= 9 and text.__byte(i) <= 13)
+        if space and from >= 0 {
+            if any {
+                out.append(" ")
+            }
+            out.append(text.__slice(from, i))
+            any = true
+            from = -1
+        } else if not space and from < 0 {
+            from = i
+        }
+        i += 1
+    }
+    return out.build()
+}
+
 extend Collector {
     // The type parameter in scope named `name`, the innermost, or -1.
     internal fun scoped(name: String): Int {
@@ -136,10 +161,16 @@ extend Collector {
             return t
         }
         if kind == Kind.SOME_TYPE {
-            // `some Trait` belongs to a function's parameters, which come
-            // with a later stage.
-            problem(file, tree, node, "`some` is written in the type of a function's parameter")
-            return ERROR
+            // `s: some Shape` is `<T: Shape>` and `s: T`, the parameter
+            // unnamed.
+            if not someOpen {
+                problem(file, tree, node, "`some` is written in the type of a function's parameter")
+                return ERROR
+            }
+            let id = program.params.count
+            program.params.add(GenericParam(spaced(tree.textOf(node))))
+            someParams.add(id)
+            return paramType(id)
         }
         if kind == Kind.NULLABLE_TYPE {
             let inner = typeNode(tree, node)

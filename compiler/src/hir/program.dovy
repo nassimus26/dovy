@@ -7,7 +7,7 @@
 // written in Rust numbers them (crates/dovy_hir/src/lib.rs).
 
 import syntax.Tree
-import types.{Type, TypeTable, TypeNames, TraitRef}
+import types.{Type, TypeTable, TypeNames, TraitRef, ERROR}
 
 pub enum AdtKind: Int {
     Value = 0
@@ -46,6 +46,42 @@ pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int
     pub var inherited: Int = 0
 }
 
+// What a function is.
+pub enum FuncKind: Int {
+    Free = 0
+    // A method or getter of a type: takes `self` first.
+    Method = 1
+    // `mut fun` of a value, which receives `self` by reference.
+    MutMethod = 2
+    Static = 3
+    Ctor = 4
+    // A member of a trait.
+    Member = 5
+    // An extension function, declared outside its receiver's type.
+    Extension = 6
+    // An extension property.
+    Getter = 7
+}
+
+// A parameter. `fallback` is the function that gives its default value,
+// or -1. A `lazy` parameter's type is `Lazy<T>`, a variadic one's
+// `List<T>`.
+pub value Param(pub name: String, pub ty: Type, pub fallback: Int, pub isInout: Bool, pub isLazy: Bool, pub variadic: Bool)
+
+// A function, a constant, a constructor, a default value: anything with
+// a result and a body. `generics` are the type parameters in its scope:
+// those of its type, then its own.
+pub class FuncDef(pub name: String, pub kind: FuncKind, pub params: List<Param>, pub var ret: Type, pub generics: List<Int>) {
+    // The type or the trait it belongs to, or -1.
+    pub var owner: Int = -1
+    // For a trait's member, its place in the trait.
+    pub var index: Int = 0
+    // For an extension, the type it extends.
+    pub var recv: Type = ERROR
+    // Whether its result is written; if not, the body gives it.
+    pub var known: Bool = true
+}
+
 // Something wrong in a file, between two byte offsets.
 pub value Problem(pub file: Int, pub start: Int, pub end: Int, pub message: String)
 
@@ -53,6 +89,9 @@ pub class Program {
     pub var params: List<GenericParam> = []
     pub var traits: List<TraitDef> = []
     pub var adts: List<AdtDef> = []
+    pub var funcs: List<FuncDef> = []
+    // The function the program starts at, or -1.
+    pub var entry: Int = -1
     pub var types: TypeTable = TypeTable()
     // The built-in `Result<T, E>`.
     pub var result: Int = -1
@@ -160,6 +199,54 @@ pub class Program {
                 }
                 out.append("\n")
             }
+            i += 1
+        }
+        return out.build()
+    }
+
+    // The functions in the order they are numbered: what each is, its
+    // name, the type parameters in its scope, its parameters and its
+    // result: what `dovy signatures` prints.
+    pub fun signatures(): String {
+        var out = StringBuilder()
+        let names = names()
+        var i = 0
+        while i < funcs.count {
+            let f = funcs[i]
+            let kind = match f.kind {
+                FuncKind.Free -> "fun"
+                FuncKind.Method -> "method"
+                FuncKind.MutMethod -> "mut method"
+                FuncKind.Static -> "static"
+                FuncKind.Ctor -> "ctor"
+                FuncKind.Member -> "member ${f.index}"
+                FuncKind.Extension -> "extension on ${types.show(f.recv, names)}"
+                FuncKind.Getter -> "get on ${types.show(f.recv, names)}"
+            }
+            out.append("$i $kind ${f.name}")
+            generics(f.generics, out)
+            out.append("(")
+            var k = 0
+            while k < f.params.count {
+                let p = f.params[k]
+                if k > 0 {
+                    out.append(", ")
+                }
+                if p.isInout {
+                    out.append("inout ")
+                } else if p.isLazy {
+                    out.append("lazy ")
+                }
+                out.append("${p.name}: ${types.show(p.ty, names)}")
+                if p.variadic {
+                    out.append("...")
+                }
+                if p.fallback >= 0 {
+                    out.append(" = default")
+                }
+                k += 1
+            }
+            out.append("): ${types.show(f.ret, names)}\n")
             i += 1
         }
         return out.build()
