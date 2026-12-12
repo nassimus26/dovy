@@ -48,7 +48,7 @@ pub fn for_target(triple: &str) -> Result<Toolchain, String> {
     }
     let name = crate::targets::name_of(triple);
     if triple.starts_with("wasm32") {
-        return Err(format!("building for {name} arrives with the WebAssembly targets (Phase 8 of the roadmap)"));
+        return Err(format!("building for {name} arrives with the WebAssembly targets (Phase 9 of the roadmap)"));
     }
     let clang = tool("clang").ok_or_else(|| missing("clang", name))?;
     if tool(if crate::targets::msvc(triple) { "lld-link" } else { "ld.lld" }).is_none() && tool("lld").is_none() {
