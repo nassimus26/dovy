@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Hugging Face (chapter 15.3): pretrained tokenizers and models from the
+// Hub. `Tokenizer` wraps the `tokenizers` library (Rust underneath) and
+// is typed end to end: ids, tokens, attention masks and offsets come back
+// as Dovy lists. `pipeline` runs a `transformers` pipeline with typed
+// results for the common tasks (classification, generation, embeddings,
+// question answering). `download` fetches a file of a model repository,
+// such as its `.onnx` export, for `python.onnx` to run without PyTorch.
+//
+// `tokenizers`, `transformers` (with PyTorch for pipelines) and
+// `huggingface_hub` come from the project's `[python-dependencies]`. A
+// model that cannot be found or downloaded returns a `Result` with the
+// library's error.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("tokenizers")?
+    return Ok(())
+}
+
+// --- Tokenizers ---
+
+// A pretrained tokenizer of the Hub by name (`bert-base-uncased`, ...), downloaded once.
+pub fun tokenizer(name: String): Result<Tokenizer, PyError> {
+    let t = (python.module("tokenizers")?).attr("Tokenizer")?
+    return Ok(Tokenizer(t.invoke("from_pretrained", name)?))
+}
+
+// A tokenizer from its `tokenizer.json`.
+pub fun tokenizerFile(path: String): Result<Tokenizer, PyError> {
+    let t = (python.module("tokenizers")?).attr("Tokenizer")?
+    return Ok(Tokenizer(t.invoke("from_file", path)?))
+}
+
+// A byte-pair-encoding tokenizer trained on `texts`, split on whitespace
+// and punctuation first, with `vocabSize` entries at most and `special`
+// tokens first (`[UNK]`, `[CLS]`, ...).
+pub fun trainBpe(texts: List<String>, vocabSize: Int, special: List<String> = ["[UNK]"]): Result<Tokenizer, PyError> {
+    let tk = python.module("tokenizers")?
+    let models = python.module("tokenizers.models")?
+    let model = named(models, "BPE", [], ["unk_token": special[0]])?
+    let t = tk.invoke("Tokenizer", model)?
+    t.setAttr("pre_tokenizer", (python.module("tokenizers.pre_tokenizers")?).invoke("Whitespace")?)?
+    let trainer = named(python.module("tokenizers.trainers")?, "BpeTrainer", [], ["vocab_size": vocabSize, "special_tokens": special])?
+    _ = named(t, "train_from_iterator", [texts], ["trainer": trainer])?
+    return Ok(Tokenizer(t))
+}
+
+// A text as tokens.
+pub value Encoding(
+    pub ids: List<Int>,
+    pub tokens: List<String>,
+    pub attentionMask: List<Int>,
+    // Each token's (start, end) in the text, in characters.
+    pub offsets: List<(Int, Int)>,
+)
+
+// A `tokenizers.Tokenizer`.
+pub class Tokenizer(pub obj: PyObject) {
+    pub get py: dyn = obj.toDyn()
+    pub get vocabSize: Int = obj.invoke("get_vocab_size").orFail("get_vocab_size").toInt().orFail("vocabSize")
+
+    pub fun encode(text: String): Encoding = encoding(obj.invoke("encode", text).orFail("encode"))
+
+    // The texts encoded in parallel, each padded to the longest when `pad`.
+    pub fun encodeBatch(texts: List<String>, pad: Bool = false): List<Encoding> {
+        if pad {
+            _ = obj.invoke("enable_padding")
+        }
+        var out: List<Encoding> = []
+        for e in obj.invoke("encode_batch", texts).orFail("encode_batch").toList().orFail("encode_batch") {
+            out.add(encoding(e))
+        }
+        if pad {
+            _ = obj.invoke("no_padding")
+        }
+        return out
+    }
+
+    // The text of `ids`, special tokens left out unless `keepSpecial`.
+    pub fun decode(ids: List<Int>, keepSpecial: Bool = false): String =
+        named(obj, "decode", [ids], ["skip_special_tokens": not keepSpecial]).orFail("decode").show()
+
+    pub fun tokenId(token: String): Int? {
+        let id = obj.invoke("token_to_id", token).ok()
+        return if id == null { null } else { id.toInt().ok() }
+    }
+
+    // Saved as one `tokenizer.json`.
+    pub fun save(path: String): Result<Unit, PyError> {
+        _ = obj.invoke("save", path)?
+        return Ok(())
+    }
+
+    fun encoding(e: PyObject): Encoding {
+        var offsets: List<(Int, Int)> = []
+        for o in e.attr("offsets").orFail("offsets").toList().orFail("offsets") {
+            let pair = o.toList().orFail("offsets")
+            offsets.add((pair[0].toInt().orFail("offsets"), pair[1].toInt().orFail("offsets")))
+        }
+        return Encoding(
+            e.attr("ids").orFail("ids").toDyn() as List<Int>,
+            e.attr("tokens").orFail("tokens").toDyn() as List<String>,
+            e.attr("attention_mask").orFail("attention_mask").toDyn() as List<Int>,
+            offsets,
+        )
+    }
+}
+
+// --- The Hub ---
+
+// The path of `file` of the model repository `repo` (`org/name`),
+// downloaded once into Hugging Face's cache.
+pub fun download(repo: String, file: String, revision: String = "main"): Result<String, PyError> {
+    let hub = python.module("huggingface_hub")?
+    return Ok((named(hub, "hf_hub_download", [], ["repo_id": repo, "filename": file, "revision": revision])?).show())
+}
+
+// --- Pipelines (transformers) ---
+
+// A label and its score.
+pub value Scored(pub label: String, pub score: f64)
+
+// A span of the context that answers a question.
+pub value Answer(pub text: String, pub score: f64, pub start: Int, pub end: Int)
+
+// A `transformers` pipeline for `task` (`text-classification`,
+// `text-generation`, `feature-extraction`, `question-answering`,
+// `fill-mask`, `token-classification`, ...) with the model `model`, or the
+// task's default model when it is empty.
+pub fun pipeline(task: String, model: String = ""): Result<Pipeline, PyError> {
+    let tf = python.module("transformers")?
+    let kw: Map<String, dyn> = if model.isEmpty { [:] } else { ["model": model] }
+    return Ok(Pipeline(named(tf, "pipeline", [task], kw)?))
+}
+
+// A `transformers.Pipeline`.
+pub class Pipeline(pub obj: PyObject) {
+    pub get py: dyn = obj.toDyn()
+
+    // The labels of a classification, the most likely first.
+    pub fun classify(text: String, top: Int = 1): Result<List<Scored>, PyError> {
+        var out: List<Scored> = []
+        for r in (named(obj, "__call__", [text], ["top_k": top])?).toList()? {
+            out.add(Scored((r.get("label")?).show(), (r.get("score")?).toFloat()?))
+        }
+        return Ok(out)
+    }
+
+    // The text that follows `prompt`, up to `maxNewTokens` tokens, without the prompt.
+    pub fun generate(prompt: String, maxNewTokens: Int = 50): Result<String, PyError> {
+        let r = (named(obj, "__call__", [prompt], ["max_new_tokens": maxNewTokens, "return_full_text": false])?).toList()?
+        return Ok((r[0].get("generated_text")?).show())
+    }
+
+    // One vector per text: the mean of its token embeddings.
+    pub fun embed(texts: List<String>): Result<List<NdArray>, PyError> {
+        var out: List<NdArray> = []
+        for v in (named(obj, "__call__", [texts], ["return_tensors": false])?).toList()? {
+            let a = NdArray(named(numpy.module(), "asarray", [v], ["dtype": "float64"])?)
+            out.add(a.reshaped([-1, a.shape[a.shape.count - 1]]).mean(axis = 0))
+        }
+        return Ok(out)
+    }
+
+    // The span of `context` that answers `question`.
+    pub fun answer(question: String, context: String): Result<Answer, PyError> {
+        let r = named(obj, "__call__", [], ["question": question, "context": context])?
+        return Ok(Answer((r.get("answer")?).show(), (r.get("score")?).toFloat()?, (r.get("start")?).toInt()?, (r.get("end")?).toInt()?))
+    }
+
+    // The pipeline's raw output for `input`, for the tasks not typed here.
+    pub fun call(input: dyn): Result<dyn, PyError> = Ok((obj.call(input)?).toDyn())
+}
+
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)

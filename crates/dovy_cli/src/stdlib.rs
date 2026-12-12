@@ -122,6 +122,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("python.scipy", "python/scipy.dovy", include_str!("../../../std/python/scipy.dovy")),
     ("python.xgboost", "python/xgboost.dovy", include_str!("../../../std/python/xgboost.dovy")),
     ("python.lightgbm", "python/lightgbm.dovy", include_str!("../../../std/python/lightgbm.dovy")),
+    ("python.onnx", "python/onnx.dovy", include_str!("../../../std/python/onnx.dovy")),
+    ("python.huggingface", "python/huggingface.dovy", include_str!("../../../std/python/huggingface.dovy")),
     ("resilience", "resilience/resilience.dovy", include_str!("../../../std/resilience/resilience.dovy")),
     ("schedule", "schedule/cron.dovy", include_str!("../../../std/schedule/cron.dovy")),
     ("schedule", "schedule/scheduler.dovy", include_str!("../../../std/schedule/scheduler.dovy")),
