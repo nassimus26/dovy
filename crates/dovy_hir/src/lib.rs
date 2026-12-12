@@ -1680,7 +1680,8 @@ pub fn check_view(
 
 /// What the first pass collects from a package of `files`, as text: the
 /// traits and the types in the order they are numbered, each with its type
-/// parameters (`N: Int` for a size). The compiler written in Dovy (`compiler/`) prints the same,
+/// parameters (`N: Int` for a size), and under each type its superclass,
+/// its own fields and its variants. The compiler written in Dovy (`compiler/`) prints the same,
 /// and the `selfhost` test compares the two; the dump grows with it.
 pub fn declarations(files: &[Parse]) -> String {
     use std::fmt::Write;
@@ -1713,7 +1714,23 @@ pub fn declarations(files: &[Parse]) -> String {
             AdtKind::Class => "class",
             AdtKind::Enum => "enum",
         };
-        let _ = writeln!(out, "{kind} {i} {}{}", a.name, generics(&a.generics));
+        let shared = if a.shared { "shared " } else { "" };
+        let parent = a.parent.map(|t| format!(" : {}", hir.show(t))).unwrap_or_default();
+        let _ = writeln!(out, "{shared}{kind} {i} {}{}{parent}", a.name, generics(&a.generics));
+        for f in &a.fields[a.inherited..] {
+            let weak = if f.weak { "weak " } else { "" };
+            let var = if f.mutable { "var" } else { "let" };
+            let _ = writeln!(out, "  {weak}{var} {}: {}", f.name, hir.show(f.ty));
+        }
+        for v in &a.variants {
+            let fields: Vec<String> = v
+                .fields
+                .iter()
+                .map(|f| if v.named { format!("{}: {}", f.name, hir.show(f.ty)) } else { hir.show(f.ty) })
+                .collect();
+            let fields = if fields.is_empty() { String::new() } else { format!("({})", fields.join(", ")) };
+            let _ = writeln!(out, "  case {}{fields}", v.name);
+        }
     }
     out
 }

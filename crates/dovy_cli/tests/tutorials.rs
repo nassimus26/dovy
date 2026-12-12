@@ -1023,7 +1023,9 @@ fn the_home_page_service_runs_as_shown() {
     while let Some(at) = rest.find("<div class=\"code-head\">") {
         let card = &rest[at..];
         rest = &card[1..];
-        let Some(name) = card.find("<em>").map(|s| &card[s + 4..s + card[s..].find("</em>").unwrap()]) else { continue };
+        let Some(name) = card.find("<em>").map(|s| &card[s + 4..s + card[s..].find("</em>").unwrap()]) else {
+            continue;
+        };
         let prompt = format!("$ dovy run {name}</span>");
         let Some(p) = card.find(&prompt) else { continue };
         let code = &card[card.find("<code class=\"dovy\">").unwrap() + "<code class=\"dovy\">".len()..];
