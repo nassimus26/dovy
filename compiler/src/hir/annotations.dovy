@@ -27,7 +27,9 @@ internal const TARGETS: List<String> = ["Type", "Function", "Field", "Parameter"
 internal value Noted(file: Int, tree: Tree, node: Int, on: Int, id: Int, index: Int, target: String)
 
 // `@Derive(Trait)` on a type.
-internal value Derived(adt: Int, traitId: Int)
+internal value Derived(adt: Int, traitId: Int, at: Spot)
+internal value DerivedFormat(adt: Int, name: String)
+const FORMATS: List<String> = ["Json", "Toml", "Yaml", "Csv", "Xml", "Config", "Args"]
 
 fun annotated(tree: Tree, node: Int): Bool = tree.child(node, Kind.ANNOTATION) >= 0
 
@@ -51,14 +53,18 @@ extend Collector {
     }
 
     // The kinds of declaration an annotation lists after `on`.
-    internal fun targetsOf(tree: Tree, list: Int): List<String> {
+    internal fun targetsOf(file: Int, tree: Tree, list: Int): List<String> {
         var out: List<String> = []
         var at = tree.first(list)
         while at >= 0 {
             let text = tree.textOf(at)
             let k = tree.kinds[at]
             if tree.isToken(at) and not isTrivia(k) and k != Kind.ON_KW and k != Kind.COMMA and text != "on" {
-                if TARGETS.contains(text) and not out.contains(text) {
+                if not TARGETS.contains(text) {
+                    problem(file, tree, at, "`$text` is not a kind of declaration")
+                } else if out.contains(text) {
+                    problem(file, tree, at, "`$text` is listed twice")
+                } else {
                     out.add(text)
                 }
             }
@@ -78,6 +84,23 @@ extend Collector {
             }
         }
         return false
+    }
+
+    // Where the built-in annotation `name` is written on a declaration, or
+    // null.
+    internal fun builtinSpot(on: Int, id: Int, index: Int, name: String): Spot? {
+        var i = 0
+        while i < program.annotations.count {
+            let u = program.annotations[i]
+            if u.on == on and u.id == id and u.index == index {
+                let def = program.annotationDefs[u.ann]
+                if def.builtin and def.name == name {
+                    return useSpots[i]
+                }
+            }
+            i += 1
+        }
+        return null
     }
 
     // Every annotation written, in the order the declarations were read.
@@ -100,6 +123,17 @@ extend Collector {
         }
         noted = []
         scope = saved
+        // Built-ins that cannot be written together.
+        var i = 0
+        while i < program.annotations.count {
+            let u = program.annotations[i]
+            let def = program.annotationDefs[u.ann]
+            if def.builtin and def.name == "NoInline" and hasBuiltin(u.on, u.id, u.index, "Inline") {
+                let at = useSpots[i]
+                problem(at.file, at.tree, at.node, "a function cannot be both `@Inline` and `@NoInline`")
+            }
+            i += 1
+        }
     }
 
     // The annotations of one declaration: one written twice counts once.
@@ -116,6 +150,7 @@ extend Collector {
             if seen.contains(ann) {
                 problem(file, tree, a, "`@${program.annotationDefs[ann].name}` is written twice here")
                 program.annotations.removeAt(program.annotations.count - 1)
+                useSpots.removeAt(useSpots.count - 1)
             } else {
                 seen.add(ann)
             }
@@ -251,7 +286,8 @@ extend Collector {
                 } else {
                     positional += 1
                     if positional > def.params.count {
-                        problem(file, tree, a, "too many arguments for `@$name`")
+                        let n = def.params.count
+                        problem(file, tree, a, if n == 0 then "`@$name` takes no arguments" else "too many arguments: `@$name` takes $n")
                         ok = false
                         continue
                     }
@@ -286,14 +322,19 @@ extend Collector {
             return -1
         }
         program.annotations.add(AnnotationUse(on, id, index, ann, args))
+        useSpots.add(Spot(file, tree, node))
         return ann
     }
 
     // `@Derive(Trait, ...)` on a type.
     fun derive(file: Int, tree: Tree, node: Int, on: Int, adt: Int) {
         let list = tree.child(node, Kind.ARG_LIST)
-        if on != ON_ADT or list < 0 {
-            problem(file, tree, node, "`@Derive` lists the traits a type implements: `@Derive(Eq, Hash)`")
+        if on != ON_ADT {
+            problem(file, tree, node, "`@Derive` is used on a type: a value, a class or an enum")
+            return
+        }
+        if list < 0 {
+            problem(file, tree, node, "`@Derive` lists the traits to implement: `@Derive(Eq, Hash)`")
             return
         }
         for a in tree.nodes(list) {
@@ -311,6 +352,7 @@ extend Collector {
                 continue
             }
             if tree.child(a, Kind.NAME) >= 0 or tree.kinds[expr] != Kind.PATH_EXPR {
+                problem(file, tree, expr, "a derived trait with options is not compiled yet")
                 continue
             }
             let tname = tree.textOf(expr)
@@ -322,10 +364,36 @@ extend Collector {
                     problem(file, tree, expr, "`Default` is listed twice")
                 } else {
                     deriveDefault.add(adt)
+                    deriveDefaultAt[adt] = Spot(file, tree, expr)
                 }
                 continue
             }
-            if found == null or found.kind != TRAIT {
+            // A data format: its package reads and writes any type by
+            // reflection, and deriving it lets it see every field.
+            if found == null and FORMATS.contains(tname) {
+                var seen = false
+                for f in deriveFormats {
+                    if f.adt == adt and f.name == tname {
+                        seen = true
+                    }
+                }
+                if seen {
+                    problem(file, tree, expr, "`$tname` is listed twice")
+                } else {
+                    deriveFormats.add(DerivedFormat(adt, tname))
+                }
+                continue
+            }
+            if found == null {
+                if tname == "Binary" or tname == "Row" or tname == "Reflect" {
+                    problem(file, tree, expr, "`@Derive($tname)` is not compiled yet")
+                } else {
+                    problem(file, tree, expr, "there is no trait `$tname`")
+                }
+                continue
+            }
+            if found.kind != TRAIT {
+                problem(file, tree, expr, "`$tname` is not a trait")
                 continue
             }
             let t = found.id
@@ -340,9 +408,10 @@ extend Collector {
                 continue
             }
             if t != showTrait and t != eqTrait and t != hashTrait and t != ordTrait {
+                problem(file, tree, expr, "`@Derive($tname)` is not compiled yet")
                 continue
             }
-            derives.add(Derived(adt, t))
+            derives.add(Derived(adt, t, Spot(file, tree, expr)))
         }
     }
 }
