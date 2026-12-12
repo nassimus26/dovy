@@ -1,0 +1,367 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the body checker (compiler/src/check/) needs from the first pass,
+// beyond the checked program: where each function's body is written, the
+// names a file sees, the members of each type, and the resolution of the
+// types a body writes. The first pass keeps these to itself; this file
+// gives them out without changing it.
+
+import syntax.{Tree, Kind}
+import types.{Type, sizeType, paramType, ERROR}
+
+// What a function's body is, as `Source` of the compiler written in Rust
+// (crates/dovy_hir/src/collect.rs) tells it.
+pub const SOURCE_NONE: Int = 0
+// A `fun` or a `get`: `node` is its declaration.
+pub const SOURCE_FUN: Int = 1
+// A constant: `node` is its value.
+pub const SOURCE_CONST: Int = 2
+// The default value of a parameter or an annotation's: `node` is it.
+pub const SOURCE_DEFAULT: Int = 3
+// The constructor of the type declared by `node`.
+pub const SOURCE_CTOR: Int = 4
+// A member the first pass wrote, such as a generated `show()`: `node` is
+// its declaration, parsed from the text it wrote.
+pub const SOURCE_GENERATED: Int = 5
+
+pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
+
+// What a top-level name stands for: `kind` is one of the constants below.
+pub value ItemRef(pub kind: Int, pub id: Int)
+
+pub const ITEM_TRAIT: Int = 0
+pub const ITEM_ADT: Int = 1
+pub const ITEM_OTHER: Int = 2
+pub const ITEM_FUNC: Int = 3
+pub const ITEM_CONST: Int = 4
+pub const ITEM_ANNOTATION: Int = 5
+
+// A member of a type: `kind` is one of the constants below, `id` its
+// function, or its place among the fields or the variants.
+pub value MemberRef(pub kind: Int, pub id: Int)
+
+pub const MEMBER_FIELD: Int = 0
+pub const MEMBER_METHOD: Int = 1
+pub const MEMBER_GETTER: Int = 2
+pub const MEMBER_STATIC: Int = 3
+pub const MEMBER_VARIANT: Int = 4
+pub const MEMBER_STATIC_GETTER: Int = 5
+
+pub class Collected(c: Collector) {
+    pub get program: Program = c.program
+    pub get files: List<Tree> = c.files
+
+    var sources: List<FuncSource> = []
+
+    // Where the body of `f` is written, and what it is.
+    pub fun source(f: Int): FuncSource {
+        if sources.count == 0 {
+            findSources()
+        }
+        return if f < sources.count then sources[f] else FuncSource(SOURCE_NONE, -1, c.files[0], -1)
+    }
+
+    // The first pass keeps where it read the functions it declares; the
+    // ones it does not keep (properties, default values, the members it
+    // writes) are found again here.
+    fun findSources() {
+        let none = FuncSource(SOURCE_NONE, -1, c.files[0], -1)
+        let funcs = c.program.funcs
+        var i = 0
+        while i < funcs.count {
+            sources.add(none)
+            i += 1
+        }
+        i = 0
+        while i < funcs.count {
+            let spot = c.funcSpots[i]
+            let value = c.constExprs[i]
+            let arg = c.argExprs[i]
+            if spot != null {
+                sources[i] = FuncSource(SOURCE_FUN, spot.file, spot.tree, spot.node)
+            } else if value != null {
+                sources[i] = FuncSource(SOURCE_CONST, value.file, value.tree, value.node)
+            } else if arg != null {
+                sources[i] = FuncSource(SOURCE_DEFAULT, arg.file, arg.tree, arg.node)
+            }
+            i += 1
+        }
+        for adt in c.syntax {
+            let ctor = c.program.adts[adt.id].ctor
+            if ctor >= 0 and sources[ctor].kind == SOURCE_NONE {
+                sources[ctor] = FuncSource(SOURCE_CTOR, adt.file, adt.tree, adt.node)
+            }
+            propertiesOf(adt.id, adt.file, adt.tree, adt.node)
+        }
+        // Trait properties, and properties at the top of a file or in
+        // `extend`, of declared types or extensions.
+        var file = 0
+        while file < c.files.count {
+            let tree = c.files[file]
+            for decl in tree.nodes(0) {
+                let k = tree.kinds[decl]
+                if k == Kind.PROPERTY {
+                    extensionProperty(file, tree, decl)
+                } else if k == Kind.EXTEND_DECL or k == Kind.TRAIT_DECL {
+                    let body = tree.child(decl, Kind.BODY)
+                    if body < 0 {
+                        continue
+                    }
+                    for m in tree.nodes(body) {
+                        if tree.kinds[m] != Kind.PROPERTY {
+                            continue
+                        }
+                        if k == Kind.TRAIT_DECL {
+                            traitProperty(file, tree, decl, m)
+                        } else if not extensionProperty(file, tree, m) {
+                            ownProperty(file, tree, m)
+                        }
+                    }
+                }
+            }
+            file += 1
+        }
+        // Default values, under the function or the type that has them.
+        i = 0
+        while i < funcs.count {
+            let src = sources[i]
+            if src.kind == SOURCE_FUN or src.kind == SOURCE_CTOR {
+                var list = src.tree.child(src.node, Kind.PARAM_LIST)
+                if list < 0 and src.kind == SOURCE_CTOR {
+                    list = src.tree.child(src.node, Kind.HEADER)
+                }
+                for p in funcs[i].params {
+                    if p.fallback >= 0 and sources[p.fallback].kind == SOURCE_NONE and list >= 0 {
+                        for node in src.tree.nodes(list) {
+                            if (boundName(src.tree, node) ?? "") == p.name {
+                                let value = initializer(src.tree, node)
+                                if value >= 0 {
+                                    sources[p.fallback] = FuncSource(SOURCE_DEFAULT, src.file, src.tree, value)
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        // The members the first pass wrote, in the order it wrote them.
+        var next = 0
+        for g in c.program.generated {
+            var decl = -1
+            var at = 0
+            while at < g.count {
+                if not g.isToken(at) and (g.kinds[at] == Kind.FUN_DECL or g.kinds[at] == Kind.PROPERTY) {
+                    decl = at
+                    break
+                }
+                at += 1
+            }
+            if decl < 0 {
+                continue
+            }
+            let name = boundName(g, decl) ?? continue
+            var f = next
+            while f < funcs.count {
+                let def = funcs[f]
+                if sources[f].kind == SOURCE_NONE and def.owner >= 0 and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) and def.name == "${c.program.adts[def.owner].name}.$name" {
+                    sources[f] = FuncSource(SOURCE_GENERATED, fileOfAdt(def.owner), g, decl)
+                    next = f + 1
+                    break
+                }
+                f += 1
+            }
+        }
+    }
+
+    fun fileOfAdt(adt: Int): Int {
+        for s in c.syntax {
+            if s.id == adt {
+                return s.file
+            }
+        }
+        return c.files.count - 1
+    }
+
+    // The properties declared in the body of `node`, members of `adt`.
+    fun propertiesOf(adt: Int, file: Int, tree: Tree, node: Int) {
+        let body = tree.child(node, Kind.BODY)
+        if body < 0 {
+            return
+        }
+        for m in tree.nodes(body) {
+            if tree.kinds[m] != Kind.PROPERTY {
+                continue
+            }
+            let name = boundName(tree, m) ?? continue
+            let found = member(adt, name) ?? continue
+            if (found.kind == MEMBER_GETTER or found.kind == MEMBER_STATIC_GETTER) and sources[found.id].kind == SOURCE_NONE {
+                sources[found.id] = FuncSource(SOURCE_FUN, file, tree, m)
+            }
+        }
+    }
+
+    // An extension property: whether it was found.
+    fun extensionProperty(file: Int, tree: Tree, decl: Int): Bool {
+        let name = boundName(tree, decl) ?? return false
+        let names = c.program.names()
+        var f = 0
+        while f < c.program.funcs.count {
+            let def = c.program.funcs[f]
+            if def.kind == FuncKind.Getter and sources[f].kind == SOURCE_NONE and def.name == "${c.program.types.show(def.recv, names)}.$name" {
+                sources[f] = FuncSource(SOURCE_FUN, file, tree, decl)
+                return true
+            }
+            f += 1
+        }
+        return false
+    }
+
+    // A property of a declared type written in `extend`.
+    fun ownProperty(file: Int, tree: Tree, decl: Int) {
+        let name = boundName(tree, decl) ?? return
+        var f = 0
+        while f < c.program.funcs.count {
+            let def = c.program.funcs[f]
+            if def.owner >= 0 and (def.kind == FuncKind.Method or def.kind == FuncKind.Static) and sources[f].kind == SOURCE_NONE and def.name == "${c.program.adts[def.owner].name}.$name" {
+                sources[f] = FuncSource(SOURCE_FUN, file, tree, decl)
+                return
+            }
+            f += 1
+        }
+    }
+
+    // A property of the trait declared by `decl`.
+    fun traitProperty(file: Int, tree: Tree, decl: Int, m: Int) {
+        let traitName = boundName(tree, decl) ?? return
+        let name = boundName(tree, m) ?? return
+        let found = c.lookup(file, traitName) ?? return
+        if found.kind != TRAIT {
+            return
+        }
+        for member in c.program.traits[found.id].members {
+            if member.name == name and member.getter and sources[member.func].kind == SOURCE_NONE {
+                sources[member.func] = FuncSource(SOURCE_FUN, file, tree, m)
+            }
+        }
+    }
+
+    // A top-level name as `file` sees it.
+    pub fun lookup(file: Int, name: String): ItemRef? {
+        let found = c.lookup(file, name) ?? return null
+        return ItemRef(found.kind, found.id)
+    }
+
+    // The member `name` of the type `adt`.
+    pub fun member(adt: Int, name: String): MemberRef? {
+        if adt < 0 or adt >= c.members.count {
+            return null
+        }
+        let found = c.members[adt][name] ?? return null
+        return MemberRef(found.kind, found.id)
+    }
+
+    // The names of the members of `adt`.
+    pub fun memberNames(adt: Int): List<String> {
+        var out: List<String> = []
+        if adt >= 0 and adt < c.members.count {
+            for name in c.members[adt].keys {
+                out.add(name)
+            }
+        }
+        return out
+    }
+
+    // The type written at `node`, with the type parameters of `scope`
+    // in reach and `selfAdt` (or -1) as `Self`.
+    pub fun resolveType(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int): Type {
+        let outer = c.scope
+        c.scope = scope
+        let ty = c.resolveType(file, tree, node, selfAdt)
+        c.scope = outer
+        return ty
+    }
+
+    // A type argument written at `node`: a type or a size.
+    pub fun resolveTarg(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int): Type {
+        if tree.kinds[node] == Kind.CONST_ARG {
+            let inside = tree.nodes(node)
+            if inside.count == 1 and tree.kinds[inside[0]] == Kind.LITERAL {
+                let number = tree.token(inside[0], Kind.INT_NUMBER)
+                if number >= 0 {
+                    let v = tree.textOf(number).replace("_", "").toInt() ?? -1
+                    if v >= 0 and v <= 0xFFFF_FFFF {
+                        return sizeType(v)
+                    }
+                }
+            }
+            return ERROR
+        }
+        let outer = c.scope
+        c.scope = scope
+        if tree.kinds[node] == Kind.PATH_TYPE and tree.child(node, Kind.TYPE_ARGS) < 0 {
+            let p = c.scoped(tree.textOf(node).trim())
+            if p >= 0 and c.program.params[p].size {
+                c.scope = outer
+                return paramType(p)
+            }
+        }
+        let ty = c.resolveType(file, tree, node, selfAdt)
+        c.scope = outer
+        return ty
+    }
+
+    // The type arguments written on `node`: `<A, B>`.
+    pub fun typeArgNodes(tree: Tree, node: Int): List<Int> = typeArgs(tree, node).nodes
+
+    // The node of the type written in a declaration, or -1.
+    pub fun writtenTypeOf(tree: Tree, node: Int): Int = writtenType(tree, node)
+
+    // How far the member `name` of `adt` is seen, when it is not public.
+    pub fun memberVis(adt: Int, name: String): Vis? {
+        let all = c.memberVis[adt] ?? return null
+        return all[name]
+    }
+
+    // Whether the member `name` of `adt` comes from its superclass.
+    pub fun inheritedMember(adt: Int, name: String): Bool {
+        let found = member(adt, name) ?? return false
+        return found.kind == MEMBER_FIELD and found.id < c.program.adts[adt].inherited or c.program.adts[adt].parent != null and found.kind != MEMBER_FIELD
+    }
+
+    // Whether the type `adt` is declared in the prelude.
+    pub fun adtInPrelude(adt: Int): Bool {
+        for s in c.syntax {
+            if s.id == adt {
+                return c.isPrelude(s.file)
+            }
+        }
+        return true
+    }
+
+    // Whether `adt` is declared `pub(read)`.
+    pub fun isReadOnly(adt: Int): Bool = c.readOnly.contains(adt)
+
+    // Whether `file` is the prelude.
+    pub fun isPrelude(file: Int): Bool = c.isPrelude(file)
+}
+
+// The first pass over `files`, the prelude being the last of them, with
+// what the body checker needs.
+pub fun collected(files: List<Tree>): Collected {
+    let g = withGenerated(files)
+    let c = Collector(g.files, Layout())
+    c.prelude = c.pkgs.declared[c.pkgs.prelude]
+    c.inheritedKeys = g.inheritedKeys
+    c.inheritedTrees = g.inheritedTrees
+    c.run()
+    return Collected(c)
+}
+
+// The name a declaration binds, or null.
+fun boundName(tree: Tree, node: Int): String? {
+    let n = tree.child(node, Kind.NAME)
+    return if n >= 0 then tree.textOf(n) else null
+}

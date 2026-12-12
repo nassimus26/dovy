@@ -15,6 +15,7 @@
 //! re-checking (Phase 4), without changing their shape.
 
 mod annotations;
+mod bodies;
 mod check;
 mod collect;
 pub mod comptime;
@@ -1776,6 +1777,28 @@ pub fn expanded(files: &[Parse]) -> String {
 /// for the compiler written in Dovy to print the same.
 pub fn signatures(files: &[Parse]) -> String {
     project_signatures(files, &vec![""; files.len()], &[], &[], false)
+}
+
+/// The bodies the checker makes for the functions of the first of
+/// `files`, with the errors it finds in that file, as text: for the
+/// compiler written in Dovy to print the same (`dovy bodies`).
+pub fn bodies(files: &[Parse]) -> String {
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let mut cx = collect::collect_with(&all, &layout, TyTable::default());
+    // Only what checking the bodies finds: the first pass is compared on its own.
+    let collected = cx.diags.len();
+    check::check_bodies(&mut cx);
+    let mut errors: Vec<(usize, String)> = cx.diags[collected..]
+        .iter()
+        .filter(|d| d.file == 0)
+        .map(|d| (usize::from(d.range.start()), d.message.clone()))
+        .collect();
+    errors.sort();
+    errors.dedup();
+    bodies::dump(&cx.hir, &errors)
 }
 
 /// [`signatures`] of a project with its dependencies, laid out as

@@ -16,6 +16,7 @@ import driver.{writeUnit, projectSignatures}
 import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
+import check.bodies
 import syntax.{parse, Tree}
 
 // The prelude every program sees, as the compiler written in Rust puts
@@ -78,6 +79,11 @@ fun main(args: List<String>): Int {
         show(tree.dump())
         return if tree.errors.count == 0 then 0 else 1
     }
+    if args.count == 3 and args[0] == "bodies" {
+        let file = parse(fs.readText(args[2]).ok() ?? "")
+        show(bodies([file, parse(preludeText(args[1]))]))
+        return 0
+    }
     if args.count >= 3 and (args[0] == "declarations" or args[0] == "signatures" or args[0] == "generated" or args[0] == "expanded" or args[0] == "problems") {
         // The prelude is parsed once; each file is a program of its own.
         let prelude = parse(preludeText(args[1]))
@@ -139,5 +145,6 @@ fun main(args: List<String>): Int {
     print("       dovyc generated PRELUDE_DIR FILE...")
     print("       dovyc unit STD_DIR PROJECT_DIR OUT")
     print("       dovyc project-signatures STD_DIR PRELUDE_DIR PROJECT_DIR")
+    print("       dovyc bodies PRELUDE_DIR FILE")
     return 2
 }

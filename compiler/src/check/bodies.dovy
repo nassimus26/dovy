@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc bodies PRELUDE_DIR FILE`: the bodies of a file's functions, as
+// `dovy bodies` prints them (crates/dovy_hir/src/bodies.rs), for the two
+// compilers to be compared. A body this compiler cannot check yet is
+// printed as `fun N name: unported (what)`, with the first construct it
+// met that is not ported.
+
+import syntax.Tree
+import hir.collected
+
+// The dump of the bodies of the first of `files`, the prelude being the
+// last.
+pub fun bodies(files: List<Tree>): String {
+    let cx = collected(files)
+    // Types written in bodies are resolved by the first pass, which
+    // reports what it cannot find with its own problems.
+    let collected = cx.program.problems.count
+    let ck = Checker(cx)
+    ck.start()
+    let dumper = Dumper(cx.program, ck.names)
+    var out = StringBuilder()
+    var f = 0
+    while f < cx.program.funcs.count {
+        let src = cx.source(f)
+        if src.kind != 0 and src.file == 0 {
+            ck.ensure(f)
+        }
+        f += 1
+    }
+    f = 0
+    while f < cx.program.funcs.count {
+        let src = cx.source(f)
+        let def = cx.program.funcs[f]
+        let why = ck.unported[f]
+        if src.file == 0 and why != null {
+            out.append("fun $f ${def.name}: unported ($why)\n")
+        } else if src.file == 0 {
+            let body = ck.bodies[f]
+            if body != null {
+                dumper.body(f, def.name, def.ret, body, out)
+            }
+        }
+        f += 1
+    }
+    // The errors checking the bodies found in the file, in order, each once.
+    var keyed: List<String> = []
+    var i = collected
+    while i < cx.program.problems.count {
+        let p = cx.program.problems[i]
+        if p.file == 0 {
+            keyed.add(errorKey(p.start, p.message))
+        }
+        i += 1
+    }
+    for e in ck.errors {
+        if e.file == 0 {
+            keyed.add(errorKey(e.start, e.message))
+        }
+    }
+    var last = ""
+    for k in keyed.sorted() {
+        if k != last {
+            let at = k.split(" ")[0].toInt() ?? 0
+            out.append("error $at: ${k.drop(11)}\n")
+            last = k
+        }
+    }
+    return out.build()
+}
+
+// A key that sorts errors by where they are, then by what they say.
+fun errorKey(start: Int, message: String): String {
+    var digits = "$start"
+    while digits.byteCount < 10 {
+        digits = "0" + digits
+    }
+    return "$digits $message"
+}
