@@ -129,14 +129,19 @@ extend BodyCk {
             return errorExpr(start, end)
         }
         let base = expr(baseNode, INFER)
-        if tree.token(node, Kind.QUESTION_DOT) >= 0 {
-            return notPorted("`?.`")
+        let safe = tree.token(node, Kind.QUESTION_DOT) >= 0
+        var recv = base
+        if safe {
+            recv = self.safeRecv(base)
+            if recv < 0 {
+                return errorExpr(start, end)
+            }
         }
-        var e = base
+        var e = recv
         for i in indexes {
             e = tupleElement(e, i, tree.starts[tok], tree.ends[tok])
         }
-        return e
+        return if safe then self.safeFinish(base, recv, e, start, end) else e
     }
 
     internal fun tupleElement(base: Int, index: Int, at: Int, atEnd: Int): Int {
