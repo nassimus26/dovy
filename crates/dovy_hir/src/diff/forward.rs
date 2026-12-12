@@ -369,6 +369,20 @@ impl Fwd<'_> {
                 .then(|| format!("{}.concatenated({}, {along})", a.tangent(), b.tangent()));
             return Ok(self.bind(format!("{}.concatenated({}, {along})", a.v, b.v), d, true));
         }
+        if matches!(name, "rowsAdded" | "rowsReplaced" | "placedAt" | "replacedAt") {
+            // Linear in both the tensor written into and what is written.
+            let (Some(index), Some(second)) = (args.first(), args.get(1).and_then(|x| x.children().last())) else {
+                return Err((at, format!("`.{name}()` takes two arguments")));
+            };
+            let index = self.plain(std::slice::from_ref(index))?.remove(0);
+            let b = self.expr(&second)?;
+            if b.tensor != name.starts_with("rows") || args.len() != 2 {
+                return Err((at, format!("`.{name}()` writes rows of a tensor or one scalar at an index")));
+            }
+            let d =
+                (a.d.is_some() || b.d.is_some()).then(|| format!("{}.{name}({index}, {})", a.tangent(), b.tangent()));
+            return Ok(self.bind(format!("{}.{name}({index}, {})", a.v, b.v), d, true));
+        }
         let list = self.plain(args)?.join(", ");
         let value = format!("{}.{name}({list})", a.v);
         let r = self.fresh();
@@ -377,7 +391,7 @@ impl Fwd<'_> {
         let Some(da) = a.d.clone() else { return Ok(Dual::constant(r, tensor)) };
         let d = match name {
             "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" | "row" | "rows"
-            | "at" | "picked" => {
+            | "at" | "picked" | "addedRows" | "placedPicks" => {
                 format!("{da}.{name}({list})")
             }
             "exp" => format!("{da} * {r}"),
@@ -394,7 +408,8 @@ impl Fwd<'_> {
                     at,
                     format!(
                         "`.{name}()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, \
-                         tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at and picked are)"
+                         tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, \
+                         rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)"
                     ),
                 ));
             }
@@ -568,6 +583,9 @@ pub(super) fn jvp(
         params.push((p, Ty::parse(&ty).ok_or((range, format!("`{name}`: a parameter of another type")))?));
     }
     let ret = Ty::parse(&ret_of(f)).ok_or((range, format!("`{name}`: a result of another type")))?;
+    if params.iter().any(|(_, t)| t.mesh.is_some() || t.elem == "Mesh") {
+        return Err((range, format!("`{name}` works on a mesh, which forward mode does not differentiate yet")));
+    }
     let locals = params
         .iter()
         .map(|(p, t)| {

@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Writes at indices (scatter) in compiled derivatives (chapter 27.8):
+// rows added and replaced (`rowsAdded`, `rowsReplaced`, a row written
+// twice), single elements placed and replaced in a loop (`placedAt`,
+// `replacedAt`), and sums by segment and picks placed into zeros
+// (`addedRows`, `placedPicks`), in reverse mode against finite
+// differences and in forward mode.
+
+import math.diff
+import math.diff.{grad, jvp}
+import tensor.{Tensor, tensor, randn}
+
+// An embedding table updated by a batch, row 1 updated twice, then read.
+@Differentiable
+fun updated(table: Tensor<f64>, delta: Tensor<f64>): f64 {
+    let t = table.rowsAdded([1, 3, 1], delta * delta)
+    let u = t.rowsReplaced([0, 2, 0], delta.tanh())
+    return (u @ u.t).tanh().sum().item()
+}
+
+// Elements written one by one, the value computed from the counter.
+@Differentiable
+fun written(x: Tensor<f64>, k: Int): f64 {
+    var y = x
+    for i in 0..<3 {
+        y = y.placedAt([i, k - i], x.at([i + 1, 0]) * x.at([i, i]))
+    }
+    let z = y.replacedAt([3, 1], diff.tanh(x.at([0, 0])))
+    return (z * z).sum().item()
+}
+
+// Sums by segment and a class score placed back into a matrix.
+@Differentiable
+fun segments(x: Tensor<f64>, w: Tensor<f64>): f64 {
+    let s = (x @ w).addedRows([0, 1, 0, 1], [2, 3])
+    let p = x.picked([0, 2, 1, 0]).placedPicks([2, 1, 0, 2], [4, 3])
+    return (s.exp().sum() + (p @ w).relu().sum()).item()
+}
+
+fun close(a: f64, b: f64): Bool = a - b < 0.00001 and b - a < 0.00001
+
+fun numeric(f: (Tensor<f64>) -> f64, x: Tensor<f64>): Tensor<f64> {
+    let h = 0.000001
+    var out: List<f64> = []
+    for i in 0..<x.count {
+        var up = x.toList()
+        var down = x.toList()
+        up[i] = up[i] + h
+        down[i] = down[i] - h
+        out.add((f(tensor(up, x.shape)) - f(tensor(down, x.shape))) / (2.0 * h))
+    }
+    return tensor(out, x.shape)
+}
+
+fun allClose(a: Tensor<f64>, b: Tensor<f64>): Bool {
+    let (l, r) = (a.toList(), b.toList())
+    for i in 0..<l.count {
+        if not close(l[i], r[i]) {
+            return false
+        }
+    }
+    return a.shape == b.shape
+}
+
+fun main() {
+    let table: Tensor<f64> = randn([4, 3], seed = 1)
+    let delta: Tensor<f64> = randn([3, 3], seed = 2)
+    let (gt, gd) = grad(updated)(table, delta)
+    print("rows ${allClose(gt, numeric({ t -> updated(t, delta) }, table))} ${allClose(gd, numeric({ d -> updated(table, d) }, delta))}")
+    let g = grad(written)(table, 2)
+    print("elements ${allClose(g, numeric({ t -> written(t, 2) }, table))}")
+    let (gx, gw) = grad(segments)(table, delta)
+    print("segments ${allClose(gx, numeric({ t -> segments(t, delta) }, table))} ${allClose(gw, numeric({ t -> segments(table, t) }, delta))}")
+    let dt: Tensor<f64> = randn([4, 3], seed = 3)
+    let dd: Tensor<f64> = randn([3, 3], seed = 4)
+    let (_, t1) = jvp(updated)(table, delta, dt, dd)
+    let (_, t2) = jvp(written)(table, 2, dt)
+    let (_, t3) = jvp(segments)(table, delta, dt, dd)
+    let r1 = (gt * dt).sum().item() + (gd * dd).sum().item()
+    let r3 = (gx * dt).sum().item() + (gw * dd).sum().item()
+    print("jvp ${close(t1, r1)} ${close(t2, (g * dt).sum().item())} ${close(t3, r3)}")
+}

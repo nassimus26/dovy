@@ -1,0 +1,2 @@
+collectives true true true
+sharded [2, 2, 1, 1] true true
