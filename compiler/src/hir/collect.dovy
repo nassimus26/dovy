@@ -1906,7 +1906,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     }
 
     // Where the type `id` is declared.
-    fun adtSpot(id: Int): AdtSyntax? {
+    internal fun adtSpot(id: Int): AdtSyntax? {
         for a in syntax {
             if a.id == id {
                 return a
@@ -2405,6 +2405,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             self.dynCalls()
         }
         self.remoteCalls()
+        self.controllers()
+        self.graphqlSchemas()
+        self.transactional()
         self.wire()
         self.generateWraps()
         wellKnown()

@@ -282,7 +282,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.11 What is written where | none |
 | 28.1 Principles | none |
 | 28.2 Traits | run/collection_build.dovy, run/collection_traits.dovy, errors/collection_traits.dovy |
-| 28.3 The collections | run/bytes.dovy, run/collection_build.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/lists.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
+| 28.3 The collections | run/bytes.dovy, run/collection_build.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_persistent_split.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/lists.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
 | 28.4 Thread-safe collections | run/sync_collections.dovy, run/sync_lockfree.dovy, run/sync_sorted_order.dovy |
 | 28.5 Pipelines on collections | run/collection_build.dovy, run/fuse.dovy, run/fuse_collect_strings.dovy, run/fuse_count_strings.dovy, run/fuse_failures.dovy, run/fuse_fold_strings.dovy |
 | 28.6 Sequences: lazy, pull-based streams | run/seq.dovy |

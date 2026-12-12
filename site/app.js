@@ -367,3 +367,15 @@ fetch("data/bench.json")
   .then((r) => r.json())
   .then(setup)
   .catch(() => { document.getElementById("meta").textContent = "The benchmark results could not be loaded."; });
+
+// The data science libraries of the AI phase: closed for a first visit,
+// then as the visitor last left them.
+(() => {
+  const libs = document.querySelector(".ph-libs");
+  if (!libs) return;
+  const key = "dovy.ph-libs.open";
+  try {
+    if (localStorage.getItem(key) === "1") libs.open = true;
+    libs.addEventListener("toggle", () => localStorage.setItem(key, libs.open ? "1" : "0"));
+  } catch (e) { /* storage blocked: keep the default */ }
+})();

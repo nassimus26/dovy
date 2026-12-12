@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Transactional` (chapter 24.6): the method marked keeps its body under
+// the name `__tx_<name>`, and its name gets a generated method that runs
+// that body through `Database.run`, on the class's `sql.Database` field.
+// It follows crates/dovy_hir/src/tx.rs of the compiler written in Rust.
+
+import syntax.Kind
+
+extend Collector {
+    // A problem at the name of the function `f`.
+    fun funcProblem(f: Int, message: String) {
+        let spot = funcSpots[f] ?? return
+        let at = spot.tree.child(spot.node, Kind.NAME)
+        problem(spot.file, spot.tree, if at >= 0 then at else spot.node, message)
+    }
+
+    internal fun transactional() {
+        var a = 0
+        while a < program.adts.count {
+            var marked: List<Int> = []
+            var markedNames: List<String> = []
+            for name in members[a].keys {
+                let m = members[a][name] ?? continue
+                if m.kind == METHOD and hasBuiltin(ON_FUNC, m.id, 0, "Transactional") {
+                    var i = 0
+                    while i < marked.count and marked[i] < m.id {
+                        i += 1
+                    }
+                    marked.insert(i, m.id)
+                    markedNames.insert(i, name)
+                }
+            }
+            var k = 0
+            while k < marked.count {
+                let error = transaction(a, markedNames[k], marked[k])
+                if error != "" {
+                    funcProblem(marked[k], "`@Transactional` on `${markedNames[k]}`: $error")
+                }
+                k += 1
+            }
+            a += 1
+        }
+        // A function that is not a method has no database to run on.
+        var f = 0
+        while f < program.funcs.count {
+            if program.funcs[f].kind == FuncKind.Free and hasBuiltin(ON_FUNC, f, 0, "Transactional") {
+                funcProblem(f, "`@Transactional` is for a method of a class with a `sql.Database` field, the database it runs on")
+            }
+            f += 1
+        }
+    }
+
+    // The method `name` of `id` run in a transaction, or why it cannot be.
+    fun transaction(id: Int, name: String, f: Int): String {
+        let def = program.adts[id]
+        var db = ""
+        for field in def.fields {
+            let shown = program.types.show(field.ty, program.names())
+            if db == "" and (shown == "Database" or shown.endsWith(".Database")) {
+                db = field.name
+            }
+        }
+        if db == "" {
+            return "`${def.name}` has no `sql.Database` field to run the transaction on"
+        }
+        let func = program.funcs[f]
+        if program.result < 0 or program.types.adtOf(func.ret) != program.result {
+            return "a transaction's method returns a `Result`, which says whether to commit"
+        }
+        let parts = program.types.argsOf(func.ret)
+        if parts.count != 2 or program.types.show(parts[1], program.names()) != "any Error" {
+            return "a transaction's method returns `Result<T>`, whose errors include the database's"
+        }
+        let u = builtinOn(ON_FUNC, f, 0, "Transactional") ?? return "no annotation"
+        let ann = program.annotationDefs[u.ann]
+        var propagation = "Propagation.Required"
+        var readOnly = "false"
+        let p = ann.position("propagation")
+        if p >= 0 and p < u.args.count {
+            let at = argExprs[u.args[p]]
+            if at != null {
+                propagation = at.tree.textOf(at.node).trim()
+            }
+        }
+        let r = ann.position("readOnly")
+        if r >= 0 and r < u.args.count {
+            let at = argExprs[u.args[r]]
+            if at != null {
+                readOnly = at.tree.textOf(at.node).trim()
+            }
+        }
+        if propagation.endsWith("RequiresNew") {
+            return "`RequiresNew` needs a connection of its own, which this driver does not have yet; use `Nested`"
+        }
+        let ret = program.types.show(func.ret, program.names())
+        var params: List<String> = []
+        var args: List<String> = []
+        for q in func.params {
+            params.add("${q.name}: ${program.types.show(q.ty, program.names())}")
+            args.add(q.name)
+        }
+        // The body keeps its function under a name of its own.
+        let inner = "__tx_$name"
+        let m = members[id][name] ?? return "not a member"
+        var all = members[id]
+        all.remove(name)
+        all[inner] = m
+        members[id] = all
+        var vis = memberVis[id] ?? [:]
+        vis[inner] = Vis.Private
+        memberVis[id] = vis
+        let spot = funcSpots[f]
+        let file = if spot != null then spot.file else 0
+        self.addMember(id, file, name, "fun $name(${params.join(", ")}): $ret {\n    return $db.run($propagation, $readOnly) { $inner(${args.join(", ")}) }\n}\n", false)
+        return ""
+    }
+}

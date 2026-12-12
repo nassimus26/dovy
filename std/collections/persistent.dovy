@@ -13,12 +13,20 @@
 // that hold them.
 
 // A tree node of a `PersistentList`: inner nodes have `kids`, leaves have
-// up to 32 `items`.
-shared class VectorNode<T>(internal kids: List<VectorNode<T>>, internal items: List<T>)
+// up to 32 `items`. An inner node is regular when `sizes` is empty: every
+// child but the last is full, so a child is found from the index's bits.
+// A relaxed node, made by concatenating and splitting, has `sizes`, the
+// number of elements up to and including each child, searched instead.
+// A regular node has only regular nodes under it.
+shared class VectorNode<T>(internal kids: List<VectorNode<T>>, internal items: List<T>, internal sizes: List<Int> = [])
 
-/// A list as a 32-way tree of its elements with the last up to 32 kept
-/// apart, so that adding at the end is O(1) amortized and reading,
-/// changing and removing at the end are O(log32 n).
+/// A list as a relaxed radix-balanced tree of its elements, 32 to a node,
+/// with the last up to 32 kept apart (Bagwell and Rompf's RRB vector), so
+/// that adding at the end is O(1) amortized; reading, changing and
+/// removing at the end are O(log32 n); and `concat`, `take`, `drop` and
+/// `slice` are O(log n), sharing all the nodes they do not cut through.
+/// A list that was never concatenated or split is a plain radix tree and
+/// finds an element from the bits of its index.
 pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? = null, tail: List<T> = []) : MutableIndexed<T>, Buildable<T> {
     /// Adds `element` as `add` does: the `Buildable` member that
     /// `collect(into = ...)` calls.
@@ -56,11 +64,14 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         }
         var node = root ?? fail("a persistent list lost its tree")
         var level = shift
+        var i = index
         while level > 0 {
-            node = node.kids[(index >> level) & 31]
+            let slot = slotFor(node, level, i)
+            i -= before(node, level, slot)
+            node = node.kids[slot]
             level -= 5
         }
-        return node.items[index & 31]
+        return node.items[i]
     }
 
     /// `list[index] = element`: a new version sharing all but one path.
@@ -88,18 +99,7 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
             size += 1
             return
         }
-        let leaf = VectorNode<T>([], tail)
-        let r = root
-        if r == null {
-            root = VectorNode([leaf], [])
-            shift = 5
-        } else if (size >> 5) > (1 << shift) {
-            // The tree is full: a new root above it.
-            root = VectorNode([r, pathTo(shift, leaf)], [])
-            shift += 5
-        } else {
-            root = pushLeaf(r, shift, leaf)
-        }
+        pushTail()
         tail = [element]
         size += 1
     }
@@ -117,7 +117,8 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
             return null
         }
         let removed = get(size - 1)
-        if tail.count > 1 or size == 1 {
+        let r = root
+        if tail.count > 1 or r == null {
             var t = tail
             tail = []
             t.removeLast()
@@ -130,20 +131,89 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
             return removed
         }
         // The tail empties: the last leaf of the tree becomes the tail.
-        let r = root ?? fail("a persistent list lost its tree")
-        let newTail = leafFor(size - 2)
-        var newRoot = popLeaf(r, shift, size - 2)
-        var newShift = shift
-        let nr = newRoot
-        if nr != null and newShift > 5 and nr.kids.count == 1 {
-            newRoot = nr.kids[0]
-            newShift -= 5
-        }
-        root = newRoot
-        shift = newShift
-        tail = newTail
+        let (rest, leaf) = popLeaf(r, shift)
+        root = rest
+        tail = leaf
         size -= 1
+        collapse()
         return removed
+    }
+
+    /// This list followed by `other`, in O(log n): the nodes of both are
+    /// shared, and only those along the seam are made again.
+    pub fun concat(other: PersistentList<T>): PersistentList<T> {
+        if other.size == 0 {
+            return self
+        }
+        if size == 0 {
+            return other
+        }
+        var left = self
+        if left.tail.count > 0 {
+            left.pushTail()
+        }
+        let lr = left.root ?? fail("a persistent list lost its tree")
+        let rr = other.root
+        if rr == null {
+            return PersistentList(size + other.size, left.shift, lr, other.tail)
+        }
+        let top = if left.shift > other.shift { left.shift } else { other.shift }
+        let merged = merge(lr, left.shift, rr, other.shift)
+        var out = if merged.count == 1 {
+            PersistentList(size + other.size, top, merged[0], other.tail)
+        } else {
+            PersistentList(size + other.size, top + 5, relaxed(merged, top + 5), other.tail)
+        }
+        out.collapse()
+        return out
+    }
+
+    /// The first `n` elements (all of them when `n` is past the end), in
+    /// O(log n), sharing the nodes before the cut.
+    pub fun take(n: Int): PersistentList<T> {
+        if n >= size {
+            return self
+        }
+        if n <= 0 {
+            return PersistentList()
+        }
+        let offset = tailOffset()
+        if n > offset {
+            return PersistentList(n, shift, root, tail.take(n - offset))
+        }
+        let r = root ?? fail("a persistent list lost its tree")
+        var out = PersistentList<T>(n, shift, takeIn(r, shift, n), [])
+        // The tree's last leaf becomes the tail, which is never empty.
+        let (rest, leaf) = out.popLeaf(out.root ?? fail("a persistent list lost its tree"), out.shift)
+        out.root = rest
+        out.tail = leaf
+        out.collapse()
+        return out
+    }
+
+    /// The elements after the first `n` (none when `n` is past the end),
+    /// in O(log n), sharing the nodes after the cut.
+    pub fun drop(n: Int): PersistentList<T> {
+        if n <= 0 {
+            return self
+        }
+        if n >= size {
+            return PersistentList()
+        }
+        let offset = tailOffset()
+        if n >= offset {
+            return PersistentList(size - n, 5, null, tail.drop(n - offset))
+        }
+        let r = root ?? fail("a persistent list lost its tree")
+        var out = PersistentList<T>(size - n, shift, dropIn(r, shift, n), tail)
+        out.collapse()
+        return out
+    }
+
+    /// The elements from `from` up to, not including, `to`, in O(log n).
+    pub fun slice(from: Int, to: Int): PersistentList<T> {
+        require(from >= 0 and from <= to and to <= size, "slice $from..<$to is out of range for a list of $size")
+        return take(to).drop(from)
     }
 
     /// Removes every element.
@@ -158,9 +228,11 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
     pub fun toList(): List<T> {
         var out: List<T> = []
         out.reserve(size)
-        for i in 0..<size {
-            out.add(get(i))
+        let r = root
+        if r != null {
+            leaves(r, shift, &out)
         }
+        out.addAll(tail)
         return out
     }
 
@@ -170,29 +242,84 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
     /// `[1, 2, 3]`.
     pub fun show(): String = toList().show()
 
-    fun tailOffset(): Int = if size < 32 { 0 } else { ((size - 1) >> 5) << 5 }
+    fun tailOffset(): Int = size - tail.count
 
-    // The leaf holding the element at `index`, which is in the tree.
-    fun leafFor(index: Int): List<T> {
-        var node = root ?? fail("a persistent list lost its tree")
-        var level = shift
-        while level > 0 {
-            node = node.kids[(index >> level) & 31]
-            level -= 5
+    // The child of `node`, at `level`, holding the element `i` of its own.
+    fun slotFor(node: VectorNode<T>, level: Int, i: Int): Int {
+        if node.sizes.count == 0 {
+            return (i >> level) & 31
         }
-        return node.items
+        // Start from where a full tree would have it: the sizes are at
+        // least that far along.
+        var slot = (i >> level) & 31
+        if slot >= node.sizes.count {
+            slot = node.sizes.count - 1
+        }
+        while slot > 0 and node.sizes[slot - 1] > i {
+            slot -= 1
+        }
+        while node.sizes[slot] <= i {
+            slot += 1
+        }
+        return slot
+    }
+
+    // The elements before child `slot` of `node`, at `level`.
+    fun before(node: VectorNode<T>, level: Int, slot: Int): Int {
+        if slot == 0 {
+            return 0
+        }
+        if node.sizes.count == 0 {
+            return slot << level
+        }
+        return node.sizes[slot - 1]
+    }
+
+    // The number of elements under `node`, whose children are at
+    // `level - 5` (a leaf's level is 0).
+    fun countOf(node: VectorNode<T>, level: Int): Int {
+        if level == 0 {
+            return node.items.count
+        }
+        if node.sizes.count > 0 {
+            return node.sizes[node.sizes.count - 1]
+        }
+        let n = node.kids.count
+        return ((n - 1) << level) + countOf(node.kids[n - 1], level - 5)
+    }
+
+    // A node at `level` over `kids`: regular when every child but the
+    // last is full and the children are regular, relaxed otherwise.
+    fun relaxed(kids: List<VectorNode<T>>, level: Int): VectorNode<T> {
+        var regular = true
+        var sizes: List<Int> = []
+        sizes.reserve(kids.count)
+        var total = 0
+        for k in 0..<kids.count {
+            let kid = kids[k]
+            let c = countOf(kid, level - 5)
+            if k < kids.count - 1 and c != (1 << level) {
+                regular = false
+            }
+            if level > 5 and kid.sizes.count > 0 {
+                regular = false
+            }
+            total += c
+            sizes.add(total)
+        }
+        return VectorNode(kids, [], if regular { [] } else { sizes })
     }
 
     fun setIn(node: VectorNode<T>, level: Int, index: Int, element: T): VectorNode<T> {
         if level == 0 {
             var items = node.items
-            items[index & 31] = element
+            items[index] = element
             return VectorNode([], items)
         }
-        let at = (index >> level) & 31
+        let slot = slotFor(node, level, index)
         var kids = node.kids
-        kids[at] = setIn(node.kids[at], level - 5, index, element)
-        return VectorNode(kids, [])
+        kids[slot] = setIn(node.kids[slot], level - 5, index - before(node, level, slot), element)
+        return VectorNode(kids, [], node.sizes)
     }
 
     // A chain of nodes from `level` down to `leaf`.
@@ -203,40 +330,171 @@ pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? 
         return VectorNode([pathTo(level - 5, leaf)], [])
     }
 
-    // `node` with `leaf` added as the leaf for the elements from
-    // `size - 32`, the old tail.
-    fun pushLeaf(node: VectorNode<T>, level: Int, leaf: VectorNode<T>): VectorNode<T> {
-        let at = ((size - 1) >> level) & 31
-        var kids = node.kids
-        if level == 5 {
-            kids.add(leaf)
-        } else if at < kids.count {
-            kids[at] = pushLeaf(kids[at], level - 5, leaf)
+    // The tail goes into the tree as its last leaf, and the tail empties.
+    mut fun pushTail() {
+        let leaf = VectorNode<T>([], tail)
+        let r = root
+        if r == null {
+            root = VectorNode([leaf], [])
+            shift = 5
         } else {
-            kids.add(pathTo(level - 5, leaf))
+            let pushed = appendLeaf(r, shift, leaf)
+            if pushed != null {
+                root = pushed
+            } else {
+                // The tree is full: a new root above it.
+                root = relaxed([r, pathTo(shift, leaf)], shift + 5)
+                shift += 5
+            }
         }
-        return VectorNode(kids, [])
+        tail = []
     }
 
-    // `node` without the leaf holding `index`, its last; null when that
-    // leaves it empty.
-    fun popLeaf(node: VectorNode<T>, level: Int, index: Int): VectorNode<T>? {
-        let at = (index >> level) & 31
+    // `node` with `leaf` added after its last element, or null when it has
+    // no room left.
+    fun appendLeaf(node: VectorNode<T>, level: Int, leaf: VectorNode<T>): VectorNode<T>? {
         var kids = node.kids
         if level > 5 {
-            let child = popLeaf(kids[at], level - 5, index)
-            if child == null {
-                kids.removeLast()
-            } else {
-                kids[at] = child
+            let into = appendLeaf(kids[kids.count - 1], level - 5, leaf)
+            if into != null {
+                kids[kids.count - 1] = into
+                return grown(node, kids, level, leaf.items.count)
             }
-        } else {
-            kids.removeLast()
         }
-        if kids.isEmpty {
+        if kids.count >= 32 {
             return null
         }
-        return VectorNode(kids, [])
+        let added = pathTo(level - 5, leaf)
+        let wasFull = countOf(kids[kids.count - 1], level - 5) == (1 << level)
+        kids.add(added)
+        if node.sizes.count == 0 and wasFull {
+            return VectorNode(kids, [])
+        }
+        return relaxed(kids, level)
+    }
+
+    // `node` with its children replaced by `kids`, `added` elements more
+    // at the end.
+    fun grown(node: VectorNode<T>, kids: List<VectorNode<T>>, level: Int, added: Int): VectorNode<T> {
+        if node.sizes.count == 0 {
+            if kids[kids.count - 1].sizes.count > 0 {
+                // A regular node has only regular nodes under it.
+                return relaxed(kids, level)
+            }
+            return VectorNode(kids, [])
+        }
+        var sizes = node.sizes
+        sizes[sizes.count - 1] = sizes[sizes.count - 1] + added
+        return VectorNode(kids, [], sizes)
+    }
+
+    // `node` without its last leaf, null when that empties it, and the
+    // leaf's elements.
+    fun popLeaf(node: VectorNode<T>, level: Int): (VectorNode<T>?, List<T>) {
+        var kids = node.kids
+        let lastKid = kids[kids.count - 1]
+        var leaf: List<T> = []
+        if level == 5 {
+            leaf = lastKid.items
+            kids.removeLast()
+        } else {
+            let (rest, items) = popLeaf(lastKid, level - 5)
+            leaf = items
+            if rest == null {
+                kids.removeLast()
+            } else {
+                kids[kids.count - 1] = rest
+            }
+        }
+        if kids.isEmpty {
+            return (null, leaf)
+        }
+        if node.sizes.count == 0 {
+            return (VectorNode(kids, []), leaf)
+        }
+        return (relaxed(kids, level), leaf)
+    }
+
+    // A root with one child is replaced by the child; an empty tree goes.
+    mut fun collapse() {
+        while true {
+            let r = root ?? return
+            if shift > 5 and r.kids.count == 1 {
+                root = r.kids[0]
+                shift -= 5
+            } else {
+                return
+            }
+        }
+    }
+
+    // The nodes at the higher of the two levels holding the elements of
+    // `l` then those of `r`: one node, or two when they do not fit in one.
+    // Only the nodes along the seam are made again, and the two leaves
+    // that meet are joined when they fit in one.
+    fun merge(l: VectorNode<T>, lh: Int, r: VectorNode<T>, rh: Int): List<VectorNode<T>> {
+        if lh == 0 and rh == 0 {
+            if l.items.count + r.items.count <= 32 {
+                var items = l.items
+                items.addAll(r.items)
+                return [VectorNode([], items)]
+            }
+            return [l, r]
+        }
+        var kids: List<VectorNode<T>> = []
+        let level = if lh > rh { lh } else { rh }
+        if lh > rh {
+            kids.addAll(l.kids.take(l.kids.count - 1))
+            kids.addAll(merge(l.kids[l.kids.count - 1], lh - 5, r, rh))
+        } else if lh < rh {
+            kids.addAll(merge(l, lh, r.kids[0], rh - 5))
+            kids.addAll(r.kids.drop(1))
+        } else {
+            kids.addAll(l.kids.take(l.kids.count - 1))
+            kids.addAll(merge(l.kids[l.kids.count - 1], lh - 5, r.kids[0], rh - 5))
+            kids.addAll(r.kids.drop(1))
+        }
+        if kids.count <= 32 {
+            return [relaxed(kids, level)]
+        }
+        return [relaxed(kids.take(32), level), relaxed(kids.drop(32), level)]
+    }
+
+    // The first `n` elements under `node`, at `level`; `n` is at least 1.
+    fun takeIn(node: VectorNode<T>, level: Int, n: Int): VectorNode<T> {
+        if level == 0 {
+            return VectorNode([], node.items.take(n))
+        }
+        let slot = slotFor(node, level, n - 1)
+        var kids = node.kids.take(slot + 1)
+        kids[slot] = takeIn(node.kids[slot], level - 5, n - before(node, level, slot))
+        if node.sizes.count == 0 {
+            return VectorNode(kids, [])
+        }
+        return relaxed(kids, level)
+    }
+
+    // The elements under `node`, at `level`, after the first `n`, which
+    // is less than its count.
+    fun dropIn(node: VectorNode<T>, level: Int, n: Int): VectorNode<T> {
+        if level == 0 {
+            return VectorNode([], node.items.drop(n))
+        }
+        let slot = slotFor(node, level, n)
+        var kids: List<VectorNode<T>> = [dropIn(node.kids[slot], level - 5, n - before(node, level, slot))]
+        kids.addAll(node.kids.drop(slot + 1))
+        return relaxed(kids, level)
+    }
+
+    // Adds the elements under `node` to `out`, in order.
+    fun leaves(node: VectorNode<T>, level: Int, out: inout List<T>) {
+        if level == 0 {
+            out.addAll(node.items)
+            return
+        }
+        for k in node.kids {
+            leaves(k, level - 5, &out)
+        }
     }
 }
 

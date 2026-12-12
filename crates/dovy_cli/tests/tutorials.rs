@@ -503,6 +503,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
       <a href="../docs/index.html"{doc}>Documentation</a>
       <a href="../tutorials/index.html"{tut}>Tutorials</a>
       <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
     </div>
@@ -630,6 +631,7 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
         "Start here",
         &[
             "01-getting-started",
+            "24-tools-and-plugins",
             "20-cross-platform",
             "08-language-guide",
             "06-the-dovy-command",
