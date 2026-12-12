@@ -996,7 +996,10 @@ impl Writer<'_> {
                 "shard" if rest.len() <= 1 => (SHARDED, "gather"),
                 "replicate" if rest.is_empty() => (PER_DEVICE, "summed"),
                 _ => {
-                    return Err((at, format!("`{recv_text}.{name}()` is not differentiated (shard and replicate are)")));
+                    return Err((
+                        at,
+                        format!("`{recv_text}.{name}()` is not differentiated (shard and replicate are)"),
+                    ));
                 }
             };
             let r = self.mesh_temp(format!("{recv_text}.{name}({}{extra}).must()", t.text()), kind, at)?;
