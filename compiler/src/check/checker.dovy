@@ -9,7 +9,7 @@
 // so that the bodies that are ported can be compared with the Rust ones.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, TypeTable, TypeNames, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL}
+import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
@@ -122,7 +122,7 @@ pub class Checker(pub cx: Collected) {
             var kept: List<Extension> = []
             for e in ordered {
                 let def = program.funcs[e.func]
-                if def.kind != FuncKind.Extension {
+                if def.kind != FuncKind.Extension and def.kind != FuncKind.Getter {
                     kept.add(e)
                     continue
                 }
@@ -665,6 +665,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // Calling `next()` on the iterator a `for` made, which nothing else
     // holds: a trait object's `mut fun` is allowed there.
     internal var ownIterator: Bool = false
+    // The right operand's type, picking among an operator trait's
+    // implementations.
+    internal var operatorRhs: Type? = null
     // `m[k] = v` as `m.update(k) { old -> v }`: the node of `v` and the
     // text of `m[k]`, then, inside, the text and the lambda's parameter.
     internal var updateRhs: Int = -1
@@ -1316,9 +1319,26 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             notPorted("the assignment `${tree.textOf(op)}`")
             return null
         }
-        if bin >= 0 and operatorTrait(bin) != null and operatorImplFor(bin, targetTy) {
-            notPorted("a compound assignment through an operator trait")
-            return null
+        // `a += b` with an operator trait is `a = a.add(b)`, the target
+        // read once more: a local, so reading it again is free of effects.
+        let o = if bin >= 0 then self.operatorImpl(bin, targetTy) else null
+        if o != null {
+            let te = body.exprs[target]
+            if te.kind != E_LOCAL {
+                self.notYet(tree.starts[op], "`${tree.textOf(op)}` on a field or element with an operator trait")
+                return null
+            }
+            let local = te.a
+            let value = expr(rhs, want(o.rhs))
+            if not ok {
+                return null
+            }
+            let read = alloc(E_LOCAL, targetTy, te.start, te.end)
+            read.a = local
+            let readId = body.exprs.count - 1
+            let call = self.operatorCall(o, readId, value, tree.starts[op], tree.ends[op])
+            coerce(call, targetTy)
+            return Stmt(S_ASSIGN, target, call, -1)
         }
         let value = expr(rhs, want(targetTy))
         if not ok {
@@ -2210,7 +2230,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if t == NEVER {
                 return e
             }
-            return notPorted("`-` through an operator trait")
+            let o = self.traitOperator(self.preludeTrait("Neg"), "neg", t)
+            if o != null {
+                return self.operatorCall(o, e, -1, tree.starts[node], tree.ends[node])
+            }
+            errorAt(node, "`-` is not defined for `${show(t)}`")
+            return errorAtNode(node)
         }
         if opk == Kind.TILDE {
             let e = expr(operand, expect.asHint)
@@ -2221,7 +2246,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 u.a = e
                 return body.exprs.count - 1
             }
-            return notPorted("`~` through an operator trait")
+            let o = self.traitOperator(self.preludeTrait("BitNot"), "bitNot", t)
+            if o != null {
+                return self.operatorCall(o, e, -1, tree.starts[node], tree.ends[node])
+            }
+            errorAt(node, "`~` is defined for integers, not for `${show(t)}`")
+            return errorAtNode(node)
         }
         return errorAtNode(node)
     }
@@ -2403,8 +2433,32 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var r = -1
         if operatorTrait(kind) != null and not isNumberLiteral(lhs) {
             l = expr(lhs, ex.asHint)
-            if operatorImplFor(kind, ty(l)) {
-                return notPorted("an operator through its trait")
+            let choices = self.operatorChoices(kind, ty(l))
+            if choices.count > 1 {
+                // The right operand picks the implementation: a number
+                // literal takes the one number type offered.
+                var numeric: List<Type> = []
+                for c in choices {
+                    if c.isNumeric {
+                        numeric.add(c)
+                    }
+                }
+                r = if numeric.count == 1 and isNumberLiteral(rhs) then expr(rhs, want(numeric[0])) else expr(rhs, hintOf(ty(l)))
+                operatorRhs = ty(r)
+                let o = self.operatorImpl(kind, ty(l))
+                if o != null {
+                    return self.operatorCall(o, l, r, tree.starts[node], tree.ends[node])
+                }
+                operatorRhs = null
+                if ty(r).kind != TypeKind.Error {
+                    error(tree.starts[node], "`${tree.textOf(op)}` cannot combine `${show(ty(l))}` and `${show(ty(r))}`")
+                }
+                return errorAtNode(node)
+            }
+            let o = self.operatorImpl(kind, ty(l))
+            if o != null {
+                r = expr(rhs, want(o.rhs))
+                return self.operatorCall(o, l, r, tree.starts[node], tree.ends[node])
             }
             r = expr(rhs, hintOf(ty(l)))
         } else {
@@ -3804,21 +3858,33 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let inf = Infer(fd.generics)
         inf.unify(types, fd.recv, actual)
         let w = inf.apply(types, fd.recv)
+        // `fun T.report<T: Shape>()` applies only where the bounds hold.
+        var solved: List<Bind> = []
         var i = 0
         while i < fd.generics.count {
-            let s = inf.sols[i]
-            if s != null and program.params[fd.generics[i]].bounds.count > 0 {
-                notPorted("an extension with bounds")
-                return null
+            let sol = inf.sols[i]
+            if sol != null {
+                solved.add(Bind(fd.generics[i], sol))
             }
             i += 1
+        }
+        for b in solved {
+            for bound in program.params[b.param].bounds {
+                var args: List<Type> = []
+                for a in bound.args {
+                    args.add(types.subst(a, solved))
+                }
+                if not self.implements(b.ty, TraitRef(bound.id, args)) {
+                    return null
+                }
+            }
         }
         if w == actual or liftable(actual, w) {
             return w
         }
-        if types.dynOf(w) != null {
-            notPorted("an extension of a trait type")
-            return null
+        let d = types.dynOf(w)
+        if d != null and self.implements(actual, d) {
+            return w
         }
         return null
     }
@@ -3870,7 +3936,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             found = kept
             if found.count > 1 {
-                error(nameAt, "more than one extension `$name` applies")
+                var shown: List<String> = []
+                for f in found {
+                    shown.add(extShown(f))
+                }
+                error(nameAt, "more than one extension `$name` applies to ${articled(show(actual))}: ${shown.join(", ")}")
             }
             if found.count == 0 {
                 return -1
@@ -3882,6 +3952,26 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             coerce(recv, w)
         }
         return f
+    }
+
+    // An extension as declared: `T.report` with `T: Shape`.
+    internal fun extShown(f: Int): String {
+        let def = program.funcs[f]
+        var bounds: List<String> = []
+        for p in def.generics {
+            let param = program.params[p]
+            var bs: List<String> = []
+            for b in param.bounds {
+                bs.add(self.showTrait(b))
+            }
+            if bs.count > 0 {
+                bounds.add("${param.name}: ${bs.join(" + ")}")
+            }
+        }
+        if bounds.count == 0 {
+            return "`${def.name}`"
+        }
+        return "`${def.name}` where `${bounds.join(", ")}`"
     }
 
     // Whether extensions of `name` exist and none applies to `recv`,
@@ -3918,6 +4008,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if noExtensionApplies(recv, name, nameAt) {
+            return errorExpr(start, end)
+        }
+        let opk = operatorOfMethod(name)
+        if opk >= 0 and self.operatorChoices(opk, rt).count > 1 {
+            error(nameAt, "`$name` has several implementations here, one for each right operand")
             return errorExpr(start, end)
         }
         let f = extensionFor(recv, name, nameAt)
