@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Map literals, as `map_lit` of crates/dovy_hir/src/check.rs checks them:
+// `[k: v, ...]` becomes a new `Map` filled by `set`.
+
+import syntax.{Kind}
+import types.{Type, TypeKind, UNIT, NEVER}
+import hir.{MEMBER_METHOD, MEMBER_STATIC}
+
+extend BodyCk {
+    internal fun mapLit(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let map = preludeAdt("Map")
+        if map < 0 {
+            notYet(start, "a map")
+            return errorExpr(start, end)
+        }
+        var keys: List<Int> = []
+        var values: List<Int> = []
+        for e in tree.nodes(node) {
+            if tree.kinds[e] != Kind.MAP_ENTRY {
+                continue
+            }
+            let parts = tree.nodes(e)
+            if parts.count == 0 {
+                continue
+            }
+            keys.add(parts[0])
+            values.add(if parts.count > 1 then parts[1] else -1)
+        }
+        var kt: Type? = null
+        var vt: Type? = null
+        let h0 = expect.hint
+        if h0 != null {
+            let h = types.inner(h0) ?? h0
+            let a = types.adtOf(h)
+            if a >= 0 and a != map and a != preludeAdt("List") and a != preludeAdt("Array") {
+                let of = ck.cx.member(a, "of")
+                if of != null and of.kind == MEMBER_STATIC {
+                    return notPorted("a collection built from a literal")
+                }
+            }
+            if a >= 0 and a == map {
+                let args = types.argsOf(h)
+                kt = args[0]
+                vt = args[1]
+            }
+        }
+        var ks: List<Int> = []
+        var vs: List<Int> = []
+        var k0 = kt
+        var v0 = vt
+        if k0 == null or v0 == null {
+            if keys.count == 0 {
+                error(start, "cannot tell what this empty map holds")
+                return errorExpr(start, end)
+            }
+            let k = expr(keys[0], INFER)
+            let v = if values[0] >= 0 then expr(values[0], INFER) else errorExpr(start, end)
+            ks.add(k)
+            vs.add(v)
+            k0 = ty(k)
+            v0 = ty(v)
+        }
+        let kty = k0 ?? return errorExpr(start, end)
+        let vty = v0 ?? return errorExpr(start, end)
+        var i = ks.count
+        while i < keys.count {
+            ks.add(expr(keys[i], want(kty)))
+            vs.add(if values[i] >= 0 then expr(values[i], want(vty)) else errorExpr(start, end))
+            i += 1
+        }
+        let t = types.app(map, [kty, vty])
+        self.checkBounds("Map", program.adts[map].generics, [kty, vty], start)
+        let ctor = program.adts[map].ctor
+        let set = ck.cx.member(map, "set")
+        if set == null or set.kind != MEMBER_METHOD {
+            return errorExpr(start, end)
+        }
+        var defaults: List<Int> = []
+        var p = 0
+        while p < program.funcs[ctor].params.count {
+            defaults.add(p)
+            p += 1
+        }
+        let make = alloc(E_CALL, t, start, end)
+        make.a = ctor
+        make.more = defaults
+        make.tys = [kty, vty]
+        let makeId = body.exprs.count - 1
+        let tmp = temp(t)
+        var stmts: List<Stmt> = [Stmt(S_LET, tmp, makeId, -1)]
+        i = 0
+        while i < ks.count {
+            let recv = localExpr(tmp, start, end)
+            let call = alloc(E_CALL, UNIT, start, end)
+            call.a = set.id
+            call.b = recv
+            call.items = [ks[i], vs[i]]
+            call.places = [0, 1]
+            call.tys = [kty, vty]
+            stmts.add(exprStmt(body.exprs.count - 1))
+            i += 1
+        }
+        let tail = localExpr(tmp, start, end)
+        let e = alloc(E_BLOCK, t, start, end)
+        e.stmts = stmts
+        e.a = tail
+        return body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // The receiver of `base?.access`: a temporary holding `base` once it
+    // is known not to be null; -1 when `base` cannot be null (reported).
+    internal fun safeRecv(base: Int): Int {
+        let bt = ty(base)
+        let inner = types.inner(bt)
+        if inner == null {
+            if bt.kind != TypeKind.Error {
+                error(body.exprs[base].start, "`?.` is for values that may be null, and ${articled(show(bt))} never is")
+            }
+            return -1
+        }
+        let tmp = temp(inner)
+        return localExpr(tmp, body.exprs[base].start, body.exprs[base].end)
+    }
+
+    // `base?.access` once `access` is checked on the receiver `recv`.
+    internal fun safeFinish(base: Int, recv: Int, access: Int, start: Int, end: Int): Int {
+        let at = ty(access)
+        if at.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let t = if at == UNIT or at == NEVER then UNIT else if at.kind == TypeKind.Nullable then at else types.nullable(at)
+        let e = alloc(E_SAFE_ACCESS, t, start, end)
+        e.a = base
+        e.b = body.exprs[recv].a
+        e.c = access
+        return body.exprs.count - 1
+    }
+}

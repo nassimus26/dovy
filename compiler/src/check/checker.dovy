@@ -1431,6 +1431,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.TUPLE_EXPR {
             return self.tupleLit(node, expect)
         }
+        if k == Kind.MAP_EXPR {
+            return self.mapLit(node, expect)
+        }
         if k == Kind.BREAK_EXPR or k == Kind.CONTINUE_EXPR {
             if tree.child(node, Kind.NAME_REF) >= 0 {
                 return notPorted("a labelled `break` or `continue`")
@@ -1889,7 +1892,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if got == NULL and w.kind != TypeKind.Error {
-            error(body.exprs[e].start, "`null` is not a `${show(w)}`")
+            error(body.exprs[e].start, "`null` is not ${articled(show(w))}")
             return
         }
         if not fits(got, w) {
@@ -2646,7 +2649,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 expr(rhs, INFER)
                 return value
             }
-            error(body.exprs[value].start, "`??` needs a value that may be null on its left, and a `${show(vt)}` never is")
+            error(body.exprs[value].start, "`??` needs a value that may be null on its left, and ${articled(show(vt))} never is")
             expr(rhs, INFER)
             return errorAtNode(node)
         }
@@ -2720,7 +2723,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorAtNode(node)
             }
             if not retNullable and r.kind != TypeKind.Error {
-                errorAt(node, "`?` returns null, and this function returns a `${show(r)}`")
+                errorAt(node, "`?` returns null, and this function returns ${articled(show(r))}")
                 return errorAtNode(node)
             }
             t = vi
@@ -2733,7 +2736,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 } else if f.kind == TypeKind.Dyn {
                     return notPorted("`?` turning an error into a trait type")
                 } else {
-                    errorAt(node, "`?` returns the error, a `${show(e)}`, and this function's errors are `${show(f)}`")
+                    errorAt(node, "`?` returns the error, ${articled(show(e))}, and this function's errors are `${show(f)}`")
                     return errorAtNode(node)
                 }
             } else if retNullable {
@@ -2742,11 +2745,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             } else if r.kind == TypeKind.Error {
                 t = va[0]
             } else {
-                errorAt(node, "`?` returns the error, and this function returns a `${show(r)}`")
+                errorAt(node, "`?` returns the error, and this function returns ${articled(show(r))}")
                 return errorAtNode(node)
             }
         } else {
-            errorAt(node, "`?` needs a value that may be null or a `Result`, and a `${show(vt)}` is neither")
+            errorAt(node, "`?` needs a value that may be null or a `Result`, and ${articled(show(vt))} is neither")
             return errorAtNode(node)
         }
         let e = mk(E_TRY, t, node)
@@ -3480,7 +3483,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         extraArg = extra
         explicitTargs = targs
         if safe {
-            return notPorted("`?.`")
+            let r = self.safeRecv(recv)
+            if r < 0 {
+                return errorExpr(start, end)
+            }
+            let access = methodOf(r, name, nameAt, args, start, end, INFER)
+            return self.safeFinish(recv, r, access, start, end)
         }
         return methodOf(recv, name, nameAt, args, start, end, expect)
     }
@@ -3643,7 +3651,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if inner != null and extensionsFor(inner, name).count > 0 {
             return false
         }
-        error(nameAt, "no extension `$name` applies to a `${show(actual)}`")
+        error(nameAt, "no extension `$name` applies to ${articled(show(actual))}")
         return true
     }
 
@@ -3742,10 +3750,17 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if rt.kind == TypeKind.Nullable {
-            error(nameAt, "this may be null")
+            maybeNull(recv, rt, nameAt)
             return errorExpr(start, end)
         }
         return notPorted("the method `$name` of `${show(rt)}`")
+    }
+
+    // Report a member used on a value that may be null.
+    internal fun maybeNull(e: Int, t: Type, at: Int) {
+        let x = body.exprs[e]
+        let what = if x.kind == E_LOCAL then "`${body.locals[x.a].name}`" else "this"
+        error(at, "$what may be null (its type is `${show(t)}`)")
     }
 
     // The error for a `mut fun` called on `recv`, which cannot change.
@@ -3805,7 +3820,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let b = expr(base, INFER)
         if safe {
-            return notPorted("`?.`")
+            let r = self.safeRecv(b)
+            if r < 0 {
+                return errorExpr(start, end)
+            }
+            let access = memberOf(r, name, nameAt, start, end)
+            return self.safeFinish(b, r, access, start, end)
         }
         return memberOf(b, name, nameAt, start, end)
     }
@@ -3880,7 +3900,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if bt.kind == TypeKind.Nullable {
-            error(nameAt, "this may be null")
+            maybeNull(base, bt, nameAt)
             return errorExpr(start, end)
         }
         return notPorted("the member `$name` of `${show(bt)}`")
