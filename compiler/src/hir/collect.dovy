@@ -36,6 +36,10 @@ class Names {
 // Where a type, or a trait, is written.
 value AdtSyntax(id: Int, file: Int, tree: Tree, node: Int)
 
+// `extend f64 : Mul<V, V>`: where it is written, the type it extends and
+// its own type parameters.
+value BuiltinExtend(file: Int, tree: Tree, node: Int, recv: Type, own: List<Int>)
+
 // The default of a type parameter, until something needs it: where it is
 // written and the type parameters it may name.
 class PendingDefault(internal file: Int, internal tree: Tree, internal node: Int, internal var scope: List<Int>)
@@ -74,6 +78,10 @@ internal class Collector(internal files: List<Tree>) {
     var syntax: List<AdtSyntax> = []
     // The traits in the order they are declared.
     var traitSyntax: List<AdtSyntax> = []
+    // The `extend Type : Trait` blocks, of declared types and of
+    // built-in ones, handled once every type has its members.
+    var traitExtends: List<AdtSyntax> = []
+    var builtinExtends: List<BuiltinExtend> = []
     // For a class with a superclass: the entry of its parent list, and
     // the superclass.
     var superNodes: Map<Int, Int> = [:]
@@ -676,6 +684,24 @@ internal class Collector(internal files: List<Tree>) {
         let recv = self.resolveType(file, tree, written, -1)
         if tree.child(decl, Kind.PARENTS) >= 0 {
             scope = outer
+            let adt = program.types.adtOf(recv)
+            if adt >= 0 {
+                // `extend<T> Box<T> : Show`: the type's own parameters,
+                // in order.
+                let args = program.types.argsOf(recv)
+                let generics = program.adts[adt].generics
+                var same = args.count == generics.count and own.count == generics.count
+                var i = 0
+                while same and i < own.count {
+                    same = args[i] == paramType(own[i]) and program.params[own[i]].name == program.params[generics[i]].name
+                    i += 1
+                }
+                if same {
+                    traitExtends.add(AdtSyntax(adt, file, tree, decl))
+                }
+            } else if recv.kind != TypeKind.Error {
+                builtinExtends.add(BuiltinExtend(file, tree, decl, recv, own))
+            }
             return
         }
         let shown = program.types.show(recv, program.names())
@@ -702,6 +728,153 @@ internal class Collector(internal files: List<Tree>) {
                 }
                 scope = inside
             }
+        }
+        scope = outer
+    }
+
+    // `extend Type : Trait { ... }` on a declared type: its methods
+    // become members of the type, and each trait an implementation of it.
+    fun extendWithTraits(written: AdtSyntax) {
+        let id = written.id
+        let file = written.file
+        let tree = written.tree
+        let def = program.adts[id]
+        scope = def.generics
+        var names: Map<String, Member> = [:]
+        let body = tree.child(written.node, Kind.BODY)
+        if body >= 0 {
+            for m in tree.nodes(body) {
+                let at = tree.child(m, Kind.NAME)
+                if tree.kinds[m] != Kind.FUN_DECL or at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                var mutates = false
+                var ok = true
+                let mods = tree.child(m, Kind.MODIFIERS)
+                var t = if mods >= 0 then tree.first(mods) else -1
+                while t >= 0 {
+                    let k = tree.kinds[t]
+                    if tree.isToken(t) and not isTrivia(k) and k != Kind.PUB_KW and k != Kind.INTERNAL_KW {
+                        if k == Kind.MUT_KW and def.kind != AdtKind.Class {
+                            mutates = true
+                        } else {
+                            ok = false
+                        }
+                    }
+                    t = tree.next(t)
+                }
+                if not ok {
+                    continue
+                }
+                if names.containsKey(name) or members[id].containsKey(name) {
+                    problem(file, tree, at, "`$name` is declared twice in `${def.name}`")
+                    continue
+                }
+                let how = if mutates then FuncKind.MutMethod else FuncKind.Method
+                let func = funSignature(file, tree, m, "${def.name}.$name", how, id)
+                if func >= 0 {
+                    names[name] = Member(METHOD, func)
+                }
+                scope = def.generics
+            }
+        }
+        var impls: List<Impl> = []
+        let parents = tree.child(written.node, Kind.PARENTS)
+        for parent in tree.nodes(parents) {
+            let named = typeNode(tree, parent)
+            if tree.kinds[parent] != Kind.PARENT or named < 0 {
+                continue
+            }
+            let tr = self.traitRef(file, tree, named, id) ?? continue
+            var already = false
+            for i in def.impls {
+                already = already or i.traitRef.id == tr.id
+            }
+            for i in impls {
+                already = already or i.traitRef.id == tr.id
+            }
+            if already {
+                problem(file, tree, named, "`${def.name}` implements this trait already")
+                continue
+            }
+            var funcs: List<Int> = []
+            for member in program.traits[tr.id].members {
+                let mine = names[member.name]
+                if mine != null and mine.kind == METHOD and not member.getter {
+                    let f = program.funcs[mine.id]
+                    let theirs = program.funcs[member.func]
+                    if not f.known and theirs.known {
+                        f.ret = program.types.subst(theirs.ret, implBinds(selfOf(id), tr, member.func, mine.id))
+                        f.known = true
+                    }
+                    funcs.add(mine.id)
+                    continue
+                }
+                if not member.required and mine == null {
+                    names[member.name] = Member(if member.getter then GETTER else METHOD, member.func)
+                }
+                funcs.add(member.func)
+            }
+            impls.add(Impl(tr, funcs))
+        }
+        var all = members[id]
+        for name in names.keys {
+            all[name] = names[name] ?? continue
+        }
+        members[id] = all
+        for i in impls {
+            def.impls.add(i)
+        }
+        scope = []
+    }
+
+    // `extend f64 : Mul<V, V> { fun mul(v: V): V = ... }`: an operator
+    // trait for a built-in type. Its method is an extension of the type.
+    fun extendBuiltin(written: BuiltinExtend) {
+        let file = written.file
+        let tree = written.tree
+        let parents = tree.child(written.node, Kind.PARENTS)
+        if parents < 0 {
+            return
+        }
+        let outer = scope
+        scope = written.own
+        let shown = program.types.show(written.recv, program.names())
+        var methods: List<Int> = []
+        let body = tree.child(written.node, Kind.BODY)
+        if body >= 0 {
+            for m in tree.nodes(body) {
+                if tree.kinds[m] == Kind.FUN_DECL {
+                    methods.add(m)
+                }
+            }
+        }
+        for parent in tree.nodes(parents) {
+            let named = typeNode(tree, parent)
+            if tree.kinds[parent] != Kind.PARENT or named < 0 {
+                continue
+            }
+            let tr = self.traitRef(file, tree, named, -1) ?? continue
+            let t = program.traits[tr.id]
+            let found = prelude.items[t.name]
+            let isOperator = t.members.count == 1 and OPERATOR_METHODS.contains(t.members[0].name) and found != null and found.kind == TRAIT and found.id == tr.id
+            if not isOperator {
+                problem(file, tree, named, "`${t.name}` implemented for a built-in type is not compiled yet")
+                continue
+            }
+            let wanted = t.members[0].name
+            for m in methods {
+                let at = tree.child(m, Kind.NAME)
+                if at >= 0 and tree.textOf(at) == wanted {
+                    let func = funSignature(file, tree, m, "$shown.$wanted", FuncKind.Extension, -1)
+                    if func >= 0 {
+                        program.funcs[func].recv = written.recv
+                    }
+                    break
+                }
+            }
+            scope = written.own
         }
         scope = outer
     }
@@ -1671,6 +1844,12 @@ internal class Collector(internal files: List<Tree>) {
         parentsFirst()
         for adt in syntax {
             adtMembers(adt)
+        }
+        for e in traitExtends {
+            extendWithTraits(e)
+        }
+        for e in builtinExtends {
+            extendBuiltin(e)
         }
         parentParts()
         resolveDefaults()
