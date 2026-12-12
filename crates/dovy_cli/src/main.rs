@@ -223,6 +223,9 @@ enum Command {
     /// into it before checking.
     #[command(hide = true)]
     Expanded { file: PathBuf },
+    /// Print the bodies the checker makes for the functions of a file.
+    #[command(hide = true)]
+    Bodies { file: PathBuf },
     /// Write the files of a project with its dependencies into `out`, with
     /// the package and project of each (`layout.txt`) and what the first
     /// pass collects from them (`signatures.txt`), for the compiler
@@ -455,6 +458,14 @@ fn command(cli: Cli) -> ExitCode {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {
                 print!("{}", dovy_hir::expanded(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
+        Command::Bodies { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::bodies(&[dovy_syntax::parse(&text)]));
                 ExitCode::SUCCESS
             })
             .map_err(Failure::from)

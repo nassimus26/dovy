@@ -1,0 +1,4282 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The second pass: every function body is checked against the
+// declarations the first pass collected, giving each expression its type
+// and each name what it refers to. It follows check.rs of the compiler
+// written in Rust (crates/dovy_hir/src/check.rs), function by function;
+// a body that uses something not ported yet is left out and says what,
+// so that the bodies that are ported can be compared with the Rust ones.
+
+import syntax.{Tree, Kind}
+import types.{Type, TypeKind, TypeTable, TypeNames, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL}
+import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED}
+import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
+import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
+
+// Where a body stands: not started, being checked, or done.
+const NOT_STARTED: Int = 0
+const RUNNING: Int = 1
+const DONE: Int = 2
+
+// Whether a function's result is written, to be inferred from its body,
+// or being inferred.
+const RET_KNOWN: Int = 0
+const RET_INFER: Int = 1
+const RET_INFERRING: Int = 2
+
+// What the context wants from an expression.
+internal const X_INFER: Int = 0
+internal const X_HINT: Int = 1
+internal const X_TY: Int = 2
+internal const X_DISCARD: Int = 3
+
+internal value Expect(internal kind: Int, internal ty: Type) {
+    // The type wanted or preferred, or null.
+    internal get hint: Type? = if kind == X_HINT or kind == X_TY then ty else null
+
+    internal get asHint: Expect = if kind == X_HINT or kind == X_TY then Expect(X_HINT, ty) else INFER
+}
+
+internal const INFER: Expect = Expect(X_INFER, ERROR)
+internal const DISCARD: Expect = Expect(X_DISCARD, ERROR)
+
+internal fun want(t: Type): Expect = Expect(X_TY, t)
+
+internal fun hintOf(t: Type): Expect = Expect(X_HINT, t)
+
+// `t` can be used where `want` is expected.
+internal fun fits(t: Type, w: Type): Bool =
+    t == w or t.kind == TypeKind.Never or t.kind == TypeKind.Error or w.kind == TypeKind.Error
+
+const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
+
+// Something wrong in a body: its file, where it starts, and the message.
+pub value BodyError(pub file: Int, pub start: Int, pub message: String)
+
+// An extension function or property, under its short name.
+value Extension(func: Int, file: Int, isPublic: Bool, exported: Bool)
+
+// The bodies of a program, checked on demand.
+pub class Checker(pub cx: Collected) {
+    pub var program: Program = cx.program
+    pub var names: TypeNames = cx.program.names()
+    internal var checked: List<Int> = []
+    internal var retState: List<Int> = []
+    pub var bodies: Map<Int, Body> = [:]
+    // Why a body could not be checked by this compiler yet.
+    pub var unported: Map<Int, String> = [:]
+    pub var errors: List<BodyError> = []
+    internal var extensions: Map<String, List<Extension>> = [:]
+    // The generic functions that reflect on their type parameters, checked
+    // only in their expansions (chapter 13.5).
+    pub var reflective: Map<Int, Bool> = [:]
+
+    // Ready the state every body shares.
+    pub fun start() {
+        var i = 0
+        while i < program.funcs.count {
+            checked.add(NOT_STARTED)
+            retState.add(if program.funcs[i].known then RET_KNOWN else RET_INFER)
+            let f = program.funcs[i]
+            if f.kind == FuncKind.Extension or f.kind == FuncKind.Getter {
+                let src = cx.source(i)
+                if src.kind == SOURCE_FUN {
+                    let vis = visOf(src.tree, src.node)
+                    let pieces = f.name.split(".")
+                    let short = pieces[pieces.count - 1]
+                    var list = extensions[short] ?? []
+                    list.add(Extension(i, src.file, vis != Vis.Private, vis == Vis.Pub or vis == Vis.PubRead))
+                    extensions[short] = list
+                }
+            }
+            i += 1
+        }
+        findReflective()
+    }
+
+    // `detect` of reflect.rs: the generic functions that reflect on their
+    // type parameters, and those that pass their type parameters on to
+    // them.
+    internal fun findReflective() {
+        var candidates: List<Int> = []
+        var names: List<List<String>> = []
+        var f = 0
+        while f < program.funcs.count {
+            let src = cx.source(f)
+            if src.kind == SOURCE_FUN {
+                let list = src.tree.child(src.node, Kind.TYPE_PARAMS)
+                if list >= 0 {
+                    var own: List<String> = []
+                    for tp in src.tree.nodes(list) {
+                        if src.tree.kinds[tp] != Kind.TYPE_PARAM {
+                            continue
+                        }
+                        var size = false
+                        for b in src.tree.nodes(tp) {
+                            if src.tree.kinds[b] == Kind.BOUND {
+                                for t in src.tree.nodes(b) {
+                                    if src.tree.textOf(t) == "Int" {
+                                        size = true
+                                    }
+                                }
+                            }
+                        }
+                        let n = src.tree.child(tp, Kind.NAME)
+                        if not size and n >= 0 {
+                            own.add(src.tree.textOf(n))
+                        }
+                    }
+                    if own.count > 0 {
+                        candidates.add(f)
+                        names.add(own)
+                    }
+                }
+            }
+            f += 1
+        }
+        var i = 0
+        while i < candidates.count {
+            let src = cx.source(candidates[i])
+            if reflects(src.tree, src.node, names[i]) {
+                reflective[candidates[i]] = true
+            }
+            i += 1
+        }
+        while true {
+            var shorts: Map<String, Bool> = [:]
+            for g in reflective.keys {
+                let src = cx.source(g)
+                let pieces = program.funcs[g].name.split(".")
+                let side = if cx.isPrelude(src.file) then "p:" else "o:"
+                shorts[side + pieces[pieces.count - 1]] = true
+            }
+            let before = reflective.count
+            for c in candidates {
+                if reflective[c] == null and callsAny(cx.source(c), shorts) {
+                    reflective[c] = true
+                }
+            }
+            if reflective.count == before {
+                break
+            }
+        }
+        for g in reflective.keys {
+            let def = program.funcs[g]
+            let k = def.kind
+            let plain = def.owner >= 0 and program.adts[def.owner].generics.count == 0
+            let expandable = k == FuncKind.Free or ((k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Static) and plain)
+            if expandable and retState[g] == RET_INFER {
+                let src = cx.source(g)
+                error(src.file, src.tree.starts[src.node], "`${def.name}` reflects on its types, so its result type must be written")
+                retState[g] = RET_KNOWN
+                def.ret = ERROR
+            }
+            if not expandable {
+                unported[g] = "compile-time reflection outside a free function"
+            }
+        }
+    }
+
+    // `comptime for`, `comptime if`, or a type parameter used as a value.
+    internal fun reflects(tree: Tree, decl: Int, params: List<String>): Bool {
+        var at = decl + 1
+        while at < tree.afters[decl] {
+            if not tree.isToken(at) {
+                let k = tree.kinds[at]
+                if k == Kind.COMPTIME_EXPR {
+                    for c in tree.nodes(at) {
+                        if tree.kinds[c] == Kind.FOR_STMT or tree.kinds[c] == Kind.IF_EXPR {
+                            return true
+                        }
+                    }
+                } else if k == Kind.PATH_EXPR and params.contains(tree.textOf(at)) {
+                    return true
+                }
+            }
+            at += 1
+        }
+        return false
+    }
+
+    internal fun callsAny(src: FuncSource, shorts: Map<String, Bool>): Bool {
+        let tree = src.tree
+        let own = if cx.isPrelude(src.file) then "p:" else "o:"
+        var at = src.node + 1
+        while at < tree.afters[src.node] {
+            if not tree.isToken(at) {
+                if tree.kinds[at] == Kind.DYN_TYPE and shorts["p:__toDyn"] != null {
+                    return true
+                }
+                if tree.kinds[at] == Kind.CALL_EXPR {
+                    let callee = tree.firstNode(at)
+                    if callee >= 0 and tree.kinds[callee] == Kind.PATH_EXPR {
+                        let text = tree.textOf(callee)
+                        if shorts[own + text] != null or shorts["p:" + text] != null {
+                            return true
+                        }
+                    }
+                }
+            }
+            at += 1
+        }
+        return false
+    }
+
+    pub fun retKnown(f: Int): Bool = retState[f] == RET_KNOWN
+
+    pub fun error(file: Int, start: Int, message: String) {
+        errors.add(BodyError(file, start, message))
+    }
+
+    // Check the body of `f` now, if it has not been checked yet: called in
+    // order, and early when another body needs the result it infers.
+    pub fun ensure(f: Int) {
+        if checked[f] != NOT_STARTED {
+            return
+        }
+        checked[f] = RUNNING
+        if retState[f] == RET_INFER {
+            retState[f] = RET_INFERRING
+        }
+        let ck = BodyCk(self, f)
+        let body = ck.run()
+        retState[f] = RET_KNOWN
+        checked[f] = DONE
+        if ck.unported != "" and unported[f] == null {
+            unported[f] = ck.unported
+        }
+        if body != null {
+            bodies[f] = body
+        }
+    }
+
+    // The result type of `f`, inferring it from its body when it is not
+    // written; null when it depends on itself.
+    internal fun retOf(f: Int): Type? {
+        let state = retState[f]
+        if state == RET_INFER {
+            ensure(f)
+        } else if state == RET_INFERRING {
+            return null
+        }
+        return program.funcs[f].ret
+    }
+
+    // Whether the body of `f`, or one it needed, was left out.
+    internal fun leftOut(f: Int): String? = unported[f]
+
+    // The extensions named `name` that `file` sees.
+    internal fun extensionsNamed(name: String, file: Int): List<Int> {
+        var out: List<Int> = []
+        let list = extensions[name] ?? return out
+        for e in list {
+            let same = cx.isPrelude(file) == cx.isPrelude(e.file)
+            let visible = if same then e.isPublic or e.file == file else e.exported
+            if visible {
+                out.add(e.func)
+            }
+        }
+        return out
+    }
+}
+
+// The type parameters of one call being solved, and what is known
+// (infer.rs).
+class Infer(vars: List<Int>) {
+    internal var sols: List<Type?> = []
+
+    init {
+        for _ in vars {
+            sols.add(null)
+        }
+    }
+
+    internal fun copy(): Infer {
+        let other = Infer(vars)
+        other.sols = []
+        for s in sols {
+            other.sols.add(s)
+        }
+        return other
+    }
+
+    internal fun set(p: Int, t: Type) {
+        var i = 0
+        while i < vars.count {
+            if vars[i] == p {
+                sols[i] = t
+                return
+            }
+            i += 1
+        }
+    }
+
+    // `ty` mentions a parameter not solved yet.
+    internal fun open(types: TypeTable, ty: Type): Bool {
+        if ty.kind == TypeKind.Param {
+            var i = 0
+            while i < vars.count {
+                if vars[i] == ty.id and sols[i] == null {
+                    return true
+                }
+                i += 1
+            }
+            return false
+        }
+        if ty.kind == TypeKind.Nullable {
+            return open(types, types.inner(ty) ?? ERROR)
+        }
+        if ty.kind == TypeKind.App {
+            for a in types.argsOf(ty) {
+                if open(types, a) {
+                    return true
+                }
+            }
+            return false
+        }
+        if ty.kind == TypeKind.Dyn {
+            let tr = types.dynOf(ty) ?? return false
+            for a in tr.args {
+                if open(types, a) {
+                    return true
+                }
+            }
+            return false
+        }
+        if ty.kind == TypeKind.Fn {
+            for a in types.paramsOf(ty) {
+                if open(types, a) {
+                    return true
+                }
+            }
+            return open(types, types.resultOf(ty) ?? ERROR)
+        }
+        return false
+    }
+
+    internal fun known(): List<Bind> {
+        var out: List<Bind> = []
+        var i = 0
+        while i < vars.count {
+            let s = sols[i]
+            if s != null {
+                out.add(Bind(vars[i], s))
+            }
+            i += 1
+        }
+        return out
+    }
+
+    internal fun apply(types: TypeTable, ty: Type): Type = types.subst(ty, known())
+
+    // Learn from `actual` being used where `pattern` is expected.
+    internal fun unify(types: TypeTable, pattern: Type, actual: Type) {
+        if actual.kind == TypeKind.Error or actual.kind == TypeKind.Never or actual.kind == TypeKind.Null {
+            return
+        }
+        if pattern.kind == TypeKind.Param {
+            var i = 0
+            while i < vars.count {
+                if vars[i] == pattern.id {
+                    if sols[i] == null {
+                        sols[i] = actual
+                    }
+                    return
+                }
+                i += 1
+            }
+            return
+        }
+        if pattern.kind == TypeKind.Nullable {
+            let inner = types.inner(pattern) ?? return
+            let a = types.inner(actual)
+            unify(types, inner, a ?? actual)
+            return
+        }
+        if pattern.kind == TypeKind.App {
+            if types.adtOf(actual) == types.adtOf(pattern) {
+                let ps = types.argsOf(pattern)
+                let qs = types.argsOf(actual)
+                var i = 0
+                while i < ps.count and i < qs.count {
+                    unifyArg(types, ps[i], qs[i])
+                    i += 1
+                }
+            }
+            return
+        }
+        if pattern.kind == TypeKind.Dyn {
+            let pt = types.dynOf(pattern) ?? return
+            let at = types.dynOf(actual) ?? return
+            if pt.id == at.id {
+                var i = 0
+                while i < pt.args.count and i < at.args.count {
+                    unify(types, pt.args[i], at.args[i])
+                    i += 1
+                }
+            }
+            return
+        }
+        if pattern.kind == TypeKind.Fn and actual.kind == TypeKind.Fn {
+            let pp = types.paramsOf(pattern)
+            let ap = types.paramsOf(actual)
+            if pp.count == ap.count {
+                var i = 0
+                while i < pp.count {
+                    unify(types, pp[i], ap[i])
+                    i += 1
+                }
+                unify(types, types.resultOf(pattern) ?? ERROR, types.resultOf(actual) ?? ERROR)
+            }
+        }
+    }
+
+    // Type arguments are invariant: `Never` there is the argument itself.
+    internal fun unifyArg(types: TypeTable, pattern: Type, actual: Type) {
+        if actual.kind == TypeKind.Never and pattern.kind == TypeKind.Param {
+            var i = 0
+            while i < vars.count {
+                if vars[i] == pattern.id and sols[i] == null {
+                    sols[i] = actual
+                    return
+                }
+                i += 1
+            }
+        }
+        unify(types, pattern, actual)
+    }
+
+    // The first parameter left unsolved, or -1.
+    internal fun unsolved(): Int {
+        var i = 0
+        while i < vars.count {
+            if sols[i] == null {
+                return vars[i]
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    internal fun solution(): List<Type> {
+        var out: List<Type> = []
+        for s in sols {
+            out.add(s ?? ERROR)
+        }
+        return out
+    }
+}
+
+// A loop being checked: whether it has a `break`.
+class Loop {
+    internal var hasBreak: Bool = false
+}
+
+// An argument of a call: its name, if written, its expression, the node
+// of the argument, and whether it is written with `&`.
+value WrittenArg(name: String?, nameNode: Int, expr: Int, node: Int, amp: Bool)
+
+// The names in scope, block by block.
+class Scopes {
+    internal var frames: List<List<Int>> = [[]]
+    internal var names: List<String> = []
+    internal var ids: List<Int> = []
+    internal var depths: List<Int> = []
+
+    internal fun push() {
+        frames.add([])
+    }
+
+    internal fun pop() {
+        let frame = frames.removeLast() ?? []
+        var n = frame.count
+        while n > 0 {
+            names.removeLast()
+            ids.removeLast()
+            depths.removeLast()
+            n -= 1
+        }
+    }
+
+    internal fun add(name: String, id: Int) {
+        frames[frames.count - 1].add(id)
+        names.add(name)
+        ids.add(id)
+        depths.add(frames.count - 1)
+    }
+
+    internal fun lookup(name: String): Int {
+        var i = names.count - 1
+        while i >= 0 {
+            if names[i] == name {
+                return ids[i]
+            }
+            i -= 1
+        }
+        return -1
+    }
+
+    // Whether the innermost block declares `name`.
+    internal fun inLast(name: String): Bool {
+        var i = names.count - 1
+        while i >= 0 {
+            if names[i] == name {
+                return depths[i] + 1 == frames.count
+            }
+            i -= 1
+        }
+        return false
+    }
+}
+
+// A local known to have a narrower type here: not null, or a subtype.
+internal value Fact(internal local: Int, internal ty: Type)
+
+internal class BodyCk(internal ck: Checker, internal func: Int) {
+    internal let program: Program = ck.program
+    internal let types: TypeTable = ck.program.types
+    internal let def: FuncDef = ck.program.funcs[func]
+    internal var source: FuncSource = ck.cx.source(func)
+    internal var file: Int = 0
+    internal var tree: Tree = ck.cx.files[0]
+    // The type whose members are in scope, or -1.
+    internal var selfAdt: Int = -1
+    // The trait whose members are in scope, or -1.
+    internal var selfTrait: Int = -1
+    internal var selfLocal: Int = -1
+    internal var inExtension: Bool = false
+    internal var mutates: Bool = false
+    internal var inCtor: Bool = false
+    // The result `return` checks against; null while inferring.
+    internal var ret: Type? = null
+    internal var body: Body = Body()
+    internal var scopes: Scopes = Scopes()
+    internal var narrow: List<Fact> = []
+    internal var loops: List<Loop> = []
+    // Type arguments written on the call being checked, with where.
+    internal var explicitTargs: List<Type>? = null
+    internal var explicitAt: Int = -1
+    // A trailing lambda for the call being checked, or -1.
+    internal var extraArg: Int = -1
+    internal var pending: List<Stmt> = []
+    // The first construct met that is not ported yet, or "".
+    pub var unported: String = ""
+    // The lambdas being checked: the first local of each, and the locals
+    // of enclosing scopes it uses.
+    internal var lambdaStarts: List<Int> = []
+    internal var lambdaCaptures: List<List<Int>> = []
+    // While a lambda argument of a generic call is checked: the type
+    // parameters still unknown.
+    internal var openInf: Infer? = null
+
+    // --------------------------------------------------------- helpers
+
+    internal fun notPorted(what: String): Int {
+        if unported == "" {
+            unported = what
+        }
+        return errorExpr(0, 0)
+    }
+
+    internal fun error(start: Int, message: String) {
+        ck.error(file, start, message)
+    }
+
+    internal fun errorAt(node: Int, message: String) {
+        error(tree.starts[node], message)
+    }
+
+    internal fun show(t: Type): String = types.show(t, ck.names)
+
+    internal fun alloc(kind: Int, ty: Type, start: Int, end: Int): Expr {
+        let e = Expr(kind, ty, start, end)
+        body.exprs.add(e)
+        return e
+    }
+
+    internal fun id(e: Expr): Int = body.exprs.count - 1
+
+    // A new expression of `kind` with field `a`, over the text of `node`.
+    internal fun mk(kind: Int, ty: Type, node: Int): Expr = alloc(kind, ty, tree.starts[node], tree.ends[node])
+
+    internal fun errorExpr(start: Int, end: Int): Int {
+        alloc(E_ERROR, ERROR, start, end)
+        return body.exprs.count - 1
+    }
+
+    internal fun errorAtNode(node: Int): Int = errorExpr(tree.starts[node], tree.ends[node])
+
+    internal fun localExpr(l: Int, start: Int, end: Int): Int {
+        if lambdaStarts.count > 0 {
+            capture(l, start)
+        }
+        let e = alloc(E_LOCAL, body.locals[l].ty, start, end)
+        e.a = l
+        return body.exprs.count - 1
+    }
+
+    internal fun ty(e: Int): Type = body.exprs[e].ty
+
+    internal fun kindOf(e: Int): Int = body.exprs[e].kind
+
+    internal fun addLocal(name: String, ty: Type, mutable: Bool, isSelf: Bool): Int {
+        let id = body.locals.count
+        body.locals.add(LocalDef(name, ty, mutable, isSelf))
+        if not isSelf {
+            scopes.add(name, id)
+        }
+        return id
+    }
+
+    internal fun temp(ty: Type): Int {
+        let id = body.locals.count
+        body.locals.add(LocalDef("<temp>", ty, false, false))
+        return id
+    }
+
+    internal fun isTrivia(kind: Kind): Bool = kind.raw <= 3
+
+    // The first token of `node` that is not trivia, or -1.
+    internal fun firstToken(node: Int): Int {
+        var at = tree.first(node)
+        while at >= 0 {
+            if tree.isToken(at) and not isTrivia(tree.kinds[at]) {
+                return at
+            }
+            at = tree.next(at)
+        }
+        return -1
+    }
+
+    // The tokens directly in `node` that are not trivia.
+    internal fun ownTokens(node: Int): List<Int> {
+        var out: List<Int> = []
+        var at = tree.first(node)
+        while at >= 0 {
+            if tree.isToken(at) and not isTrivia(tree.kinds[at]) {
+                out.add(at)
+            }
+            at = tree.next(at)
+        }
+        return out
+    }
+
+    // The first token anywhere inside `node`, or -1.
+    internal fun leadToken(node: Int): Int {
+        var at = node + 1
+        while at < tree.afters[node] {
+            if tree.isToken(at) {
+                return at
+            }
+            at += 1
+        }
+        return -1
+    }
+
+    // The name a declaration or pattern binds, or null.
+    internal fun nameOf(node: Int): String? {
+        let n = tree.child(node, Kind.NAME)
+        return if n >= 0 then tree.textOf(n) else null
+    }
+
+    internal fun nameNode(node: Int): Int = tree.child(node, Kind.NAME)
+
+    internal fun strip(t: Type): Type {
+        var ty = t
+        while true {
+            ty = types.inner(ty) ?? return ty
+        }
+        return ty
+    }
+
+    internal fun liftable(got: Type, w: Type): Bool {
+        var t = w
+        while true {
+            let i = types.inner(t) ?? return false
+            if i == got {
+                return true
+            }
+            t = i
+        }
+        return false
+    }
+
+    internal fun selfTy(adt: Int): Type {
+        var args: List<Type> = []
+        for p in program.adts[adt].generics {
+            args.add(paramType(p))
+        }
+        return types.app(adt, args)
+    }
+
+    internal fun adtSubst(ty: Type): List<Bind> {
+        var out: List<Bind> = []
+        let adt = types.adtOf(ty)
+        if adt < 0 {
+            return out
+        }
+        let args = types.argsOf(ty)
+        let gens = program.adts[adt].generics
+        var i = 0
+        while i < gens.count and i < args.count {
+            out.add(Bind(gens[i], args[i]))
+            i += 1
+        }
+        return out
+    }
+
+    internal fun isDyn(t: Type): Bool = program.dynamic >= 0 and t == adtType(program.dynamic)
+
+    internal fun isResult(t: Type): Bool = program.result >= 0 and types.adtOf(t) == program.result
+
+    internal fun isFn(t: Type): Bool = t.kind == TypeKind.Fn
+
+    internal fun resolve(node: Int): Type = ck.cx.resolveType(file, tree, node, def.generics, selfAdt)
+
+    // ------------------------------------------------------------- run
+
+    // The checked body, or null for a function without one.
+    internal fun run(): Body? {
+        let kind = def.kind
+        var isMethod = false
+        if kind == FuncKind.Method or kind == FuncKind.MutMethod {
+            selfAdt = def.owner
+            isMethod = true
+            mutates = kind == FuncKind.MutMethod
+        } else if kind == FuncKind.Static or kind == FuncKind.Ctor {
+            selfAdt = def.owner
+        } else if kind == FuncKind.Member {
+            selfTrait = def.owner
+            isMethod = true
+        } else if kind == FuncKind.Extension or kind == FuncKind.Getter {
+            inExtension = true
+            isMethod = true
+        }
+        inCtor = kind == FuncKind.Ctor
+        if ck.retKnown(func) {
+            ret = def.ret
+        }
+        file = source.file
+        if source.kind == SOURCE_NONE {
+            notPorted("a body the compiler writes")
+            return null
+        }
+        tree = source.tree
+        if isMethod {
+            var me = ERROR
+            if selfAdt >= 0 {
+                me = selfTy(selfAdt)
+            } else if selfTrait >= 0 {
+                me = paramType(program.traits[selfTrait].selfParam)
+            } else {
+                me = def.recv
+            }
+            let l = addLocal("self", me, mutates, true)
+            selfLocal = l
+            body.params.add(l)
+        }
+        if def.name.startsWith("@") {
+            notPorted("a function an annotation's wrap block makes")
+            return null
+        }
+        if source.kind == SOURCE_FUN or source.kind == SOURCE_GENERATED {
+            funBody(source.node)
+        } else if source.kind == SOURCE_CONST or source.kind == SOURCE_DEFAULT {
+            let node = source.node
+            let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
+            finishInferred(root)
+            body.root = root
+        } else if source.kind == SOURCE_CTOR {
+            ctorBody(source.node)
+        }
+        return body
+    }
+
+    internal fun finishInferred(root: Int) {
+        if ret == null {
+            def.ret = ty(root)
+        }
+    }
+
+    internal fun funBody(decl: Int) {
+        for p in def.params {
+            let l = addLocal(p.name, p.ty, p.isInout, false)
+            body.locals[l].isInout = p.isInout
+            body.params.add(l)
+            if p.isLazy {
+                notPorted("a lazy parameter")
+            }
+        }
+        let fb = tree.child(decl, Kind.FUN_BODY)
+        if fb < 0 {
+            return
+        }
+        // A reflective function is checked in each of its expansions only.
+        if ck.reflective[func] != null {
+            return
+        }
+        let blk = tree.child(fb, Kind.BLOCK)
+        if blk >= 0 and tree.token(fb, Kind.EQ) < 0 {
+            let r = ret ?? ERROR
+            body.root = block(blk, if r == UNIT then DISCARD else want(r))
+            return
+        }
+        let e = tree.firstNode(fb)
+        if e < 0 {
+            return
+        }
+        let r = ret
+        let root = if r == null then expr(e, INFER) else if r == UNIT then expr(e, DISCARD) else expr(e, want(r))
+        finishInferred(root)
+        body.root = root
+    }
+
+    // The constructor: header fields are parameters, then the body's
+    // fields and `init` blocks run in order, then the instance is made.
+    internal fun ctorBody(decl: Int) {
+        let adt = selfAdt
+        let adef = program.adts[adt]
+        if adef.parent != null {
+            notPorted("the constructor of a subclass")
+            return
+        }
+        let inherited = adef.inherited
+        let n = nameNode(decl)
+        let start = if n >= 0 then tree.starts[n] else tree.starts[decl]
+        let end = if n >= 0 then tree.ends[n] else tree.ends[decl]
+        var fieldLocals: List<Int> = []
+        var ownHeader = 0
+        for p in def.params {
+            var field = -1
+            var i = inherited
+            while i < adef.fields.count {
+                if adef.fields[i].name == p.name {
+                    field = i
+                    break
+                }
+                i += 1
+            }
+            let mutable = field >= 0 and adef.fields[field].mutable
+            let l = addLocal(p.name, p.ty, mutable, false)
+            body.params.add(l)
+            if field >= 0 {
+                fieldLocals.add(l)
+                ownHeader += 1
+            }
+        }
+        var stmts: List<Stmt> = []
+        var next = inherited + ownHeader
+        let b = tree.child(decl, Kind.BODY)
+        if b >= 0 {
+            for m in tree.nodes(b) {
+                if tree.kinds[m] == Kind.BODY_FIELD {
+                    let name = nameOf(m) ?? continue
+                    let fields = program.adts[adt].fields
+                    if next >= fields.count or fields[next].name != name {
+                        continue
+                    }
+                    let declared = fields[next].ty
+                    let typed = ck.cx.writtenTypeOf(tree, m) >= 0
+                    let i = initializer(tree, m)
+                    var init = -1
+                    if i >= 0 {
+                        init = if typed then expr(i, want(declared)) else expr(i, INFER)
+                    }
+                    let t = if typed then declared else if init >= 0 then ty(init) else ERROR
+                    let old = program.adts[adt].fields[next]
+                    program.adts[adt].fields[next] = FieldDef(old.name, t, old.mutable, old.isWeak)
+                    let l = addLocal(name, t, old.mutable, false)
+                    stmts.add(Stmt(S_LET, l, init, -1))
+                    fieldLocals.add(l)
+                    next += 1
+                } else if tree.kinds[m] == Kind.INIT_BLOCK {
+                    let blk = tree.child(m, Kind.BLOCK)
+                    if blk >= 0 {
+                        stmts.add(exprStmt(block(blk, DISCARD)))
+                    }
+                }
+            }
+        }
+        var fields: List<Int> = []
+        for l in fieldLocals {
+            fields.add(localExpr(l, start, end))
+        }
+        let st = selfTy(adt)
+        let nw = alloc(E_NEW, st, start, end)
+        nw.a = adt
+        nw.items = fields
+        let newId = body.exprs.count - 1
+        let blk = alloc(E_BLOCK, st, start, end)
+        blk.stmts = stmts
+        blk.a = newId
+        body.root = body.exprs.count - 1
+    }
+
+    // ---------------------------------------------------------- blocks
+
+    internal fun block(node: Int, expect: Expect): Int {
+        scopes.push()
+        let narrowed = narrow.count
+        var children: List<Int> = []
+        for n in tree.nodes(node) {
+            if tree.kinds[n] != Kind.ERROR and tree.kinds[n] != Kind.LAMBDA_PARAMS {
+                children.add(n)
+            }
+        }
+        var stmts: List<Stmt> = []
+        var tail = -1
+        var diverges = false
+        var i = 0
+        while i < children.count {
+            let s = children[i]
+            let last = i + 1 == children.count
+            i += 1
+            if last and tree.kinds[s] == Kind.EXPR_STMT and expect.kind != X_DISCARD {
+                let e = tree.firstNode(s)
+                if e >= 0 {
+                    if expect.kind == X_TY {
+                        let w = expect.ty
+                        let t = expr(e, hintOf(w))
+                        if ty(t) == UNIT and w != UNIT and w.kind != TypeKind.Error {
+                            noValue(node, w)
+                        } else {
+                            coerce(t, w)
+                        }
+                        tail = t
+                    } else {
+                        tail = expr(e, expect)
+                    }
+                }
+                continue
+            }
+            let st = stmt(s) ?? continue
+            let t = stmtType(st)
+            diverges = diverges or t == NEVER
+            stmts.add(st)
+            for p in pending {
+                stmts.add(p)
+            }
+            pending = []
+        }
+        scopes.pop()
+        while narrow.count > narrowed {
+            narrow.removeLast()
+        }
+        let t = if tail >= 0 then ty(tail) else if diverges then NEVER else UNIT
+        let e = mk(E_BLOCK, t, node)
+        e.stmts = stmts
+        e.a = tail
+        let id = body.exprs.count - 1
+        if tail < 0 and expect.kind == X_TY and not fits(t, expect.ty) {
+            noValue(node, expect.ty)
+        }
+        return id
+    }
+
+    internal fun stmtType(st: Stmt): Type {
+        if st.kind == S_EXPR {
+            return ty(st.a)
+        }
+        if (st.kind == S_LET and st.b >= 0) or st.kind == S_USE {
+            return ty(st.b)
+        }
+        if st.kind == S_ASSIGN or st.kind == S_COMPOUND {
+            return ty(st.b)
+        }
+        return UNIT
+    }
+
+    internal fun noValue(node: Int, w: Type) {
+        error(tree.ends[node] - 1, "this block ends without a value of type `${show(w)}`")
+    }
+
+    internal fun stmt(node: Int): Stmt? {
+        let k = tree.kinds[node]
+        if k == Kind.EXPR_STMT {
+            let n = tree.firstNode(node)
+            if n < 0 {
+                return null
+            }
+            let e = expr(n, DISCARD)
+            if isDyn(ty(e)) {
+                notPorted("a `dyn` value used as a statement")
+            }
+            if isResult(ty(e)) {
+                error(body.exprs[e].start, "this `Result` is not used, so a failure would go unnoticed")
+            }
+            return exprStmt(e)
+        }
+        if k == Kind.LOCAL_DECL {
+            return localDecl(node)
+        }
+        if k == Kind.ASSIGN_STMT {
+            return assign(node)
+        }
+        if k == Kind.WHILE_STMT {
+            return exprStmt(whileLoop(node))
+        }
+        if k == Kind.FOR_STMT {
+            return exprStmt(forLoop(node))
+        }
+        if k == Kind.ASSERT_STMT {
+            let parts = tree.nodes(node)
+            if parts.count == 0 {
+                return null
+            }
+            if parts.count < 2 {
+                notPorted("`assert` without a message")
+                return null
+            }
+            let cond = expr(parts[0], want(BOOL))
+            let m = expr(parts[1], want(STR))
+            let e = mk(E_BUILTIN, UNIT, node)
+            e.a = BI_ASSERT
+            e.items = [cond, m]
+            return exprStmt(body.exprs.count - 1)
+        }
+        notPorted("the statement ${tree.kinds[node]}")
+        return null
+    }
+
+    internal fun localDecl(node: Int): Stmt? {
+        if tree.token(node, Kind.LAZY_KW) >= 0 {
+            notPorted("a local `lazy let`")
+            return null
+        }
+        let mutable = tree.token(node, Kind.VAR_KW) >= 0
+        let pat = tree.firstNode(node)
+        if pat < 0 {
+            return null
+        }
+        var name: String? = null
+        var nameAt = -1
+        if tree.kinds[pat] == Kind.BIND_PAT and tree.token(pat, Kind.IS_KW) < 0 {
+            name = nameOf(pat) ?? return null
+            nameAt = tree.starts[nameNode(pat)]
+        } else if tree.kinds[pat] != Kind.WILDCARD_PAT {
+            notPorted("a `let` that takes a value apart")
+            return null
+        }
+        let tn = ck.cx.writtenTypeOf(tree, node)
+        let declared: Type? = if tn >= 0 then resolve(tn) else null
+        let i = initializer(tree, node)
+        if i < 0 {
+            notPorted("a binding without an initial value")
+            return null
+        }
+        let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
+        var t = declared ?? ty(init)
+        if t == NULL {
+            error(body.exprs[init].start, "the type of `null` alone is unknown")
+            t = ERROR
+        }
+        let n = name ?? {
+            body.discarded.add(init)
+            return exprStmt(init)
+        }
+        if scopes.inLast(n) {
+            error(nameAt, "`$n` is already declared in this block")
+        }
+        let local = addLocal(n, t, mutable, false)
+        return Stmt(S_LET, local, init, -1)
+    }
+
+    internal fun assign(node: Int): Stmt? {
+        let parts = tree.nodes(node)
+        if parts.count == 0 {
+            return null
+        }
+        let lhs = parts[0]
+        let rhs = if parts.count > 1 then parts[1] else -1
+        var op = -1
+        for t in ownTokens(node) {
+            op = t
+            break
+        }
+        if op < 0 {
+            return null
+        }
+        if tree.kinds[lhs] == Kind.PATH_EXPR and tree.textOf(lhs) == "_" {
+            if rhs < 0 {
+                return null
+            }
+            let e = expr(rhs, INFER)
+            body.discarded.add(e)
+            return exprStmt(e)
+        }
+        if tree.kinds[lhs] == Kind.TUPLE_EXPR {
+            notPorted("an assignment that takes a value apart")
+            return null
+        }
+        if tree.kinds[lhs] == Kind.INDEX_EXPR {
+            notPorted("an assignment to an element")
+            return null
+        }
+        let target = expr(lhs, INFER)
+        let targetTy = ty(target)
+        let ok = checkAssignable(target)
+        if rhs < 0 {
+            return null
+        }
+        let opKind = tree.kinds[op]
+        var bin = -1
+        if opKind == Kind.EQ {
+            bin = -1
+        } else if opKind == Kind.PLUS_EQ {
+            bin = B_ADD
+        } else if opKind == Kind.MINUS_EQ {
+            bin = B_SUB
+        } else if opKind == Kind.STAR_EQ {
+            bin = B_MUL
+        } else if opKind == Kind.SLASH_EQ {
+            bin = B_DIV
+        } else if opKind == Kind.PERCENT_EQ {
+            bin = B_REM
+        } else if opKind == Kind.AT_EQ {
+            bin = B_MAT_MUL
+        } else if opKind == Kind.STAR2_EQ {
+            bin = B_POW
+        } else if opKind == Kind.AMP_EQ {
+            bin = B_BIT_AND
+        } else if opKind == Kind.PIPE_EQ {
+            bin = B_BIT_OR
+        } else if opKind == Kind.CARET_EQ {
+            bin = B_BIT_XOR
+        } else if opKind == Kind.SHL_EQ {
+            bin = B_SHL
+        } else if opKind == Kind.SHR_EQ {
+            bin = B_SHR
+        } else {
+            notPorted("the assignment `${tree.textOf(op)}`")
+            return null
+        }
+        if bin >= 0 and operatorTrait(bin) != null and operatorImplFor(bin, targetTy) {
+            notPorted("a compound assignment through an operator trait")
+            return null
+        }
+        let value = expr(rhs, want(targetTy))
+        if not ok {
+            return null
+        }
+        if bin < 0 {
+            return Stmt(S_ASSIGN, target, value, -1)
+        }
+        binaryResult(bin, tree.textOf(op), target, value, tree.starts[op])
+        return Stmt(S_COMPOUND, target, value, bin)
+    }
+
+    internal fun checkAssignable(target: Int): Bool {
+        let why = assignable(target) ?? return true
+        error(body.exprs[target].start, why)
+        return false
+    }
+
+    // Why `target` cannot be assigned to, or null when it can.
+    internal fun assignable(target: Int): String? {
+        let e = body.exprs[target]
+        if e.kind == E_ERROR {
+            return null
+        }
+        if e.kind == E_LOCAL {
+            let local = body.locals[e.a]
+            if local.mutable {
+                return null
+            }
+            if local.isSelf {
+                return "this method changes `self`"
+            }
+            if body.params.contains(e.a) and not inCtor {
+                return "`${local.name}` is a parameter, and parameters cannot be assigned"
+            }
+            if inCtor and body.params.contains(e.a) {
+                return "`${local.name}` is not a `var` field"
+            }
+            return "`${local.name}` is declared with `let`, so it cannot be assigned"
+        }
+        if e.kind == E_FIELD {
+            let adt = types.adtOf(ty(e.a))
+            if adt < 0 {
+                return null
+            }
+            let adef = program.adts[adt]
+            let field = adef.fields[e.b]
+            if adef.kind == AdtKind.Class {
+                return if field.mutable then null else "`${field.name}` is not a `var` field of `${adef.name}`"
+            }
+            let base = body.exprs[e.a]
+            if base.kind == E_LOCAL or base.kind == E_FIELD or base.kind == E_ERROR {
+                let inner = assignable(e.a) ?? return null
+                if base.kind == E_LOCAL {
+                    let local = body.locals[base.a]
+                    if not local.isSelf and not body.params.contains(base.a) {
+                        return "`${local.name}` is declared with `let`, so its fields cannot change"
+                    }
+                }
+                return inner
+            }
+            return "this changes a field of a temporary value, which is then lost"
+        }
+        if e.kind == E_CALL {
+            notPorted("assigning a property")
+            return null
+        }
+        return "this cannot be assigned to"
+    }
+
+    // ----------------------------------------------------------- loops
+
+    internal fun whileLoop(node: Int): Int {
+        if tree.child(node, Kind.LABEL) >= 0 {
+            return notPorted("a labelled loop")
+        }
+        var parts: List<Int> = []
+        for n in tree.nodes(node) {
+            if tree.kinds[n] != Kind.LABEL {
+                parts.add(n)
+            }
+        }
+        var cond = -1
+        if parts.count > 0 and tree.kinds[parts[0]] != Kind.BLOCK {
+            cond = expr(parts[0], want(BOOL))
+        } else {
+            cond = errorAtNode(node)
+        }
+        let loop = Loop()
+        loops.add(loop)
+        let b = tree.child(node, Kind.BLOCK)
+        let bd = if b >= 0 then block(b, DISCARD) else errorAtNode(node)
+        loops.removeLast()
+        let c = body.exprs[cond]
+        let forever = c.kind == E_LIT and c.lit.kind == L_BOOL and c.lit.int == 1
+        let t = if forever and not loop.hasBreak then NEVER else UNIT
+        let e = mk(E_WHILE, t, node)
+        e.a = cond
+        e.b = bd
+        return body.exprs.count - 1
+    }
+
+    internal fun forLoop(node: Int): Int {
+        if tree.child(node, Kind.LABEL) >= 0 {
+            return notPorted("a labelled loop")
+        }
+        var parts: List<Int> = []
+        for n in tree.nodes(node) {
+            if tree.kinds[n] != Kind.LABEL {
+                parts.add(n)
+            }
+        }
+        if parts.count < 2 {
+            return errorAtNode(node)
+        }
+        let pat = parts[0]
+        let head = parts[1]
+        var name: String? = null
+        if tree.kinds[pat] == Kind.BIND_PAT and tree.token(pat, Kind.IS_KW) < 0 {
+            name = nameOf(pat)
+        } else if tree.kinds[pat] != Kind.WILDCARD_PAT {
+            return notPorted("a `for` that takes its elements apart")
+        }
+        if tree.kinds[head] != Kind.RANGE_EXPR {
+            return forEach(node, name, head, parts)
+        }
+        let ends = tree.nodes(head)
+        if ends.count != 2 or tree.starts[ends[0]] != tree.starts[head] {
+            return notPorted("`for` over anything but a range of integers")
+        }
+        let inclusive = tree.token(head, Kind.DOT2) >= 0
+        let both = operands(ends[0], ends[1], INFER)
+        let start = both[0]
+        let end = both[1]
+        let t = sameType(start, end, "..", tree.starts[head])
+        if t.kind != TypeKind.Int and t.kind != TypeKind.Error {
+            return notPorted("`for` over a range of `${show(t)}`")
+        }
+        scopes.push()
+        let v = if name != null then addLocal(name ?? "", t, false, false) else temp(t)
+        loops.add(Loop())
+        var b = -1
+        for p in parts {
+            if tree.kinds[p] == Kind.BLOCK {
+                b = p
+                break
+            }
+        }
+        let bd = if b >= 0 then block(b, DISCARD) else errorAtNode(node)
+        loops.removeLast()
+        scopes.pop()
+        let e = mk(E_FOR_RANGE, UNIT, node)
+        e.c = v
+        e.a = start
+        e.b = end
+        e.flag = inclusive
+        e.d = bd
+        return body.exprs.count - 1
+    }
+
+    // ----------------------------------------------------- expressions
+
+    internal fun expr(node: Int, expect: Expect): Int {
+        let e = exprInner(node, expect)
+        if expect.kind == X_TY {
+            coerce(e, expect.ty)
+        }
+        return e
+    }
+
+    internal fun exprInner(node: Int, expect: Expect): Int {
+        let k = tree.kinds[node]
+        if k == Kind.LITERAL {
+            return literal(node, expect, false)
+        }
+        if k == Kind.STRING_LIT {
+            return stringLit(node)
+        }
+        if k == Kind.PATH_EXPR {
+            return path(node, expect)
+        }
+        if k == Kind.SELF_EXPR {
+            if selfLocal >= 0 {
+                return localExpr(selfLocal, tree.starts[node], tree.ends[node])
+            }
+            if inCtor {
+                return notPorted("`self` during construction")
+            }
+            errorAt(node, "`self` is available only in methods")
+            return errorAtNode(node)
+        }
+        if k == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(node)
+            return if inner >= 0 then exprInner(inner, expect) else errorAtNode(node)
+        }
+        if k == Kind.PREFIX_EXPR {
+            return prefix(node, expect)
+        }
+        if k == Kind.BIN_EXPR {
+            return binary(node, expect)
+        }
+        if k == Kind.CALL_EXPR {
+            return call(node, expect)
+        }
+        if k == Kind.FIELD_EXPR {
+            return field(node, expect)
+        }
+        if k == Kind.BLOCK {
+            if blockIsLambda(node, expect) {
+                return lambda(node, expect)
+            }
+            return block(node, expect)
+        }
+        if k == Kind.IF_EXPR {
+            return ifExpr(node, expect)
+        }
+        if k == Kind.LIST_EXPR {
+            return listLit(node, expect)
+        }
+        if k == Kind.LAMBDA {
+            return lambda(node, expect)
+        }
+        if k == Kind.INDEX_EXPR {
+            return index(node, expect)
+        }
+        if k == Kind.TRY_EXPR {
+            return tryExpr(node, expect)
+        }
+        if k == Kind.RETURN_EXPR {
+            return returnExpr(node)
+        }
+        if k == Kind.MATCH_EXPR {
+            return self.matchExpr(node, expect)
+        }
+        if k == Kind.BREAK_EXPR or k == Kind.CONTINUE_EXPR {
+            if tree.child(node, Kind.NAME_REF) >= 0 {
+                return notPorted("a labelled `break` or `continue`")
+            }
+            let isBreak = k == Kind.BREAK_EXPR
+            if loops.count == 0 {
+                errorAt(node, if isBreak then "`break` outside a loop" else "`continue` outside a loop")
+                return errorAtNode(node)
+            }
+            if isBreak {
+                loops[loops.count - 1].hasBreak = true
+            }
+            mk(if isBreak then E_BREAK else E_CONTINUE, NEVER, node)
+            return body.exprs.count - 1
+        }
+        if k == Kind.ERROR {
+            return errorAtNode(node)
+        }
+        return notPorted("the expression $k")
+    }
+
+    internal fun blockIsLambda(node: Int, expect: Expect): Bool {
+        let parent = tree.parents[node]
+        if parent < 0 {
+            return false
+        }
+        let pk = tree.kinds[parent]
+        let inExpr = pk == Kind.ARG or pk == Kind.CALL_EXPR or pk == Kind.RETURN_EXPR or pk == Kind.LOCAL_DECL or pk == Kind.ASSIGN_STMT or pk == Kind.PAREN_EXPR or pk == Kind.LIST_EXPR or pk == Kind.MAP_ENTRY or pk == Kind.BIN_EXPR or pk == Kind.FIELD
+        if not inExpr {
+            return false
+        }
+        let h = expect.hint ?? return false
+        let t = types.inner(h) ?? h
+        return isFn(t)
+    }
+
+    internal fun literal(node: Int, given: Expect, negate: Bool): Int {
+        let tok = leadToken(node)
+        if tok < 0 {
+            return errorAtNode(node)
+        }
+        let tk = tree.kinds[tok]
+        let text = tree.textOf(tok).replace("_", "")
+        var expect = given
+        if (given.kind == X_HINT or given.kind == X_TY) and tk != Kind.NULL_KW {
+            expect = hintOf(strip(given.ty))
+        }
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        if tk == Kind.INT_NUMBER {
+            var v = text.toInt() ?? {
+                return notPorted("an integer literal past the range of `Int`")
+            }
+            if negate {
+                v = -v
+            }
+            let h = expect.hint
+            if h != null and h.kind == TypeKind.Float {
+                let e = alloc(E_LIT, h, start, end)
+                e.lit = FLOAT_LIT
+                return body.exprs.count - 1
+            }
+            if h != null and h.kind == TypeKind.Int {
+                return intLit(v, h, start, end)
+            }
+            return intLit(v, INT, start, end)
+        }
+        if tk == Kind.FLOAT_NUMBER {
+            let h = expect.hint
+            let t = if h != null and h.kind == TypeKind.Float then h else FLOAT
+            let e = alloc(E_LIT, t, start, end)
+            e.lit = FLOAT_LIT
+            return body.exprs.count - 1
+        }
+        if tk == Kind.TRUE_KW or tk == Kind.FALSE_KW {
+            let e = alloc(E_LIT, BOOL, start, end)
+            e.lit = boolLit(tk == Kind.TRUE_KW)
+            return body.exprs.count - 1
+        }
+        if tk == Kind.CHAR {
+            let inner = text.__slice(1, text.byteCount - 1)
+            let c = unescapeChar(tree.textOf(tok).__slice(1, tree.textOf(tok).byteCount - 1)) ?? return errorExpr(start, end)
+            let e = alloc(E_LIT, CHAR, start, end)
+            e.lit = Lit(L_CHAR, c, "")
+            return body.exprs.count - 1
+        }
+        if tk == Kind.RAW_STRING {
+            var t = tree.textOf(tok)
+            if t.startsWith("r") {
+                t = t.drop(1)
+            }
+            let q = if t.startsWith("\"\"\"") then 3 else 1
+            let inner = if t.byteCount >= 2 * q then t.__slice(q, t.byteCount - q) else ""
+            let e = alloc(E_LIT, STR, start, end)
+            e.lit = strLit(inner)
+            return body.exprs.count - 1
+        }
+        if tk == Kind.NULL_KW {
+            let h = expect.hint
+            let t = if h != null and h.kind == TypeKind.Nullable then h else NULL
+            let e = alloc(E_LIT, t, start, end)
+            e.lit = NULL_LIT
+            return body.exprs.count - 1
+        }
+        if tk == Kind.DURATION {
+            return notPorted("a duration literal")
+        }
+        return errorExpr(start, end)
+    }
+
+    internal fun intLit(v: Int, t: Type, start: Int, end: Int): Int {
+        let bits = intBitsOf(t.id)
+        let signed = intSigned(t.id)
+        var fitsIn = true
+        if signed and bits < 64 {
+            let half = 1 << (bits - 1)
+            fitsIn = v >= -half and v < half
+        } else if not signed {
+            if v < 0 {
+                fitsIn = false
+            } else if bits < 64 {
+                fitsIn = v < (1 << bits)
+            }
+        }
+        if not fitsIn {
+            ck.error(file, start, "`$v` does not fit in `${show(t)}`")
+            return errorExpr(start, end)
+        }
+        let e = alloc(E_LIT, t, start, end)
+        e.lit = Lit(L_INT, v, "")
+        return body.exprs.count - 1
+    }
+
+    internal fun intBitsOf(int: Int): Int = if int == 0 or int == 4 then 8 else if int == 1 or int == 5 then 16 else if int == 2 or int == 6 then 32 else 64
+
+    internal fun stringLit(node: Int): Int {
+        var raw = StringBuilder()
+        var interps: List<Int> = []
+        var at = tree.first(node)
+        let hole = "\u{FFFF}"
+        while at >= 0 {
+            if tree.isToken(at) and tree.kinds[at] == Kind.STR_TEXT {
+                raw.append(tree.textOf(at))
+            } else if not tree.isToken(at) and tree.kinds[at] == Kind.INTERP {
+                raw.append(hole)
+                interps.add(at)
+            }
+            at = tree.next(at)
+        }
+        var text = raw.build()
+        let open = tree.token(node, Kind.STR_OPEN)
+        if open >= 0 and tree.textOf(open) == "\"\"\"" {
+            text = dedent(text)
+        }
+        let pieces = text.split(hole)
+        var items: List<Int> = []
+        var texts: List<String> = []
+        var k = 0
+        var i = 0
+        while i < pieces.count {
+            if i > 0 {
+                let interp = interps[k]
+                k += 1
+                if tree.child(interp, Kind.FORMAT) >= 0 {
+                    notPorted("a format specification")
+                }
+                var en = -1
+                for n in tree.nodes(interp) {
+                    if tree.kinds[n] != Kind.FORMAT {
+                        en = n
+                        break
+                    }
+                }
+                if en >= 0 {
+                    let e = expr(en, INFER)
+                    checkShowable(e)
+                    items.add(e)
+                    texts.add("")
+                }
+            }
+            if pieces[i] != "" {
+                items.add(-1)
+                texts.add(unescape(pieces[i]))
+            }
+            i += 1
+        }
+        if interps.count == 0 {
+            var all = StringBuilder()
+            for t in texts {
+                all.append(t)
+            }
+            let e = mk(E_LIT, STR, node)
+            e.lit = strLit(all.build())
+            return body.exprs.count - 1
+        }
+        let e = mk(E_INTERP, STR, node)
+        e.items = items
+        e.texts = texts
+        return body.exprs.count - 1
+    }
+
+    internal fun checkShowable(e: Int) {
+        let t = strip(ty(e))
+        let k = t.kind
+        if k == TypeKind.Str or k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Error or k == TypeKind.Never or k == TypeKind.Param {
+            return
+        }
+        if k == TypeKind.Adt or k == TypeKind.App {
+            // Every declared type gets `show` (chapter 2.14).
+            return
+        }
+        if k == TypeKind.Dyn {
+            let tr = types.dynOf(t) ?? return
+            if program.traits[tr.id].name != "Error" {
+                notPorted("showing a trait type as text")
+            }
+            return
+        }
+        error(body.exprs[e].start, "a `${show(t)}` cannot be shown as text")
+    }
+
+    // ------------------------------------------------------------ names
+
+    internal fun lookupLocal(name: String): Int = scopes.lookup(name)
+
+    internal fun member(name: String): MemberRef? {
+        if selfTrait >= 0 {
+            notPorted("a member of a trait named without `self.`")
+            return null
+        }
+        if selfAdt < 0 {
+            return null
+        }
+        return ck.cx.member(selfAdt, name)
+    }
+
+    internal fun path(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let name = tree.textOf(node)
+        let l = lookupLocal(name)
+        if l >= 0 {
+            let lt = body.locals[l].ty
+            let e = localExpr(l, start, end)
+            var i = narrow.count - 1
+            while i >= 0 {
+                if narrow[i].local == l {
+                    let t = narrow[i].ty
+                    let inner = types.inner(lt)
+                    let wrapped = alloc(if inner != null and inner == t then E_NON_NULL else E_DOWNCAST, t, start, end)
+                    wrapped.a = e
+                    return body.exprs.count - 1
+                }
+                i -= 1
+            }
+            return e
+        }
+        let m = member(name)
+        if m != null {
+            return memberValue(m, name, start, end)
+        }
+        if inExtension {
+            return notPorted("a member named without `self.` in an extension")
+        }
+        for p in def.generics {
+            if program.params[p].name == name and program.params[p].size {
+                return notPorted("a size parameter read as a value")
+            }
+        }
+        if expect.hint != null {
+            let adt = types.adtOf(strip(expect.hint ?? ERROR))
+            if adt >= 0 {
+                let mv = ck.cx.member(adt, name)
+                if mv != null and mv.kind == MEMBER_VARIANT {
+                    return variantValue(adt, mv.id, start, end, expect)
+                }
+            }
+        }
+        if name == "Unit" and ck.cx.lookup(file, name) == null {
+            let e = alloc(E_LIT, UNIT, start, end)
+            e.lit = UNIT_LIT
+            return body.exprs.count - 1
+        }
+        let found = ck.cx.lookup(file, name)
+        return itemValue(found, name, start, end, expect)
+    }
+
+    internal fun itemValue(found: ItemRef?, name: String, start: Int, end: Int, expect: Expect): Int {
+        let item = found ?? {
+            error(start, "cannot find `$name`")
+            return errorExpr(start, end)
+        }
+        if item.kind == ITEM_CONST {
+            let t = retOf(item.id, start) ?? return errorExpr(start, end)
+            let e = alloc(E_CALL, t, start, end)
+            e.a = item.id
+            return body.exprs.count - 1
+        }
+        if item.kind == ITEM_OTHER {
+            return variantValue(program.result, item.id, start, end, expect)
+        }
+        if item.kind == ITEM_FUNC {
+            return notPorted("a function used as a value")
+        }
+        if item.kind == ITEM_TRAIT {
+            error(start, "`$name` is a trait")
+            return errorExpr(start, end)
+        }
+        if item.kind == ITEM_ANNOTATION {
+            error(start, "`$name` is an annotation")
+            return errorExpr(start, end)
+        }
+        if program.adts[item.id].kind == AdtKind.Enum {
+            error(start, "`$name` is an enum")
+            return errorExpr(start, end)
+        }
+        error(start, "`$name` is a type")
+        return errorExpr(start, end)
+    }
+
+    // The result of `f`, inferred from its body if need be; null after
+    // reporting that it depends on itself.
+    internal fun retOf(f: Int, at: Int): Type? {
+        let t = ck.retOf(f)
+        let why = ck.leftOut(f)
+        if why != null {
+            notPorted("a call of a function whose body is not ported ($why)")
+        }
+        if t == null {
+            let name = program.funcs[f].name
+            error(at, "the result type of `$name` depends on itself")
+            return ERROR
+        }
+        return t
+    }
+
+    internal fun memberValue(m: MemberRef, name: String, start: Int, end: Int): Int {
+        if selfAdt >= 0 {
+            checkVis(selfAdt, name, start)
+        }
+        if m.kind == MEMBER_FIELD {
+            if inCtor {
+                error(start, "`$name` is used before it is initialized")
+                return errorExpr(start, end)
+            }
+            if selfLocal < 0 {
+                error(start, "`$name` is a field, and a static function has no instance")
+                return errorExpr(start, end)
+            }
+            let t = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
+            let base = localExpr(selfLocal, start, end)
+            let e = alloc(E_FIELD, t, start, end)
+            e.a = base
+            e.b = m.id
+            return body.exprs.count - 1
+        }
+        if m.kind == MEMBER_GETTER {
+            if selfLocal < 0 {
+                error(start, "`$name` is a property, and a static function has no instance")
+                return errorExpr(start, end)
+            }
+            let base = localExpr(selfLocal, start, end)
+            return finishCall(m.id, base, [], start, end, INFER)
+        }
+        if m.kind == MEMBER_STATIC_GETTER {
+            return finishCall(m.id, -1, [], start, end, INFER)
+        }
+        if m.kind == MEMBER_VARIANT {
+            return variantValue(selfAdt, m.id, start, end, INFER)
+        }
+        error(start, "`$name` is a function")
+        return errorExpr(start, end)
+    }
+
+    // The type of a field of `adt`, which its constructor may infer; null
+    // when that is not ported.
+    internal fun fieldTy(adt: Int, index: Int): Type? {
+        let t = program.adts[adt].fields[index].ty
+        if t.kind != TypeKind.Error {
+            return t
+        }
+        if index < program.adts[adt].inherited {
+            notPorted("an inherited field whose type is inferred")
+            return null
+        }
+        let ctor = program.adts[adt].ctor
+        if ctor != func {
+            ck.ensure(ctor)
+            let why = ck.leftOut(ctor)
+            if why != null {
+                notPorted("a field inferred by a constructor not ported ($why)")
+                return null
+            }
+        }
+        return program.adts[adt].fields[index].ty
+    }
+
+    internal fun checkVis(adt: Int, name: String, at: Int) {
+        if selfAdt == adt {
+            return
+        }
+        let v = ck.cx.memberVis(adt, name) ?? return
+        if ck.cx.inheritedMember(adt, name) {
+            notPorted("the visibility of an inherited member")
+            return
+        }
+        let adtName = program.adts[adt].name
+        if v == Vis.Protected {
+            notPorted("a `protected` member")
+            return
+        }
+        if v == Vis.Internal {
+            if ck.cx.adtInPrelude(adt) != ck.cx.isPrelude(file) {
+                error(at, "`$name` of `$adtName` is `internal` to its package")
+            }
+            return
+        }
+        if v == Vis.Private {
+            error(at, "`$name` is private to `$adtName`")
+        }
+    }
+
+    // ------------------------------------------------------- coercions
+
+    internal fun coerce(e: Int, w: Type) {
+        let got = ty(e)
+        let target = strip(w)
+        if got.kind == TypeKind.Fn and target.kind == TypeKind.Fn and got != target {
+            notPorted("a function value of another sharing")
+            return
+        }
+        if isDyn(target) and got != target and got != w and got.kind != TypeKind.Error and got.kind != TypeKind.Never and not (got == NULL and w != target) {
+            notPorted("a value used as `dyn`")
+            return
+        }
+        if got != target {
+            let owner = types.adtOf(target)
+            let mine = types.adtOf(got)
+            if owner >= 0 and mine >= 0 and mine != owner and program.adts[mine].parent != null {
+                notPorted("a subclass used as its superclass")
+                return
+            }
+        }
+        if target.kind == TypeKind.Dyn and got != target and got.kind != TypeKind.Null and got.kind != TypeKind.Error and got.kind != TypeKind.Never and got.kind != TypeKind.Nullable {
+            notPorted("a value used as a trait type")
+            return
+        }
+        if w.kind == TypeKind.Nullable {
+            if got == NULL {
+                body.exprs[e].ty = w
+                return
+            }
+            if liftable(got, w) {
+                lift(e, w)
+                return
+            }
+        }
+        if got == NULL and w.kind != TypeKind.Error {
+            error(body.exprs[e].start, "`null` is not a `${show(w)}`")
+            return
+        }
+        if not fits(got, w) {
+            error(body.exprs[e].start, "expected `${show(w)}`, found `${show(got)}`")
+        }
+    }
+
+    // Turn `e`, a `T`, into the `T?` `w`, keeping its place.
+    internal fun lift(e: Int, w: Type) {
+        let inner = types.inner(w) ?? return
+        if ty(e) != inner {
+            lift(e, inner)
+        }
+        wrap(e, E_LIFT, w)
+    }
+
+    // Put an expression of `kind` around `e`, keeping the place `e`.
+    internal fun wrap(e: Int, kind: Int, t: Type) {
+        let old = body.exprs[e]
+        let moved = body.exprs.count
+        let outer = Expr(kind, t, old.start, old.end)
+        outer.a = moved
+        body.exprs[e] = outer
+        body.exprs.add(old)
+    }
+
+    internal fun lub(a: Type, b: Type): Type? {
+        if a == b {
+            return a
+        }
+        if a == NEVER {
+            return b
+        }
+        if b == NEVER {
+            return a
+        }
+        if a.kind == TypeKind.Error or b.kind == TypeKind.Error {
+            return ERROR
+        }
+        if a == NULL and b.kind == TypeKind.Nullable {
+            return b
+        }
+        if b == NULL and a.kind == TypeKind.Nullable {
+            return a
+        }
+        if a == NULL and b != UNIT {
+            return types.nullable(b)
+        }
+        if b == NULL and a != UNIT {
+            return types.nullable(a)
+        }
+        if liftable(a, b) {
+            return b
+        }
+        if liftable(b, a) {
+            return a
+        }
+        return null
+    }
+
+    // What `cond` tells about null when it is `positive` or not.
+    internal fun facts(cond: Int, positive: Bool): List<Fact> {
+        let c = body.exprs[cond]
+        var out: List<Fact> = []
+        if c.kind == E_IS_NULL and positive == c.flag {
+            let v = body.exprs[c.a]
+            if v.kind == E_LOCAL and not body.locals[v.a].mutable {
+                let inner = types.inner(v.ty)
+                if inner != null {
+                    out.add(Fact(v.a, inner))
+                }
+            }
+            return out
+        }
+        if c.kind == E_LOGIC and c.c == 0 and positive {
+            for f in facts(c.a, true) {
+                out.add(f)
+            }
+            for f in facts(c.b, true) {
+                out.add(f)
+            }
+            return out
+        }
+        if c.kind == E_LOGIC and c.c == 1 and not positive {
+            for f in facts(c.a, false) {
+                out.add(f)
+            }
+            for f in facts(c.b, false) {
+                out.add(f)
+            }
+            return out
+        }
+        if c.kind == E_UNARY and c.b == U_NOT {
+            return facts(c.a, not positive)
+        }
+        if c.kind == E_TYPE_TEST and positive != c.flag {
+            let v = body.exprs[c.a]
+            if v.kind == E_LOCAL and not body.locals[v.a].mutable {
+                out.add(Fact(v.a, c.target))
+            }
+        }
+        return out
+    }
+
+    internal fun branch(node: Int, known: List<Fact>, expect: Expect): Int {
+        let mark = narrow.count
+        for f in known {
+            narrow.add(f)
+        }
+        let e = expr(node, expect)
+        while narrow.count > mark {
+            narrow.removeLast()
+        }
+        return e
+    }
+
+    // ------------------------------------------------------- operators
+
+    internal fun prefix(node: Int, expect: Expect): Int {
+        let op = firstToken(node)
+        let operand = tree.firstNode(node)
+        if op < 0 or operand < 0 {
+            return errorAtNode(node)
+        }
+        let opk = tree.kinds[op]
+        if opk == Kind.MINUS and tree.kinds[operand] == Kind.LITERAL {
+            let lt = leadToken(operand)
+            if lt >= 0 and (tree.kinds[lt] == Kind.INT_NUMBER or tree.kinds[lt] == Kind.FLOAT_NUMBER) {
+                let e = literal(operand, expect, true)
+                let old = body.exprs[e]
+                let moved = Expr(old.kind, old.ty, tree.starts[node], tree.ends[node])
+                moved.lit = old.lit
+                moved.a = old.a
+                body.exprs[e] = moved
+                return e
+            }
+        }
+        if opk == Kind.NOT_KW {
+            let e = expr(operand, want(BOOL))
+            let u = mk(E_UNARY, BOOL, node)
+            u.b = U_NOT
+            u.a = e
+            return body.exprs.count - 1
+        }
+        if opk == Kind.MINUS {
+            let e = expr(operand, expect.asHint)
+            let t = ty(e)
+            if t.kind == TypeKind.Int and not intSigned(t.id) {
+                errorAt(node, "`-` cannot be applied to the unsigned type `${show(t)}`")
+                return errorAtNode(node)
+            }
+            if t.kind == TypeKind.Int or t.kind == TypeKind.Float or t.kind == TypeKind.Error {
+                let u = mk(E_UNARY, t, node)
+                u.b = U_NEG
+                u.a = e
+                return body.exprs.count - 1
+            }
+            if t == NEVER {
+                return e
+            }
+            return notPorted("`-` through an operator trait")
+        }
+        if opk == Kind.TILDE {
+            let e = expr(operand, expect.asHint)
+            let t = ty(e)
+            if t.kind == TypeKind.Int or t.kind == TypeKind.Error {
+                let u = mk(E_UNARY, t, node)
+                u.b = U_BIT_NOT
+                u.a = e
+                return body.exprs.count - 1
+            }
+            return notPorted("`~` through an operator trait")
+        }
+        return errorAtNode(node)
+    }
+
+    internal fun isNumberLiteral(node: Int): Bool {
+        let k = tree.kinds[node]
+        if k == Kind.LITERAL {
+            let t = leadToken(node)
+            return t >= 0 and (tree.kinds[t] == Kind.INT_NUMBER or tree.kinds[t] == Kind.FLOAT_NUMBER)
+        }
+        if k == Kind.PREFIX_EXPR {
+            let t = firstToken(node)
+            let inner = tree.firstNode(node)
+            return t >= 0 and tree.kinds[t] == Kind.MINUS and inner >= 0 and isNumberLiteral(inner)
+        }
+        if k == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(node)
+            return inner >= 0 and isNumberLiteral(inner)
+        }
+        return false
+    }
+
+    internal fun isFloatLiteral(node: Int): Bool {
+        let k = tree.kinds[node]
+        if k == Kind.LITERAL {
+            let t = leadToken(node)
+            return t >= 0 and tree.kinds[t] == Kind.FLOAT_NUMBER
+        }
+        if k == Kind.PREFIX_EXPR or k == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(node)
+            return inner >= 0 and isFloatLiteral(inner)
+        }
+        return false
+    }
+
+    // Two operands that must have the same type: a literal takes the type
+    // of the other operand, whichever side it is on.
+    internal fun operands(lhs: Int, rhs: Int, expect: Expect): List<Int> {
+        let hint = expect.asHint
+        let rhsFirst = isNumberLiteral(lhs) and (not isNumberLiteral(rhs) or (not isFloatLiteral(lhs) and isFloatLiteral(rhs)))
+        if rhsFirst {
+            let r = expr(rhs, hint)
+            let rt = ty(r)
+            if types.adtOf(rt) >= 0 and program.adts[types.adtOf(rt)].name == "Simd" {
+                notPorted("a literal beside a `Simd`")
+            }
+            let l = expr(lhs, hintOf(rt))
+            return [l, r]
+        }
+        let l = expr(lhs, hint)
+        let r = expr(rhs, hintOf(ty(l)))
+        return [l, r]
+    }
+
+    internal fun sameType(l: Int, r: Int, op: String, at: Int): Type {
+        let a = ty(l)
+        let b = ty(r)
+        if a == b {
+            return a
+        }
+        if a.kind == TypeKind.Error or b.kind == TypeKind.Error {
+            return ERROR
+        }
+        if a == NEVER {
+            return b
+        }
+        if b == NEVER {
+            return a
+        }
+        error(at, "`$op` cannot combine `${show(a)}` and `${show(b)}`")
+        return ERROR
+    }
+
+    internal fun binOpOf(k: Kind): Int = match k {
+        Kind.PLUS -> B_ADD
+        Kind.MINUS -> B_SUB
+        Kind.STAR -> B_MUL
+        Kind.SLASH -> B_DIV
+        Kind.PERCENT -> B_REM
+        Kind.AT -> B_MAT_MUL
+        Kind.STAR2 -> B_POW
+        Kind.AMP -> B_BIT_AND
+        Kind.PIPE -> B_BIT_OR
+        Kind.CARET -> B_BIT_XOR
+        Kind.SHL -> B_SHL
+        Kind.SHR -> B_SHR
+        Kind.EQ2 -> B_EQ
+        Kind.NEQ -> B_NE
+        Kind.LT -> B_LT
+        Kind.LTEQ -> B_LE
+        Kind.GT -> B_GT
+        Kind.GTEQ -> B_GE
+        Kind.EQ3 -> B_IDENTICAL
+        Kind.NEQ2 -> B_NOT_IDENTICAL
+        _ -> -1
+    }
+
+    // The operator trait of a binary operator, or null.
+    internal fun operatorTrait(op: Int): String? = match op {
+        0 -> "Add"
+        1 -> "Sub"
+        2 -> "Mul"
+        3 -> "Div"
+        4 -> "Rem"
+        5 -> "Pow"
+        6 -> "BitAnd"
+        7 -> "BitOr"
+        8 -> "BitXor"
+        9 -> "Shl"
+        10 -> "Shr"
+        11 -> "MatMul"
+        14 -> "Compare"
+        15 -> "Compare"
+        16 -> "Compare"
+        17 -> "Compare"
+        else -> null
+    }
+
+    // Whether `ty` implements the operator trait of `op` (a declared
+    // type or a type parameter): what is not ported yet.
+    internal fun operatorImplFor(op: Int, t: Type): Bool {
+        let name = operatorTrait(op) ?? return false
+        let tr = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return false
+        if tr.kind != ITEM_TRAIT {
+            return false
+        }
+        if t.kind == TypeKind.Param {
+            for b in program.params[t.id].bounds {
+                if b.id == tr.id {
+                    return true
+                }
+            }
+            return false
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return false
+        }
+        for imp in program.adts[adt].impls {
+            if imp.traitRef.id == tr.id {
+                return true
+            }
+        }
+        return false
+    }
+
+    internal fun binary(node: Int, expect: Expect): Int {
+        let ops = ownTokens(node)
+        let sides = tree.nodes(node)
+        if sides.count < 2 or ops.count == 0 {
+            return errorAtNode(node)
+        }
+        let lhs = sides[0]
+        let rhs = sides[1]
+        let op = ops[ops.count - 1]
+        let opk = tree.kinds[op]
+        if opk == Kind.AND_KW or opk == Kind.OR_KW {
+            let l = expr(lhs, want(BOOL))
+            let known = facts(l, opk == Kind.AND_KW)
+            let r = branch(rhs, known, want(BOOL))
+            let e = mk(E_LOGIC, BOOL, node)
+            e.c = if opk == Kind.AND_KW then 0 else 1
+            e.a = l
+            e.b = r
+            return body.exprs.count - 1
+        }
+        if opk == Kind.IN_KW {
+            return notPorted("`in`")
+        }
+        if opk == Kind.QUESTION2 {
+            return elvis(lhs, rhs, expect, node)
+        }
+        let kind = binOpOf(opk)
+        if kind < 0 {
+            return notPorted("the operator `${tree.textOf(op)}`")
+        }
+        let ex = if isComparison(kind) then INFER else expect
+        var l = -1
+        var r = -1
+        if operatorTrait(kind) != null and not isNumberLiteral(lhs) {
+            l = expr(lhs, ex.asHint)
+            if operatorImplFor(kind, ty(l)) {
+                return notPorted("an operator through its trait")
+            }
+            r = expr(rhs, hintOf(ty(l)))
+        } else {
+            let both = operands(lhs, rhs, ex)
+            l = both[0]
+            r = both[1]
+        }
+        if kind == B_EQ or kind == B_NE {
+            let ln = body.exprs[l].kind == E_LIT and body.exprs[l].lit.kind == L_NULL
+            let rn = body.exprs[r].kind == E_LIT and body.exprs[r].lit.kind == L_NULL
+            var value = -1
+            if rn {
+                value = l
+            } else if ln {
+                value = r
+            }
+            if value >= 0 {
+                let vt = ty(value)
+                if vt.kind != TypeKind.Nullable and vt.kind != TypeKind.Null and vt.kind != TypeKind.Error and vt.kind != TypeKind.Never {
+                    errorAt(node, "a `${show(vt)}` is never null")
+                    return errorAtNode(node)
+                }
+                let e = mk(E_IS_NULL, BOOL, node)
+                e.a = value
+                e.flag = kind == B_NE
+                return body.exprs.count - 1
+            }
+        }
+        let lt = ty(l)
+        let rt = ty(r)
+        if (isDyn(lt) or isDyn(rt)) and kind != B_IDENTICAL and kind != B_NOT_IDENTICAL {
+            return notPorted("an operator on `dyn`")
+        }
+        if lt != rt and lt.kind != TypeKind.Error and rt.kind != TypeKind.Error and lt != NEVER and rt != NEVER {
+            return notPorted("an operator on two types")
+        }
+        if kind == B_LT or kind == B_LE or kind == B_GT or kind == B_GE {
+            if lt.kind == TypeKind.Param or types.adtOf(lt) >= 0 {
+                return notPorted("an order through `compare`")
+            }
+        }
+        if (kind == B_EQ or kind == B_NE) and types.adtOf(lt) >= 0 {
+            return notPorted("`==` on a declared type")
+        }
+        let t = binaryResult(kind, tree.textOf(op), l, r, tree.starts[node])
+        if t.kind == TypeKind.Error {
+            return errorAtNode(node)
+        }
+        let e = mk(E_BINARY, t, node)
+        e.c = kind
+        e.a = l
+        e.b = r
+        return body.exprs.count - 1
+    }
+
+    internal fun binaryResult(op: Int, text: String, l: Int, r: Int, at: Int): Type {
+        let t = sameType(l, r, text, at)
+        let k = t.kind
+        let numeric = t.isNumeric
+        var ok = false
+        if op == B_ADD {
+            ok = numeric or t == STR
+        } else if op == B_SUB or op == B_MUL or op == B_DIV or op == B_REM {
+            ok = numeric
+        } else if op == B_POW {
+            if k == TypeKind.Float {
+                notPorted("`**` on floating-point numbers")
+                return ERROR
+            }
+            ok = k == TypeKind.Int
+        } else if op >= B_BIT_AND and op <= B_SHR {
+            ok = k == TypeKind.Int
+        } else if op == B_MAT_MUL {
+            ok = false
+        } else if op == B_EQ or op == B_NE {
+            if types.adtOf(t) >= 0 or k == TypeKind.Param or k == TypeKind.Nullable or k == TypeKind.Dyn or k == TypeKind.Fn {
+                notPorted("`==` on this type")
+                return ERROR
+            }
+            ok = k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str or k == TypeKind.Unit
+        } else if op >= B_LT and op <= B_GE {
+            ok = k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Char or k == TypeKind.Str
+        } else {
+            let adt = types.adtOf(t)
+            if adt >= 0 and program.adts[adt].kind == AdtKind.Class {
+                ok = true
+            } else if adt >= 0 {
+                error(at, "a value has no identity, so `===` does not apply")
+                return ERROR
+            }
+        }
+        if k == TypeKind.Error or t == NEVER {
+            return if isComparison(op) and t == NEVER then BOOL else t
+        }
+        if not ok {
+            error(at, "`$text` is not defined for `${show(t)}`")
+            return ERROR
+        }
+        return if isComparison(op) then BOOL else t
+    }
+
+    // --------------------------------------------------- if and return
+
+    internal fun ifExpr(node: Int, expect: Expect): Int {
+        let parts = tree.nodes(node)
+        if parts.count == 0 {
+            return errorAtNode(node)
+        }
+        let cond = expr(parts[0], want(BOOL))
+        let tf = facts(cond, true)
+        let ff = facts(cond, false)
+        if parts.count < 2 or tree.kinds[parts[1]] == Kind.ELSE_BRANCH {
+            return errorAtNode(node)
+        }
+        let thenNode = parts[1]
+        var elseNode = -1
+        for p in parts {
+            if tree.kinds[p] == Kind.ELSE_BRANCH {
+                elseNode = tree.firstNode(p)
+                break
+            }
+        }
+        var th = -1
+        var el = -1
+        var t = UNIT
+        if expect.kind == X_DISCARD {
+            th = branch(thenNode, tf, DISCARD)
+            if elseNode >= 0 {
+                el = branch(elseNode, ff, DISCARD)
+            }
+            let never = ty(th) == NEVER and el >= 0 and ty(el) == NEVER
+            t = if never then NEVER else UNIT
+        } else if elseNode < 0 {
+            if expect.kind == X_TY and expect.ty != UNIT and expect.ty.kind != TypeKind.Error {
+                errorAt(node, "an `if` without `else` has no value, and a `${show(expect.ty)}` is expected here")
+            }
+            th = branch(thenNode, tf, DISCARD)
+            t = UNIT
+        } else if expect.kind == X_TY {
+            th = branch(thenNode, tf, expect)
+            el = branch(elseNode, ff, expect)
+            let never = ty(th) == NEVER and ty(el) == NEVER
+            t = if never then NEVER else expect.ty
+        } else {
+            th = branch(thenNode, tf, expect)
+            let tt = ty(th)
+            el = if tt == NEVER then branch(elseNode, ff, expect) else branch(elseNode, ff, hintOf(tt))
+            let et = ty(el)
+            let joined = lub(tt, et)
+            if joined != null {
+                coerce(th, joined)
+                coerce(el, joined)
+                t = joined
+            } else {
+                error(body.exprs[el].start, "the branches of this `if` have different types: `${show(tt)}` and `${show(et)}`")
+                t = ERROR
+            }
+        }
+        let thenNever = ty(th) == NEVER
+        let elseNever = el >= 0 and ty(el) == NEVER
+        if thenNever and not elseNever {
+            for f in ff {
+                narrow.add(f)
+            }
+        } else if elseNever and not thenNever {
+            for f in tf {
+                narrow.add(f)
+            }
+        }
+        let e = mk(E_IF, t, node)
+        e.a = cond
+        e.b = th
+        e.c = el
+        return body.exprs.count - 1
+    }
+
+    internal fun returnExpr(node: Int): Int {
+        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED {
+            errorAt(node, "`return` is allowed only in functions")
+            return errorAtNode(node)
+        }
+        let value = tree.firstNode(node)
+        let r = ret ?? {
+            errorAt(node, "a function that uses `return` needs a written result type")
+            return errorAtNode(node)
+        }
+        var v = -1
+        if value >= 0 {
+            v = expr(value, want(r))
+        } else if r != UNIT and r.kind != TypeKind.Error {
+            errorAt(node, "this function returns `${show(r)}`; give `return` a value")
+        }
+        let e = mk(E_RETURN, NEVER, node)
+        e.a = v
+        return body.exprs.count - 1
+    }
+
+
+    // ------------------------------------------------- enum variants
+
+    // A variant named without arguments: valid when it has no fields.
+    internal fun variantValue(adt: Int, v: Int, start: Int, end: Int, expect: Expect): Int {
+        let variant = program.adts[adt].variants[v]
+        if variant.fields.count > 0 {
+            let n = variant.fields.count
+            error(start, "`${variant.name}` carries $n field${if n == 1 then "" else "s"}")
+            return errorExpr(start, end)
+        }
+        let inf = enumInfer(adt, expect)
+        let t = enumType(adt, v, inf, start) ?? return errorExpr(start, end)
+        let e = alloc(E_VARIANT, t, start, end)
+        e.a = adt
+        e.b = v
+        return body.exprs.count - 1
+    }
+
+    // Start solving the parameters of a generic enum from the expected type.
+    internal fun enumInfer(adt: Int, expect: Expect): Infer {
+        let generics = program.adts[adt].generics
+        let inf = Infer(generics)
+        let h0 = expect.hint
+        if h0 != null {
+            let h = strip(h0)
+            if h.kind == TypeKind.Error {
+                for p in generics {
+                    inf.set(p, ERROR)
+                }
+            }
+            if types.adtOf(h) == adt {
+                for b in adtSubst(h) {
+                    inf.set(b.param, b.ty)
+                }
+            }
+        }
+        return inf
+    }
+
+    // The type of a variant once its parameters are solved, or null.
+    internal fun enumType(adt: Int, v: Int, inf: Infer, at: Int): Type? {
+        let p = inf.unsolved()
+        if p >= 0 {
+            error(at, "cannot tell which type `${program.params[p].name}` is in this `${program.adts[adt].name}`")
+            return null
+        }
+        let args = inf.solution()
+        for a in args {
+            if a.kind == TypeKind.Error {
+                return ERROR
+            }
+        }
+        return types.app(adt, args)
+    }
+
+    // A variant with arguments for its fields.
+    internal fun variantCall(adt: Int, v: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let variant = program.adts[adt].variants[v]
+        if variant.fields.count == 0 {
+            error(start, "`${variant.name}` carries no fields")
+            return errorExpr(start, end)
+        }
+        if not variant.named {
+            for a in args {
+                if tree.child(a, Kind.NAME) >= 0 {
+                    error(tree.starts[a], "the fields of `${variant.name}` have no names; give them in order")
+                    return errorExpr(start, end)
+                }
+            }
+        }
+        var params: List<Param> = []
+        for f in variant.fields {
+            params.add(Param(f.name, f.ty, -1, false, false, false))
+        }
+        let inf = enumInfer(adt, expect)
+        let written = matchArgs(variant.name, params, args, start, inf) ?? return errorExpr(start, end)
+        let t = enumType(adt, v, inf, start) ?? return errorExpr(start, end)
+        let e = alloc(E_VARIANT, t, start, end)
+        e.a = adt
+        e.b = v
+        e.items = written.items
+        e.places = written.places
+        return body.exprs.count - 1
+    }
+
+    // ------------------------------------------- lists and indexing
+
+    // A type of the prelude, by name, or -1.
+    internal fun preludeAdt(name: String): Int {
+        let found = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return -1
+        return if found.kind == ITEM_ADT then found.id else -1
+    }
+
+    internal fun listLit(node: Int, expect: Expect): Int {
+        let list = preludeAdt("List")
+        let elems = tree.nodes(node)
+        let h0 = expect.hint
+        var wantElem: Type? = null
+        if h0 != null {
+            let h = types.inner(h0) ?? h0
+            let a = types.adtOf(h)
+            if a >= 0 and a == preludeAdt("Array") {
+                return notPorted("an array literal")
+            }
+            if a >= 0 and a != list and a != preludeAdt("Map") {
+                let of = ck.cx.member(a, "of")
+                if of != null and of.kind == MEMBER_STATIC {
+                    return notPorted("a collection built from a literal")
+                }
+            }
+            if a >= 0 and a == list {
+                wantElem = types.argsOf(h)[0]
+            }
+        }
+        var ids: List<Int> = []
+        var elem = ERROR
+        let w = wantElem
+        if w != null {
+            for e in elems {
+                ids.add(expr(e, want(w)))
+            }
+            elem = w
+        } else {
+            if elems.count == 0 {
+                errorAt(node, "cannot tell what this empty list holds")
+                return errorAtNode(node)
+            }
+            let f = expr(elems[0], INFER)
+            elem = ty(f)
+            ids.add(f)
+            var i = 1
+            while i < elems.count {
+                ids.add(expr(elems[i], want(elem)))
+                i += 1
+            }
+        }
+        let e = mk(E_LIST_LIT, types.app(list, [elem]), node)
+        e.items = ids
+        return body.exprs.count - 1
+    }
+
+    internal fun index(node: Int, expect: Expect): Int {
+        if tree.token(node, Kind.QUESTION_BRACK) >= 0 {
+            return notPorted("`?[`")
+        }
+        let kids = tree.nodes(node)
+        if kids.count == 0 {
+            return errorAtNode(node)
+        }
+        var args: List<Int> = []
+        var i = 1
+        while i < kids.count {
+            if tree.kinds[kids[i]] == Kind.ARG {
+                args.add(kids[i])
+            }
+            i += 1
+        }
+        let recv = expr(kids[0], INFER)
+        return indexCall(recv, "get", args, tree.starts[node], tree.ends[node], expect)
+    }
+
+    internal fun indexCall(recv: Int, name: String, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let t = ty(recv)
+        var has = false
+        let adt = types.adtOf(t)
+        if adt >= 0 {
+            let m = ck.cx.member(adt, name)
+            has = m != null and m.kind == MEMBER_METHOD
+        } else if t.kind == TypeKind.Param {
+            has = boundMember(t.id, name) >= 0
+        } else if t.kind == TypeKind.Dyn {
+            return notPorted("indexing a trait type")
+        }
+        if has {
+            return methodOf(recv, name, start, args, start, end, expect)
+        }
+        if t.kind != TypeKind.Error {
+            error(start, "a `${show(t)}` cannot be ${if name == "get" then "read by index" else "changed by index"}")
+        }
+        return errorExpr(start, end)
+    }
+
+    // ------------------------------------------------ `??` and `?`
+
+    internal fun elvis(lhs: Int, rhs: Int, expect: Expect, node: Int): Int {
+        let h = expect.hint
+        let hint = if h != null and h.kind != TypeKind.Error then hintOf(types.nullable(h)) else INFER
+        let value = expr(lhs, hint)
+        let vt = ty(value)
+        if isResult(vt) {
+            error(body.exprs[value].start, "`??` is for values that may be null; a `Result` drops its error only through a word that says so")
+            expr(rhs, INFER)
+            return errorAtNode(node)
+        }
+        let inner = types.inner(vt) ?? {
+            if vt.kind == TypeKind.Error {
+                expr(rhs, INFER)
+                return errorAtNode(node)
+            }
+            if vt == NEVER {
+                expr(rhs, INFER)
+                return value
+            }
+            error(body.exprs[value].start, "`??` needs a value that may be null on its left, and a `${show(vt)}` never is")
+            expr(rhs, INFER)
+            return errorAtNode(node)
+        }
+        let dflt = expr(rhs, hintOf(inner))
+        let dt = ty(dflt)
+        var t = ERROR
+        if fits(dt, inner) or liftable(dt, inner) {
+            if dt != inner and dt != NEVER and dt.kind != TypeKind.Error {
+                coerce(dflt, inner)
+            }
+            t = inner
+        } else if dt == vt or dt == NULL {
+            coerce(dflt, vt)
+            t = vt
+        } else {
+            coerce(dflt, inner)
+            t = if ty(dflt) == inner then inner else ERROR
+        }
+        if t.kind == TypeKind.Error {
+            return errorAtNode(node)
+        }
+        let e = mk(E_ELVIS, t, node)
+        e.a = value
+        e.b = dflt
+        return body.exprs.count - 1
+    }
+
+    // The `T` and `E` of a `Result<T, E>`, or null.
+    internal fun resultArgs(t: Type): List<Type>? = if isResult(t) then types.argsOf(t) else null
+
+    internal fun tryExpr(node: Int, expect: Expect): Int {
+        let inner = tree.firstNode(node)
+        if inner < 0 {
+            return errorAtNode(node)
+        }
+        var hint = INFER
+        let w = expect.hint
+        let r0 = ret
+        if w != null and r0 != null and w.kind != TypeKind.Error and w != UNIT {
+            let ra = resultArgs(r0)
+            if ra != null {
+                hint = hintOf(types.app(program.result, [w, ra[1]]))
+            } else if r0.kind == TypeKind.Nullable {
+                hint = hintOf(types.nullable(w))
+            }
+        }
+        let value = expr(inner, hint)
+        if isDyn(ty(value)) {
+            return notPorted("`?` on `dyn`")
+        }
+        let vt = ty(value)
+        if vt.kind == TypeKind.Error or vt == NEVER {
+            return errorAtNode(node)
+        }
+        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED {
+            errorAt(node, "`?` is allowed only in functions, since it returns from one")
+            return errorAtNode(node)
+        }
+        let r = ret ?? {
+            errorAt(node, "a function that uses `?` needs a written result type")
+            return errorAtNode(node)
+        }
+        let retResult = resultArgs(r)
+        let retNullable = r.kind == TypeKind.Nullable
+        var t = ERROR
+        let vi = types.inner(vt)
+        let va = resultArgs(vt)
+        if vi != null {
+            if retResult != null {
+                errorAt(node, "`?` on a value that may be null cannot say which error to return")
+                return errorAtNode(node)
+            }
+            if not retNullable and r.kind != TypeKind.Error {
+                errorAt(node, "`?` returns null, and this function returns a `${show(r)}`")
+                return errorAtNode(node)
+            }
+            t = vi
+        } else if va != null {
+            if retResult != null {
+                let f = retResult[1]
+                let e = va[1]
+                if f == e or f.kind == TypeKind.Error or e.kind == TypeKind.Error {
+                    t = va[0]
+                } else if f.kind == TypeKind.Dyn {
+                    return notPorted("`?` turning an error into a trait type")
+                } else {
+                    errorAt(node, "`?` returns the error, a `${show(e)}`, and this function's errors are `${show(f)}`")
+                    return errorAtNode(node)
+                }
+            } else if retNullable {
+                errorAt(node, "`?` on a `Result` in a function returning a nullable type would drop the error")
+                return errorAtNode(node)
+            } else if r.kind == TypeKind.Error {
+                t = va[0]
+            } else {
+                errorAt(node, "`?` returns the error, and this function returns a `${show(r)}`")
+                return errorAtNode(node)
+            }
+        } else {
+            errorAt(node, "`?` needs a value that may be null or a `Result`, and a `${show(vt)}` is neither")
+            return errorAtNode(node)
+        }
+        let e = mk(E_TRY, t, node)
+        e.a = value
+        return body.exprs.count - 1
+    }
+
+
+    // `l` is used here: each enclosing lambda it is outside of captures it.
+    internal fun capture(l: Int, at: Int) {
+        var captured = false
+        var i = lambdaStarts.count - 1
+        while i >= 0 {
+            if l >= lambdaStarts[i] {
+                break
+            }
+            captured = true
+            if not lambdaCaptures[i].contains(l) {
+                lambdaCaptures[i].add(l)
+            }
+            i -= 1
+        }
+        if not captured {
+            return
+        }
+        let d = body.locals[l]
+        if d.isInout {
+            error(at, "a lambda cannot use the `inout` parameter `${d.name}`, which refers to the caller's variable")
+        } else if d.isSelf and mutates {
+            error(at, "a lambda cannot use `self` in a `mut fun`, which changes the value in place")
+        } else if d.mutable and not body.params.contains(l) {
+            d.boxed = true
+        }
+    }
+
+    // `{ params -> body }`, typed from the function type expected here.
+    internal fun lambda(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let h = expect.hint
+        let wantTy: Type? = if h != null then types.inner(h) ?? h else null
+        var shared = false
+        var wantParams: List<Type?>? = null
+        var wantRet: Type? = null
+        let open = openInf
+        openInf = null
+        if wantTy != null and isFn(wantTy) {
+            shared = types.isShared(wantTy)
+            var ps: List<Type?> = []
+            for t in types.paramsOf(wantTy) {
+                let unknown = open != null and open.open(types, t)
+                ps.add(if unknown then null else t)
+            }
+            wantParams = ps
+            let r = types.resultOf(wantTy) ?? ERROR
+            let unknown = open != null and open.open(types, r)
+            wantRet = if unknown then null else r
+        }
+        if shared {
+            return notPorted("a `shared` lambda")
+        }
+        let first = body.locals.count
+        scopes.push()
+        var written: List<Int> = []
+        let lp = tree.child(node, Kind.LAMBDA_PARAMS)
+        if lp >= 0 {
+            for p in tree.nodes(lp) {
+                if tree.kinds[p] == Kind.LAMBDA_PARAM {
+                    written.add(p)
+                }
+            }
+        }
+        var params: List<Int> = []
+        var ok = true
+        let wp = wantParams
+        if written.count == 0 and wp != null and wp.count == 1 {
+            let t = wp[0] ?? {
+                error(start, "the type of `it` is not known here")
+                scopes.pop()
+                return errorExpr(start, end)
+            }
+            params.add(addLocal("it", t, false, false))
+        } else {
+            if wp != null and wp.count != written.count {
+                error(start, "this lambda takes ${written.count} parameter${if written.count == 1 then "" else "s"}, and ${wp.count} ${if wp.count == 1 then "is" else "are"} expected")
+                ok = false
+            }
+            var i = 0
+            while i < written.count {
+                let p = written[i]
+                i += 1
+                let bp = tree.child(p, Kind.BIND_PAT)
+                let name = if bp >= 0 then nameOf(bp) else null
+                if name == null {
+                    scopes.pop()
+                    return notPorted("a pattern as a lambda parameter")
+                }
+                let n = name
+                var t = ERROR
+                var typeNode = -1
+                for c in tree.nodes(p) {
+                    if isTypeKind(tree.kinds[c]) {
+                        typeNode = c
+                        break
+                    }
+                }
+                if typeNode >= 0 {
+                    t = resolve(typeNode)
+                } else {
+                    var given: Type? = null
+                    if wp != null and i - 1 < wp.count {
+                        given = wp[i - 1]
+                    }
+                    if given != null {
+                        t = given ?? ERROR
+                    } else if ok {
+                        error(tree.starts[p], "the type of `$n` is not known here")
+                        ok = false
+                    }
+                }
+                params.add(addLocal(n, t, false, false))
+            }
+        }
+        let outerRet = ret
+        ret = wantRet ?? ERROR
+        let outerLoops = loops
+        loops = []
+        lambdaStarts.add(first)
+        lambdaCaptures.add([])
+        let wr = wantRet
+        var b = -1
+        if wr != null and wr == UNIT {
+            b = block(node, DISCARD)
+        } else if wr != null {
+            b = block(node, want(wr))
+        } else {
+            b = block(node, INFER)
+        }
+        lambdaStarts.removeLast()
+        let captures = lambdaCaptures.removeLast() ?? []
+        loops = outerLoops
+        ret = outerRet
+        scopes.pop()
+        let r = wr ?? ty(b)
+        var ptys: List<Type> = []
+        for p in params {
+            ptys.add(body.locals[p].ty)
+            if body.locals[p].ty.kind == TypeKind.Error {
+                ok = false
+            }
+        }
+        if not ok {
+            return errorExpr(start, end)
+        }
+        let e = alloc(E_LAMBDA, types.function(ptys, r, false), start, end)
+        e.items = params
+        e.a = b
+        e.places = captures
+        e.b = first
+        e.c = body.locals.count
+        return body.exprs.count - 1
+    }
+
+    internal fun isTypeKind(k: Kind): Bool = k == Kind.PATH_TYPE or k == Kind.NULLABLE_TYPE or k == Kind.TUPLE_TYPE or k == Kind.FUN_TYPE or k == Kind.DYN_TYPE or k == Kind.ANY_TYPE or k == Kind.SOME_TYPE or k == Kind.SELF_TYPE
+
+    // `f(args)` where `f` is a value of a function type.
+    internal fun callValue(callee: Int, args: List<Int>, start: Int, end: Int): Int {
+        let fty = ty(callee)
+        let cf = preludeAdt("CFunction")
+        if cf >= 0 and (types.adtOf(fty) == cf or types.adtOf(types.inner(fty) ?? ERROR) == cf) {
+            return notPorted("a C function pointer")
+        }
+        if not isFn(fty) {
+            return errorExpr(start, end)
+        }
+        let params = types.paramsOf(fty)
+        let r = types.resultOf(fty) ?? ERROR
+        var exprs: List<Int> = []
+        var named = false
+        for a in args {
+            let e = argExpr(a)
+            if e >= 0 {
+                exprs.add(e)
+            }
+            if tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0 {
+                named = true
+            }
+        }
+        if extraArg >= 0 {
+            exprs.add(extraArg)
+            extraArg = -1
+        }
+        if named {
+            error(start, "a function value takes its arguments by position")
+        }
+        if exprs.count != params.count {
+            let n = params.count
+            error(start, "this function takes $n argument${if n == 1 then "" else "s"}, and ${exprs.count} ${if exprs.count == 1 then "is" else "are"} given")
+            for e in exprs {
+                expr(e, INFER)
+            }
+            return errorExpr(start, end)
+        }
+        var ids: List<Int> = []
+        var i = 0
+        while i < exprs.count {
+            ids.add(expr(exprs[i], want(params[i])))
+            i += 1
+        }
+        let e = alloc(E_CALL_VALUE, r, start, end)
+        e.a = callee
+        e.items = ids
+        return body.exprs.count - 1
+    }
+
+    // `for x in list`, over a list, a map's entries, or anything with an
+    // `iterator()`.
+    internal fun forEach(node: Int, name: String?, head: Int, parts: List<Int>): Int {
+        let list = expr(head, INFER)
+        let lt = ty(list)
+        if isDyn(lt) and not ck.cx.isPrelude(file) {
+            return notPorted("`for` over `dyn`")
+        }
+        let map = preludeAdt("Map")
+        if map >= 0 and types.adtOf(lt) == map {
+            let entries = memberOf(list, "entries", body.exprs[list].start, body.exprs[list].start, body.exprs[list].end)
+            return forEachOf(node, name, entries, parts)
+        }
+        return forEachOf(node, name, list, parts)
+    }
+
+    internal fun forEachOf(node: Int, name: String?, list: Int, parts: List<Int>): Int {
+        let lt = ty(list)
+        var iterable = false
+        if lt.kind == TypeKind.Param {
+            iterable = boundMember(lt.id, "iterator") >= 0
+        } else if lt.kind == TypeKind.Dyn {
+            return notPorted("`for` over a trait type")
+        }
+        let adt = types.adtOf(lt)
+        var elem = ERROR
+        if adt >= 0 and adt == preludeAdt("List") {
+            elem = types.argsOf(lt)[0]
+        } else if adt >= 0 and adt == preludeAdt("Array") {
+            return notPorted("`for` over an array")
+        } else if lt.kind == TypeKind.Error {
+            elem = ERROR
+        } else if (adt >= 0 and ck.cx.member(adt, "iterator") != null) or (adt < 0 and iterable) {
+            return forIterator(node, name, list, parts)
+        } else {
+            error(tree.starts[parts[1]], "`for` goes over a range, a list, or something with an `iterator()`, and this is a `${show(lt)}`")
+            return errorAtNode(node)
+        }
+        scopes.push()
+        let v = if name != null then addLocal(name, elem, false, false) else temp(elem)
+        loops.add(Loop())
+        let b = forBody(parts, node)
+        loops.removeLast()
+        scopes.pop()
+        let e = mk(E_FOR_EACH, UNIT, node)
+        e.c = v
+        e.a = list
+        e.b = b
+        return body.exprs.count - 1
+    }
+
+    internal fun forBody(parts: List<Int>, node: Int): Int {
+        for p in parts {
+            if tree.kinds[p] == Kind.BLOCK {
+                return block(p, DISCARD)
+            }
+        }
+        return errorAtNode(node)
+    }
+
+    // `for x in source` over anything with `iterator()`: `var it =
+    // source.iterator()`, then `while true { let x = it.next() ?? break
+    // ... }`.
+    internal fun forIterator(node: Int, name: String?, src: Int, parts: List<Int>): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        if tree.textOf(parts[1]).contains("lanes(") {
+            return notPorted("a loop over lanes")
+        }
+        let iter = methodOf(src, "iterator", start, [], start, end, INFER)
+        let itTy = ty(iter)
+        scopes.push()
+        let it = addLocal("<iterator>", itTy, true, false)
+        let itRef = localExpr(it, start, end)
+        let next = methodOf(itRef, "next", start, [], start, end, INFER)
+        let nextTy = ty(next)
+        var elem = ERROR
+        let inner = types.inner(nextTy)
+        if inner != null {
+            elem = inner
+        } else if nextTy.kind != TypeKind.Error {
+            error(start, "`next()` of the iterator gives `${show(nextTy)}`, and `for` needs a nullable type: null ends the loop")
+        }
+        let v = if name != null then addLocal(name, elem, false, false) else temp(elem)
+        alloc(E_BREAK, NEVER, start, end)
+        let stop = body.exprs.count - 1
+        let value = alloc(E_ELVIS, elem, start, end)
+        value.a = next
+        value.b = stop
+        let valueId = body.exprs.count - 1
+        loops.add(Loop())
+        let b = forBody(parts, node)
+        loops.removeLast()
+        scopes.pop()
+        let step = alloc(E_BLOCK, UNIT, start, end)
+        step.stmts = [Stmt(S_LET, v, valueId, -1), exprStmt(b)]
+        let stepId = body.exprs.count - 1
+        let yes = alloc(E_LIT, BOOL, start, end)
+        yes.lit = boolLit(true)
+        let yesId = body.exprs.count - 1
+        let looped = alloc(E_WHILE, UNIT, start, end)
+        looped.a = yesId
+        looped.b = stepId
+        let loopedId = body.exprs.count - 1
+        let written = alloc(E_BLOCK, UNIT, start, end)
+        written.stmts = [Stmt(S_LET, it, iter, -1)]
+        written.a = loopedId
+        return body.exprs.count - 1
+    }
+
+    // ------------------------------------------------------------ calls
+
+    // The arguments written in the argument list of a call.
+    internal fun argsOf(callNode: Int): List<Int> {
+        let list = tree.child(callNode, Kind.ARG_LIST)
+        var out: List<Int> = []
+        if list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] == Kind.ARG {
+                    out.add(a)
+                }
+            }
+        }
+        return out
+    }
+
+    internal fun call(node: Int, expect: Expect): Int {
+        let callee = tree.firstNode(node)
+        if callee < 0 {
+            return errorAtNode(node)
+        }
+        var trailing = -1
+        var seen = false
+        for n in tree.nodes(node) {
+            if seen and tree.kinds[n] == Kind.LAMBDA {
+                trailing = n
+                break
+            }
+            seen = true
+        }
+        let args = argsOf(node)
+        let outerTargs = explicitTargs
+        let outerAt = explicitAt
+        explicitTargs = null
+        let ta = tree.child(node, Kind.TYPE_ARGS)
+        if ta >= 0 {
+            var tys: List<Type> = []
+            for t in ck.cx.typeArgNodes(tree, node) {
+                tys.add(ck.cx.resolveTarg(file, tree, t, def.generics, selfAdt))
+            }
+            explicitTargs = tys
+            explicitAt = tree.starts[ta]
+        }
+        let outerExtra = extraArg
+        extraArg = trailing
+        let e = callInner(callee, args, node, expect)
+        if extraArg >= 0 {
+            error(tree.starts[extraArg], "this call does not take a trailing lambda")
+        }
+        extraArg = outerExtra
+        if explicitTargs != null {
+            error(explicitAt, "type arguments are given only to a generic function or type")
+        }
+        explicitTargs = outerTargs
+        explicitAt = outerAt
+        return e
+    }
+
+    internal fun callInner(callee: Int, args: List<Int>, node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let ck2 = tree.kinds[callee]
+        if ck2 == Kind.PATH_EXPR {
+            let name = tree.textOf(callee)
+            let nameAt = tree.starts[callee]
+            let l = lookupLocal(name)
+            if l >= 0 {
+                let lt = body.locals[l].ty
+                if not isFn(lt) {
+                    let inner = types.inner(lt) ?? lt
+                    let cf = preludeAdt("CFunction")
+                    if cf >= 0 and types.adtOf(inner) == cf {
+                        return notPorted("a C function pointer")
+                    }
+                    if lt.kind != TypeKind.Error {
+                        error(nameAt, "`$name` is not a function")
+                    }
+                    extraArg = -1
+                    return errorExpr(start, end)
+                }
+                let c = localExpr(l, tree.starts[callee], tree.ends[callee])
+                return callValue(c, args, start, end)
+            }
+            if inExtension {
+                return notPorted("a call without `self.` in an extension")
+            }
+            let m = member(name)
+            if m != null {
+                if selfAdt >= 0 {
+                    checkVis(selfAdt, name, nameAt)
+                }
+                if m.kind == MEMBER_METHOD {
+                    if selfLocal < 0 {
+                        if inCtor {
+                            return notPorted("calling a method during construction")
+                        }
+                        error(nameAt, "`$name` is a method, and a static function has no instance")
+                        return errorExpr(start, end)
+                    }
+                    if program.funcs[m.id].kind == FuncKind.MutMethod and not mutates {
+                        error(nameAt, "`$name` changes `self`, so this method changes it too")
+                    }
+                    let recv = localExpr(selfLocal, tree.starts[callee], tree.ends[callee])
+                    return finishCall(m.id, recv, args, start, end, expect)
+                }
+                if m.kind == MEMBER_STATIC {
+                    return finishCall(m.id, -1, args, start, end, expect)
+                }
+                if m.kind == MEMBER_VARIANT {
+                    return variantCall(selfAdt, m.id, args, start, end, expect)
+                }
+                if m.kind == MEMBER_FIELD {
+                    let ft = fieldTy(selfAdt, m.id) ?? return errorExpr(start, end)
+                    if isFn(ft) {
+                        let c = memberValue(m, name, nameAt, tree.ends[callee])
+                        return callValue(c, args, start, end)
+                    }
+                    error(nameAt, "`$name` is a field, not a function")
+                    return errorExpr(start, end)
+                }
+                error(nameAt, "`$name` is a property")
+                return errorExpr(start, end)
+            }
+            let h = expect.hint
+            if h != null {
+                let adt = types.adtOf(strip(h))
+                if adt >= 0 {
+                    let mv = ck.cx.member(adt, name)
+                    if mv != null and mv.kind == MEMBER_VARIANT {
+                        return variantCall(adt, mv.id, args, start, end, expect)
+                    }
+                }
+            }
+            let found = ck.cx.lookup(file, name)
+            return itemCall(found, name, nameAt, args, start, end, expect)
+        }
+        if ck2 == Kind.FIELD_EXPR {
+            return methodCall(callee, args, start, end, expect)
+        }
+        let extra = extraArg
+        extraArg = -1
+        let f = expr(callee, INFER)
+        extraArg = extra
+        let t = ty(f)
+        if not isFn(t) {
+            if t.kind != TypeKind.Error {
+                error(tree.starts[callee], "a `${show(t)}` cannot be called")
+            }
+            extraArg = -1
+            return errorExpr(start, end)
+        }
+        return callValue(f, args, start, end)
+    }
+
+    internal fun itemCall(found: ItemRef?, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let item = found ?? return builtinCall(name, nameAt, args, start, end)
+        if item.kind == ITEM_FUNC {
+            return finishCall(item.id, -1, args, start, end, expect)
+        }
+        if item.kind == ITEM_ADT {
+            let adef = program.adts[item.id]
+            if adef.kind == AdtKind.Enum {
+                error(nameAt, "`$name` is an enum")
+                return errorExpr(start, end)
+            }
+            if ck.cx.isReadOnly(item.id) and selfAdt != item.id {
+                return notPorted("making a `pub(read)` type")
+            }
+            return finishCall(adef.ctor, -1, args, start, end, expect)
+        }
+        if item.kind == ITEM_OTHER {
+            return variantCall(program.result, item.id, args, start, end, expect)
+        }
+        if item.kind == ITEM_CONST {
+            error(nameAt, "`$name` is a constant, not a function")
+            return errorExpr(start, end)
+        }
+        if item.kind == ITEM_ANNOTATION {
+            error(nameAt, "`$name` is an annotation, not a function")
+            return errorExpr(start, end)
+        }
+        error(nameAt, "`$name` is a trait, so it cannot be made")
+        return errorExpr(start, end)
+    }
+
+    // The expression of an argument.
+    internal fun argExpr(a: Int): Int {
+        for n in tree.nodes(a) {
+            if tree.kinds[n] != Kind.NAME {
+                return n
+            }
+        }
+        return -1
+    }
+
+    internal fun builtinCall(name: String, nameAt: Int, args: List<Int>, start: Int, end: Int): Int {
+        var exprs: List<Int> = []
+        for a in args {
+            if tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0 {
+                return notPorted("named or spread arguments to `$name`")
+            }
+            let e = argExpr(a)
+            if e >= 0 {
+                exprs.add(e)
+            }
+        }
+        if name == "print" {
+            if exprs.count != 1 {
+                return notPorted("a wrong number of arguments to a built-in function")
+            }
+            let e = expr(exprs[0], INFER)
+            checkShowable(e)
+            let b = alloc(E_BUILTIN, UNIT, start, end)
+            b.a = BI_PRINT
+            b.items = [e]
+            return body.exprs.count - 1
+        }
+        if name == "fail" {
+            if exprs.count != 1 {
+                return notPorted("a wrong number of arguments to a built-in function")
+            }
+            let e = expr(exprs[0], want(STR))
+            let b = alloc(E_BUILTIN, NEVER, start, end)
+            b.a = BI_FAIL
+            b.items = [e]
+            return body.exprs.count - 1
+        }
+        if name == "require" {
+            if exprs.count < 1 or exprs.count > 2 {
+                return notPorted("a wrong number of arguments to a built-in function")
+            }
+            var v = [expr(exprs[0], want(BOOL))]
+            if exprs.count == 2 {
+                v.add(expr(exprs[1], want(STR)))
+            }
+            let b = alloc(E_BUILTIN, UNIT, start, end)
+            b.a = BI_REQUIRE
+            b.items = v
+            return body.exprs.count - 1
+        }
+        if CONVERSIONS.contains(name) {
+            let target = if name == "Char" then CHAR else primitive(name) ?? FLOAT
+            if exprs.count != 1 {
+                return notPorted("a wrong number of arguments to a built-in function")
+            }
+            var e = -1
+            if isNumberLiteral(exprs[0]) and target == CHAR {
+                e = expr(exprs[0], hintOf(INT))
+            } else if isNumberLiteral(exprs[0]) {
+                e = expr(exprs[0], hintOf(target))
+            } else {
+                e = expr(exprs[0], INFER)
+            }
+            let t = ty(e)
+            if (t.kind == TypeKind.Int or t == CHAR) and (target == CHAR or target.kind == TypeKind.Int) {
+                let b = alloc(E_BUILTIN, target, start, end)
+                b.a = BI_CONVERT
+                b.items = [e]
+                return body.exprs.count - 1
+            }
+            if (t.kind == TypeKind.Float or t == CHAR) and (target == CHAR or t == CHAR) {
+                error(start, "`$name` does not convert a `${show(t)}`")
+                return errorExpr(start, end)
+            }
+            if t.kind == TypeKind.Int or t.kind == TypeKind.Float {
+                let b = alloc(E_BUILTIN, target, start, end)
+                b.a = BI_CONVERT
+                b.items = [e]
+                return body.exprs.count - 1
+            }
+            if t.kind == TypeKind.Error or t == NEVER {
+                return errorExpr(start, end)
+            }
+            return notPorted("converting `${show(t)}` to `$name`")
+        }
+        let generated = source.kind == SOURCE_GENERATED
+        let inPrelude = ck.cx.isPrelude(file)
+        if name == "__identity" and generated and exprs.count > 0 {
+            let e = expr(exprs[0], INFER)
+            let b = alloc(E_BUILTIN, STR, start, end)
+            b.a = BI_IDENTITY
+            b.items = [e]
+            return body.exprs.count - 1
+        }
+        if name == "__tag" and generated and exprs.count > 0 {
+            let e = expr(exprs[0], INFER)
+            let t = ty(e)
+            let adt = types.adtOf(t)
+            if (adt < 0 or program.adts[adt].kind != AdtKind.Enum) and t.kind != TypeKind.Error and t.kind != TypeKind.Param {
+                error(start, "`__tag` takes an enum")
+                return errorExpr(start, end)
+            }
+            let b = alloc(E_BUILTIN, INT, start, end)
+            b.a = BI_TAG
+            b.items = [e]
+            return body.exprs.count - 1
+        }
+        if name == "__address" and inPrelude and exprs.count > 0 {
+            let e = expr(exprs[0], INFER)
+            let t = ty(e)
+            let adt = types.adtOf(t)
+            if (adt < 0 or (program.adts[adt].kind != AdtKind.Class and adt != preludeAdt("List"))) and t.kind != TypeKind.Error and t.kind != TypeKind.Param {
+                error(start, "`__address` takes a class instance")
+                return errorExpr(start, end)
+            }
+            let b = alloc(E_BUILTIN, INT, start, end)
+            b.a = BI_ADDRESS
+            b.items = [e]
+            return body.exprs.count - 1
+        }
+        if name == "intrinsic" and (inPrelude or generated) {
+            if exprs.count != 0 {
+                return notPorted("a wrong number of arguments to a built-in function")
+            }
+            alloc(E_BUILTIN, NEVER, start, end).a = BI_INTRINSIC
+            return body.exprs.count - 1
+        }
+        if name == "intrinsic" or name == "waitUntil" or name == "embed" or name == "embedBytes" or name == "wire" or name == "wireClosing" or name == "compileError" or name.startsWith("__") {
+            return notPorted("the built-in `$name`")
+        }
+        error(nameAt, "cannot find `$name`")
+        for e in exprs {
+            expr(e, INFER)
+        }
+        return errorExpr(start, end)
+    }
+
+    // A type named as the base of `Type.member`, or -1.
+    internal fun staticBase(base: Int): Int {
+        if tree.kinds[base] != Kind.PATH_EXPR {
+            return -1
+        }
+        let name = tree.textOf(base)
+        if lookupLocal(name) >= 0 {
+            return -1
+        }
+        if selfAdt >= 0 and ck.cx.member(selfAdt, name) != null {
+            return -1
+        }
+        let found = ck.cx.lookup(file, name) ?? return -1
+        return if found.kind == ITEM_ADT then found.id else -1
+    }
+
+    internal fun methodCall(callee: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let safe = tree.token(callee, Kind.QUESTION_DOT) >= 0
+        let base = tree.firstNode(callee)
+        if base < 0 {
+            return errorExpr(start, end)
+        }
+        let nameN = tree.child(callee, Kind.NAME_REF)
+        if nameN < 0 {
+            return notPorted("calling a tuple's element")
+        }
+        let name = tree.textOf(nameN)
+        let nameAt = tree.starts[nameN]
+        let bk = tree.kinds[base]
+        if bk == Kind.SUPER_EXPR {
+            return notPorted("`super`")
+        }
+        if bk == Kind.GENERIC_EXPR {
+            return notPorted("a static call on a generic type")
+        }
+        if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
+            return notPorted("`String.fromC`")
+        }
+        let adt = staticBase(base)
+        if adt >= 0 {
+            let m = ck.cx.member(adt, name) ?? {
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`")
+                return errorExpr(start, end)
+            }
+            if m.kind == MEMBER_STATIC {
+                checkVis(adt, name, nameAt)
+                return finishCall(m.id, -1, args, start, end, expect)
+            }
+            if m.kind == MEMBER_VARIANT {
+                return variantCall(adt, m.id, args, start, end, expect)
+            }
+            error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type")
+            return errorExpr(start, end)
+        }
+        let extra = extraArg
+        extraArg = -1
+        let targs = explicitTargs
+        explicitTargs = null
+        let recv = expr(base, INFER)
+        extraArg = extra
+        explicitTargs = targs
+        if safe {
+            return notPorted("`?.`")
+        }
+        return methodOf(recv, name, nameAt, args, start, end, expect)
+    }
+
+    // Whether `t` has a member `name` of its own, which wins over any
+    // extension.
+    internal fun hasOwnMember(t: Type, name: String): Bool {
+        if isResult(t) and (name == "ok" or name == "orElse" or name == "orFail" or name == "isOk" or name == "isErr") {
+            return true
+        }
+        let adt = types.adtOf(t)
+        if adt >= 0 {
+            return ck.cx.member(adt, name) != null
+        }
+        if t.kind == TypeKind.Dyn {
+            notPorted("a member of a trait type")
+            return false
+        }
+        if t.kind == TypeKind.Param {
+            return boundMember(t.id, name) >= 0
+        }
+        if t == STR {
+            return name == "byteCount" or name == "charCount" or name == "toC"
+        }
+        return false
+    }
+
+    // The member `name` that the bounds of the type parameter `p` give,
+    // or -1; `boundGetter` says whether it is a property.
+    internal var boundGetter: Bool = false
+
+    internal fun boundMember(p: Int, name: String): Int {
+        for b in program.params[p].bounds {
+            let found = traitMember(b.id, name)
+            if found >= 0 {
+                return found
+            }
+        }
+        return -1
+    }
+
+    internal fun traitMember(t: Int, name: String): Int {
+        for m in program.traits[t].members {
+            if m.name == name {
+                boundGetter = m.getter
+                return m.func
+            }
+        }
+        for s in program.traits[t].supers {
+            let found = traitMember(s.id, name)
+            if found >= 0 {
+                return found
+            }
+        }
+        return -1
+    }
+
+    // The receiver an extension takes with its type parameters solved
+    // from `actual`, when it applies; null otherwise.
+    internal fun extensionReceiver(f: Int, actual: Type): Type? {
+        let fd = program.funcs[f]
+        if fd.kind != FuncKind.Extension and fd.kind != FuncKind.Getter {
+            return null
+        }
+        let inf = Infer(fd.generics)
+        inf.unify(types, fd.recv, actual)
+        let w = inf.apply(types, fd.recv)
+        var i = 0
+        while i < fd.generics.count {
+            let s = inf.sols[i]
+            if s != null and program.params[fd.generics[i]].bounds.count > 0 {
+                notPorted("an extension with bounds")
+                return null
+            }
+            i += 1
+        }
+        if w == actual or liftable(actual, w) {
+            return w
+        }
+        if types.dynOf(w) != null {
+            notPorted("an extension of a trait type")
+            return null
+        }
+        return null
+    }
+
+    internal fun extensionsFor(actual: Type, name: String): List<Int> {
+        var out: List<Int> = []
+        for f in ck.extensionsNamed(name, file) {
+            if extensionReceiver(f, actual) != null {
+                out.add(f)
+            }
+        }
+        return out
+    }
+
+    // The extension `recv.name` calls, when the receiver's type has no
+    // member of that name, or -1. Converts `recv` to the receiver type the
+    // extension takes.
+    internal fun extensionFor(recv: Int, name: String, nameAt: Int): Int {
+        let actual = ty(recv)
+        if actual.kind == TypeKind.Error or actual == NEVER or hasOwnMember(actual, name) {
+            return -1
+        }
+        var found = extensionsFor(actual, name)
+        if found.count == 0 {
+            return -1
+        }
+        if found.count > 1 {
+            // The most specific wins: drop each whose receiver also accepts
+            // another's.
+            var kept: List<Int> = []
+            var i = 0
+            while i < found.count {
+                var general = false
+                var j = 0
+                while j < found.count {
+                    if i != j {
+                        let ri = program.funcs[found[i]].recv
+                        let rj = program.funcs[found[j]].recv
+                        if extensionReceiver(found[i], rj) != null and extensionReceiver(found[j], ri) == null {
+                            general = true
+                        }
+                    }
+                    j += 1
+                }
+                if not general {
+                    kept.add(found[i])
+                }
+                i += 1
+            }
+            found = kept
+            if found.count > 1 {
+                error(nameAt, "more than one extension `$name` applies")
+            }
+            if found.count == 0 {
+                return -1
+            }
+        }
+        let f = found[0]
+        let w = extensionReceiver(f, actual) ?? ERROR
+        if w != actual {
+            coerce(recv, w)
+        }
+        return f
+    }
+
+    // Whether extensions of `name` exist and none applies to `recv`,
+    // after reporting it.
+    internal fun noExtensionApplies(recv: Int, name: String, nameAt: Int): Bool {
+        let actual = ty(recv)
+        if actual.kind == TypeKind.Error or actual == NEVER or hasOwnMember(actual, name) {
+            return false
+        }
+        let visible = ck.extensionsNamed(name, file)
+        if visible.count == 0 or extensionsFor(actual, name).count > 0 {
+            return false
+        }
+        let inner = types.inner(actual)
+        if inner != null and extensionsFor(inner, name).count > 0 {
+            return false
+        }
+        error(nameAt, "no extension `$name` applies to a `${show(actual)}`")
+        return true
+    }
+
+    internal fun methodOf(recv: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let rt = ty(recv)
+        if isDyn(rt) {
+            return notPorted("a call on `dyn`")
+        }
+        if name == "spawn" or name == "run" or name == "parMap" or name == "race" or name == "map" or name == "filter" or name == "flatMap" or name == "groupBy" or name == "reduce" or name == "sortBy" or name == "keyBy" or name == "join" or name == "leftJoin" or name == "fullJoin" or name == "collect" or name == "count" {
+            let adt = types.adtOf(rt)
+            if adt >= 0 {
+                let n = program.adts[adt].name
+                if n == "TaskScope" or n == "Cluster" or n.contains("Distributed") {
+                    return notPorted("a distributed call")
+                }
+            }
+        }
+        if noExtensionApplies(recv, name, nameAt) {
+            return errorExpr(start, end)
+        }
+        let f = extensionFor(recv, name, nameAt)
+        if f >= 0 {
+            if program.funcs[f].kind == FuncKind.Getter {
+                error(nameAt, "`$name` is a property")
+                return errorExpr(start, end)
+            }
+            return finishCall(f, recv, args, start, end, expect)
+        }
+        if name == "copy" {
+            let adt = types.adtOf(ty(recv))
+            if adt >= 0 and ck.cx.member(adt, "copy") == null {
+                return notPorted("`copy`")
+            }
+        }
+        if isResult(rt) and (name == "ok" or name == "orElse" or name == "orFail" or name == "isOk" or name == "isErr") {
+            return notPorted("a method of `Result`")
+        }
+        let adt = types.adtOf(rt)
+        if adt >= 0 {
+            let m = ck.cx.member(adt, name) ?? {
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`")
+                return errorExpr(start, end)
+            }
+            if m.kind == MEMBER_METHOD {
+                checkVis(adt, name, nameAt)
+                if program.funcs[m.id].kind == FuncKind.MutMethod {
+                    let why = changeable(recv)
+                    if why != null {
+                        error(nameAt, mutMessage(recv, name, why))
+                    }
+                }
+                return finishCall(m.id, recv, args, start, end, expect)
+            }
+            if m.kind == MEMBER_FIELD {
+                let c = memberOf(recv, name, nameAt, nameAt, nameAt + name.byteCount)
+                if isFn(ty(c)) {
+                    return callValue(c, args, start, end)
+                }
+                error(nameAt, "`$name` is a field, not a function")
+                return errorExpr(start, end)
+            }
+            error(nameAt, "`$name` cannot be called on a `${show(rt)}`")
+            return errorExpr(start, end)
+        }
+        if rt.kind == TypeKind.Dyn {
+            return notPorted("a call on a trait type")
+        }
+        if rt.kind == TypeKind.Param {
+            let f2 = boundMember(rt.id, name)
+            if f2 < 0 {
+                error(nameAt, "`${show(rt)}` has no member `$name`")
+                return errorExpr(start, end)
+            }
+            if boundGetter {
+                error(nameAt, "`$name` is a property")
+                return errorExpr(start, end)
+            }
+            if program.traits[program.funcs[f2].owner].members[program.funcs[f2].index].mutates {
+                let why = assignable(recv)
+                if why != null {
+                    error(nameAt, mutMessage(recv, name, why))
+                }
+            }
+            return finishCall(f2, recv, args, start, end, expect)
+        }
+        if rt == STR and name == "toC" {
+            return notPorted("`toC`")
+        }
+        if rt == STR and name == "charCount" {
+            let b = alloc(E_BUILTIN, INT, start, end)
+            b.a = BI_CHAR_COUNT
+            b.items = [recv]
+            return body.exprs.count - 1
+        }
+        if rt.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if rt.kind == TypeKind.Nullable {
+            error(nameAt, "this may be null")
+            return errorExpr(start, end)
+        }
+        return notPorted("the method `$name` of `${show(rt)}`")
+    }
+
+    // The error for a `mut fun` called on `recv`, which cannot change.
+    internal fun mutMessage(recv: Int, name: String, why: String): String {
+        let e = body.exprs[recv]
+        if e.kind == E_LOCAL and not body.locals[e.a].isSelf {
+            return "`$name` changes `${body.locals[e.a].name}`, which is not a `var`"
+        }
+        return "`$name` is a `mut fun`: $why"
+    }
+
+    // Why a `mut fun` cannot be called on `recv`, or null.
+    internal fun changeable(recv: Int): String? {
+        let e = body.exprs[recv]
+        if e.kind == E_LOCAL or e.kind == E_FIELD {
+            return assignable(recv)
+        }
+        notPorted("a `mut fun` called on a temporary")
+        return null
+    }
+
+    internal fun field(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let safe = tree.token(node, Kind.QUESTION_DOT) >= 0
+        let base = tree.firstNode(node)
+        if base < 0 {
+            return errorExpr(start, end)
+        }
+        let nameN = tree.child(node, Kind.NAME_REF)
+        if nameN < 0 {
+            return notPorted("a tuple's element")
+        }
+        let name = tree.textOf(nameN)
+        let nameAt = tree.starts[nameN]
+        if tree.kinds[base] == Kind.SUPER_EXPR {
+            return notPorted("`super`")
+        }
+        let adt = staticBase(base)
+        if adt >= 0 {
+            let m = ck.cx.member(adt, name) ?? {
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`")
+                return errorExpr(start, end)
+            }
+            if m.kind == MEMBER_VARIANT {
+                return variantValue(adt, m.id, start, end, expect)
+            }
+            if m.kind == MEMBER_STATIC_GETTER {
+                return finishCall(m.id, -1, [], start, end, expect)
+            }
+            if m.kind == MEMBER_STATIC {
+                error(nameAt, "`$name` is a function")
+            } else {
+                error(nameAt, "`$name` belongs to each `${program.adts[adt].name}`, not to the type")
+            }
+            return errorExpr(start, end)
+        }
+        let b = expr(base, INFER)
+        if safe {
+            return notPorted("`?.`")
+        }
+        return memberOf(b, name, nameAt, start, end)
+    }
+
+    internal fun memberOf(base: Int, name: String, nameAt: Int, start: Int, end: Int): Int {
+        if noExtensionApplies(base, name, nameAt) {
+            return errorExpr(start, end)
+        }
+        let f = extensionFor(base, name, nameAt)
+        if f >= 0 {
+            if program.funcs[f].kind == FuncKind.Extension {
+                error(nameAt, "`$name` is a function")
+                return errorExpr(start, end)
+            }
+            return finishCall(f, base, [], start, end, INFER)
+        }
+        let bt = ty(base)
+        if isDyn(bt) {
+            return notPorted("a member of `dyn`")
+        }
+        let adt = types.adtOf(bt)
+        if adt >= 0 {
+            let m = ck.cx.member(adt, name) ?? {
+                error(nameAt, "`${program.adts[adt].name}` has no member `$name`")
+                return errorExpr(start, end)
+            }
+            if m.kind == MEMBER_FIELD {
+                checkVis(adt, name, nameAt)
+                let raw = fieldTy(adt, m.id) ?? return errorExpr(start, end)
+                let t = types.subst(raw, adtSubst(bt))
+                if program.adts[adt].name == "Relation" or program.adts[adt].name == "Ref" {
+                    return notPorted("a relation")
+                }
+                let e = alloc(E_FIELD, t, start, end)
+                e.a = base
+                e.b = m.id
+                return body.exprs.count - 1
+            }
+            if m.kind == MEMBER_GETTER {
+                checkVis(adt, name, nameAt)
+                return finishCall(m.id, base, [], start, end, INFER)
+            }
+            if m.kind == MEMBER_METHOD or m.kind == MEMBER_STATIC {
+                error(nameAt, "`$name` is a function")
+                return errorExpr(start, end)
+            }
+            error(nameAt, "`$name` cannot be read on a `${show(bt)}`")
+            return errorExpr(start, end)
+        }
+        if bt.kind == TypeKind.Dyn {
+            return notPorted("a member of a trait type")
+        }
+        if bt.kind == TypeKind.Param {
+            let f2 = boundMember(bt.id, name)
+            if f2 < 0 {
+                error(nameAt, "`${show(bt)}` has no member `$name`")
+                return errorExpr(start, end)
+            }
+            if not boundGetter {
+                error(nameAt, "`$name` is a function")
+                return errorExpr(start, end)
+            }
+            return finishCall(f2, base, [], start, end, INFER)
+        }
+        if bt == STR and name == "byteCount" {
+            let b = alloc(E_BUILTIN, INT, start, end)
+            b.a = BI_BYTE_COUNT
+            b.items = [base]
+            return body.exprs.count - 1
+        }
+        if bt.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if bt.kind == TypeKind.Nullable {
+            error(nameAt, "this may be null")
+            return errorExpr(start, end)
+        }
+        return notPorted("the member `$name` of `${show(bt)}`")
+    }
+
+    // Match the arguments to the parameters and check each, finding the
+    // type arguments of a generic function.
+    internal fun finishCall(f: Int, receiver: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let explicit = explicitTargs
+        let explicitWhere = explicitAt
+        explicitTargs = null
+        let fd = program.funcs[f]
+        if ck.reflective[f] != null {
+            return notPorted("a call of a reflective function")
+        }
+        if receiver >= 0 and (fd.kind == FuncKind.Method or fd.kind == FuncKind.MutMethod) {
+            let ra = types.adtOf(ty(receiver))
+            if ra >= 0 and ra != fd.owner {
+                return notPorted("a method of a superclass")
+            }
+        }
+        let generics = fd.generics
+        let inf = Infer(generics)
+        if receiver >= 0 and (fd.kind == FuncKind.Extension or fd.kind == FuncKind.Getter) {
+            inf.unify(types, fd.recv, ty(receiver))
+        } else if receiver >= 0 {
+            let rt = ty(receiver)
+            for b in adtSubst(rt) {
+                inf.set(b.param, b.ty)
+            }
+            if fd.kind == FuncKind.Member {
+                let t = program.traits[fd.owner]
+                inf.set(t.selfParam, rt)
+                if t.generics.count > 0 {
+                    return notPorted("a member of a generic trait")
+                }
+            }
+        }
+        if explicit != null {
+            var own: List<Int> = []
+            if fd.kind == FuncKind.Method or fd.kind == FuncKind.MutMethod or fd.kind == FuncKind.Static {
+                let outer = program.adts[fd.owner].generics
+                for p in generics {
+                    if not outer.contains(p) {
+                        own.add(p)
+                    }
+                }
+            } else if fd.kind == FuncKind.Member {
+                return notPorted("type arguments on a trait member")
+            } else {
+                own = generics
+            }
+            if own.count != explicit.count {
+                let n = own.count
+                error(explicitWhere, "`${fd.name}` takes $n type argument${if n == 1 then "" else "s"}, and ${explicit.count} ${if explicit.count == 1 then "is" else "are"} given")
+            }
+            var i = 0
+            while i < own.count and i < explicit.count {
+                let p = own[i]
+                let t = explicit[i]
+                let isSize = t.kind == TypeKind.Size or (t.kind == TypeKind.Param and program.params[t.id].size)
+                if t.kind != TypeKind.Error and program.params[p].size != isSize {
+                    let pd = program.params[p]
+                    let want = if pd.size then "a compile-time integer" else "a type"
+                    let got = if pd.size then "a type" else "a compile-time integer"
+                    error(explicitWhere, "`${pd.name}` of `${fd.name}` is $want, and `${show(t)}` is $got")
+                } else {
+                    inf.set(p, t)
+                }
+                i += 1
+            }
+        }
+        let r = retOf(f, start) ?? ERROR
+        let h = expect.hint
+        if h != null and inf.open(types, r) {
+            if h.kind == TypeKind.Error {
+                for p in generics {
+                    inf.set(p, ERROR)
+                }
+            }
+            inf.unify(types, r, h)
+        }
+        for p in fd.params {
+            if p.isLazy or p.variadic {
+                return notPorted("a lazy or variadic parameter")
+            }
+        }
+        let written = matchArgs(fd.name, fd.params, args, start, inf) ?? return errorExpr(start, end)
+        while true {
+            let p = inf.unsolved()
+            if p < 0 {
+                break
+            }
+            let d = program.params[p].fallback ?? break
+            if inf.open(types, d) {
+                break
+            }
+            inf.set(p, d)
+        }
+        let open = inf.unsolved()
+        if open >= 0 {
+            error(start, "cannot tell which type `${program.params[open].name}` is in this call to `${fd.name}`")
+            return errorExpr(start, end)
+        }
+        let t = inf.apply(types, r)
+        let targs = inf.solution()
+        checkBounds(generics, targs)
+        var defaults: List<Int> = []
+        var i = 0
+        while i < fd.params.count {
+            if not written.places.contains(i) {
+                defaults.add(i)
+            }
+            i += 1
+        }
+        let e = alloc(E_CALL, t, start, end)
+        e.a = f
+        e.b = receiver
+        e.items = written.items
+        e.places = written.places
+        e.more = defaults
+        e.tys = targs
+        return body.exprs.count - 1
+    }
+
+    internal fun checkBounds(generics: List<Int>, targs: List<Type>) {
+        var i = 0
+        while i < generics.count {
+            let p = program.params[generics[i]]
+            if p.name != "Self" and p.bounds.count > 0 {
+                notPorted("bounds of a generic call")
+                return
+            }
+            i += 1
+        }
+    }
+
+    internal fun matchArgs(fname: String, params: List<Param>, args: List<Int>, at: Int, inf: Infer): Written? {
+        var given: List<Int> = []
+        for _ in params {
+            given.add(-1)
+        }
+        var items: List<Int> = []
+        var places: List<Int> = []
+        var seenNamed = false
+        var positional = 0
+        var ok = true
+        let extra = extraArg
+        extraArg = -1
+        // Each argument: its name node or -1, its expression, its node.
+        var names: List<Int> = []
+        var exprs: List<Int> = []
+        var nodes: List<Int> = []
+        for a in args {
+            let e = argExpr(a)
+            if e < 0 {
+                continue
+            }
+            if tree.token(a, Kind.DOT3) >= 0 or tree.token(a, Kind.AMP) >= 0 {
+                notPorted("a spread or `&` argument")
+                return null
+            }
+            names.add(tree.child(a, Kind.NAME))
+            exprs.add(e)
+            nodes.add(a)
+        }
+        // A trailing lambda is the last parameter's argument when that
+        // parameter is a function and the lambda would otherwise land on a
+        // parameter left to its default, or follow named arguments.
+        var trailingAt = -1
+        if extra >= 0 and params.count > 1 {
+            let last = params.count - 1
+            var writtenPositional = 0
+            var namedSeen = false
+            var namedLast = false
+            var i = 0
+            while i < names.count {
+                if names[i] < 0 {
+                    writtenPositional += 1
+                } else {
+                    namedSeen = true
+                    if tree.textOf(names[i]) == params[last].name {
+                        namedLast = true
+                    }
+                }
+                i += 1
+            }
+            let lastIsFn = isFn(params[last].ty)
+            if lastIsFn and not namedLast and writtenPositional < last and (namedSeen or (params[writtenPositional].fallback >= 0 and not isFn(params[writtenPositional].ty))) {
+                trailingAt = names.count
+            }
+        }
+        if extra >= 0 {
+            names.add(-1)
+            exprs.add(extra)
+            nodes.add(extra)
+        }
+        var deferredIndex: List<Int> = []
+        var deferredExpr: List<Int> = []
+        var deferredNode: List<Int> = []
+        var k = 0
+        while k < exprs.count {
+            let nameN = names[k]
+            let e = exprs[k]
+            let a = nodes[k]
+            let here = k
+            k += 1
+            var index = -1
+            if nameN < 0 and trailingAt == here {
+                index = params.count - 1
+            } else if nameN >= 0 {
+                seenNamed = true
+                let n = tree.textOf(nameN)
+                var i = 0
+                while i < params.count {
+                    if params[i].name == n {
+                        index = i
+                        break
+                    }
+                    i += 1
+                }
+                if index < 0 {
+                    error(tree.starts[nameN], "`$fname` has no parameter named `$n`")
+                    expr(e, INFER)
+                    ok = false
+                    continue
+                }
+            } else {
+                if seenNamed {
+                    error(tree.starts[a], "positional arguments come before named ones")
+                    expr(e, INFER)
+                    ok = false
+                    continue
+                }
+                positional += 1
+                if positional > params.count {
+                    error(tree.starts[a], "too many arguments: `$fname` takes ${params.count} argument${if params.count == 1 then "" else "s"}")
+                    expr(e, INFER)
+                    ok = false
+                    continue
+                }
+                index = positional - 1
+            }
+            let pt = inf.apply(types, params[index].ty)
+            if params[index].isInout {
+                notPorted("an `inout` argument")
+                return null
+            }
+            let ek = tree.kinds[e]
+            if (ek == Kind.LAMBDA or ek == Kind.BLOCK) and inf.open(types, pt) and isFn(pt) {
+                deferredIndex.add(index)
+                deferredExpr.add(e)
+                deferredNode.add(a)
+                continue
+            }
+            var v = -1
+            if inf.open(types, pt) {
+                v = expr(e, INFER)
+                inf.unify(types, pt, ty(v))
+                let pt2 = inf.apply(types, pt)
+                if not inf.open(types, pt2) {
+                    coerce(v, pt2)
+                }
+            } else {
+                v = expr(e, want(pt))
+            }
+            if given[index] >= 0 {
+                error(tree.starts[a], "`${params[index].name}` is given twice")
+                ok = false
+                continue
+            }
+            given[index] = v
+            items.add(v)
+            places.add(index)
+        }
+        var d = 0
+        while d < deferredIndex.count {
+            let index = deferredIndex[d]
+            let pt = inf.apply(types, params[index].ty)
+            openInf = inf.copy()
+            let v = lambda(deferredExpr[d], want(pt))
+            openInf = null
+            inf.unify(types, pt, ty(v))
+            let pt2 = inf.apply(types, pt)
+            if not inf.open(types, pt2) {
+                coerce(v, pt2)
+            }
+            if given[index] >= 0 {
+                error(tree.starts[deferredNode[d]], "`${params[index].name}` is given twice")
+                ok = false
+                d += 1
+                continue
+            }
+            given[index] = v
+            items.add(v)
+            places.add(index)
+            d += 1
+        }
+        if ok {
+            var missing: List<String> = []
+            var i = 0
+            while i < params.count {
+                if given[i] < 0 and params[i].fallback < 0 {
+                    missing.add("`${params[i].name}`")
+                }
+                i += 1
+            }
+            if missing.count > 0 {
+                error(at, "missing argument${if missing.count == 1 then "" else "s"} ${missing.join(", ")} for `$fname`")
+                ok = false
+            }
+        }
+        return if ok then Written(items, places) else null
+    }
+}
+
+// The arguments written in a call, with the parameter each fills.
+value Written(items: List<Int>, places: List<Int>)
+
+// A character literal's text between its quotes, as its code point.
+fun unescapeChar(text: String): Int? {
+    var codes: List<Int> = []
+    for c in text.chars() {
+        codes.add(Int(c))
+    }
+    if codes.count == 0 {
+        return null
+    }
+    if codes[0] != 92 {
+        return codes[0]
+    }
+    if codes.count < 2 {
+        return null
+    }
+    let c = codes[1]
+    if c == 110 {
+        return 10
+    }
+    if c == 114 {
+        return 13
+    }
+    if c == 116 {
+        return 9
+    }
+    if c == 48 {
+        return 0
+    }
+    if c == 117 {
+        let hex = text.drop(2).replace("{", "").replace("}", "")
+        return "0x$hex".toInt()
+    }
+    return c
+}
+
+// Escapes undone, as `unescape` in crates/dovy_syntax/src/ast.rs.
+fun unescape(text: String): String {
+    var out = StringBuilder()
+    var codes: List<Char> = []
+    for c in text.chars() {
+        codes.add(c)
+    }
+    var i = 0
+    while i < codes.count {
+        let c = codes[i]
+        i += 1
+        if c != '\\' {
+            out.appendChar(c)
+            continue
+        }
+        if i >= codes.count {
+            out.append("\\")
+            break
+        }
+        let n = codes[i]
+        i += 1
+        if n == 'n' {
+            out.append("\n")
+        } else if n == 'r' {
+            out.append("\r")
+        } else if n == 't' {
+            out.append("\t")
+        } else if n == '0' {
+            out.appendChar(Char(0))
+        } else if n == '\\' or n == '"' or n == '\'' or n == '$' {
+            out.appendChar(n)
+        } else if n == 'u' {
+            var j = i
+            var ok = false
+            var hex = StringBuilder()
+            if j < codes.count and codes[j] == '{' {
+                j += 1
+                while j < codes.count and codes[j] != '}' {
+                    hex.appendChar(codes[j])
+                    j += 1
+                }
+                ok = j < codes.count
+            }
+            let v: Int? = if ok then "0x${hex.build()}".toInt() else null
+            if v != null {
+                out.appendChar(Char(v))
+                i = j + 1
+            } else {
+                out.append("\\u")
+            }
+        } else {
+            out.append("\\")
+            out.appendChar(n)
+        }
+    }
+    return out.build()
+}
+
+// The first and last line breaks and the common indentation removed.
+fun dedent(text: String): String {
+    var lines = text.replace("\r\n", "\n").split("\n")
+    if lines.count > 1 and blank(lines[0]) {
+        lines.removeAt(0)
+    }
+    if lines.count > 1 and blank(lines[lines.count - 1]) {
+        lines.removeLast()
+    }
+    var indent = -1
+    for l in lines {
+        if not blank(l) {
+            var n = 0
+            while n < l.byteCount and l.__slice(n, n + 1) == " " {
+                n += 1
+            }
+            if indent < 0 or n < indent {
+                indent = n
+            }
+        }
+    }
+    if indent < 0 {
+        indent = 0
+    }
+    var out = StringBuilder()
+    var first = true
+    for l in lines {
+        if not first {
+            out.append("\n")
+        }
+        first = false
+        if not blank(l) {
+            out.append(l.drop(indent))
+        }
+    }
+    return out.build()
+}
+
+fun blank(l: String): Bool {
+    var i = 0
+    while i < l.byteCount {
+        if l.__slice(i, i + 1) != " " {
+            return false
+        }
+        i += 1
+    }
+    return true
+}

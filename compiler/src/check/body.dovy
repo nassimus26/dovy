@@ -1,0 +1,554 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A checked function body: its locals, patterns and expressions, as the
+// compiler written in Rust makes them (Body, Expr, Pat and LocalDef in
+// crates/dovy_hir/src/lib.rs), and the text `dovy bodies` prints for it.
+//
+// An expression is a kind and a few numbers whose meaning depends on the
+// kind (listed with the kinds below), kept flat so that the checker can
+// put one expression around another in place, as the Rust one does.
+
+import types.{Type, TypeNames, ERROR}
+import hir.Program
+
+// The kinds of expression, with what their fields hold.
+pub const E_LIT: Int = 0           // lit
+pub const E_LOCAL: Int = 1         // a: local
+pub const E_SIZE_PARAM: Int = 2    // a: parameter
+pub const E_LAMBDA: Int = 3        // items: params, a: body, places: captures, b..c: own locals
+pub const E_ASYNC: Int = 4         // a
+pub const E_AWAIT: Int = 5         // a
+pub const E_CCALLBACK: Int = 6     // a: function
+pub const E_CALL_C: Int = 7        // a: callee, items: args
+pub const E_UPCAST: Int = 8        // a
+pub const E_CALL_VALUE: Int = 9    // a: callee, items: args
+pub const E_FIELD: Int = 10        // a: base, b: index
+pub const E_CALL: Int = 11         // a: function, b: receiver or -1, items: args, places: their parameters, more: defaults, tys: type arguments
+pub const E_NEW: Int = 12          // a: type, items: fields
+pub const E_VARIANT: Int = 13      // a: type, b: variant, items: values, places: their fields
+pub const E_MATCH: Int = 14        // a: subject or -1, arms
+pub const E_BUILTIN: Int = 15      // a: builtin, items: args
+pub const E_LIFT: Int = 16         // a
+pub const E_TO_DYN: Int = 17       // a
+pub const E_NON_NULL: Int = 18     // a
+pub const E_TYPE_TEST: Int = 19    // a: value, target, flag: negated
+pub const E_DOWNCAST: Int = 20     // a
+pub const E_CAST: Int = 21         // a: value, target, flag: optional
+pub const E_MATCHES: Int = 22      // a: value, b: pattern
+pub const E_IS_NULL: Int = 23      // a: value, flag: negated
+pub const E_TRY: Int = 24          // a
+pub const E_ELVIS: Int = 25        // a: value, b: default
+pub const E_SAFE_ACCESS: Int = 26  // a: base, b: temporary local, c: access
+pub const E_UNARY: Int = 27        // b: operator, a: operand
+pub const E_BINARY: Int = 28       // c: operator, a, b
+pub const E_LOGIC: Int = 29        // c: 0 for and, 1 for or; a, b
+pub const E_BLOCK: Int = 30        // stmts, a: tail or -1
+pub const E_IF: Int = 31           // a: condition, b: then, c: else or -1
+pub const E_WHILE: Int = 32        // a: condition, b: body
+pub const E_FOR_EACH: Int = 33     // c: variable, a: list, b: body
+pub const E_LIST_LIT: Int = 34     // items
+pub const E_FOR_RANGE: Int = 35    // c: variable, a: start, b: end, flag: inclusive, d: body
+pub const E_RETURN: Int = 36       // a: value or -1
+pub const E_BREAK: Int = 37
+pub const E_CONTINUE: Int = 38
+pub const E_INTERP: Int = 39       // items: expressions, -1 for text, texts
+pub const E_ERROR: Int = 40
+
+// Unary operators.
+pub const U_NEG: Int = 0
+pub const U_BIT_NOT: Int = 1
+pub const U_NOT: Int = 2
+
+// Binary operators, in the order of `BinOp`.
+pub const B_ADD: Int = 0
+pub const B_SUB: Int = 1
+pub const B_MUL: Int = 2
+pub const B_DIV: Int = 3
+pub const B_REM: Int = 4
+pub const B_POW: Int = 5
+pub const B_BIT_AND: Int = 6
+pub const B_BIT_OR: Int = 7
+pub const B_BIT_XOR: Int = 8
+pub const B_SHL: Int = 9
+pub const B_SHR: Int = 10
+pub const B_MAT_MUL: Int = 11
+pub const B_EQ: Int = 12
+pub const B_NE: Int = 13
+pub const B_LT: Int = 14
+pub const B_LE: Int = 15
+pub const B_GT: Int = 16
+pub const B_GE: Int = 17
+pub const B_IDENTICAL: Int = 18
+pub const B_NOT_IDENTICAL: Int = 19
+
+const BIN_NAMES: List<String> = ["Add", "Sub", "Mul", "Div", "Rem", "Pow", "BitAnd", "BitOr", "BitXor", "Shl", "Shr", "MatMul", "Eq", "Ne", "Lt", "Le", "Gt", "Ge", "Identical", "NotIdentical"]
+
+pub fun isComparison(op: Int): Bool = op >= B_EQ
+
+// Built-in operations, in the order of `Builtin`.
+pub const BI_PRINT: Int = 0
+pub const BI_FAIL: Int = 1
+pub const BI_REQUIRE: Int = 2
+pub const BI_ASSERT: Int = 3
+pub const BI_CONVERT: Int = 4
+pub const BI_BYTE_COUNT: Int = 5
+pub const BI_CHAR_COUNT: Int = 6
+pub const BI_INTRINSIC: Int = 7
+pub const BI_WAIT_UNTIL: Int = 8
+pub const BI_IDENTITY: Int = 9
+pub const BI_ADDRESS: Int = 10
+pub const BI_TAG: Int = 11
+pub const BI_TO_C: Int = 12
+pub const BI_FROM_C: Int = 13
+
+const BUILTIN_NAMES: List<String> = ["print", "fail", "require", "assert", "convert", "byteCount", "charCount", "intrinsic", "waitUntil", "identity", "address", "tag", "toC", "fromC"]
+
+// Literals.
+pub const L_INT: Int = 0
+pub const L_FLOAT: Int = 1
+pub const L_BOOL: Int = 2
+pub const L_CHAR: Int = 3
+pub const L_STR: Int = 4
+pub const L_UNIT: Int = 5
+pub const L_NULL: Int = 6
+
+// A literal: `int` holds an integer, a Boolean (1 or 0) or a character's
+// code; `text` a string.
+pub value Lit(pub kind: Int, pub int: Int, pub text: String)
+
+pub fun intLit(v: Int): Lit = Lit(L_INT, v, "")
+pub fun boolLit(b: Bool): Lit = Lit(L_BOOL, if b then 1 else 0, "")
+pub fun strLit(s: String): Lit = Lit(L_STR, 0, s)
+pub const UNIT_LIT: Lit = Lit(L_UNIT, 0, "")
+pub const NULL_LIT: Lit = Lit(L_NULL, 0, "")
+pub const FLOAT_LIT: Lit = Lit(L_FLOAT, 0, "")
+
+// Statements.
+pub const S_LET: Int = 0       // a: local, b: value or -1
+pub const S_EXPR: Int = 1      // a
+pub const S_USE: Int = 2       // a: local, b: value, c: close
+pub const S_ASSIGN: Int = 3    // a: target, b: value
+pub const S_COMPOUND: Int = 4  // a: target, b: value, c: operator
+
+pub value Stmt(pub kind: Int, pub a: Int, pub b: Int, pub c: Int)
+
+pub fun exprStmt(e: Int): Stmt = Stmt(S_EXPR, e, -1, -1)
+
+// An arm of a `match`: its pattern and guard, or -1.
+pub value Arm(pub pat: Int, pub guard: Int, pub body: Int)
+
+pub class Expr(pub var kind: Int, pub var ty: Type, pub start: Int, pub end: Int) {
+    pub var a: Int = -1
+    pub var b: Int = -1
+    pub var c: Int = -1
+    pub var d: Int = -1
+    pub var items: List<Int> = []
+    pub var places: List<Int> = []
+    pub var more: List<Int> = []
+    pub var tys: List<Type> = []
+    pub var target: Type = ERROR
+    pub var flag: Bool = false
+    pub var lit: Lit = UNIT_LIT
+    pub var stmts: List<Stmt> = []
+    pub var texts: List<String> = []
+    pub var arms: List<Arm> = []
+}
+
+// Patterns.
+pub const P_WILD: Int = 0     // —
+pub const P_BIND: Int = 1     // a: local
+pub const P_LIT: Int = 2      // lit
+pub const P_RANGE: Int = 3    // lit, hi, flag: inclusive
+pub const P_LIST: Int = 4     // items: before, more: after, flag: rest, a: whole or -1
+pub const P_VARIANT: Int = 5  // a: type, b: variant, items: patterns, places: fields
+pub const P_FIELDS: Int = 6   // a: type, items: patterns, places: fields
+pub const P_OR: Int = 7       // items
+pub const P_NULL: Int = 8
+pub const P_SOME: Int = 9     // a
+pub const P_TYPE: Int = 10    // target, a: local or -1
+
+pub class Pat(pub var kind: Int, pub var ty: Type, pub start: Int, pub end: Int) {
+    pub var a: Int = -1
+    pub var b: Int = -1
+    pub var items: List<Int> = []
+    pub var places: List<Int> = []
+    pub var more: List<Int> = []
+    pub var flag: Bool = false
+    pub var lit: Lit = UNIT_LIT
+    pub var hi: Lit = UNIT_LIT
+    pub var target: Type = ERROR
+}
+
+pub class LocalDef(pub name: String, pub var ty: Type, pub mutable: Bool, pub isSelf: Bool) {
+    pub var boxed: Bool = false
+    pub var isInout: Bool = false
+}
+
+pub class Body {
+    pub var locals: List<LocalDef> = []
+    pub var params: List<Int> = []
+    pub var exprs: List<Expr> = []
+    pub var pats: List<Pat> = []
+    pub var root: Int = -1
+    pub var discarded: List<Int> = []
+}
+
+// Text as a string literal writes it, as `quoted` in bodies.rs.
+pub fun quoted(text: String): String {
+    var out = StringBuilder()
+    out.append("\"")
+    for c in text.chars() {
+        let code = Int(c)
+        if c == '\\' {
+            out.append("\\\\")
+        } else if c == '"' {
+            out.append("\\\"")
+        } else if c == '\n' {
+            out.append("\\n")
+        } else if c == '\r' {
+            out.append("\\r")
+        } else if c == '\t' {
+            out.append("\\t")
+        } else if code < 0x20 or code == 0x7f {
+            out.append("\\u{${hex(code)}}")
+        } else {
+            out.appendChar(c)
+        }
+    }
+    out.append("\"")
+    return out.build()
+}
+
+fun hex(n: Int): String {
+    let digits = "0123456789abcdef"
+    if n < 16 {
+        return digits.__slice(n, n + 1)
+    }
+    return hex(n / 16) + digits.__slice(n % 16, n % 16 + 1)
+}
+
+fun showLit(l: Lit): String = match l.kind {
+    0 -> "${l.int}"
+    1 -> "float"
+    2 -> if l.int != 0 then "true" else "false"
+    3 -> "char ${l.int}"
+    4 -> quoted(l.text)
+    5 -> "unit"
+    else -> "null"
+}
+
+fun ids(list: List<Int>): String {
+    var out = StringBuilder()
+    var first = true
+    for i in list {
+        if not first {
+            out.append(" ")
+        }
+        first = false
+        out.append("$i")
+    }
+    return out.build()
+}
+
+fun lids(list: List<Int>): String = ids(list)
+
+// The dump of one body, as `dump` in bodies.rs prints it.
+pub class Dumper(pub program: Program, pub names: TypeNames) {
+    fun show(t: Type): String = program.types.show(t, names)
+
+    fun stmt(s: Stmt): String = match s.kind {
+        0 -> if s.b >= 0 then "let l${s.a} = ${s.b}" else "let l${s.a}"
+        1 -> "${s.a}"
+        2 -> "use l${s.a} = ${s.b} close ${s.c}"
+        3 -> "${s.a} = ${s.b}"
+        else -> "${s.a} ${BIN_NAMES[s.c]}= ${s.b}"
+    }
+
+    fun kind(e: Expr): String {
+        let k = e.kind
+        if k == E_LIT {
+            return "Lit ${showLit(e.lit)}"
+        }
+        if k == E_LOCAL {
+            return "Local l${e.a}"
+        }
+        if k == E_SIZE_PARAM {
+            return "SizeParam ${program.params[e.a].name}"
+        }
+        if k == E_LAMBDA {
+            return "Lambda (${ids(e.items)}) ${e.a} captures (${ids(e.places)})"
+        }
+        if k == E_ASYNC {
+            return "Async ${e.a}"
+        }
+        if k == E_AWAIT {
+            return "Await ${e.a}"
+        }
+        if k == E_CCALLBACK {
+            return "CCallback f${e.a}"
+        }
+        if k == E_CALL_C {
+            return "CallC ${e.a} (${ids(e.items)})"
+        }
+        if k == E_UPCAST {
+            return "Upcast ${e.a}"
+        }
+        if k == E_CALL_VALUE {
+            return "CallValue ${e.a} (${ids(e.items)})"
+        }
+        if k == E_FIELD {
+            return "Field ${e.a}.${e.b}"
+        }
+        if k == E_CALL {
+            var out = StringBuilder()
+            out.append("Call f${e.a}")
+            if e.b >= 0 {
+                out.append(" on ${e.b}")
+            }
+            out.append(" (")
+            var i = 0
+            while i < e.items.count {
+                if i > 0 {
+                    out.append(" ")
+                }
+                out.append("${e.places[i]}:${e.items[i]}")
+                i += 1
+            }
+            out.append(")")
+            if e.more.count > 0 {
+                out.append(" defaults (${ids(e.more)})")
+            }
+            if e.tys.count > 0 {
+                out.append(" <")
+                var t = 0
+                while t < e.tys.count {
+                    if t > 0 {
+                        out.append(", ")
+                    }
+                    out.append(show(e.tys[t]))
+                    t += 1
+                }
+                out.append(">")
+            }
+            return out.build()
+        }
+        if k == E_NEW {
+            return "New ${program.adts[e.a].name} (${ids(e.items)})"
+        }
+        if k == E_VARIANT {
+            let adt = program.adts[e.a]
+            var out = StringBuilder()
+            var i = 0
+            while i < e.items.count {
+                if i > 0 {
+                    out.append(" ")
+                }
+                out.append("${e.places[i]}:${e.items[i]}")
+                i += 1
+            }
+            return "Variant ${adt.name}.${adt.variants[e.b].name} (${out.build()})"
+        }
+        if k == E_MATCH {
+            let on = if e.a >= 0 then "${e.a}" else "-"
+            var out = StringBuilder()
+            var i = 0
+            while i < e.arms.count {
+                if i > 0 {
+                    out.append(", ")
+                }
+                let arm = e.arms[i]
+                out.append(if arm.pat >= 0 then "p${arm.pat}" else "-")
+                if arm.guard >= 0 {
+                    out.append(" if ${arm.guard}")
+                }
+                out.append(" -> ${arm.body}")
+                i += 1
+            }
+            return "Match $on {${out.build()}}"
+        }
+        if k == E_BUILTIN {
+            return "Builtin ${BUILTIN_NAMES[e.a]} (${ids(e.items)})"
+        }
+        if k == E_LIFT {
+            return "Lift ${e.a}"
+        }
+        if k == E_TO_DYN {
+            return "ToDyn ${e.a}"
+        }
+        if k == E_NON_NULL {
+            return "NonNull ${e.a}"
+        }
+        if k == E_TYPE_TEST {
+            let neg = if e.flag then "not " else ""
+            return "TypeTest ${e.a} $neg${show(e.target)}"
+        }
+        if k == E_DOWNCAST {
+            return "Downcast ${e.a}"
+        }
+        if k == E_CAST {
+            let opt = if e.flag then "? " else ""
+            return "Cast ${e.a} $opt${show(e.target)}"
+        }
+        if k == E_MATCHES {
+            return "Matches ${e.a} p${e.b}"
+        }
+        if k == E_IS_NULL {
+            let neg = if e.flag then "not " else ""
+            return "IsNull $neg${e.a}"
+        }
+        if k == E_TRY {
+            return "Try ${e.a}"
+        }
+        if k == E_ELVIS {
+            return "Elvis ${e.a} ${e.b}"
+        }
+        if k == E_SAFE_ACCESS {
+            return "SafeAccess ${e.a} l${e.b} ${e.c}"
+        }
+        if k == E_UNARY {
+            let op = if e.b == U_NEG then "Neg" else if e.b == U_BIT_NOT then "BitNot" else "Not"
+            return "Unary $op ${e.a}"
+        }
+        if k == E_BINARY {
+            return "Binary ${BIN_NAMES[e.c]} ${e.a} ${e.b}"
+        }
+        if k == E_LOGIC {
+            let op = if e.c == 0 then "And" else "Or"
+            return "Logic $op ${e.a} ${e.b}"
+        }
+        if k == E_BLOCK {
+            var out = StringBuilder()
+            var i = 0
+            while i < e.stmts.count {
+                if i > 0 {
+                    out.append("; ")
+                }
+                out.append(stmt(e.stmts[i]))
+                i += 1
+            }
+            let tail = if e.a >= 0 then " tail ${e.a}" else ""
+            return "Block [${out.build()}]$tail"
+        }
+        if k == E_IF {
+            let els = if e.c >= 0 then " else ${e.c}" else ""
+            return "If ${e.a} then ${e.b}$els"
+        }
+        if k == E_WHILE {
+            return "While ${e.a} ${e.b}"
+        }
+        if k == E_FOR_EACH {
+            return "ForEach l${e.c} in ${e.a} ${e.b}"
+        }
+        if k == E_LIST_LIT {
+            return "ListLit (${ids(e.items)})"
+        }
+        if k == E_FOR_RANGE {
+            let dots = if e.flag then ".." else "..<"
+            return "ForRange l${e.c} in ${e.a}$dots${e.b} ${e.d}"
+        }
+        if k == E_RETURN {
+            return if e.a >= 0 then "Return ${e.a}" else "Return"
+        }
+        if k == E_BREAK {
+            return "Break"
+        }
+        if k == E_CONTINUE {
+            return "Continue"
+        }
+        if k == E_INTERP {
+            var out = StringBuilder()
+            var i = 0
+            while i < e.items.count {
+                if i > 0 {
+                    out.append(" ")
+                }
+                out.append(if e.items[i] < 0 then quoted(e.texts[i]) else "${e.items[i]}")
+                i += 1
+            }
+            return "Interp (${out.build()})"
+        }
+        return "Error"
+    }
+
+    fun fieldPats(p: Pat): String {
+        var out = StringBuilder()
+        var i = 0
+        while i < p.items.count {
+            if i > 0 {
+                out.append(" ")
+            }
+            out.append("${p.places[i]}:p${p.items[i]}")
+            i += 1
+        }
+        return out.build()
+    }
+
+    fun pat(p: Pat): String {
+        let k = p.kind
+        if k == P_WILD {
+            return "Wild"
+        }
+        if k == P_BIND {
+            return "Bind l${p.a}"
+        }
+        if k == P_LIT {
+            return "Lit ${showLit(p.lit)}"
+        }
+        if k == P_RANGE {
+            let dots = if p.flag then ".." else "..<"
+            return "Range ${showLit(p.lit)}$dots${showLit(p.hi)}"
+        }
+        if k == P_LIST {
+            let whole = if p.a >= 0 then " whole l${p.a}" else ""
+            let rest = if p.flag then " rest" else ""
+            return "List (${ids(p.items)}) (${ids(p.more)})$rest$whole"
+        }
+        if k == P_VARIANT {
+            let adt = program.adts[p.a]
+            return "Variant ${adt.name}.${adt.variants[p.b].name} (${fieldPats(p)})"
+        }
+        if k == P_FIELDS {
+            return "Fields ${program.adts[p.a].name} (${fieldPats(p)})"
+        }
+        if k == P_OR {
+            return "Or (${ids(p.items)})"
+        }
+        if k == P_NULL {
+            return "Null"
+        }
+        if k == P_SOME {
+            return "Some p${p.a}"
+        }
+        let bind = if p.a >= 0 then " l${p.a}" else ""
+        return "Type ${show(p.target)}$bind"
+    }
+
+    // The function `id`, named `name`, with its result and its body.
+    pub fun body(id: Int, name: String, ret: Type, body: Body, out: StringBuilder) {
+        out.append("fun $id $name: ${show(ret)}\n")
+        var l = 0
+        while l < body.locals.count {
+            let local = body.locals[l]
+            let flags = (if local.mutable then "var " else "") + (if local.boxed then "boxed " else "") + (if local.isInout then "inout " else "")
+            out.append("  l$l $flags${local.name}: ${show(local.ty)}\n")
+            l += 1
+        }
+        if body.params.count > 0 {
+            out.append("  params ${ids(body.params)}\n")
+        }
+        var p = 0
+        while p < body.pats.count {
+            out.append("  p$p ${pat(body.pats[p])}: ${show(body.pats[p].ty)}\n")
+            p += 1
+        }
+        var e = 0
+        while e < body.exprs.count {
+            out.append("  $e ${kind(body.exprs[e])}: ${show(body.exprs[e].ty)}\n")
+            e += 1
+        }
+        if body.root >= 0 {
+            out.append("  root ${body.root}\n")
+        }
+    }
+}

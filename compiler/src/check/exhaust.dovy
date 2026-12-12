@@ -1,0 +1,693 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Exhaustiveness of `match`, by the usefulness algorithm (Maranget,
+// "Warnings for pattern matching", 2007), as crates/dovy_hir/src/exhaust.rs
+// does it: a `match` is exhaustive when a wildcard is not useful after its
+// arms. The search gives a witness, a value no arm matches, which the
+// error message shows.
+
+import types.{Type, TypeKind, intBits, intSigned, ERROR}
+import hir.{AdtKind}
+
+// What exhaustiveness sees of a pattern.
+const XW: Int = 0   // a wildcard
+const XC: Int = 1   // constructor `index` (a variant, false/true, null/some, a value's only one) with `subs`
+const XO: Int = 2   // alternatives `subs`
+const XS: Int = 3   // a literal of a type with too many values to list
+const XR: Int = 4   // the numbers from `lo` to `hi`, both included
+const XL: Int = 5   // a list: `subs` from the front, `after` from the back, `rest` when longer lists match
+
+class XP(internal kind: Int) {
+    internal var index: Int = 0
+    internal var subs: List<XP> = []
+    internal var after: List<XP> = []
+    internal var lo: Int = 0
+    internal var hi: Int = 0
+    internal var rest: Bool = false
+}
+
+// A part of a witness.
+const WW: Int = 0   // anything
+const WN: Int = 1   // the integer or character `n`
+const WC: Int = 2   // constructor `index` with `subs`
+const WL: Int = 3   // a list of `subs`, longer too when `more`
+
+class XW_(internal kind: Int) {
+    internal var n: Int = 0
+    internal var index: Int = 0
+    internal var subs: List<XW_> = []
+    internal var more: Bool = false
+}
+
+const INT_MAX: Int = 9223372036854775807
+const INT_MIN: Int = -9223372036854775807 - 1
+
+fun xwild(): XP = XP(XW)
+
+fun wilds(n: Int): List<XP> {
+    var out: List<XP> = []
+    var i = 0
+    while i < n {
+        out.add(xwild())
+        i += 1
+    }
+    return out
+}
+
+fun tail(row: List<XP>): List<XP> = row.drop(1)
+
+fun joined(a: List<XP>, b: List<XP>): List<XP> {
+    var out: List<XP> = []
+    for p in a {
+        out.add(p)
+    }
+    for p in b {
+        out.add(p)
+    }
+    return out
+}
+
+fun joinedTys(a: List<Type>, b: List<Type>): List<Type> {
+    var out: List<Type> = []
+    for t in a {
+        out.add(t)
+    }
+    for t in b {
+        out.add(t)
+    }
+    return out
+}
+
+fun repeatTy(t: Type, n: Int): List<Type> {
+    var out: List<Type> = []
+    var i = 0
+    while i < n {
+        out.add(t)
+        i += 1
+    }
+    return out
+}
+
+fun prepend(head: XW_, rest: List<XW_>): List<XW_> {
+    var out: List<XW_> = [head]
+    for w in rest {
+        out.add(w)
+    }
+    return out
+}
+
+fun wildW(): XW_ = XW_(WW)
+
+// The lengths worth telling apart: each up to the longest a pattern names,
+// and one more, which stands for every longer list.
+fun longest(rows: List<List<XP>>, q: XP?): Int {
+    var most = 0
+    for r in rows {
+        let p = r[0]
+        if p.kind == XL and p.subs.count + p.after.count > most {
+            most = p.subs.count + p.after.count
+        }
+    }
+    if q != null and q.kind == XL and q.subs.count + q.after.count > most {
+        most = q.subs.count + q.after.count
+    }
+    return most
+}
+
+// A list pattern as one of exactly `k` elements; null when it never matches
+// that length. `open` is the length standing for longer lists.
+fun listRow(head: XP, k: Int, open: Int): List<XP>? {
+    if head.kind == XW {
+        return wilds(k)
+    }
+    if head.kind == XL and not head.rest {
+        return if head.subs.count == k and k != open then head.subs else null
+    }
+    if head.kind == XL and head.subs.count + head.after.count <= k {
+        return joined(joined(head.subs, wilds(k - head.subs.count - head.after.count)), head.after)
+    }
+    return null
+}
+
+fun listRows(rows: List<List<XP>>, k: Int, open: Int): List<List<XP>> {
+    var out: List<List<XP>> = []
+    for r in rows {
+        let head = listRow(r[0], k, open) ?? continue
+        out.add(joined(head, tail(r)))
+    }
+    return out
+}
+
+// The values of an integer or character type, as ranges of numbers.
+fun domain(ty: Type): List<List<Int>>? {
+    if ty.kind == TypeKind.Int {
+        let bits = intBits(ty.id)
+        if intSigned(ty.id) {
+            if bits == 64 {
+                return [[INT_MIN, INT_MAX]]
+            }
+            let half = 1 << (bits - 1)
+            return [[0 - half, half - 1]]
+        }
+        if bits == 64 {
+            return [[0, INT_MAX]]
+        }
+        return [[0, (1 << bits) - 1]]
+    }
+    if ty.kind == TypeKind.Char {
+        return [[0, 0xD7FF], [0xE000, 0x10FFFF]]
+    }
+    return null
+}
+
+// `dom` cut where a range at the head of a row (or `extra`) starts or ends,
+// so each piece is wholly inside or wholly outside every range.
+fun pieces(rows: List<List<XP>>, extra: XP?, dom: List<List<Int>>): List<List<Int>> {
+    var cuts: List<Int> = []
+    var heads: List<XP> = []
+    for r in rows {
+        if r[0].kind == XR {
+            heads.add(r[0])
+        }
+    }
+    if extra != null {
+        heads.add(extra)
+    }
+    for h in heads {
+        cuts.add(h.lo)
+        if h.hi < INT_MAX {
+            cuts.add(h.hi + 1)
+        }
+    }
+    var sorted: List<Int> = []
+    for c in cuts.sorted() {
+        if sorted.count == 0 or sorted[sorted.count - 1] != c {
+            sorted.add(c)
+        }
+    }
+    var out: List<List<Int>> = []
+    for d in dom {
+        let lo = d[0]
+        let hi = d[1]
+        var start = lo
+        for c in sorted {
+            if c > lo and c <= hi {
+                out.add([start, c - 1])
+                start = c
+            }
+        }
+        out.add([start, hi])
+    }
+    return out
+}
+
+// The rows that match every number of the piece, without their head.
+fun covering(rows: List<List<XP>>, piece: List<Int>): List<List<XP>> {
+    var out: List<List<XP>> = []
+    for r in rows {
+        let h = r[0]
+        if h.kind == XW or (h.kind == XR and h.lo <= piece[0] and piece[1] <= h.hi) {
+            out.add(tail(r))
+        }
+    }
+    return out
+}
+
+// Rows with an `|` at their head become one row per alternative.
+fun expand(rows: List<List<XP>>): List<List<XP>> {
+    var out: List<List<XP>> = []
+    for row in rows {
+        if row[0].kind == XO {
+            for alt in row[0].subs {
+                out.addAll(expand([joined([alt], tail(row))]))
+            }
+        } else {
+            out.add(row)
+        }
+    }
+    return out
+}
+
+fun defaultRows(rows: List<List<XP>>): List<List<XP>> {
+    var out: List<List<XP>> = []
+    for r in rows {
+        if r[0].kind == XW {
+            out.add(tail(r))
+        }
+    }
+    return out
+}
+
+fun specialize(rows: List<List<XP>>, c: Int, arity: Int): List<List<XP>> {
+    var out: List<List<XP>> = []
+    for r in rows {
+        let h = r[0]
+        if h.kind == XC and h.index == c {
+            out.add(joined(h.subs, tail(r)))
+        } else if h.kind == XW {
+            out.add(joined(wilds(arity), tail(r)))
+        }
+    }
+    return out
+}
+
+fun namesCtor(rows: List<List<XP>>, c: Int): Bool {
+    for r in rows {
+        if r[0].kind == XC and r[0].index == c {
+            return true
+        }
+    }
+    return false
+}
+
+fun anyKind(rows: List<List<XP>>, kind: Int): Bool {
+    for r in rows {
+        if r[0].kind == kind {
+            return true
+        }
+    }
+    return false
+}
+
+extend BodyCk {
+    // Null when the arms `rows` cover every value of `ty`; otherwise the
+    // missing case shown, or "" when it is "any other value".
+    internal fun missingCase(ty: Type, rows: List<Int>): String? {
+        var matrix: List<List<XP>> = []
+        for p in rows {
+            matrix.add([reduce(p)])
+        }
+        let w = search(matrix, [ty]) ?? return null
+        if w[0].kind == WW {
+            return ""
+        }
+        return showWitness(ty, w[0])
+    }
+
+    // Whether the arm `pat` can match a value that none of `rows`, the
+    // unguarded arms before it, matches.
+    internal fun reachable(ty: Type, rows: List<Int>, pat: Int): Bool {
+        var matrix: List<List<XP>> = []
+        for p in rows {
+            matrix.add([reduce(p)])
+        }
+        return useful(matrix, [reduce(pat)], [ty])
+    }
+
+    internal fun reduce(id: Int): XP {
+        let pat = body.pats[id]
+        let k = pat.kind
+        if k == P_WILD or k == P_BIND {
+            return xwild()
+        }
+        if k == P_LIT {
+            let l = pat.lit
+            if l.kind == L_BOOL {
+                let c = XP(XC)
+                c.index = l.int
+                return c
+            }
+            if l.kind == L_UNIT {
+                return xwild()
+            }
+            if l.kind == L_INT or l.kind == L_CHAR {
+                let r = XP(XR)
+                r.lo = l.int
+                r.hi = l.int
+                return r
+            }
+            return XP(XS)
+        }
+        if k == P_RANGE {
+            let lo = pat.lit
+            let hi = pat.hi
+            if (lo.kind == L_INT or lo.kind == L_CHAR) and (hi.kind == L_INT or hi.kind == L_CHAR) {
+                let r = XP(XR)
+                r.lo = lo.int
+                r.hi = if pat.flag then hi.int else hi.int - 1
+                return r
+            }
+            return XP(XS)
+        }
+        if k == P_VARIANT {
+            let n = program.adts[pat.a].variants[pat.b].fields.count
+            let c = XP(XC)
+            c.index = pat.b
+            c.subs = spread(n, pat)
+            return c
+        }
+        if k == P_FIELDS {
+            let n = arrayLen(pat.ty) ?? program.adts[pat.a].fields.count
+            let c = XP(XC)
+            c.subs = spread(n, pat)
+            return c
+        }
+        if k == P_OR {
+            let o = XP(XO)
+            for a in pat.items {
+                o.subs.add(reduce(a))
+            }
+            return o
+        }
+        if k == P_NULL {
+            return XP(XC)
+        }
+        if k == P_SOME {
+            let c = XP(XC)
+            c.index = 1
+            c.subs = [reduce(pat.a)]
+            return c
+        }
+        if k == P_TYPE {
+            return if pat.target == pat.ty then xwild() else XP(XS)
+        }
+        let l = XP(XL)
+        for p in pat.items {
+            l.subs.add(reduce(p))
+        }
+        for p in pat.more {
+            l.after.add(reduce(p))
+        }
+        l.rest = pat.flag
+        return l
+    }
+
+    internal fun spread(n: Int, pat: Pat): List<XP> {
+        var out = wilds(n)
+        var i = 0
+        while i < pat.items.count {
+            let at = pat.places[i]
+            if at < n {
+                out[at] = reduce(pat.items[i])
+            }
+            i += 1
+        }
+        return out
+    }
+
+    // The length of an `Array<T, N>` whose `N` is known.
+    internal fun arrayLen(ty: Type): Int? {
+        let a = types.adtOf(ty)
+        if a < 0 or a != preludeAdt("Array") {
+            return null
+        }
+        let n = types.argsOf(ty)[1]
+        return if n.kind == TypeKind.Size then n.id else null
+    }
+
+    internal fun listElem(ty: Type): Type? {
+        let a = types.adtOf(ty)
+        if a >= 0 and a == preludeAdt("List") {
+            let args = types.argsOf(ty)
+            return if args.count > 0 then args[0] else null
+        }
+        return null
+    }
+
+    // The constructors of `ty` with their field types, when they can be listed.
+    internal fun ctors(ty: Type): List<List<Type>>? {
+        if ty.kind == TypeKind.Bool {
+            return [[], []]
+        }
+        if ty.kind == TypeKind.Unit {
+            return [[]]
+        }
+        if ty.kind == TypeKind.Nullable {
+            return [[], [types.inner(ty) ?? ERROR]]
+        }
+        if ty.kind == TypeKind.Adt or ty.kind == TypeKind.App {
+            let id = types.adtOf(ty)
+            let n = arrayLen(ty)
+            if n != null {
+                return [repeatTy(types.argsOf(ty)[0], n)]
+            }
+            let subst = adtSubst(ty)
+            let def = program.adts[id]
+            var out: List<List<Type>> = []
+            if def.kind == AdtKind.Enum {
+                for v in def.variants {
+                    var fs: List<Type> = []
+                    for f in v.fields {
+                        fs.add(types.subst(f.ty, subst))
+                    }
+                    out.add(fs)
+                }
+            } else if def.kind == AdtKind.Value {
+                var fs: List<Type> = []
+                for f in def.fields {
+                    fs.add(types.subst(f.ty, subst))
+                }
+                out.add(fs)
+            } else {
+                return null
+            }
+            return out
+        }
+        return null
+    }
+
+    // A list of values, one per type in `tys`, that no row matches.
+    internal fun search(given: List<List<XP>>, tys: List<Type>): List<XW_>? {
+        if tys.count == 0 {
+            return if given.count == 0 then [] else null
+        }
+        let ty = tys[0]
+        let restTys = tys.drop(1)
+        let rows = expand(given)
+        if ty.kind == TypeKind.Error or ty.kind == TypeKind.Never {
+            var all: List<List<XP>> = []
+            for r in rows {
+                all.add(tail(r))
+            }
+            let w = search(all, restTys) ?? return null
+            return prepend(wildW(), w)
+        }
+        let dom = domain(ty)
+        if dom != null {
+            if not anyKind(rows, XR) {
+                let w = search(defaultRows(rows), restTys) ?? return null
+                return prepend(wildW(), w)
+            }
+            for piece in pieces(rows, null, dom) {
+                let w = search(covering(rows, piece), restTys)
+                if w != null {
+                    // The number nearest zero reads best.
+                    let n = if piece[0] <= 0 and 0 <= piece[1] then 0 else if piece[1] < 0 then piece[1] else piece[0]
+                    let num = XW_(WN)
+                    num.n = n
+                    return prepend(num, w)
+                }
+            }
+            return null
+        }
+        let elem = listElem(ty)
+        if elem != null and anyKind(rows, XL) {
+            let open = longest(rows, null) + 1
+            var k = 0
+            while k <= open {
+                let found = search(listRows(rows, k, open), joinedTys(repeatTy(elem, k), restTys))
+                if found != null {
+                    let l = XW_(WL)
+                    l.subs = found.take(k)
+                    l.more = k == open
+                    return prepend(l, found.drop(k))
+                }
+                k += 1
+            }
+            return null
+        }
+        let cs = ctors(ty)
+        if cs == null {
+            let w = search(defaultRows(rows), restTys) ?? return null
+            return prepend(wildW(), w)
+        }
+        var used: List<Int> = []
+        var c = 0
+        while c < cs.count {
+            if namesCtor(rows, c) {
+                used.add(c)
+            }
+            c += 1
+        }
+        if used.count < cs.count {
+            let w = search(defaultRows(rows), restTys)
+            if w != null {
+                var first = 0
+                while used.contains(first) {
+                    first += 1
+                }
+                let head = XW_(WC)
+                head.index = first
+                for _ in cs[first] {
+                    head.subs.add(wildW())
+                }
+                return prepend(head, w)
+            }
+        }
+        // The constructors no row names are covered by the wildcard rows.
+        for u in used {
+            let arity = cs[u].count
+            let found = search(specialize(rows, u, arity), joinedTys(cs[u], restTys))
+            if found != null {
+                let head = XW_(WC)
+                head.index = u
+                head.subs = found.take(arity)
+                return prepend(head, found.drop(arity))
+            }
+        }
+        return null
+    }
+
+    internal fun useful(given: List<List<XP>>, q: List<XP>, tys: List<Type>): Bool {
+        if tys.count == 0 {
+            return given.count == 0
+        }
+        let ty = tys[0]
+        let restTys = tys.drop(1)
+        if q[0].kind == XO {
+            for a in q[0].subs {
+                if useful(given, joined([a], tail(q)), tys) {
+                    return true
+                }
+            }
+            return false
+        }
+        let rows = expand(given)
+        if ty.kind == TypeKind.Error or ty.kind == TypeKind.Never {
+            var all: List<List<XP>> = []
+            for r in rows {
+                all.add(tail(r))
+            }
+            return useful(all, tail(q), restTys)
+        }
+        let dom = domain(ty)
+        if dom != null {
+            let within: XP? = if q[0].kind == XR then q[0] else null
+            for p in pieces(rows, within, dom) {
+                if within != null and not (within.lo <= p[0] and p[1] <= within.hi) {
+                    continue
+                }
+                if useful(covering(rows, p), tail(q), restTys) {
+                    return true
+                }
+            }
+            return false
+        }
+        let elem = listElem(ty)
+        if elem != null and (q[0].kind == XL or anyKind(rows, XL)) {
+            let open = longest(rows, q[0]) + 1
+            var k = 0
+            while k <= open {
+                let head = listRow(q[0], k, open)
+                if head != null and useful(listRows(rows, k, open), joined(head, tail(q)), joinedTys(repeatTy(elem, k), restTys)) {
+                    return true
+                }
+                k += 1
+            }
+            return false
+        }
+        let cs = ctors(ty)
+        if q[0].kind == XC and cs != null {
+            let c = q[0].index
+            let arity = cs[c].count
+            return useful(specialize(rows, c, arity), joined(q[0].subs, tail(q)), joinedTys(cs[c], restTys))
+        }
+        if q[0].kind == XW and cs != null {
+            var all = true
+            var c = 0
+            while c < cs.count {
+                if not namesCtor(rows, c) {
+                    all = false
+                }
+                c += 1
+            }
+            if all {
+                c = 0
+                while c < cs.count {
+                    if useful(specialize(rows, c, cs[c].count), joined(wilds(cs[c].count), tail(q)), joinedTys(cs[c], restTys)) {
+                        return true
+                    }
+                    c += 1
+                }
+                return false
+            }
+        }
+        // A literal, or a wildcard over constructors some row leaves out:
+        // only the wildcard rows can cover it.
+        return useful(defaultRows(rows), tail(q), restTys)
+    }
+
+    internal fun showWitness(ty: Type, w: XW_): String {
+        if w.kind == WN {
+            if ty.kind == TypeKind.Char {
+                let n = w.n
+                let printable = n >= 0x20 and n != 0x7F and not (n >= 0x80 and n < 0xA0) and n <= 0x10FFFF and not (n >= 0xD800 and n <= 0xDFFF)
+                if printable {
+                    return "'${Char(n)}'"
+                }
+                return "'\\u{${hexUpper(n)}}'"
+            }
+            return "${w.n}"
+        }
+        if w.kind == WL {
+            let elem = listElem(ty) ?? ERROR
+            var parts: List<String> = []
+            for e in w.subs {
+                parts.add(showWitness(elem, e))
+            }
+            if w.more {
+                parts.add("...")
+            }
+            return "[${parts.join(", ")}]"
+        }
+        if w.kind != WC {
+            return "_"
+        }
+        let c = w.index
+        if ty.kind == TypeKind.Bool {
+            return if c == 1 then "true" else "false"
+        }
+        if ty.kind == TypeKind.Unit {
+            return "()"
+        }
+        if ty.kind == TypeKind.Nullable {
+            if c == 0 {
+                return "null"
+            }
+            return showWitness(types.inner(ty) ?? ERROR, w.subs[0])
+        }
+        if ty.kind != TypeKind.Adt and ty.kind != TypeKind.App {
+            return "_"
+        }
+        let def = program.adts[types.adtOf(ty)]
+        let name = if def.kind == AdtKind.Enum then def.variants[c].name else def.name
+        if w.subs.count == 0 {
+            return name
+        }
+        let all = ctors(ty)
+        let fieldTys: List<Type> = if all != null then all[c] else []
+        var inner: List<String> = []
+        var i = 0
+        while i < w.subs.count and i < fieldTys.count {
+            inner.add(showWitness(fieldTys[i], w.subs[i]))
+            i += 1
+        }
+        return "$name(${inner.join(", ")})"
+    }
+}
+
+fun hexUpper(n: Int): String {
+    let digits = "0123456789ABCDEF"
+    if n == 0 {
+        return "0"
+    }
+    var out = ""
+    var v = n
+    while v > 0 {
+        let d = v % 16
+        out = digits.drop(d).take(1) + out
+        v = v / 16
+    }
+    return out
+}
