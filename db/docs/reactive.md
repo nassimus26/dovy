@@ -13,6 +13,7 @@ Everything here is read by pulling. Each kind of watch has a `next()` that waits
 | Rows | `table.watch(db, since)` | `RowChange(commit, id, row)` for each row a commit inserts, updates or deletes (`row` is null for a delete), with sealed columns opened |
 | Live query | `table.live(db, select, ranges)` | the query's result now, then each change of it |
 | Live SQL | `session.live("select ... where ...")` | a live query from SQL, with its column names |
+| Live documents | `collection.live(db, filter)` | `DocEvent.Snapshot`, then `Added`, `Changed` and `Removed` documents matching a document filter, sealed fields opened |
 
 A watch starts now unless it is given a commit token (`since`). It gives the commits after that token, starting with those the log still holds, so a reader that stops can go on later from the last token it handled (`watch.token`). A token older than the log fails with SQLSTATE 55000, as for the change feed.
 
@@ -48,5 +49,5 @@ Every watch reads the change feed. A row watch keeps the writes under the table'
 
 - Live queries over a cluster: each range has its own feed, and one token for the whole cluster comes with cluster-wide change feeds.
 - Live queries with joins, aggregates (a live `count` or `sum` kept by folding the events) and `order by ... limit` (a live top-n).
-- Watches of documents (`collection.watch(filter)`) and of the other models.
+- Watches of the other models (vectors, geospatial, graphs, time series).
 - The PostgreSQL wire protocol's `LISTEN` and `NOTIFY`, and live queries over the wire.
