@@ -1735,6 +1735,25 @@ pub fn declarations(files: &[Parse]) -> String {
     out
 }
 
+/// The members the first pass writes for the types of `files` (`show`,
+/// `==`, an enum's `name`), as the Dovy text it parses, in the order it
+/// writes them, each under the number and the name of its type. Like
+/// [`declarations`], for the compiler written in Dovy to print the same.
+pub fn generated(files: &[Parse]) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let cx = collect::collect_with(&all, &layout, TyTable::default());
+    let mut out = String::new();
+    for (adt, text) in &cx.hir.generated {
+        let _ = writeln!(out, "-- {} {}", adt.0, cx.hir.adts[adt.0 as usize].name);
+        out.push_str(text);
+    }
+    out
+}
+
 /// The functions the first pass collects from a package of `files`, as
 /// text, in the order they are numbered: what each is (a function, a
 /// method, a constructor, a trait member), its name, the type parameters

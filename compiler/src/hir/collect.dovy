@@ -108,6 +108,10 @@ internal class Collector(internal files: List<Tree>) {
     internal var builders: List<BuilderOf> = []
     // The types declared `pub(read)`.
     internal var readOnly: List<Int> = []
+    // The members of each type that are not public, with how far they
+    // are seen; and the names a class declared again over its superclass's.
+    internal var memberVis: Map<Int, Map<String, Vis>> = [:]
+    var replaced: List<String> = []
     // Counts the temporaries of a generated `compare`.
     internal var temporaries: Int = 0
 
@@ -418,6 +422,7 @@ internal class Collector(internal files: List<Tree>) {
                     if written.kinds[node] == Kind.VALUE_DECL {
                         let b = declareAdt(file, written, node, AdtKind.Value)
                         if b >= 0 {
+                            program.written.add(Written(id, written.textOf(node)))
                             builders.add(BuilderOf(b, id, file))
                         }
                         program.generated.add(written)
@@ -1243,12 +1248,19 @@ internal class Collector(internal files: List<Tree>) {
         let inherited = inherit(adt)
         // The superclass's fields, methods and properties.
         var passedOn: Map<String, Member> = [:]
+        // Restricted members: an inherited one keeps its visibility.
+        var seen: Map<String, Vis> = [:]
+        var vis: Map<String, Vis> = [:]
         if inherited {
-            let theirs = members[superClasses[id] ?? id]
+            let parent = superClasses[id] ?? id
+            let theirs = members[parent]
+            let restricted = memberVis[parent] ?? [:]
             for name in theirs.keys {
                 let m = theirs[name] ?? continue
                 if m.kind == FIELD or m.kind == METHOD or m.kind == GETTER {
                     passedOn[name] = m
+                    let v = restricted[name] ?? continue
+                    seen[name] = v
                 }
             }
         }
@@ -1294,6 +1306,9 @@ internal class Collector(internal files: List<Tree>) {
                 let theirs = passedOn[name]
                 if theirs != null and theirs.kind == FIELD {
                     continue
+                }
+                if kind == AdtKind.Class {
+                    restrict(&vis, name, tree, f)
                 }
                 self.note(file, tree, f, ON_FIELD, id, fields.count, "Field")
                 names[name] = Member(FIELD, fields.count)
@@ -1402,6 +1417,7 @@ internal class Collector(internal files: List<Tree>) {
                     let func = funSignature(file, tree, m, "${def.name}.$name", how, id)
                     if func >= 0 {
                         self.note(file, tree, m, ON_FUNC, func, 0, "Function")
+                        restrict(&vis, name, tree, m)
                         names[name] = Member(if isStatic then STATIC else METHOD, func)
                     }
                 } else if what == Kind.PROPERTY {
@@ -1423,6 +1439,7 @@ internal class Collector(internal files: List<Tree>) {
                     }
                     let func = propertySignature(file, tree, m, def.name, if isStatic then FuncKind.Static else FuncKind.Method, id)
                     self.note(file, tree, m, ON_FUNC, func, 0, "Property")
+                    restrict(&vis, name, tree, m)
                     names[name] = Member(if isStatic then STATIC_GETTER else GETTER, func)
                 } else if what == Kind.BODY_FIELD and kind == AdtKind.Class {
                     let at = tree.child(m, Kind.NAME)
@@ -1442,6 +1459,7 @@ internal class Collector(internal files: List<Tree>) {
                     // constructor is checked.
                     let ty = if written >= 0 then self.resolveType(file, tree, written, id) else ERROR
                     let isWeak = mods >= 0 and tree.token(mods, Kind.WEAK_KW) >= 0
+                    restrict(&vis, name, tree, m)
                     self.note(file, tree, m, ON_FIELD, id, fields.count, "Field")
                     names[name] = Member(FIELD, fields.count)
                     fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak))
@@ -1453,8 +1471,13 @@ internal class Collector(internal files: List<Tree>) {
         if kind == AdtKind.Enum {
             self.backingValues(adt, backingParent(adt), variants, rawInits)
         }
+        replaced = []
         if inherited {
             merge(id, passedOn, &names)
+        }
+        // An override keeps the visibility of what it replaces.
+        for name in replaced {
+            vis.remove(name)
         }
         // An `open` member can be replaced when the class is open and
         // the member has no type parameters of its own.
@@ -1465,6 +1488,17 @@ internal class Collector(internal files: List<Tree>) {
             }
         }
         def.impls = adtImpls(adt, &names, &overloads, &overloadNames)
+        // Implementing a trait member keeps the trait's visibility.
+        for i in def.impls {
+            for m in program.traits[i.traitRef.id].members {
+                vis.remove(m.name)
+            }
+        }
+        for name in vis.keys {
+            let v = vis[name] ?? continue
+            seen[name] = v
+        }
+        memberVis[id] = seen
         members[id] = names
         if kind != AdtKind.Enum {
             let ctor = FuncDef(def.name, FuncKind.Ctor, params, selfOf(id), scope)
@@ -1472,6 +1506,14 @@ internal class Collector(internal files: List<Tree>) {
             def.ctor = addFunc(ctor)
         }
         scope = []
+    }
+
+    // A member that is not public: how far it is seen.
+    fun restrict(vis: inout Map<String, Vis>, name: String, tree: Tree, node: Int) {
+        let v = visOf(tree, node)
+        if v != Vis.Pub {
+            vis[name] = v
+        }
     }
 
     fun taken(names: Map<String, Member>, file: Int, tree: Tree, at: Int, name: String, owner: String): Bool {
@@ -1508,7 +1550,11 @@ internal class Collector(internal files: List<Tree>) {
                 continue
             }
             let pair = (m.kind == METHOD and own.kind == METHOD) or (m.kind == GETTER and own.kind == GETTER)
-            if not pair or not replaceable(parent, m.id) {
+            if not pair {
+                continue
+            }
+            replaced.add(name)
+            if not replaceable(parent, m.id) {
                 continue
             }
             sameSignature(own.id, m.id, def.parent ?? ERROR)
@@ -1929,6 +1975,11 @@ internal class Collector(internal files: List<Tree>) {
         ordTrait = preludeTrait("Ord")
         self.annotations()
         self.generatedMembers()
+        // Only a program that writes `dyn` somewhere reaches methods by
+        // name.
+        if self.writesDyn() {
+            self.dynCalls()
+        }
         wellKnown()
     }
 }
@@ -1946,7 +1997,7 @@ fun hasOtherToken(tree: Tree, node: Int, kind: Kind): Bool {
 }
 
 // The methods that operators call.
-const OPERATOR_METHODS: List<String> = ["add", "sub", "mul", "div", "rem", "pow", "bitAnd", "bitOr", "bitXor", "shl", "shr", "matmul"]
+internal const OPERATOR_METHODS: List<String> = ["add", "sub", "mul", "div", "rem", "pow", "bitAnd", "bitOr", "bitXor", "shl", "shr", "matmul"]
 
 fun hasOtherToken3(tree: Tree, node: Int, a: Kind, b: Kind, c: Kind): Bool {
     var at = tree.first(node)
