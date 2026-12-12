@@ -316,3 +316,50 @@ test "constraints, sequences, views and returning over the wire" {
     server.close()
     db.close()
 }
+
+// A raw connection after its start-up.
+fun rawClient(server: PgServer): TcpStream {
+    let tcp = match TcpStream.connect("127.0.0.1", server.port) {
+        Ok(t) -> t
+        Err(e) -> fail(e.message)
+    }
+    let start = ByteBuffer()
+    start.addU32(196608, true)
+    start.addBytes("user".bytes()).add(u8(0)).addBytes("me".bytes()).add(u8(0)).add(u8(0))
+    let packet = ByteBuffer().addU32(start.count + 4, true)
+    packet.addBytes(start.toBytes())
+    _ = tcp.write(packet.toBytes())
+    _ = readKinds(tcp, 90)
+    return tcp
+}
+
+fun simpleQuery(tcp: TcpStream, text: String): String {
+    let q = ByteBuffer()
+    q.add(u8(81)).addU32(text.bytes().count + 5, true).addBytes(text.bytes()).add(u8(0))
+    _ = tcp.write(q.toBytes())
+    return readKinds(tcp, 90)
+}
+
+test "LISTEN and NOTIFY between connections, sent at commit" {
+    let (db, server) = serverFor("notify")
+    let listener = rawClient(server)
+    let sender = rawClient(server)
+    assert simpleQuery(listener, "LISTEN jobs") == "CZ"
+    assert simpleQuery(sender, "NOTIFY jobs, 'it''s ready'") == "CZ"
+    // Delivered before the listener's next ready message.
+    assert simpleQuery(listener, "select 1") == "TDCAZ"
+    // Inside a block: only once it commits, and not after a rollback.
+    assert simpleQuery(sender, "begin; notify Jobs, 'one'") == "CCZ"
+    assert simpleQuery(listener, "select 1") == "TDCZ"
+    assert simpleQuery(sender, "commit") == "CZ"
+    assert simpleQuery(listener, "select 1") == "TDCAZ"
+    assert simpleQuery(sender, "begin; notify jobs; rollback") == "CCCZ"
+    assert simpleQuery(listener, "UNLISTEN *") == "CZ"
+    assert simpleQuery(sender, "notify jobs, 'two'") == "CZ"
+    assert simpleQuery(listener, "select 1") == "TDCZ"
+    assert simpleQuery(sender, "notify") == "EZ"
+    listener.close()
+    sender.close()
+    server.close()
+    db.close()
+}

@@ -18,6 +18,10 @@ Everything here is read by pulling. Each kind of watch has a `next()` that waits
 
 A watch starts now unless it is given a commit token (`since`). It gives the commits after that token, starting with those the log still holds, so a reader that stops can go on later from the last token it handled (`watch.token`). A token older than the log fails with SQLSTATE 55000, as for the change feed.
 
+## LISTEN and NOTIFY
+
+Over the PostgreSQL wire protocol, `LISTEN channel`, `UNLISTEN channel` (or `*`) and `NOTIFY channel, 'payload'` work as in PostgreSQL in the simple query protocol: a notification sent inside a transaction block is sent when it commits and dropped when it rolls back, and a listening connection receives it (a `NotificationResponse`) between transactions, before its next ready message. Channel names are lowercased unless quoted.
+
 ## Live queries
 
 A live query's first event is `LiveEvent.Snapshot(rows, token)`: the rows that match at one snapshot, and that snapshot's commit token. After it, each commit that touches the table gives, for each row it touches:
@@ -51,4 +55,4 @@ Every watch reads the change feed. A row watch keeps the writes under the table'
 - Live queries over a cluster: each range has its own feed, and one token for the whole cluster comes with cluster-wide change feeds.
 - Live queries with joins and `order by ... limit` (a live top-n); live aggregates from SQL, and folded by change rather than again over the result.
 - Watches of the other models (vectors, geospatial, graphs, time series).
-- The PostgreSQL wire protocol's `LISTEN` and `NOTIFY`, and live queries over the wire.
+- Live queries over the wire protocol, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).
