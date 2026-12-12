@@ -10,6 +10,9 @@
 import syntax.{Tree, Kind}
 
 // What an annotation is written on.
+// Annotations of the prelude that are not compiled yet.
+const LATER_ANNOTATIONS: List<String> = ["Experimental", "When", "Convention", "PluginInterface", "Plugin", "FastMath", "MultiVersion", "Checkpoint", "Kernel"]
+
 internal const ON_FUNC: Int = 0
 internal const ON_ADT: Int = 1
 internal const ON_TRAIT: Int = 2
@@ -131,30 +134,61 @@ extend Collector {
                 names.add(n)
             }
         }
-        if names.count != 1 {
-            // A package's annotation comes with packages.
+        if names.count == 0 {
             return -1
         }
-        let last = names[0]
+        let last = names[names.count - 1]
         let name = tree.textOf(last)
-        let found = lookup(file, name)
-        let isAnnotation = found != null and found.kind == ANNOTATION
-        if name == "Derive" and not isAnnotation {
+        var found: Item? = null
+        if names.count == 1 {
+            found = item(file, tree, last, name)
+        } else if names.count == 2 {
+            let pkg = pkgs.alias(file, tree.textOf(names[0]))
+            if pkg < 0 {
+                problem(file, tree, names[0], "no package `${tree.textOf(names[0])}` is imported here")
+                return -1
+            }
+            found = qualifiedItem(file, tree, last, pkg, name)
+        } else {
+            problem(file, tree, node, "an annotation named by a path longer than `package.Name` is not compiled yet")
+            return -1
+        }
+        let got = found
+        let isAnnotation = got != null and got.kind == ANNOTATION
+        if names.count == 1 and name == "Derive" and not isAnnotation {
             derive(file, tree, node, on, id)
             return -1
         }
-        if found == null or found.kind != ANNOTATION {
-            if found != null {
-                problem(file, tree, last, "`$name` is not an annotation")
+        if got != null and got.kind != ANNOTATION {
+            problem(file, tree, last, "`$name` is not an annotation")
+            return -1
+        }
+        if got == null {
+            if names.count != 1 {
+                return -1
+            }
+            if name == "Layout" or name == "Align" {
+                // Read with the type's declaration.
+                if on != ON_ADT {
+                    problem(file, tree, node, "`@$name` is written on a `value` or `enum` declaration")
+                }
+            } else if name == "Differentiable" or name == "Derivative" {
+                // Read by the derivatives (diff.dovy).
+                if target != "Function" {
+                    problem(file, tree, node, "`@$name` is written on a function")
+                }
+            } else if LATER_ANNOTATIONS.contains(name) {
+                problem(file, tree, node, "`@$name` is not compiled yet")
             } else {
                 problem(file, tree, last, "there is no annotation `$name`")
             }
             return -1
         }
-        let ann = found.id
+        let ann = got.id
         let def = program.annotationDefs[ann]
         if def.limited and not def.targets.contains(target) {
-            problem(file, tree, node, "`@$name` is not used on this kind of declaration")
+            let what = if target == "Import" then "an import" else "a ${target.lower()}"
+            problem(file, tree, node, "`@$name` is not used on $what")
             return -1
         }
         var given: List<Int> = []
