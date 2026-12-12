@@ -2,7 +2,7 @@
 
 **Level 13 · Advanced.** Tensors, gradients the compiler writes, and training a network.
 
-> **Under development.** Dovy-AI, the AI half of Dovy, is being built now (Phase 5 of the roadmap). Tensors on the CPU, compiled automatic differentiation and the `ml` package work today and run below; GPU kernels, more layers and the benchmarks against PyTorch are coming. This page grows with them.
+> **Under development.** Dovy-AI, the AI half of Dovy, is being built now (Phase 6 of the roadmap). Tensors on the CPU, compiled automatic differentiation and the `ml` package work today and run below; GPU kernels, more layers and the benchmarks against PyTorch are coming. This page grows with them.
 
 Dovy's AI stack is written in Dovy and compiled ahead of time: no Python runtime, no framework to install. Tensors, gradients and training loops are ordinary Dovy code.
 

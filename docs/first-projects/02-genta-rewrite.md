@@ -37,15 +37,15 @@ Dovy becomes the host program; models stay in PyTorch through `import py` ([14.6
 - The interpreter lock is taken only around calls into Python, on a dedicated thread ([15.3](../../spec/15-interop.md#the-interpreter-lock)); with free-threaded Python, calls run in parallel.
 - **Expected gain:** all of the data-loading cost and most of the per-step host overhead. It needs Python interop (Phase 2, step 8), so this stage is the earliest useful one.
 
-### Stage 2. Native inference and kernels (Phase 5)
+### Stage 2. Native inference and kernels (Phase 6)
 
-- `dovy migrate` from Python (Phase 5) translates genta's non-model code that Stage 1 did not rewrite by hand.
+- `dovy migrate` from Python (Phase 6) translates genta's non-model code that Stage 1 did not rewrite by hand.
 - Models are rewritten with native `Tensor` and loaded from PyTorch checkpoints converted to safetensors. **Inference runs natively**, fused by the MLIR backend, with vendor libraries for matrix products and attention ([27.6](../../spec/27-performance.md#276-tensors)).
 - genta's custom CUDA or Triton kernels, if it has any, become `@Kernel` functions ([27.7](../../spec/27-performance.md#277-gpu-programming)), which run on CUDA, Metal, Vulkan and later ROCm and WebGPU from one source.
 - Training still calls PyTorch for gradients; native tensors and PyTorch tensors share memory through DLPack on the GPU, so mixing them costs no copies.
 - **Expected gain:** inference latency and throughput, deployment as one binary with no Python, and the custom kernels on every GPU vendor.
 
-### Stage 3. Native training (Phase 5; across machines after Phase 9)
+### Stage 3. Native training (Phase 6; across machines after Phase 10)
 
 - Losses and models are `@Differentiable` ([27.8](../../spec/27-performance.md#278-automatic-differentiation)); the `ml` package supplies layers, optimizers, mixed precision and data parallelism.
 - Distributed training over a `Mesh` with data, tensor and pipeline parallelism ([29.10](../../spec/29-distributed-execution.md#tensors-and-training-on-many-machines)), and checkpoints that restart on a different number of nodes.
@@ -114,7 +114,7 @@ These answers refine the plan, and some may add gaps:
 
 | Risk | Mitigation |
 |---|---|
-| The AI stack is a large phase of its own (Phase 5) | Stage 1 delivers a speed-up from Phase 2, with PyTorch still doing the math |
+| The AI stack is a large phase of its own (Phase 6) | Stage 1 delivers a speed-up from Phase 2, with PyTorch still doing the math |
 | Numerical differences against PyTorch | Stated tolerances per operation, equivalence checks per stage, the reference MIR interpreter for disputes |
 | Vendor libraries are hard to beat for large matrix products | Dovy writes its own matrix-product and attention kernels and fuses them with what surrounds them, and keeps the vendor libraries where they are faster; the rest of the gain is in everything around them |
 | Unknowns in genta's code | The inventory of section 7 before Stage 1 starts |
