@@ -49,7 +49,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its share of the work, in the units of the first estimates (Phase 0: 1, Phase 1: 12, Phase 2: 8.7, Phase 3: 12, Phase 4: 0.8, Phase 5: 16.5, Phase 6: 8, Phase 7: 16.5, Phase 8: 5, Phase 9: 11.7, Phase 10: 12, Phase 11: 10; 114.2 in all; Phase 4 was split out of Phase 2 with the weight of its steps, Phase 7 out of the two phases that then followed it with the weight of its items, and Phase 3, the compiler written in Dovy, was added on 2026-12-12, which moved the later phases up by one, and Phase 6, the distributed cache and message broker, was added after it on 2026-12-12 with 8 units, which moved the later phases up by one again; Phase 7 grew from 15.3 to 16.5 units on 2026-12-12 when classical machine learning for scikit-learn users was added to it). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. The Done column gives the share of each step that is on `main` with its conformance tests passing, so the figures never run ahead of the code, and a phase's percentage is the average of its steps' Done, weighted by their Weight.
 
-**Overall: about 40%** (46.3 of 114.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 29% (32.7 of 114.2).
+**Overall: about 42%** (47.6 of 114.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 30% (34.3 of 114.2).
 
 ### Phase 0. Foundation: 100%
 
