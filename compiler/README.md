@@ -10,7 +10,7 @@ It grows stage by stage. The Rust compiler builds it until it can build itself, 
 |---|---|---|
 | Lexer, parser and syntax tree | `src/syntax` | Done: the same trees and errors as `dovy_syntax` |
 | Names, types and compile-time evaluation | `src/types`, `src/hir` | Started: the table of types; the traits and types a program declares, numbered as `dovy_hir` numbers them, with their superclasses, fields and variants |
-| MIR, ownership passes and the verifier | | |
+| MIR, ownership passes and the verifier | `src/mir` | Started: the MIR, read and written as text; retain and release pairs cancelled and unreached runtime components left out, as `dovy_mir` does |
 | Code generation | | |
 | Driver and tools | `src/driver`, `src/query` | Started: a project's unit loaded as `dovy` loads it, with its dependencies, lock file and standard packages; the incremental query engine and a session kept across edits |
 | The compiler compiling itself | | |
@@ -54,3 +54,5 @@ On the development machine (Linux x64, 4 cores), 12 December 2026, with the lexe
 | Release build of this compiler by the Rust-written compiler | 10.7 s |
 | Parsing and printing the tree of a 1 MB source, Dovy-written parser (release build) | 0.12 s |
 | The same with the Rust-written parser | 0.15 s |
+
+`src/mir` holds the MIR (`mir.dovy`, following `crates/dovy_mir/src/lib.rs`), its text form (`text.dovy`: `dovy mir-text FILE` writes a lowered program with nothing left out, and `dovyc mir` reads it and writes it back the same), what a program reaches (`reach.dovy`) and the passes run after lowering (`opt.dovy`: `moves` and `components`). Until lowering is written here, the passes are run on the program the Rust compiler lowers and leaves untouched under `DOVY_MIR_RAW=1`, and `dovyc mir-optimized` must give the program the Rust compiler gives; `crates/dovy_cli/tests/selfhost_mir.rs` checks both.
