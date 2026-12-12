@@ -3,6 +3,7 @@
 
 //! The `dovy` command (chapter 18).
 
+mod api;
 mod bench;
 mod cbom;
 mod cbuild;
@@ -21,6 +22,7 @@ mod migrate;
 mod openapi;
 mod project;
 mod proto;
+mod publish;
 mod pystubs;
 mod python;
 mod sbom;
@@ -100,8 +102,22 @@ enum Command {
         #[arg(long)]
         stdio: bool,
     },
-    /// Add a dependency: `dovy add github.com/acme/orm@0.9`.
+    /// Add a dependency: `dovy add github.com/acme/orm@0.9`, or a package
+    /// of the registry: `dovy add json@1.2`.
     Add(deps::AddArgs),
+    /// Search the registry for packages by name, keyword or description.
+    Search {
+        words: Vec<String>,
+        /// A registry other than the default one.
+        #[arg(long)]
+        registry: Option<String>,
+    },
+    /// Set a new version in dovy.toml, commit it and tag it, refusing one
+    /// that is not newer than the last release.
+    Release(publish::ReleaseArgs),
+    /// Write the registry entry of the version in dovy.toml, from its
+    /// pushed tag, and give the link that proposes it to the registry.
+    Publish(publish::PublishArgs),
     /// Remove a dependency.
     Remove { name: String },
     /// Move dependencies to the newest versions their requirements allow,
@@ -354,6 +370,9 @@ fn command(cli: Cli) -> ExitCode {
             lsp::run().map(|clean| if clean { ExitCode::SUCCESS } else { ExitCode::from(1) }).map_err(Failure::from)
         }
         Command::Add(args) => done(deps::add(&args, cli.offline)),
+        Command::Search { words, registry } => done(publish::search(&words, registry.as_deref(), cli.offline)),
+        Command::Release(args) => done(publish::release(&args)),
+        Command::Publish(args) => done(publish::publish(&args, cli.offline)),
         Command::Remove { name } => done(deps::remove(&name, cli.offline)),
         Command::Update { names } => done(deps::update(&names, cli.offline)),
         Command::Outdated => done(deps::outdated()),
