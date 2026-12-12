@@ -32,7 +32,7 @@ pub struct DocArgs {
 
 pub fn run(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
     if args.openapi == args.graphql {
-        return Err("`dovy doc` writes HTML documentation in Phase 3; `dovy doc --openapi` writes the OpenAPI document of the project's controllers, and `dovy doc --graphql` the GraphQL schema of its `@GraphQL` classes".to_string().into());
+        return Err("`dovy doc` writes HTML documentation in Phase 4; `dovy doc --openapi` writes the OpenAPI document of the project's controllers, and `dovy doc --graphql` the GraphQL schema of its `@GraphQL` classes".to_string().into());
     }
     let deps = project::DepOptions { offline, ..Default::default() };
     let tmp = std::env::temp_dir().join("dovy-doc");
