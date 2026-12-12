@@ -29,7 +29,7 @@ function el(name, attrs, parent, text) {
 const color = (lang) => `var(--s-${lang.replace("#", "Sharp")})`;
 const geomean = (xs) => Math.exp(xs.reduce((a, x) => a + Math.log(x), 0) / xs.length);
 const fmtRatio = (r) => (r < 10 ? r.toFixed(2) : r < 100 ? r.toFixed(1) : r.toFixed(0)) + "×";
-const fmtValue = (v, metric) => metric === "seconds"
+const fmtValue = (v, metric) => metric !== "mib"
   ? (v < 1 ? (v * 1000).toFixed(0) + " ms" : v.toFixed(2) + " s")
   : v.toFixed(1) + " MiB";
 const version = (lang) => (state.data.versions[lang] || {}).version || "";
@@ -91,7 +91,8 @@ function drawAxis(svg, ax, top, bottom, words) {
 }
 
 function words(metric) {
-  return metric === "seconds" ? ["faster than Dovy", "slower than Dovy"] : ["less memory", "more memory"];
+  return metric === "seconds" ? ["faster than Dovy", "slower than Dovy"]
+    : metric === "build" ? ["builds faster", "builds slower"] : ["less memory", "more memory"];
 }
 
 // What each program measures, shown when its name is hovered or tapped.
@@ -110,12 +111,9 @@ const HINTS = {
   "stencil": "Averages each cell of a grid with its four neighbours, twenty times over: the grid is a list of rows, read and written through two indices, as code that keeps a table as a list of lists does.",
   "matmul": "Multiplies two matrices kept row by row in flat lists: loops whose indices are computed from two variables, as numeric code writes them.",
   "append": "Grows one text piece by piece, two million times, with += where the language makes that fast and with its string builder elsewhere: what building a report or a page costs.",
-<<<<<<< HEAD
-=======
   "interpreter": "A whole small program: writes a script of 130 statements, cuts it into tokens, parses it into a tree and runs the tree. Text, maps, objects and calls resolved as the program runs.",
   "raytracer": "A whole small program: draws ten spheres with a light, shadows and mirrors, four rays a point. Small vectors by value, floats and calls through objects.",
   "logs": "A whole small program: writes a web server's log, then reads it as a report does. Splits lines, sums per route in a map, sorts latencies for the median and the 99th percentile.",
->>>>>>> a05c63315798cfd3edcc227da663c56ca417317c
   "format": "Builds a line of text from two numbers, splits it and reads a number back, a million times: formatting, splitting and parsing text records.",
   "sort": "Sorts a million records by a key, then a million integers.",
   "dispatch": "Sums the areas of a million shapes of three kinds through an interface: calls decided at run time.",
@@ -187,7 +185,8 @@ function drawOverall() {
     const hit = el("rect", { x: 0, y: top + i * rowH, width, height: rowH, class: "hit" }, svg);
     hover(hit, mark, () => {
       const better = row.r < 1;
-      const what = metric === "seconds" ? (better ? "faster" : "slower") : (better ? "less memory" : "more memory");
+      const what = metric === "seconds" ? (better ? "faster" : "slower")
+        : metric === "build" ? (better ? "faster to build" : "slower to build") : (better ? "less memory" : "more memory");
       const factor = better ? 1 / row.r : row.r;
       return `<b>${row.lang} <span style="font-weight:400;color:var(--ink-2)">${version(row.lang)}</span></b>
         <div class="row"><span>Geometric mean vs Dovy</span><span>${fmtRatio(row.r)}</span></div>
@@ -264,22 +263,35 @@ function drawTable() {
 function draw() {
   if (!state.data) return;
   hideTip();
-  const time = state.metric === "seconds";
+  const what = { seconds: "Time", mib: "Peak memory", build: "Build time" }[state.metric];
+  const group = { all: "all programs", apps: "the app-shaped programs", kernels: "the kernels" }[state.group];
   const titles = {
-    overall: (time ? "Time relative to Dovy, geometric mean of " : "Peak memory relative to Dovy, geometric mean of ")
-      + { all: "all programs", apps: "the app-shaped programs", kernels: "the kernels" }[state.group],
-    bench: time ? "Time relative to Dovy, per program" : "Peak memory relative to Dovy, per program",
-    table: time ? "Wall time, best run" : "Peak resident memory of one run",
+    overall: `${what} relative to Dovy, geometric mean of ${group}`,
+    bench: `${what} relative to Dovy, per program`,
+    table: { seconds: "Wall time, best run", mib: "Peak resident memory of one run", build: "Time to build the program" }[state.metric],
   };
   document.getElementById("chart-title").textContent = titles[state.view];
-  document.getElementById("chart-sub").textContent = state.view === "table"
+  const note = state.metric === "build"
+    ? " Build time is the best of two builds from the source alone; JavaScript, PHP and Python have no build, so theirs is the time from launch to the output at the smallest size, with no cache." : "";
+  document.getElementById("chart-sub").textContent = (state.view === "table"
     ? "In brackets: relative to Dovy. Above 1× took longer or used more."
-    : (time ? "Log scale, so twice as fast and twice as slow are the same length."
-            : "Log scale, so half and double the memory are the same length.") + " Hover or tap a bar for the numbers, or a program's name for what it measures.";
+    : "Log scale, so half and double are the same length. Hover or tap a bar for the numbers, or a program's name for what it measures.") + note;
+  remember();
   document.getElementById("chips").style.display = state.view === "bench" ? "" : "none";
   if (state.view === "overall") drawOverall();
   else if (state.view === "bench") drawPerBench();
   else drawTable();
+}
+
+// The chart's choices go in the page's address, so a refresh or a link
+// opens the same chart.
+function remember() {
+  const q = new URLSearchParams(location.search);
+  q.set("view", state.view);
+  q.set("metric", state.metric);
+  q.set("group", state.group);
+  q.set("langs", LANGS.filter((l) => state.shown.has(l)).join(","));
+  history.replaceState(null, "", location.pathname + "?" + q.toString().replace(/%2C/g, ",") + location.hash);
 }
 
 function setup(data) {
@@ -290,7 +302,8 @@ function setup(data) {
   // `?view=bench&metric=mib` opens the charts on another view, for links.
   const q = new URLSearchParams(location.search);
   if (["overall", "bench", "table"].includes(q.get("view"))) state.view = q.get("view");
-  if (["seconds", "mib"].includes(q.get("metric"))) state.metric = q.get("metric");
+  if (["seconds", "mib", "build"].includes(q.get("metric"))) state.metric = q.get("metric");
+  if (q.get("langs") !== null) state.shown = new Set(q.get("langs").split(",").filter((l) => LANGS.includes(l)));
   if (["all", "apps", "kernels"].includes(q.get("group"))) state.group = q.get("group");
   document.querySelectorAll("[data-group]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.group === state.group)));
   document.querySelectorAll("[data-view]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.view === state.view)));
