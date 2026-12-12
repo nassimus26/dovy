@@ -384,6 +384,7 @@ static mut LIBRARY: bool = false;
 pub fn init_library() {
     if INIT.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         crate::start_counting();
+        crate::hash_init();
         crate::cycles::dovy_rt_use_cycles();
         make_workers();
         crate::io::init();

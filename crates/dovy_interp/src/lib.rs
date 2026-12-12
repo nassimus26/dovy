@@ -1529,11 +1529,14 @@ impl<'p> Machine<'p> {
             R::HashMix => Some(hash_mix(arg(0)?, arg(1)?)),
             R::HashStr => {
                 let bytes = self.str_bytes(arg(0)?)?;
-                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                for b in &bytes {
-                    h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
-                }
-                Some(hash_mix(h, bytes.len() as u64))
+                let k = hash_keys();
+                Some(hash_bytes(&bytes, [k[3], k[0], k[1], k[2]]))
+            }
+            R::HashSeed => Some(hash_keys()[0]),
+            R::HashFinish => {
+                let k = hash_keys();
+                let m = arg(0)?.wrapping_mul(k[1]).wrapping_add(k[2]);
+                Some(m ^ (m >> 32))
             }
             R::HashF64 => {
                 let x = f64::from_bits(arg(0)?);
@@ -1972,9 +1975,79 @@ fn size_of(ty: MTy) -> usize {
     }
 }
 
+/// The hash keys, as the runtime makes them (chapter 28.3): from
+/// `DOVY_HASH_SEED` when it is set, so that a run matches a compiled one
+/// with the same seed, and random otherwise.
+fn hash_keys() -> [u64; 4] {
+    static KEYS: std::sync::OnceLock<[u64; 4]> = std::sync::OnceLock::new();
+    *KEYS.get_or_init(|| {
+        let fixed = std::env::var("DOVY_HASH_SEED").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        let mut state = fixed.unwrap_or_else(|| {
+            use std::hash::{BuildHasher, Hasher};
+            std::collections::hash_map::RandomState::new().build_hasher().finish()
+        });
+        let mut keys = [0u64; 4];
+        for k in &mut keys {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            *k = (z ^ (z >> 31)) | 1;
+        }
+        keys
+    })
+}
+
+fn fold_mul(a: u64, b: u64) -> u64 {
+    let p = u128::from(a) * u128::from(b);
+    (p as u64) ^ ((p >> 64) as u64)
+}
+
+/// The runtime's `hash_bytes`: `k[0]` is the seed and the others secrets.
+fn hash_bytes(p: &[u8], k: [u64; 4]) -> u64 {
+    const M5: u64 = 0x1d8e_4e27_c47d_124f;
+    let r8 = |i: usize| u64::from_le_bytes(p[i..i + 8].try_into().unwrap());
+    let r4 = |i: usize| u64::from(u32::from_le_bytes(p[i..i + 4].try_into().unwrap()));
+    let n = p.len();
+    let mut seed = k[0];
+    let (a, b) = match n {
+        0 => return fold_mul(seed ^ k[1], M5),
+        1..=3 => (u64::from(p[0]) | u64::from(p[n >> 1]) << 8 | u64::from(p[n - 1]) << 16, 0),
+        4..=8 => {
+            if n == 8 {
+                (r8(0), r8(0))
+            } else {
+                (r4(0), r4(n - 4))
+            }
+        }
+        9..=16 => (r8(0), r8(n - 8)),
+        _ => {
+            let mut i = 0;
+            let mut left = n;
+            if left > 48 {
+                let (mut s1, mut s2) = (seed, seed);
+                while left > 48 {
+                    seed = fold_mul(r8(i) ^ k[1], r8(i + 8) ^ seed);
+                    s1 = fold_mul(r8(i + 16) ^ k[2], r8(i + 24) ^ s1);
+                    s2 = fold_mul(r8(i + 32) ^ k[3], r8(i + 40) ^ s2);
+                    i += 48;
+                    left -= 48;
+                }
+                seed ^= s1 ^ s2;
+            }
+            while left > 16 {
+                seed = fold_mul(r8(i) ^ k[1], r8(i + 8) ^ seed);
+                i += 16;
+                left -= 16;
+            }
+            (r8(i + left - 16), r8(i + left - 8))
+        }
+    };
+    fold_mul(M5 ^ n as u64, fold_mul(a ^ k[1], b ^ seed))
+}
+
 fn hash_mix(h: u64, x: u64) -> u64 {
-    let v = (h ^ x.rotate_left(23)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    v ^ (v >> 29)
+    fold_mul(h ^ x, 0x9E37_79B9_7F4A_7C15)
 }
 
 fn trap_message(kind: TrapKind) -> &'static [u8] {

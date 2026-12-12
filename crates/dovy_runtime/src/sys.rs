@@ -194,6 +194,18 @@ mod imp {
         }
     }
 
+    unsafe extern "C" {
+        fn getentropy(buf: *mut c_void, len: usize) -> c_int;
+    }
+
+    /// Fill `buf` (at most 256 bytes) from the system's secure random
+    /// source; false if it has none.
+    pub fn random_bytes(buf: &mut [u8]) -> bool {
+        // SAFETY: `buf` is writable for its length, which `getentropy`
+        // accepts up to 256 bytes.
+        buf.len() <= 256 && unsafe { getentropy(buf.as_mut_ptr().cast(), buf.len()) } == 0
+    }
+
     // Fiber stacks and time (chapter 11.1).
 
     unsafe extern "C" {
@@ -592,6 +604,26 @@ mod imp {
                 n += 1;
             }
             Some(core::slice::from_raw_parts(p.cast(), n))
+        }
+    }
+
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(alg: *mut c_void, buf: *mut u8, len: u32, flags: u32) -> i32;
+    }
+
+    /// Fill `buf` from the system's secure random source; false if it
+    /// has none.
+    pub fn random_bytes(buf: &mut [u8]) -> bool {
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+        // SAFETY: `buf` is writable for its length.
+        unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            ) >= 0
         }
     }
 
