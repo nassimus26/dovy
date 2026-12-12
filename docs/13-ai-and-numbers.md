@@ -1,6 +1,6 @@
 # AI and numerical computing
 
-> **Under development.** Dovy-AI is being built now (Phase 5 of the roadmap). What this page shows works and is tested today: CPU tensors, SIMD, compiled automatic differentiation, the `ml` package and data-parallel training. GPU kernels (`@Kernel` for CUDA, ROCm, Metal, Vulkan and WebGPU) and more layers are coming.
+> **Under development.** Dovy-AI is being built now (Phase 6 of the roadmap). What this page shows works and is tested today: CPU tensors, SIMD, compiled automatic differentiation, the `ml` package and data-parallel training. GPU kernels (`@Kernel` for CUDA, ROCm, Metal, Vulkan and WebGPU) and more layers are coming.
 
 Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime. The [AI tutorial](../tutorials/13-artificial-intelligence.md) walks through a first model. Every complete program on this page is part of the compiler's test suite.
 
@@ -122,7 +122,48 @@ true
 4
 ```
 
-Weights saved by PyTorch load into a Dovy model with `ml.loadTorch(model, "model.safetensors")`, which maps PyTorch's parameter names to the layers'.
+Weights saved by PyTorch load into a Dovy model with `ml.loadTorch(model, "model.safetensors")`, which maps PyTorch's parameter names to the layers'. Names that do not line up one to one are mapped too: `nn.MultiheadAttention` packs query, key and value into one `in_proj_weight`, which `loadTorch` splits:
+
+```kotlin dovy
+import tensor.{Tensor, randn}
+import ml.{MultiHeadAttention, saveTensors, loadTorch, fromTorch}
+import fs
+
+fun main() {
+    let packed = randn<f32>([12, 4], seed = 1)
+    let bias = randn<f32>([12], seed = 2)
+    let out = randn<f32>([4, 4], seed = 3)
+    let outBias = randn<f32>([4], seed = 4)
+    let tensors: List<(String, Tensor<f32>)> = [
+        ("in_proj_weight", packed),
+        ("in_proj_bias", bias),
+        ("out_proj.weight", out),
+        ("out_proj.bias", outBias),
+    ]
+    let path = "torch_names_test.safetensors"
+    saveTensors(tensors, path).ok() ?? fail("save")
+    let attention = MultiHeadAttention(4, 2, seed = 9)
+    match loadTorch(attention, path) {
+        Ok(_) -> print("loaded")
+        Err(e) -> print(e.message)
+    }
+    print(attention.key.weight.value.toList() == packed.slice(0, 4, 8).contiguous().toList())
+    print(attention.value.bias.value.toList() == bias.slice(0, 8, 12).contiguous().toList())
+    print(attention.output.weight.value.toList() == out.toList())
+    let names = fromTorch(["layers.0.self_attn.in_proj_bias": bias]).keys.sorted()
+    print(names)
+    _ = fs.remove(path)
+}
+```
+
+```text
+loaded
+true
+true
+true
+[layers.0.self_attn.key.bias, layers.0.self_attn.query.bias, layers.0.self_attn.value.bias]
+```
+
 
 ## Gradients the compiler writes
 
@@ -155,6 +196,392 @@ true 1
 true
 ```
 
+Gradients of tensor functions work the same way. Below, a two-layer network learns XOR from the gradients `valueAndGrad` gives for its four weight tensors, with no backward pass written anywhere; a recurrent loop over a `var` is differentiated through its iterations; and a curve with one input and three outputs gets its derivative in forward mode with `jvp`, and its Jacobian:
+
+```kotlin dovy
+import math.diff.{grad, valueAndGrad, vjp, jacobian, jvp}
+import tensor.{Tensor, tensor, vector, randn}
+import ml.{Sequential, Linear, Tanh}
+
+// Two layers and a squared error: the compiler writes the gradient
+// with respect to all four weight tensors.
+@Differentiable
+fun xorLoss(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>): f32 {
+    let hidden = (x @ w1.t + b1).tanh()
+    let err = hidden @ w2.t + b2 - targets()
+    return (err * err).mean().item()
+}
+
+fun inputs(): Tensor<f32> = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+fun targets(): Tensor<f32> = tensor([f32(0), f32(1), f32(1), f32(0)], [4, 1])
+
+// A loop over a `var`: the pullback runs the iterations backwards.
+@Differentiable
+fun recurrent(h0: Tensor<f64>, w: Tensor<f64>): f64 {
+    var h = h0
+    for _ in 0..<3 {
+        h = (h @ w).tanh() + h * 0.5
+    }
+    return h.sum().item()
+}
+
+// A curve with one input and three outputs: forward mode suits it.
+@Differentiable
+fun curve(t: f64): Tensor<f64> = (vector([1.0, 2.0, 3.0]) * t).tanh() * t
+
+fun main() {
+    // Start from the weights `ml` would give these layers.
+    let p = Sequential([Linear(2, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)]).parameters()
+    var w1 = p[0].value
+    var b1 = p[1].value
+    var w2 = p[2].value
+    var b2 = p[3].value
+    let rate = f32(0.1)
+    for step in 0..<300 {
+        let (loss, g) = valueAndGrad(xorLoss)(inputs(), w1, b1, w2, b2)
+        if step == 0 {
+            print("first loss above 1: ${loss > f32(1)}")
+        }
+        w1 = w1 - g.1 * rate
+        b1 = b1 - g.2 * rate
+        w2 = w2 - g.3 * rate
+        b2 = b2 - g.4 * rate
+    }
+    print("after 300 steps below 0.001: ${xorLoss(inputs(), w1, b1, w2, b2) < f32(0.001)}")
+
+    let h0: Tensor<f64> = randn([2, 3], seed = 5)
+    let w: Tensor<f64> = randn([3, 3], seed = 6)
+    let (gh, gw) = grad(recurrent)(h0, w)
+    print("${gh.shape} ${gw.shape}")
+
+    let (value, tangent) = jvp(curve)(0.4, 1.0)
+    let j = jacobian(curve)(0.4)
+    print("${value.shape} ${tangent.shape} ${j.shape}")
+}
+```
+
+```text
+first loss above 1: true
+after 300 steps below 0.001: true
+[2, 3] [3, 3]
+[3] [3] [3]
+```
+
+`ml`'s own layers are `@Differentiable` functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with `linear`, `gelu` and `crossEntropyLoss`, and a small convolutional one whose `conv2d` and `maxPool2d` get their derivatives from `@Derivative`:
+
+```kotlin dovy
+import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
+import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
+import math.diff.{jvp}
+import ml.{conv2d, maxPool2d, Conv2d, ReLU, MaxPool2d, Flatten, Parameter, Adam}
+import tensor.{Tensor, tensor, randn}
+
+@Differentiable
+fun twoLayers(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>, y: Tensor<f32>): f32 =
+    mseLoss(linear(linear(x, w1, b1).tanh(), w2, b2), y)
+
+@Differentiable
+fun normalized(x: Tensor<f32>, g: Tensor<f32>, b: Tensor<f32>, seed: Tensor<f32>): f32 =
+    (layerNorm(x, g, b) * seed).sum().item()
+
+@Differentiable
+fun attended(q: Tensor<f32>, k: Tensor<f32>, v: Tensor<f32>): f32 = (attention(q, k, v, f32(0.5)) * q).sum().item()
+
+@Differentiable
+fun classify(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>, y: Tensor<f32>): f32 =
+    crossEntropyLoss(linear(gelu(linear(x, w1, b1)), w2, b2), y)
+
+@Differentiable
+fun cnn(x: Tensor<f32>, cw: Tensor<f32>, cb: Tensor<f32>, lw: Tensor<f32>, lb: Tensor<f32>, y: Tensor<f32>): f32 {
+    let h = maxPool2d(conv2d(x, cw, cb, 1, 1).relu(), 2, 2)
+    return crossEntropyLoss(linear(h.reshaped([2, 18]), lw, lb), y)
+}
+
+fun main() {
+    let x: Tensor<f32> = randn([4, 3], seed = 1)
+    let y: Tensor<f32> = randn([4, 2], seed = 2)
+    let model = Sequential([Linear(3, 5, seed = 3), Tanh(), Linear(5, 2, seed = 4)])
+    let loss = mse(model.forward(x), y)
+    model.backward(loss.grad)
+    let p = model.parameters()
+    let (value, g) = valueAndGrad(twoLayers)(x, p[0].value, p[1].value, p[2].value, p[3].value, y)
+    print("mlp ${near(value, loss.value)} ${same(g.1, p[0].grad)} ${same(g.2, p[1].grad)} ${same(g.3, p[2].grad)} ${same(g.4, p[3].grad)}")
+
+    let seed: Tensor<f32> = randn([4, 3], seed = 5)
+    let gelus = GELU()
+    let (gv, gelusBack) = vjp(gelu)(x)
+    print("gelu ${same(gv, gelus.forward(x))} ${same(gelusBack(seed), gelus.backward(seed))}")
+    let sigmoids = Sigmoid()
+    let (sv, sigmoidsBack) = vjp(sigmoid)(x)
+    print("sigmoid ${same(sv, sigmoids.forward(x))} ${same(sigmoidsBack(seed), sigmoids.backward(seed))}")
+
+    let norm = LayerNorm(3)
+    norm.forward(x)
+    let dx = norm.backward(seed)
+    let (nx, ng, nb, _) = grad(normalized)(x, norm.weight.value, norm.bias.value, seed)
+    print("layerNorm ${same(nx, dx)} ${same(ng, norm.weight.grad)} ${same(nb, norm.bias.grad)}")
+
+    let logits: Tensor<f32> = randn([4, 3], seed = 6)
+    let ce = crossEntropy(logits, [0, 2, 1, 2])
+    let (cv, (cl, _)) = valueAndGrad(crossEntropyLoss)(logits, oneHot([0, 2, 1, 2], 3))
+    print("crossEntropy ${near(cv, ce.value)} ${same(cl, ce.grad)}")
+
+    let k: Tensor<f32> = randn([5, 3], seed = 7)
+    let v: Tensor<f32> = randn([5, 3], seed = 8)
+    let (aq, ak, av) = grad(attended)(x, k, v)
+    print("attention ${same(aq, numeric(0, x, k, v))} ${same(ak, numeric(1, x, k, v))} ${same(av, numeric(2, x, k, v))}")
+
+    let images: Tensor<f32> = randn([2, 1, 6, 6], seed = 9)
+    let net = Sequential([Conv2d(1, 2, 3, padding = 1, seed = 10), ReLU(), MaxPool2d(2), Flatten(), Linear(18, 3, seed = 11)])
+    let ceNet = crossEntropy(net.forward(images), [2, 0])
+    net.backward(ceNet.grad)
+    let q = net.parameters()
+    let (cnnValue, cg) = valueAndGrad(cnn)(images, q[0].value, q[1].value, q[2].value, q[3].value, oneHot([2, 0], 3))
+    print("cnn ${near(cnnValue, ceNet.value)} ${same(cg.1, q[0].grad)} ${same(cg.2, q[1].grad)} ${same(cg.3, q[2].grad)} ${same(cg.4, q[3].grad)}")
+    // Forward mode through the functions: the derivative along random
+    // directions for the weights, none for the inputs and targets.
+    let fx: Tensor<f32> = randn([4, 2], seed = 40)
+    let fy = oneHot([0, 1, 1, 0], 2)
+    let (w1, b1, w2, b2): (Tensor<f32>, Tensor<f32>, Tensor<f32>, Tensor<f32>) = (randn([8, 2], seed = 41), randn([8], seed = 42), randn([2, 8], seed = 43), randn([2], seed = 44))
+    let (t1, t2, t3, t4): (Tensor<f32>, Tensor<f32>, Tensor<f32>, Tensor<f32>) = (randn([8, 2], seed = 45), randn([8], seed = 46), randn([2, 8], seed = 47), randn([2], seed = 48))
+    let (fv, ft) = jvp(classify)(fx, w1, b1, w2, b2, fy, fx.zerosLike(), t1, t2, t3, t4, fy.zerosLike())
+    let (_, fg) = valueAndGrad(classify)(fx, w1, b1, w2, b2, fy)
+    let dot = (fg.1 * t1).sum().item() + (fg.2 * t2).sum().item() + (fg.3 * t3).sum().item() + (fg.4 * t4).sum().item()
+    print("jvp ${near(fv, classify(fx, w1, b1, w2, b2, fy))} ${near(ft, dot)}")
+    train()
+    trainAdam()
+}
+
+// The same network, its values held in `Parameter`s and stepped by Adam
+// with the compiled gradients.
+fun trainAdam() {
+    let x: Tensor<f32> = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+    let y = oneHot([0, 1, 1, 0], 2)
+    let p = [Parameter(randn([8, 2], seed = 21)), Parameter(randn([8], seed = 22)), Parameter(randn([2, 8], seed = 23)), Parameter(randn([2], seed = 24))]
+    let adam = Adam(p, rate = f32(0.05))
+    var losses: List<f32> = []
+    for _ in 0..<200 {
+        let (l, d) = valueAndGrad(classify)(x, p[0].value, p[1].value, p[2].value, p[3].value, y)
+        losses.add(l)
+        adam.stepWith([d.1, d.2, d.3, d.4])
+    }
+    print("adam ${losses[0] > f32(0.5)} ${losses[losses.count - 1] < f32(0.05)}")
+}
+
+// Four points of two classes each side of a line, learned by a network
+// of two layers written with the functions alone.
+fun train() {
+    let x: Tensor<f32> = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
+    let y = oneHot([0, 1, 1, 0], 2)
+    var w1: Tensor<f32> = randn([8, 2], seed = 11)
+    var b1: Tensor<f32> = randn([8], seed = 12)
+    var w2: Tensor<f32> = randn([2, 8], seed = 13)
+    var b2: Tensor<f32> = randn([2], seed = 14)
+    var first = f32(0)
+    var last = f32(0)
+    for step in 0..<300 {
+        let (l, d) = valueAndGrad(classify)(x, w1, b1, w2, b2, y)
+        if step == 0 {
+            first = l
+        }
+        last = l
+        w1 = w1 - d.1 * f32(0.5)
+        b1 = b1 - d.2 * f32(0.5)
+        w2 = w2 - d.3 * f32(0.5)
+        b2 = b2 - d.4 * f32(0.5)
+    }
+    print("trained ${first > f32(0.5)} ${last < f32(0.05)}")
+}
+
+fun oneHot(labels: List<Int>, classes: Int): Tensor<f32> {
+    var out: List<f32> = []
+    for l in labels {
+        for c in 0..<classes {
+            out.add(if c == l { f32(1) } else { f32(0) })
+        }
+    }
+    return tensor(out, [labels.count, classes])
+}
+
+// The gradient of `attended` for its argument `which`, by central
+// differences in `f64` around the `f32` values.
+fun numeric(which: Int, q: Tensor<f32>, k: Tensor<f32>, v: Tensor<f32>): Tensor<f32> {
+    let h = f32(0.001)
+    let at = [q, k, v][which]
+    var out: List<f32> = []
+    for i in 0..<at.count {
+        var up = at.toList()
+        var down = at.toList()
+        up[i] = up[i] + h
+        down[i] = down[i] - h
+        let args = { t: Tensor<f32> -> if which == 0 { attended(t, k, v) } else if which == 1 { attended(q, t, v) } else { attended(q, k, t) } }
+        let d = f64(args(tensor(up, at.shape))) - f64(args(tensor(down, at.shape)))
+        out.add(f32(d / (2.0 * f64(h))))
+    }
+    return tensor(out, at.shape)
+}
+
+fun near(a: f32, b: f32): Bool {
+    let d = f64(a) - f64(b)
+    let scale = if f64(b) < 0.0 { 1.0 - f64(b) } else { 1.0 + f64(b) }
+    return d < 0.001 * scale and d > -0.001 * scale
+}
+
+fun same(a: Tensor<f32>, b: Tensor<f32>): Bool {
+    let (l, r) = (a.toList(), b.toList())
+    for i in 0..<l.count {
+        if not near(l[i], r[i]) {
+            return false
+        }
+    }
+    return a.shape == b.shape
+}
+```
+
+```text
+mlp true true true true true
+gelu true true
+sigmoid true true
+layerNorm true true true
+crossEntropy true true
+attention true true true
+cnn true true true true true
+jvp true true
+trained true true
+adam true true
+```
+
+## Loading data
+
+`Batches` cuts a dataset into batches; `each` gathers the next batches on a fiber while the body trains on the current one, so reading and decoding overlap the arithmetic. Tensors cross fibers like other values. `openNpy` and `FileBatches` read files larger than memory row by row.
+
+```kotlin dovy
+import tensor.{Tensor, arange, randn}
+import ml.{Sequential, Linear, Tanh, Adam, Batches, mse}
+
+fun train(prefetched: Bool): List<f32> {
+    let steps: Tensor<f32> = arange(40)
+    let xs = (steps / f32(40)).reshaped([20, 2])
+    let ys = xs.sum(1, keep = true)
+    let data = Batches(xs, ys, 6, seed = 5)
+    let net = Sequential([Linear(2, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+    let adam = Adam(net.parameters(), rate = f32(0.01))
+    for epoch in 0..<20 {
+        if prefetched {
+            data.each(prefetch = 2) { bx, by ->
+                let loss = mse(net.forward(bx), by)
+                net.backward(loss.grad)
+                adam.step()
+            }
+        } else {
+            for (bx, by) in data.next() {
+                let loss = mse(net.forward(bx), by)
+                net.backward(loss.grad)
+                adam.step()
+            }
+        }
+    }
+    return net.forward(xs).toList()
+}
+
+fun main() {
+    // The same batches in the same order: the same weights.
+    print(train(true) == train(false))
+
+    // Products computed on other fibers.
+    let a: Tensor<f32> = randn([16, 16], seed = 1)
+    let b: Tensor<f32> = randn([16, 16], seed = 2)
+    let left = async { a @ b }
+    let right = async { b @ a }
+    let ab = await left
+    let ba = await right
+    print(ab.toList() == (a @ b).toList())
+    print(ba.toList() == (b @ a).toList())
+    print(ab.shape)
+}
+```
+
+```text
+true
+true
+true
+[16, 16]
+```
+
+## Mixed precision
+
+`layer.autocast(Precision.Bf16)` (or `F16`) runs a layer's matrix products on operands rounded to half precision, accumulates in `f32` and rounds the result once, while parameters and gradients stay `f32`. A `LossScaler` keeps small `f16` gradients from flushing to zero.
+
+```kotlin dovy
+import tensor.{Tensor, randn}
+import ml.{Sequential, Linear, ReLU, MultiHeadAttention, Conv2d, Adam, Precision, product, mse}
+
+fun largest(t: Tensor<f32>): f32 = t.map({ v -> if v < f32(0) { -v } else { v } }).max().item()
+
+fun main() {
+    let a = randn<f32>([3, 5], seed = 1)
+    let b = randn<f32>([5, 2], seed = 2)
+    let exact = a @ b
+    let half = product(a, b, Precision.Bf16)
+    let rounded = (a.toBf16().toF32() @ b.toBf16().toF32()).toBf16().toF32()
+    print(half.toList() == rounded.toList())
+    print(half.toList() == exact.toList())
+    print(largest(exact - half) < f32(0.05))
+    print(largest(exact - product(a, b, Precision.F16)) < f32(0.01))
+
+    // The same network trained in each precision.
+    let x = randn<f32>([64, 4], seed = 3)
+    let y = x.sum(1, keep = true)
+    var losses: List<f32> = []
+    for precision in [Precision.F32, Precision.Bf16, Precision.F16] {
+        let net = Sequential([Linear(4, 16, seed = 1), ReLU(), Linear(16, 1, seed = 2)])
+        net.autocast(precision)
+        let adam = Adam(net.parameters(), rate = f32(0.01))
+        var last = f32(0)
+        for step in 0..<300 {
+            let loss = mse(net.forward(x), y)
+            last = loss.value
+            net.backward(loss.grad)
+            adam.step()
+        }
+        losses.add(last)
+    }
+    print(losses[0] < f32(0.01))
+    print(losses[1] < f32(0.05) and losses[2] < f32(0.02))
+    print(losses[0] != losses[1])
+
+    // Attention and convolution compute their products in half too.
+    let attention = MultiHeadAttention(8, 2, seed = 1)
+    let t = randn<f32>([2, 3, 8], seed = 4)
+    let full = attention.forward(t)
+    attention.autocast(Precision.Bf16)
+    let low = attention.forward(t)
+    print(low.shape)
+    print(largest(full - low) < f32(0.1) and full.toList() != low.toList())
+    print(attention.backward(low).shape)
+    let conv = Conv2d(2, 3, 3, padding = 1, seed = 5)
+    conv.autocast(Precision.F16)
+    let image = randn<f32>([1, 2, 4, 4], seed = 6)
+    print(conv.forward(image).shape)
+    print(conv.backward(conv.forward(image)).shape)
+}
+```
+
+```text
+true
+false
+true
+true
+true
+true
+true
+[2, 3, 8]
+true
+[2, 3, 8]
+[1, 3, 4, 4]
+[1, 2, 4, 4]
+```
+
 ## Parallel and distributed training
 
 `dataParallel` splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The `ml.distributed` package does the same across the nodes of a cluster.
@@ -174,6 +601,79 @@ dataParallel({ -> net() }, { p, t -> mse(p, t) }, workers = 4) { dp ->
         opt.step()
     }
 }
+```
+
+The losses are the same as one model trained on the whole batch, whether the batch is split over 4 workers or over more workers than it has rows:
+
+```kotlin dovy
+import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
+import tensor.{tensor}
+
+fun net(): any Layer = Sequential([Linear(3, 8, seed = 1), ReLU(), Linear(8, 1, seed = 2)])
+
+fun main() {
+    var xs = List<f32>()
+    var ys = List<f32>()
+    for i in 0..<64 {
+        let a = f32(i % 7) / f32(7)
+        let b = f32(i % 5) / f32(5)
+        let c = f32(i % 3) / f32(3)
+        xs.addAll([a, b, c])
+        ys.add(a * f32(2) - b + c * c)
+    }
+    let x = tensor(xs, [64, 3])
+    let y = tensor(ys, [64, 1])
+    // One model on the whole batch.
+    let single = net()
+    let sgd = SGD(single.parameters(), rate = f32(0.1))
+    var singleLosses = List<f32>()
+    for step in 0..<20 {
+        for p in single.parameters() {
+            p.zeroGrad()
+        }
+        let l = mse(single.forward(x), y)
+        single.backward(l.grad)
+        sgd.step()
+        singleLosses.add(l.value)
+    }
+    // The same training split over 4 workers.
+    var parallelLosses = List<f32>()
+    dataParallel({ -> net() }, { p, t -> mse(p, t) }, workers = 4) { dp ->
+        let opt = SGD(dp.model.parameters(), rate = f32(0.1))
+        for step in 0..<20 {
+            for p in dp.model.parameters() {
+                p.zeroGrad()
+            }
+            parallelLosses.add(dp.step(x, y))
+            opt.step()
+        }
+    }
+    var worst: f32 = f32(0)
+    for i in 0..<20 {
+        let raw = singleLosses[i] - parallelLosses[i]
+        let d = if raw < f32(0) { -raw } else { raw }
+        if d > worst {
+            worst = d
+        }
+    }
+    print("${singleLosses[0]} ${worst < f32(1e-5)}")
+    // Three rows over eight workers: three workers get a row each.
+    let few = x.slice(0, 0, 3).contiguous()
+    let fewTargets = y.slice(0, 0, 3).contiguous()
+    let one = net()
+    let expected = mse(one.forward(few), fewTargets).value
+    dataParallel({ -> net() }, { p, t -> mse(p, t) }, workers = 8) { dp ->
+        let got = dp.step(few, fewTargets)
+        let raw = got - expected
+        let d = if raw < f32(0) { -raw } else { raw }
+        print("${dp.workers} ${d < f32(1e-6)}")
+    }
+}
+```
+
+```text
+2.513622 true
+8 true
 ```
 
 ## SIMD
@@ -250,17 +750,67 @@ true
 
 `math` has `BigInt` for integers of any size and `Decimal` for exact decimal arithmetic (sums and products are exact, quotients carry 34 digits, with rounding modes), the types money and number theory need.
 
-```kotlin dovy preview
+```kotlin dovy
 import math.{Decimal, Rounding}
 
-let a = Decimal.parse("19.99") ?? return
-print(a + (Decimal.parse("0.01") ?? return))     // 20
-print(Decimal.of(1) / Decimal.of(3))             // 0.3333333333333333333333333333333333
+fun main() {
+    let a = Decimal.parse("19.99") ?? return
+    let b = Decimal.parse("0.01") ?? return
+    print(a + b)
+    print(a * 3)
+    print((Decimal.parse("0.1") ?? a) + (Decimal.parse("0.2") ?? a))
+    print(Decimal.of(1) / Decimal.of(3))
+    print(Decimal.of(2) / Decimal.of(3))
+    print(Decimal.of(10) / Decimal.of(4))
+    print(Decimal.parse("1.50") == Decimal.parse("1.5"))
+    print(Decimal.parse("2.5")?.round(0))
+    print(Decimal.parse("3.5")?.round(0))
+    print(Decimal.parse("-2.5")?.round(0, Rounding.HalfUp))
+    print(Decimal.parse("2.345")?.format(2))
+    print(Decimal.parse("7")?.format(2))
+    print(Decimal.parse("1e-3"))
+    print(Decimal.parse("12e2"))
+    print(Decimal.parse("-0.000"))
+    print(Decimal.parse("1.") )
+    print(a > b)
+    print(Decimal.of(1) / Decimal.of(8))
+}
+```
+
+```text
+20
+59.97
+0.3
+0.3333333333333333333333333333333333
+0.6666666666666666666666666666666667
+2.5
+true
+2
+4
+-3
+2.34
+7.00
+0.001
+1200
+0
+null
+true
+0.125
 ```
 
 ## Python libraries
 
 When a model or library only exists in Python, Dovy calls it directly with a pinned interpreter: see [Interoperability](15-interoperability.md). `dovy migrate --from python` translates Python code into Dovy.
+
+## Pitfalls
+
+- **Only `@Differentiable` functions are differentiated.** A plain function called from one is a constant to the compiler and gets no gradient; mark it, or give it a derivative with `@Derivative(of = f)`. `Int` parameters are constants as well.
+- **`grad` needs a scalar result.** For a function that returns a tensor, take its `vjp` and give the pullback a tangent, or reduce it first with `sum()` or `mean()`.
+- **Check gradients by finite differences once.** A hand-written `@Derivative` is trusted as written; compare it with central differences, as the programs above do, before training with it.
+- **Seed every random tensor.** `randn` and the layers take a `seed`, so a run can be repeated exactly; a model that trains on one seed and not on another is usually a learning rate problem.
+- **Watch the learning rate before the model.** A loss that becomes `NaN` within a few steps nearly always means the steps are too large for the initial weights.
+- **`f16` overflows past 65504.** Keep parameters, gradients and losses in `f32` and let autocast round the operands only; use `bf16` when values range widely and `f16` with a `LossScaler`.
+- **Workers share nothing.** `dataParallel` builds one replica per worker from the function you give it, so build the model inside that function rather than capturing one.
 
 ---
 

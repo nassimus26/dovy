@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The reactive API for documents (db/docs/reactive.md): a live query of a
+// collection. Its first event is the documents that match a filter at one
+// snapshot; then each commit gives the documents that came into the
+// result, changed in it, or left it, read by pulling as `next()` or a
+// `Seq`, like the live queries of tables.
+
+import dovydb.*
+import json.{JsonValue}
+
+// What a live query of a collection gives; each event carries its commit
+// token.
+pub enum DocEvent {
+    Snapshot(List<JsonValue>, Int),
+    Added(JsonValue, Int),
+    Changed(JsonValue, Int),
+    Removed(String, Int)
+}
+
+pub class LiveDocs(internal collection: Collection, internal db: Database, internal watch: KeyWatch, internal filter: JsonValue, internal first: List<JsonValue>, internal start: Int) : Closeable {
+    internal var ids = Set<String>()
+    internal var started = false
+    internal var queue = List<DocEvent>()
+    internal var at = 0
+
+    pub get token: Int = if started { watch.token } else { start }
+
+    pub fun next(): Result<DocEvent, DbError>? {
+        if not started {
+            started = true
+            for d in first {
+                ids.add(idOf(d) ?? "")
+            }
+            return Ok(DocEvent.Snapshot(first, start))
+        }
+        while at >= queue.count {
+            let r = watch.next() ?? return null
+            let e = match r {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            queue = match eventsOf(e) {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            at = 0
+        }
+        let ev = queue[at]
+        at += 1
+        return Ok(ev)
+    }
+
+    // The events of one commit's writes of document keys.
+    internal fun eventsOf(e: ChangeEvent): Result<List<DocEvent>, DbError> {
+        var out = List<DocEvent>()
+        let prefix = collection.docKey("")
+        let t = db.begin(Isolation.ReadCommitted)
+        for c in e.writes {
+            let id = c.key.slice(prefix.count, c.key.count).decodeUtf8() ?? continue
+            let had = ids.contains(id)
+            let raw = c.value
+            if raw == null {
+                if had {
+                    _ = ids.remove(id)
+                    out.add(DocEvent.Removed(id, e.commit))
+                }
+                continue
+            }
+            let doc = match collection.opened(t, decodeDoc(raw)) {
+                Ok(d) -> d
+                Err(err) -> {
+                    t.rollback()
+                    return Err(err)
+                }
+            }
+            if matches(doc, filter) {
+                if had {
+                    out.add(DocEvent.Changed(doc, e.commit))
+                } else {
+                    ids.add(id)
+                    out.add(DocEvent.Added(doc, e.commit))
+                }
+            } else if had {
+                _ = ids.remove(id)
+                out.add(DocEvent.Removed(id, e.commit))
+            }
+        }
+        t.rollback()
+        return Ok(out)
+    }
+
+    pub fun events(): Seq<DocEvent, DbError> = Seq<DocEvent, DbError>.pulling({ ->
+        let r = next() ?? return Ok(null)
+        match r {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(e)
+        }
+    })
+
+    pub fun close() {
+        watch.close()
+    }
+}
+
+// A live query of this collection: the documents matching `filter` now,
+// then how that result changes with each commit.
+pub fun Collection.live(db: Database, filter: JsonValue = JsonValue.Object([]), capacity: Int = 1024): Result<LiveDocs, DbError> {
+    let t = db.begin(Isolation.RepeatableRead)
+    let found = find(t, filter)
+    let token = t.snapshot
+    t.rollback()
+    let docs = found?
+    let prefix = docKey("")
+    let w = db.watchKeys(prefix, after(prefix), token, capacity)?
+    return Ok(LiveDocs(self, db, w, filter, docs, token))
+}
