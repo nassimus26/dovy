@@ -43,3 +43,21 @@ debug = "line-tables-only"
 # build: optimize it even in dev builds.
 [profile.dev.package.dovy_interp]
 opt-level = 3
+
+# So does the compiler: the tests compile programs that import much of the
+# standard library, which takes minutes per program unoptimized (the MIR
+# verifier above all) and hours for the suite.
+[profile.dev.package.dovy_syntax]
+opt-level = 3
+
+[profile.dev.package.dovy_hir]
+opt-level = 3
+
+[profile.dev.package.dovy_mir]
+opt-level = 3
+
+[profile.dev.package.dovy_codegen]
+opt-level = 3
+
+[profile.dev.package.dovy_pkg]
+opt-level = 3
