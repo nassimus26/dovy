@@ -662,6 +662,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var explicitAt: Int = -1
     // A trailing lambda for the call being checked, or -1.
     internal var extraArg: Int = -1
+    // Calling `next()` on the iterator a `for` made, which nothing else
+    // holds: a trait object's `mut fun` is allowed there.
+    internal var ownIterator: Bool = false
     // `m[k] = v` as `m.update(k) { old -> v }`: the node of `v` and the
     // text of `m[k]`, then, inside, the text and the lambda's parameter.
     internal var updateRhs: Int = -1
@@ -819,6 +822,24 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             args.add(paramType(p))
         }
         return types.app(adt, args)
+    }
+
+    // `ty` seen as its ancestor `owner`, its type arguments carried up
+    // through each `extends`; null when `owner` is not an ancestor.
+    internal fun ancestor(ty: Type, owner: Int): Type? {
+        var t = ty
+        while true {
+            let adt = types.adtOf(t)
+            if adt < 0 {
+                return null
+            }
+            if adt == owner {
+                return t
+            }
+            let parent = program.adts[adt].parent ?? return null
+            t = types.subst(parent, adtSubst(t))
+        }
+        return null
     }
 
     internal fun adtSubst(ty: Type): List<Bind> {
@@ -1994,16 +2015,27 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             notPorted("a value used as `dyn`")
             return
         }
+        // A subclass where its superclass is expected (chapter 5.6).
         if got != target {
             let owner = types.adtOf(target)
             let mine = types.adtOf(got)
-            if owner >= 0 and mine >= 0 and mine != owner and program.adts[mine].parent != null {
-                notPorted("a subclass used as its superclass")
-                return
+            if owner >= 0 and mine >= 0 and mine != owner {
+                let up = ancestor(got, owner)
+                if up != null and up == target {
+                    wrap(e, E_UPCAST, target)
+                    if w != target {
+                        lift(e, w)
+                    }
+                    return
+                }
             }
         }
-        if target.kind == TypeKind.Dyn and got != target and got.kind != TypeKind.Null and got.kind != TypeKind.Error and got.kind != TypeKind.Never and got.kind != TypeKind.Nullable {
-            notPorted("a value used as a trait type")
+        let d = types.dynOf(target)
+        if d != null and got != target and got.kind != TypeKind.Null and got.kind != TypeKind.Error and got.kind != TypeKind.Never and got.kind != TypeKind.Nullable and self.implements(got, d) {
+            wrap(e, E_TO_DYN, target)
+            if w != target {
+                lift(e, w)
+            }
             return
         }
         if w.kind == TypeKind.Nullable {
@@ -2809,7 +2841,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if t.kind == TypeKind.Param {
             has = boundMember(t.id, name) >= 0
         } else if t.kind == TypeKind.Dyn {
-            return notPorted("indexing a trait type")
+            has = dynMember(t, name) >= 0
         }
         if has {
             return methodOf(recv, name, start, args, start, end, expect)
@@ -3179,7 +3211,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if lt.kind == TypeKind.Param {
             iterable = boundMember(lt.id, "iterator") >= 0
         } else if lt.kind == TypeKind.Dyn {
-            return notPorted("`for` over a trait type")
+            iterable = dynMember(lt, "iterator") >= 0
         }
         let adt = types.adtOf(lt)
         var elem = ERROR
@@ -3250,7 +3282,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         scopes.push()
         let it = addLocal("<iterator>", itTy, true, false)
         let itRef = localExpr(it, start, end)
+        ownIterator = true
         let next = methodOf(itRef, "next", start, [], start, end, INFER)
+        ownIterator = false
         let nextTy = ty(next)
         var elem = ERROR
         let inner = types.inner(nextTy)
@@ -3699,8 +3733,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return ck.cx.member(adt, name) != null
         }
         if t.kind == TypeKind.Dyn {
-            notPorted("a member of a trait type")
-            return false
+            return dynMember(t, name) >= 0
         }
         if t.kind == TypeKind.Param {
             return boundMember(t.id, name) >= 0
@@ -3714,6 +3747,26 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The member `name` that the bounds of the type parameter `p` give,
     // or -1; `boundGetter` says whether it is a property.
     internal var boundGetter: Bool = false
+
+    // A member of a trait type, through the trait and its supertraits;
+    // `boundGetter` says whether it is a property.
+    internal fun dynMember(t: Type, name: String): Int {
+        let d = types.dynOf(t) ?? return -1
+        for s in self.withSupers(d, null) {
+            for m in program.traits[s.id].members {
+                if m.name == name {
+                    boundGetter = m.getter
+                    return m.func
+                }
+            }
+        }
+        return -1
+    }
+
+    internal fun unknownDynMember(t: Type, name: String, at: Int) {
+        let d = types.dynOf(t) ?? return
+        error(at, "`${program.traits[d.id].name}` has no member `$name`")
+    }
 
     internal fun boundMember(p: Int, name: String): Int {
         for b in program.params[p].bounds {
@@ -3916,7 +3969,21 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if rt.kind == TypeKind.Dyn {
-            return notPorted("a call on a trait type")
+            let f2 = dynMember(rt, name)
+            if f2 < 0 {
+                unknownDynMember(rt, name, nameAt)
+                return errorExpr(start, end)
+            }
+            if boundGetter {
+                error(nameAt, "`$name` is a property")
+                return errorExpr(start, end)
+            }
+            // A trait object may hold a value shared by its copies:
+            // changing it in place would change them all.
+            if program.traits[program.funcs[f2].owner].members[program.funcs[f2].index].mutates and not ownIterator {
+                error(nameAt, "`$name` changes its receiver, and a trait object (`${show(rt)}`) is read-only")
+            }
+            return finishCall(f2, recv, args, start, end, expect)
         }
         if rt.kind == TypeKind.Param {
             let f2 = boundMember(rt.id, name)
@@ -4088,7 +4155,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if bt.kind == TypeKind.Dyn {
-            return notPorted("a member of a trait type")
+            let f2 = dynMember(bt, name)
+            if f2 < 0 {
+                unknownDynMember(bt, name, nameAt)
+                return errorExpr(start, end)
+            }
+            if not boundGetter {
+                error(nameAt, "`$name` is a function")
+                return errorExpr(start, end)
+            }
+            return finishCall(f2, base, [], start, end, INFER)
         }
         if bt.kind == TypeKind.Param {
             let f2 = boundMember(bt.id, name)
@@ -4147,7 +4223,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let t = program.traits[fd.owner]
                 inf.set(t.selfParam, rt)
                 if t.generics.count > 0 {
-                    return notPorted("a member of a generic trait")
+                    let targs = self.traitArgs(rt, fd.owner)
+                    var i = 0
+                    while i < t.generics.count {
+                        inf.set(t.generics[i], if targs != null and i < targs.count then targs[i] else ERROR)
+                        i += 1
+                    }
                 }
             }
         }
