@@ -275,7 +275,9 @@ function draw() {
     ? " Build time is the best of two builds from the source alone; JavaScript, PHP and Python have no build, so theirs is the time from launch to the output at the smallest size, with no cache. Dovy's figures are those of today's compiler, written in Rust; the compiler written in Dovy itself is meant to build faster." : "";
   document.getElementById("chart-sub").textContent = (state.view === "table"
     ? "In brackets: relative to Dovy. Above 1× took longer or used more."
-    : "Log scale, so half and double are the same length. Hover or tap a bar for the numbers, or a program's name for what it measures.") + note;
+    : "Dovy is the 1× line. A bar to the right took longer or used more than Dovy, a bar to the left less. "
+      + "The axis is stretched so that 2× more and 2× less are bars of the same length. "
+      + "Hover or tap a bar for the numbers, or a program's name for what it measures.") + note;
   remember();
   document.getElementById("chips").style.display = state.view === "bench" ? "" : "none";
   if (state.view === "overall") drawOverall();
