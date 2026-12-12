@@ -81,7 +81,9 @@ fn kept(state: &Path) -> Result<Vec<String>, String> {
     let mut files: Vec<PathBuf> = match std::fs::read_dir(state) {
         Ok(dir) => dir
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("cell-") && n.ends_with(".dovy")))
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("cell-") && n.ends_with(".dovy"))
+            })
             .collect(),
         Err(_) => Vec::new(),
     };
@@ -254,7 +256,8 @@ fn compose(cells: &[String], new: &str) -> Result<String, String> {
 
 /// Writes the kernel spec where Jupyter finds it.
 fn install(prefix: Option<&Path>) -> Result<(), String> {
-    let python = std::env::var("DOVY_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
+    let python =
+        std::env::var("DOVY_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
     let base = match prefix {
         Some(p) => p.join("share").join("jupyter"),
         None => {
@@ -305,7 +308,10 @@ mod tests {
 
     #[test]
     fn cells_nest_and_declarations_are_replaced() {
-        let cells = vec!["import python.numpy\nlet x = 1\nfun f(): Int = 1\n".to_string(), "let x = x + 1\nprint(x)\n".to_string()];
+        let cells = vec![
+            "import python.numpy\nlet x = 1\nfun f(): Int = 1\n".to_string(),
+            "let x = x + 1\nprint(x)\n".to_string(),
+        ];
         let s = compose(&cells, "fun f(): Int = 2\nimport python.numpy\nx + f()\n").unwrap();
         assert_eq!(s.matches("import python.numpy").count(), 1);
         assert!(s.contains("fun f(): Int = 2") && !s.contains("fun f(): Int = 1"));

@@ -1133,7 +1133,10 @@ fun main() {
 "#,
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "[4, 3] [city, temp, sold] float64\n2\n city  temp  sold\n Lyon  9.00     5\n Nice 18.50     7\nParis 13.25     5\n[8.5, 13.5, 6, 18.5]\n46.5\n[Nice, Paris, Paris, Lyon]\n[4, 2]\n3\n4\ntrue\n");
+    assert_eq!(
+        text(&out.stdout),
+        "[4, 3] [city, temp, sold] float64\n2\n city  temp  sold\n Lyon  9.00     5\n Nice 18.50     7\nParis 13.25     5\n[8.5, 13.5, 6, 18.5]\n46.5\n[Nice, Paris, Paris, Lyon]\n[4, 2]\n3\n4\ntrue\n"
+    );
 }
 
 /// `python.polars`: typed expressions with Dovy's operators, group-by, lazy queries, series over Polars' memory.
@@ -1167,7 +1170,10 @@ fun main() {
 "#,
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "[4, 3] [city, price, qty] Int64\n[30, 40]\n[[city: Paris, avg: 11, n: 5], [city: Lyon, avg: 8, n: 5], [city: Nice, avg: 20, n: 7]]\n[small, small, big]\nfalse 6 [2, 4, 6]\n4\ntrue\n");
+    assert_eq!(
+        text(&out.stdout),
+        "[4, 3] [city, price, qty] Int64\n[30, 40]\n[[city: Paris, avg: 11, n: 5], [city: Lyon, avg: 8, n: 5], [city: Nice, avg: 20, n: 7]]\n[small, small, big]\nfalse 6 [2, 4, 6]\n4\ntrue\n"
+    );
 }
 
 /// `python.matplotlib`: a grid of axes, lines, scatter, bars, saved and rendered as SVG and PNG.
@@ -1241,7 +1247,10 @@ fun main() {
 "#,
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "true true true\n[2]\n1.4142135623731364\ntrue\n(9.000000000000002, 0.00000000000009992007221626411)\n[0, 4]\n4 2.5 1 4\ntrue\n0.5 [3]\n3 3 [1, 1, 1] [0, 1, 2, 3]\n[1, 3, 5]\n[20]\n");
+    assert_eq!(
+        text(&out.stdout),
+        "true true true\n[2]\n1.4142135623731364\ntrue\n(9.000000000000002, 0.00000000000009992007221626411)\n[0, 4]\n4 2.5 1 4\ntrue\n0.5 [3]\n3 3 [1, 1, 1] [0, 1, 2, 3]\n[1, 3, 5]\n[20]\n"
+    );
 }
 
 /// `python.xgboost` and `python.lightgbm`: typed parameters, training, saving, loading and predictions.
@@ -1369,7 +1378,10 @@ fun main() {
 "#,
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "\n\n\n[the, cat, sat] 3 [1, 1, 1] [(0, 3), (4, 7), (8, 11)]\nthe cat sat\ntrue\ntrue\ntrue true\ntrue\n");
+    assert_eq!(
+        text(&out.stdout),
+        "\n\n\n[the, cat, sat] 3 [1, 1, 1] [(0, 3), (4, 7), (8, 11)]\nthe cat sat\ntrue\ntrue\ntrue true\ntrue\n"
+    );
 }
 
 /// `python.opencv`: drawing, files, thresholds, contours, crops, resizing, encoding and a video written and read back.
@@ -1416,7 +1428,10 @@ fun main() {
 "#,
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "120x80x3 uint8\ntrue\n2\n2\n[255.00000000000003, 255.00000000000003, 255.00000000000003]\n60 80 1 1\n120\ntrue\nnull\n5 120 10\n5\n");
+    assert_eq!(
+        text(&out.stdout),
+        "120x80x3 uint8\ntrue\n2\n2\n[255.00000000000003, 255.00000000000003, 255.00000000000003]\n60 80 1 1\n120\ntrue\nnull\n5 120 10\n5\n"
+    );
 }
 
 /// `dovy jupyter cell`: a notebook's cells compiled together, declarations
