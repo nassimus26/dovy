@@ -6,7 +6,8 @@
 //! lay out the unit of every project of the repository as `dovy unit`
 //! does (the projects, their dependencies, the standard library's
 //! packages pulled in by imports, every file with its package), write
-//! the same lock file, and fail with the same message where `dovy` fails.
+//! the same lock file, and fail with the same message where `dovy` fails;
+//! and with the first pass, collect the same signatures from it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -150,6 +151,29 @@ fn compare(exe: &Path, work: &Path, project: &str, scratch: &Path) -> Result<(),
     }
     if rust_locks != dovy_locks {
         return Err(format!("{project}: the lock files differ:\n  rust: {rust_locks:?}\n  dovy: {dovy_locks:?}"));
+    }
+    // The driver joined to the first pass collects what `dovy unit`
+    // collects into `signatures.txt`.
+    let sigs = Command::new(exe)
+        .current_dir(work)
+        .env("PWD", work)
+        .arg("project-signatures")
+        .arg(root().join("std"))
+        .arg(root().join("crates/dovy_hir/src"))
+        .arg(project)
+        .output()
+        .expect("runs dovyc");
+    restore(&before);
+    let expected_sigs = std::fs::read_to_string(rust_out.join("signatures.txt")).unwrap_or_default();
+    let got_sigs = String::from_utf8_lossy(&sigs.stdout);
+    if expected_sigs.trim_end() != got_sigs.trim_end() {
+        let line = expected_sigs.lines().zip(got_sigs.lines()).position(|(a, b)| a != b).unwrap_or(0);
+        return Err(format!(
+            "{project}: signatures line {}:\n  rust: {}\n  dovy: {}",
+            line + 1,
+            expected_sigs.lines().nth(line).unwrap_or("<end>"),
+            got_sigs.lines().nth(line).unwrap_or("<end>")
+        ));
     }
     let (expected, got) = (tree(&rust_out), tree(&dovy_out));
     if expected == got {
@@ -303,6 +327,12 @@ fn dovyc_lays_out_the_units_of_dovy() {
     // Without symbolic links in the path, which `dovy` resolves for path
     // dependencies and `dovyc` keeps.
     let base = std::fs::canonicalize(dir.path()).unwrap();
+    // On Windows, without the `\\?\` of verbatim paths, which `Path`
+    // does not split on `/`.
+    let base = match base.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => base,
+    };
     let exe = dovyc(&base);
     let work = base.join("repo");
     for part in ["db", "db-drivers", "packages", "tutorials", "compiler", "ui", "ai"] {

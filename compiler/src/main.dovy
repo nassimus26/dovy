@@ -12,7 +12,7 @@
 // directory that holds it, crates/dovy_hir/src, until this compiler
 // carries its own.
 
-import driver.writeUnit
+import driver.{writeUnit, projectSignatures}
 import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
@@ -114,6 +114,16 @@ fun main(args: List<String>): Int {
         show(unitSignatures(args[1], args[2]))
         return 0
     }
+    if args.count == 4 and args[0] == "project-signatures" {
+        match projectSignatures(args[1], parse(preludeText(args[2])), args[3]) {
+            Ok(text) -> show(text)
+            Err(e) -> {
+                print("error: $e")
+                return 1
+            }
+        }
+        return 0
+    }
     if args.count == 4 and args[0] == "unit" {
         match writeUnit(args[1], args[2], args[3]) {
             Ok(_) -> return 0
@@ -128,5 +138,6 @@ fun main(args: List<String>): Int {
     print("       dovyc signatures PRELUDE_DIR FILE...")
     print("       dovyc generated PRELUDE_DIR FILE...")
     print("       dovyc unit STD_DIR PROJECT_DIR OUT")
+    print("       dovyc project-signatures STD_DIR PRELUDE_DIR PROJECT_DIR")
     return 2
 }

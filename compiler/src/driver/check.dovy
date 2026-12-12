@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The driver joined to the first pass: a project loaded from its
+// directory and collected whole, with its dependencies and standard
+// packages, as `dovy unit` collects it into `signatures.txt`
+// (`dovyc project-signatures STD_DIR PRELUDE_DIR PROJECT`).
+
+import hir.{collectProject, Layout, ProjectScope}
+import syntax.{parse, parseSnippet, Tree}
+
+// The layout of `unit` for the first pass.
+internal fun layoutOf(unit: BuildUnit): Layout {
+    let layout = Layout()
+    layout.library = unit.library or unit.packageOnly
+    for s in unit.scopes {
+        var keys: List<String> = []
+        var prefixes: List<String> = []
+        for d in s.deps {
+            keys.add(d.0)
+            prefixes.add(d.1)
+        }
+        layout.scopes.add(ProjectScope(s.prefix, s.name, s.migrated, s.pythonModule, keys, prefixes))
+    }
+    var i = 0
+    while i < unit.files.count {
+        layout.packages.add(unit.files[i].package)
+        layout.fileScope.add(if i < unit.fileScope.count then unit.fileScope[i] else 0)
+        i += 1
+    }
+    return layout
+}
+
+// The signatures the first pass collects from the project at `path`
+// with its dev-dependencies and tests, as `dovy unit` loads it, the
+// prelude given parsed.
+pub fun projectSignatures(std: String, prelude: Tree, path: String): Result<String, String> {
+    let unit = loadUnit(path, std, true)?
+    var trees: List<Tree> = []
+    for f in unit.files {
+        // A file outside any project may be a script (chapter 18.7).
+        trees.add(if f.script then parseSnippet(f.text) else parse(f.text))
+    }
+    trees.add(prelude)
+    return Ok(collectProject(trees, layoutOf(unit)).signatures())
+}
