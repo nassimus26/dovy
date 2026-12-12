@@ -430,7 +430,7 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 0. Foundation | Done | ✅ 100% | Native "hello world" on macOS, Linux and Windows |
 | 1. Core language | Done | ✅ 100% | The whole language compiles and runs natively, with a debugger |
 | 2. Services | 3 to 5 days | 🔄 96% | A real web service in one binary at its performance targets, with release builds, SIMD and conveniences |
-| 3. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 17% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
+| 3. A Dovy compiler written in Dovy | 3 to 5 weeks | 🔄 21% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
 | 4. Tools and plugins | 1 to 2 days | 🔄 97% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
 | 5. Database proof of concept: Dovy-DB | 2 to 3 weeks | 🔄 98% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 6. Distributed cache and message broker: Dovy-Cache and Dovy-Stream | 1.5 to 2.5 weeks, after Phase 3 | ⬜ 0% | A distributed cache compatible with Redis clients and a message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis and Kafka |
