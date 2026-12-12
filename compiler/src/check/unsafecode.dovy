@@ -1,0 +1,71 @@
+// `unsafe` blocks and what only they may do (chapters 10.8 and 15.2):
+// call an `unsafe fun` or a C function (unsafe_code.rs).
+
+import syntax.{Kind, Tree}
+import hir.{SOURCE_FUN, SOURCE_GENERATED}
+
+// Whether the declaration at `node` carries `@Foreign`, as a C function.
+internal fun foreignDecl(tree: Tree, node: Int): Bool {
+    for a in tree.nodes(node) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        var text = squeezed(tree.textOf(a))
+        while text.startsWith("@") {
+            text = text.drop(1)
+        }
+        if text == "Foreign" or text.startsWith("Foreign(") {
+            return true
+        }
+    }
+    return false
+}
+
+extend BodyCk {
+    // `unsafe { ... }`.
+    internal fun unsafeExpr(node: Int, expect: Expect): Int {
+        let blk = tree.child(node, Kind.BLOCK)
+        if blk < 0 {
+            return self.errorExpr(tree.starts[node], tree.ends[node])
+        }
+        unsafeDepth += 1
+        let e = self.block(blk, expect)
+        unsafeDepth -= 1
+        return e
+    }
+
+    internal fun needsUnsafe(what: String, at: Int) {
+        if unsafeDepth == 0 {
+            self.error(at, "$what only inside `unsafe { ... }`")
+        }
+    }
+
+    // A call of an `unsafe fun` or a C function; false when it is not
+    // ported.
+    internal fun checkUnsafeCall(f: Int, at: Int): Bool {
+        let src = self.ck.cx.source(f)
+        if src.kind != SOURCE_FUN and src.kind != SOURCE_GENERATED {
+            return true
+        }
+        let t = src.tree
+        if t.kinds[src.node] != Kind.FUN_DECL {
+            return true
+        }
+        if foreignDecl(t, src.node) {
+            // `args: c.Arg...`, C's `...`.
+            let pl = t.child(src.node, Kind.PARAM_LIST)
+            if pl >= 0 and squeezed(t.textOf(pl)).contains("c.Arg") {
+                self.notPorted("a call of a variadic C function")
+                return false
+            }
+            self.needsUnsafe("`${program.funcs[f].name}` is a C function, which can be called", at)
+            return true
+        }
+        let mods = t.child(src.node, Kind.MODIFIERS)
+        if mods < 0 or t.token(mods, Kind.UNSAFE_KW) < 0 {
+            return true
+        }
+        self.needsUnsafe("`${program.funcs[f].name}` is `unsafe`, so it can be called", at)
+        return true
+    }
+}
