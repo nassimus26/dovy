@@ -100,7 +100,7 @@ fun inProfile(spec: String, current: String?): Bool {
 }
 
 // The text of `node` without the spaces around it.
-fun trimmed(tree: Tree, node: Int): String = tree.textOf(node).trim()
+internal fun trimmed(tree: Tree, node: Int): String = tree.textOf(node).trim()
 
 // The first token inside `node` that is not trivia, as text.
 fun opOf(tree: Tree, node: Int): String {
@@ -735,6 +735,9 @@ internal class Plan(internal c: Collector, internal graph: Graph, internal file:
     }
 }
 
+// A profile's name and the bindings it has.
+internal value ProfileGraph(name: String, graph: Graph)
+
 extend Collector {
     // The use of the prelude's annotation `name` on a declaration.
     internal fun builtinOn(on: Int, id: Int, index: Int, name: String): AnnotationUse? {
@@ -928,6 +931,32 @@ extend Collector {
 
     // The components and providers of the program in the profile
     // `current`.
+    // The profiles named by any `@Component` or `@Provides`, sorted.
+    fun profilesNamed(): List<String> {
+        var out: List<String> = []
+        for u in program.annotations {
+            let def = program.annotationDefs[u.ann]
+            if not def.builtin {
+                continue
+            }
+            let index = if def.name == "Component" then 1 else if def.name == "Provides" then 0 else -1
+            if index < 0 {
+                continue
+            }
+            for part in (argStr(u, index) ?? "").split(",") {
+                var p = part.trim()
+                while p.startsWith("!") {
+                    p = p.drop(1)
+                }
+                p = p.trim()
+                if p != "" and not out.contains(p) {
+                    out.add(p)
+                }
+            }
+        }
+        return out.sorted()
+    }
+
     fun bindings(current: String?): Graph {
         let graph = Graph()
         var found: List<Comp> = []
@@ -1063,6 +1092,7 @@ extend Collector {
         let saved = scope
         scope = []
         var graph: Graph? = null
+        var others: List<ProfileGraph>? = null
         var done: List<WireDone> = []
         var file = 0
         while file < files.count {
@@ -1121,8 +1151,29 @@ extend Collector {
                     seen = seen or (w.file == file and w.ty == ty and w.closing == closing)
                 }
                 if not seen {
-                    generateWith(g, done.count, file, tree, call, ty, [], closing)
+                    let made = generateWith(g, done.count, file, tree, call, ty, [], closing)
                     done.add(WireDone(file, ty, closing))
+                    if made >= 0 {
+                        // Every other profile named is checked too, so a
+                        // binding missing in one is an error before a build
+                        // for it.
+                        if others == null {
+                            var built: List<ProfileGraph> = []
+                            for p in profilesNamed() {
+                                built.add(ProfileGraph(p, bindings(p)))
+                            }
+                            others = built
+                        }
+                        let shown = program.types.show(ty, program.names())
+                        for o in others ?? [] {
+                            let plan = Plan(self, o.graph, file)
+                            let _ = plan.resolve(ty)
+                            let failed = plan.failed
+                            if failed != null {
+                                problem(file, tree, call, "`wire<$shown>()` cannot build it in profile `${o.name}`: $failed")
+                            }
+                        }
+                    }
                 }
                 call += 1
             }

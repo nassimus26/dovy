@@ -18,7 +18,7 @@ const USE_CYCLES = "dovy_rt_use_cycles"
 
 pub fun isComparison(op: BinOp): Bool = op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
 
-fun isInt(num: Num): Bool = match num {
+internal fun isInt(num: Num): Bool = match num {
     Num.Int(_, _) -> true
     else -> false
 }
@@ -200,7 +200,7 @@ class Found(pub at: Int) {
     pub var raising: List<Int> = []
 }
 
-fun isAgg(ty: MTy): Bool = match ty {
+internal fun isAgg(ty: MTy): Bool = match ty {
     MTy.Agg(_) -> true
     else -> false
 }
