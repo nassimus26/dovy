@@ -22,6 +22,8 @@ jobs:
   test:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    # A hang fails the job in three hours, not GitHub's six.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -49,8 +51,17 @@ jobs:
         run: cargo test --workspace
         # Where clang is known to be installed, a missing clang fails the
         # release and mixed conformance runs instead of skipping them.
+        # A test build verifies the MIR of every program it compiles,
+        # standard library included, which took the suite past GitHub's six
+        # hours: the suite runs without it, and the step after it verifies
+        # the MIR of the conformance programs on linux-x64.
         env:
           DOVY_CONFORMANCE: ${{ (matrix.target == 'linux-x64' || matrix.target == 'macos-arm64') && 'required' || '' }}
+          DOVY_VERIFY_MIR: "0"
+      - name: Verify MIR
+        if: matrix.target == 'linux-x64'
+        timeout-minutes: 90
+        run: cargo test -p dovy_cli --test conformance programs_run_as_specified
       # The Phase 0 milestone: a native binary produced by `dovy build`
       # prints a line.
       - name: Hello world

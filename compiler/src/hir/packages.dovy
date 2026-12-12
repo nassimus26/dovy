@@ -85,7 +85,7 @@ internal class Packages {
         return if f >= 0 and f < fileScope.count then fileScope[f] else -1
     }
 
-    fun scopeOfFile(file: Int): Int = if file < fileScope.count and fileScope[file] < scopes.count then fileScope[file] else -1
+    internal fun scopeOfFile(file: Int): Int = if file < fileScope.count and fileScope[file] < scopes.count then fileScope[file] else -1
 
     // The package an import path names from `file`: a package of the
     // file's own project, or of one of its dependencies by its key.

@@ -95,19 +95,41 @@ internal class NameQuery {
     internal var orderDesc: List<Bool> = []
     internal var error: String? = null
     internal var unknown: String? = null
+    // A field followed by no operator: its index, and what follows it.
+    internal var noOpField: Int = -1
+    internal var noOpAfter: String = ""
 }
 
 // The SQL and parameters derived from a method's name.
 internal value DerivedQuery(sql: String, count: String, params: List<String>, first: Bool, verb: String)
 
 // The functions that load relations, written once each.
+// A problem found in a `@Repository` trait, between two byte offsets of
+// its file.
+internal value GenError(start: Int, end: Int, message: String)
+
 internal class RepoWriter {
+    // Where the method being written is named.
+    internal var atStart: Int = 0
+    internal var atEnd: Int = 0
     internal var functions: List<String> = []
     internal var names: Map<String, String> = [:]
     // The functions of owned rows, and the types they were written for.
     internal var owned: List<String> = []
     internal var seen: List<String> = []
-    internal var errors: List<String> = []
+    internal var errors: List<GenError> = []
+
+    internal fun fail(message: String) {
+        errors.add(GenError(atStart, atEnd, message))
+    }
+
+    // The method named at `node` of `tree` is the one being written.
+    internal fun at(tree: Tree, node: Int) {
+        let n = tree.child(node, Kind.NAME)
+        let place = if n >= 0 then n else node
+        atStart = tree.starts[place]
+        atEnd = tree.ends[place]
+    }
 }
 
 // What the `@Repository` traits of a file are given: a class each, and,
@@ -116,7 +138,7 @@ internal class Generated {
     internal var classes: String = ""
     internal var inheritedNames: List<String> = []
     internal var inheritedTexts: List<String> = []
-    internal var errors: List<String> = []
+    internal var errors: List<GenError> = []
 }
 
 internal fun isTypeKind(kind: Kind): Bool = isTypeNode(kind) or kind == Kind.RET_TYPE
@@ -516,6 +538,8 @@ internal fun parseQueryName(name: String, words: List<String>, notQuery: String)
         let found = op
         if found == null {
             q.error = "`$name`: cannot read what follows `${words[field]}`: `$rest2`"
+            q.noOpField = field
+            q.noOpAfter = rest2
             return q
         }
         pos += found.byteCount
@@ -589,7 +613,7 @@ fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, p
     }
     let unknown = q.unknown
     if unknown != null {
-        return DeriveResult(null, "`$name`: `$row` has no field `$unknown`")
+        return DeriveResult(null, unknownField(name, unknown, row, words))
     }
     var wheres = StringBuilder()
     var bound: List<String> = []
@@ -856,7 +880,7 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>): Generated {
             if made.error == "" {
                 out.append(made.text)
             } else {
-                g.errors.add("the repository `$name`: ${made.error}")
+                g.errors.add(traitError(tree, decl, "the repository `$name`: ${made.error}"))
             }
             continue
         }
@@ -883,7 +907,7 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>): Generated {
         if made.error == "" {
             out.append(made.text)
         } else {
-            g.errors.add("the repository `$name`: ${made.error}")
+            g.errors.add(traitError(tree, decl, "the repository `$name`: ${made.error}"))
         }
     }
     g.classes = out.build()
@@ -992,6 +1016,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             continue
         }
         let fname = nameOf(tree, member) ?? continue
+        loaders.at(tree, member)
         if tree.child(member, Kind.FUN_BODY) >= 0 {
             continue
         }
@@ -1016,7 +1041,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             if streamed {
                 ok = ret
             } else {
-                loaders.errors.add("`$fname` returns a `Result`, since a query can fail")
+                loaders.fail("`$fname` returns a `Result`, since a query can fail")
                 methods.add(stub)
                 continue
             }
@@ -1026,13 +1051,13 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
         let queryAt = annotationNamed(tree, member, "Query")
         if queryAt >= 0 {
             if sh.kind == SHAPE_SLICE or sh.kind == SHAPE_PAGE {
-                loaders.errors.add("`$fname`: an `@Query` method pages with `limit` and `offset` in its SQL")
+                loaders.fail("`$fname`: an `@Query` method pages with `limit` and `offset` in its SQL")
                 methods.add(stub)
                 continue
             }
             let written = annotationString(tree, queryAt)
             if written == null {
-                loaders.errors.add("`$fname`: `@Query` is given its SQL")
+                loaders.fail("`$fname`: `@Query` is given its SQL")
                 methods.add(stub)
                 continue
             }
@@ -1040,7 +1065,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             var boundArgs: List<String> = []
             if np.names.count == 0 {
                 if np.marks != ps.count {
-                    loaders.errors.add("`$fname`: its query has ${np.marks} `?` for ${ps.count} parameter(s)")
+                    loaders.fail("`$fname`: its query has ${np.marks} `?` for ${ps.count} parameter(s)")
                     methods.add(stub)
                     continue
                 }
@@ -1049,7 +1074,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
                 }
             } else {
                 if np.marks > 0 {
-                    loaders.errors.add("`$fname`: its query mixes `?` and `:name` parameters")
+                    loaders.fail("`$fname`: its query mixes `?` and `:name` parameters")
                     methods.add(stub)
                     continue
                 }
@@ -1066,7 +1091,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
                     }
                 }
                 if bad != "" {
-                    loaders.errors.add("`$fname`: its query names `:$bad`, which is not one of its parameters")
+                    loaders.fail("`$fname`: its query names `:$bad`, which is not one of its parameters")
                     methods.add(stub)
                     continue
                 }
@@ -1080,7 +1105,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
                 let e = sh.elem
                 let pt = rowType(files, e)
                 if pt == null {
-                    loaders.errors.add("`$fname`: `$e` is not a value or class of this program")
+                    loaders.fail("`$fname`: `$e` is not a value or class of this program")
                     methods.add(stub)
                     continue
                 }
@@ -1091,7 +1116,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
                         inRow = inRow or r.name == f.name
                     }
                     if not inRow {
-                        loaders.errors.add("`$fname`: the projection `$e` has a field `${f.name}`, which `$row` has not")
+                        loaders.fail("`$fname`: the projection `$e` has a field `${f.name}`, which `$row` has not")
                     }
                     cs.add(f.name)
                 }
@@ -1111,7 +1136,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             let result = deriveQuery(fname, row, table, rt.fields, qps, proj)
             let d = result.derived
             if d == null {
-                loaders.errors.add(result.error)
+                loaders.fail(result.error)
                 methods.add(stub)
                 continue
             }
@@ -1119,23 +1144,24 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             let v = d.verb
             let fits = (v == "count" and k == SHAPE_INT) or (v == "exists" and k == SHAPE_BOOL) or (v == "delete" and (k == SHAPE_INT or k == SHAPE_UNIT)) or (v == "find" and (k == SHAPE_LIST or k == SHAPE_OPTIONAL or k == SHAPE_SLICE or k == SHAPE_PAGE)) or (v == "get" and (k == SHAPE_ONE or k == SHAPE_LIST)) or (v == "stream" and k == SHAPE_STREAM)
             if not fits {
-                loaders.errors.add("`$fname`: a `$v` query returns another type, not `$ret`")
+                let want = if v == "count" then "`Result<Int>`" else if v == "exists" then "`Result<Bool>`" else if v == "delete" then "`Result<Int>` or `Result<Unit>`" else if v == "get" then "`Result<$row>`" else if v == "stream" then "`sql.RowStream<$row>`" else "`Result<$row?>` or `Result<List<$row>>`"
+                loaders.fail("`$fname`: a `$v` query returns $want, not `$ret`")
                 methods.add(stub)
                 continue
             }
             let paged = k == SHAPE_SLICE or k == SHAPE_PAGE
             if paged != (page != null) {
-                loaders.errors.add("`$fname`: a `Slice` or `PageOf` is read with a trailing `page: Page` parameter")
+                loaders.fail(if paged then "`$fname`: a `Slice` or `PageOf` is read with a trailing `page: Page` parameter" else "`$fname`: a `Page` parameter is for a result of `Slice<$row>` or `PageOf<$row>`")
                 methods.add(stub)
                 continue
             }
             if paged and d.first {
-                loaders.errors.add("`$fname`: a page is not also limited by `First` or `Top`")
+                loaders.fail("`$fname`: a page is not also limited by `First` or `Top`")
                 methods.add(stub)
                 continue
             }
             if sort != null and not (k == SHAPE_LIST or paged) {
-                loaders.errors.add("`$fname`: a `Sort` parameter is for a list or a page of rows")
+                loaders.fail("`$fname`: a `Sort` parameter is for a list or a page of rows")
                 methods.add(stub)
                 continue
             }
@@ -1160,14 +1186,14 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             let paths = argStrings(tree, loadAt)
             let found = loaderNode(loaders, row, paths, files)
             if found.error != "" {
-                loaders.errors.add("`$fname`: ${found.error}")
+                loaders.fail("`$fname`: ${found.error}")
                 methods.add(stub)
                 continue
             }
             let loader = found.text
             let expr = stripEnds(made, "return Ok(", ")")
             if expr == null {
-                loaders.errors.add("`$fname`: `@Load` is for a query that returns `$row` rows")
+                loaders.fail("`$fname`: `@Load` is for a query that returns `$row` rows")
                 methods.add(stub)
                 continue
             }
@@ -1178,7 +1204,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             } else if sh.kind == SHAPE_ONE and sh.elem == row {
                 made = "let one = $expr\n        let all = $loader([one])?\n        return Ok(all[0])"
             } else {
-                loaders.errors.add("`$fname`: `@Load` is for a query that returns `$row` rows")
+                loaders.fail("`$fname`: `@Load` is for a query that returns `$row` rows")
                 methods.add(stub)
                 continue
             }
@@ -1369,7 +1395,7 @@ fun checkRelations(row: String, rt: RowType, files: List<Tree>): String {
         }
         let ty = noSpaces(r.ty)
         if r.owned and r.kind != "HasMany" and r.kind != "HasOne" {
-            return "the relation `${r.field}` of `$row` is `@${r.kind}`, which cannot be `owned`"
+            return "the relation `${r.field}` of `$row` is `@${r.kind}`, which cannot be `owned`: only the rows that hold this row's key (`@HasMany`, `@HasOne`) belong to its aggregate"
         }
         if r.owned and rowKey(t) < 0 {
             return "the relation `${r.field}` of `$row` is `owned`, so `$target` needs a key to tell its rows apart: mark one field `@Id`"
@@ -1623,11 +1649,20 @@ fun deriveDocQuery(name: String, row: String, fields: List<DocField>, params: Li
     let q = parseQueryName(name, words, "`$name` is not a query: a method of a document repository is named for one, as in `findByTitle`")
     let error = q.error
     if error != null {
+        if q.noOpField >= 0 {
+            let f = fields[q.noOpField]
+            // A nested value's word, followed by a field it has not.
+            for x in fields {
+                if x.path.startsWith("${f.path}.") {
+                    return docError(unknownField(name, "${upperFirst(f.word)}${q.noOpAfter}", row, words))
+                }
+            }
+        }
         return docError(error)
     }
     let unknown = q.unknown
     if unknown != null {
-        return docError("`$name`: `$row` has no field `$unknown`")
+        return docError(unknownField(name, unknown, row, words))
     }
     if q.distinct {
         return docError("`$name`: a document repository has no `Distinct`")
@@ -1797,6 +1832,7 @@ fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: 
             continue
         }
         let fname = nameOf(tree, member) ?? continue
+        w.at(tree, member)
         if tree.child(member, Kind.FUN_BODY) >= 0 {
             continue
         }
@@ -1815,7 +1851,7 @@ fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: 
         let stub = "$sig {\n        fail(\"not generated\")\n    }\n"
         let written = resultOk(ret)
         if written == null {
-            w.errors.add("`$fname` returns a `Result`, since a query can fail")
+            w.fail("`$fname` returns a `Result`, since a query can fail")
             methods.add(stub)
             continue
         }
@@ -1826,13 +1862,13 @@ fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: 
         if queryAt >= 0 {
             let raw = annotationString(tree, queryAt)
             if raw == null {
-                w.errors.add("`$fname`: `@Query` is given its filter, as JSON")
+                w.fail("`$fname`: `@Query` is given its filter, as JSON")
                 methods.add(stub)
                 continue
             }
             let built = documentFilter(unescape(raw), fields, ps)
             if built.error != "" {
-                w.errors.add("`$fname`: ${built.error}")
+                w.fail("`$fname`: ${built.error}")
                 methods.add(stub)
                 continue
             }
@@ -1849,7 +1885,7 @@ fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: 
             } else if ok == "Bool" {
                 made = "return docs.exists($c, $f)"
             } else {
-                w.errors.add("`$fname`: an `@Query` filter gives a list, an optional row, a row, a count or a `Bool`, not `$ret`")
+                w.fail("`$fname`: an `@Query` filter gives `Result<List<$row>>`, `Result<$row?>`, `Result<$row>`, `Result<Int>` (a count) or `Result<Bool>`, not `$ret`")
                 methods.add(stub)
                 continue
             }
@@ -1858,7 +1894,7 @@ fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: 
         }
         let q = deriveDocQuery(fname, row, fields, ps)
         if q.error != "" {
-            w.errors.add(q.error)
+            w.fail(q.error)
             methods.add(stub)
             continue
         }
@@ -1886,7 +1922,9 @@ fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: 
         } else if q.verb == "delete" and (ok == "Unit" or ok == "()") {
             made = "$c.deleteMany($f)?\n        return Ok(())"
         } else {
-            w.errors.add("`$fname`: a `${q.verb}` query returns another type, not `$ret`")
+            let v = q.verb
+            let want = if v == "count" then "`Result<Int>`" else if v == "exists" then "`Result<Bool>`" else if v == "delete" then "`Result<Int>` or `Result<Unit>`" else if v == "get" then "`Result<$row>`" else "`Result<$row?>` or `Result<List<$row>>`"
+            w.fail("`$fname`: a `$v` query returns $want, not `$ret`")
             methods.add(stub)
             continue
         }
@@ -2165,7 +2203,15 @@ internal class FilterWriter(internal fields: List<DocField>, internal params: Li
                 }
                 let ff = field
                 if ff == null {
-                    return failed("its filter names `$k`, which the document has not")
+                    var names: List<String> = []
+                    for f in fields {
+                        names.add(f.path)
+                    }
+                    let c = closestFieldName(k, names)
+                    if c != null {
+                        return failed("its filter names `$k`, which the document has not; did you mean `$c`?")
+                    }
+                    return failed("its filter names `$k`, which the document has not (its fields: ${names.join(", ")})")
                 }
                 value = condition(k, ff.ty, ff.elem, v)
             }
@@ -2287,4 +2333,91 @@ fun documentFilter(text: String, fields: List<DocField>, params: List<MethodPara
         }
     }
     return RepoText(out, "")
+}
+
+// A problem at the name of a `@Repository` trait.
+fun traitError(tree: Tree, decl: Int, message: String): GenError {
+    let n = tree.child(decl, Kind.NAME)
+    let place = if n >= 0 then n else decl
+    return GenError(tree.starts[place], tree.ends[place], message)
+}
+
+// Edit distance between `a` and `b`, by characters.
+internal fun editDistance(a: String, b: String): Int {
+    let x = a
+    let y = b
+    var prev: List<Int> = []
+    var j = 0
+    while j <= y.byteCount {
+        prev.add(j)
+        j += 1
+    }
+    var i = 1
+    while i <= x.byteCount {
+        var cur: List<Int> = [i]
+        j = 1
+        while j <= y.byteCount {
+            let cost = if x.__byte(i - 1) == y.__byte(j - 1) then 0 else 1
+            var best = prev[j] + 1
+            if cur[j - 1] + 1 < best {
+                best = cur[j - 1] + 1
+            }
+            if prev[j - 1] + cost < best {
+                best = prev[j - 1] + cost
+            }
+            cur.add(best)
+            j += 1
+        }
+        prev = cur
+        i += 1
+    }
+    return prev[y.byteCount]
+}
+
+// The name in `names` closest to `word`, ignoring case, if close enough.
+// Ties go to the name that sorts first, as the Rust compiler's `min` does.
+internal fun closestFieldName(word: String, names: List<String>): String? {
+    let w = word.lower()
+    var best: String? = null
+    var bestD = 0
+    for n in names {
+        let d = editDistance(w, n.lower())
+        let limit = (if n.byteCount > 2 then n.byteCount else 2) / 2
+        if d > limit {
+            continue
+        }
+        let b = best
+        if b == null or d < bestD or (d == bestD and n < b) {
+            best = n
+            bestD = d
+        }
+    }
+    return best
+}
+
+// "has no field" for the text `here` of a query's name, which runs to the
+// next `And`, `Or` or operator, with the closest field's name.
+internal fun unknownField(name: String, here: String, row: String, words: List<String>): String {
+    var end = here.byteCount
+    let from = if here.byteCount > 0 then 1 else 0
+    let tail = here.__slice(from, here.byteCount)
+    var cuts: List<String> = ["And", "Or", "OrderBy"]
+    for o in OPERATORS {
+        if o != "" {
+            cuts.add(o)
+        }
+    }
+    for cut in cuts {
+        let i = tail.indexOf(cut)
+        if i != null and i.byte + 1 < end {
+            end = i.byte + 1
+        }
+    }
+    let word = here.__slice(0, end)
+    let lower = lowerFirst(word)
+    let s = closestFieldName(word, words)
+    if s != null {
+        return "`$name`: `$row` has no field `$lower`; did you mean `$s`?"
+    }
+    return "`$name`: `$row` has no field `$lower`"
 }
