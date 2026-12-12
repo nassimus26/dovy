@@ -1,0 +1,2575 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Automatic differentiation as a source transformation (chapter 27.8):
+// for a `@Differentiable` function `f`, the file gets `f__vjp` (the value
+// and a pullback closure), `f__grad`, `f__valueAndGrad`, `f__jacobian`
+// and, in forward mode, `f__jvp`, written as Dovy after the file's own
+// text; `grad(f)` and the others are replaced in place by the generated
+// names, padded to the same length. It follows crates/dovy_hir/src/diff.rs
+// and diff/forward.rs of the compiler written in Rust, and writes the
+// same text. Why a function has no derivative is kept for the stage that
+// reports diagnostics.
+
+import syntax.{Tree, Kind, parse, parseSnippet}
+
+// The type of a parameter or a result: `f64`, `f32` or `Int`, or a
+// `Tensor` of `f64` or `f32`.
+internal value DTy(elem: String, tensor: Bool)
+
+fun dtyParse(text: String): DTy? {
+    var t = StringBuilder()
+    for c in text.chars() {
+        if not c.isWhitespace {
+            t.appendChar(c)
+        }
+    }
+    var s = t.build()
+    while s.startsWith(":") {
+        s = s.drop(1)
+    }
+    if s == "f64" or s == "f32" or s == "Int" {
+        return DTy(s, false)
+    }
+    let inner = stripEnds(s, "Tensor<", ">") ?? return null
+    return if inner == "f64" or inner == "f32" then DTy(inner, true) else null
+}
+
+fun dtyText(t: DTy): String = if t.tensor then "Tensor<${t.elem}>" else t.elem
+
+// An `Int` parameter: a constant of the computation, with no gradient.
+fun dtyConstant(t: DTy): Bool = t.elem == "Int"
+
+// The type of the gradients of `params`.
+fun gradsType(params: List<DTy>): String {
+    var diff: List<String> = []
+    for t in params {
+        if not dtyConstant(t) {
+            diff.add(dtyText(t))
+        }
+    }
+    return if diff.count == 1 then diff[0] else "(${diff.join(", ")})"
+}
+
+// What a differentiable function looks like from outside.
+internal value DSig(params: List<DTy>, ret: DTy)
+
+// A value in the forward pass: a variable with an adjoint, or a constant
+// without one; a scalar or a tensor.
+internal value DOp(text: String, isVar: Bool, tensor: Bool)
+
+fun dvar(text: String, tensor: Bool): DOp = DOp(text, true, tensor)
+
+const NO_OP: DOp = DOp("", false, false)
+
+const SCALAR_BRANCHES: String = "an `if` in a @Differentiable function works on scalars only yet"
+
+// The first node directly under `node`, or -1.
+fun firstKid(tree: Tree, node: Int): Int = tree.firstNode(node)
+
+// The last node directly under `node`, or -1.
+internal fun lastKid(tree: Tree, node: Int): Int {
+    var out = -1
+    for n in tree.nodes(node) {
+        out = n
+    }
+    return out
+}
+
+// The kind of the first token directly under `node` that is not trivia,
+// or `WHITESPACE` when there is none.
+internal fun opToken(tree: Tree, node: Int): Kind {
+    var at = tree.first(node)
+    while at >= 0 {
+        if tree.isToken(at) and not isTrivia(tree.kinds[at]) {
+            return tree.kinds[at]
+        }
+        at = tree.next(at)
+    }
+    return Kind.WHITESPACE
+}
+
+// The nodes under `node` of `kind`, `node` itself first when it is one.
+fun selfAndBelow(tree: Tree, node: Int, kind: Kind): List<Int> {
+    var out: List<Int> = []
+    var at = node
+    while at < tree.afters[node] {
+        if not tree.isToken(at) and tree.kinds[at] == kind {
+            out.add(at)
+        }
+        at += 1
+    }
+    return out
+}
+
+fun isIntText(t: String): Bool {
+    var i = 0
+    if t.startsWith("-") or t.startsWith("+") {
+        i = 1
+    }
+    if i >= t.byteCount {
+        return false
+    }
+    while i < t.byteCount {
+        if not isDigitByte(t.__byte(i)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// Whether Rust reads the text as an `f64`.
+fun isFloatText(t: String): Bool {
+    var s = t
+    if s.startsWith("-") or s.startsWith("+") {
+        s = s.drop(1)
+    }
+    let l = s.lower()
+    if l == "inf" or l == "infinity" or l == "nan" {
+        return true
+    }
+    var i = 0
+    var digits = 0
+    while i < s.byteCount and isDigitByte(s.__byte(i)) {
+        i += 1
+        digits += 1
+    }
+    if i < s.byteCount and s.__byte(i) == 0x2E {
+        i += 1
+        while i < s.byteCount and isDigitByte(s.__byte(i)) {
+            i += 1
+            digits += 1
+        }
+    }
+    if digits == 0 {
+        return false
+    }
+    if i < s.byteCount and (s.__byte(i) == 0x65 or s.__byte(i) == 0x45) {
+        i += 1
+        if i < s.byteCount and (s.__byte(i) == 0x2D or s.__byte(i) == 0x2B) {
+            i += 1
+        }
+        var e = 0
+        while i < s.byteCount and isDigitByte(s.__byte(i)) {
+            i += 1
+            e += 1
+        }
+        if e == 0 {
+            return false
+        }
+    }
+    return i == s.byteCount
+}
+
+fun adj(v: String): String {
+    var t = v
+    while t.startsWith("__") {
+        t = t.drop(2)
+    }
+    return "__d$t"
+}
+
+fun listName(v: String): String {
+    var t = v
+    while t.startsWith("__") {
+        t = t.drop(2)
+    }
+    return "__l$t"
+}
+
+// The `@Differentiable` functions and the declarations of a file.
+fun isDifferentiable(tree: Tree, f: Int): Bool {
+    for a in tree.nodes(f) {
+        if tree.kinds[a] == Kind.ANNOTATION and tree.textOf(a).trim() == "@Differentiable" {
+            return true
+        }
+    }
+    return false
+}
+
+fun isPublicFun(tree: Tree, f: Int): Bool {
+    for c in tree.nodes(f) {
+        if tree.kinds[c] == Kind.VISIBILITY and tree.textOf(c).trim() == "pub" {
+            return true
+        }
+    }
+    return false
+}
+
+fun retOf(tree: Tree, f: Int): String {
+    let r = tree.child(f, Kind.RET_TYPE)
+    return if r >= 0 then tree.textOf(r) else ""
+}
+
+// The parameters of a function: names and the text of their path types.
+internal value DParam(name: String, ty: String)
+
+fun dparamsOf(tree: Tree, f: Int): List<DParam> {
+    var out: List<DParam> = []
+    let list = tree.child(f, Kind.PARAM_LIST)
+    if list < 0 {
+        return out
+    }
+    for p in tree.nodes(list) {
+        if tree.kinds[p] != Kind.PARAM {
+            continue
+        }
+        let n = tree.child(p, Kind.NAME)
+        let t = tree.child(p, Kind.PATH_TYPE)
+        out.add(DParam(if n >= 0 then tree.textOf(n) else "", if t >= 0 then tree.textOf(t) else ""))
+    }
+    return out
+}
+
+fun funsOf(tree: Tree): List<Int> {
+    var out: List<Int> = []
+    for d in tree.nodes(0) {
+        if tree.kinds[d] == Kind.FUN_DECL {
+            out.add(d)
+        }
+    }
+    return out
+}
+
+// `@Derivative(of = f) fun g(...)`: each `g` of a file with its `f`.
+internal value Supplied(of: String, node: Int)
+
+fun customOf(tree: Tree): List<Supplied> {
+    var out: List<Supplied> = []
+    for f in funsOf(tree) {
+        for a in tree.nodes(f) {
+            if tree.kinds[a] != Kind.ANNOTATION {
+                continue
+            }
+            var t = StringBuilder()
+            for c in tree.textOf(a).chars() {
+                if not c.isWhitespace {
+                    t.appendChar(c)
+                }
+            }
+            let of = stripEnds(t.build(), "@Derivative(of=", ")")
+            if of != null {
+                out.add(Supplied(of, f))
+            }
+        }
+    }
+    return out
+}
+
+// What the body of a loop computed, iteration by iteration: the lists
+// with their elements' types, and the values read back with their
+// adjoints (-1: none, 0: a scalar, 1: a tensor).
+internal class Frame {
+    internal var lists: List<String> = []
+    internal var types: List<String> = []
+    internal var values: List<String> = []
+    internal var adjoints: List<Int> = []
+}
+
+// The reverse pass of one function.
+internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Map<String, Bool>, internal elem: String) {
+    internal var forward: List<String> = []
+    internal var backward: List<String> = []
+    internal var vars: List<String> = []
+    internal var varTensors: List<Bool> = []
+    internal var locals: Map<String, DOp> = [:]
+    internal var next: Int = 0
+    internal var depth: Int = 0
+    internal var hoisted: List<String> = []
+    internal var mutable: List<String> = []
+    internal var frame: Frame? = null
+    internal var failed: String = ""
+
+    fun fail(m: String): DOp {
+        if failed == "" {
+            failed = m
+        }
+        return NO_OP
+    }
+
+    fun ty(tensor: Bool): String = if tensor then "Tensor<$elem>" else elem
+
+    fun addVar(name: String, tensor: Bool) {
+        vars.add(name)
+        varTensors.add(tensor)
+    }
+
+    fun temp(value: String, tensor: Bool): DOp {
+        if tensor and depth > 0 {
+            return fail(SCALAR_BRANCHES)
+        }
+        next += 1
+        let t = "__t$next"
+        if frame != null and depth == 0 {
+            forward.add("let $t = $value")
+            record(t, ty(tensor), if tensor then 1 else 0)
+            return dvar(t, tensor)
+        }
+        bind(t, elem, "0.0", value)
+        if frame == null {
+            addVar(t, tensor)
+        }
+        return dvar(t, tensor)
+    }
+
+    // Inside a loop: `name`'s value of each iteration is kept in a list.
+    fun record(name: String, ty: String, adjoint: Int) {
+        let list = listName(name)
+        forward.add("$list.add($name)")
+        let f = frame
+        if f != null {
+            f.lists.add(list)
+            f.types.add(ty)
+            f.values.add(name)
+            f.adjoints.add(adjoint)
+        }
+    }
+
+    internal fun zero(v: String, tensor: Bool): String = if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
+
+    // `let name = value`, or, inside a branch, an assignment to a variable
+    // declared before the forward pass.
+    fun bind(name: String, ty: String, initial: String, value: String) {
+        if depth == 0 {
+            forward.add("let $name = $value")
+        } else {
+            hoisted.add("var $name: $ty = $initial")
+            forward.add("$name = $value")
+        }
+    }
+
+    fun add(of: DOp, amount: String) {
+        if of.isVar {
+            backward.add("${adj(of.text)} += $amount")
+        }
+    }
+
+    fun sub(of: DOp, amount: String) {
+        if of.isVar {
+            backward.add("${adj(of.text)} -= $amount")
+        }
+    }
+
+    // The text of a condition, its names replaced by the values they
+    // stand for in the forward pass.
+    internal fun condition(tree: Tree, e: Int): String {
+        let base = tree.starts[e]
+        let text = tree.textOf(e)
+        var out = StringBuilder()
+        var at = 0
+        for n in selfAndBelow(tree, e, Kind.PATH_EXPR) {
+            let name = tree.textOf(n).trim()
+            let parent = tree.parents[n]
+            let callee = parent >= 0 and tree.kinds[parent] == Kind.CALL_EXPR and tree.firstNode(parent) == n
+            let op = locals[name]
+            if op != null {
+                out.append(text.__slice(at, tree.starts[n] - base))
+                out.append("(${op.text})")
+                at = tree.ends[n] - base
+            } else if callee and (name == "f64" or name == "f32" or name == "Int") {
+                // A conversion keeps its name.
+            } else {
+                fail("`$name` is not a parameter or a `let` of this function")
+                return ""
+            }
+        }
+        out.append(text.__slice(at, text.byteCount))
+        return out.build()
+    }
+
+    // A statement of the body: its value when it is a `return`.
+    internal fun statement(tree: Tree, st: Int): DOp? {
+        let only = "a @Differentiable function can only hold `let`s, `var`s, assignments, `for` loops and a `return` yet"
+        let k = tree.kinds[st]
+        if k == Kind.LOCAL_DECL {
+            let bindAt = tree.child(st, Kind.BIND_PAT)
+            var value = -1
+            for c in tree.nodes(st) {
+                if tree.kinds[c] != Kind.BIND_PAT and tree.kinds[c] != Kind.PATH_TYPE {
+                    value = c
+                }
+            }
+            if bindAt < 0 or value < 0 {
+                fail("a @Differentiable function can only `let name = value`")
+                return null
+            }
+            let name = tree.textOf(bindAt).trim()
+            let op = expr(tree, value)
+            if failed != "" {
+                return null
+            }
+            if tree.textOf(st).trimStart().startsWith("var") {
+                if frame != null {
+                    fail("a `var` inside a loop of a @Differentiable function")
+                    return null
+                }
+                if not mutable.contains(name) {
+                    mutable.add(name)
+                }
+            }
+            locals[name] = op
+            return null
+        }
+        if k == Kind.ASSIGN_STMT {
+            let kids = tree.nodes(st)
+            if kids.count < 2 {
+                fail(only)
+                return null
+            }
+            let target = kids[0]
+            let name = tree.textOf(target).trim()
+            if tree.kinds[target] != Kind.PATH_EXPR or not mutable.contains(name) {
+                fail("`$name` is not a `var` of this function")
+                return null
+            }
+            let op = opToken(tree, st)
+            let v = expr(tree, kids[1])
+            if failed != "" {
+                return null
+            }
+            var sym = ""
+            if op == Kind.EQ {
+                locals[name] = v
+                return null
+            } else if op == Kind.PLUS_EQ {
+                sym = "+"
+            } else if op == Kind.MINUS_EQ {
+                sym = "-"
+            } else if op == Kind.STAR_EQ {
+                sym = "*"
+            } else if op == Kind.SLASH_EQ {
+                sym = "/"
+            } else {
+                fail("this assignment is not differentiated")
+                return null
+            }
+            let old = locals[name] ?? NO_OP
+            let r = binary(old, v, sym)
+            if failed != "" {
+                return null
+            }
+            locals[name] = r
+            return null
+        }
+        if k == Kind.FOR_STMT or k == Kind.WHILE_STMT {
+            repeat(tree, st)
+            return null
+        }
+        if k == Kind.EXPR_STMT {
+            let r = firstKid(tree, st)
+            if r >= 0 and tree.kinds[r] == Kind.RETURN_EXPR {
+                if frame != null {
+                    fail("a `return` inside a loop of a @Differentiable function")
+                    return null
+                }
+                let v = firstKid(tree, r)
+                if v < 0 {
+                    fail("`return` needs a value")
+                    return null
+                }
+                let out = expr(tree, v)
+                return if failed != "" then null else out
+            }
+        }
+        fail(only)
+        return null
+    }
+
+    // `for i in range { ... }` or `while cond { ... }` changing `var`s
+    // declared before it.
+    fun repeat(tree: Tree, st: Int) {
+        if depth > 0 {
+            fail("a loop inside a branch of a @Differentiable function is not differentiated yet")
+            return
+        }
+        let kids = tree.nodes(st)
+        let whiles = tree.kinds[st] == Kind.WHILE_STMT
+        if kids.count == 0 or tree.kinds[kids[kids.count - 1]] != Kind.BLOCK {
+            fail("a loop without a body")
+            return
+        }
+        let body = kids[kids.count - 1]
+        var index: String? = null
+        var iter = ""
+        if whiles {
+            if kids.count != 2 {
+                fail("a `while` without a condition")
+                return
+            }
+        } else {
+            if kids.count != 3 {
+                fail("a `for` without a pattern and a sequence")
+                return
+            }
+            let pat = kids[0]
+            if tree.kinds[pat] == Kind.BIND_PAT {
+                index = tree.textOf(pat).trim()
+            } else if tree.kinds[pat] != Kind.WILDCARD_PAT {
+                fail("a loop of a @Differentiable function goes over numbers")
+                return
+            }
+            iter = condition(tree, kids[1])
+            if failed != "" {
+                return
+            }
+        }
+        // The `var`s the body changes, in order.
+        var carried: List<String> = []
+        for a in selfAndBelow(tree, body, Kind.ASSIGN_STMT) {
+            let first = firstKid(tree, a)
+            let name = if first >= 0 then tree.textOf(first).trim() else ""
+            if mutable.contains(name) and not carried.contains(name) {
+                carried.add(name)
+            }
+        }
+        next += 1
+        let k = next
+        let savedLocals = locals
+        let outerForward = forward
+        forward = []
+        let outerBackward = backward
+        backward = []
+        let outerFrame = frame
+        let mine = Frame()
+        frame = mine
+        var slotVars: List<String> = []
+        var slotSnaps: List<String> = []
+        var inits: List<DOp> = []
+        let i = index
+        if i != null {
+            forward.add("__li$k.add($i)")
+            mine.lists.add("__li$k")
+            mine.types.add("Int")
+            locals[i] = DOp(i, false, false)
+        }
+        if whiles {
+            // Counts the iterations, for the pullback.
+            forward.add("__li$k.add(0)")
+            mine.lists.add("__li$k")
+            mine.types.add("Int")
+        }
+        // A `while`'s condition reads the `var`s as they are before each
+        // iteration.
+        var cond = ""
+        if whiles {
+            let saved = locals
+            var n = 0
+            while n < carried.count {
+                let tensor = (locals[carried[n]] ?? NO_OP).tensor
+                locals[carried[n]] = dvar("__v${k}_$n", tensor)
+                n += 1
+            }
+            cond = condition(tree, kids[0])
+            if failed != "" {
+                return
+            }
+            locals = saved
+        }
+        var n = 0
+        while n < carried.count {
+            let name = carried[n]
+            let init = locals[name] ?? NO_OP
+            let v = "__v${k}_$n"
+            let snap = "__s${k}_$n"
+            forward.add("let $snap = $v")
+            record(snap, ty(init.tensor), if init.tensor then 1 else 0)
+            locals[name] = dvar(snap, init.tensor)
+            slotVars.add(v)
+            slotSnaps.add(snap)
+            inits.add(init)
+            n += 1
+        }
+        for s in tree.nodes(body) {
+            statement(tree, s)
+            if failed != "" {
+                return
+            }
+        }
+        var finals: List<DOp> = []
+        n = 0
+        while n < carried.count {
+            let o = locals[carried[n]] ?? NO_OP
+            if o.tensor != inits[n].tensor {
+                fail("`${carried[n]}` changes between a scalar and a tensor in the loop")
+                return
+            }
+            forward.add("${slotVars[n]} = ${o.text}")
+            finals.add(o)
+            n += 1
+        }
+        frame = outerFrame
+        let bodyForward = forward
+        forward = outerForward
+        let bodyBackward = backward
+        backward = outerBackward
+        locals = savedLocals
+        // The forward loop.
+        n = 0
+        while n < slotVars.count {
+            forward.add("var ${slotVars[n]} = ${inits[n].text}")
+            n += 1
+        }
+        n = 0
+        while n < mine.lists.count {
+            forward.add("var ${mine.lists[n]}: List<${mine.types[n]}> = []")
+            n += 1
+        }
+        let indexPat = index ?? "_"
+        let head = if whiles then "while $cond" else "for $indexPat in $iter"
+        forward.add("$head {\n${bodyForward.join("\n")}\n}")
+        if frame != null {
+            n = 0
+            while n < mine.lists.count {
+                record(mine.lists[n], "List<${mine.types[n]}>", -1)
+                n += 1
+            }
+            n = 0
+            while n < slotVars.count {
+                record(slotVars[n], ty(inits[n].tensor), if inits[n].tensor then 1 else 0)
+                n += 1
+            }
+        }
+        // The pullback's loop.
+        let j = "__j$k"
+        var back: List<String> = []
+        if mine.lists.count > 0 {
+            back.add("var $j = ${mine.lists[0]}.count - 1")
+            back.add("while $j >= 0 {")
+            if i != null {
+                back.add("let $i = __li$k[$j]")
+            }
+            n = 0
+            while n < mine.values.count {
+                let name = mine.values[n]
+                back.add("let $name = ${listName(name)}[$j]")
+                if mine.adjoints[n] >= 0 {
+                    back.add(zero(name, mine.adjoints[n] == 1))
+                }
+                n += 1
+            }
+            n = 0
+            while n < slotVars.count {
+                if finals[n].isVar {
+                    back.add("${adj(finals[n].text)} += ${adj(slotVars[n])}")
+                }
+                n += 1
+            }
+            var b = bodyBackward.count - 1
+            while b >= 0 {
+                back.add(bodyBackward[b])
+                b -= 1
+            }
+            n = 0
+            while n < slotVars.count {
+                back.add("${adj(slotVars[n])} = ${adj(slotSnaps[n])}")
+                n += 1
+            }
+            back.add("$j -= 1")
+            back.add("}")
+        }
+        // Written reversed: the loop's pullback, then the initial values'.
+        n = 0
+        while n < slotVars.count {
+            add(inits[n], adj(slotVars[n]))
+            if frame == null {
+                addVar(slotVars[n], inits[n].tensor)
+            }
+            locals[carried[n]] = dvar(slotVars[n], inits[n].tensor)
+            n += 1
+        }
+        backward.add(back.join("\n"))
+    }
+
+    // `if cond { a } else { b }`: the branch taken is kept in the forward
+    // pass, and the pullback goes back through that branch only.
+    fun branch(tree: Tree, e: Int): DOp {
+        let kids = tree.nodes(e)
+        if kids.count < 2 {
+            return fail("an `if` without a condition and a block")
+        }
+        let elseAt = tree.child(e, Kind.ELSE_BRANCH)
+        let other = if elseAt >= 0 then firstKid(tree, elseAt) else -1
+        if other < 0 {
+            return fail("an `if` used as a value needs an `else`")
+        }
+        // In a loop, what the branches declare goes before the `if`, in
+        // the loop's body, and is kept for each iteration after it.
+        let inLoop = frame != null and depth == 0
+        let markHoisted = hoisted.count
+        let markForward0 = forward.count
+        let cond = condition(tree, kids[0])
+        if failed != "" {
+            return NO_OP
+        }
+        next += 1
+        let c = "__c$next"
+        bind(c, "Bool", "false", cond)
+        let r = "__t$next"
+        hoisted.add("var $r: $elem = 0.0")
+        if frame == null {
+            addVar(r, false)
+        }
+        let saved = backward
+        backward = []
+        let markForward = if forward.count > markForward0 then forward.count else markForward0
+        depth += 1
+        forward.add("if $c {")
+        let a = arm(tree, kids[1])
+        if failed != "" {
+            return NO_OP
+        }
+        forward.add("$r = ${a.text}")
+        add(a, adj(r))
+        let thenBack = backward
+        backward = []
+        forward.add("} else {")
+        let b = if tree.kinds[other] == Kind.IF_EXPR then expr(tree, other) else arm(tree, other)
+        if failed != "" {
+            return NO_OP
+        }
+        forward.add("$r = ${b.text}")
+        add(b, adj(r))
+        let elseBack = backward
+        forward.add("}")
+        depth -= 1
+        if a.tensor or b.tensor {
+            return fail(SCALAR_BRANCHES)
+        }
+        backward = saved
+        backward.add("if $c {\n${reversed(thenBack).join("\n")}\n} else {\n${reversed(elseBack).join("\n")}\n}")
+        if inLoop {
+            var decls: List<String> = []
+            var kept: List<String> = []
+            var h = 0
+            while h < hoisted.count {
+                if h < markHoisted {
+                    kept.add(hoisted[h])
+                } else {
+                    decls.add(hoisted[h])
+                }
+                h += 1
+            }
+            hoisted = kept
+            record(c, "Bool", -1)
+            for d in decls {
+                let rest0 = if d.startsWith("var ") then d.drop(4) else d
+                let colon = rest0.__find(": ", 0)
+                if colon < 0 {
+                    continue
+                }
+                let name = rest0.__slice(0, colon)
+                let rest = rest0.__slice(colon + 2, rest0.byteCount)
+                let eq = rest.__find(" = ", 0)
+                if eq < 0 {
+                    continue
+                }
+                let t = rest.__slice(0, eq)
+                let adjoint = if not name.startsWith("__pb") and not name.startsWith("__c") then 0 else -1
+                record(name, t, adjoint)
+            }
+            var spliced: List<String> = []
+            var f = 0
+            while f < forward.count {
+                if f == markForward {
+                    for d in decls {
+                        spliced.add(d)
+                    }
+                }
+                spliced.add(forward[f])
+                f += 1
+            }
+            if markForward >= forward.count {
+                for d in decls {
+                    spliced.add(d)
+                }
+            }
+            forward = spliced
+        }
+        return dvar(r, false)
+    }
+
+    // The value of a block that is one expression.
+    fun arm(tree: Tree, block: Int): DOp {
+        let stmts = tree.nodes(block)
+        if stmts.count == 1 and tree.kinds[stmts[0]] == Kind.EXPR_STMT {
+            let e = firstKid(tree, stmts[0])
+            return if e >= 0 then expr(tree, e) else fail("an empty branch")
+        }
+        return fail("a branch of an `if` in a @Differentiable function must be one expression yet")
+    }
+
+    internal fun expr(tree: Tree, e: Int): DOp {
+        let k = tree.kinds[e]
+        if k == Kind.LITERAL {
+            let t = tree.textOf(e).trim()
+            if isIntText(t) {
+                return DOp("$t.0", false, false)
+            }
+            if isFloatText(t) or t.endsWith("f64") or t.endsWith("f32") {
+                return DOp(t, false, false)
+            }
+            return fail("a @Differentiable function cannot use a literal that is not a number yet")
+        }
+        if k == Kind.PAREN_EXPR {
+            let inner = firstKid(tree, e)
+            return if inner >= 0 then expr(tree, inner) else fail("a @Differentiable function cannot use an empty expression yet")
+        }
+        if k == Kind.PATH_EXPR {
+            let name = tree.textOf(e).trim()
+            return locals[name] ?? fail("`$name` is not a parameter or a `let` of this function")
+        }
+        if k == Kind.PREFIX_EXPR {
+            if opToken(tree, e) != Kind.MINUS {
+                return fail("a @Differentiable function cannot use this prefix operator yet")
+            }
+            let inner = firstKid(tree, e)
+            if inner < 0 {
+                return fail("a @Differentiable function cannot use an empty operand yet")
+            }
+            let a = expr(tree, inner)
+            if failed != "" {
+                return NO_OP
+            }
+            let r = temp("-${a.text}", a.tensor)
+            if failed != "" {
+                return NO_OP
+            }
+            sub(a, adj(r.text))
+            return r
+        }
+        if k == Kind.BIN_EXPR {
+            let kids = tree.nodes(e)
+            let op = opToken(tree, e)
+            if kids.count != 2 {
+                return fail("a @Differentiable function cannot use this expression yet")
+            }
+            let a = expr(tree, kids[0])
+            if failed != "" {
+                return NO_OP
+            }
+            let b = expr(tree, kids[1])
+            if failed != "" {
+                return NO_OP
+            }
+            var sym = ""
+            if op == Kind.PLUS {
+                sym = "+"
+            } else if op == Kind.MINUS {
+                sym = "-"
+            } else if op == Kind.STAR {
+                sym = "*"
+            } else if op == Kind.SLASH {
+                sym = "/"
+            } else if op == Kind.AT {
+                sym = "@"
+            } else {
+                return fail("a @Differentiable function cannot use this operator; only + - * / and @ are differentiated yet")
+            }
+            return binary(a, b, sym)
+        }
+        if k == Kind.FIELD_EXPR {
+            let nameAt = tree.child(e, Kind.NAME_REF)
+            let recv = firstKid(tree, e)
+            if recv < 0 {
+                return fail("a @Differentiable function cannot use this expression yet")
+            }
+            if nameAt < 0 or tree.textOf(nameAt) != "t" {
+                return fail("a @Differentiable function cannot read this member; `.t` of a tensor is differentiated yet")
+            }
+            let a = expr(tree, recv)
+            if failed != "" {
+                return NO_OP
+            }
+            if not a.tensor {
+                return fail("`.t` of a scalar")
+            }
+            let r = temp("${a.text}.t", true)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, "${adj(r.text)}.t")
+            return r
+        }
+        if k == Kind.CALL_EXPR {
+            return call(tree, e)
+        }
+        if k == Kind.IF_EXPR {
+            return branch(tree, e)
+        }
+        return fail("a @Differentiable function cannot use this kind of expression yet")
+    }
+
+    internal fun binary(a: DOp, b: DOp, sym: String): DOp {
+        if sym == "@" {
+            return matmul(a, b)
+        }
+        if not a.tensor and not b.tensor {
+            return scalarOp(a, b, sym)
+        }
+        if a.tensor and b.tensor {
+            return tensorOp(a, b, sym)
+        }
+        if a.tensor {
+            return withScalar(a, b, sym)
+        }
+        return fail("write the tensor on the left of a scalar")
+    }
+
+    fun scalarOp(a: DOp, b: DOp, sym: String): DOp {
+        let r = temp("${a.text} $sym ${b.text}", false)
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        if sym == "+" {
+            add(a, dr)
+            add(b, dr)
+        } else if sym == "-" {
+            add(a, dr)
+            sub(b, dr)
+        } else if sym == "*" {
+            add(a, "$dr * ${b.text}")
+            add(b, "$dr * ${a.text}")
+        } else {
+            add(a, "$dr / ${b.text}")
+            sub(b, "$dr * ${r.text} / ${b.text}")
+        }
+        return r
+    }
+
+    // Two tensors, broadcast against each other: each adjoint is summed
+    // back to its operand's shape.
+    fun tensorOp(a: DOp, b: DOp, sym: String): DOp {
+        let r = temp("${a.text} $sym ${b.text}", true)
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        let ta = a.text
+        let tb = b.text
+        if sym == "+" {
+            add(a, "$dr.sumTo($ta.shape)")
+            add(b, "$dr.sumTo($tb.shape)")
+        } else if sym == "-" {
+            add(a, "$dr.sumTo($ta.shape)")
+            sub(b, "$dr.sumTo($tb.shape)")
+        } else if sym == "*" {
+            add(a, "($dr * $tb).sumTo($ta.shape)")
+            add(b, "($dr * $ta).sumTo($tb.shape)")
+        } else {
+            add(a, "($dr / $tb).sumTo($ta.shape)")
+            sub(b, "($dr * ${r.text} / $tb).sumTo($tb.shape)")
+        }
+        return r
+    }
+
+    // A tensor and a scalar: the scalar's adjoint sums over every element.
+    fun withScalar(a: DOp, b: DOp, sym: String): DOp {
+        let r = temp("${a.text} $sym ${b.text}", true)
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        let ta = a.text
+        let tb = b.text
+        if sym == "+" {
+            add(a, dr)
+            add(b, "$dr.sum().item()")
+        } else if sym == "-" {
+            add(a, dr)
+            sub(b, "$dr.sum().item()")
+        } else if sym == "*" {
+            add(a, "$dr * $tb")
+            add(b, "($dr * $ta).sum().item()")
+        } else {
+            add(a, "$dr / $tb")
+            sub(b, "($dr * ${r.text}).sum().item() / $tb")
+        }
+        return r
+    }
+
+    // `a @ b` of two matrices.
+    fun matmul(a: DOp, b: DOp): DOp {
+        if not a.tensor or not b.tensor {
+            return fail("`@` multiplies two tensors")
+        }
+        let r = temp("${a.text} @ ${b.text}", true)
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        add(a, "$dr @ ${b.text}.t")
+        add(b, "${a.text}.t @ $dr")
+        return r
+    }
+
+    // The value of an argument node: its last node.
+    fun argValue(tree: Tree, arg: Int): Int = lastKid(tree, arg)
+
+    fun isNamedArg(tree: Tree, arg: Int): Bool = tree.child(arg, Kind.NAME) >= 0
+
+    fun method(tree: Tree, e: Int, recv: Int, name: String, args: List<Int>): DOp {
+        let a = expr(tree, recv)
+        if failed != "" {
+            return NO_OP
+        }
+        if not a.tensor {
+            return fail("`.$name()` of a scalar is not differentiated")
+        }
+        if name == "matmul" and args.count == 1 {
+            let arg = argValue(tree, args[0])
+            if arg < 0 {
+                return fail("an empty argument")
+            }
+            let b = expr(tree, arg)
+            if failed != "" {
+                return NO_OP
+            }
+            return matmul(a, b)
+        }
+        if ((name == "sum" or name == "mean") and args.count > 0) or name == "softmax" or name == "max" or name == "min" {
+            return along(tree, a, name, args)
+        }
+        if name == "reshaped" or name == "transposed" or name == "slice" {
+            return layout(tree, a, name, args)
+        }
+        if name == "row" or name == "rows" or name == "concatenated" or name == "at" or name == "picked" {
+            return gather(tree, a, name, args)
+        }
+        if args.count > 0 {
+            return fail("`.$name()` with arguments is not differentiated yet")
+        }
+        let ta = a.text
+        if name == "contiguous" {
+            let r = temp("$ta.contiguous()", true)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, adj(r.text))
+            return r
+        }
+        let scalar = name == "item"
+        if not ["sum", "mean", "item", "relu", "exp", "log", "tanh", "sqrt", "neg"].contains(name) {
+            return fail("`.$name()` is not differentiated")
+        }
+        let r = temp("$ta.$name()", not scalar)
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        let tr = r.text
+        if name == "sum" {
+            add(a, "$dr.spread($ta.shape)")
+        } else if name == "mean" {
+            add(a, "$dr.spread($ta.shape, true)")
+        } else if name == "item" {
+            add(a, "$ta.zerosLike() + $dr")
+        } else if name == "relu" {
+            add(a, "$dr * $ta.step()")
+        } else if name == "exp" {
+            add(a, "$dr * $tr")
+        } else if name == "log" {
+            add(a, "$dr / $ta")
+        } else if name == "tanh" {
+            add(a, "$dr - $dr * $tr * $tr")
+        } else if name == "sqrt" {
+            add(a, "$dr / ($tr + $tr)")
+        } else {
+            sub(a, dr)
+        }
+        return r
+    }
+
+    fun gather(tree: Tree, a: DOp, name: String, args: List<Int>): DOp {
+        var values: List<Int> = []
+        for arg in args {
+            if isNamedArg(tree, arg) {
+                return fail("`.$name()` takes its arguments by position here")
+            }
+            let value = argValue(tree, arg)
+            if value < 0 {
+                return fail("an empty argument")
+            }
+            values.add(value)
+        }
+        let ta = a.text
+        if name == "concatenated" {
+            if values.count == 0 {
+                return fail("`.concatenated()` needs the tensor to join")
+            }
+            let b = expr(tree, values[0])
+            if failed != "" {
+                return NO_OP
+            }
+            if not b.tensor or values.count > 2 {
+                return fail("`.concatenated(other, along)` joins two tensors")
+            }
+            var alongText = "0"
+            if values.count == 2 {
+                alongText = condition(tree, values[1])
+                if failed != "" {
+                    return NO_OP
+                }
+            }
+            let r = temp("$ta.concatenated(${b.text}, $alongText)", true)
+            if failed != "" {
+                return NO_OP
+            }
+            next += 1
+            let parts = "__p$next"
+            // Written reversed: the split, then the parts added.
+            add(a, "$parts.0")
+            add(b, "$parts.1")
+            if a.isVar or b.isVar {
+                backward.add("let $parts = ${adj(r.text)}.concatParts($ta.shape, $alongText)")
+            }
+            return r
+        }
+        if values.count != 1 {
+            return fail("`.$name()` takes one argument")
+        }
+        let v = condition(tree, values[0])
+        if failed != "" {
+            return NO_OP
+        }
+        let r = temp("$ta.$name($v)", name != "at")
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        var back = "$dr.placedPicks($v, $ta.shape)"
+        if name == "row" {
+            back = "$dr.placedRow($ta.shape, $v)"
+        } else if name == "rows" {
+            back = "$dr.addedRows($v, $ta.shape)"
+        } else if name == "at" {
+            back = "$ta.zerosLike().placedAt($v, $dr)"
+        }
+        add(a, back)
+        return r
+    }
+
+    fun layout(tree: Tree, a: DOp, name: String, args: List<Int>): DOp {
+        var values: List<String> = []
+        for arg in args {
+            if isNamedArg(tree, arg) {
+                return fail("`.$name()` takes its arguments by position here")
+            }
+            let value = argValue(tree, arg)
+            if value < 0 {
+                return fail("an empty argument")
+            }
+            values.add(condition(tree, value))
+            if failed != "" {
+                return NO_OP
+            }
+        }
+        let ta = a.text
+        var wanted = if values.count < 2 then values.count else 2
+        if name == "reshaped" {
+            wanted = 1
+        } else if name == "slice" {
+            wanted = 3
+        }
+        if values.count != wanted or (name == "transposed" and values.count == 1) {
+            return fail("`.$name()` needs ${if name == "transposed" then 2 else wanted} arguments here")
+        }
+        var fwd = ""
+        var back = ""
+        if name == "reshaped" {
+            fwd = "$ta.reshaped(${values[0]})"
+            back = "{d}.reshaped($ta.shape)"
+        } else if name == "transposed" and values.count == 0 {
+            fwd = "$ta.transposed()"
+            back = "{d}.transposed()"
+        } else if name == "transposed" {
+            fwd = "$ta.transposed(${values[0]}, ${values[1]})"
+            back = "{d}.transposed(${values[0]}, ${values[1]})"
+        } else {
+            fwd = "$ta.slice(${values[0]}, ${values[1]}, ${values[2]})"
+            back = "{d}.placedIn($ta.shape, ${values[0]}, ${values[1]})"
+        }
+        let r = temp(fwd, true)
+        if failed != "" {
+            return NO_OP
+        }
+        add(a, back.replace("{d}", adj(r.text)))
+        return r
+    }
+
+    fun along(tree: Tree, a: DOp, name: String, args: List<Int>): DOp {
+        let names = if name == "softmax" then ["along"] else ["axis", "keep"]
+        var values = if name == "softmax" then ["-1"] else ["", "false"]
+        var i = 0
+        for arg in args {
+            let labelAt = tree.child(arg, Kind.NAME)
+            let value = argValue(tree, arg)
+            if value < 0 {
+                return fail("an empty argument")
+            }
+            var slot = -1
+            if labelAt >= 0 {
+                let label = tree.textOf(labelAt).trim()
+                var p = 0
+                while p < names.count {
+                    if names[p] == label and slot < 0 {
+                        slot = p
+                    }
+                    p += 1
+                }
+            } else if i < names.count {
+                slot = i
+            }
+            if slot < 0 {
+                return fail("`.$name()` has no such argument")
+            }
+            values[slot] = condition(tree, value)
+            if failed != "" {
+                return NO_OP
+            }
+            i += 1
+        }
+        let ta = a.text
+        if name == "softmax" {
+            let alongText = values[0]
+            let r = temp("$ta.softmax($alongText)", true)
+            if failed != "" {
+                return NO_OP
+            }
+            let dr = adj(r.text)
+            let tr = r.text
+            add(a, "$tr * ($dr - ($dr * $tr).sum($alongText, true))")
+            return r
+        }
+        let axis = values[0]
+        let keep = values[1]
+        if name == "max" or name == "min" {
+            let fwd = if axis == "" then "" else "$axis, $keep"
+            let alongText = if axis == "" then "0" else axis
+            let all = if axis == "" then "true" else "false"
+            let r = temp("$ta.$name($fwd)", true)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, "$ta.extremeGrad(${r.text}, ${adj(r.text)}, $alongText, $all)")
+            return r
+        }
+        if axis == "" {
+            return fail("`.$name(keep = ...)` needs an axis")
+        }
+        let r = temp("$ta.$name($axis, $keep)", true)
+        if failed != "" {
+            return NO_OP
+        }
+        let mean = if name == "mean" then ", true" else ""
+        add(a, "${adj(r.text)}.spreadAlong($ta.shape, $axis$mean)")
+        return r
+    }
+
+    fun call(tree: Tree, e: Int): DOp {
+        let callee = firstKid(tree, e)
+        if callee < 0 {
+            return fail("an empty call")
+        }
+        var argNodes: List<Int> = []
+        let argList = tree.child(e, Kind.ARG_LIST)
+        if argList >= 0 {
+            for a in tree.nodes(argList) {
+                if tree.kinds[a] == Kind.ARG {
+                    argNodes.add(a)
+                }
+            }
+        }
+        var args: List<Int> = []
+        for a in argNodes {
+            let v = lastKid(tree, a)
+            if v >= 0 {
+                args.add(v)
+            }
+        }
+        if tree.kinds[callee] == Kind.FIELD_EXPR {
+            let recv = firstKid(tree, callee)
+            let nameAt = tree.child(callee, Kind.NAME_REF)
+            if recv >= 0 and nameAt >= 0 {
+                let package = tree.kinds[recv] == Kind.PATH_EXPR and not locals.containsKey(tree.textOf(recv).trim())
+                if not package {
+                    return method(tree, e, recv, tree.textOf(nameAt).trim(), argNodes)
+                }
+            }
+        }
+        let path = tree.textOf(callee).trim()
+        let lastDot = lastIndexOfDot(path)
+        let last = if lastDot >= 0 then path.__slice(lastDot + 1, path.byteCount) else path
+        let prefix = path.__slice(0, path.byteCount - last.byteCount)
+        // `ml.linear(...)`: a function of another package, by its name.
+        var sig = sigs[path]
+        if sig == null and prefix != "" {
+            sig = sigs[last]
+        }
+        if tree.kinds[callee] != Kind.PATH_EXPR and tree.kinds[callee] != Kind.FIELD_EXPR {
+            sig = null
+        }
+        var ops: List<DOp> = []
+        var i = 0
+        for a in args {
+            let s = sig
+            if s != null and i < s.params.count and dtyConstant(s.params[i]) {
+                let c = condition(tree, a)
+                if failed != "" {
+                    return NO_OP
+                }
+                ops.add(DOp("($c)", false, false))
+            } else if s == null and tree.kinds[a] == Kind.LIST_EXPR {
+                // A list given to another function is a constant.
+                let c = condition(tree, a)
+                if failed != "" {
+                    return NO_OP
+                }
+                ops.add(DOp("($c)", false, false))
+            } else {
+                let o = expr(tree, a)
+                if failed != "" {
+                    return NO_OP
+                }
+                ops.add(o)
+            }
+            i += 1
+        }
+        let s = sig
+        if s != null {
+            if s.params.count != ops.count {
+                return fail("`$path` takes ${s.params.count} arguments")
+            }
+            i = 0
+            while i < ops.count {
+                if ops[i].tensor != s.params[i].tensor {
+                    return fail("`$path` takes a `${dtyText(s.params[i])}` here")
+                }
+                i += 1
+            }
+            var tensors = s.ret.tensor
+            for t in s.params {
+                tensors = tensors or t.tensor
+            }
+            if tensors and depth > 0 {
+                return fail(SCALAR_BRANCHES)
+            }
+            next += 1
+            let t = "__t$next"
+            let pb = "__pb$next"
+            var texts: List<String> = []
+            for o in ops {
+                texts.add(o.text)
+            }
+            let list = texts.join(", ")
+            if frame != null and depth == 0 {
+                let grads = gradsType(s.params)
+                let ret = dtyText(s.ret)
+                forward.add("let ($t, $pb) = ${path}__vjp($list)")
+                record(t, ret, if s.ret.tensor then 1 else 0)
+                record(pb, "($ret) -> $grads", -1)
+            } else if depth == 0 {
+                forward.add("let ($t, $pb) = ${path}__vjp($list)")
+            } else {
+                var n = 0
+                for p in s.params {
+                    if not dtyConstant(p) {
+                        n += 1
+                    }
+                }
+                let ret = dtyText(s.ret)
+                let gty = gradsType(s.params)
+                var zeros: List<String> = []
+                var z = 0
+                while z < n {
+                    zeros.add("0.0")
+                    z += 1
+                }
+                let zeroText = if n == 1 then "0.0" else "(${zeros.join(", ")})"
+                let whole = "__r$next"
+                hoisted.add("var $t: $ret = 0.0")
+                hoisted.add("var $pb: ($ret) -> $gty = { __s: $ret -> $zeroText }")
+                forward.add("let $whole = ${path}__vjp($list)")
+                forward.add("$t = $whole.0")
+                forward.add("$pb = $whole.1")
+            }
+            if frame == null {
+                addVar(t, s.ret.tensor)
+            }
+            // Written reversed: the adjoints added, after the pullback's
+            // call.
+            let g = "__g$next"
+            var diff: List<DOp> = []
+            i = 0
+            while i < ops.count {
+                if not dtyConstant(s.params[i]) {
+                    diff.add(ops[i])
+                }
+                i += 1
+            }
+            i = 0
+            while i < diff.count {
+                add(diff[i], if diff.count == 1 then g else "$g.$i")
+                i += 1
+            }
+            backward.add("let $g = $pb(${adj(t)})")
+            return dvar(t, s.ret.tensor)
+        }
+        var allConstant = true
+        for o in ops {
+            allConstant = allConstant and not o.isVar
+        }
+        let returned = returns[path]
+        if returned != null and allConstant {
+            var texts: List<String> = []
+            for o in ops {
+                texts.add(o.text)
+            }
+            let value = "$path(${texts.join(", ")})"
+            if depth > 0 {
+                return DOp(value, false, returned)
+            }
+            next += 1
+            let kk = "__k$next"
+            forward.add("let $kk = $value")
+            if frame != null {
+                record(kk, ty(returned), -1)
+            }
+            return DOp(kk, false, returned)
+        }
+        if ops.count != 1 {
+            return fail("`$path` is not @Differentiable")
+        }
+        let a = ops[0]
+        if (path == "f64" or path == "f32") and not a.isVar {
+            return DOp("$path(${a.text})", false, false)
+        }
+        if a.tensor {
+            return fail("`$path` of a tensor: write `.$last()`")
+        }
+        let r = temp("$path(${a.text})", false)
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        let tr = r.text
+        if last == "exp" {
+            add(a, "$dr * $tr")
+        } else if last == "log" {
+            add(a, "$dr / ${a.text}")
+        } else if last == "sqrt" {
+            add(a, "$dr * 0.5 / $tr")
+        } else if last == "tanh" {
+            add(a, "$dr * (1.0 - $tr * $tr)")
+        } else if last == "sin" and prefix != "" {
+            let c = temp("${prefix}cos(${a.text})", false)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, "$dr * ${c.text}")
+        } else if last == "cos" and prefix != "" {
+            let s2 = temp("${prefix}sin(${a.text})", false)
+            if failed != "" {
+                return NO_OP
+            }
+            sub(a, "$dr * ${s2.text}")
+        } else {
+            return fail("`$path` is not @Differentiable")
+        }
+        return r
+    }
+}
+
+fun lastIndexOfDot(text: String): Int {
+    var i = text.byteCount - 1
+    while i >= 0 {
+        if text.__byte(i) == 0x2E {
+            return i
+        }
+        i -= 1
+    }
+    return -1
+}
+
+fun reversed(lines: List<String>): List<String> {
+    var out: List<String> = []
+    var i = lines.count - 1
+    while i >= 0 {
+        out.add(lines[i])
+        i -= 1
+    }
+    return out
+}
+
+// Generated text, or why it could not be written.
+internal value DText(text: String, error: String)
+
+// The derivatives of one function, or why it has none.
+fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>): DText {
+    let name = nameOf(tree, f) ?? ""
+    var pnames: List<String> = []
+    var ptys: List<DTy> = []
+    for p in dparamsOf(tree, f) {
+        let t = dtyParse(p.ty) ?? return DText("", "@Differentiable `$name`: parameter `${p.name}` must be `f64`, `f32` or a `Tensor` of them for now")
+        pnames.add(p.name)
+        ptys.add(t)
+    }
+    let ret = dtyParse(retOf(tree, f)) ?? return DText("", "@Differentiable `$name` must return `f64`, `f32` or a `Tensor` of them for now")
+    var allConstant = true
+    for t in ptys {
+        allConstant = allConstant and dtyConstant(t)
+    }
+    if allConstant or dtyConstant(ret) {
+        return DText("", "@Differentiable `$name` has no parameter to differentiate")
+    }
+    for t in ptys {
+        if not dtyConstant(t) and t.elem != ret.elem {
+            return DText("", "@Differentiable `$name`: the parameters and the result must all be `${ret.elem}`")
+        }
+    }
+    let w = DiffWriter(sigs, returns, ret.elem)
+    var i = 0
+    while i < pnames.count {
+        w.locals[pnames[i]] = if dtyConstant(ptys[i]) then DOp(pnames[i], false, false) else dvar(pnames[i], ptys[i].tensor)
+        i += 1
+    }
+    let body = tree.child(f, Kind.FUN_BODY)
+    if body < 0 {
+        return DText("", "`$name` has no body")
+    }
+    let first = firstKid(tree, body)
+    if first < 0 {
+        return DText("", "`$name` has no body")
+    }
+    var result = NO_OP
+    if tree.kinds[first] == Kind.BLOCK {
+        var found: DOp? = null
+        for st in tree.nodes(first) {
+            if found != null {
+                return DText("", "a statement after `return` is never run")
+            }
+            found = w.statement(tree, st)
+            if w.failed != "" {
+                return DText("", w.failed)
+            }
+        }
+        result = found ?? return DText("", "`$name` must end with `return`")
+    } else {
+        result = w.expr(tree, first)
+        if w.failed != "" {
+            return DText("", w.failed)
+        }
+    }
+    if result.tensor != ret.tensor {
+        return DText("", "@Differentiable `$name` must return a `${dtyText(ret)}`")
+    }
+    let retTy = dtyText(ret)
+    let vis = if isPublicFun(tree, f) then "pub" else "internal"
+    var sigParts: List<String> = []
+    i = 0
+    while i < pnames.count {
+        sigParts.add("${pnames[i]}: ${dtyText(ptys[i])}")
+        i += 1
+    }
+    let sig = sigParts.join(", ")
+    let args = pnames.join(", ")
+    let gradsTy = gradsType(ptys)
+    var out = StringBuilder()
+    out.append("\n$vis fun ${name}__vjp($sig): ($retTy, ($retTy) -> $gradsTy) {\n")
+    for l in w.hoisted {
+        out.append("    $l\n")
+    }
+    for l in w.forward {
+        out.append("    $l\n")
+    }
+    out.append("    return (${result.text}, { __seed: $retTy ->\n")
+    i = 0
+    while i < pnames.count {
+        if not dtyConstant(ptys[i]) {
+            out.append("        ${w.zero(pnames[i], ptys[i].tensor)}\n")
+        }
+        i += 1
+    }
+    i = 0
+    while i < w.vars.count {
+        out.append("        ${w.zero(w.vars[i], w.varTensors[i])}\n")
+        i += 1
+    }
+    if result.isVar {
+        out.append("        ${adj(result.text)} += __seed\n")
+    }
+    var b = w.backward.count - 1
+    while b >= 0 {
+        out.append("        ${w.backward[b]}\n")
+        b -= 1
+    }
+    var diff: List<String> = []
+    i = 0
+    while i < pnames.count {
+        if not dtyConstant(ptys[i]) {
+            diff.add(adj(pnames[i]))
+        }
+        i += 1
+    }
+    let grads = diff.join(", ")
+    out.append(if diff.count == 1 then "        $grads\n" else "        ($grads)\n")
+    out.append("    })\n}\n")
+    out.append(gradients(vis, name, sig, args, ret, ptys))
+    return DText(out.build(), "")
+}
+
+// `f__grad` and `f__valueAndGrad` over `f__vjp`, for a scalar result,
+// and `f__jacobian` for a function of one differentiable parameter.
+fun gradients(vis: String, name: String, sig: String, args: String, ret: DTy, tys: List<DTy>): String {
+    var out = StringBuilder()
+    let gradsTy = gradsType(tys)
+    var diff: List<DTy> = []
+    for t in tys {
+        if not dtyConstant(t) {
+            diff.add(t)
+        }
+    }
+    if diff.count == 1 {
+        let x = diff[0]
+        let elem = ret.elem
+        let jac = if ret.tensor or x.tensor then "Tensor<$elem>" else elem
+        out.append("\n$vis fun ${name}__jacobian($sig): $jac {\n")
+        out.append("    let (__y, __pb) = ${name}__vjp($args)\n")
+        if not ret.tensor {
+            out.append("    return __pb(1.0)\n}\n")
+        } else {
+            let row = if x.tensor then "Tensor<$elem>" else elem
+            out.append("    var __rows: List<$row> = []\n")
+            out.append("    for __i in 0..<__y.count {\n        __rows.add(__pb(__y.basis(__i)))\n    }\n")
+            let build = if x.tensor then "stacked" else "withValues"
+            out.append("    return __y.$build(__rows)\n}\n")
+        }
+    }
+    if ret.tensor {
+        return out.build()
+    }
+    let retTy = dtyText(ret)
+    out.append("\n$vis fun ${name}__grad($sig): $gradsTy {\n")
+    out.append("    let (_, pullback) = ${name}__vjp($args)\n    return pullback(1.0)\n}\n")
+    out.append("\n$vis fun ${name}__valueAndGrad($sig): ($retTy, $gradsTy) {\n")
+    out.append("    let (value, pullback) = ${name}__vjp($args)\n    return (value, pullback(1.0))\n}\n")
+    return out.build()
+}
+
+// `@Derivative(of = f) fun g(...)`: `f__vjp` calls `g`.
+fun supplied(of: String, gTree: Tree, g: Int, files: List<Tree>): DText {
+    var fTree: Tree? = null
+    var f = -1
+    for tree in files {
+        for d in funsOf(tree) {
+            if f < 0 and (nameOf(tree, d) ?? "") == of {
+                fTree = tree
+                f = d
+            }
+        }
+    }
+    let ft = fTree
+    if ft == null or f < 0 {
+        return DText("", "`@Derivative(of = $of)`: there is no function `$of`")
+    }
+    if isDifferentiable(ft, f) {
+        return DText("", "`$of` is @Differentiable: its derivative is compiled, not supplied")
+    }
+    var params: List<String> = []
+    var names: List<String> = []
+    var tys: List<DTy> = []
+    for p in dparamsOf(ft, f) {
+        let t = dtyParse(p.ty) ?? return DText("", "`$of`: parameter `${p.name}` must be `f64`, `f32`, a `Tensor` of them, or an `Int`")
+        params.add("${p.name}: ${dtyText(t)}")
+        names.add(p.name)
+        tys.add(t)
+    }
+    let ret = dtyParse(retOf(ft, f)) ?? return DText("", "`$of` must return `f64`, `f32` or a `Tensor` of them")
+    if dtyConstant(ret) {
+        return DText("", "`$of` must return `f64`, `f32` or a `Tensor` of them")
+    }
+    let gName = nameOf(gTree, g) ?? ""
+    let vis = if isPublicFun(ft, f) then "pub" else "internal"
+    let sig = params.join(", ")
+    let args = names.join(", ")
+    let retTy = dtyText(ret)
+    return DText("\n$vis fun ${of}__vjp($sig): ($retTy, ($retTy) -> ${gradsType(tys)}) = $gName($args)\n" + gradients(vis, of, sig, args, ret, tys), "")
+}
+
+// A call to replace: its range and the generated name, padded.
+internal value Site(start: Int, end: Int, with: String)
+
+// `grad(f)`, `valueAndGrad(f)`, `vjp(f)`, `jacobian(f)` and `jvp(f)`
+// where `f` names a differentiable function.
+fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>): List<Site> {
+    var out: List<Site> = []
+    for call in selfAndBelow(tree, 0, Kind.CALL_EXPR) {
+        let callee = firstKid(tree, call)
+        if callee < 0 {
+            continue
+        }
+        let path = tree.textOf(callee)
+        let dot = lastIndexOfDot(path)
+        let which = (if dot >= 0 then path.__slice(dot + 1, path.byteCount) else path).trim()
+        if not ["grad", "valueAndGrad", "vjp", "jacobian", "jvp"].contains(which) or (tree.kinds[callee] != Kind.PATH_EXPR and tree.kinds[callee] != Kind.FIELD_EXPR) {
+            continue
+        }
+        var args: List<Int> = []
+        let list = tree.child(call, Kind.ARG_LIST)
+        if list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] == Kind.ARG {
+                    args.add(a)
+                }
+            }
+        }
+        if args.count != 1 {
+            continue
+        }
+        let name = tree.textOf(args[0]).trim()
+        let nd = lastIndexOfDot(name)
+        let last = if nd >= 0 then name.__slice(nd + 1, name.byteCount) else name
+        let sig = sigs[name] ?? sigs[last] ?? continue
+        if which == "jvp" and noJvp.containsKey(last) {
+            continue
+        }
+        if which == "jacobian" {
+            var n = 0
+            for t in sig.params {
+                if not dtyConstant(t) {
+                    n += 1
+                }
+            }
+            if n != 1 {
+                continue
+            }
+        }
+        if which == "jvp" and not noJvp.containsKey(last) and not sigs.containsKey(last) {
+            continue
+        }
+        if sig.ret.tensor and (which == "grad" or which == "valueAndGrad") {
+            continue
+        }
+        let generated = "${name}__$which"
+        let len = tree.ends[call] - tree.starts[call]
+        if generated.byteCount > len {
+            continue
+        }
+        out.add(Site(tree.starts[call], tree.ends[call], " ".repeat(len - generated.byteCount) + generated))
+    }
+    return out
+}
+
+// The files with derivatives written after their own text and the calls
+// to `grad` and the others replaced.
+internal fun withDerivatives(files: List<Tree>): List<Tree> {
+    var any = false
+    for tree in files {
+        any = any or tree.text.contains("@Differentiable") or tree.text.contains("@Derivative")
+    }
+    if not any {
+        return files
+    }
+    // The `@Differentiable` functions of all files, and those a
+    // `@Derivative(of = f)` gives the derivative of, by name.
+    var supplied0: List<String> = []
+    for tree in files {
+        for c in customOf(tree) {
+            supplied0.add(c.of)
+        }
+    }
+    var sigs: Map<String, DSig> = [:]
+    var returns: Map<String, Bool> = [:]
+    for tree in files {
+        for f in funsOf(tree) {
+            let name = nameOf(tree, f) ?? continue
+            returns[name] = retOf(tree, f).contains("Tensor<")
+            if not isDifferentiable(tree, f) and not supplied0.contains(name) {
+                continue
+            }
+            var params: List<DTy> = []
+            var ok = true
+            for p in dparamsOf(tree, f) {
+                let t = dtyParse(p.ty)
+                if t == null {
+                    ok = false
+                } else {
+                    params.add(t)
+                }
+            }
+            let ret = dtyParse(retOf(tree, f))
+            if ok and ret != null {
+                sigs[name] = DSig(params, ret)
+            }
+        }
+    }
+    if sigs.count == 0 {
+        return files
+    }
+    // Forward mode, `f__jvp`, for every `@Differentiable` function it can
+    // differentiate.
+    var forwardable: List<String> = []
+    for tree in files {
+        for f in funsOf(tree) {
+            if isDifferentiable(tree, f) {
+                let n = nameOf(tree, f)
+                if n != null {
+                    forwardable.add(n)
+                }
+            }
+        }
+    }
+    var tangents: Map<Int, String> = [:]
+    var noJvp: Map<String, String> = [:]
+    var fi = 0
+    for tree in files {
+        for f in funsOf(tree) {
+            if not isDifferentiable(tree, f) {
+                continue
+            }
+            let made = jvp(tree, f, sigs, returns, forwardable)
+            if made.error == "" {
+                tangents[fi] = (tangents[fi] ?? "") + made.text
+            } else {
+                noJvp[nameOf(tree, f) ?? ""] = made.error
+            }
+        }
+        fi += 1
+    }
+    var out: List<Tree> = []
+    fi = 0
+    for tree in files {
+        let sites = callSites(tree, sigs, noJvp)
+        var extra = StringBuilder()
+        for f in funsOf(tree) {
+            if isDifferentiable(tree, f) {
+                let made = derivatives(tree, f, sigs, returns)
+                if made.error == "" {
+                    extra.append(made.text)
+                }
+            }
+        }
+        for c in customOf(tree) {
+            let made = supplied(c.of, tree, c.node, files)
+            if made.error == "" {
+                extra.append(made.text)
+            }
+        }
+        let t = tangents[fi]
+        if t != null {
+            extra.append(t)
+        }
+        fi += 1
+        let more = extra.build()
+        if sites.count == 0 and more == "" {
+            out.add(tree)
+            continue
+        }
+        var text = StringBuilder()
+        var at = 0
+        for s in sites {
+            text.append(tree.text.__slice(at, s.start))
+            text.append(s.with)
+            at = s.end
+        }
+        text.append(tree.text.__slice(at, tree.text.byteCount))
+        text.append(more)
+        let whole = text.build()
+        let full = parse(whole)
+        out.add(if full.errors.count == 0 then full else parseSnippet(whole))
+    }
+    return out
+}
+
+// A value and its tangent ("" when the tangent is zero).
+internal value Dual(v: String, d: String, tensor: Bool)
+
+fun dualTangent(x: Dual): String {
+    if x.d != "" {
+        return x.d
+    }
+    return if x.tensor then "${x.v}.zerosLike()" else "0.0"
+}
+
+const NO_DUAL: Dual = Dual("", "", false)
+
+// The forward pass of one function.
+internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map<String, Bool>, internal forwardable: List<String>) {
+    internal var out: List<String> = []
+    internal var locals: Map<String, Dual> = [:]
+    internal var mutable: List<String> = []
+    internal var next: Int = 0
+    internal var failed: String = ""
+
+    fun fail(m: String): Dual {
+        if failed == "" {
+            failed = m
+        }
+        return NO_DUAL
+    }
+
+    fun fresh(): String {
+        next += 1
+        return "__f$next"
+    }
+
+    fun bind(v: String, d: String, tensor: Bool): Dual {
+        let t = fresh()
+        out.add("let $t = $v")
+        if d == "" {
+            return Dual(t, "", tensor)
+        }
+        let dt = adj(t)
+        out.add("let $dt = $d")
+        return Dual(t, dt, tensor)
+    }
+
+    internal fun statement(tree: Tree, st: Int): Dual? {
+        let only = "forward mode differentiates `let`s, `var`s, assignments, `for` and `while` loops and a `return`"
+        let k = tree.kinds[st]
+        if k == Kind.LOCAL_DECL {
+            let bindAt = tree.child(st, Kind.BIND_PAT)
+            var value = -1
+            for c in tree.nodes(st) {
+                if tree.kinds[c] != Kind.BIND_PAT and tree.kinds[c] != Kind.PATH_TYPE {
+                    value = c
+                }
+            }
+            if bindAt < 0 or value < 0 {
+                fail(only)
+                return null
+            }
+            let name = tree.textOf(bindAt).trim()
+            let x = expr(tree, value)
+            if failed != "" {
+                return null
+            }
+            let dn = adj(name)
+            if tree.textOf(st).trimStart().startsWith("var") {
+                out.add("var $name = ${x.v}")
+                out.add("var $dn = ${dualTangent(x)}")
+                if not mutable.contains(name) {
+                    mutable.add(name)
+                }
+                locals[name] = Dual(name, dn, x.tensor)
+            } else {
+                out.add("let $name = ${x.v}")
+                var d = ""
+                if x.d != "" {
+                    out.add("let $dn = ${x.d}")
+                    d = dn
+                }
+                locals[name] = Dual(name, d, x.tensor)
+            }
+            return null
+        }
+        if k == Kind.ASSIGN_STMT {
+            let kids = tree.nodes(st)
+            if kids.count < 2 {
+                fail(only)
+                return null
+            }
+            let name = tree.textOf(kids[0]).trim()
+            if not mutable.contains(name) {
+                fail("`$name` is not a `var` of this function")
+                return null
+            }
+            let op = opToken(tree, st)
+            let x = expr(tree, kids[1])
+            if failed != "" {
+                return null
+            }
+            let old = locals[name] ?? NO_DUAL
+            var r = x
+            if op == Kind.EQ {
+                r = x
+            } else if op == Kind.PLUS_EQ {
+                r = binary(old, x, "+")
+            } else if op == Kind.MINUS_EQ {
+                r = binary(old, x, "-")
+            } else if op == Kind.STAR_EQ {
+                r = binary(old, x, "*")
+            } else if op == Kind.SLASH_EQ {
+                r = binary(old, x, "/")
+            } else {
+                fail("this assignment is not differentiated")
+                return null
+            }
+            if failed != "" {
+                return null
+            }
+            if r.tensor != old.tensor {
+                fail("`$name` changes between a scalar and a tensor")
+                return null
+            }
+            // Both read before either is written.
+            let tangent = dualTangent(r)
+            out.add("$name = ${r.v}")
+            out.add("${adj(name)} = $tangent")
+            return null
+        }
+        if k == Kind.FOR_STMT or k == Kind.WHILE_STMT {
+            let kids = tree.nodes(st)
+            if kids.count == 0 or tree.kinds[kids[kids.count - 1]] != Kind.BLOCK {
+                fail("a loop without a body")
+                return null
+            }
+            let body = kids[kids.count - 1]
+            let head = tree.text.__slice(tree.starts[st], tree.starts[body])
+            // The loop's own names (its index) are constants.
+            if tree.kinds[kids[0]] == Kind.BIND_PAT {
+                let i = tree.textOf(kids[0]).trim()
+                locals[i] = Dual(i, "", false)
+            }
+            let saved = locals
+            out.add("${head.trim()} {")
+            for s in tree.nodes(body) {
+                let r = statement(tree, s)
+                if failed != "" {
+                    return null
+                }
+                if r != null {
+                    fail("a `return` inside a loop")
+                    return null
+                }
+            }
+            out.add("}")
+            // What the body declared is gone; its `var`s keep their names.
+            locals = saved
+            return null
+        }
+        if k == Kind.EXPR_STMT {
+            let r = firstKid(tree, st)
+            if r >= 0 and tree.kinds[r] == Kind.RETURN_EXPR {
+                let v = firstKid(tree, r)
+                if v < 0 {
+                    fail("`return` needs a value")
+                    return null
+                }
+                let x = expr(tree, v)
+                return if failed != "" then null else x
+            }
+        }
+        fail(only)
+        return null
+    }
+
+    internal fun expr(tree: Tree, e: Int): Dual {
+        let k = tree.kinds[e]
+        if k == Kind.LITERAL {
+            let t = tree.textOf(e).trim()
+            if isIntText(t) {
+                return Dual("$t.0", "", false)
+            }
+            if isFloatText(t) or t.endsWith("f64") or t.endsWith("f32") {
+                return Dual(t, "", false)
+            }
+            return fail("forward mode cannot use a literal that is not a number yet")
+        }
+        if k == Kind.PAREN_EXPR {
+            let inner = firstKid(tree, e)
+            return if inner >= 0 then expr(tree, inner) else fail("forward mode cannot use an empty expression yet")
+        }
+        if k == Kind.PATH_EXPR {
+            let name = tree.textOf(e).trim()
+            return locals[name] ?? fail("`$name` is not a parameter or a `let` of this function")
+        }
+        if k == Kind.PREFIX_EXPR {
+            let inner = firstKid(tree, e)
+            if inner < 0 {
+                return fail("forward mode cannot use an empty operand yet")
+            }
+            if opToken(tree, e) != Kind.MINUS {
+                return fail("forward mode cannot use this prefix operator yet")
+            }
+            let a = expr(tree, inner)
+            if failed != "" {
+                return NO_DUAL
+            }
+            let d = if a.d == "" then "" else if a.tensor then "${a.d}.neg()" else "-${a.d}"
+            return bind("-${a.v}", d, a.tensor)
+        }
+        if k == Kind.BIN_EXPR {
+            let kids = tree.nodes(e)
+            let op = opToken(tree, e)
+            if kids.count != 2 {
+                return fail("forward mode cannot use this expression yet")
+            }
+            let a = expr(tree, kids[0])
+            if failed != "" {
+                return NO_DUAL
+            }
+            let b = expr(tree, kids[1])
+            if failed != "" {
+                return NO_DUAL
+            }
+            var sym = ""
+            if op == Kind.PLUS {
+                sym = "+"
+            } else if op == Kind.MINUS {
+                sym = "-"
+            } else if op == Kind.STAR {
+                sym = "*"
+            } else if op == Kind.SLASH {
+                sym = "/"
+            } else if op == Kind.AT {
+                sym = "@"
+            } else {
+                return fail("forward mode cannot use this operator yet")
+            }
+            return binary(a, b, sym)
+        }
+        if k == Kind.FIELD_EXPR {
+            let nameAt = tree.child(e, Kind.NAME_REF)
+            let recv = firstKid(tree, e)
+            if recv < 0 {
+                return fail("forward mode cannot use this expression yet")
+            }
+            if nameAt < 0 or tree.textOf(nameAt).trim() != "t" {
+                return fail("forward mode cannot read this member yet")
+            }
+            let a = expr(tree, recv)
+            if failed != "" {
+                return NO_DUAL
+            }
+            return bind("${a.v}.t", if a.d == "" then "" else "${a.d}.t", true)
+        }
+        if k == Kind.CALL_EXPR {
+            return call(tree, e)
+        }
+        if k == Kind.IF_EXPR {
+            return branch(tree, e)
+        }
+        return fail("forward mode cannot use this kind of expression yet")
+    }
+
+    // A product's term, the tensor first.
+    fun times(p: String, pt: Bool, q: String, qt: Bool): String = if qt and not pt then "$q * $p" else "$p * $q"
+
+    internal fun binary(a: Dual, b: Dual, sym: String): Dual {
+        if b.tensor and not a.tensor and sym != "@" {
+            return fail("write the tensor on the left of a scalar")
+        }
+        let tensor = a.tensor or b.tensor
+        let r = fresh()
+        out.add("let $r = ${a.v} $sym ${b.v}")
+        var d = ""
+        if a.d == "" and b.d == "" {
+            d = ""
+        } else if sym == "+" and a.d != "" and b.d != "" {
+            d = "${a.d} + ${b.d}"
+        } else if (sym == "+" or sym == "-") and a.d != "" and b.d == "" {
+            d = if tensor then "$r.zerosLike() + ${a.d}" else a.d
+        } else if sym == "+" and a.d == "" {
+            d = if tensor then "$r.zerosLike() + ${b.d}" else b.d
+        } else if sym == "-" and a.d != "" and b.d != "" {
+            d = "${a.d} - ${b.d}"
+        } else if sym == "-" and a.d == "" {
+            d = if tensor then "$r.zerosLike() - ${b.d}" else "-${b.d}"
+        } else if sym == "*" {
+            var terms: List<String> = []
+            if a.d != "" {
+                terms.add(times(a.d, a.tensor, b.v, b.tensor))
+            }
+            if b.d != "" {
+                terms.add(times(b.d, b.tensor, a.v, a.tensor))
+            }
+            d = terms.join(" + ")
+        } else if sym == "/" {
+            d = if a.d != "" then "${a.d} / ${b.v}" else if tensor then "$r.zerosLike()" else "0.0"
+            if b.d != "" {
+                d = "$d - ${times(r, tensor, b.d, b.tensor)} / ${b.v}"
+            }
+        } else if sym == "@" {
+            var terms: List<String> = []
+            if a.d != "" {
+                terms.add("${a.d} @ ${b.v}")
+            }
+            if b.d != "" {
+                terms.add("${a.v} @ ${b.d}")
+            }
+            d = terms.join(" + ")
+        } else {
+            return fail("`$sym` is not differentiated in forward mode")
+        }
+        if d == "" {
+            return Dual(r, "", tensor)
+        }
+        let dr = adj(r)
+        out.add("let $dr = $d")
+        return Dual(r, dr, tensor)
+    }
+
+    // An argument that carries no tangent: its names replaced by their
+    // values.
+    fun constant(tree: Tree, e: Int): String {
+        let base = tree.starts[e]
+        let text = tree.textOf(e)
+        var o = StringBuilder()
+        var at = 0
+        for n in selfAndBelow(tree, e, Kind.PATH_EXPR) {
+            let x = locals[tree.textOf(n).trim()]
+            if x != null {
+                o.append(text.__slice(at, tree.starts[n] - base))
+                o.append("(${x.v})")
+                at = tree.ends[n] - base
+            }
+        }
+        o.append(text.__slice(at, text.byteCount))
+        return o.build()
+    }
+
+    // Positional arguments as text: constants, or values computed before.
+    fun plain(tree: Tree, args: List<Int>): List<String>? {
+        var o: List<String> = []
+        for arg in args {
+            if tree.child(arg, Kind.NAME) >= 0 {
+                fail("forward mode takes arguments by position here")
+                return null
+            }
+            let v = lastKid(tree, arg)
+            if v < 0 {
+                fail("an empty argument")
+                return null
+            }
+            o.add(constant(tree, v))
+        }
+        return o
+    }
+
+    fun method(tree: Tree, recv: Int, name: String, args: List<Int>): Dual {
+        let a = expr(tree, recv)
+        if failed != "" {
+            return NO_DUAL
+        }
+        if not a.tensor {
+            return fail("`.$name()` of a scalar is not differentiated")
+        }
+        if name == "matmul" and args.count == 1 {
+            let arg = lastKid(tree, args[0])
+            if arg < 0 {
+                return fail("an empty argument")
+            }
+            let b = expr(tree, arg)
+            if failed != "" {
+                return NO_DUAL
+            }
+            return binary(a, b, "@")
+        }
+        if name == "concatenated" {
+            let other = if args.count > 0 then lastKid(tree, args[0]) else -1
+            if other < 0 {
+                return fail("`.concatenated()` needs the tensor to join")
+            }
+            let b = expr(tree, other)
+            if failed != "" {
+                return NO_DUAL
+            }
+            var rest: List<Int> = []
+            var i = 1
+            while i < args.count {
+                rest.add(args[i])
+                i += 1
+            }
+            let alongs = plain(tree, rest) ?? return NO_DUAL
+            let alongText = if alongs.count > 0 then alongs[0] else "0"
+            let d = if a.d != "" or b.d != "" then "${dualTangent(a)}.concatenated(${dualTangent(b)}, $alongText)" else ""
+            return bind("${a.v}.concatenated(${b.v}, $alongText)", d, true)
+        }
+        let values = plain(tree, args) ?? return NO_DUAL
+        let list = values.join(", ")
+        let r = fresh()
+        out.add("let $r = ${a.v}.$name($list)")
+        let tensor = name != "item" and name != "at"
+        if a.d == "" {
+            return Dual(r, "", tensor)
+        }
+        let da = a.d
+        var d = ""
+        if ["sum", "mean", "item", "reshaped", "transposed", "slice", "contiguous", "neg", "row", "rows", "at", "picked"].contains(name) {
+            d = "$da.$name($list)"
+        } else if name == "exp" {
+            d = "$da * $r"
+        } else if name == "log" {
+            d = "$da / ${a.v}"
+        } else if name == "sqrt" {
+            d = "$da / $r * 0.5"
+        } else if name == "tanh" {
+            d = "$da - $da * $r * $r"
+        } else if name == "relu" {
+            d = "$da * ${a.v}.step()"
+        } else if name == "softmax" {
+            let alongText = if list == "" then "-1" else list
+            d = "$r * ($da - ($r * $da).sum($alongText, true))"
+        } else {
+            return fail("`.$name()` is not differentiated in forward mode")
+        }
+        let dr = adj(r)
+        out.add("let $dr = $d")
+        return Dual(r, dr, tensor)
+    }
+
+    // Whether `e` reads a value that has a tangent.
+    fun varies(tree: Tree, e: Int): Bool {
+        for n in selfAndBelow(tree, e, Kind.PATH_EXPR) {
+            let x = locals[tree.textOf(n).trim()]
+            if x != null and x.d != "" {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun call(tree: Tree, e: Int): Dual {
+        let callee = firstKid(tree, e)
+        if callee < 0 {
+            return fail("an empty call")
+        }
+        var argNodes: List<Int> = []
+        let argList = tree.child(e, Kind.ARG_LIST)
+        if argList >= 0 {
+            for a in tree.nodes(argList) {
+                if tree.kinds[a] == Kind.ARG {
+                    argNodes.add(a)
+                }
+            }
+        }
+        var args: List<Int> = []
+        for a in argNodes {
+            let v = lastKid(tree, a)
+            if v >= 0 {
+                args.add(v)
+            }
+        }
+        if tree.kinds[callee] == Kind.FIELD_EXPR {
+            let recv = firstKid(tree, callee)
+            let nameAt = tree.child(callee, Kind.NAME_REF)
+            if recv >= 0 and nameAt >= 0 {
+                let package = tree.kinds[recv] == Kind.PATH_EXPR and not locals.containsKey(tree.textOf(recv).trim())
+                if not package {
+                    return method(tree, recv, tree.textOf(nameAt).trim(), argNodes)
+                }
+            }
+        }
+        let path = tree.textOf(callee).trim()
+        let dot = lastIndexOfDot(path)
+        let last = if dot >= 0 then path.__slice(dot + 1, path.byteCount) else path
+        let prefix = path.__slice(0, path.byteCount - last.byteCount)
+        var sig = sigs[path]
+        if sig == null and prefix != "" {
+            sig = sigs[last]
+        }
+        let s = sig
+        if s != null {
+            if s.params.count != args.count {
+                return fail("`$path` takes ${s.params.count} arguments")
+            }
+            var values: List<String> = []
+            var tangents: List<String> = []
+            var i = 0
+            while i < args.count {
+                let ty = s.params[i]
+                if dtyConstant(ty) {
+                    values.add("(${constant(tree, args[i])})")
+                } else {
+                    let x = expr(tree, args[i])
+                    if failed != "" {
+                        return NO_DUAL
+                    }
+                    if x.tensor != ty.tensor {
+                        return fail("`$path` takes a `${dtyText(ty)}` here")
+                    }
+                    tangents.add(dualTangent(x))
+                    values.add(x.v)
+                }
+                i += 1
+            }
+            if not forwardable.contains(last) {
+                return fail("`$path` has its derivative supplied by hand: forward mode cannot go through it")
+            }
+            let r = fresh()
+            let dr = adj(r)
+            for t in tangents {
+                values.add(t)
+            }
+            out.add("let ($r, $dr) = ${path}__jvp(${values.join(", ")})")
+            return Dual(r, dr, s.ret.tensor)
+        }
+        let returned = returns[path]
+        if returned != null {
+            // A call of no differentiable value is a constant.
+            var list: List<String> = []
+            for a in args {
+                list.add(constant(tree, a))
+            }
+            var varying = false
+            for a in args {
+                varying = varying or varies(tree, a)
+            }
+            if not varying {
+                return bind("$path(${list.join(", ")})", "", returned)
+            }
+            return fail("`$path` is not @Differentiable")
+        }
+        if args.count != 1 {
+            return fail("`$path` is not @Differentiable")
+        }
+        if path == "f64" or path == "f32" {
+            let a = expr(tree, args[0])
+            if failed != "" {
+                return NO_DUAL
+            }
+            return Dual("$path(${a.v})", if a.d == "" then "" else "$path(${a.d})", false)
+        }
+        let a = expr(tree, args[0])
+        if failed != "" {
+            return NO_DUAL
+        }
+        if a.tensor {
+            return fail("`$path` of a tensor: write `.$last()`")
+        }
+        let r = fresh()
+        out.add("let $r = $path(${a.v})")
+        if a.d == "" {
+            return Dual(r, "", false)
+        }
+        let da = a.d
+        var d = ""
+        if last == "exp" {
+            d = "$da * $r"
+        } else if last == "log" {
+            d = "$da / ${a.v}"
+        } else if last == "sqrt" {
+            d = "$da * 0.5 / $r"
+        } else if last == "tanh" {
+            d = "$da * (1.0 - $r * $r)"
+        } else if last == "sin" and prefix != "" {
+            d = "$da * ${prefix}cos(${a.v})"
+        } else if last == "cos" and prefix != "" {
+            d = "-$da * ${prefix}sin(${a.v})"
+        } else {
+            return fail("`$path` is not @Differentiable")
+        }
+        let dr = adj(r)
+        out.add("let $dr = $d")
+        return Dual(r, dr, false)
+    }
+
+    // `if c { a } else { b }`: each branch computes its value and its
+    // tangent.
+    fun branch(tree: Tree, e: Int): Dual {
+        let kids = tree.nodes(e)
+        if kids.count < 2 {
+            return fail("an `if` without a condition and a block")
+        }
+        let elseAt = tree.child(e, Kind.ELSE_BRANCH)
+        let other = if elseAt >= 0 then firstKid(tree, elseAt) else -1
+        if other < 0 {
+            return fail("an `if` used as a value needs an `else`")
+        }
+        let c = constant(tree, kids[0])
+        let outer = out
+        out = []
+        let saved = locals
+        let a = arm(tree, kids[1])
+        if failed != "" {
+            return NO_DUAL
+        }
+        let thenLines = out
+        out = []
+        locals = saved
+        let b = if tree.kinds[other] == Kind.IF_EXPR then expr(tree, other) else arm(tree, other)
+        if failed != "" {
+            return NO_DUAL
+        }
+        let elseLines = out
+        out = outer
+        locals = saved
+        if a.tensor != b.tensor {
+            return fail("the branches give a scalar and a tensor")
+        }
+        let r = fresh()
+        let dr = adj(r)
+        out.add("let ($r, $dr) = if $c {\n${thenLines.join("\n")}\n(${a.v}, ${dualTangent(a)})\n} else {\n${elseLines.join("\n")}\n(${b.v}, ${dualTangent(b)})\n}")
+        return Dual(r, dr, a.tensor)
+    }
+
+    fun arm(tree: Tree, block: Int): Dual {
+        let stmts = tree.nodes(block)
+        if stmts.count == 1 and tree.kinds[stmts[0]] == Kind.EXPR_STMT {
+            let e = firstKid(tree, stmts[0])
+            return if e >= 0 then expr(tree, e) else fail("an empty branch")
+        }
+        return fail("a branch of an `if` must be one expression yet")
+    }
+}
+
+// `f__jvp` for a `@Differentiable` function, or why forward mode cannot
+// differentiate it.
+fun jvp(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>, forwardable: List<String>): DText {
+    let name = nameOf(tree, f) ?? ""
+    var pnames: List<String> = []
+    var ptys: List<DTy> = []
+    for p in dparamsOf(tree, f) {
+        let t = dtyParse(p.ty) ?? return DText("", "`$name`: a parameter of another type")
+        pnames.add(p.name)
+        ptys.add(t)
+    }
+    let ret = dtyParse(retOf(tree, f)) ?? return DText("", "`$name`: a result of another type")
+    let w = FwdWriter(sigs, returns, forwardable)
+    var i = 0
+    while i < pnames.count {
+        w.locals[pnames[i]] = Dual(pnames[i], if dtyConstant(ptys[i]) then "" else adj(pnames[i]), ptys[i].tensor)
+        i += 1
+    }
+    let body = tree.child(f, Kind.FUN_BODY)
+    if body < 0 {
+        return DText("", "no body")
+    }
+    let first = firstKid(tree, body)
+    if first < 0 {
+        return DText("", "no body")
+    }
+    var result = NO_DUAL
+    if tree.kinds[first] == Kind.BLOCK {
+        var found: Dual? = null
+        for st in tree.nodes(first) {
+            if found != null {
+                return DText("", "a statement after `return`")
+            }
+            found = w.statement(tree, st)
+            if w.failed != "" {
+                return DText("", w.failed)
+            }
+        }
+        result = found ?? return DText("", "`$name` must end with `return`")
+    } else {
+        result = w.expr(tree, first)
+        if w.failed != "" {
+            return DText("", w.failed)
+        }
+    }
+    let vis = if isPublicFun(tree, f) then "pub" else "internal"
+    let retTy = dtyText(ret)
+    var sig: List<String> = []
+    i = 0
+    while i < pnames.count {
+        sig.add("${pnames[i]}: ${dtyText(ptys[i])}")
+        i += 1
+    }
+    i = 0
+    while i < pnames.count {
+        if not dtyConstant(ptys[i]) {
+            sig.add("${adj(pnames[i])}: ${dtyText(ptys[i])}")
+        }
+        i += 1
+    }
+    var out = StringBuilder()
+    out.append("\n$vis fun ${name}__jvp(${sig.join(", ")}): ($retTy, $retTy) {\n")
+    for l in w.out {
+        out.append("    $l\n")
+    }
+    out.append("    return (${result.v}, ${dualTangent(result)})\n}\n")
+    return DText(out.build(), "")
+}

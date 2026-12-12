@@ -56,7 +56,7 @@ fun main(args: List<String>): Int {
             let file = parse(fs.readText(args[i]).ok() ?? "")
             if args[0] == "expanded" {
                 let text = expanded([file, prelude])
-                show(if text.endsWith("\n") then text else "$text\n")
+                show(if text == "" or text.endsWith("\n") then text else "$text\n")
                 i += 1
                 continue
             }
