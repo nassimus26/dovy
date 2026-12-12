@@ -382,18 +382,14 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// `5sec` or `0x1g`: a number glued to letters is one bad token.
+    /// `5sec`, `0x1g` or `1.5s`: a number glued to letters is one bad
+    /// token, the number and the letters together.
     fn reject_glued_suffix(&mut self, start: usize) {
         let extra: usize = self.rest().chars().take_while(|c| is_ident_continue(*c)).map(char::len_utf8).sum();
         if extra > 0 {
+            let len = self.pos - start + extra;
             self.out.tokens.pop();
             self.pos = start;
-            let len = self.text[start..]
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .map(char::len_utf8)
-                .sum::<usize>();
-            let len = len.max(extra);
             self.error(start, start + len, "invalid number literal");
             self.push(ERROR, len);
         }

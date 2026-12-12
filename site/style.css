@@ -344,3 +344,18 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .platforms span.soon { color: var(--ink-2); border-style: dashed; }
 #cross-platform .card-head { justify-content: space-between; }
 #cross-platform .card .pill { margin-bottom: 0; }
+
+/* The "Why now?" callout under the "Why another language?" cards. */
+.why-now {
+  margin: 32px 0 0; padding: 28px 32px; border-radius: 14px;
+  background: linear-gradient(135deg, rgba(0, 136, 200, 0.10), rgba(0, 200, 242, 0.04)), var(--surface);
+  border: 1px solid var(--line); border-left: 5px solid var(--cyan-deep);
+  box-shadow: 0 10px 30px -18px rgba(0, 136, 200, 0.55);
+}
+.why-now h3 { margin: 0 0 10px; font-size: 1.5rem; color: var(--cyan-deep); letter-spacing: -0.01em; }
+.why-now p { margin: 0; font-size: 1.2rem; line-height: 1.6; color: var(--ink); max-width: none; }
+.why-now strong { color: var(--cyan-deep); font-weight: 700; white-space: nowrap; }
+:root:not([data-theme="light"]) .why-now { border-left-color: var(--cyan); background: linear-gradient(135deg, rgba(0, 200, 242, 0.14), rgba(0, 136, 200, 0.05)), var(--surface); }
+:root:not([data-theme="light"]) .why-now h3, :root:not([data-theme="light"]) .why-now strong { color: var(--cyan); }
+@media (max-width: 640px) { .why-now { padding: 20px; } .why-now p { font-size: 1.05rem; } }
+
