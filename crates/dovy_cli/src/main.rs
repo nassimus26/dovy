@@ -193,6 +193,10 @@ enum Command {
     /// Print the functions the first pass of checking collects from a file.
     #[command(hide = true)]
     Signatures { file: PathBuf },
+    /// Print the members the first pass of checking writes for the types
+    /// of a file.
+    #[command(hide = true)]
+    Generated { file: PathBuf },
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
@@ -404,6 +408,14 @@ fn command(cli: Cli) -> ExitCode {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {
                 print!("{}", dovy_hir::signatures(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
+        Command::Generated { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::generated(&[dovy_syntax::parse(&text)]));
                 ExitCode::SUCCESS
             })
             .map_err(Failure::from)

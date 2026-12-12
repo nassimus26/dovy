@@ -8,7 +8,7 @@
 // follows crates/dovy_hir/src/derive.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind, parse}
-import types.{Type, TypeKind, intBits, intSigned}
+import types.{Type, TypeKind, TraitRef, intBits, intSigned}
 
 // The backing type of an enum and the value of each variant, as written
 // in a program: `1`, `"low"`.
@@ -182,6 +182,9 @@ extend Collector {
     // declare it: its function, or -1.
     fun addMember(id: Int, file: Int, member: String, text: String, isStatic: Bool): Int {
         let name = program.adts[id].name
+        if member != "__dynCall" {
+            program.written.add(Written(id, text))
+        }
         let written = parse(text)
         var node = -1
         for n in written.nodes(0) {
@@ -206,6 +209,7 @@ extend Collector {
 
     // A generated property, `get` or `static get`, written as Dovy text.
     fun addProperty(id: Int, file: Int, member: String, text: String, isStatic: Bool) {
+        program.written.add(Written(id, text))
         // A property is written inside a type.
         let written = parse("class __Generated {\n$text}\n")
         var node = -1
@@ -632,6 +636,115 @@ extend Collector {
                 addMember(id, a.file, "fromRaw", "pub static fun fromRaw(raw: $ty): $short? = match raw {\n${arms.build()}        else -> null\n    }\n", true)
             }
         }
+    }
+
+    internal fun writesDyn(): Bool {
+        for tree in files {
+            var at = 0
+            while at < tree.count {
+                if tree.kinds[at] == Kind.DYN_TYPE and not tree.isToken(at) {
+                    return true
+                }
+                at += 1
+            }
+        }
+        return false
+    }
+
+    // `__dynCall` for each type a program declares: its public methods,
+    // reached by name from a `dyn` with arguments converted from `dyn`.
+    // A method that takes a function, a nullable, `inout`, `lazy` or
+    // variadic parameter, is generic or mentions its type's parameters,
+    // changes a value, or implements an operator for more than one
+    // right operand, is left out.
+    internal fun dynCalls() {
+        let tr = preludeTrait("DynCalls")
+        if tr < 0 {
+            return
+        }
+        for a in shownTypes() {
+            let id = a.id
+            if isPrelude(a.file) or members[id].containsKey("__dynCall") {
+                continue
+            }
+            let def = program.adts[id]
+            let all = members[id]
+            let restricted = memberVis[id] ?? [:]
+            var arms = StringBuilder()
+            for name in all.keys.sorted() {
+                let m = all[name] ?? continue
+                if m.kind != METHOD {
+                    continue
+                }
+                let f = program.funcs[m.id]
+                // A method implementing a trait is reached through the
+                // trait, so through `dyn` too.
+                let v = restricted[name]
+                var open = v == null or v == Vis.PubRead
+                if not open {
+                    for i in def.impls {
+                        if i.funcs.contains(m.id) {
+                            open = true
+                        }
+                    }
+                }
+                if not open or name.startsWith("__") or name == "show" or name == "get" or f.kind != FuncKind.Method or f.generics.count > def.generics.count {
+                    continue
+                }
+                // An operator implemented once per right operand
+                // (`add$2`) is not picked by a name alone.
+                if OPERATOR_METHODS.contains(name) {
+                    let second = "${f.name}\$"
+                    var twice = false
+                    for g in program.funcs {
+                        if g.name.startsWith(second) {
+                            twice = true
+                            break
+                        }
+                    }
+                    if twice {
+                        continue
+                    }
+                }
+                var plain = not program.types.hasParams(f.ret)
+                for p in f.params {
+                    let k = p.ty.kind
+                    if p.isInout or p.isLazy or p.variadic or k == TypeKind.Fn or k == TypeKind.Nullable or k == TypeKind.Null or program.types.hasParams(p.ty) {
+                        plain = false
+                    }
+                }
+                if not plain {
+                    continue
+                }
+                let n = f.params.count
+                var args: List<String> = []
+                var i = 0
+                while i < n {
+                    args.add("__dynArg(args, $i, name)")
+                    i += 1
+                }
+                let call = "self.$name(${args.join(", ")})"
+                let result = if f.ret.kind == TypeKind.Unit or f.ret.kind == TypeKind.Never then "$call\n            __nullDyn()" else "__toDyn($call)"
+                arms.append("        \"$name\" -> {\n            __dynArity(name, args, $n)\n            $result\n        }\n")
+            }
+            let func = addMember(id, a.file, "__dynCall", "pub fun __dynCall(name: String, args: List<dyn>): dyn? = match name {\n${arms.build()}        else -> null\n    }\n", false)
+            if func >= 0 {
+                def.impls.add(Impl(TraitRef(tr, []), [func]))
+            }
+        }
+    }
+
+    // The types that get generated members, in the order they are read.
+    fun shownTypes(): List<Shown> {
+        var all: List<Shown> = []
+        for a in syntax {
+            all.add(Shown(a.id, a.file))
+        }
+        // `Result` has no declaration: it belongs to the prelude.
+        if program.result >= 0 {
+            all.add(Shown(program.result, files.count - 1))
+        }
+        return all
     }
 
     // Every generated member, once the prelude's types are known.

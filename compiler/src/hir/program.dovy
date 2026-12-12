@@ -130,6 +130,9 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
 // function of each argument.
 pub value AnnotationUse(on: Int, id: Int, index: Int, ann: Int, args: List<Int>)
 
+// A declaration or a member the compiler wrote for a type, as text.
+pub value Written(adt: Int, text: String)
+
 pub class Program {
     pub var params: List<GenericParam> = []
     pub var traits: List<TraitDef> = []
@@ -154,6 +157,19 @@ pub class Program {
     pub var problems: List<Problem> = []
     // The declarations the compiler wrote itself, parsed.
     pub var generated: List<Tree> = []
+    // The same as text, each with the type it is for.
+    pub var written: List<Written> = []
+
+    // What the compiler wrote for the types, each text under the number
+    // and the name of its type.
+    pub fun writings(): String {
+        var out = StringBuilder()
+        for w in written {
+            out.append("-- ${w.adt} ${adts[w.adt].name}\n")
+            out.append(w.text)
+        }
+        return out.build()
+    }
 
     fun generics(ids: List<Int>, out: StringBuilder) {
         if ids.count == 0 {

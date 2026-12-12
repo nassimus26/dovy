@@ -428,9 +428,10 @@ fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
 /// The functions the compiler written in Dovy collects are those the Rust
 /// compiler collects, with the same signatures and numbers: the declared
 /// ones, the arguments of annotations, and the derived members (`show`,
-/// `==`, `compare`, an enum's `name`). Where the Rust compiler goes on,
-/// its next function is from a generator that comes with a later stage:
-/// methods reached by name from `dyn`, injection, wrapping annotations.
+/// `==`, `compare`, an enum's `name`, `__dynCall`). Where the Rust
+/// compiler goes on, its next function is from a generator that comes
+/// with a later stage: injection, wrapping annotations. The text of the
+/// members the compiler writes itself is the same too.
 #[test]
 fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
     let dir = tempfile::tempdir().unwrap();
@@ -461,25 +462,42 @@ fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
         texts.push(text);
     }
     let got = collected_by_dovy(&exe, "signatures", &files);
-    let collected = |text: &String| dovy_hir::signatures(&[dovy_syntax::parse(text)]);
-    let expected: Vec<String> = std::thread::scope(|scope| {
+    let wrote = collected_by_dovy(&exe, "generated", &files);
+    // The signatures, and the text of the members the compiler writes.
+    let collected = |text: &String| {
+        let files = [dovy_syntax::parse(text)];
+        (dovy_hir::signatures(&files), dovy_hir::generated(&files))
+    };
+    let (expected, written): (Vec<String>, Vec<String>) = std::thread::scope(|scope| {
         let lots: Vec<_> = texts
             .chunks(texts.len().div_ceil(4))
             .map(|lot| scope.spawn(move || lot.iter().map(collected).collect::<Vec<_>>()))
             .collect();
-        lots.into_iter().flat_map(|l| l.join().unwrap()).collect()
+        lots.into_iter().flat_map(|l| l.join().unwrap()).unzip()
     });
     // The first function of a generator not written in Dovy yet.
     let later = |line: &str| {
         let mut words = line.split(' ').skip(1);
         let (kind, name) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
         let name = name.split('(').next().unwrap();
-        name.ends_with(".__dynCall")
-            || (kind == "fun" && (name.starts_with("wire<") || name.starts_with('@') || name.ends_with(".all")))
+        kind == "fun" && (name.starts_with("wire<") || name.starts_with('@') || name.ends_with(".all"))
     };
     let mut whole = 0;
     let mut failures = Vec::new();
     for (i, file) in files.iter().enumerate() {
+        // The written members are the same text, as far as the list goes.
+        let same_text = if expected[i] == got[i] { written[i] == wrote[i] } else { written[i].starts_with(&wrote[i]) };
+        if !same_text {
+            let line = written[i].lines().zip(wrote[i].lines()).position(|(a, b)| a != b);
+            failures.push(format!(
+                "{}: written members differ at line {:?}:\n  rust: {:?}\n  dovy: {:?}",
+                file.display(),
+                line.map(|n| n + 1),
+                line.and_then(|n| written[i].lines().nth(n)),
+                line.and_then(|n| wrote[i].lines().nth(n))
+            ));
+            continue;
+        }
         if expected[i] == got[i] {
             whole += 1;
             continue;
