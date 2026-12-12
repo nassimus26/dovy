@@ -250,7 +250,7 @@ def means(data, key):
 
 
 def mermaid(data):
-    """Two Mermaid charts that GitHub draws in the README itself."""
+    """Two Mermaid charts that GitHub draws in bench/README.md itself."""
     speed = means(data, "seconds")
     memory = means(data, "mib")
     def label(lang):
@@ -281,7 +281,7 @@ def mermaid(data):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("results")
-    ap.add_argument("--mermaid", action="store_true", help="print the README's Mermaid charts")
+    ap.add_argument("--mermaid", action="store_true", help="print the Mermaid charts of bench/README.md")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "bench"))
     args = ap.parse_args()
     data = json.load(open(args.results))
