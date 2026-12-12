@@ -24,6 +24,11 @@ pub const SOURCE_CTOR: Int = 4
 // A member the first pass wrote, such as a generated `show()`: `node` is
 // its declaration, parsed from the text it wrote.
 pub const SOURCE_GENERATED: Int = 5
+// The initializer `NAME.init` of `lazy let NAME = ...`: `node` is the
+// `let`.
+pub const SOURCE_LAZY: Int = 6
+// The getter `NAME` of `lazy let NAME = ...`: `node` is its name.
+pub const SOURCE_LAZY_GETTER: Int = 7
 
 pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
 
@@ -94,6 +99,7 @@ pub class Collected(c: Collector) {
             }
             propertiesOf(adt.id, adt.file, adt.tree, adt.node)
         }
+        lazyLets()
         // Trait properties, and properties at the top of a file or in
         // `extend`, of declared types or extensions.
         var file = 0
@@ -183,6 +189,41 @@ pub class Collected(c: Collector) {
             }
         }
         return c.files.count - 1
+    }
+
+    // `lazy let NAME = ...` at the top of a file: the first pass declares
+    // `NAME.init`, then the getter `NAME`.
+    fun lazyLets() {
+        var file = 0
+        while file < c.files.count {
+            let tree = c.files[file]
+            for decl in tree.nodes(0) {
+                if tree.kinds[decl] != Kind.LET_DECL or tree.token(decl, Kind.LET_KW) < 0 {
+                    continue
+                }
+                let modifiers = tree.child(decl, Kind.MODIFIERS)
+                if modifiers < 0 or tree.token(modifiers, Kind.LAZY_KW) < 0 or tree.token(modifiers, Kind.COMPTIME_KW) >= 0 {
+                    continue
+                }
+                let pattern = tree.child(decl, Kind.BIND_PAT)
+                let at = if pattern >= 0 then tree.child(pattern, Kind.NAME) else -1
+                if at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                let item = c.pkgs.declared[c.pkgs.pkgOf(file)].items[name] ?? continue
+                let getter = item.id
+                let funcs = c.program.funcs
+                if item.kind != CONST or getter < 1 or getter >= funcs.count or funcs[getter].name != name or funcs[getter - 1].name != "$name.init" {
+                    continue
+                }
+                if sources[getter].kind == SOURCE_NONE and sources[getter - 1].kind == SOURCE_NONE {
+                    sources[getter - 1] = FuncSource(SOURCE_LAZY, file, tree, decl)
+                    sources[getter] = FuncSource(SOURCE_LAZY_GETTER, file, tree, at)
+                }
+            }
+            file += 1
+        }
     }
 
     // The properties declared in the body of `node`, members of `adt`.
