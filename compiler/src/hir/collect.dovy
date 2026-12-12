@@ -582,6 +582,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 let kind = tree.kinds[decl]
                 if isStatement(kind) {
                     statements += 1
+                } else if kind == Kind.VALUE_DECL or kind == Kind.CLASS_DECL or kind == Kind.ENUM_DECL or kind == Kind.TRAIT_DECL or kind == Kind.IMPORT or kind == Kind.TEST_DECL or kind == Kind.BENCH_DECL {
+                    // Read before, or (tests) only by `dovy test`.
                 } else if kind == Kind.FUN_DECL {
                     topFunction(file, tree, decl)
                 } else if kind == Kind.CONST_DECL {
@@ -594,6 +596,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     if written >= 0 {
                         def.ret = self.resolveType(file, tree, written, -1)
                     } else {
+                        let v = visOf(tree, decl)
+                        if v == Vis.Pub or v == Vis.PubRead {
+                            problem(file, tree, at, "`${tree.textOf(at)}` is `pub`, so it spells out its type")
+                        }
                         def.known = false
                     }
                     let id = addFunc(def)
@@ -625,9 +631,17 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     let isLazy = modifiers >= 0 and tree.token(modifiers, Kind.LAZY_KW) >= 0
                     if isComptime {
                         self.comptimeLet(file, tree, decl)
-                    } else if isLazy and tree.token(decl, Kind.LET_KW) >= 0 {
+                    } else if tree.token(decl, Kind.LET_KW) >= 0 and not isLazy {
+                        let n = firstBelow(tree, decl, Kind.NAME)
+                        let name = if n >= 0 then tree.textOf(n) else "x"
+                        problem(file, tree, if n >= 0 then n else decl, "a top-level `let` is computed at run time, so it is written `lazy let $name`")
+                    } else if tree.token(decl, Kind.LET_KW) >= 0 {
                         lazyLet(file, tree, decl)
+                    } else {
+                        problem(file, tree, decl, "a top-level `let` is not compiled yet")
                     }
+                } else {
+                    problem(file, tree, decl, "${describeKind(kind)} is not compiled yet")
                 }
             }
             if statements > 0 {
@@ -691,6 +705,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     fun topFunction(file: Int, tree: Tree, decl: Int) {
         let modifiers = tree.child(decl, Kind.MODIFIERS)
         if modifiers >= 0 and hasOtherToken(tree, modifiers, Kind.UNSAFE_KW) {
+            var m = tree.first(modifiers)
+            while m >= 0 {
+                if tree.isToken(m) and tree.kinds[m] != Kind.UNSAFE_KW and not isTrivia(tree.kinds[m]) {
+                    problem(file, tree, m, "`${tree.text.__slice(tree.starts[m], tree.ends[m])}` on a function is not compiled yet")
+                    break
+                }
+                m = tree.next(m)
+            }
             return
         }
         let at = tree.child(decl, Kind.NAME)
@@ -1135,6 +1157,21 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     fun scriptMain(file: Int) {
         let found = lookup(file, "main")
         if found != null and found.kind == FUNC {
+            // In a file with `main`, a `let` at the top is most often
+            // meant as a global.
+            let tree = files[file]
+            for s in decls(file) {
+                if not isStatement(tree.kinds[s]) {
+                    continue
+                }
+                let n = firstBelow(tree, s, Kind.NAME)
+                if tree.kinds[s] == Kind.LOCAL_DECL and tree.token(s, Kind.LET_KW) >= 0 and n >= 0 {
+                    problem(file, tree, n, "a top-level `let` is computed at run time, so it is written `lazy let ${tree.textOf(n)}`")
+                } else {
+                    problem(file, tree, s, "a file with `fun main` cannot also have statements outside functions")
+                    break
+                }
+            }
             return
         }
         let written = parse("fun main(args: List<String>): Result<Unit> {\n    Ok(Unit)\n}\n")
@@ -1229,7 +1266,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     twice = twice or s.id == tr.id
                 }
                 if twice {
-                    problem(file, tree, named, "`${def.name}` extends a trait twice, or itself")
+                    problem(file, tree, named, "`${def.name}` extends `${program.traits[tr.id].name}` twice, or itself")
                     continue
                 }
                 supers.add(tr)
@@ -1541,6 +1578,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         var variants: List<VariantDef> = []
         var rawInits: List<Int> = []
+        var variantNodes: List<Int> = []
         let body = tree.child(node, Kind.BODY)
         if body >= 0 {
             for m in tree.nodes(body) {
@@ -1559,6 +1597,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                             continue
                         }
                         rawInits.add(initializer(tree, v))
+                        variantNodes.add(v)
                         var inside: List<FieldDef> = []
                         var named = false
                         var index = 0
@@ -1693,7 +1732,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         def.fields = fields
         def.variants = variants
         if kind == AdtKind.Enum {
-            self.backingValues(adt, backingParent(adt), variants, rawInits)
+            self.backingValues(adt, backingParent(adt), variants, rawInits, variantNodes)
         }
         replaced = []
         if inherited {
@@ -2354,4 +2393,33 @@ internal fun hasAnnotation(tree: Tree, decl: Int, want: String): Bool {
         }
     }
     return false
+}
+
+// The first node of `kind` under `node`, in order, or -1.
+internal fun firstBelow(tree: Tree, node: Int, kind: Kind): Int {
+    var at = node + 1
+    while at < tree.afters[node] {
+        if not tree.isToken(at) and tree.kinds[at] == kind {
+            return at
+        }
+        at += 1
+    }
+    return -1
+}
+
+// How a declaration not compiled yet is named.
+internal fun describeKind(kind: Kind): String = match kind {
+    Kind.IMPORT -> "an import"
+    Kind.TRAIT_DECL -> "a trait"
+    Kind.ENUM_DECL -> "an enum"
+    Kind.EXTEND_DECL -> "an `extend` block"
+    Kind.TYPE_ALIAS -> "a type alias"
+    Kind.ANNOTATION_DECL -> "an annotation declaration"
+    Kind.LET_DECL -> "a top-level `let`"
+    Kind.TEST_DECL -> "a test"
+    Kind.BENCH_DECL -> "a benchmark"
+    Kind.SETTER -> "a setter"
+    Kind.PROPERTY -> "a property"
+    Kind.BODY_FIELD -> "a body field"
+    else -> "this declaration"
 }
