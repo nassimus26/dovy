@@ -15,6 +15,7 @@ mod deps;
 mod diag;
 mod doc;
 mod fmt;
+mod jupyter;
 mod link;
 mod lsp;
 mod migrate;
@@ -165,6 +166,11 @@ enum Command {
     Cluster {
         #[command(subcommand)]
         action: ClusterAction,
+    },
+    /// The Jupyter kernel: `dovy jupyter install` registers it (chapter 18.7).
+    Jupyter {
+        #[command(subcommand)]
+        action: jupyter::JupyterAction,
     },
     /// Manage database migrations and see repositories' SQL (chapter 24.6).
     Db {
@@ -364,6 +370,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Cluster { action } => cluster(&action),
         Command::Db { action } => done(db::run(&action)),
+        Command::Jupyter { action } => jupyter::run(&action).map_err(Failure::from),
         Command::Migrate { action: Some(action), .. } => done(migrate::run(&action)),
         Command::Migrate { action: None, args } => done(migrate::migrate(&args)),
         Command::Sign { output, key, key_command, new_key } => {

@@ -19,6 +19,7 @@ import python
 import python.{PyObject, PyError}
 import python.numpy
 import python.numpy.NdArray
+import jupyter
 import python.pandas
 
 // The `polars` module, imported once.
@@ -172,7 +173,7 @@ pub fun concat(frames: List<DataFrame>): DataFrame {
 // --- The frame ---
 
 // A `polars.DataFrame`.
-pub class DataFrame(pub obj: PyObject) {
+pub class DataFrame(pub obj: PyObject) : jupyter.Rich {
     pub get py: dyn = obj.toDyn()
 
     pub get rows: Int = obj.attr("height").orFail("height").toInt().orFail("height")
@@ -238,6 +239,9 @@ pub class DataFrame(pub obj: PyObject) {
         _ = obj.invoke("write_parquet", path)?
         return Ok(())
     }
+
+    // Shown under a notebook cell, as an HTML table.
+    pub fun richDisplay(): Unit = jupyter.html(obj.invoke("_repr_html_").orFail("_repr_html_").show())
 
     pub fun show(): String = obj.show()
 }
