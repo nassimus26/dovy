@@ -436,16 +436,7 @@ fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
         sources(&root().join(part), &mut files);
     }
     files.sort();
-    // Derivatives come with a later stage.
-    let mut texts: Vec<String> = Vec::new();
-    files.retain(|f| {
-        let text = std::fs::read_to_string(f).unwrap();
-        let kept = !text.contains("@Differentiable");
-        if kept {
-            texts.push(text);
-        }
-        kept
-    });
+    let mut texts: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
     assert!(files.len() > 500, "only {} sources found", files.len());
     let mut numbers = Numbers(0x1234_5678_9ABC_DEF1);
     let small: Vec<usize> = (0..files.len()).filter(|i| texts[*i].len() < 6000).collect();
