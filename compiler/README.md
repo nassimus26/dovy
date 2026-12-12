@@ -1,6 +1,6 @@
 # The Dovy compiler, written in Dovy
 
-This is Phase 5 of the [roadmap](../spec/roadmap.md): the compiler rewritten in Dovy, in place of the one written in Rust under `crates/`. It is meant to compile itself and to build programs faster than the Rust-written compiler.
+This is Phase 4 of the [roadmap](../spec/roadmap.md): the compiler rewritten in Dovy, in place of the one written in Rust under `crates/`. It is meant to compile itself and to build programs faster than the Rust-written compiler.
 
 It grows stage by stage. The Rust compiler builds it until it can build itself, and each stage must give the output of the same stage of the Rust compiler before the next one starts.
 
