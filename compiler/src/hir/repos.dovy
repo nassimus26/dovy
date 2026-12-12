@@ -95,6 +95,9 @@ internal class NameQuery {
     internal var orderDesc: List<Bool> = []
     internal var error: String? = null
     internal var unknown: String? = null
+    // A field followed by no operator: its index, and what follows it.
+    internal var noOpField: Int = -1
+    internal var noOpAfter: String = ""
 }
 
 // The SQL and parameters derived from a method's name.
@@ -535,6 +538,8 @@ internal fun parseQueryName(name: String, words: List<String>, notQuery: String)
         let found = op
         if found == null {
             q.error = "`$name`: cannot read what follows `${words[field]}`: `$rest2`"
+            q.noOpField = field
+            q.noOpAfter = rest2
             return q
         }
         pos += found.byteCount
@@ -608,7 +613,7 @@ fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, p
     }
     let unknown = q.unknown
     if unknown != null {
-        return DeriveResult(null, "`$name`: `$row` has no field `$unknown`")
+        return DeriveResult(null, unknownField(name, unknown, row, words))
     }
     var wheres = StringBuilder()
     var bound: List<String> = []
@@ -1644,11 +1649,20 @@ fun deriveDocQuery(name: String, row: String, fields: List<DocField>, params: Li
     let q = parseQueryName(name, words, "`$name` is not a query: a method of a document repository is named for one, as in `findByTitle`")
     let error = q.error
     if error != null {
+        if q.noOpField >= 0 {
+            let f = fields[q.noOpField]
+            // A nested value's word, followed by a field it has not.
+            for x in fields {
+                if x.path.startsWith("${f.path}.") {
+                    return docError(unknownField(name, "${upperFirst(f.word)}${q.noOpAfter}", row, words))
+                }
+            }
+        }
         return docError(error)
     }
     let unknown = q.unknown
     if unknown != null {
-        return docError("`$name`: `$row` has no field `$unknown`")
+        return docError(unknownField(name, unknown, row, words))
     }
     if q.distinct {
         return docError("`$name`: a document repository has no `Distinct`")
@@ -1871,7 +1885,7 @@ fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: 
             } else if ok == "Bool" {
                 made = "return docs.exists($c, $f)"
             } else {
-                w.fail("`$fname`: an `@Query` filter gives a list, an optional row, a row, a count or a `Bool`, not `$ret`")
+                w.fail("`$fname`: an `@Query` filter gives `Result<List<$row>>`, `Result<$row?>`, `Result<$row>`, `Result<Int>` (a count) or `Result<Bool>`, not `$ret`")
                 methods.add(stub)
                 continue
             }
@@ -1908,7 +1922,9 @@ fun documentRepository(w: RepoWriter, tree: Tree, decl: Int, name: String, row: 
         } else if q.verb == "delete" and (ok == "Unit" or ok == "()") {
             made = "$c.deleteMany($f)?\n        return Ok(())"
         } else {
-            w.fail("`$fname`: a `${q.verb}` query returns another type, not `$ret`")
+            let v = q.verb
+            let want = if v == "count" then "`Result<Int>`" else if v == "exists" then "`Result<Bool>`" else if v == "delete" then "`Result<Int>` or `Result<Unit>`" else if v == "get" then "`Result<$row>`" else "`Result<$row?>` or `Result<List<$row>>`"
+            w.fail("`$fname`: a `$v` query returns $want, not `$ret`")
             methods.add(stub)
             continue
         }
@@ -2187,7 +2203,15 @@ internal class FilterWriter(internal fields: List<DocField>, internal params: Li
                 }
                 let ff = field
                 if ff == null {
-                    return failed("its filter names `$k`, which the document has not")
+                    var names: List<String> = []
+                    for f in fields {
+                        names.add(f.path)
+                    }
+                    let c = closestFieldName(k, names)
+                    if c != null {
+                        return failed("its filter names `$k`, which the document has not; did you mean `$c`?")
+                    }
+                    return failed("its filter names `$k`, which the document has not (its fields: ${names.join(", ")})")
                 }
                 value = condition(k, ff.ty, ff.elem, v)
             }
@@ -2316,4 +2340,84 @@ fun traitError(tree: Tree, decl: Int, message: String): GenError {
     let n = tree.child(decl, Kind.NAME)
     let place = if n >= 0 then n else decl
     return GenError(tree.starts[place], tree.ends[place], message)
+}
+
+// Edit distance between `a` and `b`, by characters.
+internal fun editDistance(a: String, b: String): Int {
+    let x = a
+    let y = b
+    var prev: List<Int> = []
+    var j = 0
+    while j <= y.byteCount {
+        prev.add(j)
+        j += 1
+    }
+    var i = 1
+    while i <= x.byteCount {
+        var cur: List<Int> = [i]
+        j = 1
+        while j <= y.byteCount {
+            let cost = if x.__byte(i - 1) == y.__byte(j - 1) then 0 else 1
+            var best = prev[j] + 1
+            if cur[j - 1] + 1 < best {
+                best = cur[j - 1] + 1
+            }
+            if prev[j - 1] + cost < best {
+                best = prev[j - 1] + cost
+            }
+            cur.add(best)
+            j += 1
+        }
+        prev = cur
+        i += 1
+    }
+    return prev[y.byteCount]
+}
+
+// The name in `names` closest to `word`, ignoring case, if close enough.
+// Ties go to the name that sorts first, as the Rust compiler's `min` does.
+internal fun closestFieldName(word: String, names: List<String>): String? {
+    let w = word.lower()
+    var best: String? = null
+    var bestD = 0
+    for n in names {
+        let d = editDistance(w, n.lower())
+        let limit = (if n.byteCount > 2 then n.byteCount else 2) / 2
+        if d > limit {
+            continue
+        }
+        let b = best
+        if b == null or d < bestD or (d == bestD and n < b) {
+            best = n
+            bestD = d
+        }
+    }
+    return best
+}
+
+// "has no field" for the text `here` of a query's name, which runs to the
+// next `And`, `Or` or operator, with the closest field's name.
+internal fun unknownField(name: String, here: String, row: String, words: List<String>): String {
+    var end = here.byteCount
+    let from = if here.byteCount > 0 then 1 else 0
+    let tail = here.__slice(from, here.byteCount)
+    var cuts: List<String> = ["And", "Or", "OrderBy"]
+    for o in OPERATORS {
+        if o != "" {
+            cuts.add(o)
+        }
+    }
+    for cut in cuts {
+        let i = tail.indexOf(cut)
+        if i != null and i.byte + 1 < end {
+            end = i.byte + 1
+        }
+    }
+    let word = here.__slice(0, end)
+    let lower = lowerFirst(word)
+    let s = closestFieldName(word, words)
+    if s != null {
+        return "`$name`: `$row` has no field `$lower`; did you mean `$s`?"
+    }
+    return "`$name`: `$row` has no field `$lower`"
 }
