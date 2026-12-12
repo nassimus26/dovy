@@ -1775,11 +1775,25 @@ pub fn expanded(files: &[Parse]) -> String {
 /// in its scope, its parameters and its result. Like [`declarations`],
 /// for the compiler written in Dovy to print the same.
 pub fn signatures(files: &[Parse]) -> String {
+    project_signatures(files, &vec![""; files.len()], &[], &[], false)
+}
+
+/// [`signatures`] of a project with its dependencies, laid out as
+/// [`check_view`] takes it: the package of each file, its project in
+/// `scopes`, and whether it is a library.
+pub fn project_signatures(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    library: bool,
+) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
     all.push(dovy_syntax::parse(PRELUDE));
-    let pkgs = vec![""; all.len()];
-    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
     let hir = &cx.hir;
     let mut out = String::new();
