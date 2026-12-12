@@ -94,7 +94,7 @@ How values cross:
 
 ### Typed NumPy
 
-`import py "numpy" as np` works as it does for any module, with every value a `dyn`. The `python.numpy` package types NumPy instead, so the compiler checks each call and editors complete them:
+`import py "numpy" as np` works as it does for any module, with every value a `dyn`. The `python.numpy` package types NumPy instead, so the compiler checks each call and editors complete them (pandas, Polars, matplotlib, SciPy, XGBoost, LightGBM, ONNX, Hugging Face and OpenCV are typed the same way: see [Data science libraries](23-data-science-libraries.md)):
 
 - `NdArray` wraps a `numpy.ndarray`. It has `shape`, `dtype`, `reshaped`, `t`, `astype`, `rows`, `at`, `item`, the reductions `sum`, `mean`, `max`, `min`, `std` and `argmax` (whole array or along an `axis`), the element-wise `sqrt`, `exp`, `log`, `abs`, `tanh` and `clip`, and the operators `+ - * /` (with arrays or numbers), unary `-` and `@`.
 - `numpy.array(values, shape)` and `numpy.fromTensor(t)` lend Dovy's own buffer to NumPy without a copy. The array is read-only, and a later change on the Dovy side copies first, so NumPy never sees it change (`copy()` gives a writable array). `numpy.toTensor<T>(a)` brings an array back as a `Tensor` of `f64`, `f32` or `Int`, with one copy.

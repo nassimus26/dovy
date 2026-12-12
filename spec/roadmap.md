@@ -155,6 +155,21 @@ Dovy-AI is the second proof of concept, for the AI half as the database is for t
 | ⬜ | Benchmark against PyTorch: the multilayer perceptron, convolutional image classifier and small transformer language model of the AI suite (27.9), migrated from their PyTorch originals and trained to the same accuracy; step time, images or tokens per second, time to the first step, peak memory and the largest batch that fits, on CPU, CUDA and Metal; published with the cases Dovy loses | 0% | 6% |
 | ⬜ | genta rewritten in Dovy ([First projects](../docs/first-projects/02-genta-rewrite.md)), training and inference native, its results matched, its step time measured against the PyTorch original | 0% | 8% |
 
+#### Phase 7: data science library bindings
+
+The libraries data work is done with, bound with types so the compiler checks each call and editors complete them, each its own step so the list of what is bound can be read here; the [data science libraries guide](../docs/23-data-science-libraries.md) shows each with its status, and so does its page on the website. They are packages under `python.`, over the Python bridge of chapter 15 with arrays lent without a copy, plus the Jupyter kernel. Weights are shares of this group; the group is folded into Phase 7's weights when the AI lane's own new steps are.
+
+| | Item | Done | Weight |
+|---|---|---|---|
+| ✅ | NumPy, typed (`python.numpy`): `NdArray`, operators, reductions, `linalg`, Dovy buffers lent without a copy. This step is done | 100% | 5% |
+| ✅ | Dataframes, typed: pandas (`python.pandas`: `DataFrame`, `Series`, `GroupBy`, typed columns, filters with `&` `\|` `~`, joins, queries, CSV, Parquet, JSON) and Polars (`python.polars`: frames, lazy queries over scans, expressions with Dovy's operators, series sharing Polars' memory). This step is done | 100% | 15% |
+| ✅ | Plotting, typed (`python.matplotlib`): figures and grids of axes, lines, scatter, bars, histograms, box plots, images, saved as PNG, SVG or PDF and shown in notebooks. This step is done | 100% | 10% |
+| 🔄 | A Jupyter kernel (`dovy jupyter install`, the `jupyter` package): each cell compiled with Cranelift together with the cells before it, declarations kept by name, values kept, the last expression shown (figures as SVG, frames as tables, images as PNG, `jupyter.Rich` for any type), failing cells not kept; tested with a Jupyter client. About 70% of this step is done; left: one running process kept between cells, so earlier cells do not run again (the JIT of `dovy repl`, 18.7), completion and inspection through `dovy lsp` | 70% | 20% |
+| ✅ | SciPy, typed (`python.scipy`): `minimize`, `minimizeScalar`, `root`, `curveFit` and `integrate` calling Dovy closures through one C callback, `linprog`, statistics and distributions, CSR sparse matrices sharing their arrays, `spsolve`, filters, peaks, spectra and convolution. This step is done | 100% | 15% |
+| 🔄 | XGBoost and LightGBM, typed (`python.xgboost`, `python.lightgbm`): typed parameters, training with early stopping, predictions, importances, saving and loading. About 60% of this step is done; left: both bound through their C APIs, as the Kafka client binds librdkafka, so a trained model runs in a Dovy binary with no Python | 60% | 10% |
+| 🔄 | Hugging Face and ONNX (`python.huggingface`, `python.onnx`): tokenizers with typed encodings, training and files, Hub downloads, pipelines with typed results; ONNX Runtime sessions on any model; Dovy's `ml` layers exported to ONNX and imported back with the same outputs. About 75% of this step is done; left: pipelines tested against a model with PyTorch, ONNX Runtime through its C API, and export of more `ml` layers (convolutions, normalization, attention) | 75% | 15% |
+| ✅ | OpenCV, typed (`python.opencv`): images (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades) sharing their pixels as arrays, video read from files and cameras and written. This step is done | 100% | 10% |
+
 ### Phase 8. Migration demo: 0%
 
 | | Item | Done | Weight |
