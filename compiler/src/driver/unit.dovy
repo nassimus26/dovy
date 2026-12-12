@@ -33,9 +33,11 @@ internal fun unitLayout(unit: BuildUnit): String {
     return out.build()
 }
 
-// Load the unit of `path` and write it under `out`.
+// Load the unit of `path`, with its dev-dependencies and tests as `dovy
+// test` resolves them (so the lock file stays as it is), and write it
+// under `out`.
 pub fun writeUnit(std: String, path: String, out: String): Result<Unit, String> {
-    let unit = loadUnit(path, std, false)?
+    let unit = loadUnit(path, std, true)?
     let files = joinPath(out, "files")
     match fs.createDir(files, parents = true) {
         Err(e) -> return Err("cannot create $files: ${e.message}")

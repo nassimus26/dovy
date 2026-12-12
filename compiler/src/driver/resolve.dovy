@@ -121,7 +121,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
     pub fun settle(from: String, key: String, source: Source): Result<String, String> {
         match source {
             Source.Path(p) -> {
-                let dir = absolute(p)
+                let dir = canonical(p)
                 if not fs.isDirectory(dir) {
                     return Err("`$from` needs the path dependency $p: No such file or directory (os error 2)")
                 }
