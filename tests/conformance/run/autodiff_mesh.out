@@ -1,0 +1,4 @@
+collectives true true true
+forward true true true
+loop true true
+sharded [2, 2, 1, 1] true true
