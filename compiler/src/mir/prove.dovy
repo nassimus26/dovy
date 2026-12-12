@@ -1,0 +1,2412 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The ownership proof of the MIR verifier (chapter 21.4), as
+// crates/dovy_mir/src/verify.rs makes it.
+//
+// It executes each function symbolically, on every path, including every
+// unwinding edge and every failure that leaves the function. A pointer is
+// a symbol; for each symbol it counts the references the frame owns.
+// Calls, allocations and runtime functions that make values give owned
+// references; retains add one; releases, stores into the heap, returns
+// and raised failures take one. It reports:
+//
+// - a release of a reference the frame does not own (a double drop);
+// - a reference the frame owns that no local holds any more (a leak),
+//   at the statement that lost it, and any reference still owned where
+//   the function returns or a failure leaves it;
+// - a use of a block after the frame dropped its last reference to it;
+// - a result, or a borrowed value, given away without its reference;
+// - an object lock still held, or released twice, on any path.
+//
+// States are canonical (symbols renumbered by where they are held), so a
+// loop is followed until its state repeats: the proof covers every
+// iteration count. Branches on an enum's tag or a `T?`'s flag are
+// remembered as facts, so a reference held only by one variant is owed
+// only on the paths where the value is that variant.
+
+// Memory the function can name: one of its locals, or the block a
+// pointer symbol points into.
+value Region(pub obj: Bool, pub id: Int) {
+    pub fun key(): Int = if obj then id * 2 + 1 else id * 2
+}
+
+fun localRegion(l: Int): Region = Region(false, l)
+
+fun objRegion(s: Int): Region = Region(true, s)
+
+// A symbolic scalar.
+enum Av {
+    Int(v: Int)
+    Sym(s: Int)
+    // `a == k` (or `a != k`): a comparison a branch can learn from.
+    Cmp(a: Int, k: Int, eq: Bool)
+    // The address of memory the function knows: a local, or inside a block.
+    Ptr(r: Region, off: Int)
+}
+
+enum Origin {
+    // Constant data, a function or a method table: never counted.
+    Static
+    // Read from a parameter: borrowed from the caller.
+    Param
+    // Read from a block: the block holds a reference to it.
+    Heap
+    // Made by a call, an allocation or a runtime function: owned.
+    Owned
+    // Read from memory nothing wrote.
+    Uninit
+    // Computed: an integer, or a pointer into memory.
+    Plain
+    // A number read from a block: a tag or a flag the code may test.
+    Data
+}
+
+// A condition on an integer: one of these values (enum tags, of the
+// variants that hold a reference at one offset), or not zero (a flag).
+enum Cond {
+    In(ks: List<Int>)
+    NonZero
+}
+
+fun condOf(test: GuardTest): Cond = match test {
+    GuardTest.Eq(k) -> Cond.In([k])
+    GuardTest.NonZero -> Cond.NonZero
+}
+
+fun sameCond(a: Cond, b: Cond): Bool {
+    match a {
+        Cond.NonZero -> {
+            match b {
+                Cond.NonZero -> return true
+                else -> return false
+            }
+        }
+        Cond.In(x) -> {
+            match b {
+                Cond.In(y) -> {
+                    if x.count != y.count {
+                        return false
+                    }
+                    var i = 0
+                    while i < x.count {
+                        if x[i] != y[i] {
+                            return false
+                        }
+                        i += 1
+                    }
+                    return true
+                }
+                else -> return false
+            }
+        }
+    }
+}
+
+// A value and the condition on it.
+value Guarded(pub v: Av, pub test: Cond)
+
+fun sameGuard(a: List<Guarded>, b: List<Guarded>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    var i = 0
+    while i < a.count {
+        if a[i].v != b[i].v or not sameCond(a[i].test, b[i].test) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// The guard of two variants' references at one place, either holding,
+// when one guard says exactly that; null when none does.
+fun either(a: List<Guarded>, b: List<Guarded>): List<Guarded>? {
+    let none: List<Guarded> = []
+    if a.count == 0 or b.count == 0 {
+        return none
+    }
+    if a.count == b.count {
+        let n = a.count
+        var values = true
+        var front = true
+        var i = 0
+        while i < n {
+            if a[i].v != b[i].v {
+                values = false
+            }
+            if i < n - 1 and (a[i].v != b[i].v or not sameCond(a[i].test, b[i].test)) {
+                front = false
+            }
+            i += 1
+        }
+        if values and front {
+            match a[n - 1].test {
+                Cond.In(x) -> {
+                    match b[n - 1].test {
+                        Cond.In(y) -> {
+                            var ks = x
+                            for k in y {
+                                if not x.contains(k) {
+                                    ks.add(k)
+                                }
+                            }
+                            ks.sort()
+                            var out: List<Guarded> = []
+                            i = 0
+                            while i < n - 1 {
+                                out.add(a[i])
+                                i += 1
+                            }
+                            out.add(Guarded(a[n - 1].v, Cond.In(ks)))
+                            return out
+                        }
+                        else -> {}
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+    if sameGuard(a, b) {
+        return a
+    }
+    return null
+}
+
+class Info(pub var origin: Origin, pub var bornBlock: Int, pub var bornStmt: Int) {
+    // Strong references the frame owns.
+    pub var strong: Int = 0
+    // Weak references the frame owns.
+    pub var weakOwned: Int = 0
+    // The reference a block holds (for `Heap`), which a release may take:
+    // a drop releasing the fields of its block, an assignment releasing a
+    // field's old value.
+    pub var held: Int = 0
+    pub var heldWeak: Int = 0
+    // The frame gave a reference to the heap: the block outlives the
+    // frame's own references.
+    pub var stored: Bool = false
+    // The frame released its last reference to a block it made.
+    pub var dropped: Bool = false
+    // Read from a block whose memory was then overwritten: the block's
+    // reference was moved out, to the frame.
+    pub var detached: Bool = false
+    // An allocation whose memory nothing wrote yet.
+    pub var fresh: Bool = false
+    // The conditions for the owned references to exist.
+    pub var guard: List<Guarded> = []
+    // Other conditions, any of which also makes them exist: the variants
+    // of an enum whose references share an offset under guards that do
+    // not merge into one (`Result<String?, E>`: `Ok` with its flag set,
+    // or `Err`).
+    pub var alts: List<List<Guarded>> = []
+    // Known to be a counted reference, by the type of where it was read.
+    pub var counted: Bool = false
+    // Object locks the frame holds on it.
+    pub var locks: Int = 0
+
+    pub fun copy(): Info {
+        let i = Info(origin, bornBlock, bornStmt)
+        i.strong = strong
+        i.weakOwned = weakOwned
+        i.held = held
+        i.heldWeak = heldWeak
+        i.stored = stored
+        i.dropped = dropped
+        i.detached = detached
+        i.fresh = fresh
+        i.guard = guard
+        i.alts = alts
+        i.counted = counted
+        i.locks = locks
+        return i
+    }
+}
+
+fun newInfo(origin: Origin, bornBlock: Int, bornStmt: Int): Info {
+    let i = Info(origin, bornBlock, bornStmt)
+    if origin == Origin.Heap {
+        i.held = 1
+        i.heldWeak = 1
+    }
+    return i
+}
+
+// What a path knows of a number: its value, or values it is not.
+class Fact {
+    pub var eq: Int? = null
+    // In order.
+    pub var ne: List<Int> = []
+
+    pub fun copy(): Fact {
+        let f = Fact()
+        f.eq = eq
+        f.ne = ne
+        return f
+    }
+}
+
+// What memory holds at an offset, seen as a type: one place can hold
+// several views (the variants of an enum, laid out at the same offsets).
+value Cell(pub off: Int, pub ty: MTy, pub v: Av)
+
+// The place of a type in the order of the cells at one offset.
+fun tyRank(ty: MTy): Int = match ty {
+    MTy.I8 -> 0
+    MTy.I16 -> 1
+    MTy.I32 -> 2
+    MTy.I64 -> 3
+    MTy.F32 -> 4
+    MTy.F64 -> 5
+    MTy.Ptr -> 6
+    MTy.Agg(l) -> 1000 + l
+    MTy.Vec(lane, n) -> 10000000000 + laneRank(lane) * 1000 + n
+}
+
+fun laneRank(lane: Lane): Int = match lane {
+    Lane.I8 -> 0
+    Lane.I16 -> 1
+    Lane.I32 -> 2
+    Lane.I64 -> 3
+    Lane.F32 -> 4
+    Lane.F64 -> 5
+}
+
+class State {
+    // Per region (`Region.key`), its cells by offset and type.
+    pub var mem: Map<Int, List<Cell>> = [:]
+    pub var cells: Int = 0
+    pub var syms: Map<Int, Info> = [:]
+    pub var facts: Map<Int, Fact> = [:]
+    pub var next: Int = 0
+
+    pub fun clone(): State {
+        let st = State()
+        st.mem = mem
+        st.cells = cells
+        for (s, i) in syms {
+            st.syms[s] = i.copy()
+        }
+        for (s, f) in facts {
+            st.facts[s] = f.copy()
+        }
+        st.next = next
+        return st
+    }
+
+    pub fun region(r: Region): List<Cell> {
+        let none: List<Cell> = []
+        return mem[r.key()] ?? none
+    }
+
+    pub fun setRegion(r: Region, now: List<Cell>) {
+        let before = mem[r.key()]
+        if before != null {
+            cells -= before.count
+        }
+        if now.count == 0 {
+            mem.remove(r.key())
+        } else {
+            mem[r.key()] = now
+            cells += now.count
+        }
+    }
+
+    pub fun exact(r: Region, off: Int, ty: MTy): Av? {
+        let cells = mem[r.key()]
+        if cells == null {
+            return null
+        }
+        for c in cells {
+            if c.off == off and c.ty == ty {
+                return c.v
+            }
+        }
+        return null
+    }
+
+    // Set one view of memory, keeping the other views of it.
+    pub fun put(r: Region, off: Int, ty: MTy, v: Av) {
+        let before = region(r)
+        let rank = tyRank(ty)
+        var out: List<Cell> = []
+        var placed = false
+        for c in before {
+            if not placed {
+                if c.off == off and c.ty == ty {
+                    out.add(Cell(off, ty, v))
+                    placed = true
+                    continue
+                }
+                if c.off > off or (c.off == off and tyRank(c.ty) > rank) {
+                    out.add(Cell(off, ty, v))
+                    placed = true
+                }
+            }
+            out.add(c)
+        }
+        if not placed {
+            out.add(Cell(off, ty, v))
+        }
+        setRegion(r, out)
+    }
+
+    // The symbols, in order.
+    pub fun symbols(): List<Int> {
+        var out: List<Int> = []
+        var sorted = true
+        for (s, _) in syms {
+            if out.count > 0 and out[out.count - 1] > s {
+                sorted = false
+            }
+            out.add(s)
+        }
+        if not sorted {
+            out.sort()
+        }
+        return out
+    }
+}
+
+// What a guard is known to be on a path.
+enum Truth { Yes, No, Unknown }
+
+// How many states one function may explore before the proof gives up.
+const STATE_LIMIT: Int = 200000
+// How much state one function may keep, summed over the states it
+// explored (memory cells, symbols and facts of each), before the proof
+// gives up: a function with large states stops long before
+// `STATE_LIMIT`, instead of holding gigabytes of them.
+const WEIGHT_LIMIT: Int = 1000000
+// A count the frame owns beyond this grows with each iteration of a loop.
+const COUNT_LIMIT: Int = 32
+// The frame owning more distinct references than this makes them in a loop.
+const OWNED_LIMIT: Int = 512
+// References blocks hold to one value, counted up to this.
+const HELD_LIMIT: Int = 3
+
+// Where the walk is: for error messages.
+class Pos(pub var block: Int, pub var stmt: Int?, pub var path: List<Int>)
+
+// Where a symbol was made: block and statement.
+value Born(pub block: Int, pub stmt: Int)
+
+// A place in memory: the region and the offset in it.
+value Spot(pub r: Region, pub off: Int)
+
+// A path that goes on: the block it enters and the state there.
+class Next(pub block: Int, pub state: State)
+
+class Work(pub block: Int, pub state: State, pub path: List<Int>)
+
+fun placeOf(callee: Callee): Place? = match callee {
+    Callee.Indirect(p) -> p
+    Callee.IndirectC(p) -> p
+    Callee.ForeignPtr(_, p) -> p
+    else -> null
+}
+
+fun operandPlace(o: Operand): Place? = match o {
+    Operand.Copy(p) -> p
+    Operand.Addr(p) -> p
+    Operand.Const(_) -> null
+}
+
+fun symOf(v: Av): Int? = match v {
+    Av.Sym(s) -> s
+    else -> null
+}
+
+fun intOf(v: Av): Int? = match v {
+    Av.Int(x) -> x
+    else -> null
+}
+
+// The symbol a value names: itself, the one it compares, or the block it
+// points into.
+fun named(v: Av): Int? = match v {
+    Av.Sym(s) -> s
+    Av.Cmp(a, _, _) -> a
+    Av.Ptr(r, _) -> if r.obj then r.id else null
+    Av.Int(_) -> null
+}
+
+// A pointer into a block (a boxed value's data) counts the block.
+fun blockOf(v: Av): Av = match v {
+    Av.Ptr(r, _) -> if r.obj then Av.Sym(r.id) else v
+    else -> v
+}
+
+fun isRuntimeCall(s: Stmt, rt: RuntimeFn): Bool = match s {
+    Stmt.Call(_, callee, _) -> match callee {
+        Callee.Runtime(symbol) -> symbol == runtimeSymbol(rt)
+        else -> false
+    }
+    else -> false
+}
+
+fun isCall(s: Stmt): Bool = match s {
+    Stmt.Call(_, _, _) -> true
+    else -> false
+}
+
+// ------------------------------------------------------------------ vectors
+
+fun laneOf(p: Place, i: Int): Place = match p.ty {
+    MTy.Vec(lane, _) -> p.field(i * laneSize(lane), laneMachine(lane))
+    else -> p
+}
+
+fun laneMachine(lane: Lane): MTy = match lane {
+    Lane.I8 -> MTy.I8
+    Lane.I16 -> MTy.I16
+    Lane.I32 -> MTy.I32
+    Lane.I64 -> MTy.I64
+    Lane.F32 -> MTy.F32
+    Lane.F64 -> MTy.F64
+}
+
+fun laneOp(o: Operand, i: Int): Operand = match o {
+    Operand.Copy(p) -> match p.ty {
+        MTy.Vec(_, _) -> Operand.Copy(laneOf(p, i))
+        else -> o
+    }
+    else -> o
+}
+
+// A vector assignment as one scalar assignment per lane, in lane order
+// (crates/dovy_mir/src/vector.rs); null for any other statement.
+pub fun lanes(s: Stmt): List<Stmt>? {
+    match s {
+        Stmt.Assign(dst, rv) -> {
+            match dst.ty {
+                MTy.Vec(_, n) -> {
+                    var out: List<Stmt> = []
+                    var i = 0
+                    while i < n {
+                        let lane = match rv {
+                            Rvalue.Use(o) -> Rvalue.Use(laneOp(o, i))
+                            Rvalue.Splat(o) -> Rvalue.Use(laneOp(o, i))
+                            Rvalue.Bin(op, num, a, b, site) -> Rvalue.Bin(op, num, laneOp(a, i), laneOp(b, i), site)
+                            Rvalue.Un(op, num, a, site) -> Rvalue.Un(op, num, laneOp(a, i), site)
+                            Rvalue.Fma(num, a, b, c) -> Rvalue.Fma(num, laneOp(a, i), laneOp(b, i), laneOp(c, i))
+                            else -> rv
+                        }
+                        out.add(Stmt.Assign(laneOf(dst, i), lane))
+                        i += 1
+                    }
+                    return out
+                }
+                else -> return null
+            }
+        }
+        else -> return null
+    }
+}
+
+// ----------------------------------------------------------------- liveness
+
+fun useOperand(o: Operand, uses: inout Set<Int>, kills: Set<Int>) {
+    let p = operandPlace(o)
+    if p != null and not kills.contains(p.local) {
+        uses.add(p.local)
+    }
+}
+
+fun sameSet(a: Set<Int>, b: Set<Int>): Bool {
+    if a.count != b.count {
+        return false
+    }
+    for x in a {
+        if not b.contains(x) {
+            return false
+        }
+    }
+    return true
+}
+
+fun successors(b: Block): List<Int> {
+    var out: List<Int> = []
+    match b.term {
+        Terminator.Goto(t) -> out.add(t)
+        Terminator.Branch(_, yes, no) -> {
+            out.add(yes)
+            out.add(no)
+        }
+        else -> {}
+    }
+    for s in b.stmts {
+        let h = s.unwind
+        if h != null {
+            out.add(h)
+        }
+    }
+    let h = b.unwind
+    if h != null {
+        out.add(h)
+    }
+    return out
+}
+
+// Per block, the locals live at its start. A local is used by any read
+// of it or through it, and killed only by a write of all of it. Handlers
+// count as successors of every block whose statements unwind to them.
+fun liveness(program: Program, func: Function): List<Set<Int>> {
+    let n = func.blocks.count
+    // Per block: upward-exposed uses and kills, in order.
+    var allUses: List<Set<Int>> = []
+    var allKills: List<Set<Int>> = []
+    for b in func.blocks {
+        var uses: Set<Int> = Set()
+        var kills: Set<Int> = Set()
+        for s in b.stmts {
+            var written: Place? = null
+            match s.kind {
+                Stmt.Assign(dst, rv) -> {
+                    match rv {
+                        Rvalue.Use(o) -> useOperand(o, &uses, kills)
+                        Rvalue.Splat(o) -> useOperand(o, &uses, kills)
+                        Rvalue.Un(_, _, o, _) -> useOperand(o, &uses, kills)
+                        Rvalue.Cast(_, _, o, _) -> useOperand(o, &uses, kills)
+                        Rvalue.Bin(_, _, a, c, _) -> {
+                            useOperand(a, &uses, kills)
+                            useOperand(c, &uses, kills)
+                        }
+                        Rvalue.Offset(a, c, _) -> {
+                            useOperand(a, &uses, kills)
+                            useOperand(c, &uses, kills)
+                        }
+                        Rvalue.Fma(_, a, b2, c) -> {
+                            useOperand(a, &uses, kills)
+                            useOperand(b2, &uses, kills)
+                            useOperand(c, &uses, kills)
+                        }
+                    }
+                    written = dst
+                }
+                Stmt.Copy(dst, src) -> {
+                    useOperand(Operand.Copy(src), &uses, kills)
+                    written = dst
+                }
+                Stmt.Call(dest, callee, args) -> {
+                    for a in args {
+                        useOperand(a, &uses, kills)
+                    }
+                    let p = placeOf(callee)
+                    if p != null {
+                        useOperand(Operand.Copy(p), &uses, kills)
+                    }
+                    written = dest
+                }
+            }
+            let d = written
+            if d != null {
+                if not d.deref and d.offset == 0 and program.sizeOf(d.ty) == program.sizeOf(func.locals[d.local]) {
+                    kills.add(d.local)
+                } else if not kills.contains(d.local) {
+                    // A partial write, or one through a pointer, reads
+                    // the rest (and the pointer).
+                    uses.add(d.local)
+                }
+            }
+        }
+        match b.term {
+            Terminator.Branch(cond, _, _) -> useOperand(cond, &uses, kills)
+            Terminator.Fail(message, _) -> useOperand(message, &uses, kills)
+            else -> {}
+        }
+        allUses.add(uses)
+        allKills.add(kills)
+    }
+    var succs: List<List<Int>> = []
+    for b in func.blocks {
+        succs.add(successors(b))
+    }
+    var live: List<Set<Int>> = []
+    var i = 0
+    while i < n {
+        let empty: Set<Int> = Set()
+        live.add(empty)
+        i += 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        var b = n - 1
+        while b >= 0 {
+            var inn: Set<Int> = Set()
+            for t in succs[b] {
+                for l in live[t] {
+                    if not allKills[b].contains(l) {
+                        inn.add(l)
+                    }
+                }
+            }
+            for l in allUses[b] {
+                inn.add(l)
+            }
+            // A handler's uses are live before the statement that unwinds
+            // to it, even one after a kill.
+            for s in func.blocks[b].stmts {
+                let h = s.unwind
+                if h != null {
+                    for l in live[h] {
+                        inn.add(l)
+                    }
+                }
+            }
+            if not sameSet(inn, live[b]) {
+                live[b] = inn
+                changed = true
+            }
+            b -= 1
+        }
+    }
+    return live
+}
+
+// The blocks from which every path ends in an `unreachable` that no call
+// leads to: code lowering knows never runs, such as what follows the
+// binding of a `Never` value.
+fun doomed(func: Function): List<Bool> {
+    let n = func.blocks.count
+    var out: List<Bool> = []
+    var i = 0
+    while i < n {
+        out.add(false)
+        i += 1
+    }
+    var changed = true
+    while changed {
+        changed = false
+        var b = 0
+        while b < n {
+            if not out[b] {
+                let blk = func.blocks[b]
+                var now = false
+                match blk.term {
+                    // After a call it may stand for "this call never
+                    // returns", as after a rethrow: only a block of plain
+                    // moves counts.
+                    Terminator.Unreachable -> {
+                        now = true
+                        for s in blk.stmts {
+                            if isCall(s.kind) {
+                                now = false
+                            }
+                        }
+                    }
+                    Terminator.Goto(t) -> {
+                        now = out[t]
+                    }
+                    Terminator.Branch(_, yes, no) -> {
+                        now = out[yes] and out[no]
+                    }
+                    else -> {}
+                }
+                if now {
+                    out[b] = true
+                    changed = true
+                }
+            }
+            b += 1
+        }
+    }
+    return out
+}
+
+fun noteAddress(o: Operand, addressed: inout Set<Int>) {
+    match o {
+        Operand.Addr(p) -> addressed.add(p.local)
+        else -> {}
+    }
+}
+
+fun seeOperand(o: Operand, i: Int, last: inout Map<Int, Int>) {
+    let p = operandPlace(o)
+    if p != null {
+        last[p.local] = i
+    }
+}
+
+// Per block and statement: the locals mentioned last there (by the
+// statement, or by the handler of a later one) that are not live after the
+// block, and whose address the function never takes.
+fun deadAfter(func: Function, liveIn: List<Set<Int>>): List<List<List<Int>>> {
+    var addressed: Set<Int> = Set()
+    for b in func.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(_, rv) -> match rv {
+                    Rvalue.Use(o) -> noteAddress(o, &addressed)
+                    Rvalue.Splat(o) -> noteAddress(o, &addressed)
+                    Rvalue.Un(_, _, o, _) -> noteAddress(o, &addressed)
+                    Rvalue.Cast(_, _, o, _) -> noteAddress(o, &addressed)
+                    Rvalue.Bin(_, _, a, c, _) -> {
+                        noteAddress(a, &addressed)
+                        noteAddress(c, &addressed)
+                    }
+                    Rvalue.Offset(a, c, _) -> {
+                        noteAddress(a, &addressed)
+                        noteAddress(c, &addressed)
+                    }
+                    Rvalue.Fma(_, a, b2, c) -> {
+                        noteAddress(a, &addressed)
+                        noteAddress(b2, &addressed)
+                        noteAddress(c, &addressed)
+                    }
+                }
+                Stmt.Call(_, _, args) -> {
+                    for a in args {
+                        noteAddress(a, &addressed)
+                    }
+                }
+                Stmt.Copy(_, _) -> {}
+            }
+        }
+    }
+    var keepAlways: Set<Int> = Set()
+    for p in func.params {
+        keepAlways.add(p)
+    }
+    let retLocal = func.retLocal
+    if retLocal != null {
+        keepAlways.add(retLocal)
+    }
+    let exn = func.exn
+    if exn != null {
+        keepAlways.add(exn)
+    }
+    var all: List<List<List<Int>>> = []
+    for b in func.blocks {
+        var out: Set<Int> = Set()
+        match b.term {
+            Terminator.Goto(t) -> {
+                for l in liveIn[t] {
+                    out.add(l)
+                }
+            }
+            Terminator.Branch(_, yes, no) -> {
+                for l in liveIn[yes] {
+                    out.add(l)
+                }
+                for l in liveIn[no] {
+                    out.add(l)
+                }
+            }
+            else -> {}
+        }
+        let bh = b.unwind
+        if bh != null {
+            for l in liveIn[bh] {
+                out.add(l)
+            }
+        }
+        var last: Map<Int, Int> = [:]
+        let n = b.stmts.count
+        var i = 0
+        while i < n {
+            let s = b.stmts[i]
+            match s.kind {
+                Stmt.Assign(d, rv) -> {
+                    last[d.local] = i
+                    match rv {
+                        Rvalue.Use(o) -> seeOperand(o, i, &last)
+                        Rvalue.Splat(o) -> seeOperand(o, i, &last)
+                        Rvalue.Un(_, _, o, _) -> seeOperand(o, i, &last)
+                        Rvalue.Cast(_, _, o, _) -> seeOperand(o, i, &last)
+                        Rvalue.Bin(_, _, a, c, _) -> {
+                            seeOperand(a, i, &last)
+                            seeOperand(c, i, &last)
+                        }
+                        Rvalue.Offset(a, c, _) -> {
+                            seeOperand(a, i, &last)
+                            seeOperand(c, i, &last)
+                        }
+                        Rvalue.Fma(_, a, b2, c) -> {
+                            seeOperand(a, i, &last)
+                            seeOperand(b2, i, &last)
+                            seeOperand(c, i, &last)
+                        }
+                    }
+                }
+                Stmt.Copy(dst, src) -> {
+                    last[dst.local] = i
+                    last[src.local] = i
+                }
+                Stmt.Call(dest, callee, args) -> {
+                    if dest != null {
+                        last[dest.local] = i
+                    }
+                    let p = placeOf(callee)
+                    if p != null {
+                        last[p.local] = i
+                    }
+                    for a in args {
+                        seeOperand(a, i, &last)
+                    }
+                }
+            }
+            let h = s.unwind
+            if h != null {
+                for l in liveIn[h] {
+                    last[l] = i
+                }
+            }
+            i += 1
+        }
+        // The terminator's own uses stay to the end.
+        match b.term {
+            Terminator.Branch(cond, _, _) -> seeOperand(cond, n, &last)
+            Terminator.Fail(message, _) -> seeOperand(message, n, &last)
+            else -> {}
+        }
+        var dead: List<List<Int>> = []
+        i = 0
+        while i < n {
+            let none: List<Int> = []
+            dead.add(none)
+            i += 1
+        }
+        for (l, at) in last {
+            if at < n and not out.contains(l) and not addressed.contains(l) and not keepAlways.contains(l) {
+                var there = dead[at]
+                there.add(l)
+                dead[at] = there
+            }
+        }
+        i = 0
+        while i < n {
+            if dead[i].count > 1 {
+                var there = dead[i]
+                there.sort()
+                dead[i] = there
+            }
+            i += 1
+        }
+        all.add(dead)
+    }
+    return all
+}
+
+// ------------------------------------------------------------------ the proof
+
+class Prover(program: Program, func: Function, pass: String) {
+    pub var explored: Int = 0
+    // The sizes of the states explored, summed (`WEIGHT_LIMIT`).
+    pub var weight: Int = 0
+    // What the proof refused the function for.
+    pub var error: VerifyError? = null
+    var params: Set<Int> = Set()
+    var counted: Map<Int, RcKind> = [:]
+    // Per block, the locals read on some path from its start before
+    // being overwritten: what the state must remember there.
+    var liveIn: List<Set<Int>> = []
+    // Blocks from which every path ends in `unreachable`.
+    var doomedBlocks: List<Bool> = []
+    // Per block and statement, the locals the block never mentions again
+    // and does not pass on: the state forgets them after the statement,
+    // so a long block keeps a small state.
+    var dead: List<List<List<Int>>> = []
+    // How many references the frame may own at once before the proof
+    // calls it unbounded growth: `OWNED_LIMIT`, plus what the function's
+    // own locals can hold, so a long function is not a loop.
+    var ownedLimit: Int = 0
+    let name: String = textOf(func.name)
+
+    pub fun prepare() {
+        liveIn = liveness(program, func)
+        dead = deadAfter(func, liveIn)
+        for p in func.params {
+            params.add(p)
+        }
+        for r in func.localRefs {
+            counted[r.local] = r.kind
+        }
+        var slots = 0
+        for t in func.locals {
+            match t {
+                MTy.Agg(l) -> {
+                    slots += program.layouts[l].refs.count
+                }
+                MTy.Ptr -> {
+                    slots += 1
+                }
+                else -> {}
+            }
+        }
+        ownedLimit = OWNED_LIMIT + slots
+        doomedBlocks = doomed(func)
+    }
+
+    // Stop the proof: the function is refused.
+    fun refuse(pos: Pos, message: String) {
+        error = VerifyError(pass, name, pos.block, pos.stmt, pos.path, message)
+        fail("the MIR verifier refuses `$name`")
+    }
+
+    // Explore every path. False when the state limit stopped it.
+    pub fun run(): Bool {
+        var seen: Set<String> = Set()
+        var work: List<Work> = []
+        let none: List<Int> = []
+        work.add(Work(0, State(), none))
+        while work.count > 0 {
+            let item = work.removeLast() ?? fail("no work")
+            let b = item.block
+            let st = item.state
+            var path = item.path
+            // A path into a block lowering marked as never reached (the
+            // arm after an exhaustive `match`) ends there.
+            let blk = func.blocks[b]
+            if blk.stmts.count == 0 and blk.term == Terminator.Unreachable {
+                continue
+            }
+            // So does a path into a block from which every path ends in
+            // `unreachable`, such as an arm that binds a `Never` value.
+            if doomedBlocks[b] {
+                continue
+            }
+            // What dead locals hold can never be released: a reference
+            // they own is lost, which `holders` reports.
+            let live = liveIn[b]
+            let kept = func.retLocal ?? -1
+            var gone: List<Int> = []
+            for (key, _) in st.mem {
+                if key % 2 == 0 and not live.contains(key / 2) and kept != key / 2 {
+                    gone.add(key / 2)
+                }
+            }
+            let nothing: List<Cell> = []
+            for l in gone {
+                st.setRegion(localRegion(l), nothing)
+            }
+            let pos = Pos(b, 0, path)
+            holders(st, pos)
+            gc(st)
+            let key = "$b|${canon(st)}"
+            if not seen.add(key) {
+                continue
+            }
+            explored += 1
+            weight += st.cells + st.syms.count + st.facts.count
+            if explored > STATE_LIMIT or weight > WEIGHT_LIMIT {
+                return false
+            }
+            path.add(b)
+            if path.count > 48 {
+                path.removeAt(0)
+            }
+            for next in block(b, st, path) {
+                work.add(Work(next.block, next.state, path))
+            }
+        }
+        return true
+    }
+
+    // ---------------------------------------------------------- symbols
+
+    fun newSym(st: State, origin: Origin, born: Born): Int {
+        let s = st.next
+        st.next += 1
+        st.syms[s] = newInfo(origin, born.block, born.stmt)
+        return s
+    }
+
+    fun info(st: State, s: Int): Info {
+        let i = st.syms[s]
+        if i != null {
+            return i
+        }
+        let made = newInfo(Origin.Plain, 0, 0)
+        st.syms[s] = made
+        return made
+    }
+
+    fun describe(st: State, s: Int): String {
+        let i = st.syms[s]
+        if i == null {
+            return "a value"
+        }
+        let what = match i.origin {
+            Origin.Static -> "a constant"
+            Origin.Param -> "a value borrowed from a parameter"
+            Origin.Heap -> "a value read from a block"
+            Origin.Owned -> "a reference made"
+            Origin.Uninit -> "memory nothing wrote"
+            Origin.Plain -> "a computed value"
+            Origin.Data -> "a number read from a block"
+        }
+        if i.origin == Origin.Param {
+            return what
+        }
+        return "$what at b${i.bornBlock}[${i.bornStmt}]"
+    }
+
+    // ------------------------------------------------------------ memory
+
+    fun size(ty: MTy): Int = program.sizeOf(ty)
+
+    // Whether a cell lies in `[off, off + size)`, as far as a write there
+    // reaches back.
+    fun overlaps(c: Cell, off: Int, size: Int): Bool {
+        let low = if off > 8 then off - 8 else 0
+        return c.off >= low and c.off < off + size and c.off + program.sizeOf(c.ty) > off
+    }
+
+    // Forget what memory held in `[off, off + size)` of a region.
+    fun clobber(st: State, r: Region, off: Int, size: Int) {
+        let before = st.region(r)
+        if before.count == 0 {
+            return
+        }
+        var out: List<Cell> = []
+        for c in before {
+            if not overlaps(c, off, size) {
+                out.add(c)
+            }
+        }
+        if out.count != before.count {
+            st.setRegion(r, out)
+        }
+    }
+
+    fun write(st: State, r: Region, off: Int, ty: MTy, v: Av) {
+        clobber(st, r, off, size(ty))
+        st.put(r, off, ty, v)
+    }
+
+    fun get(st: State, r: Region, off: Int, ty: MTy): Av? {
+        let v = st.exact(r, off, ty)
+        if v != null {
+            return v
+        }
+        let word = if program.ptrBytes == 8 then MTy.I64 else MTy.I32
+        if ty == MTy.Ptr {
+            return st.exact(r, off, word)
+        }
+        if ty == word {
+            return st.exact(r, off, MTy.Ptr)
+        }
+        return null
+    }
+
+    // The value at a scalar place, made on first read.
+    fun read(st: State, r: Region, off: Int, ty: MTy, born: Born): Av {
+        let v = get(st, r, off, ty)
+        if v != null {
+            return v
+        }
+        var origin = Origin.Heap
+        if not r.obj {
+            origin = if params.contains(r.id) then Origin.Param else Origin.Uninit
+        } else {
+            let block = st.syms[r.id]
+            if block != null and block.fresh {
+                origin = Origin.Uninit
+            } else if ty != MTy.Ptr {
+                origin = Origin.Data
+            }
+        }
+        let s = newSym(st, origin, born)
+        if not r.obj and off == 0 and counted.containsKey(r.id) {
+            info(st, s).counted = true
+        }
+        st.put(r, off, ty, Av.Sym(s))
+        return Av.Sym(s)
+    }
+
+    fun resolve(st: State, p: Place, pos: Pos, born: Born): Spot {
+        if not p.deref {
+            return Spot(localRegion(p.local), p.offset)
+        }
+        match read(st, localRegion(p.local), 0, MTy.Ptr, born) {
+            Av.Sym(s) -> {
+                useCheck(st, s, pos)
+                return Spot(objRegion(s), p.offset)
+            }
+            Av.Ptr(r, o) -> return Spot(r, o + p.offset)
+            else -> {
+                // A null or computed address: memory the proof does not follow.
+                let s = newSym(st, Origin.Plain, born)
+                return Spot(objRegion(s), p.offset)
+            }
+        }
+    }
+
+    fun operand(st: State, o: Operand, pos: Pos, born: Born): Av {
+        match o {
+            Operand.Copy(p) -> {
+                let at = resolve(st, p, pos, born)
+                return read(st, at.r, at.off, p.ty, born)
+            }
+            Operand.Addr(p) -> {
+                let at = resolve(st, p, pos, born)
+                return Av.Ptr(at.r, at.off)
+            }
+            Operand.Const(c) -> {
+                match c {
+                    Const.Int(v, _) -> return Av.Int(v)
+                    Const.F32(_) -> return Av.Sym(newSym(st, Origin.Plain, born))
+                    Const.F64(_) -> return Av.Sym(newSym(st, Origin.Plain, born))
+                    else -> return Av.Sym(newSym(st, Origin.Static, born))
+                }
+            }
+        }
+    }
+
+    // The counted references of a layout at a place: materialized, so
+    // that a copy carries the same symbols.
+    fun materialize(st: State, r: Region, off: Int, refs: List<RefSlot>, born: Born) {
+        for slot in refs {
+            for g in slot.guards {
+                read(st, r, off + g.offset, g.ty, born)
+            }
+            let s = symOf(read(st, r, off + slot.offset, MTy.Ptr, born))
+            if s != null {
+                info(st, s).counted = true
+            }
+        }
+    }
+
+    // Copy `size` bytes of memory: the copy holds the same symbols.
+    fun copyMem(st: State, dst: Spot, src: Spot, size: Int) {
+        var entries: List<Cell> = []
+        for c in st.region(src.r) {
+            if c.off >= src.off and c.off < src.off + size {
+                entries.add(Cell(c.off - src.off, c.ty, c.v))
+            }
+        }
+        clobber(st, dst.r, dst.off, size)
+        for c in entries {
+            st.put(dst.r, dst.off + c.off, c.ty, c.v)
+        }
+    }
+
+    // ------------------------------------------------------------- facts
+
+    fun holds(test: Cond, x: Int): Bool = match test {
+        Cond.In(ks) -> ks.contains(x)
+        Cond.NonZero -> x != 0
+    }
+
+    fun truth(st: State, v: Av, test: Cond): Truth {
+        match v {
+            Av.Int(x) -> return if holds(test, x) then Truth.Yes else Truth.No
+            Av.Sym(s) -> {
+                let f = st.facts[s]
+                if f == null {
+                    return Truth.Unknown
+                }
+                let x = f.eq
+                if x != null {
+                    return if holds(test, x) then Truth.Yes else Truth.No
+                }
+                match test {
+                    Cond.In(ks) -> {
+                        for k in ks {
+                            if not f.ne.contains(k) {
+                                return Truth.Unknown
+                            }
+                        }
+                        return Truth.No
+                    }
+                    Cond.NonZero -> return if f.ne.contains(0) then Truth.Yes else Truth.Unknown
+                }
+            }
+            else -> return Truth.Unknown
+        }
+    }
+
+    fun fails(st: State, guard: List<Guarded>): Bool {
+        for g in guard {
+            if truth(st, g.v, g.test) == Truth.No {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether a symbol's owned references are known not to exist on this
+    // path: a guard is false, or it is null.
+    fun void(st: State, s: Int): Bool {
+        let f = st.facts[s]
+        if f != null and (f.eq ?? 1) == 0 {
+            return true
+        }
+        let i = st.syms[s]
+        if i == null or not fails(st, i.guard) {
+            return false
+        }
+        for g in i.alts {
+            if not fails(st, g) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Learn `s == k` or `s != k`; false if the path is impossible.
+    fun learn(st: State, s: Int, k: Int, eq: Bool): Bool {
+        var f = st.facts[s]
+        if f == null {
+            let made = Fact()
+            st.facts[s] = made
+            f = made
+        }
+        let fact = f ?? fail("a fact")
+        let known = fact.eq
+        if eq {
+            if (known != null and known != k) or fact.ne.contains(k) {
+                return false
+            }
+            fact.eq = k
+            let none: List<Int> = []
+            fact.ne = none
+        } else {
+            if known != null and known == k {
+                return false
+            }
+            if known == null and not fact.ne.contains(k) {
+                var ne = fact.ne
+                ne.add(k)
+                ne.sort()
+                fact.ne = ne
+            }
+        }
+        return true
+    }
+
+    // ------------------------------------------------------------ counts
+
+    fun useCheck(st: State, s: Int, pos: Pos) {
+        let i = st.syms[s]
+        if i != null and i.dropped and not void(st, s) {
+            refuse(pos, "uses ${describe(st, s)} after its last reference was released")
+        }
+    }
+
+    fun retain(st: State, v: Av, isWeak: Bool, pos: Pos) {
+        let s = symOf(blockOf(v))
+        if s == null {
+            return
+        }
+        useCheck(st, s, pos)
+        let i = info(st, s)
+        // Glue the runtime calls retains for a block it copied (see `exit`).
+        if i.origin == Origin.Static or (i.origin == Origin.Heap and func.abi == Abi.C) {
+            return
+        }
+        if isWeak {
+            i.weakOwned += 1
+        } else {
+            i.strong += 1
+        }
+        if i.strong > COUNT_LIMIT or i.weakOwned > COUNT_LIMIT {
+            refuse(pos, "retains ${describe(st, s)} without bound (a loop that never releases)")
+        }
+    }
+
+    fun release(st: State, v: Av, isWeak: Bool, pos: Pos) {
+        let b = blockOf(v)
+        if b == Av.Int(0) {
+            return
+        }
+        let found = symOf(b)
+        if found == null {
+            refuse(pos, "releases something that is not a reference")
+        }
+        let s = found ?? 0
+        if void(st, s) {
+            return
+        }
+        useCheck(st, s, pos)
+        let what = describe(st, s)
+        let i = info(st, s)
+        if i.origin == Origin.Static {
+            return
+        }
+        if isWeak {
+            if i.weakOwned > 0 {
+                i.weakOwned -= 1
+            } else if i.heldWeak > 0 {
+                i.heldWeak -= 1
+            } else {
+                refuse(pos, "releases a weak reference to $what that the function does not own (released twice, or never retained)")
+            }
+        } else {
+            if i.strong > 0 {
+                i.strong -= 1
+            } else if i.held > 0 {
+                i.held -= 1
+            } else {
+                refuse(pos, "releases a reference to $what that the function does not own (released twice, or never retained)")
+            }
+        }
+        if i.origin == Origin.Owned and i.strong == 0 and i.held == 0 and not i.stored and not isWeak {
+            i.dropped = true
+        }
+    }
+
+    // Give one owned reference away: to the heap, to the caller.
+    fun give(st: State, v: Av, kind: RcKind, toHeap: Bool, pos: Pos) {
+        let found = symOf(blockOf(v))
+        if found == null {
+            return
+        }
+        let s = found
+        if void(st, s) {
+            return
+        }
+        useCheck(st, s, pos)
+        let what = describe(st, s)
+        let i = info(st, s)
+        if i.origin == Origin.Static or i.origin == Origin.Plain or i.origin == Origin.Data or i.origin == Origin.Uninit {
+            return
+        }
+        let isWeak = kind == RcKind.Weak or (toHeap and i.weakOwned > 0)
+        let own = if isWeak then i.weakOwned else i.strong
+        if own > 0 {
+            if isWeak {
+                i.weakOwned -= 1
+            } else {
+                i.strong -= 1
+            }
+            if toHeap {
+                // The block holds it now: a later read of the field sees
+                // it, and an assignment can move it out again.
+                i.stored = true
+                // Saturated: blocks the proof stopped following still hold
+                // theirs, and a loop must not grow the state.
+                if isWeak {
+                    i.heldWeak = if i.heldWeak + 1 < HELD_LIMIT then i.heldWeak + 1 else HELD_LIMIT
+                } else {
+                    i.held = if i.held + 1 < HELD_LIMIT then i.held + 1 else HELD_LIMIT
+                }
+            }
+            return
+        }
+        if toHeap and i.origin == Origin.Heap {
+            // Moved from one block to another, as lists shift elements.
+            return
+        }
+        if not toHeap and i.detached and i.held > 0 {
+            // Moved out of a field the function then overwrote.
+            i.held -= 1
+            return
+        }
+        if toHeap and (i.origin != Origin.Param or not i.counted) {
+            return
+        }
+        let to = if toHeap then "stores into a block" else "returns"
+        refuse(pos, "$to $what without a reference of its own (it must be retained first)")
+    }
+
+    // Memory of a block is overwritten: a reference it held that the
+    // frame read before, and did not release, now belongs to the frame
+    // (the old value of a field, moved out by an assignment).
+    fun unhold(st: State, r: Region, off: Int, size: Int) {
+        for c in st.region(r) {
+            if overlaps(c, off, size) {
+                let s = symOf(c.v)
+                if s != null {
+                    let i = st.syms[s]
+                    if i != null and i.held > 0 {
+                        i.detached = true
+                    }
+                }
+            }
+        }
+    }
+
+    // Owned references made by a call, at memory it wrote.
+    fun makeOwned(st: State, r: Region, off: Int, refs: List<RefSlot>, born: Born) {
+        for slot in refs {
+            var guard: List<Guarded> = []
+            for g in slot.guards {
+                guard.add(Guarded(read(st, r, off + g.offset, g.ty, born), condOf(g.test)))
+            }
+            if fails(st, guard) {
+                continue
+            }
+            // Two variants with a reference at the same offset: one value,
+            // owed when either variant is stored.
+            let before = st.exact(r, off + slot.offset, MTy.Ptr)
+            let prev = if before != null then symOf(before) else null
+            if prev != null {
+                let old = st.syms[prev]
+                if old != null and old.bornBlock == born.block and old.bornStmt == born.stmt and old.origin != Origin.Uninit {
+                    let merged = either(old.guard, guard)
+                    if merged != null {
+                        old.guard = merged
+                    } else {
+                        var known = false
+                        for a in old.alts {
+                            if sameGuard(a, guard) {
+                                known = true
+                            }
+                        }
+                        if not known {
+                            var alts = old.alts
+                            alts.add(guard)
+                            old.alts = alts
+                        }
+                    }
+                    if old.guard.count == 0 {
+                        let none: List<List<Guarded>> = []
+                        old.alts = none
+                    }
+                    continue
+                }
+            }
+            let s = newSym(st, if r.obj then Origin.Heap else Origin.Owned, born)
+            let i = info(st, s)
+            if not r.obj {
+                if slot.kind == RcKind.Weak {
+                    i.weakOwned = 1
+                } else {
+                    i.strong = 1
+                }
+            }
+            i.guard = guard
+            st.put(r, off + slot.offset, MTy.Ptr, Av.Sym(s))
+        }
+    }
+
+    // Whether a guard of the slot is known false; its guards are read.
+    fun guardedOut(st: State, r: Region, off: Int, slot: RefSlot, born: Born): Bool {
+        var skip = false
+        for g in slot.guards {
+            let v = read(st, r, off + g.offset, g.ty, born)
+            if truth(st, v, condOf(g.test)) == Truth.No {
+                skip = true
+            }
+        }
+        return skip
+    }
+
+    // Give away the references memory owns.
+    fun giveRefs(st: State, r: Region, off: Int, refs: List<RefSlot>, toHeap: Bool, pos: Pos, born: Born) {
+        // Two variants with a reference at the same offset hold one value
+        // (see `makeOwned`): it is given once, whichever variant is live.
+        var given: List<Int> = []
+        for slot in refs {
+            let skip = guardedOut(st, r, off, slot, born)
+            if skip or (slot.guards.count > 0 and given.contains(slot.offset)) {
+                continue
+            }
+            given.add(slot.offset)
+            let v = read(st, r, off + slot.offset, MTy.Ptr, born)
+            give(st, v, slot.kind, toHeap, pos)
+        }
+    }
+
+    // A callee replaced what memory of the frame owned (a `mut fun` on a
+    // value, a list made unique): it released the old references and the
+    // memory owns new ones.
+    fun replaceOwned(st: State, r: Region, off: Int, refs: List<RefSlot>, size: Int, pos: Pos, born: Born) {
+        if r.obj {
+            clobber(st, r, off, size)
+            return
+        }
+        for slot in refs {
+            if guardedOut(st, r, off, slot, born) {
+                continue
+            }
+            let s = symOf(read(st, r, off + slot.offset, MTy.Ptr, born))
+            if s != null and not void(st, s) {
+                let i = info(st, s)
+                if slot.kind == RcKind.Weak and i.weakOwned > 0 {
+                    i.weakOwned -= 1
+                } else if slot.kind != RcKind.Weak and i.strong > 0 {
+                    i.strong -= 1
+                } else if i.origin == Origin.Param {
+                    refuse(pos, "lets a callee replace ${describe(st, s)}, which the function does not own")
+                }
+            }
+        }
+        clobber(st, r, off, size)
+        makeOwned(st, r, off, refs, born)
+    }
+
+    // ------------------------------------------------------------- checks
+
+    // Every reference the frame owns must be held by one of its locals.
+    fun holders(st: State, pos: Pos) {
+        var held: Set<Int> = Set()
+        for (_, cells) in st.mem {
+            for c in cells {
+                match c.v {
+                    Av.Sym(s) -> held.add(s)
+                    Av.Ptr(r, _) -> {
+                        if r.obj {
+                            held.add(r.id)
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        }
+        var owned = 0
+        for s in st.symbols() {
+            let i = st.syms[s] ?? fail("a symbol")
+            if i.strong > 0 or i.weakOwned > 0 {
+                owned += 1
+                if not (held.contains(s) and s <= st.next) and not void(st, s) {
+                    refuse(pos, "loses ${describe(st, s)}: nothing holds it any more and it was never released")
+                }
+            }
+        }
+        if owned > ownedLimit {
+            refuse(pos, "owns more and more references (a loop that never releases what it makes)")
+        }
+    }
+
+    // Leaving the function: it must own nothing and hold no lock.
+    fun exit(st: State, pos: Pos, how: String) {
+        for s in st.symbols() {
+            let i = st.syms[s] ?? fail("a symbol")
+            if i.origin == Origin.Static or void(st, s) {
+                continue
+            }
+            // Glue the runtime calls retains what a block it copies holds:
+            // references it gives to memory the proof does not see.
+            if i.origin == Origin.Heap and func.abi == Abi.C {
+                continue
+            }
+            if i.strong > 0 or i.weakOwned > 0 {
+                refuse(pos, "$how still owning ${describe(st, s)}: it is never released on this path")
+            }
+            if i.locks > 0 {
+                refuse(pos, "$how still holding the lock of ${describe(st, s)}")
+            }
+        }
+    }
+
+    // A failure raised here: to the handler, with the failure owned in
+    // the function's failure local, or out of the function.
+    fun raise(st: State, handler: Int?, pos: Pos, out: inout List<Next>) {
+        if handler == null {
+            exit(st, pos, "a failure leaves the function")
+            return
+        }
+        let to = st.clone()
+        let exn = func.exn ?? fail("checked by the contract")
+        let s = newSym(to, Origin.Owned, Born(pos.block, pos.stmt ?? 4294967295))
+        info(to, s).strong = 1
+        write(to, localRegion(exn), 0, MTy.Ptr, Av.Sym(s))
+        out.add(Next(handler, to))
+    }
+
+    // ------------------------------------------------------------- blocks
+
+    fun block(b: Int, st: State, path: List<Int>): List<Next> {
+        let blk = func.blocks[b]
+        var out: List<Next> = []
+        let pos = Pos(b, null, path)
+        let nothing: List<Cell> = []
+        var si = 0
+        while si < blk.stmts.count {
+            let s = blk.stmts[si]
+            pos.stmt = si
+            let born = Born(b, si)
+            if mayRaise(s.kind) and not isRuntimeCall(s.kind, RuntimeFn.Rethrow) {
+                raise(st, s.unwind, pos, &out)
+            }
+            if not stmt(st, s.kind, s.unwind, pos, born, &out) {
+                return out
+            }
+            let gone = dead[b][si]
+            for l in gone {
+                st.setRegion(localRegion(l), nothing)
+            }
+            // A reference nothing holds stays lost, so in a long block with
+            // a large state checking every few statements finds the same
+            // leaks, at the cost of a less precise position.
+            let small = st.cells + st.syms.count < 1024
+            if small or si % 256 == 255 or si + 1 == blk.stmts.count {
+                holders(st, pos)
+                if gone.count > 0 or not small {
+                    forgetSyms(st)
+                }
+            }
+            si += 1
+        }
+        pos.stmt = null
+        let born = Born(b, blk.stmts.count)
+        match blk.term {
+            Terminator.Goto(t) -> out.add(Next(t, st))
+            Terminator.Branch(cond, yes, no) -> {
+                match operand(st, cond, pos, born) {
+                    Av.Int(x) -> out.add(Next(if x != 0 then yes else no, st))
+                    Av.Ptr(_, _) -> out.add(Next(yes, st))
+                    Av.Sym(s) -> {
+                        let taken = st.clone()
+                        if learn(taken, s, 0, false) {
+                            out.add(Next(yes, taken))
+                        }
+                        if learn(st, s, 0, true) {
+                            out.add(Next(no, st))
+                        }
+                    }
+                    Av.Cmp(a, k, eq) -> {
+                        let taken = st.clone()
+                        if learn(taken, a, k, eq) {
+                            out.add(Next(yes, taken))
+                        }
+                        if learn(st, a, k, not eq) {
+                            out.add(Next(no, st))
+                        }
+                    }
+                }
+            }
+            Terminator.Return -> {
+                let r = func.retLocal
+                if r != null {
+                    if isAgg(func.locals[r]) {
+                        materialize(st, localRegion(r), 0, func.retRefs, born)
+                    }
+                    giveRefs(st, localRegion(r), 0, func.retRefs, false, pos, born)
+                }
+                exit(st, pos, "returns")
+            }
+            Terminator.Fail(message, _) -> {
+                operand(st, message, pos, born)
+                raise(st, blk.unwind, pos, &out)
+            }
+            Terminator.Trap(_, _) -> raise(st, blk.unwind, pos, &out)
+            // Lowering's claim that no path gets here; a path the proof
+            // cannot rule out (a `match` whose arms cover every variant)
+            // ends here.
+            Terminator.Unreachable -> {}
+        }
+        return out
+    }
+
+    // Execute a statement. False when the path ends in it.
+    fun stmt(st: State, s: Stmt, unwind: Int?, pos: Pos, born: Born, out: inout List<Next>): Bool {
+        // A vector holds numbers only: the proof follows it lane by lane.
+        let split = lanes(s)
+        if split != null {
+            for lane in split {
+                if not stmt(st, lane, unwind, pos, born, &out) {
+                    return false
+                }
+            }
+            return true
+        }
+        match s {
+            Stmt.Assign(dst, rv) -> {
+                let v = rvalue(st, rv, pos, born)
+                let at = resolve(st, dst, pos, born)
+                if at.r.obj {
+                    give(st, v, RcKind.Strong, true, pos)
+                    unhold(st, at.r, at.off, size(dst.ty))
+                }
+                write(st, at.r, at.off, dst.ty, v)
+            }
+            Stmt.Copy(dst, src) -> {
+                let from = resolve(st, src, pos, born)
+                let to = resolve(st, dst, pos, born)
+                var refs: List<RefSlot> = []
+                match src.ty {
+                    MTy.Agg(l) -> {
+                        refs = program.layouts[l].refs
+                    }
+                    else -> fail("checked by the contract")
+                }
+                materialize(st, from.r, from.off, refs, born)
+                if to.r.obj {
+                    if not from.r.obj {
+                        giveRefs(st, from.r, from.off, refs, true, pos, born)
+                    }
+                    unhold(st, to.r, to.off, size(dst.ty))
+                }
+                copyMem(st, to, from, size(src.ty))
+            }
+            Stmt.Call(dest, callee, args) -> {
+                var vals: List<Av> = []
+                for a in args {
+                    let v = operand(st, a, pos, born)
+                    let named = symOf(v)
+                    if named != null {
+                        useCheck(st, named, pos)
+                    }
+                    vals.add(v)
+                }
+                let through = placeOf(callee)
+                if through != null {
+                    operand(st, Operand.Copy(through), pos, born)
+                }
+                if touchesHeap(callee) {
+                    forgetHeap(st)
+                }
+                match callee {
+                    Callee.Func(id) -> callFunc(st, id, args, vals, dest, pos, born)
+                    Callee.Runtime(symbol) -> {
+                        let rt = runtimeNamed(symbol) ?? fail("MIR verifier: `$symbol` is not a runtime function")
+                        return callRuntime(st, rt, vals, dest, unwind, pos, born, &out)
+                    }
+                    Callee.Indirect(_) -> indirectResult(st, dest, pos, born)
+                    Callee.IndirectC(_) -> indirectResult(st, dest, pos, born)
+                    // C sees no counted reference: it gets and gives plain data.
+                    else -> {
+                        if dest != null {
+                            let none: List<RefSlot> = []
+                            result(st, dest, none, pos, born)
+                        }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    fun indirectResult(st: State, dest: Place?, pos: Pos, born: Born) {
+        if dest == null {
+            return
+        }
+        var refs: List<RefSlot> = []
+        match dest.ty {
+            MTy.Agg(l) -> {
+                refs = program.layouts[l].refs
+            }
+            else -> {
+                if not dest.deref and dest.offset == 0 {
+                    let kind = counted[dest.local]
+                    if kind != null {
+                        refs.add(RefSlot(0, kind))
+                    }
+                }
+            }
+        }
+        result(st, dest, refs, pos, born)
+    }
+
+    // Whether a call may change memory of blocks: Dovy code, and the
+    // runtime functions that run other fibers or write into blocks.
+    fun touchesHeap(callee: Callee): Bool {
+        match callee {
+            Callee.Runtime(symbol) -> {
+                let rt = runtimeNamed(symbol) ?? RuntimeFn.Print
+                return rt == RuntimeFn.FiberStart or rt == RuntimeFn.FiberWait or rt == RuntimeFn.FiberJoin or rt == RuntimeFn.Sleep or rt == RuntimeFn.MonitorEnter or rt == RuntimeFn.MonitorExit or rt == RuntimeFn.MonitorWait or rt == RuntimeFn.MonitorRewait or rt == RuntimeFn.MonitorEnterPair or rt == RuntimeFn.MonitorExitPair or rt == RuntimeFn.TaskFailure or rt == RuntimeFn.TaskDropFailure or rt == RuntimeFn.TaskCancel or rt == RuntimeFn.CheckCancelled or rt == RuntimeFn.Poll
+            }
+            else -> return true
+        }
+    }
+
+    // Forget what blocks held: the next read of a field is a new value.
+    // References the frame gave to blocks stay given.
+    fun forgetHeap(st: State) {
+        var blocks: List<Int> = []
+        for (key, _) in st.mem {
+            if key % 2 == 1 {
+                blocks.add(key / 2)
+            }
+        }
+        let nothing: List<Cell> = []
+        for b in blocks {
+            st.setRegion(objRegion(b), nothing)
+        }
+        for (_, i) in st.syms {
+            i.fresh = false
+        }
+    }
+
+    // A call's result written to `d`, owning `refs`.
+    fun result(st: State, d: Place, refs: List<RefSlot>, pos: Pos, born: Born) {
+        let at = resolve(st, d, pos, born)
+        clobber(st, at.r, at.off, size(d.ty))
+        if refs.count == 0 and not isAgg(d.ty) {
+            let s = newSym(st, Origin.Plain, born)
+            write(st, at.r, at.off, d.ty, Av.Sym(s))
+        }
+        makeOwned(st, at.r, at.off, refs, born)
+    }
+
+    fun byRefOf(callee: Function, local: Int): List<RefSlot>? {
+        for b in callee.byRef {
+            if b.local == local {
+                return b.slots
+            }
+        }
+        return null
+    }
+
+    fun callFunc(st: State, id: Int, args: List<Operand>, vals: List<Av>, dest: Place?, pos: Pos, born: Born) {
+        let callee = program.functions[id]
+        // An `inout` parameter, or `self` of a `mut fun` on a value: the
+        // callee may replace what the caller's storage holds.
+        let nothing: List<Cell> = []
+        var i = 0
+        while i < callee.params.count {
+            let refs = byRefOf(callee, callee.params[i])
+            if refs != null {
+                var whole: Region? = null
+                match vals[i] {
+                    Av.Ptr(r, off) -> {
+                        match args[i] {
+                            Operand.Addr(place) -> {
+                                materialize(st, r, off, refs, born)
+                                replaceOwned(st, r, off, refs, size(place.ty), pos, born)
+                            }
+                            else -> {
+                                if r.obj {
+                                    whole = r
+                                }
+                            }
+                        }
+                    }
+                    Av.Sym(s) -> {
+                        whole = objRegion(s)
+                    }
+                    else -> {}
+                }
+                let all = whole
+                if all != null {
+                    st.setRegion(all, nothing)
+                }
+            }
+            i += 1
+        }
+        if dest != null {
+            result(st, dest, callee.retRefs, pos, born)
+        } else if callee.retRefs.count > 0 {
+            refuse(pos, "drops the result of `${textOf(callee.name)}`, which owns references")
+        }
+    }
+
+    fun stringOut(st: State, v: Av, born: Born) {
+        match v {
+            Av.Ptr(r, off) -> {
+                clobber(st, r, off, size(MTy.Agg(STRING_LAYOUT)))
+                makeOwned(st, r, off, program.layouts[STRING_LAYOUT].refs, born)
+            }
+            else -> {}
+        }
+    }
+
+    fun callRuntime(st: State, rt: RuntimeFn, vals: List<Av>, dest: Place?, unwind: Int?, pos: Pos, born: Born, out: inout List<Next>): Bool {
+        if rt == RuntimeFn.Retain or rt == RuntimeFn.RetainStr or rt == RuntimeFn.RetainDyn {
+            retain(st, vals[0], false, pos)
+        } else if rt == RuntimeFn.Release or rt == RuntimeFn.ReleaseStr or rt == RuntimeFn.ReleaseDyn or rt == RuntimeFn.ReleaseInto or rt == RuntimeFn.ReleaseExact {
+            release(st, vals[0], false, pos)
+        } else if rt == RuntimeFn.CloseFailed or rt == RuntimeFn.CallbackFailed {
+            // Both take the reference of the failure of `close()`.
+            release(st, vals[0], false, pos)
+        } else if rt == RuntimeFn.OnceDone or rt == RuntimeFn.OnceFail or rt == RuntimeFn.Suppress {
+            // The runtime keeps the value's cell, or the failure.
+            release(st, vals[1], false, pos)
+        } else if rt == RuntimeFn.WeakRetain {
+            retain(st, vals[0], true, pos)
+        } else if rt == RuntimeFn.WeakRelease {
+            release(st, vals[0], true, pos)
+        } else if rt == RuntimeFn.Concat or rt == RuntimeFn.ConcatGrow or rt == RuntimeFn.Concat3 or rt == RuntimeFn.Concat4 or rt == RuntimeFn.FmtI64 or rt == RuntimeFn.FmtU64 or rt == RuntimeFn.FmtHex or rt == RuntimeFn.FmtF64 or rt == RuntimeFn.FmtF32 or rt == RuntimeFn.FmtF16 or rt == RuntimeFn.FmtBf16 or rt == RuntimeFn.FmtBool or rt == RuntimeFn.FmtChar {
+            stringOut(st, vals[0], born)
+        } else if rt == RuntimeFn.FmtI64In or rt == RuntimeFn.FmtU64In {
+            // Text in the caller's own memory: a string nothing owns.
+            match vals[0] {
+                Av.Ptr(r, off) -> clobber(st, r, off, size(MTy.Agg(STRING_LAYOUT)))
+                else -> {}
+            }
+        } else if rt == RuntimeFn.FailureText {
+            stringOut(st, vals[2], born)
+        } else if rt == RuntimeFn.FromC or rt == RuntimeFn.ArgAt or rt == RuntimeFn.Fs {
+            stringOut(st, vals[0], born)
+        } else if rt == RuntimeFn.ReadLine {
+            let d = dest ?? fail("`ReadLine` gives whether there was a line")
+            let at = resolve(st, d, pos, born)
+            let flag = newSym(st, Origin.Plain, born)
+            write(st, at.r, at.off, d.ty, Av.Sym(flag))
+            match vals[0] {
+                Av.Ptr(pr, poff) -> {
+                    clobber(st, pr, poff, size(MTy.Agg(STRING_LAYOUT)))
+                    var refs: List<RefSlot> = []
+                    for slot in program.layouts[STRING_LAYOUT].refs {
+                        refs.add(RefSlot(slot.offset, slot.kind))
+                    }
+                    makeOwned(st, pr, poff, refs, born)
+                    let got = get(st, pr, poff, MTy.Ptr)
+                    let s = if got != null then symOf(got) else null
+                    if s != null {
+                        let i = info(st, s)
+                        i.guard = [Guarded(Av.Sym(flag), Cond.NonZero)]
+                        let none: List<List<Guarded>> = []
+                        i.alts = none
+                    }
+                }
+                else -> {}
+            }
+            return true
+        } else if rt == RuntimeFn.ListReserve {
+            match vals[0] {
+                Av.Sym(b) -> clobber(st, objRegion(b), 0, program.ptrBytes)
+                Av.Ptr(r, off) -> {
+                    let one = [RefSlot(0, RcKind.Strong)]
+                    materialize(st, r, off, one, born)
+                    replaceOwned(st, r, off, one, program.ptrBytes, pos, born)
+                }
+                else -> refuse(pos, "makes a list unique without the address of its slot")
+            }
+        } else if rt == RuntimeFn.Alloc or rt == RuntimeFn.WeakLoad or rt == RuntimeFn.TaskFailure or rt == RuntimeFn.OnceFailure {
+            let d = dest ?? fail("the runtime function has a result")
+            let at = resolve(st, d, pos, born)
+            let s = newSym(st, if at.r.obj then Origin.Heap else Origin.Owned, born)
+            let i = info(st, s)
+            if not at.r.obj {
+                i.strong = 1
+            }
+            i.fresh = rt == RuntimeFn.Alloc
+            write(st, at.r, at.off, MTy.Ptr, Av.Sym(s))
+            return true
+        } else if rt == RuntimeFn.Rethrow {
+            give(st, vals[0], RcKind.Strong, false, pos)
+            if unwind != null {
+                let to = st.clone()
+                let exn = func.exn ?? fail("checked by the contract")
+                let s = symOf(vals[0])
+                if s != null {
+                    info(to, s).strong += 1
+                }
+                write(to, localRegion(exn), 0, MTy.Ptr, vals[0])
+                out.add(Next(unwind, to))
+            } else {
+                exit(st, pos, "a failure leaves the function")
+            }
+            return false
+        } else if rt == RuntimeFn.MonitorEnter {
+            let s = symOf(vals[0])
+            if s != null {
+                info(st, s).locks += 1
+            }
+        } else if rt == RuntimeFn.MonitorExit {
+            let s = symOf(vals[0])
+            if s != null {
+                let what = describe(st, s)
+                let i = info(st, s)
+                if i.locks == 0 and i.origin != Origin.Param and i.origin != Origin.Heap {
+                    refuse(pos, "gives back the lock of $what, which it does not hold")
+                }
+                i.locks = if i.locks > 1 then i.locks - 1 else 0
+            }
+        }
+        if dest != null {
+            let none: List<RefSlot> = []
+            result(st, dest, none, pos, born)
+        }
+        return true
+    }
+
+    fun plain(st: State, born: Born): Av = Av.Sym(newSym(st, Origin.Plain, born))
+
+    fun rvalue(st: State, rv: Rvalue, pos: Pos, born: Born): Av {
+        match rv {
+            Rvalue.Use(o) -> return operand(st, o, pos, born)
+            Rvalue.Bin(op, num, x, y, _) -> {
+                let a = operand(st, x, pos, born)
+                let b = operand(st, y, pos, born)
+                let int = isInt(num)
+                let ai = intOf(a)
+                let bi = intOf(b)
+                let equality = op == BinOp.Eq or op == BinOp.Ne
+                if int and equality and ai != null and bi != null {
+                    return Av.Int(if (ai == bi) == (op == BinOp.Eq) then 1 else 0)
+                }
+                if int and equality {
+                    let s = symOf(a)
+                    if s != null and bi != null {
+                        return Av.Cmp(s, bi, op == BinOp.Eq)
+                    }
+                    let t = symOf(b)
+                    if t != null and ai != null {
+                        return Av.Cmp(t, ai, op == BinOp.Eq)
+                    }
+                }
+                // Bitwise operations on known numbers, and the negation
+                // of a comparison (`x != null` flipped by `xor 1`, as
+                // `not` lowers): what a branch tests stays known.
+                if int and ai != null and bi != null {
+                    if op == BinOp.And {
+                        return Av.Int(ai & bi)
+                    }
+                    if op == BinOp.Or {
+                        return Av.Int(ai | bi)
+                    }
+                    if op == BinOp.Xor {
+                        return Av.Int(ai ^ bi)
+                    }
+                }
+                if int and op == BinOp.Xor {
+                    if (bi ?? 0) == 1 {
+                        match a {
+                            Av.Cmp(s, k, eq) -> return Av.Cmp(s, k, not eq)
+                            else -> {}
+                        }
+                    }
+                    if (ai ?? 0) == 1 {
+                        match b {
+                            Av.Cmp(s, k, eq) -> return Av.Cmp(s, k, not eq)
+                            else -> {}
+                        }
+                    }
+                }
+                // An address into a local stays one; an address into a
+                // block computed by arithmetic (a list's elements) is any
+                // address, so that a loop walking a block converges.
+                if op == BinOp.Add {
+                    if bi != null and bi >= 0 {
+                        match a {
+                            Av.Ptr(r, o) -> {
+                                if not r.obj {
+                                    return Av.Ptr(r, o + bi % 4294967296)
+                                }
+                            }
+                            else -> {}
+                        }
+                    }
+                    if ai != null and ai >= 0 {
+                        match b {
+                            Av.Ptr(r, o) -> {
+                                if not r.obj {
+                                    return Av.Ptr(r, o + ai % 4294967296)
+                                }
+                            }
+                            else -> {}
+                        }
+                    }
+                }
+                return plain(st, born)
+            }
+            Rvalue.Un(_, _, a, _) -> {
+                operand(st, a, pos, born)
+                return plain(st, born)
+            }
+            Rvalue.Splat(a) -> {
+                operand(st, a, pos, born)
+                return plain(st, born)
+            }
+            Rvalue.Fma(_, a, b, c) -> {
+                operand(st, a, pos, born)
+                operand(st, b, pos, born)
+                operand(st, c, pos, born)
+                return plain(st, born)
+            }
+            // An element of a block: any address, as for `Add` above.
+            Rvalue.Offset(a, b, _) -> {
+                operand(st, a, pos, born)
+                operand(st, b, pos, born)
+                return plain(st, born)
+            }
+            Rvalue.Cast(_, _, value, _) -> {
+                let v = operand(st, value, pos, born)
+                let x = intOf(v)
+                if x != null {
+                    return Av.Int(x)
+                }
+                return plain(st, born)
+            }
+        }
+    }
+
+    // ------------------------------------------------ canonical states
+
+    fun noteGuards(i: Info, into: inout Set<Int>) {
+        for g in i.guard {
+            let s = named(g.v)
+            if s != null {
+                into.add(s)
+            }
+        }
+        for alt in i.alts {
+            for g in alt {
+                let s = named(g.v)
+                if s != null {
+                    into.add(s)
+                }
+            }
+        }
+    }
+
+    fun keepSyms(st: State, keep: Set<Int>) {
+        var gone: List<Int> = []
+        for (s, _) in st.syms {
+            if not keep.contains(s) {
+                gone.add(s)
+            }
+        }
+        for s in gone {
+            st.syms.remove(s)
+        }
+    }
+
+    // Drop the symbols nothing refers to any more: no count, lock, fact,
+    // guard or memory entry. What they stood for can never be seen again.
+    fun forgetSyms(st: State) {
+        var keep: Set<Int> = Set()
+        for (key, cells) in st.mem {
+            if key % 2 == 1 {
+                keep.add(key / 2)
+            }
+            for c in cells {
+                let s = named(c.v)
+                if s != null {
+                    keep.add(s)
+                }
+            }
+        }
+        for (s, _) in st.facts {
+            keep.add(s)
+        }
+        for (s, i) in st.syms {
+            if i.strong != 0 or i.weakOwned != 0 or i.locks != 0 or i.held != 0 or i.heldWeak != 0 {
+                keep.add(s)
+            }
+            noteGuards(i, &keep)
+        }
+        keepSyms(st, keep)
+    }
+
+    // Forget what no longer matters: symbols nothing refers to, and what
+    // is known of blocks the locals do not point to directly. Knowing one
+    // level of the heap is enough for the proof (fields are read through a
+    // pointer held in a local), and it keeps a loop that builds a chain of
+    // objects from growing the state at each iteration.
+    fun gc(st: State) {
+        // An owned reference known not to exist (a null, a variant the
+        // value is not) is owed nothing.
+        for (s, i) in st.syms {
+            if (i.strong != 0 or i.weakOwned != 0) and void(st, s) {
+                i.strong = 0
+                i.weakOwned = 0
+            }
+        }
+        var roots: Set<Int> = Set()
+        var blocks: List<Int> = []
+        for (key, cells) in st.mem {
+            if key % 2 == 1 {
+                blocks.add(key / 2)
+                continue
+            }
+            for c in cells {
+                let s = named(c.v)
+                if s != null {
+                    roots.add(s)
+                }
+            }
+        }
+        for (s, i) in st.syms {
+            if i.strong != 0 or i.weakOwned != 0 or i.locks != 0 {
+                roots.add(s)
+            }
+        }
+        // Entries of the roots' blocks that hold other roots. What blocks
+        // hold besides references (numbers, a list's elements being
+        // sorted) never decides ownership, and would only split states.
+        for b in blocks {
+            let before = st.region(objRegion(b))
+            var kept: List<Cell> = []
+            if roots.contains(b) {
+                for c in before {
+                    let keep = match c.v {
+                        Av.Sym(s) -> roots.contains(s) or st.facts.containsKey(s)
+                        Av.Ptr(r, _) -> r.obj and roots.contains(r.id)
+                        // Tags and flags of values held in blocks.
+                        Av.Int(_) -> c.ty == MTy.I8 or c.ty == MTy.I16
+                        else -> false
+                    }
+                    if keep {
+                        kept.add(c)
+                    }
+                }
+            }
+            if kept.count != before.count {
+                st.setRegion(objRegion(b), kept)
+                // A new block whose fields were written and then forgotten
+                // here is no longer known to be unwritten: a later read of
+                // a field is whatever the heap holds, as after a call.
+                let i = st.syms[b]
+                if i != null {
+                    i.fresh = false
+                }
+            }
+        }
+        for (key, cells) in st.mem {
+            if key % 2 == 1 {
+                for c in cells {
+                    let s = symOf(c.v)
+                    if s != null {
+                        roots.add(s)
+                    }
+                }
+            }
+        }
+        var live = roots
+        for s in roots {
+            let i = st.syms[s]
+            if i != null {
+                noteGuards(i, &live)
+            }
+        }
+        keepSyms(st, live)
+        // Facts about computed values (the result of `<`) only split the
+        // states; those about tags, flags and pointers decide ownership.
+        var gone: List<Int> = []
+        for (s, f) in st.facts {
+            let i = st.syms[s]
+            let plain = i != null and i.origin == Origin.Plain
+            if not live.contains(s) or plain or (f.eq == null and f.ne.count == 0) {
+                gone.add(s)
+            }
+        }
+        for s in gone {
+            st.facts.remove(s)
+        }
+    }
+
+    fun nameOf(s: Int, names: inout Map<Int, Int>, order: inout List<Int>): Int {
+        let n = names[s]
+        if n != null {
+            return n
+        }
+        order.add(s)
+        names[s] = order.count - 1
+        return order.count - 1
+    }
+
+    fun renamed(v: Av, names: inout Map<Int, Int>, order: inout List<Int>): String = match v {
+        Av.Int(x) -> "i$x"
+        Av.Sym(s) -> "s${nameOf(s, &names, &order)}"
+        Av.Cmp(a, k, eq) -> "c${nameOf(a, &names, &order)},$k,$eq"
+        Av.Ptr(r, o) -> if r.obj then "o${nameOf(r.id, &names, &order)},$o" else "l${r.id},$o"
+    }
+
+    fun writeGuard(out: StringBuilder, guard: List<Guarded>, names: inout Map<Int, Int>, order: inout List<Int>) {
+        for g in guard {
+            out.append(renamed(g.v, &names, &order))
+            match g.test {
+                Cond.NonZero -> out.append("?")
+                Cond.In(ks) -> {
+                    for k in ks {
+                        out.append("=$k")
+                    }
+                }
+            }
+            out.append(",")
+        }
+    }
+
+    // The canonical form of a state, for finding states already explored:
+    // symbols are named in the order the locals, then the blocks, hold
+    // them, so two states that differ only in their numbers are one.
+    fun canon(st: State): String {
+        var names: Map<Int, Int> = [:]
+        var order: List<Int> = []
+        var out = StringBuilder()
+        var locals: List<Int> = []
+        for (key, _) in st.mem {
+            if key % 2 == 0 {
+                locals.add(key / 2)
+            }
+        }
+        locals.sort()
+        for l in locals {
+            for c in st.region(localRegion(l)) {
+                out.append("L$l,${c.off},${showTy(c.ty)}=")
+                out.append(renamed(c.v, &names, &order))
+                out.append(";")
+            }
+        }
+        // Blocks, in the order their symbols got their names.
+        var i = 0
+        while i < order.count {
+            let s = order[i]
+            for c in st.region(objRegion(s)) {
+                out.append("O$i,${c.off},${showTy(c.ty)}=")
+                out.append(renamed(c.v, &names, &order))
+                out.append(";")
+            }
+            let info = st.syms[s]
+            if info != null {
+                for g in info.guard {
+                    renamed(g.v, &names, &order)
+                }
+                for alt in info.alts {
+                    for g in alt {
+                        renamed(g.v, &names, &order)
+                    }
+                }
+            }
+            i += 1
+        }
+        // Symbols that only counts keep alive.
+        for s in st.symbols() {
+            if not names.containsKey(s) {
+                nameOf(s, &names, &order)
+            }
+        }
+        out.append("|")
+        let count = order.count
+        i = 0
+        while i < count {
+            let found = st.syms[order[i]]
+            // Where a symbol was made only names it in messages.
+            let info = found ?? newInfo(Origin.Plain, 0, 0)
+            out.append("${info.origin.name},${info.strong},${info.weakOwned},${info.held},${info.heldWeak},${info.stored},${info.dropped},${info.detached},${info.fresh},${info.counted},${info.locks}[")
+            writeGuard(out, info.guard, &names, &order)
+            for alt in info.alts {
+                out.append("/")
+                writeGuard(out, alt, &names, &order)
+            }
+            out.append("];")
+            i += 1
+        }
+        out.append("|")
+        var facts: List<Int> = []
+        var byName: Map<Int, Int> = [:]
+        for (s, _) in st.facts {
+            let n = names[s]
+            if n != null {
+                facts.add(n)
+                byName[n] = s
+            }
+        }
+        facts.sort()
+        for n in facts {
+            let f = st.facts[byName[n] ?? 0] ?? fail("a fact")
+            out.append("$n:")
+            let eq = f.eq
+            if eq != null {
+                out.append("$eq")
+            }
+            for k in f.ne {
+                out.append("!$k")
+            }
+            out.append(";")
+        }
+        return out.build()
+    }
+}
+
+// Prove the ownership of one function, which the contract check found
+// well formed: its errors and its states go to `report`.
+pub fun proveFunction(program: Program, func: Function, pass: String, report: Report) {
+    let prover = Prover(program, func, pass)
+    prover.prepare()
+    let done = catchFailure { prover.run() }
+    report.states += prover.explored
+    let error = prover.error
+    if error != null {
+        report.errors.add(error)
+        return
+    }
+    match done {
+        Ok(complete) -> {
+            if not complete {
+                report.incomplete.add(Incomplete(textOf(func.name), prover.explored))
+            }
+        }
+        Err(e) -> fail("the MIR verifier failed on `${textOf(func.name)}`: ${e.message}")
+    }
+}

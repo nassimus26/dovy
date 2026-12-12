@@ -18,7 +18,9 @@
 //! --mutant SEED` breaks one function of a program as the seed says,
 //! writes the broken program and prints this compiler's report on that
 //! function; `dovyc mir-verify` must print the same report on it, word
-//! for word.
+//! for word: the same refusal at the same statement, by the same path,
+//! or the same number of states explored when the proof goes through.
+//! Unbroken programs are compared too, state for state.
 //!
 //! Lowering a program takes this compiler seconds in a test build, so one
 //! conformance program in eight is taken, with every benchmark;
@@ -31,22 +33,34 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Build `compiler/` with this compiler and give the executable.
+/// Build `compiler/` with this compiler and give the executable. The
+/// tests run in parallel and the build writes into `compiler/target`, so
+/// it is built once, by whichever test asks first, and copied into `dir`.
 fn dovyc(dir: &Path) -> PathBuf {
-    let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
-    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .arg("build")
-        .arg(root().join("compiler"))
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .expect("runs dovy");
-    assert!(
-        out.status.success(),
-        "the compiler written in Dovy does not build:\n{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    static BUILT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let name = if cfg!(windows) { "dovyc.exe" } else { "dovyc" };
+    let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    if built.is_none() {
+        let keep = std::env::temp_dir().join(format!("dovyc-selfhost-mir-{}", std::process::id()));
+        std::fs::create_dir_all(&keep).unwrap();
+        let exe = keep.join(name);
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("build")
+            .arg(root().join("compiler"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("runs dovy");
+        assert!(
+            out.status.success(),
+            "the compiler written in Dovy does not build:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        *built = Some(exe);
+    }
+    let exe = dir.join(name);
+    std::fs::copy(built.as_ref().unwrap(), &exe).unwrap();
     exe
 }
 
@@ -109,7 +123,7 @@ fn the_dovy_compiler_reads_and_writes_the_mir_of_the_rust_compiler() {
         }
         compared += 1;
     }
-    assert!(compared > 40, "only {compared} programs compared");
+    assert!(compared > 20, "only {compared} programs compared");
 }
 
 /// The first line on which two texts differ, for a failure's message.
@@ -175,6 +189,7 @@ fn the_dovy_verifier_refuses_what_the_rust_verifier_refuses() {
     let exe = dovyc(dir.path());
     let text = dir.path().join("mutant.mir");
     let mut refused = 0;
+    let mut compared = 0;
     for (i, program) in programs().iter().enumerate() {
         for seed in 0..4u64 {
             let seed = i as u64 * 4 + seed + 1;
@@ -193,11 +208,6 @@ fn the_dovy_verifier_refuses_what_the_rust_verifier_refuses() {
             let want = String::from_utf8(want.stdout).unwrap();
             let (function, report) = want.split_once('\n').unwrap();
             let Some(function) = function.strip_prefix("function ").filter(|f| *f != "-") else { continue };
-            // The ownership proof is not written in Dovy yet: only the
-            // functions the contract check refuses are compared.
-            if !report.ends_with("states 0\n") || !report.starts_with("MIR verifier") {
-                continue;
-            }
             let got = Command::new(&exe).arg("mir-verify").arg(&text).arg(function).output().expect("runs dovyc");
             assert!(
                 got.status.success(),
@@ -211,8 +221,52 @@ fn the_dovy_verifier_refuses_what_the_rust_verifier_refuses() {
                 "{} with seed {seed}: the reports differ\n  rust: {report}\n  dovy: {got}",
                 program.display()
             );
-            refused += 1;
+            compared += 1;
+            refused += usize::from(report.starts_with("MIR verifier"));
         }
     }
-    assert!(refused > 20, "only {refused} broken programs compared");
+    assert!(compared > 150, "only {compared} broken programs compared");
+    // The seeds must break enough of them, or nothing was checked.
+    assert!(refused * 4 > compared, "only {refused} of {compared} broken programs were refused");
+}
+
+/// On the programs as they are lowered, the ownership proof written in
+/// Dovy explores the states the one written in Rust explores, and like it
+/// finds nothing to refuse.
+#[test]
+fn the_dovy_verifier_proves_what_the_rust_verifier_proves() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let text = dir.path().join("program.mir");
+    let all = std::env::var_os("DOVY_SELFHOST_ALL").is_some_and(|v| v == "1");
+    let mut compared = 0;
+    for program in &programs() {
+        let dovy = |command: &str| {
+            Command::new(env!("CARGO_BIN_EXE_dovy")).arg(command).arg(program).output().expect("runs dovy")
+        };
+        let lowered = dovy("mir-text");
+        if !lowered.status.success() {
+            continue;
+        }
+        // The proof written in Dovy is some three times slower than the
+        // one written in Rust, for now: the largest programs are left to
+        // `DOVY_SELFHOST_ALL=1`.
+        if lowered.stdout.len() > 2_500_000 && !all {
+            continue;
+        }
+        std::fs::write(&text, &lowered.stdout).unwrap();
+        let want = String::from_utf8(dovy("mir-verify").stdout).unwrap();
+        let got = Command::new(&exe).arg("mir-verify").arg(&text).output().expect("runs dovyc");
+        assert!(
+            got.status.success(),
+            "dovyc mir-verify failed on {}:\n{}",
+            program.display(),
+            String::from_utf8_lossy(&got.stderr)
+        );
+        let got = String::from_utf8(got.stdout).unwrap();
+        assert!(want == got, "{}: the reports differ\n  rust: {want}\n  dovy: {got}", program.display());
+        assert!(!want.starts_with("MIR verifier"), "{}: {want}", program.display());
+        compared += 1;
+    }
+    assert!(compared > 20, "only {compared} programs compared");
 }

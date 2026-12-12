@@ -629,6 +629,7 @@ pub fun verifyFunction(program: Program, func: Function, pass: String, report: R
         // The proof assumes a well-formed function.
         return
     }
+    proveFunction(program, func, pass, report)
 }
 
 // Verify every function of a program.
