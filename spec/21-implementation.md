@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-The compiler is written in Rust today and is rewritten in Dovy in Phase 4 of the [roadmap](roadmap.md), keeping the architecture of this chapter: the Dovy-written compiler is in `compiler/`, is built by the Rust one until it builds itself, and each of its stages must give the output of the same stage of the Rust compiler (the `selfhost` test compares their syntax trees). It is built with three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is **Locked** as well. Why three, and what each must do, is in [21.8](#218-three-backends-one-behaviour).
+The compiler is written in Rust today and is rewritten in Dovy in Phase 3 of the [roadmap](roadmap.md), keeping the architecture of this chapter: the Dovy-written compiler is in `compiler/`, is built by the Rust one until it builds itself, and each of its stages must give the output of the same stage of the Rust compiler (the `selfhost` test compares their syntax trees). It is built with three code generators fed by one MIR: Cranelift for dev builds, the REPL and the JIT of hot reload; LLVM for release builds, WebAssembly and every other target Cranelift lacks; and MLIR for tensor graphs and GPU kernels. *(Locked)* The rest is **Locked** as well. Why three, and what each must do, is in [21.8](#218-three-backends-one-behaviour).
 
 ## 21.1 Pipeline
 

@@ -27,7 +27,7 @@ The repository is split into modules: `core` (the crates and `std/`) and the Dov
 
 The compiler covers primitives, strings with interpolation, functions (default and named arguments, inferred result types for expression bodies), `const`, values, classes, properties, `init` blocks, static functions, `if`, `while`, `for` over integer ranges, and the checks of chapter 2 (overflow, division by zero, lossy conversions). Anything else is reported as not compiled yet, at its exact location, rather than miscompiled.
 
-The checker is written as plain functions over the package; they become cached queries (salsa) when the language server needs incremental re-checking in Phase 3, without changing their shape.
+The checker is written as plain functions over the package; they become cached queries (salsa) when the language server needs incremental re-checking in Phase 4, without changing their shape.
 
 Calling convention between Dovy functions: scalars are machine values; a value or string argument is passed as the address of the caller's copy, which the callee copies on entry; a value or string result is written through a hidden first parameter; `self` of a `mut fun` is the address of the caller's variable. A class instance is a pointer to a 16-byte header (reference count, type descriptor) followed by its fields. Nothing is freed until reference counting arrives (roadmap Phase 1, step 4).
 
