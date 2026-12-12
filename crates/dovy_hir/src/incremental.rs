@@ -293,10 +293,12 @@ impl Session {
         };
         let (mut hir, mut diags, mut incr) = crate::check_parses(&all, &layout, tys, incr);
         let funcs = declared(&hir);
-        if stats.signatures_changed > 0 && funcs != self.funcs {
+        if !remap && !stats.items_changed && funcs != self.funcs {
             // The declarations did not keep their ids after all, so the
             // bodies kept were read under the wrong ids: check from
-            // scratch.
+            // scratch. Items the check writes itself move ids too: the
+            // derivatives of `@Differentiable` functions come and go as
+            // the bodies they are written from parse or not.
             stats.signatures_changed = 0;
             stats.items_changed = true;
             let fresh = Incr { enabled: true, ..Incr::default() };
