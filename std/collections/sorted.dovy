@@ -609,7 +609,13 @@ pub value SortedMap<K, V>(
     low: KeyBound<K>? = null,
     high: KeyBound<K>? = null,
     reversed: Bool = false,
-) : MutableSortedKeyed<K, V> {
+) : MutableSortedKeyed<K, V>, Buildable<(K, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
+
     /// A map ordered by `key` of each key.
     pub static fun by<P>(key: (K) -> P): SortedMap<K, V> =
         SortedMap(order = { a, b -> __compare(key(a), key(b)) })
@@ -949,7 +955,13 @@ pub value SortedMap<K, V>(
 }
 
 /// A set kept in order, by the element type's `Ord` or by `order`.
-pub value SortedSet<T>(map: SortedMap<T, Bool> = SortedMap()) : MutableSortedDistinct<T> {
+pub value SortedSet<T>(map: SortedMap<T, Bool> = SortedMap()) : MutableSortedDistinct<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        _ = add(element)
+    }
+
     /// A set ordered by `key` of each element.
     pub static fun by<P>(key: (T) -> P): SortedSet<T> = SortedSet(SortedMap<T, Bool>.by(key))
 
@@ -1058,7 +1070,13 @@ pub value SortedSet<T>(map: SortedMap<T, Bool> = SortedMap()) : MutableSortedDis
 }
 
 /// A multiset kept in order: each distinct element with its count.
-pub value SortedMultiSet<T>(counts: SortedMap<T, Int> = SortedMap(), total: Int = 0) {
+pub value SortedMultiSet<T>(counts: SortedMap<T, Int> = SortedMap(), total: Int = 0) : MutableCollection<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        _ = add(element)
+    }
+
     /// Ordered by the key `key` gives each element.
     pub static fun by<P>(key: (T) -> P): SortedMultiSet<T> = SortedMultiSet(SortedMap<T, Int>.by(key))
 
@@ -1071,8 +1089,9 @@ pub value SortedMultiSet<T>(counts: SortedMap<T, Int> = SortedMap(), total: Int 
         return s
     }
 
-    /// The number of elements, each counted as many times as it is there.
-    pub get size: Int = total
+    /// The number of elements, each counted as many times as it is there,
+    /// in O(1): `MultiSet.of(["a", "a"]).count` is 2.
+    pub get count: Int = total
 
     /// The number of distinct elements.
     pub get distinctCount: Int = counts.count
@@ -1081,7 +1100,7 @@ pub value SortedMultiSet<T>(counts: SortedMap<T, Int> = SortedMap(), total: Int 
     pub get isEmpty: Bool = total == 0
 
     /// How many times `element` is there; 0 when absent.
-    pub fun count(element: T): Int = counts[element] ?? 0
+    pub fun countOf(element: T): Int = counts[element] ?? 0
 
     /// Whether the element is in the collection.
     pub fun contains(element: T): Bool = counts.containsKey(element)
@@ -1155,15 +1174,22 @@ pub value SortedMultiSet<T>(counts: SortedMap<T, Int> = SortedMap(), total: Int 
         return out
     }
 
-    /// `for (x, n) in multiset` goes over each distinct element, in order.
-    pub fun iterator(): ListCursor<(T, Int)> = ListCursor(counts.entries, 0)
+    /// `for x in multiset` goes over each element as many times as it is
+    /// there, in order; `entries` gives each distinct element with its count.
+    pub fun iterator(): CountedCursor<T> = CountedCursor(counts.entries, 0, 0)
 
     /// `[a: 2, b: 1]`.
     pub fun show(): String = counts.show()
 }
 
 /// A multimap kept in key order: several values for each key.
-pub value SortedMultiMap<K, V>(map: SortedMap<K, List<V>> = SortedMap(), total: Int = 0) : MutableCollection<(K, V)> {
+pub value SortedMultiMap<K, V>(map: SortedMap<K, List<V>> = SortedMap(), total: Int = 0) : MutableCollection<(K, V)>, Buildable<(K, V)> {
+    /// Adds `element` as `put` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, V)) {
+        put(element.0, element.1)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: SortedMultiMap<String, Int> = ["a": 1]`.
     pub static fun of(entries: List<(K, V)>): SortedMultiMap<K, V> {
         var out = SortedMultiMap<K, V>()

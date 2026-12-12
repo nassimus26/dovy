@@ -21,6 +21,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("collections", "collections/caches.dovy", include_str!("../../../std/collections/caches.dovy")),
     ("collections", "collections/deque.dovy", include_str!("../../../std/collections/deque.dovy")),
     ("collections", "collections/keys.dovy", include_str!("../../../std/collections/keys.dovy")),
+    ("collections", "collections/linked.dovy", include_str!("../../../std/collections/linked.dovy")),
     ("collections", "collections/multi.dovy", include_str!("../../../std/collections/multi.dovy")),
     ("collections", "collections/persistent.dovy", include_str!("../../../std/collections/persistent.dovy")),
     ("collections", "collections/priority.dovy", include_str!("../../../std/collections/priority.dovy")),

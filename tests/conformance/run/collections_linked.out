@@ -1,0 +1,15 @@
+[a, b, c, d, e] 5 a e
+c a c null
+c
+[a, b, d, e] false true
+refused: the link no longer points into this list: its element was removed
+false f [a, b, d, e, f]
+[D, b, e, f, a] D [a, f, e, b, D]
+[D, b, e, f, a] | [b, e, f]
+Dbefa D true e
+true false null null
+[x]
+[0, 1, 2, 3, 9]
+[5, 6]
+[a, d, b] [a, d, b]
+6666 3334 9999

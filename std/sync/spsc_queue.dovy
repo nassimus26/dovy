@@ -6,7 +6,13 @@ import collections.{ListCursor}
 /// A bounded queue for one producer and one consumer: a ring with the
 /// consumer's position and the producer's, each written by its own side
 /// only, so `push` and `pop` are wait-free.
-pub shared class SpscQueue<T>(capacity: Int) : Closeable, Queue<T> {
+pub shared class SpscQueue<T>(capacity: Int) : Closeable, Queue<T>, Buildable<T> {
+    /// Adds `element` as `push` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: T) {
+        require(push(element), "a full or closed queue refused an element")
+    }
+
     // The pop position, the push position, then a word per slot.
     let words: List<Int> = zeroWords(2 + capacity)
 

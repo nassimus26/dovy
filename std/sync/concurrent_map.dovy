@@ -146,7 +146,13 @@ internal fun makeBins<K: Hash, V>(): List<MapBin<K, V>> {
 /// each a persistent map that a word refers to: reads load the word and
 /// take no lock; a write takes only its bin's lock, for the few steps of
 /// building the bin's next map and publishing it.
-pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V> {
+pub shared class ConcurrentMap<K: Hash, V>() : ConcurrentKeyed<K, V>, Buildable<(K, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: ConcurrentMap<String, Int> = ["a": 1]`.
     pub static fun of(entries: List<(K, V)>): ConcurrentMap<K, V> {
         let out = ConcurrentMap<K, V>()

@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The prefix views of `Trie` (chapter 28.3): `withPrefix` shares the
+// trie's storage and is made in O(1), counts through the subtree counts,
+// narrows when taken of itself, refuses keys outside its prefix, and is a
+// value of its own on both sides of a change.
+
+import collections.Trie
+
+fun main() {
+    var t = Trie<Int>()
+    let keys = ["tea", "ten", "team", "to", "inn", "in", "té", "tea"]
+    for i in 0..<keys.count {
+        t[keys[i]] = i
+    }
+    let te = t.withPrefix("te")
+    print("$te ${te.count} ${te.keyPrefix} ${te["ten"]} ${te["to"]} ${te.containsKey("inn")}")
+
+    // A prefix that ends inside an edge, one that matches nothing, and
+    // narrowing a view.
+    print(
+        "${t.withPrefix("tea")} ${t.withPrefix("te").withPrefix("tea").count} ${t.withPrefix("zz").count}",
+    )
+    print("${te.withPrefix("t").keyPrefix} ${te.withPrefix("in").count}")
+    print(t.withPrefix("t").longestPrefixOf("teamwork"))
+    print(t.withPrefix("tea").longestPrefixOf("tenth"))
+
+    // Changing the trie leaves the view as it was, and the other way.
+    var view = t.withPrefix("te")
+    t["tease"] = 9
+    _ = t.remove("ten")
+    print("$view | ${t.withPrefix("te")}")
+    view["tent"] = 10
+    print("${view.remove("team")} $view ${view.count} | ${t["tent"]} ${t["team"]}")
+    let outside = catchFailure { view["toe"] = 1 }
+    match outside {
+        Ok(_)  -> print("put outside the view")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    print("${view.remove("to")} ${view.count}")
+
+    // Counts stay right through splits, merges and removals.
+    var c = Trie<Int>()
+    for i in 0..<200 {
+        c["k${i}"] = i
+    }
+    for i in 0..<200 {
+        if i % 2 == 0 {
+            _ = c.remove("k${i}")
+        }
+    }
+    print("${c.count} ${c.withPrefix("k1").count} ${c.withPrefix("k19").count} ${c.withPrefix("k1").entries.count}")
+    c.clear()
+    print("${c.count} ${c.withPrefix("k").count} ${c}")
+}

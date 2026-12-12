@@ -5,7 +5,13 @@ import collections.{ListCursor}
 
 /// A set that many fibers read without waiting; writers take turns and
 /// replace it whole, as `CopyOnWriteList` does.
-pub shared class CopyOnWriteSet<T: Hash>() : Closeable, MutableDistinct<T> {
+pub shared class CopyOnWriteSet<T: Hash>() : Closeable, MutableDistinct<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: T) {
+        _ = add(element)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: CopyOnWriteSet<Int> = [1, 2]`.
     pub static fun of(elements: List<T>): CopyOnWriteSet<T> {
         let out = CopyOnWriteSet<T>()

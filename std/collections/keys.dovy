@@ -13,7 +13,13 @@ pub value EnumMap<E, V>(
     slots: List<Int> = [],
     ks: List<E> = [],
     vs: List<V> = [],
-) : MutableKeyed<E, V> {
+) : MutableKeyed<E, V>, Buildable<(E, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (E, V)) {
+        set(element.0, element.1)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: EnumMap<Color, Int> = [Color.Red: 1]`.
     pub static fun of(entries: List<(E, V)>): EnumMap<E, V> {
         var out = EnumMap<E, V>()
@@ -158,7 +164,13 @@ pub value EnumMap<E, V>(
 
 /// A set of the variants of an enum: one bit each, in 64-bit words.
 /// Iteration is in variant order.
-pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) : MutableDistinct<E> {
+pub value EnumSet<E>(words: List<u64> = [], variants: List<E?> = []) : MutableDistinct<E>, Buildable<E> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: E) {
+        _ = add(element)
+    }
+
     /// A set of the variants of `list`: `EnumSet.of(Color.all)` has every
     /// variant.
     pub static fun of(list: List<E>): EnumSet<E> {
@@ -304,7 +316,13 @@ fun variantOf<E>(e: E): Int {
 /// same key only when they are the same instance (`===`), whatever their
 /// `==` says. The map holds its keys, so an instance stays alive while it
 /// is a key and its address names it. Iteration is in insertion order.
-pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) : MutableKeyed<K, V> {
+pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) : MutableKeyed<K, V>, Buildable<(K, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: IdentityMap<Node, Int> = [a: 1]`.
     pub static fun of(entries: List<(K, V)>): IdentityMap<K, V> {
         var out = IdentityMap<K, V>()
@@ -380,7 +398,13 @@ pub value IdentityMap<K, V>(map: Map<Int, (K, V)> = Map()) : MutableKeyed<K, V> 
 }
 
 /// A set of class instances by identity (`===`), in insertion order.
-pub value IdentitySet<T>(map: IdentityMap<T, Bool> = IdentityMap()) : MutableDistinct<T> {
+pub value IdentitySet<T>(map: IdentityMap<T, Bool> = IdentityMap()) : MutableDistinct<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        _ = add(element)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: IdentitySet<Node> = [a, b]`.
     pub static fun of(elements: List<T>): IdentitySet<T> {
         var out = IdentitySet<T>()
@@ -442,7 +466,13 @@ class WeakEntry<K, V>(internal let value: V) {
 /// entries, so a put costs O(1) amortized; `count` and the
 /// views check each entry. Keys that are not class instances are held as
 /// `IdentityMap` holds them.
-pub value WeakMap<K, V>(map: Map<Int, WeakEntry<K, V>> = Map(), puts: Int = 0) : MutableKeyed<K, V> {
+pub value WeakMap<K, V>(map: Map<Int, WeakEntry<K, V>> = Map(), puts: Int = 0) : MutableKeyed<K, V>, Buildable<(K, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
+
     /// The live entries.
     pub get count: Int = map.values.countWhere { it.key != null }
 
