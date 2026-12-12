@@ -10,7 +10,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 1.2 Comments | none |
 | 1.3 Identifiers | none |
 | 1.4 Keywords | none |
-| 1.5 Literals | none |
+| 1.5 Literals | run/collection_literals.dovy |
 | 1.6 Operators and punctuation | none |
 | 1.7 Statement termination | none |
 | 2.1 Overview | none |
@@ -41,7 +41,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy |
 | 4.1 Fields | none |
 | 4.2 Construction | run/inheritance.dovy |
-| 4.3 Methods | none |
+| 4.3 Methods | run/element_lists.dovy, errors/element_lists.dovy |
 | 4.4 Properties | none |
 | 4.5 Static members | none |
 | 4.6 Nested types | none |
@@ -49,7 +49,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 4.8 Generated members | run/data.dovy, run/maps.dovy, run/recursive_eq.dovy, errors/data.dovy, errors/derive.dovy |
 | 4.9 Operators on your own types | run/extend_traits.dovy, errors/extend_blocks.dovy |
 | 5.1 The model in one table | none |
-| 5.2 Traits | none |
+| 5.2 Traits | run/trait_object_supertrait.dovy, errors/collection_traits.dovy |
 | 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | none |
@@ -83,10 +83,10 @@ with no program is a gap of the suite (chapter 25.10).
 | 8.3 Loops | run/tuples.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |
-| 8.6 Sequences and `yield` | none |
+| 8.6 Sequences and `yield` | run/seq.dovy |
 | 9.1 Three kinds of "it did not work" | none |
 | 9.2 Null operators *(Locked)* | none |
-| 9.3 `Result` | none |
+| 9.3 `Result` | run/par_errors.dovy |
 | 9.4 Postfix `?` | none |
 | 9.5 Error types | none |
 | 9.6 Bugs: `fail`, `require`, `assert` | run/catch_failure.dovy, run/chained_try_cleanup.dovy |
@@ -94,8 +94,8 @@ with no program is a gap of the suite (chapter 25.10).
 | 9.8 Migration mapping for exceptions | none |
 | 10.1 Summary | none |
 | 10.2 Layout | none |
-| 10.3 Copies | none |
-| 10.4 Optimized reference counting | run/counting.dovy, run/pool.dovy |
+| 10.3 Copies | run/field_assign_values.dovy |
+| 10.4 Optimized reference counting | run/chars_cursor.dovy, run/counting.dovy, run/element_kept.dovy, run/element_lent.dovy, run/loop_variable_lent.dovy, run/pool.dovy, run/return_moves.dovy, run/self_returning.dovy, run/short_texts.dovy, run/solo_counts.dovy, run/sort_strings.dovy |
 | 10.5 Cycles | run/c_structs.dovy, errors/c_structs.dovy |
 | 10.6 Lifetime of resources | none |
 | 10.7 Safety guarantees | none |
@@ -106,11 +106,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 10.12 Owners, the cycle collector and destruction | run/close_failure.dovy, run/destruction.dovy, run/dying_retain.dovy, errors/use.dovy |
 | 10.13 Objects and other machines | none |
 | 11.1 Fibers | run/preemption.dovy, run/read_line.dovy, run/threads.dovy |
-| 11.2 `async` and `await` | none |
-| 11.3 Structured concurrency | run/scopes.dovy, errors/tasks.dovy |
+| 11.2 `async` and `await` | run/par_map_race.dovy |
+| 11.3 Structured concurrency | run/par_errors.dovy, run/scopes.dovy, errors/tasks.dovy |
 | 11.4 Cancellation and timeouts | run/cancellation.dovy |
 | 11.5 What may cross fibers | run/http_server.dovy |
-| 11.6 `shared class` | run/channels.dovy, run/locked.dovy, errors/locks.dovy |
+| 11.6 `shared class` | run/channels.dovy, run/locked.dovy, errors/locks.dovy, errors/locks_function_values.dovy |
 | 11.7 Channels | run/channels.dovy, run/select.dovy |
 | 11.8 Classic shared-memory concurrency | run/deadlock.dovy |
 | 11.9 Context values | run/scopes.dovy |
@@ -132,20 +132,20 @@ with no program is a gap of the suite (chapter 25.10).
 | 13.1 Using annotations | none |
 | 13.2 Built-in annotations | none |
 | 13.3 Declaring an annotation | none |
-| 13.4 Compile-time evaluation | run/comptime.dovy, errors/comptime.dovy |
+| 13.4 Compile-time evaluation | run/comptime.dovy, run/inject_conditions.dovy, errors/comptime.dovy |
 | 13.5 Reflection | run/reflection.dovy, run/reflection_construct.dovy, errors/reflection.dovy, errors/reflection_construct.dovy |
 | 13.6 Annotations that act | run/wrapping.dovy, run/wrapping_methods.dovy, errors/wrapping.dovy |
 | 13.7 `@Derive` | none |
 | 13.8 Migration mapping | none |
 | 14.1 Goals | none |
-| 14.2 Operator overloading | none |
+| 14.2 Operator overloading | run/matmul_operator.dovy |
 | 14.3 Indexing and slicing | none |
 | 14.4 Numeric types | run/bigint_number_theory.dovy, run/sqrt.dovy |
 | 14.5 Fast loops | run/int_sum_blocks.dovy, run/list_in_place.dovy |
 | 14.6 Using NumPy and PyTorch | none |
-| 14.7 Native tensors | none |
+| 14.7 Native tensors | run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/tensor.dovy, run/tensor_npy.dovy |
 | 14.8 Shapes in types *(research)* | none |
-| 14.9 GPU kernels and automatic differentiation | none |
+| 14.9 GPU kernels and automatic differentiation | run/ml_conv_attention.dovy, run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/ml_norm.dovy, run/ml_tasks.dovy, run/ml_transformer.dovy |
 | 15.1 Overview | none |
 | 15.2 C | run/c_callbacks.dovy, run/c_calls.dovy, run/c_enums.dovy, run/c_import.dovy, run/c_inline.dovy, run/c_structs.dovy, run/c_variadic.dovy, errors/c_callbacks.dovy, errors/c_calls.dovy, errors/c_import.dovy, errors/c_variadic.dovy |
 | 15.3 Python | none |
@@ -158,9 +158,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.1 The promise | none |
 | 16.2 Pipeline | none |
 | 16.3 Analyses | none |
-| 16.4 Compatibility libraries | none |
+| 16.4 Compatibility libraries | run/compat_py.dovy, run/compat_py_objects.dovy |
 | 16.5 Construct mapping | none |
-| 16.6 Libraries and frameworks | none |
+| 16.6 Libraries and frameworks | run/ml_torch_names.dovy |
 | 16.7 The report | none |
 | 16.8 Source maps | none |
 | 16.9 Expected gains, to be proven in Phase 7 | none |
@@ -169,15 +169,15 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.12 The porting kit | none |
 | 16.13 What Dovy maintains | none |
 | 17.1 Principles | none |
-| 17.2 Modules | run/fs_files.dovy, run/fs_open_files.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy |
+| 17.2 Modules | run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/sort_radix.dovy |
-| 17.4 Strings | run/regex.dovy, run/regex_runtime_pattern.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
-| 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
+| 17.4 Strings | run/chars_cursor.dovy, run/format_integers.dovy, run/regex.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
+| 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
 | 17.8 What is written in Dovy, and what is bound | run/crypto.dovy, run/https.dovy, run/quic.dovy, run/quic_keys.dovy, run/tls.dovy |
 | 17.9 Stability | none |
-| 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/fs_open_files.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
+| 17.10 Files, bytes and memory for systems software | run/bytes.dovy, run/bytes_views.dovy, run/collections_weak_cache.dovy, run/fs_open_files.dovy, run/fs_walk.dovy, run/memory_budget.dovy |
 | 17.11 Reading what is not trusted | run/crypto_algorithms.dovy, run/der.dovy, run/keystore.dovy, run/net_dns.dovy, run/net_dns_encrypted.dovy, run/net_dnssec.dovy, run/tls_observe.dovy, run/x509_describe.dovy |
 | 18.1 The `dovy` command | none |
 | 18.2 Diagnostics | none |
@@ -186,7 +186,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 18.5 Editor support | none |
 | 18.6 Documentation | none |
 | 18.7 REPL and scripts | none |
-| 18.8 Code from schemas | none |
+| 18.8 Code from schemas | run/openapi_import.dovy |
 | 18.9 Profiling | none |
 | 18.10 Build cache | none |
 | 18.11 Supply-chain safety | none |
@@ -199,7 +199,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 19.6 Fixtures, setup and cleanup | none |
 | 19.7 Mocks, stubs, spies and fakes | run/test_clock.dovy |
 | 19.8 Property tests and fuzzing | none |
-| 19.9 Concurrency in tests | none |
+| 19.9 Concurrency in tests | run/cluster_deterministic.dovy, run/deterministic_simulation.dovy, run/fs_simulated_disk.dovy |
 | 19.10 Snapshot tests | none |
 | 19.11 Benchmarks | none |
 | 19.12 Running tests | none |
@@ -243,11 +243,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 23.9 Libraries, dynamic linking and plugins | none |
 | 23.10 Clusters | none |
 | 24.1 Validation | run/validation.dovy, errors/validation.dovy |
-| 24.2 Serialization | run/csv.dovy, run/json.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy |
+| 24.2 Serialization | run/csv.dovy, run/json.dovy, run/json_patch.dovy, run/patch_routes.dovy, run/toml.dovy, run/xml.dovy, run/yaml.dovy |
 | 24.3 Configuration | run/config.dovy |
-| 24.4 Dependency injection | run/inject.dovy, run/inject_profiles.dovy, errors/inject.dovy, errors/inject_profiles.dovy |
-| 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/http_clients.dovy, run/openapi.dovy, run/openapi_import.dovy, run/proto_messages.dovy, run/grpc_unary.dovy, run/graphql.dovy, errors/controllers.dovy |
-| 24.6 Databases | run/object_mapping.dovy, run/paging.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, errors/object_mapping.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy |
+| 24.4 Dependency injection | run/inject.dovy, run/inject_conditions.dovy, run/inject_profiles.dovy, run/inject_scopes.dovy, errors/inject.dovy, errors/inject_conditions.dovy, errors/inject_profiles.dovy, errors/inject_scopes.dovy |
+| 24.5 HTTP endpoints and clients | run/controllers.dovy, run/controllers_wire.dovy, run/graphql.dovy, run/grpc_unary.dovy, run/http_clients.dovy, run/openapi.dovy, run/patch_routes.dovy, run/proto_messages.dovy, errors/controllers.dovy |
+| 24.6 Databases | run/object_mapping.dovy, run/owned_aggregates.dovy, run/paging.dovy, run/patch_routes.dovy, run/relations.dovy, run/repositories.dovy, run/sql.dovy, run/transactional.dovy, run/typed_queries.dovy, errors/loaded_relations.dovy, errors/object_mapping.dovy, errors/owned_relations.dovy, errors/paging.dovy, errors/relations.dovy, errors/repositories.dovy, errors/transactional.dovy, errors/typed_queries.dovy |
 | 24.7 Caching, scheduling and resilience | run/cache.dovy, run/resilience.dovy, run/schedule.dovy, run/wrapping.dovy |
 | 24.8 Observability | run/observability.dovy, run/otel_export.dovy, run/wrapping.dovy |
 | 24.9 Events | run/events.dovy, run/events_on.dovy |
@@ -272,38 +272,47 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.1 The rule | none |
 | 27.2 Targets | none |
 | 27.3 The release backend | run/int_sum_blocks.dovy |
-| 27.4 Checks that cost nothing in hot loops | run/map_update.dovy |
-| 27.5 SIMD: portable vectors, first class from the first release | run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, errors/simd.dovy |
+| 27.4 Checks that cost nothing in hot loops | run/list_add_moves.dovy, run/list_element_ranges.dovy, run/loop_index_proven.dovy, run/map_update.dovy, run/small_loops.dovy, run/string_append.dovy, run/sum_blocks.dovy |
+| 27.5 SIMD: portable vectors, first class from the first release | run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, errors/simd.dovy |
 | 27.6 Tensors | none |
 | 27.7 GPU programming | none |
-| 27.8 Automatic differentiation | none |
+| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, errors/autodiff_mesh.dovy |
 | 27.9 Benchmark gates | none |
 | 27.10 Web and I/O | none |
 | 27.11 What is written where | none |
 | 28.1 Principles | none |
-| 28.2 Traits | none |
-| 28.3 The collections | run/bytes.dovy, run/collections_keyed.dovy, run/collections_persistent.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/lists.dovy, run/map_update.dovy, run/maps.dovy |
-| 28.4 Thread-safe collections | run/sync_collections.dovy |
-| 28.5 Pipelines on collections | run/fuse.dovy |
-| 28.6 Sequences: lazy, pull-based streams | none |
-| 28.7 Concurrent stages | none |
-| 28.8 Push-based streams: events, state and subscriptions | none |
+| 28.2 Traits | run/collection_traits.dovy, errors/collection_traits.dovy |
+| 28.3 The collections | run/bytes.dovy, run/collection_literals.dovy, run/collections_keyed.dovy, run/collections_persistent.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_weak_cache.dovy, run/lists.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
+| 28.4 Thread-safe collections | run/sync_collections.dovy, run/sync_lockfree.dovy |
+| 28.5 Pipelines on collections | run/fuse.dovy, run/fuse_collect_strings.dovy, run/fuse_count_strings.dovy, run/fuse_failures.dovy, run/fuse_fold_strings.dovy |
+| 28.6 Sequences: lazy, pull-based streams | run/seq.dovy |
+| 28.7 Concurrent stages | run/seq_concurrent.dovy, run/seq_time.dovy |
+| 28.8 Push-based streams: events, state and subscriptions | run/seq_push.dovy |
 | 28.9 Parallel pipelines | none |
-| 28.10 I/O streams | none |
+| 28.10 I/O streams | run/io_streams.dovy, run/io_streams_socket.dovy |
 | 28.11 Performance requirements | none |
 | 29.1 Principles | none |
-| 29.2 Nodes and the cluster | none |
-| 29.3 What may cross machines | none |
-| 29.4 Remote tasks | none |
-| 29.5 Remote objects | none |
+| 29.2 Nodes and the cluster | run/cluster_membership.dovy |
+| 29.3 What may cross machines | run/binary_format.dovy, run/binary_unknown_fields.dovy, run/binary_wire.dovy, errors/binary_transfer.dovy, errors/distributed.dovy, errors/remote_objects.dovy, errors/remote_tasks.dovy |
+| 29.4 Remote tasks | run/cluster_clock_drift.dovy, run/cluster_context_travel.dovy, run/cluster_fencing.dovy, run/cluster_par_map_race.dovy, run/cluster_placement.dovy, run/cluster_remote_settle.dovy, run/cluster_remote_spawn.dovy, run/cluster_remote_tasks.dovy, run/cluster_remote_traces.dovy, run/cluster_spawn_placed.dovy, run/cluster_task_state.dovy, errors/remote_tasks.dovy |
+| 29.5 Remote objects | run/cluster_remote_objects.dovy, run/cluster_shard_moves.dovy, run/cluster_sharded.dovy, errors/remote_objects.dovy |
 | 29.6 Failure | none |
-| 29.7 Channels across machines | none |
+| 29.7 Channels across machines | run/cluster_channels.dovy |
 | 29.8 Code identity and rolling upgrades | none |
-| 29.9 Agreement: leases, leaders and replicated state | run/raft_consensus.dovy, run/raft_file_log.dovy |
-| 29.10 Data-parallel work on a cluster | none |
-| 29.11 Observability, debugging and testing | none |
+| 29.9 Agreement: leases, leaders and replicated state | run/raft_consensus.dovy, run/raft_file_log.dovy, run/raft_lease.dovy, run/raft_replicated.dovy, run/raft_service.dovy |
+| 29.10 Data-parallel work on a cluster | run/autodiff_mesh.dovy, run/cluster_distributed.dovy, run/cluster_mesh.dovy, run/cluster_sources.dovy, run/cluster_text_files.dovy, run/ml_distributed.dovy, errors/autodiff_mesh.dovy, errors/distributed.dovy |
+| 29.11 Observability, debugging and testing | run/cluster_clock_drift.dovy, run/cluster_deterministic.dovy, run/cluster_simulation.dovy |
 | 29.12 WebAssembly and other targets | none |
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
+| 30.1 Principles | none |
+| 30.2 Components and state | none |
+| 30.3 Rendering | none |
+| 30.4 Responsive layout | none |
+| 30.5 Styling and theming | none |
+| 30.6 Platforms | none |
+| 30.7 The web | none |
+| 30.8 Tooling | none |
+| 30.9 What it builds on | none |
 
-76 of 299 sections named; 65 programs name no section.
+104 of 308 sections named; 85 programs name no section.

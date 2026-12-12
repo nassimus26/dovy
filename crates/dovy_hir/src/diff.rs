@@ -34,29 +34,46 @@ mod forward;
 struct Ty {
     elem: String,
     tensor: bool,
+    /// A tensor on a mesh of devices (29.10): `ShardedTensor` or
+    /// `PerDevice`, of `f32`.
+    mesh: Option<&'static str>,
 }
 
 impl Ty {
     fn parse(text: &str) -> Option<Ty> {
         let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         let t = t.trim_start_matches(':');
-        if matches!(t, "f64" | "f32" | "Int") {
-            return Some(Ty { elem: t.to_string(), tensor: false });
+        if matches!(t, "f64" | "f32" | "Int" | "Mesh") {
+            return Some(Ty { elem: t.to_string(), tensor: false, mesh: None });
+        }
+        for kind in MESH_TYPES {
+            if t == kind {
+                return Some(Ty { elem: "f32".into(), tensor: true, mesh: Some(kind) });
+            }
         }
         let inner = t.strip_prefix("Tensor<")?.strip_suffix('>')?;
-        matches!(inner, "f64" | "f32").then(|| Ty { elem: inner.to_string(), tensor: true })
+        matches!(inner, "f64" | "f32").then(|| Ty { elem: inner.to_string(), tensor: true, mesh: None })
     }
 
     fn text(&self) -> String {
-        if self.tensor { format!("Tensor<{}>", self.elem) } else { self.elem.clone() }
+        match self.mesh {
+            Some(kind) => kind.to_string(),
+            None if self.tensor => format!("Tensor<{}>", self.elem),
+            None => self.elem.clone(),
+        }
     }
 
     /// An `Int` parameter: a constant of the computation, with no
-    /// gradient (a stride, a padding, a count).
+    /// gradient (a stride, a padding, a count); and a `Mesh`, which only
+    /// names the devices.
     fn constant(&self) -> bool {
-        self.elem == "Int"
+        matches!(self.elem.as_str(), "Int" | "Mesh")
     }
 }
+
+const SHARDED: &str = "ShardedTensor";
+const PER_DEVICE: &str = "PerDevice";
+const MESH_TYPES: [&str; 2] = [SHARDED, PER_DEVICE];
 
 /// The type of the gradients of `params`: the type of the one that has
 /// a gradient, or a tuple of them.
@@ -142,11 +159,17 @@ struct Operand {
     text: String,
     var: bool,
     tensor: bool,
+    /// A tensor on a mesh: `ShardedTensor` or `PerDevice`.
+    mesh: Option<&'static str>,
 }
 
 impl Operand {
     fn var(text: String, tensor: bool) -> Operand {
-        Operand { text, var: true, tensor }
+        Operand { text, var: true, tensor, mesh: None }
+    }
+
+    fn constant(text: String, tensor: bool) -> Operand {
+        Operand { text, var: false, tensor, mesh: None }
     }
 
     fn text(&self) -> &str {
@@ -179,6 +202,10 @@ struct Writer<'a> {
     /// Inside a loop: each temporary is also added to a list, read back
     /// by the pullback's loop.
     frame: Option<Frame>,
+    /// The variables that are tensors on a mesh, whose adjoints are too.
+    meshes: std::collections::HashSet<String>,
+    /// The `Mesh` parameters.
+    mesh_params: std::collections::HashSet<String>,
 }
 
 /// What the body of a loop computed, iteration by iteration.
@@ -231,7 +258,9 @@ impl Writer<'_> {
     }
 
     fn zero(&self, v: &str, tensor: bool) -> String {
-        if tensor {
+        if self.meshes.contains(v) {
+            format!("var {} = {v}.zerosLike().must()", Self::adj(v))
+        } else if tensor {
             format!("var {} = {v}.zerosLike()", Self::adj(v))
         } else {
             format!("var {}: {} = 0.0", Self::adj(v), self.elem)
@@ -369,7 +398,7 @@ impl Writer<'_> {
             if let Some(f) = &mut self.frame {
                 f.lists.push((format!("__li{k}"), "Int".into()));
             }
-            self.locals.insert(i.clone(), Operand { text: i.clone(), var: false, tensor: false });
+            self.locals.insert(i.clone(), Operand::constant(i.clone(), false));
         }
         if whiles {
             // Counts the iterations, for the pullback.
@@ -589,13 +618,19 @@ impl Writer<'_> {
 
     /// `adjoint(of) += amount` when `of` is a variable.
     fn add(&mut self, of: &Operand, amount: String) {
-        if of.var {
+        if of.var && of.mesh.is_some() {
+            let d = Self::adj(&of.text);
+            self.backward.push(format!("{d} = {d}.add({amount}).must()"));
+        } else if of.var {
             self.backward.push(format!("{} += {amount}", Self::adj(&of.text)));
         }
     }
 
     fn sub(&mut self, of: &Operand, amount: String) {
-        if of.var {
+        if of.var && of.mesh.is_some() {
+            let d = Self::adj(&of.text);
+            self.backward.push(format!("{d} = {d}.sub({amount}).must()"));
+        } else if of.var {
             self.backward.push(format!("{} -= {amount}", Self::adj(&of.text)));
         }
     }
@@ -615,7 +650,7 @@ impl Writer<'_> {
                 } else {
                     return fail("use a literal that is not a number");
                 };
-                Ok(Operand { text, var: false, tensor: false })
+                Ok(Operand::constant(text, false))
             }
             PAREN_EXPR => match e.children().next() {
                 Some(inner) => self.expr(&inner),
@@ -785,7 +820,19 @@ impl Writer<'_> {
     /// that are differentiated.
     fn method(&mut self, e: &SyntaxNode, recv: &SyntaxNode, name: &str, args: &[SyntaxNode]) -> Result<Operand, Fail> {
         let at = e.text_range();
-        let a = self.expr(recv)?;
+        if name == "must" && args.is_empty() {
+            return self.mesh_op(recv);
+        }
+        let mesh_param =
+            recv.kind() == SyntaxKind::PATH_EXPR && self.mesh_params.contains(recv.text().to_string().trim());
+        let a = if mesh_param { None } else { Some(self.expr(recv)?) };
+        if a.as_ref().is_none_or(|a| a.mesh.is_some()) {
+            return Err((
+                at,
+                format!("`.{name}()` on a mesh is written `.{name}(...).must()` in a @Differentiable function"),
+            ));
+        }
+        let a = a.unwrap_or_else(|| unreachable!());
         if !a.tensor {
             return Err((at, format!("`.{name}()` of a scalar is not differentiated")));
         }
@@ -803,6 +850,9 @@ impl Writer<'_> {
         if matches!(name, "row" | "rows" | "concatenated" | "at" | "picked") {
             return self.gather(&a, name, args, at);
         }
+        if matches!(name, "rowsAdded" | "rowsReplaced" | "placedAt" | "replacedAt" | "addedRows" | "placedPicks") {
+            return self.scatter(&a, name, args, at);
+        }
         if !args.is_empty() {
             return Err((at, format!("`.{name}()` with arguments is not differentiated yet")));
         }
@@ -819,7 +869,8 @@ impl Writer<'_> {
                 at,
                 format!(
                     "`.{name}()` is not differentiated (sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, \
-                     neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at and picked are)"
+                     neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, \
+                     rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)"
                 ),
             ));
         }
@@ -887,6 +938,241 @@ impl Writer<'_> {
             _ => format!("{dr}.placedPicks({v}, {ta}.shape)"),
         };
         self.add(a, back);
+        Ok(r)
+    }
+
+    /// An operation on a mesh (29.10), written `x.op(...).must()`, outside
+    /// loops and branches. Collectives go back as their transposes:
+    /// `allGather` as `reduceScatter` and the other way, `allReduce` as
+    /// itself, `broadcast(from)` as a sum to device `from`, `shard` as
+    /// `gather` and `replicate` as a sum of the devices' adjoints. The
+    /// operations on shards go back on the shards: a `matmul` by a
+    /// replicated right side gives that side the sum over the devices of
+    /// each shard's `xᵀ @ dy`.
+    fn mesh_op(&mut self, call: &SyntaxNode) -> Result<Operand, Fail> {
+        use SyntaxKind::*;
+        let at = call.text_range();
+        let wrong = || Err((at, "`.must()` in a @Differentiable function follows an operation on a mesh".to_string()));
+        if call.kind() != CALL_EXPR {
+            return wrong();
+        }
+        let Some(callee) = call.children().next().filter(|c| c.kind() == FIELD_EXPR) else { return wrong() };
+        let (Some(recv), Some(name)) =
+            (callee.children().next(), callee.children().find(|c| c.kind() == NAME_REF).map(|n| n.text().to_string()))
+        else {
+            return wrong();
+        };
+        let name = name.trim().to_string();
+        if self.depth > 0 || self.frame.is_some() {
+            return Err((at, "an operation on a mesh is differentiated outside loops and branches only yet".into()));
+        }
+        let mut values = Vec::new();
+        for arg in call
+            .children()
+            .filter(|c| c.kind() == ARG_LIST)
+            .flat_map(|l| l.children().filter(|a| a.kind() == ARG).collect::<Vec<_>>())
+        {
+            if arg.children().any(|c| c.kind() == NAME) {
+                return Err((arg.text_range(), format!("`.{name}()` takes its arguments by position here")));
+            }
+            let Some(value) = arg.children().last() else { return Err((at, "an empty argument".into())) };
+            values.push(value);
+        }
+        let plain = |o: &Operand| -> Result<(), Fail> {
+            if o.mesh.is_some() || !o.tensor {
+                return Err((at, format!("`.{name}()` takes a `Tensor<f32>` here")));
+            }
+            Ok(())
+        };
+        let recv_text = recv.text().to_string().trim().to_string();
+        if recv.kind() == PATH_EXPR && self.mesh_params.contains(&recv_text) {
+            // `mesh.shard(t, axis)` and `mesh.replicate(t)`.
+            let Some(first) = values.first() else { return Err((at, format!("`.{name}()` needs a tensor"))) };
+            let t = self.expr(first)?;
+            plain(&t)?;
+            let rest = values[1..].iter().map(|v| self.condition(v)).collect::<Result<Vec<_>, _>>()?;
+            let extra: String = rest.iter().map(|r| format!(", {r}")).collect();
+            let (kind, back) = match name.as_str() {
+                "shard" if rest.len() <= 1 => (SHARDED, "gather"),
+                "replicate" if rest.is_empty() => (PER_DEVICE, "summed"),
+                _ => {
+                    return Err((at, format!("`{recv_text}.{name}()` is not differentiated (shard and replicate are)")));
+                }
+            };
+            let r = self.mesh_temp(format!("{recv_text}.{name}({}{extra}).must()", t.text()), kind, at)?;
+            self.add(&t, format!("{}.{back}().must()", Self::adj(&r.text)));
+            return Ok(r);
+        }
+        let a = self.expr(&recv)?;
+        let Some(kind) = a.mesh else { return wrong() };
+        let ta = a.text().to_string();
+        let one = |w: &mut Self| -> Result<Operand, Fail> {
+            match values.as_slice() {
+                [v] => w.expr(v),
+                _ => Err((at, format!("`.{name}()` takes one argument"))),
+            }
+        };
+        let optional = |w: &Self, default: &str| -> Result<String, Fail> {
+            match values.as_slice() {
+                [] => Ok(default.to_string()),
+                [v] => w.condition(v),
+                _ => Err((at, format!("`.{name}()` takes at most one argument"))),
+            }
+        };
+        let none = |n: &str| -> Result<(), Fail> {
+            if values.is_empty() { Ok(()) } else { Err((at, format!("`.{n}()` takes no argument"))) }
+        };
+        match (kind, name.as_str()) {
+            (SHARDED, "add" | "sub" | "mul") | (PER_DEVICE, "add") => {
+                let b = one(self)?;
+                if b.mesh != Some(kind) {
+                    return Err((at, format!("`.{name}()` combines two `{kind}`s")));
+                }
+                let r = self.mesh_temp(format!("{ta}.{name}({}).must()", b.text()), kind, at)?;
+                let dr = Self::adj(&r.text);
+                match name.as_str() {
+                    "add" => {
+                        self.add(&a, dr.clone());
+                        self.add(&b, dr);
+                    }
+                    "sub" => {
+                        self.add(&a, dr.clone());
+                        self.sub(&b, dr);
+                    }
+                    _ => {
+                        self.add(&a, format!("{dr}.mul({}).must()", b.text()));
+                        self.add(&b, format!("{dr}.mul({ta}).must()"));
+                    }
+                }
+                Ok(r)
+            }
+            (SHARDED, "scaled") => {
+                let [v] = values.as_slice() else { return Err((at, "`.scaled()` takes one argument".into())) };
+                let c = self.condition(v)?;
+                let r = self.mesh_temp(format!("{ta}.scaled({c}).must()"), kind, at)?;
+                self.add(&a, format!("{}.scaled({c}).must()", Self::adj(&r.text)));
+                Ok(r)
+            }
+            (SHARDED, "relu" | "exp" | "tanh") => {
+                none(&name)?;
+                let r = self.mesh_temp(format!("{ta}.{name}().must()"), kind, at)?;
+                let (dr, tr) = (Self::adj(&r.text), r.text.clone());
+                let slope = match name.as_str() {
+                    "relu" => format!("{ta}.step().must()"),
+                    "exp" => tr,
+                    _ => format!("{tr}.tanhSlope().must()"),
+                };
+                self.add(&a, format!("{dr}.mul({slope}).must()"));
+                Ok(r)
+            }
+            (SHARDED, "matmul") => {
+                let w = one(self)?;
+                plain(&w)?;
+                let r = self.mesh_temp(format!("{ta}.matmul({}).must()", w.text()), kind, at)?;
+                let dr = Self::adj(&r.text);
+                self.add(&a, format!("{dr}.matmul({}.t).must()", w.text()));
+                self.add(&w, format!("{ta}.transposeTimes({dr}).must()"));
+                Ok(r)
+            }
+            (SHARDED, "sum") => {
+                none("sum")?;
+                let r = self.temp(format!("{ta}.sum().must()"), false, at)?;
+                self.add(&a, format!("{ta}.filled({}).must()", Self::adj(&r.text)));
+                Ok(r)
+            }
+            (SHARDED, "gather") => {
+                none("gather")?;
+                let r = self.temp(format!("{ta}.gather().must()"), true, at)?;
+                self.add(&a, format!("{ta}.reshard({}).must()", Self::adj(&r.text)));
+                Ok(r)
+            }
+            (SHARDED, "allGather") => {
+                none("allGather")?;
+                let r = self.mesh_temp(format!("{ta}.allGather().must()"), PER_DEVICE, at)?;
+                self.add(&a, format!("{}.reduceScatter({ta}.axis).must()", Self::adj(&r.text)));
+                Ok(r)
+            }
+            (PER_DEVICE, "reduceScatter") => {
+                let axis = optional(self, "0")?;
+                let r = self.mesh_temp(format!("{ta}.reduceScatter({axis}).must()"), SHARDED, at)?;
+                self.add(&a, format!("{}.allGather().must()", Self::adj(&r.text)));
+                Ok(r)
+            }
+            (PER_DEVICE, "allReduce") => {
+                none("allReduce")?;
+                let r = self.mesh_temp(format!("{ta}.allReduce().must()"), PER_DEVICE, at)?;
+                self.add(&a, format!("{}.allReduce().must()", Self::adj(&r.text)));
+                Ok(r)
+            }
+            (PER_DEVICE, "broadcast") => {
+                let from = optional(self, "0")?;
+                let r = self.mesh_temp(format!("{ta}.broadcast({from}).must()"), PER_DEVICE, at)?;
+                self.add(&a, format!("{}.reducedTo({from}).must()", Self::adj(&r.text)));
+                Ok(r)
+            }
+            _ => Err((
+                at,
+                format!(
+                    "`.{name}()` of a `{kind}` is not differentiated (add, sub, mul, scaled, relu, exp, tanh, matmul, \
+                     sum, gather and allGather of a ShardedTensor; add, reduceScatter, allReduce and broadcast of a \
+                     PerDevice are)"
+                ),
+            )),
+        }
+    }
+
+    /// A temporary that is a tensor on a mesh.
+    fn mesh_temp(&mut self, value: String, kind: &'static str, at: TextRange) -> Result<Operand, Fail> {
+        let mut r = self.temp(value, true, at)?;
+        r.mesh = Some(kind);
+        self.meshes.insert(r.text.clone());
+        Ok(r)
+    }
+
+    /// Writes at indices (scatter), whose indices are constants or forward
+    /// values: `rowsAdded(indices, src)` and `rowsReplaced(indices, src)`
+    /// write rows of a tensor `src`, `placedAt(index, value)` and
+    /// `replacedAt(index, value)` one scalar, and `addedRows(indices,
+    /// shape)` and `placedPicks(indices, shape)` place the receiver into
+    /// zeros. The adjoint of what was written is read back at the indices;
+    /// a replaced element gets none, and of two writes to one row only the
+    /// last.
+    fn scatter(&mut self, a: &Operand, name: &str, args: &[SyntaxNode], at: TextRange) -> Result<Operand, Fail> {
+        let mut values = Vec::new();
+        for arg in args {
+            if arg.children().any(|c| c.kind() == SyntaxKind::NAME) {
+                return Err((arg.text_range(), format!("`.{name}()` takes its arguments by position here")));
+            }
+            let Some(value) = arg.children().last() else { return Err((at, "an empty argument".into())) };
+            values.push(value);
+        }
+        let [index, second] = values.as_slice() else { return Err((at, format!("`.{name}()` takes two arguments"))) };
+        let v = self.condition(index)?;
+        let ta = a.text().to_string();
+        if matches!(name, "addedRows" | "placedPicks") {
+            let shape = self.condition(second)?;
+            let r = self.temp(format!("{ta}.{name}({v}, {shape})"), true, at)?;
+            let dr = Self::adj(&r.text);
+            let back = if name == "addedRows" { "rows" } else { "picked" };
+            self.add(a, format!("{dr}.{back}({v})"));
+            return Ok(r);
+        }
+        let b = self.expr(second)?;
+        let rows = name.starts_with("rows");
+        if b.tensor != rows {
+            let what = if rows { "a tensor of rows" } else { "a scalar" };
+            return Err((at, format!("`.{name}()` writes {what}")));
+        }
+        let r = self.temp(format!("{ta}.{name}({v}, {})", b.text()), true, at)?;
+        let dr = Self::adj(&r.text);
+        let (back_a, back_b) = match name {
+            "rowsAdded" => (dr.clone(), format!("{dr}.rows({v})")),
+            "rowsReplaced" => (format!("{dr}.rowsCleared({v})"), format!("{dr}.rowsWritten({v})")),
+            "placedAt" => (dr.clone(), format!("{dr}.at({v})")),
+            _ => (format!("{dr}.clearedAt({v})"), format!("{dr}.at({v})")),
+        };
+        self.add(a, back_a);
+        self.add(&b, back_b);
         Ok(r)
     }
 
@@ -1010,11 +1296,11 @@ impl Writer<'_> {
             // An `Int` parameter takes a constant, or a value the forward
             // pass computed.
             if sig.is_some_and(|s| s.params.get(i).is_some_and(Ty::constant)) {
-                ops.push(Operand { text: format!("({})", self.condition(a)?), var: false, tensor: false });
+                ops.push(Operand::constant(format!("({})", self.condition(a)?), false));
             } else if sig.is_none() && a.kind() == LIST_EXPR {
                 // A list given to another function (`vector([1.0, 2.0])`)
                 // is a constant.
-                ops.push(Operand { text: format!("({})", self.condition(a)?), var: false, tensor: false });
+                ops.push(Operand::constant(format!("({})", self.condition(a)?), false));
             } else {
                 ops.push(self.expr(a)?);
             }
@@ -1024,7 +1310,7 @@ impl Writer<'_> {
                 return Err((e.text_range(), format!("`{path}` takes {} arguments", sig.params.len())));
             }
             for (o, ty) in ops.iter().zip(&sig.params) {
-                if o.tensor != ty.tensor {
+                if o.tensor != ty.tensor || o.mesh != ty.mesh {
                     return Err((e.text_range(), format!("`{path}` takes a `{}` here", ty.text())));
                 }
             }
@@ -1073,7 +1359,7 @@ impl Writer<'_> {
             let list = ops.iter().map(|o| o.text().to_string()).collect::<Vec<_>>().join(", ");
             let value = format!("{path}({list})");
             if self.depth > 0 {
-                return Ok(Operand { text: value, var: false, tensor });
+                return Ok(Operand::constant(value, tensor));
             }
             self.next += 1;
             let k = format!("__k{}", self.next);
@@ -1082,14 +1368,14 @@ impl Writer<'_> {
                 let ty = self.ty(tensor);
                 self.record(&k, ty, None);
             }
-            return Ok(Operand { text: k, var: false, tensor });
+            return Ok(Operand::constant(k, tensor));
         }
         if ops.len() != 1 {
             return Err((e.text_range(), format!("`{path}` is not @Differentiable")));
         }
         let a = ops.remove(0);
         if matches!(path.as_str(), "f64" | "f32") && !a.var {
-            return Ok(Operand { text: format!("{path}({})", a.text()), var: false, tensor: false });
+            return Ok(Operand::constant(format!("{path}({})", a.text()), false));
         }
         if a.tensor {
             return Err((e.text_range(), format!("`{path}` of a tensor: write `.{last}()`")));
@@ -1168,9 +1454,9 @@ fn derivatives(
             .iter()
             .map(|(p, t)| {
                 let op = if t.constant() {
-                    Operand { text: p.clone(), var: false, tensor: false }
+                    Operand::constant(p.clone(), false)
                 } else {
-                    Operand::var(p.clone(), t.tensor)
+                    Operand { mesh: t.mesh, ..Operand::var(p.clone(), t.tensor) }
                 };
                 (p.clone(), op)
             })
@@ -1180,6 +1466,8 @@ fn derivatives(
         hoisted: Vec::new(),
         mutable: Default::default(),
         frame: None,
+        meshes: params.iter().filter(|(_, t)| t.mesh.is_some()).map(|(p, _)| p.clone()).collect(),
+        mesh_params: params.iter().filter(|(_, t)| t.elem == "Mesh").map(|(p, _)| p.clone()).collect(),
     };
     let body = f.children().find(|c| c.kind() == FUN_BODY).ok_or((range, format!("`{name}` has no body")))?;
     let result = match body.children().next() {
@@ -1196,6 +1484,12 @@ fn derivatives(
         Some(e) => w.expr(&e)?,
         None => return Err((range, format!("`{name}` has no body"))),
     };
+    if ret.mesh.is_some() || result.mesh.is_some() {
+        return Err((
+            range,
+            format!("@Differentiable `{name}` returns a scalar or a `Tensor`; gather a mesh's result first"),
+        ));
+    }
     if result.tensor != ret.tensor {
         return Err((range, format!("@Differentiable `{name}` must return a `{}`", ret.text())));
     }
@@ -1241,7 +1535,9 @@ fn derivatives(
 fn gradients(out: &mut String, vis: &str, name: &str, sig: &str, args: &str, ret: &Ty, tys: &[Ty]) {
     let grads_ty = &grads_type(tys);
     let diff: Vec<&Ty> = tys.iter().filter(|t| !t.constant()).collect();
-    if let [x] = diff.as_slice() {
+    if let [x] = diff.as_slice()
+        && x.mesh.is_none()
+    {
         // One pullback per element of the result, seeded by the basis.
         let elem = &ret.elem;
         let jac = if ret.tensor || x.tensor { format!("Tensor<{elem}>") } else { elem.clone() };

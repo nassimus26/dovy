@@ -439,6 +439,108 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return Tensor(out, dims, rowMajor(dims), 0, kind)
     }
 
+    // --- Writing at indices (scatter) ---
+
+    // A copy with row `k` of `src` added to row `indices[k]` of the first
+    // axis (a row named twice gets both): PyTorch's `index_add`, sums by
+    // segment, and the updates of an embedding table.
+    pub fun rowsAdded(indices: List<Int>, src: Tensor<T>): Tensor<T> = writeRows(indices, src, true)
+
+    // A copy with row `indices[k]` of the first axis replaced by row `k`
+    // of `src`; of two writes to one row, the last stays.
+    pub fun rowsReplaced(indices: List<Int>, src: Tensor<T>): Tensor<T> = writeRows(indices, src, false)
+
+    // A copy with the element at `index` replaced by `value`.
+    pub fun replacedAt(index: List<Int>, value: T): Tensor<T> {
+        var out = toList()
+        out[flat(index)] = value
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
+
+    // The gradient of `replacedAt(index, ·)` for the tensor written: this
+    // one with zero at `index`, where the old element was lost.
+    pub fun clearedAt(index: List<Int>): Tensor<T> = replacedAt(index, kind.zero)
+
+    // The gradient of `rowsReplaced(indices, ·)` for the tensor written:
+    // this one with zeros in the rows that were replaced.
+    pub fun rowsCleared(indices: List<Int>): Tensor<T> {
+        var out = toList()
+        let size = rowSize()
+        for i in indices {
+            checkRow(i)
+            for j in 0..<size {
+                out[i * size + j] = kind.zero
+            }
+        }
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
+
+    // The gradient of `rowsReplaced(indices, src)` for `src`: the rows of
+    // this one at `indices`, but zeros for a write that a later one to the
+    // same row replaced.
+    pub fun rowsWritten(indices: List<Int>): Tensor<T> {
+        var out = rows(indices).toList()
+        let size = rowSize()
+        var seen = repeated(false, dims[0])
+        var k = indices.count - 1
+        while k >= 0 {
+            if seen[indices[k]] {
+                for j in 0..<size {
+                    out[k * size + j] = kind.zero
+                }
+            }
+            seen[indices[k]] = true
+            k -= 1
+        }
+        var d = dims
+        d[0] = indices.count
+        return Tensor(out, d, rowMajor(d), 0, kind)
+    }
+
+    fun writeRows(indices: List<Int>, src: Tensor<T>, adding: Bool): Tensor<T> {
+        if rank == 0 or src.rank != rank or src.shape[0] != indices.count {
+            fail("cannot write rows of ${src.shape} at ${indices.count} indices of ${dims}")
+        }
+        for a in 1..<rank {
+            if src.shape[a] != dims[a] {
+                fail("cannot write rows of ${src.shape} into ${dims}")
+            }
+        }
+        var out = toList()
+        let from = src.toList()
+        let size = rowSize()
+        for (k, i) in indices.indexed() {
+            checkRow(i)
+            for j in 0..<size {
+                out[i * size + j] = if adding { out[i * size + j] + from[k * size + j] } else { from[k * size + j] }
+            }
+        }
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
+
+    fun rowSize(): Int = if dims[0] == 0 { 0 } else { count / dims[0] }
+
+    fun checkRow(i: Int) {
+        if i < 0 or i >= dims[0] {
+            fail("row ${i} is outside a tensor of shape ${dims}")
+        }
+    }
+
+    // The row-major position of `index`, checked.
+    fun flat(index: List<Int>): Int {
+        if index.count != dims.count {
+            fail("an index of ${index.count} numbers for a tensor of rank ${dims.count}")
+        }
+        var k = 0
+        for (axis, i) in index.indexed() {
+            if i < 0 or i >= dims[axis] {
+                fail("index ${i} is outside 0..<${dims[axis]} on axis ${axis}")
+            }
+            k = k * dims[axis] + i
+        }
+        return k
+    }
+
     // --- Element-wise ---
 
     // `f` applied to every element.
