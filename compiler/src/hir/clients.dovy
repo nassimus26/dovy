@@ -185,6 +185,21 @@ internal class GeneratedFiles {
 
 internal fun withGenerated(files: List<Tree>): GeneratedFiles {
     let out = GeneratedFiles()
+    var anyRepo = false
+    var anyGen = false
+    for tree in files {
+        anyRepo = anyRepo or tree.text.contains("@Repository")
+        anyGen = anyGen or tree.text.contains("@HttpClient") or tree.text.contains("@Repository")
+    }
+    if anyGen and anyRepo {
+        let checks = loadedChecks(files)
+        for e in checks.errors {
+            out.errors.add(e)
+        }
+        for f in checks.files {
+            out.errorFiles.add(f)
+        }
+    }
     var file = 0
     for tree in files {
         file += 1
@@ -212,7 +227,14 @@ internal fun withGenerated(files: List<Tree>): GeneratedFiles {
         let full = parse(text)
         out.files.add(if full.errors.count == 0 then full else parseSnippet(text))
     }
-    out.files = withDerivatives(out.files)
+    let sink = DiffErrors()
+    out.files = withDerivatives(out.files, sink)
+    for e in sink.errors {
+        out.errors.add(e)
+    }
+    for f in sink.files {
+        out.errorFiles.add(f)
+    }
     return out
 }
 

@@ -2421,3 +2421,93 @@ internal fun unknownField(name: String, here: String, row: String, words: List<S
     }
     return "`$name`: `$row` has no field `$lower`"
 }
+
+// Problems found by `loadedChecks`, with the file of each.
+internal value FileErrors(errors: List<GenError>, files: List<Int>)
+
+// `@Loaded`: a function that reads a relation of a parameter,
+// `c.orders.value`, says so on the parameter, so that what it needs
+// loaded shows in its signature.
+internal fun loadedChecks(files: List<Tree>): FileErrors {
+    var rels: Map<String, List<String>> = [:]
+    for tree in files {
+        for decl in tree.nodes(0) {
+            let k = tree.kinds[decl]
+            if k != Kind.VALUE_DECL and k != Kind.CLASS_DECL {
+                continue
+            }
+            let name = nameOf(tree, decl) ?? continue
+            let rt = rowType([tree], name) ?? continue
+            if rt.rels.count > 0 {
+                var fs: List<String> = []
+                for r in rt.rels {
+                    fs.add(r.field)
+                }
+                rels[name] = fs
+            }
+        }
+    }
+    var errors: List<GenError> = []
+    var inFile: List<Int> = []
+    if rels.count == 0 {
+        return FileErrors(errors, inFile)
+    }
+    var file = 0
+    while file < files.count {
+        let tree = files[file]
+        var decl = 0
+        while decl < tree.count {
+            if tree.isToken(decl) or tree.kinds[decl] != Kind.FUN_DECL {
+                decl += 1
+                continue
+            }
+            let body = tree.child(decl, Kind.FUN_BODY)
+            if body < 0 {
+                decl += 1
+                continue
+            }
+            let text = tree.textOf(body)
+            for list in tree.nodes(decl) {
+                if tree.kinds[list] != Kind.PARAM_LIST {
+                    continue
+                }
+                for p in tree.nodes(list) {
+                    if tree.kinds[p] != Kind.PARAM {
+                        continue
+                    }
+                    let pname = tree.child(p, Kind.NAME)
+                    if pname < 0 {
+                        continue
+                    }
+                    var ty = ""
+                    for t in tree.nodes(p) {
+                        if ty == "" and isTypeKind(tree.kinds[t]) {
+                            ty = tree.textOf(t)
+                        }
+                    }
+                    var key = ty
+                    while key.endsWith("?") {
+                        key = key.__slice(0, key.byteCount - 1)
+                    }
+                    let fields = rels[key.trim()] ?? continue
+                    let a = annotationNamed(tree, p, "Loaded")
+                    let asked = if a >= 0 then argStrings(tree, a) else []
+                    let pn = tree.textOf(pname)
+                    for f in fields {
+                        var covered = false
+                        for x in asked {
+                            covered = covered or x == f or x.startsWith("$f.")
+                        }
+                        if text.contains("$pn.$f.value") and not covered {
+                            errors.add(GenError(tree.starts[pname], tree.ends[pname], "`$f` is read from `$pn`, which does not ask for it: mark the parameter `@Loaded(\"$f\")`"))
+                            inFile.add(file)
+                        }
+                    }
+                }
+            }
+            decl += 1
+        }
+        file += 1
+    }
+    return FileErrors(errors, inFile)
+}
