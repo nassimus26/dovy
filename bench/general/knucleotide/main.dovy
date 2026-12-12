@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// k-nucleotide: a DNA sequence of SIZE pseudo-random bases, then for each
+// length k the k-mers counted in a map keyed by their two-bit codes, as
+// the fastest programs of the benchmark game count them. For each k it
+// prints how many distinct k-mers there are, the count of the most
+// frequent and the count of the prefix of GGTATTTTAATTTATAGT of length k.
+
+const SIZE: Int = 1000
+
+fun count(seq: List<Int>, k: Int): Map<Int, Int> {
+    var counts: Map<Int, Int> = Map()
+    let mask = (1 << (2 * k)) - 1
+    var key = 0
+    for i in 0..<seq.count {
+        key = ((key << 2) | seq[i]) & mask
+        if i >= k - 1 {
+            counts[key] = (counts[key] ?? 0) + 1
+        }
+    }
+    return counts
+}
+
+fun main() {
+    var seq: List<Int> = []
+    var x = 1
+    for _ in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        seq.add(x / 8 % 4)
+    }
+    // GGTATTTTAATTTATAGT, with A C G T as 0 1 2 3.
+    let target = [2, 2, 3, 0, 3, 3, 3, 3, 0, 0, 3, 3, 3, 0, 3, 0, 2, 3]
+    for k in [1, 2, 3, 4, 6, 12, 18] {
+        let counts = count(seq, k)
+        var best = 0
+        for (_, n) in counts {
+            if n > best {
+                best = n
+            }
+        }
+        var key = 0
+        for j in 0..<k {
+            key = (key << 2) | target[j]
+        }
+        print("$k ${counts.count} $best ${counts[key] ?? 0}")
+    }
+}

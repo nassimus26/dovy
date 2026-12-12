@@ -108,6 +108,30 @@ start = "cold"
 precision = { float = "f64", relative = 1e-9 }
 
 [[bench]]
+name = "fft"
+suite = "numeric"
+dir = "numeric/fft"
+size = 1048576
+quick_size = 1024
+compare_size = 262144
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "f64", relative = 1e-9 }
+
+[[bench]]
+name = "montecarlo"
+suite = "numeric"
+dir = "numeric/montecarlo"
+size = 50000000
+quick_size = 1000
+compare_size = 10000000
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "f64", relative = 1e-9 }
+
+[[bench]]
 name = "simd-dot"
 suite = "simd"
 dir = "numeric/simd_dot"
@@ -282,6 +306,18 @@ dir = "general/channels"
 size = 1000000
 quick_size = 1000
 compare_size = 200000
+metric = "wall-time"
+unit = "s"
+start = "cold"
+precision = { float = "none", relative = 0.0 }
+
+[[bench]]
+name = "knucleotide"
+suite = "general"
+dir = "general/knucleotide"
+size = 2500000
+quick_size = 1000
+compare_size = 1000000
 metric = "wall-time"
 unit = "s"
 start = "cold"

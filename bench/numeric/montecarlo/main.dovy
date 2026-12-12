@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// montecarlo: SIZE points drawn in the unit square from a Lehmer
+// generator; counts those inside the quarter circle (an estimate of pi),
+// and sums their distance from the origin and the area under y = x * x.
+// Prints the count, pi's estimate and the two sums.
+
+const SIZE: Int = 1000
+
+fun main() {
+    var x = 1
+    var inside = 0
+    var distance = 0.0
+    var under = 0
+    for _ in 0..<SIZE {
+        x = x * 48271 % 2147483647
+        let u = f64(x) / 2147483647.0
+        x = x * 48271 % 2147483647
+        let v = f64(x) / 2147483647.0
+        let d2 = u * u + v * v
+        if d2 < 1.0 {
+            inside += 1
+            distance += d2.sqrt()
+        }
+        if v < u * u {
+            under += 1
+        }
+    }
+    let pi = 4.0 * f64(inside) / f64(SIZE)
+    print("$inside $pi $distance $under")
+}

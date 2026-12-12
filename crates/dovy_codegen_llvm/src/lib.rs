@@ -72,6 +72,14 @@ impl Backend for Llvm {
     }
 }
 
+/// The most MIR statements of a function that the other parts of a split
+/// build copy for their inliners; LLVM's own threshold is near this size.
+const COPY_LIMIT: usize = 80;
+
+/// The runtime's four hash keys (chapter 28.3): the start of every hash,
+/// the two of its last step, and the key of string hashes.
+const HASH_KEYS: &str = "dovy_rt_hash_keys";
+
 /// The LLVM IR of a program, as text.
 pub fn emit_ir(program: &Program, triple: &Triple) -> Result<String, Error> {
     emit_ir_with(program, triple, &Options::new("module"))
@@ -259,6 +267,9 @@ struct Module<'p> {
     /// In a mixed build: which functions this part holds, and whether it is
     /// the first part, which defines the shared data.
     part: Option<(Vec<bool>, bool)>,
+    /// Whether to copy small functions of other parts for the inliner
+    /// (a release build split across cores).
+    copy_small: bool,
 }
 
 /// The thread's pool of small blocks, read from its thread-local slot on
@@ -344,6 +355,7 @@ impl<'p> Module<'p> {
             field_tags: HashMap::new(),
             count_range: 0,
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
+            copy_small: options.part.as_ref().is_some_and(|p| p.all_release),
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
         for f in &program.files {
@@ -653,6 +665,30 @@ impl<'p> Module<'p> {
             None => Some("private unnamed_addr"),
             Some((_, true)) => Some("hidden"),
             Some((_, false)) => None,
+        }
+    }
+
+    /// Whether this part has a copy of another part's function for its
+    /// inliner: a small function, or one marked `@Inline`, whose body is
+    /// given as `available_externally`, so that splitting a program into
+    /// parts loses none of the inlining a whole build does (chapter 21.8).
+    /// The part that holds it compiles the code that is called.
+    fn copies(&self, func: &Function, index: u32) -> bool {
+        let Some((held, _)) = &self.part else { return false };
+        if !self.copy_small {
+            return false;
+        }
+        if held[index as usize]
+            || func.abi != Abi::Dovy
+            || func.idiom.is_some()
+            || self.is_export(index as usize).is_some()
+        {
+            return false;
+        }
+        match func.inline {
+            dovy_mir::Inline::Always => true,
+            dovy_mir::Inline::Never | dovy_mir::Inline::Cold => false,
+            dovy_mir::Inline::Default => func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= COPY_LIMIT,
         }
     }
 
@@ -1066,7 +1102,7 @@ fn non_negative(func: &Function) -> Vec<bool> {
 
 impl<'m, 'p> FnGen<'m, 'p> {
     fn run(m: &'m mut Module<'p>, func: &'p Function, index: u32) -> Result<(), Error> {
-        let held = m.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]);
+        let held = m.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]) || m.copies(func, index);
         let sp = if held { m.subprogram(func) } else { 0 };
         let dbg = if held { m.loc(sp, func.loc.line, func.loc.col) } else { 0 };
         let c_plan = m.c_plan_of(func)?;
@@ -1106,6 +1142,17 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let t = self.tmp();
         let _ = writeln!(self.out, "  {t} = {rhs}, !dbg !{}", self.dbg);
         t
+    }
+
+    /// The two halves of the 128-bit product of `a` and `b`, xored.
+    fn fold_mul(&mut self, a: &str, b: &str) -> String {
+        let wa = self.ins(format!("zext i64 {a} to i128"));
+        let wb = self.ins(format!("zext i64 {b} to i128"));
+        let p = self.ins(format!("mul i128 {wa}, {wb}"));
+        let lo = self.ins(format!("trunc i128 {p} to i64"));
+        let hs = self.ins(format!("lshr i128 {p}, 64"));
+        let hi = self.ins(format!("trunc i128 {hs} to i64"));
+        self.ins(format!("xor i64 {hi}, {lo}"))
     }
 
     /// An instruction without a result.
@@ -1196,9 +1243,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let func = self.func;
         let program = self.m.program;
         let export = self.m.is_export(self.index as usize).copied();
-        let held = self.m.part.as_ref().is_none_or(|(fs, _)| fs[self.index as usize]);
+        let copy = self.m.copies(func, self.index);
+        let held = copy || self.m.part.as_ref().is_none_or(|(fs, _)| fs[self.index as usize]);
         // In a mixed build the parts call each other's functions by name.
         let linkage = match (export.is_some(), &self.m.part) {
+            _ if copy => "available_externally ",
             (true, _) => "",
             (false, Some(_)) => "hidden ",
             (false, None) => "internal ",
@@ -1826,12 +1875,32 @@ impl<'m, 'p> FnGen<'m, 'p> {
             // `dovy_rt_hash_mix`, inline: it runs once per hashed field,
             // in every map lookup.
             let (h, x) = (&vals[0].text, &vals[1].text);
-            let rot = self.ins(format!("call i64 @llvm.fshl.i64(i64 {x}, i64 {x}, i64 23)"));
-            let a = self.ins(format!("xor i64 {h}, {rot}"));
-            let v = self.ins(format!("mul i64 {a}, -7046029254386353131"));
-            let s = self.ins(format!("lshr i64 {v}, 29"));
-            let out = self.ins(format!("xor i64 {v}, {s}"));
-            self.m.declare("@llvm.fshl.i64", "declare i64 @llvm.fshl.i64(i64, i64, i64)".to_string());
+            let a = self.ins(format!("xor i64 {h}, {x}"));
+            let out = self.fold_mul(&a, "-7046029254386353131");
+            if let Some(d) = dest {
+                self.store(d, V::new(out, "i64"));
+            }
+            return;
+        }
+        if matches!(rt, RuntimeFn::HashSeed | RuntimeFn::HashFinish) {
+            // The process's hash keys, which the runtime sets before
+            // `main` and never changes, read inline (chapter 28.3).
+            self.m.declare(HASH_KEYS, format!("@{HASH_KEYS} = external global [4 x i64]"));
+            let out = if rt == RuntimeFn::HashSeed {
+                self.ins(format!("load i64, ptr @{HASH_KEYS}, align 8"))
+            } else {
+                // `dovy_rt_hash_finish`: a multiply and add with keys,
+                // the upper half folded into the lower one.
+                let h = &vals[0].text;
+                let p1 = self.ins(format!("getelementptr inbounds i8, ptr @{HASH_KEYS}, i64 8"));
+                let k1 = self.ins(format!("load i64, ptr {p1}, align 8"));
+                let p2 = self.ins(format!("getelementptr inbounds i8, ptr @{HASH_KEYS}, i64 16"));
+                let k2 = self.ins(format!("load i64, ptr {p2}, align 8"));
+                let m = self.ins(format!("mul i64 {h}, {k1}"));
+                let m = self.ins(format!("add i64 {m}, {k2}"));
+                let hi = self.ins(format!("lshr i64 {m}, 32"));
+                self.ins(format!("xor i64 {m}, {hi}"))
+            };
             if let Some(d) = dest {
                 self.store(d, V::new(out, "i64"));
             }

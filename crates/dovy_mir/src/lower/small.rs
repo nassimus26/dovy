@@ -77,7 +77,7 @@ impl<'b, 'c> FnLower<'b, 'c> {
 
     /// A variable of this function that only this function's own
     /// statements can change.
-    fn plain_local(&self, l: hir::LocalId) -> bool {
+    pub(super) fn plain_local(&self, l: hir::LocalId) -> bool {
         let d = self.body.local(l);
         !d.boxed && !d.inout && !d.is_self && !self.cells[l.0 as usize]
     }

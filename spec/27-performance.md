@@ -64,6 +64,7 @@ Safety is not traded for speed. The compiler removes the cost instead, and repor
 - **Overflow checks** are removed by range analysis and hoisted out of loops the same way. The explicit wrapping and saturating operations of `math` have no checks.
 - **Loops whose integers stay small.** In `while j < n { sum += weight(i, j) * v[j]; j += 1 }` with `fun weight(i: Int, j: Int): f64 = f64((i + j) * (i + j + 1) / 2 + i + 1)`, every integer is made of the loop's variable, of variables the loop does not change and of literals, with `+`, `-`, `*` and division or remainder by a literal above zero. When those variables are all at least 0 and below a power of two that the expressions themselves decide (2^29 here), no operation of any turn can leave `Int`. The compiler tests that once before the loop, with one comparison for each variable and for the loop's end, and writes the loop twice: one copy whose integer operations are not checked, and the loop as written, which runs when the test does not hold and fails where the program says. The loop is `while j < end { ...; j += 1 }` with `end` a variable, a literal or a list's `count`; its statements are `let`s and assignments to `f64` variables; its expressions are those integers, `f64` arithmetic and conversions, elements of lists of `f64`, and calls of functions of `Int` and `f64` whose whole body is such an expression of their parameters, which the unchecked copy writes in place (`run/small_loops.dovy`; a loop summing such weights went from 0.15 s to 0.11 s, and when a division sets the pace, as in spectral-norm, the time stays the same).
 - **Ranges of a list's elements.** A function that fills a local `List<Int>` itself knows what is in it: a list that starts as a literal, that only `add`, `xs[i] = v` and a literal assigned whole change, and that is otherwise read by `for` and by methods that cannot change it. Its elements lie in the range of the values added, computed from intervals over the function's own `Int` variables (a remainder by a constant, a loop's bounds, sums and products of those). Arithmetic on the elements that cannot leave `Int` for that range is not checked. A list passed `inout`, captured by a lambda that changes it, changed by another method, or received from a call has no such range, and its elements are checked as before.
+- **Counts.** `var inside = 0` and then `inside += 1` in a `for` loop over `0..<n` or over a list: when a variable starts at a literal `c` from 0 up, changes only by one `+= 1` in the body of one such loop (in no loop nested in it), is not captured, not `inout` and not passed `inout`, and is declared in the loop nest the loop is in, it grows by one at most once a turn, and a range starting at a literal of at least `c` (or a list) has at most `Int.max - c` turns. Its add is not checked: the check could never fail, and while it was there it kept a branch the optimizer could otherwise turn into a conditional add. In the `montecarlo` benchmark, where two such counts sit in `if`s that random points take a third and three quarters of the time, the loop went from 1.42x the C reference's time to 0.97x (`run/bounded_counters.dovy`).
 - **Reference counting** never touches value types that hold no class references, so loops over `List<f64>`, `List<Point>` or a `Tensor` do no counting at all. For classes, borrow inference makes parameters and loop variables borrowed, increments and decrements of the same object cancel, and an object confined to one fiber uses a non-atomic count. Atomic counts are used only for objects shared across fibers.
 - **Text grown in a loop.** `s += x` and `s = s + x` on a String variable of the function alone (not captured, not `inout`) do not copy `s` each time. When nothing else holds the string's block and the block has room after its bytes, `x` is copied there and the new value is the same block with a greater length; otherwise the new block is made with room for as much again. A string that shared the old value keeps reading the bytes it held, which nothing changes. A loop of `n` appends therefore copies each byte a bounded number of times: 200,000 appends of a short piece went from 32 s to 15 ms. `StringBuilder` stays the tool for text built by several functions (`run/string_append.dovy`, benchmark `append`).
 - **Reuse.** A value or object that is dropped and rebuilt with the same shape reuses its memory in place, so functional updates in a loop do not allocate.
@@ -226,40 +227,44 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 - **Continuous runs.** The suite runs on every merge to the main branch. A change that regresses a benchmark beyond the thresholds is reverted or fixed before more work lands on top of it.
 - **Publication.** Results are published with every release on the project site, with the programs, the machines and the raw data, including the benchmarks Dovy loses.
 
-**Status on 2026-12-11.** The suite and its runner exist: `bench/manifest.toml` defines each gate with the fields above, and `dovy bench-gate` builds each program in a release build and its C reference with the manifest's flags, checks that both print the same results within the entry's precision, alternates warm-up and timed runs, and applies the targets of 27.2 and the regression thresholds of gate 2 (medians, Mann-Whitney at 1%) against a run saved with `--save`. A run on a machine that is not in the manifest's list is reported, not gated; the test suite runs every benchmark at small sizes to check its results. The latest run, on a shared 4-core cloud machine rather than a gate machine (`bench/results/2026-12-11-gate-linux-x64.json`):
+**Status on 2026-12-12.** The suite and its runner exist: `bench/manifest.toml` defines each gate with the fields above, and `dovy bench-gate` builds each program in a release build and its C reference with the manifest's flags, checks that both print the same results within the entry's precision, alternates warm-up and timed runs, and applies the targets of 27.2 and the regression thresholds of gate 2 (medians, Mann-Whitney at 1%) against a run saved with `--save`. A run on a machine that is not in the manifest's list is reported, not gated; the test suite runs every benchmark at small sizes to check its results. The latest run, on a shared 4-core cloud machine rather than a gate machine (`bench/results/2026-12-12-gate-linux-x64.json`), with k-nucleotide, an FFT and a Monte Carlo loop new in it:
 
 | Benchmark | Suite | Time against the C reference | Target |
 |---|---|---|---|
-| n-body | general | 1.01x | met (single 1.50x) |
-| spectral norm | general | 1.03x | met |
-| binary trees | general | 0.76x | met |
-| hash map | general | 1.22x | met |
-| sort | general | 0.25x | met |
-| dynamic dispatch | general | 0.91x | met |
+| n-body | general | 0.83x | met |
+| spectral norm | general | 1.27x | met (single 1.50x) |
+| binary trees | general | 0.73x | met |
+| hash map | general | 1.27x | met (single 1.50x) |
+| words (strings) | general | 1.24x | met (single 1.50x) |
+| regex (three patterns over a text) | general | 0.49x | met |
+| fannkuch | general | 0.83x | met |
+| matrix product (flat lists) | general | 0.99x | met |
+| stencil (grid as a list of rows) | general | 1.02x | met |
+| format (text records) | general | 0.95x | met |
+| append (a text grown with `+=`) | general | 0.99x | met |
+| sort | general | 0.29x | met |
+| dynamic dispatch | general | 0.93x | met |
 | stream pipeline | general | 1.02x | met |
-| channels | general | 0.18x | met |
-| words (strings) | general | 1.30x | met: 1.18x to 1.39x over three runs (single 1.50x) |
-| regex (three patterns over a text) | general | 0.46x | met |
-| append (a text grown with `+=`) | general | 1.07x | met |
-| fannkuch | general | 0.82x | met |
-| matrix product (flat lists) | general | 1.01x | met |
-| format (text records) | general | 1.31x | met (single 1.50x) |
-| stencil (grid as a list of rows) | general | 0.96x | met |
-| interpreter (a script read, parsed and run) | apps | 0.88x | met |
-| raytracer (spheres, shadows, mirrors) | apps | 0.84x | met |
-| logs (a server log split, summed and sorted) | apps | 1.44x | met (single 1.50x); the suite's mean is 1.02x |
-| dot product | numeric | 1.02x | met |
-| `Simd` dot product | SIMD | 1.05x | at the limit: 0.99x to 1.07x over four runs |
-| quantized dot product | SIMD | 0.94x | met |
-| `Simd` clamp | SIMD | 0.76x | met |
-| saxpy | autovec | 1.02x | met |
-| checked `Int` sum | autovec | 1.18x | **missed** (single 1.05x) |
-| **General suite, geometric mean** | | **0.77x** | met (1.10x) |
-| **Numeric suite, geometric mean** | | **1.02x** | met (1.05x) |
-| **SIMD suite, geometric mean** | | **0.91x** | met (1.05x) |
+| channels | general | 0.16x | met |
+| k-nucleotide (k-mers counted in a map) | general | 1.26x | met (single 1.50x) |
+| interpreter (a script read, parsed and run) | apps | 0.90x | met |
+| raytracer (spheres, shadows, mirrors) | apps | 0.86x | met |
+| logs (a server log split, summed and sorted) | apps | 1.27x | met (single 1.50x) |
+| dot product | numeric | 1.02x | met; 1.04x and 1.28x in two runs alone |
+| FFT (radix 2, 2^20 points) | numeric | 0.95x | met |
+| Monte Carlo (points in a quarter circle) | numeric | 1.00x | met |
+| `Simd` dot product | SIMD | 1.33x | **missed** in this run; 0.69x and 1.01x in two runs alone |
+| quantized dot product | SIMD | 1.06x | **missed** by a hair; 0.82x and 1.06x alone |
+| `clampAll` | SIMD | 0.74x | met |
+| saxpy | autovec | 1.01x | met |
+| checked `Int` sum | autovec | 1.20x | **missed** (1.05x) |
+| **General suite, geometric mean** | | **0.80x** | met (1.10x) |
+| **Apps suite, geometric mean** | | **0.99x** | met (1.10x) |
+| **Numeric suite, geometric mean** | | **0.99x** | met (1.05x) |
+| **SIMD suite, geometric mean** | | **1.01x** | met (1.05x) |
 | **Autovec suite, geometric mean** | | **1.10x** | **missed** (1.05x) |
 
-One gate fails, the checked `Int` sum below. The string program `words`, added later the same day and measured on its own (the general mean above includes it and fannkuch), now meets its target: Dovy allocates a string per word in `split` and in `upper()`, with its count and its length beside it; it took 5.8x before ASCII case mapping, plain counts on one thread ([10.4](10-memory.md#104-optimized-reference-counting)) and the counting of a chain over strings in one loop ([28.5](28-collections-and-streams.md#285-pipelines-on-collections)), then 2.11x, then 1.55x, then 1.47x to 1.53x, and 1.18x to 1.39x once a map replaced a value without counting its key and a string was freed without the destruction work list ([10.12](10-memory.md)). The gate that fails is the checked `Int` sum, and with it the autovec suite's mean. Its C reference adds without a check; Dovy's sum keeps the overflow failure and pays one add and one or a vector for it ([14.5](14-numerics-and-ai.md)), 1.6 times the instructions, and no cheaper exact test was found (`bench/results/HISTORY.md`). Against C with the same checks Dovy is 1.2x to 2x faster. Under this chapter's rule it is the project owner's to settle: a decision-log exception for this entry, or a reference with the same checks. The `Simd` dot product is inside this machine's noise of several percent around its limit, which a dedicated gate machine will settle. Not yet in place: the rest of each suite, the managed-stack comparisons inside the gate (a separate cross-language comparison is in `bench/results/2026-12-11-languages-linux-x64.md`), compile-time and binary-size budgets, the dedicated machines and runs on every merge. This table is replaced, not extended, at each measurement; the earlier measurements and the changes that produced them are in `bench/results/HISTORY.md`.
+The gate that fails for certain is the checked `Int` sum, and with it the autovec suite's mean. Its C reference adds without a check; Dovy's sum keeps the overflow failure and pays one add and one or a vector for it ([14.5](14-numerics-and-ai.md)), 1.6 times the instructions, and no cheaper exact test was found (`bench/results/HISTORY.md`). Against C with the same checks Dovy is 1.2x to 2x faster. Under this chapter's rule it is the project owner's to settle: a decision-log exception for this entry, or a reference with the same checks. The two SIMD dot products are short streaming loops whose times on this shared machine move by a third from one run to the next (the `Simd` dot product gave 1.33x, 0.69x and 1.01x within the hour, with the same code: no change of this run touched it); a dedicated gate machine will settle them. The FFT meets its target in the gate (2^20 points, 0.95x) but takes about 1.2 times C's time at the comparison's 2^18 points, where the index and overflow checks of its butterfly, which the range analysis does not yet prove, weigh more than memory. Not yet in place: the rest of each suite (JSON, which needs a library for C and Rust, and the runtime and collections suites), the managed-stack comparisons inside the gate (a separate cross-language comparison is in `bench/results/2026-12-12-pm-languages-linux-x64.md`), compile-time and binary-size budgets, the dedicated machines and runs on every merge. This table is replaced, not extended, at each measurement; the earlier measurements and the changes that produced them are in `bench/results/HISTORY.md`.
 
 Targets come into force with the phase that builds what they measure ([roadmap](roadmap.md)): scalar, numeric, SIMD, startup, memory, concurrency, data and web targets from Phase 2; CPU tensors, CUDA and Metal, training and inference from Phase 7, and every GPU backend at 1.0.
 
