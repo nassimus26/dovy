@@ -33,6 +33,16 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// This compiler. In a test build it verifies the MIR of everything it
+/// lowers, the standard library included, which is checked elsewhere and
+/// would take these tests many times longer: here it is turned off, and
+/// `dovy mir-verify` verifies what it is asked to all the same.
+fn dovy() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    command.env("DOVY_VERIFY_MIR", "0");
+    command
+}
+
 /// Build `compiler/` with this compiler and give the executable. The
 /// tests run in parallel and the build writes into `compiler/target`, so
 /// it is built once, by whichever test asks first, and copied into `dir`.
@@ -44,13 +54,7 @@ fn dovyc(dir: &Path) -> PathBuf {
         let keep = std::env::temp_dir().join(format!("dovyc-selfhost-mir-{}", std::process::id()));
         std::fs::create_dir_all(&keep).unwrap();
         let exe = keep.join(name);
-        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-            .arg("build")
-            .arg(root().join("compiler"))
-            .arg("-o")
-            .arg(&exe)
-            .output()
-            .expect("runs dovy");
+        let out = dovy().arg("build").arg(root().join("compiler")).arg("-o").arg(&exe).output().expect("runs dovy");
         assert!(
             out.status.success(),
             "the compiler written in Dovy does not build:\n{}{}",
@@ -96,7 +100,7 @@ fn the_dovy_compiler_reads_and_writes_the_mir_of_the_rust_compiler() {
     let text = dir.path().join("program.mir");
     let mut compared = 0;
     for program in &programs {
-        let want = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("mir-text").arg(program).output().expect("runs dovy");
+        let want = dovy().arg("mir-text").arg(program).output().expect("runs dovy");
         if !want.status.success() {
             // A program this compiler rejects on this platform has no MIR.
             continue;
@@ -150,8 +154,8 @@ fn the_dovy_compiler_moves_references_as_the_rust_compiler_does() {
     let mut compared = 0;
     let mut changed = 0;
     for program in &programs() {
-        let dovy = |raw: bool| {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        let lowered = |raw: bool| {
+            let mut command = dovy();
             command.arg("mir-text").arg(program);
             if raw {
                 command.env("DOVY_MIR_RAW", "1");
@@ -160,11 +164,11 @@ fn the_dovy_compiler_moves_references_as_the_rust_compiler_does() {
             }
             command.output().expect("runs dovy")
         };
-        let want = dovy(false);
+        let want = lowered(false);
         if !want.status.success() {
             continue;
         }
-        let raw = dovy(true);
+        let raw = lowered(true);
         assert!(raw.status.success(), "dovy mir-text, unoptimized, failed on {}", program.display());
         std::fs::write(&text, &raw.stdout).unwrap();
         let got = Command::new(&exe).arg("mir-optimized").arg(&text).output().expect("runs dovyc");
@@ -193,7 +197,7 @@ fn the_dovy_verifier_refuses_what_the_rust_verifier_refuses() {
     for (i, program) in programs().iter().enumerate() {
         for seed in 0..4u64 {
             let seed = i as u64 * 4 + seed + 1;
-            let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            let want = dovy()
                 .arg("mir-verify")
                 .arg(program)
                 .arg("--mutant")
@@ -241,10 +245,8 @@ fn the_dovy_verifier_proves_what_the_rust_verifier_proves() {
     let all = std::env::var_os("DOVY_SELFHOST_ALL").is_some_and(|v| v == "1");
     let mut compared = 0;
     for program in &programs() {
-        let dovy = |command: &str| {
-            Command::new(env!("CARGO_BIN_EXE_dovy")).arg(command).arg(program).output().expect("runs dovy")
-        };
-        let lowered = dovy("mir-text");
+        let run = |command: &str| dovy().arg(command).arg(program).output().expect("runs dovy");
+        let lowered = run("mir-text");
         if !lowered.status.success() {
             continue;
         }
@@ -255,7 +257,7 @@ fn the_dovy_verifier_proves_what_the_rust_verifier_proves() {
             continue;
         }
         std::fs::write(&text, &lowered.stdout).unwrap();
-        let want = String::from_utf8(dovy("mir-verify").stdout).unwrap();
+        let want = String::from_utf8(run("mir-verify").stdout).unwrap();
         let got = Command::new(&exe).arg("mir-verify").arg(&text).output().expect("runs dovyc");
         assert!(
             got.status.success(),
