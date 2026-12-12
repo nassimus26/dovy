@@ -1,0 +1,319 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The compiler written in Dovy (`compiler/`, roadmap Phase 5) is checked
+//! stage by stage against this one. Its lexer and parser must give the
+//! syntax tree and the errors of `dovy_syntax` on every Dovy file of the
+//! repository, and on damaged copies of them, where recovery decides the
+//! tree.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// Build `compiler/` with this compiler and give the executable.
+fn dovyc(dir: &Path) -> PathBuf {
+    let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("build")
+        .arg(root().join("compiler"))
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("runs dovy");
+    assert!(
+        out.status.success(),
+        "the compiler written in Dovy does not build:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    exe
+}
+
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if path.is_dir() {
+            if name != "target" && name != ".git" {
+                sources(&path, out);
+            }
+        } else if path.extension().is_some_and(|e| e == "dovy") {
+            out.push(path);
+        }
+    }
+}
+
+/// The tree `dovyc parse` prints for `file`, with whether it found errors.
+fn parsed_by_dovy(exe: &Path, file: &Path) -> (bool, String) {
+    let out = Command::new(exe).arg("parse").arg(file).output().expect("runs dovyc");
+    assert!(
+        matches!(out.status.code(), Some(0 | 1)),
+        "dovyc failed on {}:\n{}",
+        file.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code() == Some(0), String::from_utf8(out.stdout).expect("the tree is text"))
+}
+
+fn compare(exe: &Path, file: &Path, text: &str) -> Result<(), String> {
+    let parse = dovy_syntax::parse(text);
+    let expected = parse.debug_tree();
+    let (clean, got) = parsed_by_dovy(exe, file);
+    if got == expected && clean == parse.errors().is_empty() {
+        return Ok(());
+    }
+    let line = expected.lines().zip(got.lines()).position(|(a, b)| a != b);
+    Err(match line {
+        Some(i) => format!(
+            "{}: line {}:\n  rust: {}\n  dovy: {}",
+            file.display(),
+            i + 1,
+            expected.lines().nth(i).unwrap(),
+            got.lines().nth(i).unwrap()
+        ),
+        None => format!(
+            "{}: {} lines from Rust, {} from Dovy",
+            file.display(),
+            expected.lines().count(),
+            got.lines().count()
+        ),
+    })
+}
+
+#[test]
+fn the_dovy_parser_gives_the_trees_of_the_rust_parser() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut files = Vec::new();
+    for part in
+        ["tests/conformance", "std", "db", "db-drivers", "compiler", "tutorials", "bench", "crates/dovy_hir/src"]
+    {
+        sources(&root().join(part), &mut files);
+    }
+    files.sort();
+    assert!(files.len() > 500, "only {} sources found", files.len());
+    let mut failures = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        if let Err(e) = compare(&exe, file, &text) {
+            failures.push(e);
+        }
+    }
+    assert!(failures.is_empty(), "{} of {} files differ:\n{}", failures.len(), files.len(), failures.join("\n"));
+}
+
+/// A small generator of repeatable numbers.
+struct Numbers(u64);
+
+impl Numbers {
+    fn next(&mut self, below: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % below.max(1) as u64) as usize
+    }
+}
+
+const PIECES: &[&str] = &[
+    "{",
+    "}",
+    "(",
+    ")",
+    "[",
+    "]",
+    "<",
+    ">",
+    ">>",
+    ">=",
+    "\"",
+    "\"\"\"",
+    "'",
+    "$",
+    "${",
+    "\\",
+    ",",
+    ".",
+    "..",
+    "..<",
+    "...",
+    ":",
+    ";",
+    "!",
+    "?",
+    "?.",
+    "??",
+    "@",
+    "#",
+    "\t",
+    "\n",
+    "\r\n",
+    " ",
+    "->",
+    "=",
+    "==",
+    "/*",
+    "*/",
+    "//",
+    "///",
+    "r\"",
+    "0x",
+    "1e",
+    "5s",
+    "1.5",
+    "_",
+    "é",
+    "😀",
+    "\u{a0}",
+    "\u{200b}",
+    "e\u{301}",
+    "λ",
+    "٣",
+    "²",
+    "\0",
+    "\u{7f}",
+    "if ",
+    "else ",
+    "fun ",
+    "let ",
+    "var ",
+    "match ",
+    "is ",
+    "not ",
+    "in ",
+    "as ",
+    "return ",
+    "for ",
+    "while ",
+    "class ",
+    "value ",
+    "enum ",
+    "trait ",
+    "extend ",
+    "import ",
+    "pub ",
+    "get ",
+    "set ",
+    "init ",
+    "select ",
+    "comptime ",
+    "lazy ",
+    "use ",
+    "type ",
+    "any ",
+    "some ",
+    "dyn ",
+    "shared ",
+    "test ",
+    "where ",
+    "by ",
+    "then ",
+];
+
+/// A place in `text` that is the start of a character.
+fn place(text: &str, numbers: &mut Numbers) -> usize {
+    let mut at = numbers.next(text.len() + 1);
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+fn damaged(text: &str, numbers: &mut Numbers) -> String {
+    let mut text = text.to_string();
+    for _ in 0..1 + numbers.next(4) {
+        if text.is_empty() {
+            break;
+        }
+        let at = place(&text, numbers);
+        match numbers.next(5) {
+            0 => text.insert_str(at, PIECES[numbers.next(PIECES.len())]),
+            1 => {
+                let mut end = (at + 1 + numbers.next(12)).min(text.len());
+                while !text.is_char_boundary(end) {
+                    end += 1;
+                }
+                text.replace_range(at..end, "");
+            }
+            2 => text.truncate(at),
+            3 => {
+                let mut end = (at + 1 + numbers.next(40)).min(text.len());
+                while !text.is_char_boundary(end) {
+                    end += 1;
+                }
+                let copy = text[at..end].to_string();
+                text.insert_str(at, &copy);
+            }
+            _ => {
+                let mut end = (at + 1).min(text.len());
+                while !text.is_char_boundary(end) {
+                    end += 1;
+                }
+                text.replace_range(at..end, PIECES[numbers.next(PIECES.len())]);
+            }
+        }
+    }
+    text
+}
+
+#[test]
+fn the_dovy_parser_recovers_as_the_rust_parser_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut files = Vec::new();
+    sources(&root().join("tests/conformance"), &mut files);
+    sources(&root().join("tutorials"), &mut files);
+    files.sort();
+    files.retain(|f| std::fs::metadata(f).is_ok_and(|m| m.len() < 6000));
+    let mut numbers = Numbers(0x9E37_79B9_7F4A_7C15);
+    let mut failures = Vec::new();
+    let file = dir.path().join("damaged.dovy");
+    for round in 0..1500 {
+        let source = &files[numbers.next(files.len())];
+        let text = damaged(&std::fs::read_to_string(source).unwrap(), &mut numbers);
+        std::fs::write(&file, &text).unwrap();
+        if let Err(e) = compare(&exe, &file, &text) {
+            let kept = dir.path().join(format!("differs{round}.dovy"));
+            std::fs::write(&kept, &text).unwrap();
+            failures.push(format!("round {round}, from {}: {e}", source.display()));
+            if failures.len() >= 5 {
+                break;
+            }
+        }
+    }
+    // The limits of nesting, of chains and of the number of errors.
+    let limits = [
+        format!("fun f() {{\n    let x = {}1{}\n}}\n", "(".repeat(400), ")".repeat(400)),
+        format!("fun f() {}{}\n", "{ ".repeat(300), "}".repeat(300)),
+        format!("let x: {}Int{} = 1\n", "List<".repeat(300), ">".repeat(300)),
+        format!("let x = {}1\n", "-".repeat(400)),
+        format!("let x = {}a\n", "a + ".repeat(10_050)),
+        format!("let x = a{}\n", ".b".repeat(10_050)),
+        format!("let x = a{}\n", "()".repeat(10_050)),
+        format!("let x = a{}\n", " as B".repeat(10_050)),
+        "let = ;\n".repeat(300),
+        String::new(),
+        "#!/usr/bin/env dovy run\nprint(\"x\")\n".to_string(),
+        "fun f() {\r\n    let x = 1\r\n}\r\n".to_string(),
+        "let s = \"abc\nlet t = \"\"\"abc\n".to_string(),
+        "let s = \"a ${b:>4} ${c:} ${d: ${\"x ${y} $z\"} \\u{12} \\q \\u{110000} \\u{D800} $ $1\"\n".to_string(),
+        "let a = [0x, 0xZ, 0b12, 0o78, 1e, 1e+, 1.5s, 5min, 5mins, 1_000.5_0e-3, 1..2, 1.e5, 0d, 5sé, 1.0٣3]\n"
+            .to_string(),
+        "let a = ['a', 'é', '\\n', '\\u{1F600}', '\\u{1234567}', '', 'ab', '\\q', '😀', '\n".to_string(),
+        "/// doc\n///\n//// not doc\n///x\n/* a /* b */ c */ /* open\n".to_string(),
+    ];
+    for (i, text) in limits.iter().enumerate() {
+        std::fs::write(&file, text).unwrap();
+        if let Err(e) = compare(&exe, &file, text) {
+            failures.push(format!("limit case {i}: {e}"));
+        }
+    }
+    if !failures.is_empty() {
+        let kept = dir.keep();
+        panic!("the parsers differ (files kept in {}):\n{}", kept.display(), failures.join("\n"));
+    }
+}

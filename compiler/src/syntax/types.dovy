@@ -1,0 +1,186 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Type expressions: chapter 22.4.
+
+internal const TYPE_FIRST: TokenSet = setOf([Kind.IDENT, Kind.L_PAREN, Kind.SELF_TYPE_KW, Kind.AT])
+
+const TYPE_RECOVERY: TokenSet = setOf([Kind.EQ, Kind.COMMA, Kind.R_PAREN, Kind.GT, Kind.L_BRACE])
+
+internal fun typeExpr(p: Parser) {
+    if p.nest() != null {
+        return
+    }
+    typeInner(p)
+    p.unnest()
+}
+
+fun typeInner(p: Parser) {
+    var ty = typeAtom(p) ?? return
+    while true {
+        let splitQuestion = p.at(Kind.QUESTION_DOT) and p.typeStop >= 0
+        if (p.at(Kind.QUESTION) and not p.atLineBreak()) or splitQuestion {
+            let m = p.precede(ty)
+            p.bumpSplit(Kind.QUESTION)
+            ty = p.complete(m, Kind.NULLABLE_TYPE)
+        } else {
+            break
+        }
+    }
+}
+
+// The types of a function type's parameters, or of a tuple.
+fun typeList(p: Parser) {
+    delimited(p, Kind.L_PAREN, Kind.R_PAREN, "a type", TYPE_FIRST) { q ->
+        typeExpr(q)
+    }
+}
+
+// `a.b.C` in a type, stopping before the name of a function when the
+// type is its receiver, then the type's arguments.
+fun typePath(p: Parser) {
+    let path = p.start()
+    nameRef(p)
+    while p.at(Kind.DOT) and p.nthAt(1, Kind.IDENT) and p.nthPlace(1) != p.typeStop {
+        p.bump(Kind.DOT)
+        nameRef(p)
+    }
+    p.complete(path, Kind.PATH)
+    if p.at(Kind.LT) and atTypeArgs(p) {
+        typeArgs(p)
+    }
+}
+
+fun typeAtom(p: Parser): Done? {
+    let m = p.start()
+    let k = p.current()
+    var kind = Kind.PATH_TYPE
+    if k == Kind.AT {
+        // `@Convention(C) (A) -> R`: an annotated function type (13.1).
+        annotation(p)
+        if not p.at(Kind.L_PAREN) {
+            p.error("expected a function type after the annotation: `(A) -> R`")
+            return p.complete(m, Kind.FUN_TYPE)
+        }
+        typeList(p)
+        if p.eat(Kind.ARROW) {
+            typeExpr(p)
+        } else {
+            p.error("expected `->` and the result: an annotation applies to a function type")
+        }
+        kind = Kind.FUN_TYPE
+    } else if k == Kind.IDENT and p.atWord(Kind.SHARED_KW) and p.nthAt(1, Kind.L_PAREN) {
+        // `shared (A) -> R`: a function whose captures can be shared
+        // between fibers (11.5).
+        p.bumpAs(Kind.SHARED_KW)
+        typeList(p)
+        if p.eat(Kind.ARROW) {
+            typeExpr(p)
+        } else {
+            p.error("expected `->` and the result: `shared` applies to a function type")
+        }
+        kind = Kind.FUN_TYPE
+    } else if k == Kind.L_PAREN {
+        typeList(p)
+        if p.eat(Kind.ARROW) {
+            typeExpr(p)
+            kind = Kind.FUN_TYPE
+        } else {
+            kind = Kind.TUPLE_TYPE
+        }
+    } else if k == Kind.SELF_TYPE_KW {
+        p.bump(Kind.SELF_TYPE_KW)
+        kind = Kind.SELF_TYPE
+    } else if k == Kind.IDENT and (p.atWord(Kind.ANY_KW) or p.atWord(Kind.SOME_KW)) and p.nthAt(1, Kind.IDENT) {
+        // `any Shape`, `some Shape`: a word before a type name (22.4).
+        let word = if p.atWord(Kind.ANY_KW) then Kind.ANY_KW else Kind.SOME_KW
+        p.bumpAs(word)
+        let inner = p.start()
+        typePath(p)
+        p.complete(inner, Kind.PATH_TYPE)
+        kind = if word == Kind.ANY_KW then Kind.ANY_TYPE else Kind.SOME_TYPE
+    } else if k == Kind.IDENT and p.atWord(Kind.DYN_KW) and not p.nthAt(1, Kind.DOT) and not p.nthAt(1, Kind.LT) {
+        p.bumpAs(Kind.DYN_KW)
+        kind = Kind.DYN_TYPE
+    } else if k == Kind.IDENT {
+        typePath(p)
+    } else {
+        p.abandon(m)
+        p.errorRecover("expected a type", TYPE_RECOVERY)
+        return null
+    }
+    return p.complete(m, kind)
+}
+
+// `<` after a type name starts its arguments when a matching `>` closes
+// them with only type-like tokens in between. This keeps `x as Int < y`
+// a comparison.
+internal fun atTypeArgs(p: Parser): Bool = matchingAngle(p) >= 0
+
+const IN_ANGLES: TokenSet = setOf([
+    Kind.IDENT, Kind.COMMA, Kind.DOT, Kind.QUESTION, Kind.L_PAREN, Kind.R_PAREN, Kind.ARROW, Kind.INT_NUMBER,
+    Kind.L_BRACK, Kind.R_BRACK, Kind.SELF_TYPE_KW, Kind.MINUS, Kind.COLON, Kind.STR_OPEN, Kind.STR_TEXT,
+    Kind.STR_CLOSE,
+])
+
+// The position just after the `>` matching the `<` at the current
+// position, if the tokens between can form type arguments; else -1.
+internal fun matchingAngle(p: Parser): Int {
+    var depth = 0
+    var at = p.place()
+    while true {
+        let k = p.rawKind(at)
+        if k == Kind.LT {
+            depth += 1
+        } else if k == Kind.GT {
+            depth -= 1
+            if depth == 0 {
+                return at + 1
+            }
+        } else if not IN_ANGLES.has(k) {
+            return -1
+        }
+        at += 1
+    }
+    return -1
+}
+
+internal fun typeArgs(p: Parser) {
+    let m = p.start()
+    p.bump(Kind.LT)
+    let outer = p.noTrailingLambda
+    p.noTrailingLambda = false
+    while p.rawKind(p.place()) != Kind.GT and not p.atEnd() {
+        typeArg(p)
+        if not p.eat(Kind.COMMA) {
+            break
+        }
+    }
+    p.noTrailingLambda = outer
+    closeAngle(p)
+    p.complete(m, Kind.TYPE_ARGS)
+}
+
+// A type, or a compile-time expression such as a size or shape.
+fun typeArg(p: Parser) {
+    let k = p.current()
+    if k == Kind.INT_NUMBER or k == Kind.MINUS or k == Kind.L_BRACK or k == Kind.STR_OPEN {
+        let m = p.start()
+        let outer = p.inTypeArgs
+        p.inTypeArgs = true
+        additive(p)
+        p.inTypeArgs = outer
+        p.complete(m, Kind.CONST_ARG)
+    } else {
+        typeExpr(p)
+    }
+}
+
+// The `>` closing type parameters or arguments, splitting `>>` and `>=`.
+internal fun closeAngle(p: Parser) {
+    if p.rawKind(p.place()) == Kind.GT {
+        p.bumpSplit(Kind.GT)
+    } else {
+        p.error("expected `>`")
+    }
+}

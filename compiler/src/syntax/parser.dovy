@@ -1,0 +1,492 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The parser machinery: input, events, markers.
+//
+// The parser sees only significant tokens. Each one carries two facts
+// computed from the trivia around it:
+//
+// - `joint`: no trivia separates it from the next token, which is how
+//   `>` `>` becomes `>>` and `?` `.` becomes `?.`;
+// - `lineBreak`: a significant line break comes before it, by the rules of
+//   chapter 1.7. A break is not significant inside `()`, `[]` or `${}`,
+//   or before a token that continues the previous line.
+//
+// The grammar consults `lineBreak` only where a statement could end, so
+// after a binary operator, a comma or `=` the next line simply continues.
+//
+// Parsing produces a flat list of events which `buildTree` turns into a
+// tree, putting the trivia back.
+
+// A set of token kinds, as a mask of 128 bits.
+internal value TokenSet(lo: u64, hi: u64) {
+    internal fun has(kind: Kind): Bool {
+        let k = kind.raw
+        if k < 64 {
+            return (lo >> u64(k)) & 1 == 1
+        }
+        if k < 128 {
+            return (hi >> u64(k - 64)) & 1 == 1
+        }
+        return false
+    }
+
+    internal fun with(other: TokenSet): TokenSet = TokenSet(lo | other.lo, hi | other.hi)
+}
+
+internal fun setOf(kinds: List<Kind>): TokenSet {
+    var lo: u64 = 0
+    var hi: u64 = 0
+    for kind in kinds {
+        let k = kind.raw
+        if k < 64 {
+            lo = lo | (u64(1) << u64(k))
+        } else {
+            hi = hi | (u64(1) << u64(k - 64))
+        }
+    }
+    return TokenSet(lo, hi)
+}
+
+// Constructs nest at most this deep: parentheses, brackets, blocks,
+// lambdas, types, patterns and prefix operators. Deeper input is
+// reported and skipped, so no later pass recurses without bound.
+pub const MAX_NESTING: Int = 256
+
+// One chain of binary operators, calls, member accesses or casts has
+// at most this many links: each makes the tree a level deeper.
+pub const MAX_CHAIN: Int = 10000
+
+// The kinds of event.
+internal const TOMBSTONE: Int = 0
+internal const START: Int = 1
+internal const FINISH: Int = 2
+internal const TOKEN: Int = 3
+internal const ERROR_AT: Int = 4
+
+// A node that is finished: where its start event is, and its kind.
+internal value Done(pos: Int, kind: Kind)
+
+// Tokens that may begin a line and still continue the statement of the
+// line before (chapter 1.7): member access, a binary operator, or a
+// closing bracket. Operators that can also begin an expression or a
+// pattern are excluded: `-`, `..`, `..<` and `is`. `@` is excluded too: at
+// the start of a line it is always an annotation.
+const CONTINUES_LINE: TokenSet = setOf([
+    Kind.DOT, Kind.QUESTION, Kind.R_PAREN, Kind.R_BRACK, Kind.R_BRACE, Kind.PLUS, Kind.STAR, Kind.STAR2,
+    Kind.SLASH, Kind.PERCENT, Kind.AMP, Kind.PIPE, Kind.CARET, Kind.LT, Kind.GT, Kind.LTEQ, Kind.SHL,
+    Kind.EQ2, Kind.EQ3, Kind.NEQ, Kind.NEQ2, Kind.AND_KW, Kind.OR_KW, Kind.IN_KW, Kind.AS_KW,
+])
+
+internal fun trivia(kind: Kind): Bool = kind.raw < 4
+
+internal class Parser(internal text: String, internal lexed: Lexed) {
+    // The significant tokens: their kinds, the two facts above, and for
+    // each the index of its raw token.
+    internal var kinds: List<Kind> = []
+    var joint: List<Bool> = []
+    var lineBreak: List<Bool> = []
+    internal var raw: List<Int> = []
+    internal var count: Int = 0
+
+    var pos: Int = 0
+    var steps: Int = 0
+    var maxSteps: Int = 0
+
+    // The events: for each its kind of event, the kind of node or token,
+    // and a number: for a start, how far ahead the start of its parent is
+    // (0 for none); for a token, how many significant tokens it glues;
+    // for an error, the index of its message.
+    internal var events: List<Int> = []
+    internal var eventKinds: List<Kind> = []
+    internal var eventArgs: List<Int> = []
+    internal var errorPlaces: List<Int> = []
+    internal var errorMessages: List<String> = []
+
+    // Inside the head of `if`, `while`, `for`, `match` or after `by`, a `{`
+    // starts the body, not a trailing lambda.
+    internal var noTrailingLambda: Bool = false
+    // Parsing a compile-time argument inside `<...>`.
+    internal var inTypeArgs: Bool = false
+    // When parsing a function receiver type, the position of the
+    // function's name: path types stop before it. -1 for none.
+    internal var typeStop: Int = -1
+    // How deeply the constructs being parsed nest, and whether the limit
+    // was reported (once per file).
+    var nesting: Int = 0
+    var tooDeep: Bool = false
+    // Whether an operator chain past `MAX_CHAIN` was reported.
+    var tooLong: Bool = false
+
+    internal fun prepare() {
+        let all = lexed.kinds
+        let starts = lexed.starts
+        // What is open: true for `(`, `[` and `${`, false for `{`.
+        var open: List<Bool> = []
+        var sawNewline = false
+        var afterTrivia = true
+        var i = 0
+        let n = all.count
+        while i < n {
+            let kind = all[i]
+            if trivia(kind) {
+                // Line breaks inside strings are text, not trivia, so only
+                // real line ends and multi-line block comments count here.
+                if kind == Kind.NEWLINE or (kind == Kind.COMMENT and hasLineFeed(starts[i], starts[i + 1])) {
+                    sawNewline = true
+                }
+                afterTrivia = true
+                i += 1
+                continue
+            }
+            if count > 0 {
+                joint[count - 1] = not afterTrivia
+            }
+            let inParens = open.count > 0 and open[open.count - 1]
+            let broken = sawNewline and not inParens and not CONTINUES_LINE.has(kind)
+            if kind == Kind.L_PAREN or kind == Kind.L_BRACK or kind == Kind.INTERP_OPEN {
+                open.add(true)
+            } else if kind == Kind.L_BRACE {
+                open.add(false)
+            } else if kind == Kind.R_PAREN or kind == Kind.R_BRACK or kind == Kind.R_BRACE or kind == Kind.INTERP_CLOSE {
+                open.removeLast()
+            }
+            kinds.add(kind)
+            joint.add(false)
+            lineBreak.add(broken)
+            raw.add(i)
+            count += 1
+            sawNewline = false
+            afterTrivia = false
+            i += 1
+        }
+        // How many steps the parser may take: proportional to the input,
+        // so that a parser bug shows as a failure rather than a hang.
+        maxSteps = 10000000 + 1000 * count
+    }
+
+    fun hasLineFeed(from: Int, to: Int): Bool {
+        var i = from
+        while i < to {
+            if text.__byte(i) == 10 {
+                return true
+            }
+            i += 1
+        }
+        return false
+    }
+
+    internal fun place(): Int = pos
+
+    // The raw (unglued) kind at an absolute position.
+    internal fun rawKind(at: Int): Kind = if at < count then kinds[at] else Kind.EOF
+
+    internal fun rawText(at: Int): String {
+        if at >= count {
+            return ""
+        }
+        let r = raw[at]
+        return text.__slice(lexed.starts[r], lexed.starts[r + 1])
+    }
+
+    fun jointAt(at: Int): Bool = at < count and joint[at]
+
+    // The kind of the (possibly glued) token at `at`.
+    fun gluedKind(at: Int): Kind {
+        let k = rawKind(at)
+        if k != Kind.GT and k != Kind.QUESTION {
+            return k
+        }
+        let one = if jointAt(at) then rawKind(at + 1) else Kind.EOF
+        let two = if jointAt(at) and jointAt(at + 1) then rawKind(at + 2) else Kind.EOF
+        if k == Kind.GT {
+            if one == Kind.GT {
+                return if two == Kind.EQ then Kind.SHR_EQ else Kind.SHR
+            }
+            return if one == Kind.EQ then Kind.GTEQ else Kind.GT
+        }
+        if one == Kind.QUESTION {
+            return if two == Kind.EQ then Kind.QUESTION2_EQ else Kind.QUESTION2
+        }
+        if one == Kind.DOT {
+            return Kind.QUESTION_DOT
+        }
+        if one == Kind.L_BRACK {
+            return Kind.QUESTION_BRACK
+        }
+        return Kind.QUESTION
+    }
+
+    // How many significant tokens a glued token of `kind` is made of.
+    fun gluedLength(kind: Kind): Int {
+        if kind == Kind.SHR_EQ or kind == Kind.QUESTION2_EQ {
+            return 3
+        }
+        if kind == Kind.SHR or kind == Kind.GTEQ or kind == Kind.QUESTION2 or kind == Kind.QUESTION_DOT or kind == Kind.QUESTION_BRACK {
+            return 2
+        }
+        return 1
+    }
+
+    // The absolute position of the token `n` ahead.
+    internal fun nthPlace(n: Int): Int {
+        var at = pos
+        var i = 0
+        while i < n {
+            at += gluedLength(gluedKind(at))
+            i += 1
+        }
+        return at
+    }
+
+    // The kind of the token `n` ahead, after gluing compound punctuation.
+    internal fun nth(n: Int): Kind = gluedKind(nthPlace(n))
+
+    internal fun current(): Kind {
+        if steps >= maxSteps {
+            fail("the parser is stuck")
+        }
+        steps += 1
+        return gluedKind(pos)
+    }
+
+    internal fun at(kind: Kind): Bool = current() == kind
+
+    internal fun nthAt(n: Int, kind: Kind): Bool = nth(n) == kind
+
+    internal fun atSet(set: TokenSet): Bool = set.has(current())
+
+    internal fun atEnd(): Bool = at(Kind.EOF)
+
+    // The text of the current token, for contextual keywords.
+    internal fun currentText(): String = rawText(pos)
+
+    internal fun nthText(n: Int): String = rawText(nthPlace(n))
+
+    // Is the current token the contextual word `word`?
+    internal fun atWord(word: Kind): Bool = nthAtWord(0, word)
+
+    internal fun nthAtWord(n: Int, word: Kind): Bool {
+        let at = nthPlace(n)
+        return gluedKind(at) == Kind.IDENT and contextualKind(rawText(at)) == word
+    }
+
+    // Does a significant line break come before the current token?
+    internal fun atLineBreak(): Bool = lineBreakAt(pos)
+
+    internal fun nthLineBreak(n: Int): Bool = lineBreakAt(nthPlace(n))
+
+    // Is the raw token at `at` the start of a new line?
+    internal fun lineBreakAt(at: Int): Bool = at >= count or lineBreak[at]
+
+    fun event(what: Int, kind: Kind, arg: Int) {
+        events.add(what)
+        eventKinds.add(kind)
+        eventArgs.add(arg)
+    }
+
+    // Start a node: the marker is the place of its start event.
+    internal fun start(): Int {
+        event(TOMBSTONE, Kind.EOF, 0)
+        return events.count - 1
+    }
+
+    // Finish the node started at `marker`, as a node of `kind`.
+    internal fun complete(marker: Int, kind: Kind): Done {
+        events[marker] = START
+        eventKinds[marker] = kind
+        event(FINISH, Kind.EOF, 0)
+        return Done(marker, kind)
+    }
+
+    // Give up the node started at `marker`: what it held stays where it is.
+    internal fun abandon(marker: Int) {
+        if marker == events.count - 1 {
+            events.removeLast()
+            eventKinds.removeLast()
+            eventArgs.removeLast()
+        }
+    }
+
+    // Start a new node that will contain the finished node `done`.
+    internal fun precede(done: Done): Int {
+        let marker = start()
+        eventArgs[done.pos] = marker - done.pos
+        return marker
+    }
+
+    fun take(kind: Kind, n: Int) {
+        pos += n
+        event(TOKEN, kind, n)
+    }
+
+    internal fun bump(kind: Kind) {
+        if not eat(kind) {
+            fail("expected ${kind.name}, found ${current().name}")
+        }
+    }
+
+    internal fun bumpAny() {
+        let kind = gluedKind(pos)
+        if kind == Kind.EOF {
+            return
+        }
+        take(kind, gluedLength(kind))
+    }
+
+    // Consume the current token, giving it a new kind (contextual words).
+    internal fun bumpAs(kind: Kind) {
+        take(kind, gluedLength(gluedKind(pos)))
+    }
+
+    // Consume only the first character token of a glued token: the `>` of
+    // `>>` closing a type argument list, the `?` of `?.` after a type.
+    internal fun bumpSplit(kind: Kind) {
+        if rawKind(pos) != kind {
+            fail("expected ${kind.name} to split")
+        }
+        take(kind, 1)
+    }
+
+    internal fun eat(kind: Kind): Bool {
+        let k = gluedKind(pos)
+        if k != kind {
+            return false
+        }
+        take(kind, gluedLength(k))
+        return true
+    }
+
+    internal fun error(message: String) {
+        errorPlaces.add(pos)
+        errorMessages.add(message)
+        event(ERROR_AT, Kind.EOF, errorMessages.count - 1)
+    }
+
+    internal fun expect(kind: Kind): Bool {
+        if eat(kind) {
+            return true
+        }
+        error("expected ${describe(kind)}")
+        return false
+    }
+
+    // Report an error and wrap the current token in an error node, unless
+    // it is one of `recovery` (or a closing brace), which is left for an
+    // enclosing rule.
+    internal fun errorRecover(message: String, recovery: TokenSet) {
+        if atSet(recovery) or at(Kind.R_BRACE) or atEnd() {
+            error(message)
+            return
+        }
+        errorAndBump(message)
+    }
+
+    internal fun errorAndBump(message: String) {
+        let m = start()
+        error(message)
+        bumpAny()
+        complete(m, Kind.ERROR)
+    }
+
+    // Enter one more level of nesting. Past `MAX_NESTING`, report it
+    // once, skip the rest of the construct and give the error node;
+    // otherwise give null.
+    internal fun nest(): Done? {
+        if nesting < MAX_NESTING {
+            nesting += 1
+            return null
+        }
+        let m = start()
+        if not tooDeep {
+            tooDeep = true
+            error("this is nested too deeply: more than $MAX_NESTING levels; move the inner parts into functions or variables")
+        }
+        skipConstruct()
+        return complete(m, Kind.ERROR)
+    }
+
+    internal fun unnest() {
+        nesting -= 1
+    }
+
+    // Skip the rest of a construct: up to the bracket that closes the
+    // enclosing one, or the end of the line, always one token at least
+    // so that parsing goes on.
+    internal fun skipConstruct() {
+        var balance = 0
+        var first = true
+        while true {
+            let k = current()
+            if k == Kind.EOF {
+                break
+            }
+            let closing = k == Kind.R_PAREN or k == Kind.R_BRACK or k == Kind.R_BRACE
+            if not first and balance == 0 and (atLineBreak() or closing) {
+                break
+            }
+            if k == Kind.L_PAREN or k == Kind.L_BRACK or k == Kind.L_BRACE or k == Kind.QUESTION_BRACK {
+                balance += 1
+            } else if closing and balance > 0 {
+                balance -= 1
+            }
+            first = false
+            bumpAny()
+        }
+    }
+
+    // Whether a chain may take one more link after `links`. Past
+    // `MAX_CHAIN`, report it once: the caller puts the rest of the chain
+    // beside it in an error node.
+    internal fun chainFull(links: Int): Bool {
+        if links < MAX_CHAIN {
+            return false
+        }
+        if not tooLong {
+            tooLong = true
+            error("this expression is too long: more than $MAX_CHAIN operators or calls in a row; split it with `let`")
+        }
+        return true
+    }
+
+    // In a loop over items: when one turn consumed nothing since
+    // `before`, report and skip a token, so the loop always ends.
+    internal fun progress(before: Int, message: String) {
+        if pos == before and not atEnd() {
+            errorAndBump(message)
+        }
+    }
+}
+
+internal fun isKeyword(kind: Kind): Bool = kind.raw >= FIRST_KEYWORD and kind.raw < FIRST_CONTEXTUAL
+
+internal fun isWord(kind: Kind): Bool = kind.raw >= FIRST_CONTEXTUAL and kind.raw < FIRST_NODE
+
+// How a message names a token.
+internal fun describe(kind: Kind): String {
+    if isKeyword(kind) or isWord(kind) {
+        let name = kind.name
+        return "`${name.__slice(0, name.byteCount - 3).lower()}`"
+    }
+    return match kind {
+        Kind.IDENT -> "a name"
+        Kind.L_PAREN -> "`(`"
+        Kind.R_PAREN -> "`)`"
+        Kind.L_BRACK -> "`[`"
+        Kind.R_BRACK -> "`]`"
+        Kind.L_BRACE -> "`{`"
+        Kind.R_BRACE -> "`}`"
+        Kind.COMMA -> "`,`"
+        Kind.DOT -> "`.`"
+        Kind.COLON -> "`:`"
+        Kind.ARROW -> "`->`"
+        Kind.EQ -> "`=`"
+        Kind.GT -> "`>`"
+        Kind.LT -> "`<`"
+        Kind.STR_CLOSE -> "the end of the string"
+        Kind.INTERP_CLOSE -> "`}` to end the interpolation"
+        Kind.STR_OPEN -> "a string"
+        Kind.EOF -> "the end of the file"
+        else -> kind.name
+    }
+}
