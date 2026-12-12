@@ -625,7 +625,10 @@ fn native_avx512() -> bool {
 /// its dependencies as `key=prefix`, separated by tabs) and a `file` line
 /// per file (its project and package), and `signatures.txt`.
 fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
-    let unit = project::load(Some(path), targets::current(), &std::env::temp_dir(), &deps_options())?;
+    // With the dev-dependencies, as `dovy test` resolves them, so that the
+    // lockfile stays as it is.
+    let deps = project::DepOptions { dev: true, ..deps_options() };
+    let unit = project::load(Some(path), targets::current(), &std::env::temp_dir(), &deps)?;
     let files = out.join("files");
     std::fs::create_dir_all(&files).map_err(|e| format!("cannot create {}: {e}", files.display()))?;
     let library = unit.library || unit.package_only;

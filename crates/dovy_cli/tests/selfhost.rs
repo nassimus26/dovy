@@ -16,22 +16,34 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Build `compiler/` with this compiler and give the executable.
+/// Build `compiler/` with this compiler and give the executable. The
+/// tests run in parallel and the build writes into `compiler/target`, so
+/// it is built once, by whichever test asks first, and copied into `dir`.
 fn dovyc(dir: &Path) -> PathBuf {
-    let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
-    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .arg("build")
-        .arg(root().join("compiler"))
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .expect("runs dovy");
-    assert!(
-        out.status.success(),
-        "the compiler written in Dovy does not build:\n{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    static BUILT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let name = if cfg!(windows) { "dovyc.exe" } else { "dovyc" };
+    let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    if built.is_none() {
+        let keep = std::env::temp_dir().join(format!("dovyc-selfhost-{}", std::process::id()));
+        std::fs::create_dir_all(&keep).unwrap();
+        let exe = keep.join(name);
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .arg("build")
+            .arg(root().join("compiler"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("runs dovy");
+        assert!(
+            out.status.success(),
+            "the compiler written in Dovy does not build:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        *built = Some(exe);
+    }
+    let exe = dir.join(name);
+    std::fs::copy(built.as_ref().unwrap(), &exe).unwrap();
     exe
 }
 
@@ -549,4 +561,64 @@ fn the_dovy_compiler_passes_its_own_tests() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stdout}\n{stderr}");
     assert!(stdout.contains("test result: ok") || stderr.contains("test result: ok"), "{stdout}\n{stderr}");
+}
+
+/// The directories under `dir` with a `dovy.toml` that describes a package.
+fn projects(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if path.is_dir() {
+            if name != "target" && name != ".git" && name != "node_modules" {
+                projects(&path, out);
+            }
+        } else if name == "dovy.toml"
+            && std::fs::read_to_string(&path).is_ok_and(|t| t.lines().any(|l| l.trim() == "[package]"))
+        {
+            out.push(dir.to_path_buf());
+        }
+    }
+}
+
+/// Whole projects, with their packages, imports and dependencies: the
+/// compiler written in Dovy collects the same signatures from each.
+#[test]
+fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut found = Vec::new();
+    projects(&root(), &mut found);
+    found.sort();
+    assert!(found.len() > 10, "only {} projects found", found.len());
+    for (i, project) in found.iter().enumerate() {
+        let out = dir.path().join(format!("unit{i}"));
+        let unit =
+            Command::new(env!("CARGO_BIN_EXE_dovy")).arg("unit").arg(project).arg(&out).output().expect("runs dovy");
+        assert!(unit.status.success(), "dovy unit {}:\n{}", project.display(), String::from_utf8_lossy(&unit.stderr));
+        let got = Command::new(&exe)
+            .arg("unit-signatures")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg(&out)
+            .output()
+            .expect("runs dovyc");
+        assert!(
+            got.status.success(),
+            "dovyc failed on {}:\n{}",
+            project.display(),
+            String::from_utf8_lossy(&got.stderr)
+        );
+        let want = std::fs::read_to_string(out.join("signatures.txt")).unwrap();
+        let got = String::from_utf8(got.stdout).unwrap();
+        if want != got {
+            let line = want.lines().zip(got.lines()).position(|(a, b)| a != b);
+            panic!(
+                "{}: the signatures differ at line {:?}:\n  rust: {:?}\n  dovy: {:?}",
+                project.display(),
+                line.map(|n| n + 1),
+                line.and_then(|n| want.lines().nth(n)),
+                line.and_then(|n| got.lines().nth(n)),
+            );
+        }
+    }
 }
