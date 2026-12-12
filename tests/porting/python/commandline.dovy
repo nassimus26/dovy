@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// commandline.py translated: an `argparse` parser is a value whose
+// fields are the arguments, read by `cli.parse<T>` (`@Derive(Args)`):
+// `add_argument("source")` is a `@Positional` field, `nargs="*"` a
+// positional list, `store_true` a `Bool` flag, `-n` a `@Short`, `type=int`
+// the field's type, `choices` an enum (its cases written `very-safe` on
+// the command line), `action="append"` a list option, `default=None` a
+// nullable field and `required=True` a field with no default. Python's
+// `--max-size` becomes the field `maxSize`, and `--tag` stays a field
+// named `tag`. The parser's error is a `CliError` in a `Result`, where
+// argparse raises.
+
+import cli
+import cli.{Short, Help, Positional}
+import compat.py
+
+enum Mode {
+    Fast
+    VerySafe
+}
+
+@Derive(Args)
+@Help("Copies files.")
+value Options(
+    @Positional @Help("where to copy from") pub source: String,
+    @Positional pub dest: String,
+    @Positional pub more: List<String>,
+    @Short('v') @Help("says more") pub verbose: Bool = false,
+    @Short('n') pub level: Int = 3,
+    pub maxSize: Int = 100,
+    pub mode: Mode = Mode.Fast,
+    pub tag: List<String> = [],
+    pub ratio: f64? = null,
+    pub owner: String,
+)
+
+fun modeName(m: Mode): String = match m {
+    Mode.Fast -> "fast"
+    Mode.VerySafe -> "very-safe"
+}
+
+fun show(args: List<String>) {
+    match cli.parse<Options>(args, "copy") {
+        Ok(a) -> print("${a.source} -> ${a.dest} ${py.repr(a.more)} verbose=${py.repr(a.verbose)} level=${a.level} " +
+            "max=${a.maxSize} mode=${modeName(a.mode)} tags=${py.repr(a.tag)} ratio=${py.repr(a.ratio)} owner=${a.owner}")
+        Err(_) -> print("refused: ${args.join(" ")}")
+    }
+}
+
+fun main() {
+    show(["a", "b", "--owner", "me"])
+    show(["-v", "--level=7", "a", "--max-size", "5", "b", "c", "d", "--owner=ann", "--tag", "x", "--tag", "y"])
+    show(["--mode", "very-safe", "--ratio", "0.5", "-n", "9", "--owner", "o", "src", "dst"])
+    show(["a", "--owner", "me"])
+    show(["a", "b"])
+    show(["a", "b", "--owner", "me", "--level", "x"])
+    show(["a", "b", "--owner", "me", "--colour"])
+    show(["a", "b", "--owner", "me", "--mode", "slow"])
+}

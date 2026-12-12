@@ -95,6 +95,8 @@ pub(crate) const PYTHON: &[(&str, &str)] = &[
     ("pairs/classes.py", include_str!("../../../tests/porting/python/classes.py")),
     ("pairs/collections.dovy", include_str!("../../../tests/porting/python/collections.dovy")),
     ("pairs/collections.py", include_str!("../../../tests/porting/python/collections.py")),
+    ("pairs/commandline.dovy", include_str!("../../../tests/porting/python/commandline.dovy")),
+    ("pairs/commandline.py", include_str!("../../../tests/porting/python/commandline.py")),
     ("pairs/comprehensions.dovy", include_str!("../../../tests/porting/python/comprehensions.dovy")),
     ("pairs/comprehensions.py", include_str!("../../../tests/porting/python/comprehensions.py")),
     ("pairs/closures.dovy", include_str!("../../../tests/porting/python/closures.dovy")),
