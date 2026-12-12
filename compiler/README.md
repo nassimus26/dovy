@@ -10,7 +10,7 @@ It grows stage by stage. The Rust compiler builds it until it can build itself, 
 |---|---|---|
 | Lexer, parser and syntax tree | `src/syntax` | Done: the same trees and errors as `dovy_syntax` |
 <<<<<<< HEAD
-| Names, types and compile-time evaluation | `src/types`, `src/hir`, `src/check` | Started: the table of types; the first pass over declarations, signatures and generated members, as `dovy_hir` collects them; 82% of the repository's function bodies checked as `dovy_hir` checks them |
+| Names, types and compile-time evaluation | `src/types`, `src/hir`, `src/check` | Started: the table of types; the first pass over declarations, signatures and generated members, as `dovy_hir` collects them; 91% of the repository's function bodies checked as `dovy_hir` checks them |
 | MIR, ownership passes and the verifier | | |
 | Code generation | | |
 =======
@@ -45,7 +45,7 @@ dovy build compiler -o dovyc
 
 ## How it is checked
 
-The test `selfhost` of `crates/dovy_cli` builds this compiler and compares its trees with those of the Rust parser on every Dovy file of the repository, on 1,500 damaged copies of them, and on the limits of nesting, chain length and error count. It then compares the declarations of both compilers on the same files (but those with `@HttpClient` or `@Repository`) and on 300 damaged copies, the checked bodies of every function (each body this compiler checks must be the same, the errors too where every body of a file is checked, and at least 80% of the bodies must be checked), and runs this compiler's own tests (`dovy test` in `compiler/`). Two tools do the same by hand on any directory:
+The test `selfhost` of `crates/dovy_cli` builds this compiler and compares its trees with those of the Rust parser on every Dovy file of the repository, on 1,500 damaged copies of them, and on the limits of nesting, chain length and error count. It then compares the declarations of both compilers on the same files (but those with `@HttpClient` or `@Repository`) and on 300 damaged copies, the checked bodies of every function (each body this compiler checks must be the same, the errors too where every body of a file is checked, and at least 88% of the bodies must be checked), and runs this compiler's own tests (`dovy test` in `compiler/`). Two tools do the same by hand on any directory:
 
 ```text
 python3 compiler/tools/mutate.py --out /tmp/mutants --count 4000 --seed 1 tests std
