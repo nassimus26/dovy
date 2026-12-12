@@ -213,6 +213,10 @@ enum Command {
     /// of a file.
     #[command(hide = true)]
     Generated { file: PathBuf },
+    /// Print a file with the classes and derivatives the compiler writes
+    /// into it before checking.
+    #[command(hide = true)]
+    Expanded { file: PathBuf },
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
@@ -427,6 +431,14 @@ fn command(cli: Cli) -> ExitCode {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {
                 print!("{}", dovy_hir::signatures(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
+        Command::Expanded { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::expanded(&[dovy_syntax::parse(&text)]));
                 ExitCode::SUCCESS
             })
             .map_err(Failure::from)

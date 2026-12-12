@@ -87,6 +87,10 @@ internal class Collector(internal files: List<Tree>) {
     internal var applies: List<Apply> = []
     internal var made: Map<Int, Made> = [:]
     internal var registries: List<RegistryDecl> = []
+    // For a repository trait, by its file and name, the members its
+    // parent gives, as a parsed trait.
+    internal var inheritedKeys: List<String> = []
+    internal var inheritedTrees: List<Tree> = []
     // A bound's parameter, which a trait's defaults may name as `Self`.
     internal var boundSelf: Type? = null
     internal var resolving: List<Int> = []
@@ -134,6 +138,18 @@ internal class Collector(internal files: List<Tree>) {
     var replaced: List<String> = []
     // Counts the temporaries of a generated `compare`.
     internal var temporaries: Int = 0
+
+    // The members a repository trait's parent gives it, or null.
+    fun inheritedTree(file: Int, name: String): Tree? {
+        var i = 0
+        while i < inheritedKeys.count {
+            if inheritedKeys[i] == "$file:$name" {
+                return inheritedTrees[i]
+            }
+            i += 1
+        }
+        return null
+    }
 
     internal fun isPrelude(file: Int): Bool = file + 1 == files.count
 
@@ -1154,8 +1170,10 @@ internal class Collector(internal files: List<Tree>) {
         self.note(file, tree, node, ON_TRAIT, id, 0, "Type")
         scope = def.generics
         scope.add(def.selfParam)
+        // A repository's parent gives its members, written out (24.6).
+        let fromParent = inheritedTree(file, def.name)
         let parents = tree.child(node, Kind.PARENTS)
-        if parents >= 0 {
+        if parents >= 0 and fromParent == null {
             var supers: List<TraitRef> = []
             for parent in tree.nodes(parents) {
                 if tree.kinds[parent] != Kind.PARENT or tree.child(parent, Kind.ARG_LIST) >= 0 {
@@ -1180,21 +1198,44 @@ internal class Collector(internal files: List<Tree>) {
         }
         whereBounds(file, tree, node)
         var members: List<TraitMember> = []
+        var mTrees: List<Tree> = []
+        var mNodes: List<Int> = []
+        let parentTree = fromParent
+        if parentTree != null {
+            for d in parentTree.nodes(0) {
+                let pb = parentTree.child(d, Kind.BODY)
+                if pb >= 0 {
+                    for m in parentTree.nodes(pb) {
+                        mTrees.add(parentTree)
+                        mNodes.add(m)
+                    }
+                }
+            }
+        }
         let body = tree.child(node, Kind.BODY)
         if body >= 0 {
             for m in tree.nodes(body) {
-                let what = tree.kinds[m]
-                let at = tree.child(m, Kind.NAME)
+                mTrees.add(tree)
+                mNodes.add(m)
+            }
+        }
+        var mi = 0
+        while mi < mNodes.count {
+                let mt = mTrees[mi]
+                let m = mNodes[mi]
+                mi += 1
+                let what = mt.kinds[m]
+                let at = mt.child(m, Kind.NAME)
                 if (what != Kind.FUN_DECL and what != Kind.PROPERTY) or at < 0 {
                     continue
                 }
-                let name = tree.textOf(at)
-                let modifiers = tree.child(m, Kind.MODIFIERS)
+                let name = mt.textOf(at)
+                let modifiers = mt.child(m, Kind.MODIFIERS)
                 var mutates = false
                 if modifiers >= 0 {
-                    mutates = tree.token(modifiers, Kind.MUT_KW) >= 0
+                    mutates = mt.token(modifiers, Kind.MUT_KW) >= 0
                     let allowed = if what == Kind.FUN_DECL then Kind.MUT_KW else Kind.OVERRIDE_KW
-                    if hasOtherToken2(tree, modifiers, Kind.OVERRIDE_KW, allowed) {
+                    if hasOtherToken2(mt, modifiers, Kind.OVERRIDE_KW, allowed) {
                         continue
                     }
                 }
@@ -1203,26 +1244,25 @@ internal class Collector(internal files: List<Tree>) {
                     twice = twice or x.name == name
                 }
                 if twice {
-                    problem(file, tree, at, "`$name` is declared twice in `${def.name}`")
+                    problem(file, mt, at, "`$name` is declared twice in `${def.name}`")
                     continue
                 }
                 var func = -1
                 if what == Kind.PROPERTY {
-                    if tree.child(m, Kind.RECEIVER) >= 0 {
+                    if mt.child(m, Kind.RECEIVER) >= 0 {
                         continue
                     }
-                    func = propertySignature(file, tree, m, def.name, FuncKind.Member, -1)
+                    func = propertySignature(file, mt, m, def.name, FuncKind.Member, -1)
                 } else {
-                    func = funSignature(file, tree, m, "${def.name}.$name", FuncKind.Member, -1)
+                    func = funSignature(file, mt, m, "${def.name}.$name", FuncKind.Member, -1)
                     if func < 0 {
                         continue
                     }
                 }
-                self.note(file, tree, m, ON_FUNC, func, 0, if what == Kind.PROPERTY then "Property" else "Function")
+                self.note(file, mt, m, ON_FUNC, func, 0, if what == Kind.PROPERTY then "Property" else "Function")
                 program.funcs[func].owner = id
                 program.funcs[func].index = members.count
-                members.add(TraitMember(name, func, tree.child(m, Kind.FUN_BODY) < 0, what == Kind.PROPERTY, mutates))
-            }
+                members.add(TraitMember(name, func, mt.child(m, Kind.FUN_BODY) < 0, what == Kind.PROPERTY, mutates))
         }
         def.members = members
         scope = []
@@ -2217,7 +2257,10 @@ internal fun squeezed(text: String): String {
 
 // The program declared by `files`, the prelude being the last of them.
 pub fun collect(files: List<Tree>): Program {
-    let c = Collector(withGenerated(files))
+    let g = withGenerated(files)
+    let c = Collector(g.files)
+    c.inheritedKeys = g.inheritedKeys
+    c.inheritedTrees = g.inheritedTrees
     c.run()
     return c.program
 }

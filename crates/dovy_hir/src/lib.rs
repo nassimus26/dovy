@@ -1754,6 +1754,21 @@ pub fn generated(files: &[Parse]) -> String {
     out
 }
 
+/// The text of the first of `files` once the classes of its `@HttpClient`
+/// and `@Repository` traits and the derivatives of its `@Differentiable`
+/// functions are written into it, as the first pass reads it; for the
+/// compiler written in Dovy to write the same.
+pub fn expanded(files: &[Parse]) -> String {
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let (augmented, _, _) = crate::web::with_generated(&all);
+    let all: Vec<Parse> = augmented.unwrap_or(all);
+    match crate::diff::with_derivatives(&all) {
+        Some((out, _)) => out[0].syntax().text().to_string(),
+        None => all[0].syntax().text().to_string(),
+    }
+}
+
 /// The functions the first pass collects from a package of `files`, as
 /// text, in the order they are numbered: what each is (a function, a
 /// method, a constructor, a trait member), its name, the type parameters
