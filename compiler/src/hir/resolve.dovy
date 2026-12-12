@@ -43,7 +43,7 @@ internal fun writtenType(tree: Tree, node: Int): Int {
 // whether there are any brackets.
 value TypeArgs(written: Bool, nodes: List<Int>)
 
-fun typeArgs(tree: Tree, node: Int): TypeArgs {
+internal fun typeArgs(tree: Tree, node: Int): TypeArgs {
     let list = tree.child(node, Kind.TYPE_ARGS)
     if list < 0 {
         return TypeArgs(false, [])
@@ -170,6 +170,9 @@ extend Collector {
             let id = program.params.count
             program.params.add(GenericParam(spaced(tree.textOf(node))))
             someParams.add(id)
+            var inside = scope
+            inside.add(id)
+            pendingBounds.add(PendingBound(id, file, tree, node, inside))
             return paramType(id)
         }
         if kind == Kind.NULLABLE_TYPE {
@@ -385,7 +388,10 @@ extend Collector {
             resolving.add(p)
             let saved = scope
             scope = pending.scope
+            let bound = boundSelf
+            boundSelf = null
             let ty = resolveType(pending.file, pending.tree, pending.node, -1)
+            boundSelf = bound
             scope = saved
             resolving.removeWhere { q -> q == p }
             program.params[p].fallback = ty
@@ -440,10 +446,17 @@ extend Collector {
             // The defaults, with the arguments before them and `Self`
             // put in: the implementing type.
             let selfParam = program.traits[id].selfParam
+            // `Self` put in: the implementing type, or the parameter a bound
+            // is on.
             var me = ERROR
-            let known = selfAdt >= 0
+            var known = selfAdt >= 0
             if known {
                 me = selfType(selfAdt)
+            }
+            let bound = boundSelf
+            if bound != null {
+                me = bound
+                known = true
             }
             var i = args.count
             while i < want {

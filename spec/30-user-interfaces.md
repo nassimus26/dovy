@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Dovy-UI is the `ui` package: one declarative toolkit that draws the same interface, pixel for pixel, on macOS, Windows, Linux, iOS, Android and the web, and adapts its layout to every screen size, from a phone held upright to a desktop window on a wide monitor. It is **Locked**. It is scheduled as Phase 9 of the [roadmap](roadmap.md), after WebAssembly and before the stable release, in two stages: the desktop and the web first, then iOS and Android, which bring their application targets with them.
+Dovy-UI is the `ui` package: one declarative toolkit that draws the same interface, pixel for pixel, on macOS, Windows, Linux, iOS, Android and the web, and adapts its layout to every screen size, from a phone held upright to a desktop window on a wide monitor. It is **Locked**. It is scheduled as Phase 10 of the [roadmap](roadmap.md), after WebAssembly and before the stable release, in two stages: the desktop and the web first, then iOS and Android, which bring their application targets with them.
 
 ## 30.1 Principles
 
@@ -131,9 +131,9 @@ The third gives the one property the others cannot: the same interface on every 
 
 | Needs | From |
 |---|---|
-| `wasm32-web` and JavaScript interop | Phase 8 |
-| iOS and Android application targets and the Gradle plugin | Built in Phase 9 with the toolkit's mobile shells |
-| GPU access to Metal, Vulkan, Direct3D 12 and WebGPU | Shared with `@Kernel` ([14](14-numerics-and-ai.md)): Metal from Phase 6, the others built for the renderer in Phase 9 and reused by `@Kernel` in Phase 10 |
+| `wasm32-web` and JavaScript interop | Phase 9 |
+| iOS and Android application targets and the Gradle plugin | Built in Phase 10 with the toolkit's mobile shells |
+| GPU access to Metal, Vulkan, Direct3D 12 and WebGPU | Shared with `@Kernel` ([14](14-numerics-and-ai.md)): Metal from Phase 7, the others built for the renderer in Phase 10 and reused by `@Kernel` in Phase 11 |
 | Text shaping, Unicode segmentation, locales | The standard library ([17.4](17-standard-library.md), [17.6](17-standard-library.md)) |
 | Fibers on the UI thread, structured concurrency, shareability | [11](11-concurrency.md) |
 
