@@ -16,7 +16,7 @@ import driver.{writeUnit, projectSignatures}
 import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
-import codegen.{emitIr, DotFeatures}
+import codegen.{emitIr, emitPart, splitFunctions, DotFeatures, SplitPart}
 import mir.{optimize, readMir, writeMir}
 import syntax.{parse, Tree}
 
@@ -156,6 +156,29 @@ fun main(args: List<String>): Int {
         }
         return 0
     }
+    if args.count == 7 and args[0] == "llvm-ir" {
+        // A build split into parts, each part's IR after `; part I`.
+        let program = readMir(fs.readText(args[1]).ok() ?? "")
+        let dot = DotFeatures(args[3] == "1", args[4] == "1", args[5] == "1")
+        let count = args[6].toInt(10) ?? 2
+        var out = StringBuilder()
+        var index = 0
+        for functions in splitFunctions(program, if count < 2 then 2 else count) {
+            match emitPart(program, args[2], dot, SplitPart(index, functions, true)) {
+                Ok(text) -> {
+                    out.append("; part $index\n")
+                    out.append(text)
+                }
+                Err(e) -> {
+                    print("error: $e")
+                    return 1
+                }
+            }
+            index += 1
+        }
+        show(out.build())
+        return 0
+    }
     print("usage: dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
     print("       dovyc signatures PRELUDE_DIR FILE...")
@@ -164,6 +187,6 @@ fun main(args: List<String>): Int {
     print("       dovyc project-signatures STD_DIR PRELUDE_DIR PROJECT_DIR")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
-    print("       dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT")
+    print("       dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT [PARTS]")
     return 2
 }
