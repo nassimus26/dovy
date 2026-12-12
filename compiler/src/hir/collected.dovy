@@ -370,6 +370,9 @@ pub class Collected(c: Collector) {
 
     // Whether `file` is the prelude.
     pub fun isPrelude(file: Int): Bool = c.isPrelude(file)
+
+    // Whether `file` is in a package of the standard library.
+    pub fun inStd(file: Int): Bool = file < c.pkgs.filePkg.count and c.pkgs.names[c.pkgs.pkgOf(file)].startsWith("std.")
 }
 
 // The first pass over `files`, the prelude being the last of them, with

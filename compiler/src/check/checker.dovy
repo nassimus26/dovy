@@ -3586,7 +3586,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             b.items = [e]
             return body.exprs.count - 1
         }
-        if name == "__address" and inPrelude and exprs.count > 0 {
+        if name == "__address" and (inPrelude or ck.cx.inStd(file)) and exprs.count > 0 {
             let e = expr(exprs[0], INFER)
             let t = ty(e)
             let adt = types.adtOf(t)
@@ -3606,7 +3606,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             alloc(E_BUILTIN, NEVER, start, end).a = BI_INTRINSIC
             return body.exprs.count - 1
         }
-        if name == "intrinsic" or name == "waitUntil" or name == "embed" or name == "embedBytes" or name == "wire" or name == "wireClosing" or name == "compileError" or name.startsWith("__") {
+        if name == "waitUntil" or name == "embed" or name == "embedBytes" or name == "wire" or name == "wireClosing" or name == "compileError" or (name.startsWith("__") and name != "__address") {
             return notPorted("the built-in `$name`")
         }
         error(nameAt, "cannot find `$name`")
