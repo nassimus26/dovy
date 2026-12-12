@@ -41,7 +41,7 @@ extend Collector {
     }
 
     // The text of a parameter's default value, or null.
-    fun defaultWritten(f: Int): String? {
+    internal fun defaultWritten(f: Int): String? {
         if f < 0 {
             return null
         }
@@ -49,7 +49,7 @@ extend Collector {
         return at.tree.textOf(at.node).trim()
     }
 
-    fun shownType(ty: Type): String = program.types.show(ty, program.names())
+    internal fun shownType(ty: Type): String = program.types.show(ty, program.names())
 
     internal fun controllers() {
         var a = 0
