@@ -362,12 +362,12 @@ fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
         sources(&root().join(part), &mut files);
     }
     files.sort();
-    // The classes generated for `@HttpClient` and `@Repository` traits
-    // come with a later stage.
+    // The classes generated for `@Repository` traits come with a later
+    // stage.
     let mut texts: Vec<String> = Vec::new();
     files.retain(|f| {
         let text = std::fs::read_to_string(f).unwrap();
-        let kept = !text.contains("@HttpClient") && !text.contains("@Repository");
+        let kept = !text.contains("@Repository");
         if kept {
             texts.push(text);
         }
@@ -441,11 +441,11 @@ fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
         sources(&root().join(part), &mut files);
     }
     files.sort();
-    // Generated classes and derivatives come with a later stage.
+    // Repository classes and derivatives come with a later stage.
     let mut texts: Vec<String> = Vec::new();
     files.retain(|f| {
         let text = std::fs::read_to_string(f).unwrap();
-        let kept = !["@HttpClient", "@Repository", "@Differentiable"].iter().any(|a| text.contains(a));
+        let kept = !["@Repository", "@Differentiable"].iter().any(|a| text.contains(a));
         if kept {
             texts.push(text);
         }

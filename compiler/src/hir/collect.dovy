@@ -2217,7 +2217,7 @@ internal fun squeezed(text: String): String {
 
 // The program declared by `files`, the prelude being the last of them.
 pub fun collect(files: List<Tree>): Program {
-    let c = Collector(files)
+    let c = Collector(withGenerated(files))
     c.run()
     return c.program
 }
