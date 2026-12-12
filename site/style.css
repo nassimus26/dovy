@@ -182,9 +182,10 @@ h1 { font-size: clamp(2.3rem, 5vw, 3.6rem); letter-spacing: -.02em; }
 .ph-libs summary { cursor: pointer; }
 .ph-steps { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; font-size: .9rem; color: var(--ink-2); }
 @media (max-width: 760px) { .ph-steps { grid-template-columns: 1fr; } }
-.ph-steps li span { display: inline-block; min-width: 7.5em; font-weight: 600; font-size: .8rem; }
-.ph-steps li.done span { color: var(--done); }
-.ph-steps li.wip span { color: var(--wip); }
+.ph-steps li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.ph-steps li .st { flex: none; font-weight: 600; font-size: .8rem; }
+.ph-steps li.done .st { color: var(--done); }
+.ph-steps li.wip .st { color: var(--wip); }
 .ph-steps code { font-size: .8rem; }
 .bar { height: 8px; background: var(--band); border-radius: 999px; margin-top: 10px; overflow: hidden; }
 .bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #00e8f2, #00a8f0); }
