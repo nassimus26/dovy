@@ -96,6 +96,10 @@ pub(crate) fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
     }
 }
 
+/// The size of IR text from which a module is compiled to an object
+/// directly instead of through assembly text (see `build`).
+const DIRECT_IR: usize = 8 << 20;
+
 /// Optimize `ir`, add the trace table, and assemble: the object's bytes.
 pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) -> Result<Vec<u8>, Error> {
     let release = options.opt == dovy_codegen::OptLevel::Release;
@@ -116,6 +120,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             None => clean.clone(),
         };
         let ir = format!("source_filename = \"{source}\"\n{ir}");
+        let direct = ir.len() >= std::env::var("DOVY_DIRECT_IR").ok().and_then(|v| v.parse().ok()).unwrap_or(DIRECT_IR);
         std::fs::write(&ll, ir).map_err(|e| Error(format!("cannot write {}: {e}", ll.display())))?;
         let target = super::llvm_triple(triple);
         let record = dir.join("remarks.yaml");
@@ -143,16 +148,34 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let hot = release && program.functions.iter().any(|f| f.hot);
         let profiled = release && matches!(options.profile, dovy_codegen::Profile::Use(_));
         let analyze = options.explain.is_some() || hot || profiled;
+        // A large module goes from IR to an object without assembly text:
+        // clang 18's assembler takes time that grows with the square of a
+        // function's size to read the DWARF range lists of text it wrote
+        // (60 s for one part of 25 MB, which clang writes as an object in
+        // 11 s).
         let optimized = dir.join("optimized.ll");
-        let warnings = if analyze {
+        let codegen = |input: &std::path::Path, object: bool, out: &std::path::Path| {
+            let mut c = Command::new(&clang);
+            c.args([
+                "-target",
+                &target,
+                "-x",
+                "ir",
+                if object { "-c" } else { "-S" },
+                if release { "-O3" } else { "-O1" },
+            ])
+            .args(&cpu)
+            .args(["-Xclang", "-disable-llvm-passes"])
+            .arg(input)
+            .arg("-o")
+            .arg(out);
+            run(&mut c)
+        };
+        let warnings = if analyze || direct {
             let w = run(optimize.arg("-emit-llvm").arg(&ll).arg("-o").arg(&optimized))?;
-            run(Command::new(&clang)
-                .args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }])
-                .args(&cpu)
-                .args(["-Xclang", "-disable-llvm-passes"])
-                .arg(&optimized)
-                .arg("-o")
-                .arg(&s))?;
+            if !direct {
+                codegen(&optimized, false, &s)?;
+            }
             w
         } else {
             run(optimize.arg(&ll).arg("-o").arg(&s))?
@@ -176,23 +199,53 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             let report = super::explain::report(program, &yaml, &residues, name);
             std::fs::write(path, report).map_err(|e| Error(format!("cannot write {}: {e}", path.display())))?;
         }
-        let text = std::fs::read_to_string(&s).map_err(|e| Error(format!("cannot read {}: {e}", s.display())))?;
         let darwin = triple.operating_system.is_like_darwin();
-        // Assemble once to read back what LLVM's debug information says
+        // Compile once to read back what LLVM's debug information says
         // about the code, then again with the table that says it to the
         // runtime. The table is a section of its own at the end, so the
         // code is the same in both objects.
         let first = dir.join("first.o");
-        run(Command::new(&clang).args(["-target", &target, "-c"]).arg(&s).arg("-o").arg(&first))?;
+        if direct {
+            codegen(&optimized, true, &first)?;
+        } else {
+            run(Command::new(&clang).args(["-target", &target, "-c"]).arg(&s).arg("-o").arg(&first))?;
+        }
         let bytes = std::fs::read(&first).map_err(|e| Error(format!("cannot read {}: {e}", first.display())))?;
         let info = super::dwarf::read(program, &bytes)?;
         let tables: Vec<String> =
             (0..options.part.as_ref().map_or(1, |p| p.count)).map(dovy_codegen::table_symbol).collect();
         let list = options.primary().then_some(&tables[..]);
         let coff = triple.operating_system == target_lexicon::OperatingSystem::Windows;
-        let text = text + &table(program, &info, darwin, coff, &options.table_symbol(), list);
-        std::fs::write(&with_table, text).map_err(|e| Error(format!("cannot write {}: {e}", with_table.display())))?;
-        run(Command::new(&clang).args(["-target", &target, "-c"]).arg(&with_table).arg("-o").arg(&obj))?;
+        let table = table(program, &info, darwin, coff, &options.table_symbol(), list);
+        if direct {
+            // The table goes in as module-level assembly, which the
+            // assembler reads alone; the code is compiled from the same IR
+            // with the same options, so it is the same code.
+            let mut text = std::fs::read_to_string(&optimized)
+                .map_err(|e| Error(format!("cannot read {}: {e}", optimized.display())))?;
+            text.push('\n');
+            for line in table.lines() {
+                text += "module asm \"";
+                for b in line.bytes() {
+                    if b == b'"' || b == b'\\' || !(0x20..0x7f).contains(&b) {
+                        let _ = write!(text, "\\{b:02X}");
+                    } else {
+                        text.push(b as char);
+                    }
+                }
+                text += "\"\n";
+            }
+            let with_table = dir.join("final.ll");
+            std::fs::write(&with_table, text)
+                .map_err(|e| Error(format!("cannot write {}: {e}", with_table.display())))?;
+            codegen(&with_table, true, &obj)?;
+        } else {
+            let text = std::fs::read_to_string(&s).map_err(|e| Error(format!("cannot read {}: {e}", s.display())))?;
+            let text = text + &table;
+            std::fs::write(&with_table, text)
+                .map_err(|e| Error(format!("cannot write {}: {e}", with_table.display())))?;
+            run(Command::new(&clang).args(["-target", &target, "-c"]).arg(&with_table).arg("-o").arg(&obj))?;
+        }
         std::fs::read(&obj).map_err(|e| Error(format!("cannot read {}: {e}", obj.display())))
     })();
     if std::env::var_os("DOVY_KEEP_LLVM").is_none() {

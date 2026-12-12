@@ -318,6 +318,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_place: Vec::new(),
             proven: Vec::new(),
             wrap: false,
+            counters: HashSet::new(),
             quiet: false,
             dropped: None,
             growing: None,
