@@ -72,6 +72,10 @@ impl Backend for Llvm {
     }
 }
 
+/// The most MIR statements of a function that the other parts of a split
+/// build copy for their inliners; LLVM's own threshold is near this size.
+const COPY_LIMIT: usize = 80;
+
 /// The LLVM IR of a program, as text.
 pub fn emit_ir(program: &Program, triple: &Triple) -> Result<String, Error> {
     emit_ir_with(program, triple, &Options::new("module"))
@@ -259,6 +263,9 @@ struct Module<'p> {
     /// In a mixed build: which functions this part holds, and whether it is
     /// the first part, which defines the shared data.
     part: Option<(Vec<bool>, bool)>,
+    /// Whether to copy small functions of other parts for the inliner
+    /// (a release build split across cores).
+    copy_small: bool,
 }
 
 /// The thread's pool of small blocks, read from its thread-local slot on
@@ -344,6 +351,7 @@ impl<'p> Module<'p> {
             field_tags: HashMap::new(),
             count_range: 0,
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
+            copy_small: options.part.as_ref().is_some_and(|p| p.all_release),
         };
         m.no_file = m.md("!DIFile(filename: \"<generated>\", directory: \"\")".into());
         for f in &program.files {
@@ -653,6 +661,30 @@ impl<'p> Module<'p> {
             None => Some("private unnamed_addr"),
             Some((_, true)) => Some("hidden"),
             Some((_, false)) => None,
+        }
+    }
+
+    /// Whether this part has a copy of another part's function for its
+    /// inliner: a small function, or one marked `@Inline`, whose body is
+    /// given as `available_externally`, so that splitting a program into
+    /// parts loses none of the inlining a whole build does (chapter 21.8).
+    /// The part that holds it compiles the code that is called.
+    fn copies(&self, func: &Function, index: u32) -> bool {
+        let Some((held, _)) = &self.part else { return false };
+        if !self.copy_small {
+            return false;
+        }
+        if held[index as usize]
+            || func.abi != Abi::Dovy
+            || func.idiom.is_some()
+            || self.is_export(index as usize).is_some()
+        {
+            return false;
+        }
+        match func.inline {
+            dovy_mir::Inline::Always => true,
+            dovy_mir::Inline::Never | dovy_mir::Inline::Cold => false,
+            dovy_mir::Inline::Default => func.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>() <= COPY_LIMIT,
         }
     }
 
@@ -1066,7 +1098,7 @@ fn non_negative(func: &Function) -> Vec<bool> {
 
 impl<'m, 'p> FnGen<'m, 'p> {
     fn run(m: &'m mut Module<'p>, func: &'p Function, index: u32) -> Result<(), Error> {
-        let held = m.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]);
+        let held = m.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]) || m.copies(func, index);
         let sp = if held { m.subprogram(func) } else { 0 };
         let dbg = if held { m.loc(sp, func.loc.line, func.loc.col) } else { 0 };
         let c_plan = m.c_plan_of(func)?;
@@ -1196,9 +1228,11 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let func = self.func;
         let program = self.m.program;
         let export = self.m.is_export(self.index as usize).copied();
-        let held = self.m.part.as_ref().is_none_or(|(fs, _)| fs[self.index as usize]);
+        let copy = self.m.copies(func, self.index);
+        let held = copy || self.m.part.as_ref().is_none_or(|(fs, _)| fs[self.index as usize]);
         // In a mixed build the parts call each other's functions by name.
         let linkage = match (export.is_some(), &self.m.part) {
+            _ if copy => "available_externally ",
             (true, _) => "",
             (false, Some(_)) => "hidden ",
             (false, None) => "internal ",
