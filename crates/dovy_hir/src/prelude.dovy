@@ -4433,7 +4433,15 @@ fun __toDynValue<T>(x: T): Dynamic {
     comptime if T.name == "Map" {
         item = { key -> __mapItem(x, key) }
     }
-    return Dynamic(x, { "$x" }, member, item, call)
+    // A function has no text: a value holding one (a field of type
+    // `(T) -> U`) still converts, its function shown as `<function>`.
+    comptime if T.kind == Function {
+        return Dynamic(x, { "<function>" }, member, item, call)
+    }
+    comptime if T.kind != Function {
+        return Dynamic(x, { "$x" }, member, item, call)
+    }
+    fail("unreachable")
 }
 
 /// A value of another language as `dyn` (chapter 15.3): its members,

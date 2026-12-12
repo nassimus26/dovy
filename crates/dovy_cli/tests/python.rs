@@ -536,6 +536,67 @@ fun main() {
     assert_eq!(text(&out.stdout), "[[7, 10], [15, 22]]\n2.0\n");
 }
 
+/// `python.numpy`: typed arrays over Dovy's own buffer (no copy, read-only,
+/// copy-on-write on the Dovy side), operators, reductions, linear algebra,
+/// tensors both ways, and NumPy's errors as results.
+#[test]
+fn numpy_is_typed_and_shares_dovy_buffers() {
+    if !python() {
+        return;
+    }
+    let has_numpy = Command::new(interpreter()).args(["-c", "import numpy"]).status().is_ok_and(|s| s.success());
+    if !has_numpy {
+        eprintln!("skipped: no NumPy");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "typed.dovy",
+        r#"import python.numpy
+import tensor.{Tensor, matrix}
+
+fun main() {
+    // Dovy's buffer, lent to NumPy: no copy, read-only.
+    var values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let a = numpy.array(values, [2, 3])
+    print("${a.shape} ${a.dtype} owns its data: ${a.ownsData}, writable: ${a.writable}")
+    values[0] = 100.0                          // Dovy copies first: NumPy still sees 1
+    print("${a.at([0, 0])} ${values[0]}")
+
+    // Typed operators and reductions, checked by the compiler.
+    let w = numpy.randn([3, 2], seed = 7)
+    let y = (a @ w).tanh() * 2.0 + 1.0
+    print("${y.shape} ${y.sum(axis = 1).shape} ${y.argmax().item()}")
+
+    // Tensors cross both ways.
+    let t: Tensor<f64> = matrix([[2.0, 1.0], [1.0, 3.0]])
+    let x = numpy.solve(numpy.fromTensor(t), numpy.array([3.0, 5.0])).ok() ?? numpy.zeros([2])
+    let back: Tensor<f64> = numpy.toTensor(x)
+    let d = numpy.det(numpy.fromTensor(t)).ok() ?? 0.0
+    print("${(numpy.fromTensor(back) * 10.0 + 0.5).astype("int64").toInts()} det near 5: ${d > 4.999 and d < 5.001}")
+    let (u, s, vt) = numpy.svd(numpy.fromTensor(t)).ok() ?? (x, x, x)
+    print("${u.shape} ${s.shape} ${vt.shape}")
+    print(numpy.einsum("ij,ij->", [a, a]).item())
+    print(numpy.inv(numpy.zeros([2, 2])).ok() == null)
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "[2, 3] float64 owns its data: false, writable: false\n1 100\n[2, 2] [2] 0\n[8, 14] det near 5: true\n[2, 2] [2] [2, 2]\n91\ntrue\n"
+    );
+    // A NumPy error fails the program with NumPy's message.
+    let bad = run(
+        dir.path(),
+        "bad.dovy",
+        "import python.numpy\n\nfun main() {\n    print((numpy.ones([2, 3]) + numpy.ones([4])).shape)\n}\n",
+    );
+    assert!(!bad.status.success());
+    assert!(text(&bad.stderr).contains("numpy.add: ValueError: operands could not be broadcast"), "{}", text(&bad.stderr));
+}
+
 #[test]
 fn buffers_are_lent_without_copies_and_read_back() {
     if !python() {

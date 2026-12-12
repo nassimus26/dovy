@@ -800,7 +800,7 @@ impl Writer<'_> {
         if matches!(name, "reshaped" | "transposed" | "slice") {
             return self.layout(&a, name, args, at);
         }
-        if matches!(name, "row" | "rows" | "concatenated") {
+        if matches!(name, "row" | "rows" | "concatenated" | "at" | "picked") {
             return self.gather(&a, name, args, at);
         }
         if !args.is_empty() {
@@ -819,7 +819,7 @@ impl Writer<'_> {
                 at,
                 format!(
                     "`.{name}()` is not differentiated (sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, \
-                     neg, matmul, reshaped, transposed, slice, contiguous, row, rows and concatenated are)"
+                     neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at and picked are)"
                 ),
             ));
         }
@@ -839,8 +839,9 @@ impl Writer<'_> {
         Ok(r)
     }
 
-    /// `row(i)` and `rows(indices)`, whose indices are constants or
-    /// forward values, and `concatenated(other, along)`: the adjoint goes
+    /// `row(i)`, `rows(indices)`, `at(index)` (one element) and
+    /// `picked(indices)` (element `indices[i]` of row `i`), whose indices
+    /// are constants or forward values, and `concatenated(other, along)`: the adjoint goes
     /// back to the rows read, or is split between the two parts.
     fn gather(&mut self, a: &Operand, name: &str, args: &[SyntaxNode], at: TextRange) -> Result<Operand, Fail> {
         let mut values = Vec::new();
@@ -877,12 +878,13 @@ impl Writer<'_> {
         }
         let [index] = values.as_slice() else { return Err((at, format!("`.{name}()` takes one argument"))) };
         let v = self.condition(index)?;
-        let r = self.temp(format!("{ta}.{name}({v})"), true, at)?;
+        let r = self.temp(format!("{ta}.{name}({v})"), name != "at", at)?;
         let dr = Self::adj(&r.text);
-        let back = if name == "row" {
-            format!("{dr}.placedRow({ta}.shape, {v})")
-        } else {
-            format!("{dr}.addedRows({v}, {ta}.shape)")
+        let back = match name {
+            "row" => format!("{dr}.placedRow({ta}.shape, {v})"),
+            "rows" => format!("{dr}.addedRows({v}, {ta}.shape)"),
+            "at" => format!("{ta}.zerosLike().placedAt({v}, {dr})"),
+            _ => format!("{dr}.placedPicks({v}, {ta}.shape)"),
         };
         self.add(a, back);
         Ok(r)
