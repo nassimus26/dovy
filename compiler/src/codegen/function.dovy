@@ -11,6 +11,10 @@ import mir.{Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, L
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
 
+// The runtime's four hash keys (chapter 28.3): the start of every hash,
+// the two of its last step, and the key of string hashes.
+const HASH_KEYS = "dovy_rt_hash_keys"
+
 const INT_MIN = -9223372036854775807 - 1
 
 // Which `Int` locals of `func` are never negative: every value they are
@@ -249,6 +253,17 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let t = tmp()
         out.append("  $t = $rhs, !dbg !$dbg\n")
         return t
+    }
+
+    // The two halves of the 128-bit product of `a` and `b`, xored.
+    fun foldMul(a: String, b: String): String {
+        let wa = ins("zext i64 $a to i128")
+        let wb = ins("zext i64 $b to i128")
+        let p = ins("mul i128 $wa, $wb")
+        let lo = ins("trunc i128 $p to i64")
+        let hs = ins("lshr i128 $p, 64")
+        let hi = ins("trunc i128 $hs to i64")
+        return ins("xor i64 $hi, $lo")
     }
 
     // An instruction without a result.
@@ -1009,15 +1024,35 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let r: String? = if sr != null then ty(sr) else null
         m.runtime(symbol, ps, r, false)
         if symbol == "dovy_rt_hash_mix" {
-            // `dovy_rt_hash_mix`, inline: it runs once per hashed field.
-            let h = vals[0].text
-            let x = vals[1].text
-            let rot = ins("call i64 @llvm.fshl.i64(i64 $x, i64 $x, i64 23)")
-            let a = ins("xor i64 $h, $rot")
-            let v = ins("mul i64 $a, -7046029254386353131")
-            let s = ins("lshr i64 $v, 29")
-            let o = ins("xor i64 $v, $s")
-            m.declare("@llvm.fshl.i64", "declare i64 @llvm.fshl.i64(i64, i64, i64)")
+            // `dovy_rt_hash_mix`, inline: it runs once per hashed field,
+            // in every map lookup.
+            let a = ins("xor i64 ${vals[0].text}, ${vals[1].text}")
+            let o = foldMul(a, "-7046029254386353131")
+            if dest != null {
+                store(dest, V(o, "i64"))
+            }
+            return
+        }
+        if symbol == "dovy_rt_hash_seed" or symbol == "dovy_rt_hash_finish" {
+            // The process's hash keys, which the runtime sets before `main`
+            // and never changes, read inline (chapter 28.3).
+            m.declare(HASH_KEYS, "@$HASH_KEYS = external global [4 x i64]")
+            var o = ""
+            if symbol == "dovy_rt_hash_seed" {
+                o = ins("load i64, ptr @$HASH_KEYS, align 8")
+            } else {
+                // A multiply and add with keys, the upper half folded into
+                // the lower one.
+                let h = vals[0].text
+                let p1 = ins("getelementptr inbounds i8, ptr @$HASH_KEYS, i64 8")
+                let k1 = ins("load i64, ptr $p1, align 8")
+                let p2 = ins("getelementptr inbounds i8, ptr @$HASH_KEYS, i64 16")
+                let k2 = ins("load i64, ptr $p2, align 8")
+                let mul = ins("mul i64 $h, $k1")
+                let added = ins("add i64 $mul, $k2")
+                let hi = ins("lshr i64 $added, 32")
+                o = ins("xor i64 $added, $hi")
+            }
             if dest != null {
                 store(dest, V(o, "i64"))
             }
