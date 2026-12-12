@@ -1,0 +1,193 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed plotting over matplotlib (chapter 15.3): a `Figure` holds one or
+// more `Axes`, and each chart (lines, scatter, bars, histograms, images)
+// is a typed call, so a script or a notebook cell is checked when it
+// compiles. Numbers are lent to matplotlib without a copy (through
+// `python.numpy`). Figures are drawn without a window (matplotlib's `Agg`
+// backend), saved as PNG, SVG or PDF, or returned as SVG text or PNG
+// bytes, which the Jupyter kernel shows under the cell.
+//
+// matplotlib comes from the project's `[python-dependencies]`. Anything
+// not typed here is reached through `.py` (a `dyn`) or `matplotlib.pyplot()`.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+
+// `matplotlib.pyplot`, set up to draw without a window.
+pub fun pyplot(): PyObject {
+    let mpl = python.module("matplotlib").orFail("matplotlib is not installed: add `matplotlib` to [python-dependencies]")
+    _ = mpl.invoke("use", "Agg")
+    return python.module("matplotlib.pyplot").orFail("matplotlib.pyplot")
+}
+
+// Whether matplotlib can be imported, with Python's error if not.
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("matplotlib")?
+    return Ok(())
+}
+
+// A figure `width` by `height` inches with one set of axes.
+pub fun figure(width: f64 = 6.4, height: f64 = 4.8): Figure = grid(1, 1, width, height)
+
+// A figure with `rows` by `cols` axes, read in order from `fig.axes`.
+pub fun grid(rows: Int, cols: Int, width: f64 = 6.4, height: f64 = 4.8): Figure {
+    let r = named(pyplot(), "subplots", [rows, cols], ["figsize": [width, height], "squeeze": false]).orFail("subplots")
+    let parts = r.toList().orFail("subplots")
+    var axes: List<Axes> = []
+    for row in parts[1].toList().orFail("axes") {
+        for a in row.toList().orFail("axes") {
+            axes.add(Axes(a))
+        }
+    }
+    return Figure(parts[0], axes)
+}
+
+// A `matplotlib.figure.Figure` and its axes.
+pub class Figure(pub obj: PyObject, pub axes: List<Axes>) : Closeable {
+    pub get py: dyn = obj.toDyn()
+    // The first axes, for a figure of one chart.
+    pub get ax: Axes = axes[0]
+
+    // A title over the whole figure.
+    pub fun title(text: String): Figure {
+        _ = obj.invoke("suptitle", text).orFail("suptitle")
+        return self
+    }
+
+    // Spacing fitted so labels do not overlap.
+    pub fun tight(): Figure {
+        _ = obj.invoke("tight_layout").orFail("tight_layout")
+        return self
+    }
+
+    // Saved to `path`, its format from the extension (`.png`, `.svg`, `.pdf`, `.jpg`).
+    pub fun save(path: String, dpi: Int = 100): Result<Unit, PyError> {
+        _ = named(obj, "savefig", [path], ["dpi": dpi, "bbox_inches": "tight"])?
+        return Ok(())
+    }
+
+    // The figure as SVG text.
+    pub fun svg(): String = render("svg").orFail("svg").show()
+    // The figure as PNG bytes.
+    pub fun png(dpi: Int = 100): Bytes = render("png", dpi).orFail("png").toBytes().orFail("png")
+
+    // Frees the figure's memory in matplotlib.
+    pub fun close() {
+        _ = pyplot().invoke("close", obj)
+    }
+
+    fun render(format: String, dpi: Int = 100): Result<PyObject, PyError> {
+        let io = python.module("io")?
+        let buf = if format == "svg" { io.invoke("StringIO")? } else { io.invoke("BytesIO")? }
+        _ = named(obj, "savefig", [buf], ["format": format, "dpi": dpi, "bbox_inches": "tight"])?
+        return buf.invoke("getvalue")
+    }
+}
+
+// One chart area (`matplotlib.axes.Axes`). Each method draws on it and
+// returns it, so calls chain.
+pub class Axes(pub obj: PyObject) {
+    pub get py: dyn = obj.toDyn()
+
+    // A line through the points (`x[i]`, `y[i]`). `style` is matplotlib's
+    // format string (`"-"`, `"--"`, `"o-"`, ...).
+    pub fun line<T>(x: List<T>, y: List<T>, label: String = "", style: String = "-", color: String = ""): Axes =
+        draw("plot", [arr(x), arr(y), style], styled(label, color))
+    // A line through arrays.
+    pub fun lineOf(x: NdArray, y: NdArray, label: String = "", style: String = "-", color: String = ""): Axes =
+        draw("plot", [x.obj, y.obj, style], styled(label, color))
+    // A dot at each point, of `size` points squared.
+    pub fun scatter<T>(x: List<T>, y: List<T>, label: String = "", size: f64 = 20.0, color: String = ""): Axes {
+        var kw = styled(label, color)
+        kw["s"] = size
+        return draw("scatter", [arr(x), arr(y)], kw)
+    }
+    // A bar per label.
+    pub fun bar<T>(labels: List<String>, heights: List<T>, label: String = "", color: String = ""): Axes =
+        draw("bar", [labels, arr(heights)], styled(label, color))
+    // A horizontal bar per label.
+    pub fun barh<T>(labels: List<String>, widths: List<T>, label: String = "", color: String = ""): Axes =
+        draw("barh", [labels, arr(widths)], styled(label, color))
+    // A histogram of `values` in `bins` bins.
+    pub fun hist<T>(values: List<T>, bins: Int = 10, label: String = "", color: String = ""): Axes {
+        var kw = styled(label, color)
+        kw["bins"] = bins
+        return draw("hist", [arr(values)], kw)
+    }
+    // A box plot of each list.
+    pub fun boxplot(groups: List<List<f64>>, labels: List<String> = []): Axes {
+        var data: List<dyn> = []
+        for g in groups {
+            data.add(numpy.array(g).obj)
+        }
+        let kw: Map<String, dyn> = if labels.isEmpty { [:] } else { ["tick_labels": labels] }
+        return draw("boxplot", [data], kw)
+    }
+    // A 2-D array drawn as an image (a heat map for one channel).
+    pub fun image(a: NdArray, cmap: String = "viridis"): Axes = draw("imshow", [a.obj], ["cmap": cmap])
+    // The area between `y1` and `y2` filled.
+    pub fun fillBetween<T>(x: List<T>, y1: List<T>, y2: List<T>, alpha: f64 = 0.3): Axes =
+        draw("fill_between", [arr(x), arr(y1), arr(y2)], ["alpha": alpha])
+
+    pub fun title(text: String): Axes = draw("set_title", [text], [:])
+    pub fun xlabel(text: String): Axes = draw("set_xlabel", [text], [:])
+    pub fun ylabel(text: String): Axes = draw("set_ylabel", [text], [:])
+    pub fun xlim(low: f64, high: f64): Axes = draw("set_xlim", [low, high], [:])
+    pub fun ylim(low: f64, high: f64): Axes = draw("set_ylim", [low, high], [:])
+    // `linear`, `log`, `symlog` or `logit`.
+    pub fun xscale(scale: String): Axes = draw("set_xscale", [scale], [:])
+    pub fun yscale(scale: String): Axes = draw("set_yscale", [scale], [:])
+    pub fun legend(): Axes = draw("legend", [], [:])
+    pub fun grid(on: Bool = true): Axes = draw("grid", [on], [:])
+    // A horizontal line across the axes at `y`.
+    pub fun hline(y: f64, style: String = "--", color: String = "gray"): Axes =
+        draw("axhline", [y], ["linestyle": style, "color": color])
+    pub fun vline(x: f64, style: String = "--", color: String = "gray"): Axes =
+        draw("axvline", [x], ["linestyle": style, "color": color])
+    // `text` at the point (`x`, `y`).
+    pub fun annotate(text: String, x: f64, y: f64): Axes = draw("annotate", [text, [x, y]], [:])
+
+    // The number of lines, collections and patches drawn so far.
+    pub get artists: Int {
+        var n = 0
+        for name in ["lines", "collections", "patches", "images"] {
+            n = n + (obj.attr(name).orFail(name).len().orFail(name))
+        }
+        return n
+    }
+
+    fun draw(name: String, args: List<dyn>, kw: Map<String, dyn>): Axes {
+        _ = named(obj, name, args, kw).orFail("Axes.$name")
+        return self
+    }
+}
+
+// --- Helpers ---
+
+fun styled(label: String, color: String): Map<String, dyn> {
+    var kw: Map<String, dyn> = [:]
+    if not label.isEmpty {
+        kw["label"] = label
+    }
+    if not color.isEmpty {
+        kw["color"] = color
+    }
+    return kw
+}
+
+// Numbers lent to NumPy without a copy.
+fun arr<T>(values: List<T>): dyn = numpy.array(values).obj
+
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)
+
+extend Result<Bytes, PyError> {
+    fun orFail(what: String): Bytes = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
