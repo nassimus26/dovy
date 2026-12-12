@@ -17,6 +17,7 @@ Dovy binds the libraries data work is done with, typed, so a notebook cell or a 
 | ONNX and ONNX Runtime | `python.onnx` | Inference sessions on any `.onnx` model; Dovy's `ml` layers exported to ONNX and imported back | ✅ Bound and tested |
 | Hugging Face | `python.huggingface` | `tokenizers` (typed encodings, training, files), Hub downloads, `transformers` pipelines with typed results | ✅ Tokenizers and Hub tested; 🔄 pipelines written, not yet tested (they need PyTorch) |
 | OpenCV | `python.opencv` | `Image` (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades), `VideoReader`, `VideoWriter` | ✅ Bound and tested |
+| scikit-learn | `learn` (planned) | A native port in Dovy of scikit-learn's estimators, over the same CSR layout as `python.scipy` | ⬜ Planned, in the AI phase |
 
 Next: XGBoost, LightGBM and ONNX Runtime through their C APIs, so a trained model runs from a Dovy binary with no Python; and a Jupyter kernel that keeps one running process instead of running earlier cells again (see [Notebooks](#notebooks)).
 
