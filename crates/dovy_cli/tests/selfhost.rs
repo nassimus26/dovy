@@ -329,5 +329,5 @@ fn the_dovy_compiler_passes_its_own_tests() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stdout}\n{stderr}");
-    assert!(stdout.contains("test result: ok"), "{stdout}\n{stderr}");
+    assert!(stdout.contains("test result: ok") || stderr.contains("test result: ok"), "{stdout}\n{stderr}");
 }
