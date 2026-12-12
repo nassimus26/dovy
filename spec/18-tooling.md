@@ -30,7 +30,8 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy cache clean` | Empty the machine's package cache |
 | `dovy audit` | Check dependencies against known vulnerabilities |
 | `dovy licences` | Print the licence notices a distributed build must include (Dovy's and every linked dependency's); `--check` against the project's allowed licences ([26.7](26-evolution.md#267-licence)) |
-| `dovy release` | Check the public API and create the version tag; publishing to a registry is added when one exists |
+| `dovy release` | Check the public API and create the version tag |
+| `dovy publish`, `dovy search` | Propose a released version to the registry, and search it ([12.4](12-modules-and-packages.md#the-registry)) |
 | `dovy migrate` | Translate a Java, Python, PHP or Rust project; [chapter 16](16-migration.md) |
 | `dovy bind` | Generate bindings for a C, C++ or Rust library; [chapter 15](15-interop.md) |
 | `dovy sbom` / `sign` / `verify` | Print the bill of materials of a binary; sign an output with its bill of materials and provenance, and check them (18.12) |

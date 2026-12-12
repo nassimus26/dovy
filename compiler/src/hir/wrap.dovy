@@ -81,7 +81,7 @@ fun firstFun(tree: Tree): Int {
 }
 
 // The first node of `kind` under `node`, at any depth, or -1.
-fun descendant(tree: Tree, node: Int, kind: Kind): Int {
+internal fun descendant(tree: Tree, node: Int, kind: Kind): Int {
     var at = node + 1
     while at < tree.afters[node] {
         if not tree.isToken(at) and tree.kinds[at] == kind {
