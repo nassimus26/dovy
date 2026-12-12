@@ -8,6 +8,10 @@
 const LANGS = ["C", "Rust", "Go", "Java", "C#", "JavaScript", "PHP", "Python"];
 // The languages shown per program until the reader picks others.
 const CLOSE = new Set(["C", "Rust", "Go", "Java", "C#", "Python"]);
+// Languages with no build. Their start time is not a build time, so the
+// build views leave them out.
+const INTERPRETED = new Set(["JavaScript", "PHP", "Python"]);
+const charted = () => LANGS.filter((l) => !(state.metric === "build" && INTERPRETED.has(l)));
 const SVG = "http://www.w3.org/2000/svg";
 
 const state = { metric: "seconds", view: "overall", group: "all", shown: new Set(CLOSE), data: null };
@@ -162,7 +166,7 @@ function hover(target, mark, html) {
 function drawOverall() {
   const { data, metric } = state;
   const rows = [];
-  for (const lang of LANGS) {
+  for (const lang of charted()) {
     const rs = programs().map((b) => ratio(b, lang, metric)).filter((r) => r);
     if (rs.length) rows.push({ lang, r: geomean(rs), n: rs.length });
   }
@@ -199,7 +203,7 @@ function drawOverall() {
 
 function drawPerBench() {
   const { data, metric } = state;
-  const langs = LANGS.filter((l) => state.shown.has(l));
+  const langs = charted().filter((l) => state.shown.has(l));
   const width = Math.max(chart.clientWidth, 320);
   const narrow = width < 560;
   const left = narrow ? 96 : 170, right = 60, top = 30, barH = 11, gap = 3, groupGap = 18;
@@ -241,13 +245,13 @@ function drawPerBench() {
 function drawTable() {
   const { data, metric } = state;
   tip.hidden = true;
-  const head = ["Program", "Dovy"].concat(LANGS);
+  const head = ["Program", "Dovy"].concat(charted());
   let html = `<div class="table-wrap"><table class="data"><thead><tr>${head.map((h) =>
     `<th scope="col">${h}${h !== "Program" ? `<br><span style="font-weight:400">${version(h)}</span>` : ""}</th>`).join("")}</tr></thead><tbody>`;
   for (const b of programs()) {
     const by = results(b);
     html += `<tr><th scope="row" style="text-align:left"><span class="hinted" tabindex="0" data-hint="${b.name}">${b.name}</span> <span style="color:var(--ink-2);font-weight:400">(${b.size})</span></th>`;
-    for (const l of ["Dovy"].concat(LANGS)) {
+    for (const l of ["Dovy"].concat(charted())) {
       const r = by[l];
       if (!r || !r[metric]) { html += `<td>${r && r.note ? "✗" : ""}</td>`; continue; }
       const rel = l === "Dovy" ? "" : ` <span style="color:var(--ink-2)">(${fmtRatio(ratio(b, l, metric))})</span>`;
@@ -271,13 +275,21 @@ function draw() {
     table: { seconds: "Wall time, best run", mib: "Peak resident memory of one run", build: "Time to build the program" }[state.metric],
   };
   document.getElementById("chart-title").textContent = titles[state.view];
+  // Text of this page's own, so it can carry emphasis.
   const note = state.metric === "build"
-    ? " Build time is the best of two builds from the source alone; JavaScript, PHP and Python have no build, so theirs is the time from launch to the output at the smallest size, with no cache. Dovy's figures are those of today's compiler, written in Rust; the compiler written in Dovy itself is meant to build faster." : "";
-  document.getElementById("chart-sub").textContent = (state.view === "table"
+    ? "<strong>Dovy's figures are those of today's compiler, which is written in Rust; the compiler written in Dovy itself is meant to build faster.</strong> "
+    : "";
+  document.getElementById("chart-sub").innerHTML = note + (state.view === "table"
     ? "In brackets: relative to Dovy. Above 1× took longer or used more."
-    : "Log scale, so half and double are the same length. Hover or tap a bar for the numbers, or a program's name for what it measures.") + note;
+    : "");
   remember();
   document.getElementById("chips").style.display = state.view === "bench" ? "" : "none";
+  document.querySelectorAll("#chips .chip").forEach((b) => {
+    const off = state.metric === "build" && INTERPRETED.has(b.dataset.lang);
+    b.disabled = off;
+    b.style.opacity = off ? "0.35" : "";
+    b.title = off ? "No build: an interpreter's start is not a build time" : "";
+  });
   if (state.view === "overall") drawOverall();
   else if (state.view === "bench") drawPerBench();
   else drawTable();
@@ -313,6 +325,7 @@ function setup(data) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "chip";
+    b.dataset.lang = lang;
     b.setAttribute("aria-pressed", String(state.shown.has(lang)));
     b.innerHTML = `<i style="background:${color(lang)}"></i>${lang}`;
     b.addEventListener("click", () => {

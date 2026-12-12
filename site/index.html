@@ -47,7 +47,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=20261212f">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -149,6 +149,10 @@ fun main() {
         <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0Z"/><path d="M12 17v5"/></svg></span><h3>C libraries, directly</h3></div><p>Import a C header and call the library like Dovy code. No JNI, no hand-written bindings, no wrapper slowing every call. C++ and Rust libraries come next.</p></article>
         <article class="card"><div class="card-head"><span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6.5A1.5 1.5 0 0 0 5 3.5v17A1.5 1.5 0 0 0 6.5 22h11a1.5 1.5 0 0 0 1.5-1.5V7Z"/><path d="M14 2v5h5"/><path d="m9.5 14 2 2 3.5-4"/></svg></span><h3>Shipping is heavy</h3></div><p>Running a program often needs a runtime, a virtual machine and a pile of dependencies. Dovy ships one small file that just runs.</p></article>
       </div>
+      <aside class="why-now" aria-labelledby="why-now-title">
+        <h3 id="why-now-title">Why now?</h3>
+        <p>Some predict that AI will soon write code straight in assembly. We think the opposite is needed: as AI generates more code than ever, people need a clearer, higher-level language to read, control and maintain it. <strong>Dovy is built for that.</strong></p>
+      </aside>
     </div>
   </section>
 
@@ -270,14 +274,15 @@ fun main() {
         <li class="ph wip"><div class="ph-head"><strong>2. Services</strong><span>About 96%</span></div><div class="bar"><i style="width:96%"></i></div><p>Release builds through LLVM, SIMD, the standard library, conveniences, REST, gRPC and GraphQL APIs, and a real web service at its performance targets.</p></li>
         <li class="ph wip"><div class="ph-head"><strong>3. Tools and plugins</strong><span>About 97%</span></div><div class="bar"><i style="width:97%"></i></div><p>The language server and the IDE plugins: Android Studio and IntelliJ IDEA, and VS Code, building, running, testing and debugging Dovy from the editor.</p></li>
         <li class="ph wip"><div class="ph-head"><strong>4. Database proof of concept: Dovy-DB</strong><span>About 98%</span></div><div class="bar"><i style="width:98%"></i></div><p>A multi-model transactional database written in Dovy, with row and column tables, three isolation levels, row and table locks and deadlock detection, on one node and on a cluster.</p></li>
-        <li class="ph wip"><div class="ph-head"><strong>5. AI proof of concept: Dovy-AI</strong><span>About 24%</span></div><div class="bar"><i style="width:24%"></i></div><p>Our own deep-learning stack, written in Dovy rather than wrapping PyTorch: tensors, our own fused CPU, CUDA and Metal kernels, and autodiff compiled ahead of time, so a training step keeps only what backpropagation needs and uses far less memory. PyTorch models migrated from Python and benchmarked against the originals, and the genta project rewritten on it.</p></li>
-        <li class="ph"><div class="ph-head"><strong>6. Migration demo</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>A real Java service migrated, its tests passing, benchmarks published; and an app on the H2 database moved to Dovy with Dovy's own database in its place.</p></li>
-        <li class="ph"><div class="ph-head"><strong>7. Usable 0.x</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>WebAssembly, embedded targets, a package registry, Rust and JavaScript interop, stable APIs.</p></li>
-        <li class="ph"><div class="ph-head"><strong>8. User interfaces: Dovy-UI</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>One toolkit that draws the same responsive interface on macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a desktop window.</p></li>
-        <li class="ph wip"><div class="ph-head"><strong>9. Stable release: every platform</strong><span>About 4%</span></div><div class="bar"><i style="width:4%"></i></div><p>Every GPU backend, distributed pipelines and training across machines, a stable API, the full conformance suite and long-term support.</p></li>
+        <li class="ph wip"><div class="ph-head"><strong>5. A Dovy compiler written in Dovy</strong><span>About 10%</span></div><div class="bar"><i style="width:10%"></i></div><p>The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler. Its lexer and parser are done and give the same syntax trees as the Rust ones.</p></li>
+        <li class="ph wip"><div class="ph-head"><strong>6. AI proof of concept: Dovy-AI</strong><span>About 25%</span></div><div class="bar"><i style="width:25%"></i></div><p>Our own deep-learning stack, written in Dovy rather than wrapping PyTorch: tensors, our own fused CPU, CUDA and Metal kernels, and autodiff compiled ahead of time, so a training step keeps only what backpropagation needs and uses far less memory. PyTorch models migrated from Python and benchmarked against the originals, and the genta project rewritten on it.</p></li>
+        <li class="ph"><div class="ph-head"><strong>7. Migration demo</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>A real Java service migrated, its tests passing, benchmarks published; and an app on the H2 database moved to Dovy with Dovy's own database in its place.</p></li>
+        <li class="ph"><div class="ph-head"><strong>8. Usable 0.x</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>WebAssembly, embedded targets, a package registry, Rust and JavaScript interop, stable APIs.</p></li>
+        <li class="ph"><div class="ph-head"><strong>9. User interfaces: Dovy-UI</strong><span></span></div><div class="bar"><i style="width:0"></i></div><p>One toolkit that draws the same responsive interface on macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a desktop window.</p></li>
+        <li class="ph wip"><div class="ph-head"><strong>10. Stable release: every platform</strong><span>About 4%</span></div><div class="bar"><i style="width:4%"></i></div><p>Every GPU backend, distributed pipelines and training across machines, a stable API, the full conformance suite and long-term support.</p></li>
       </ol>
-      <p class="overall"><strong>Overall to 1.0, code complete: about 46%</strong> (42.4 of 93 units of work, weighted by each phase's estimated effort).</p>
-      <div class="bar overall-bar"><i style="width:44%"></i></div>
+      <p class="overall"><strong>Overall to 1.0, code complete: about 42%</strong> (43.8 of 105 units of work, weighted by each phase's estimated effort).</p>
+      <div class="bar overall-bar"><i style="width:42%"></i></div>
       <p class="fine">Details, risks and the checklist: <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">the roadmap</a>.</p>
     </div>
   </section>
@@ -336,6 +341,6 @@ dovy run                      # Hello, Dovy</code></pre>
   </div>
 </footer>
 <script src="common.js" defer></script>
-<script src="app.js" defer></script>
+<script src="app.js?v=20261212f" defer></script>
 </body>
 </html>

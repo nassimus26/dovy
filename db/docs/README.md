@@ -13,7 +13,7 @@ The documentation of the database written in Dovy, the language's first proof of
 | Storage format | How data is kept on disk and why: the LSM decision, alternatives, file formats, recovery, measured performance | [Written](storage-format.md) |
 | Security | Encryption at rest per database, table or collection, column or field; keys and rotation | [Specified](security.md), being built |
 | Replication | One design: Raft-replicated ranges that balance themselves (full copies when nodes equal the factor), read replicas, change feed | [Written](replication.md) |
-| Reactive API | Watches of keys and rows, live queries and live SQL: changes pushed to readers as they commit | [Written](reactive.md); documents, aggregates and the wire protocol planned |
+| Reactive API | Watches of keys and rows, live queries and live SQL: changes pushed to readers as they commit | [Written](reactive.md); aggregates, the other models and the wire protocol planned |
 | Clusters | Nodes, ranges, replication, rebalancing, failures, rolling upgrades | [Written](clusters.md) |
 | Operations | Configuration, monitoring, metrics and traces, capacity | [Written](operations.md); metrics and traces export planned |
 | Reference | SQL dialect, wire protocols, configuration keys, command-line tools, error codes | [SQL reference](sql-reference.md) written; the rest planned |

@@ -1,0 +1,739 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The lexer: source text to a flat list of tokens, losslessly.
+//
+// Every byte of the text belongs to one token, so the tokens put back
+// together give the text again. Strings are lexed in pieces, because
+// interpolation nests: inside `"a ${f("b")} c"` the lexer goes from string
+// text to tokens to a nested string and back. It keeps a stack of open
+// brackets, interpolations and strings for this, and never fails: text it
+// cannot make sense of becomes an `ERROR` token with a message, so the
+// parser always gets a complete token list.
+
+// A syntax error, with the bytes it applies to.
+pub value SyntaxError(pub start: Int, pub end: Int, pub message: String)
+
+// The tokens of a text. `starts` has one entry more than `kinds`: the
+// start of every token, then the end of the text.
+pub class Lexed {
+    pub var kinds: List<Kind> = []
+    pub var starts: List<Int> = []
+    pub var errors: List<SyntaxError> = []
+}
+
+pub fun lex(text: String): Lexed {
+    let lexer = Lexer(text)
+    lexer.run()
+    return lexer.out
+}
+
+// What is open at a place in the text.
+const BRACKET: Int = 0
+const INTERPOLATION: Int = 1
+const STRING: Int = 2
+const TRIPLE_STRING: Int = 3
+
+class Lexer(text: String) {
+    var pos: Int = 0
+    internal var out: Lexed = Lexed()
+    var stack: List<Int> = []
+    var size: Int = 0
+    var letters: Letters = Letters()
+
+    internal fun run() {
+        size = text.byteCount
+        // `#!/usr/bin/env dovy run`, the first line of a script (chapter
+        // 18.7), is a comment.
+        if byte(0) == 35 and byte(1) == 33 {
+            push(Kind.COMMENT, lineEnd(0))
+        }
+        while pos < size {
+            let top = top()
+            if top >= STRING {
+                stringPart(top == TRIPLE_STRING)
+            } else {
+                codeToken()
+            }
+        }
+        var i = stack.count - 1
+        while i >= 0 {
+            if stack[i] >= STRING {
+                let message = if stack[i] == TRIPLE_STRING then "unterminated `\"\"\"` string" else "unterminated string"
+                error(size, size, message)
+                break
+            }
+            i -= 1
+        }
+        out.starts.add(size)
+    }
+
+    // The byte at `i`, or -1 past the end.
+    fun byte(i: Int): Int = if i < size then text.__byte(i) else -1
+
+    fun top(): Int = if stack.count == 0 then -1 else stack[stack.count - 1]
+
+    fun pop() {
+        stack.removeLast()
+    }
+
+    fun push(kind: Kind, len: Int) {
+        if len == 0 {
+            return
+        }
+        out.kinds.add(kind)
+        out.starts.add(pos)
+        pos += len
+    }
+
+    fun error(start: Int, end: Int, message: String) {
+        out.errors.add(SyntaxError(start, end, message))
+    }
+
+    // Where the line holding `from` ends: at its line feed or the end.
+    fun lineEnd(from: Int): Int {
+        var i = from
+        while i < size and text.__byte(i) != 10 {
+            i += 1
+        }
+        return i
+    }
+
+    fun codeAt(i: Int): Int = codePoint(text, i)
+
+    fun width(b: Int): Int = charWidth(b)
+
+    fun nameStart(c: Int): Bool {
+        if c < 128 {
+            return c == 95 or (c >= 97 and c <= 122) or (c >= 65 and c <= 90)
+        }
+        return letters.letter(c)
+    }
+
+    fun namePart(c: Int): Bool {
+        if c < 128 {
+            return c == 95 or (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57)
+        }
+        return letters.letterOrDigit(c)
+    }
+
+    // How many bytes from `from` on are letters, digits or `_`.
+    fun nameLength(from: Int): Int {
+        var i = from
+        while i < size {
+            let b = text.__byte(i)
+            if b < 128 {
+                if not namePart(b) {
+                    break
+                }
+                i += 1
+            } else {
+                if not letters.letterOrDigit(codeAt(i)) {
+                    break
+                }
+                i += width(b)
+            }
+        }
+        return i - from
+    }
+
+    fun digit(b: Int): Bool = b >= 48 and b <= 57
+
+    fun hexDigit(b: Int): Bool = digit(b) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)
+
+    // The end of the digits and `_` that start with the digit at `from`.
+    fun digitsEnd(from: Int): Int {
+        var i = from + 1
+        while digit(byte(i)) or byte(i) == 95 {
+            i += 1
+        }
+        return i
+    }
+
+    // The end of the exponent starting at `i` (`e+9`), or -1.
+    fun exponentEnd(i: Int): Int {
+        if byte(i) != 101 and byte(i) != 69 {
+            return -1
+        }
+        var j = i + 1
+        if byte(j) == 43 or byte(j) == 45 {
+            j += 1
+        }
+        if not digit(byte(j)) {
+            return -1
+        }
+        return digitsEnd(j)
+    }
+
+    fun codeToken() {
+        let start = pos
+        let b = text.__byte(pos)
+        let next = byte(pos + 1)
+        if b == 13 and next == 10 {
+            push(Kind.NEWLINE, 2)
+        } else if b == 32 or b == 12 or b == 13 {
+            var i = pos + 1
+            while byte(i) == 32 or byte(i) == 12 or byte(i) == 13 {
+                i += 1
+            }
+            push(Kind.WHITESPACE, i - pos)
+        } else if b == 10 {
+            push(Kind.NEWLINE, 1)
+        } else if b == 9 {
+            error(start, start + 1, "tab characters are not allowed; indent with four spaces")
+            push(Kind.ERROR, 1)
+        } else if b == 114 and next == 34 {
+            // `r"`: a raw string.
+            if byte(pos + 2) == 34 and byte(pos + 3) == 34 {
+                rawString(true, 4)
+            } else {
+                rawString(false, 2)
+            }
+        } else if b == 95 or (b >= 97 and b <= 122) or (b >= 65 and b <= 90) {
+            name()
+        } else if digit(b) {
+            number()
+        } else if b == 34 {
+            if next == 34 and byte(pos + 2) == 34 {
+                push(Kind.STR_OPEN, 3)
+                stack.add(TRIPLE_STRING)
+            } else {
+                push(Kind.STR_OPEN, 1)
+                stack.add(STRING)
+            }
+        } else if b == 39 {
+            let len = charLength()
+            if len > 0 {
+                push(Kind.CHAR, len)
+            } else {
+                unknown()
+            }
+        } else if b == 47 {
+            slash()
+        } else {
+            punctuation(b, next)
+        }
+    }
+
+    // A token starting with `/`: a comment, `/=` or `/`.
+    fun slash() {
+        let next = byte(pos + 1)
+        if next == 47 {
+            let end = lineEnd(pos)
+            if byte(pos + 2) != 47 {
+                push(Kind.COMMENT, end - pos)
+                return
+            }
+            // `///` starts a documentation comment, `////` a plain one.
+            let fourth = byte(pos + 3)
+            if fourth == -1 or fourth == 10 {
+                push(Kind.DOC_COMMENT, 3)
+            } else if fourth == 47 {
+                push(Kind.COMMENT, end - pos)
+            } else {
+                push(Kind.DOC_COMMENT, end - pos)
+            }
+        } else if next == 42 {
+            blockComment()
+        } else if next == 61 {
+            push(Kind.SLASH_EQ, 2)
+        } else {
+            push(Kind.SLASH, 1)
+        }
+    }
+
+    fun punctuation(b: Int, next: Int) {
+        let third = byte(pos + 2)
+        match b {
+            40 -> {
+                stack.add(BRACKET)
+                push(Kind.L_PAREN, 1)
+            }
+            91 -> {
+                stack.add(BRACKET)
+                push(Kind.L_BRACK, 1)
+            }
+            123 -> {
+                stack.add(BRACKET)
+                push(Kind.L_BRACE, 1)
+            }
+            41 -> {
+                if top() == BRACKET {
+                    pop()
+                }
+                push(Kind.R_PAREN, 1)
+            }
+            93 -> {
+                if top() == BRACKET {
+                    pop()
+                }
+                push(Kind.R_BRACK, 1)
+            }
+            125 -> {
+                let top = top()
+                if top == INTERPOLATION {
+                    pop()
+                    push(Kind.INTERP_CLOSE, 1)
+                } else {
+                    if top == BRACKET {
+                        pop()
+                    }
+                    push(Kind.R_BRACE, 1)
+                }
+            }
+            58 -> {
+                push(Kind.COLON, 1)
+                if top() == INTERPOLATION {
+                    // `${price:.2}`: a colon outside any bracket of the
+                    // interpolation starts its format specification.
+                    // `${x:}` and an unfinished `${x:` have none.
+                    var i = pos
+                    while i < size and text.__byte(i) != 125 and text.__byte(i) != 34 and text.__byte(i) != 10 {
+                        i += 1
+                    }
+                    push(Kind.FORMAT_SPEC, i - pos)
+                }
+            }
+            44 -> push(Kind.COMMA, 1)
+            46 -> {
+                if next == 46 and third == 60 {
+                    push(Kind.DOT2_LT, 3)
+                } else if next == 46 and third == 46 {
+                    push(Kind.DOT3, 3)
+                } else if next == 46 {
+                    push(Kind.DOT2, 2)
+                } else {
+                    push(Kind.DOT, 1)
+                }
+            }
+            45 -> {
+                if next == 62 {
+                    push(Kind.ARROW, 2)
+                } else if next == 61 {
+                    push(Kind.MINUS_EQ, 2)
+                } else {
+                    push(Kind.MINUS, 1)
+                }
+            }
+            64 -> pushEq(next, Kind.AT, Kind.AT_EQ)
+            63 -> push(Kind.QUESTION, 1)
+            36 -> push(Kind.DOLLAR, 1)
+            43 -> pushEq(next, Kind.PLUS, Kind.PLUS_EQ)
+            42 -> {
+                if next == 42 and third == 61 {
+                    push(Kind.STAR2_EQ, 3)
+                } else if next == 42 {
+                    push(Kind.STAR2, 2)
+                } else {
+                    pushEq(next, Kind.STAR, Kind.STAR_EQ)
+                }
+            }
+            37 -> pushEq(next, Kind.PERCENT, Kind.PERCENT_EQ)
+            38 -> pushEq(next, Kind.AMP, Kind.AMP_EQ)
+            124 -> pushEq(next, Kind.PIPE, Kind.PIPE_EQ)
+            94 -> pushEq(next, Kind.CARET, Kind.CARET_EQ)
+            126 -> push(Kind.TILDE, 1)
+            60 -> {
+                if next == 60 and third == 61 {
+                    push(Kind.SHL_EQ, 3)
+                } else if next == 60 {
+                    push(Kind.SHL, 2)
+                } else if next == 61 {
+                    push(Kind.LTEQ, 2)
+                } else {
+                    push(Kind.LT, 1)
+                }
+            }
+            62 -> push(Kind.GT, 1)
+            61 -> {
+                if next == 61 and third == 61 {
+                    push(Kind.EQ3, 3)
+                } else if next == 61 {
+                    push(Kind.EQ2, 2)
+                } else {
+                    push(Kind.EQ, 1)
+                }
+            }
+            33 -> {
+                if next == 61 and third == 61 {
+                    push(Kind.NEQ2, 3)
+                } else if next == 61 {
+                    push(Kind.NEQ, 2)
+                } else {
+                    unknown()
+                }
+            }
+            else -> unknown()
+        }
+    }
+
+    // An operator alone, or with `=` after it.
+    fun pushEq(next: Int, alone: Kind, assigning: Kind) {
+        if next == 61 {
+            push(assigning, 2)
+        } else {
+            push(alone, 1)
+        }
+    }
+
+    fun name() {
+        let len = nameLength(pos)
+        push(keywordKind(text.__slice(pos, pos + len)), len)
+    }
+
+    fun number() {
+        let start = pos
+        let whole = digitsEnd(pos)
+        var end = whole
+        var kind = Kind.INT_NUMBER
+        let second = byte(pos + 1)
+        var prefixed = pos
+        if text.__byte(pos) == 48 {
+            // `0x1F`, `0b1010`, `0o755`.
+            var i = pos + 2
+            if second == 120 {
+                while hexDigit(byte(i)) or byte(i) == 95 {
+                    i += 1
+                }
+            } else if second == 98 {
+                while byte(i) == 48 or byte(i) == 49 or byte(i) == 95 {
+                    i += 1
+                }
+            } else if second == 111 {
+                while (byte(i) >= 48 and byte(i) <= 55) or byte(i) == 95 {
+                    i += 1
+                }
+            }
+            if i > pos + 2 {
+                prefixed = i
+            }
+        }
+        if prefixed > pos {
+            end = prefixed
+        } else if byte(whole) == 46 and digit(byte(whole + 1)) {
+            kind = Kind.FLOAT_NUMBER
+            end = digitsEnd(whole + 1)
+            let exponent = exponentEnd(end)
+            if exponent >= 0 {
+                end = exponent
+            }
+        } else if exponentEnd(whole) >= 0 {
+            kind = Kind.FLOAT_NUMBER
+            end = exponentEnd(whole)
+        } else {
+            let unit = unitLength(whole)
+            if unit > 0 {
+                kind = Kind.DURATION
+                end = whole + unit
+            }
+        }
+        push(kind, end - pos)
+        // `5sec`, `0x1g` or `1.5s`: a number glued to letters is one bad
+        // token, the number and the letters together.
+        let extra = nameLength(pos)
+        if extra > 0 {
+            let len = pos - start + extra
+            out.kinds.removeLast()
+            out.starts.removeLast()
+            pos = start
+            error(start, start + len, "invalid number literal")
+            push(Kind.ERROR, len)
+        }
+    }
+
+    // The length of the unit of a duration at `i`: ns, us, ms, s, min, h, d.
+    fun unitLength(i: Int): Int {
+        let a = byte(i)
+        let b = byte(i + 1)
+        if a == 109 and b == 105 and byte(i + 2) == 110 {
+            return 3
+        }
+        if (a == 110 or a == 117 or a == 109) and b == 115 {
+            return 2
+        }
+        if a == 115 or a == 104 or a == 100 {
+            return 1
+        }
+        return 0
+    }
+
+    // The length of the character literal at `pos`, or 0 when it is not one.
+    fun charLength(): Int {
+        let first = byte(pos + 1)
+        if first == 92 {
+            let second = byte(pos + 2)
+            if second == 117 {
+                if byte(pos + 3) != 123 {
+                    return 0
+                }
+                var n = 0
+                while hexDigit(byte(pos + 4 + n)) {
+                    n += 1
+                }
+                if n < 1 or n > 6 or byte(pos + 4 + n) != 125 or byte(pos + 5 + n) != 39 {
+                    return 0
+                }
+                return n + 6
+            }
+            let known = second == 110 or second == 114 or second == 116 or second == 48 or second == 92 or second == 34 or second == 39 or second == 36
+            if known and byte(pos + 3) == 39 {
+                return 4
+            }
+            return 0
+        }
+        if first == -1 or first == 39 or first == 10 or first == 13 {
+            return 0
+        }
+        let wide = width(first)
+        if byte(pos + 1 + wide) == 39 {
+            return wide + 2
+        }
+        return 0
+    }
+
+    // A character no token starts with.
+    fun unknown() {
+        let c = codeAt(pos)
+        if nameStart(c) {
+            name()
+            return
+        }
+        let start = pos
+        var len = width(text.__byte(pos))
+        var message = ""
+        if c == 33 {
+            message = "there is no `!` operator; write `not`"
+        } else if c == 59 {
+            message = "statements end at the end of the line; remove the `;`"
+        } else if c == 96 {
+            message = "backquotes are not used in Dovy"
+        } else if c == 39 {
+            message = "invalid character literal"
+            // Swallow the whole bad literal when it closes on this line.
+            var i = pos + 1
+            while i < size and text.__byte(i) != 39 and text.__byte(i) != 10 {
+                i += 1
+            }
+            if byte(i) == 39 {
+                len = i + 1 - pos
+            }
+        } else {
+            message = "unexpected character `${shown(c, text.__slice(pos, pos + len))}`"
+        }
+        error(start, start + len, message)
+        push(Kind.ERROR, len)
+    }
+
+    // A character as a message shows it: one that cannot be seen is
+    // written as an escape.
+    fun shown(c: Int, itself: String): String {
+        if c == 92 {
+            return "\\\\"
+        }
+        if c == 34 {
+            return "\\\""
+        }
+        if c == 0 {
+            return "\\0"
+        }
+        if c < 32 or c == 127 or (c >= 128 and letters.escaped(c)) {
+            return "\\u{${hex(c)}}"
+        }
+        return itself
+    }
+
+    fun blockComment() {
+        let start = pos
+        var i = start + 2
+        var depth = 1
+        while i < size and depth > 0 {
+            let b = text.__byte(i)
+            if b == 47 and byte(i + 1) == 42 {
+                depth += 1
+                i += 2
+            } else if b == 42 and byte(i + 1) == 47 {
+                depth -= 1
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        if depth > 0 {
+            error(start, start + 2, "unterminated block comment")
+        }
+        push(Kind.COMMENT, i - start)
+    }
+
+    fun rawString(triple: Bool, open: Int) {
+        let start = pos
+        var i = start + open
+        var closed = false
+        if triple {
+            while i < size {
+                if text.__byte(i) == 34 and byte(i + 1) == 34 and byte(i + 2) == 34 {
+                    closed = true
+                    i += 3
+                    break
+                }
+                i += 1
+            }
+        } else {
+            while i < size and text.__byte(i) != 34 and text.__byte(i) != 10 {
+                i += 1
+            }
+            if byte(i) == 34 {
+                closed = true
+                i += 1
+            }
+        }
+        if not closed {
+            error(start, start + open, "unterminated raw string")
+        }
+        push(Kind.RAW_STRING, i - start)
+    }
+
+    // Lex string text up to the next interpolation or the closing quote.
+    fun stringPart(triple: Bool) {
+        let start = pos
+        var i = start
+        while i < size {
+            let b = text.__byte(i)
+            if b == 34 {
+                if not triple {
+                    push(Kind.STR_TEXT, i - start)
+                    push(Kind.STR_CLOSE, 1)
+                    pop()
+                    return
+                }
+                var run = 1
+                while byte(i + run) == 34 {
+                    run += 1
+                }
+                if run >= 3 {
+                    // `""""`: quotes before the last three are text.
+                    push(Kind.STR_TEXT, i + run - 3 - start)
+                    push(Kind.STR_CLOSE, 3)
+                    pop()
+                    return
+                }
+                i += run
+            } else if b == 92 {
+                i = escape(i)
+            } else if b == 36 {
+                let after = byte(i + 1)
+                if after == 123 {
+                    push(Kind.STR_TEXT, i - start)
+                    push(Kind.INTERP_OPEN, 2)
+                    stack.add(INTERPOLATION)
+                    return
+                }
+                if after != -1 and nameStart(codeAt(i + 1)) {
+                    push(Kind.STR_TEXT, i - start)
+                    push(Kind.STR_DOLLAR, 1)
+                    // `$self` and other keywords are still names here.
+                    push(Kind.IDENT, nameLength(pos))
+                    return
+                }
+                error(i, i + 1, "a `\$` that does not start an interpolation must be written `\\\$`")
+                i += 1
+            } else if b == 10 and not triple {
+                error(start, i, "unterminated string; use `\"\"\"` for text over several lines")
+                push(Kind.STR_TEXT, i - start)
+                pop()
+                return
+            } else {
+                i += 1
+            }
+        }
+        push(Kind.STR_TEXT, i - start)
+        pos = i
+    }
+
+    // Check the escape at `i` (a backslash) and return the offset after it.
+    fun escape(i: Int): Int {
+        let c = byte(i + 1)
+        if c == -1 {
+            return i + 1
+        }
+        if c == 110 or c == 114 or c == 116 or c == 92 or c == 34 or c == 39 or c == 36 or c == 48 {
+            return i + 2
+        }
+        if c == 117 {
+            var n = 0
+            var value = 0
+            if byte(i + 2) == 123 {
+                while hexDigit(byte(i + 3 + n)) {
+                    if n < 8 {
+                        value = value * 16 + hexValue(byte(i + 3 + n))
+                    }
+                    n += 1
+                }
+            }
+            if n >= 1 and n <= 6 and byte(i + 3 + n) == 125 {
+                if value > 1114111 or (value >= 55296 and value <= 57343) {
+                    error(i, i + 4 + n, "not a Unicode scalar value")
+                }
+                return i + 4 + n
+            }
+            error(i, i + 2, "a Unicode escape is written `\\u{1F600}`, with 1 to 6 hex digits")
+            return i + 2
+        }
+        let wide = width(c)
+        error(i, i + 1 + wide, "unknown escape `\\${text.__slice(i + 1, i + 1 + wide)}`")
+        return i + 1 + wide
+    }
+
+    fun hexValue(b: Int): Int {
+        if b <= 57 {
+            return b - 48
+        }
+        if b <= 70 {
+            return b - 55
+        }
+        return b - 87
+    }
+}
+
+// `n` in hexadecimal, in lower case.
+internal fun hex(n: Int): String {
+    if n == 0 {
+        return "0"
+    }
+    var out = ""
+    var rest = n
+    while rest > 0 {
+        let d = rest % 16
+        out = "0123456789abcdef".__slice(d, d + 1) + out
+        rest = rest / 16
+    }
+    return out
+}
+
+// The code point of the character of `text` whose first byte is at `i`.
+internal fun codePoint(text: String, i: Int): Int {
+    let b = text.__byte(i)
+    if b < 128 {
+        return b
+    }
+    if b < 224 {
+        return ((b & 31) << 6) | (text.__byte(i + 1) & 63)
+    }
+    if b < 240 {
+        return ((b & 15) << 12) | ((text.__byte(i + 1) & 63) << 6) | (text.__byte(i + 2) & 63)
+    }
+    return ((b & 7) << 18) | ((text.__byte(i + 1) & 63) << 12) | ((text.__byte(i + 2) & 63) << 6) | (text.__byte(i + 3) & 63)
+}
+
+// How many bytes the character starting with the byte `b` takes.
+internal fun charWidth(b: Int): Int {
+    if b < 128 {
+        return 1
+    }
+    if b < 224 {
+        return 2
+    }
+    if b < 240 {
+        return 3
+    }
+    return 4
+}

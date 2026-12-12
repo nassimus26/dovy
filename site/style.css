@@ -344,3 +344,13 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .platforms span.soon { color: var(--ink-2); border-style: dashed; }
 #cross-platform .card-head { justify-content: space-between; }
 #cross-platform .card .pill { margin-bottom: 0; }
+
+/* The "Why now?" callout under the "Why another language?" cards: a card
+   with an accent edge. */
+.why-now { margin: 18px 0 0; padding: 20px 22px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--cyan-deep); }
+.why-now h3 { margin: 0 0 8px; font-size: 1.05rem; }
+.why-now p { margin: 0; color: var(--ink-2); font-size: .95rem; }
+.why-now strong { color: var(--cyan-deep); font-weight: 600; }
+:root:not([data-theme="light"]) .why-now { border-left-color: var(--cyan); }
+:root:not([data-theme="light"]) .why-now strong { color: var(--cyan); }
+
