@@ -2049,8 +2049,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun coerce(e: Int, w: Type) {
         let got = ty(e)
         let target = strip(w)
-        if got.kind == TypeKind.Fn and target.kind == TypeKind.Fn and got != target {
-            notPorted("a function value of another sharing")
+        // A `shared` function where a plain one is expected; a named
+        // function, which captures nothing, where a `shared` one is.
+        if got.kind == TypeKind.Fn and target.kind == TypeKind.Fn and got != target and types.function(types.paramsOf(got), types.resultOf(got) ?? ERROR, false) == types.function(types.paramsOf(target), types.resultOf(target) ?? ERROR, false) {
+            let toShared = types.isShared(target)
+            let x = body.exprs[e]
+            if not toShared or (x.kind == E_LAMBDA and x.places.count == 0) {
+                body.exprs[e].ty = target
+                if w != target {
+                    lift(e, w)
+                }
+                return
+            }
+            error(x.start, "expected `${show(target)}`, found `${show(got)}`")
             return
         }
         if isDyn(target) and got != target and got != w and got.kind != TypeKind.Error and got.kind != TypeKind.Never and not (got == NULL and w != target) {
@@ -3108,9 +3119,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let unknown = open != null and open.open(types, r)
             wantRet = if unknown then null else r
         }
-        if shared {
-            return notPorted("a `shared` lambda")
-        }
         let first = body.locals.count
         scopes.push()
         var written: List<Int> = []
@@ -3204,7 +3212,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if not ok {
             return errorExpr(start, end)
         }
-        let e = alloc(E_LAMBDA, types.function(ptys, r, false), start, end)
+        if shared {
+            self.checkSharedCaptures(captures, start)
+        }
+        let e = alloc(E_LAMBDA, types.function(ptys, r, shared), start, end)
         e.items = params
         e.a = b
         e.places = captures
@@ -3791,7 +3802,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             alloc(E_BUILTIN, NEVER, start, end).a = BI_INTRINSIC
             return body.exprs.count - 1
         }
-        if name == "waitUntil" or name == "embed" or name == "embedBytes" or name == "wire" or name == "wireClosing" or name == "compileError" or (name.startsWith("__") and name != "__address") {
+        if name == "waitUntil" {
+            return self.waitUntil(exprs, start, end)
+        }
+        if name == "embed" or name == "embedBytes" or name == "wire" or name == "wireClosing" or name == "compileError" or (name.startsWith("__") and name != "__address") {
             return notPorted("the built-in `$name`")
         }
         error(nameAt, "cannot find `$name`")

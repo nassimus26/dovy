@@ -2,7 +2,7 @@
 // capture (`async_expr` of check.rs, `shareable` of lib.rs).
 
 import syntax.{Kind}
-import types.{Type, TypeKind, Bind}
+import types.{Type, TypeKind, Bind, BOOL, UNIT}
 import hir.{AdtKind}
 
 extend BodyCk {
@@ -140,5 +140,61 @@ extend BodyCk {
             self.error(tree.starts[inner], "`await` waits for a `Task`, not a value of type `${self.show(t)}`")
         }
         return self.errorExpr(start, end)
+    }
+
+    // A lambda of a `shared` function type may capture only what is safe
+    // to share between fibers, and no `var` (chapter 11.5).
+    internal fun checkSharedCaptures(captures: List<Int>, at: Int) {
+        // The prelude's concurrent stages (28.7) hand a sequence over to
+        // the task that pulls it from then on.
+        let handed = if self.ck.cx.isPrelude(file) then self.preludeAdt("Seq") else -1
+        for c in captures {
+            let l = body.locals[c]
+            if not l.boxed and self.shareable(l.ty, []) {
+                continue
+            }
+            if not l.boxed and handed >= 0 and self.types.adtOf(l.ty) == handed {
+                continue
+            }
+            if l.boxed {
+                self.error(at, "a `shared` function cannot capture the `var` `${l.name}`")
+            } else {
+                self.error(at, "a `shared` function can capture only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`")
+            }
+        }
+    }
+
+    // `waitUntil { condition }`: inside a method of a `shared class`,
+    // releases the object's lock and parks until the condition holds.
+    internal fun waitUntil(written: List<Int>, start: Int, end: Int): Int {
+        var exprs = written
+        if extraArg >= 0 {
+            exprs.add(extraArg)
+            extraArg = -1
+        }
+        let shared = selfAdt >= 0 and program.adts[selfAdt].shared
+        let me = if shared then selfLocal else -1
+        if exprs.count != 1 {
+            self.error(start, "`waitUntil` takes one argument: the condition, as a lambda")
+        }
+        let condTy = self.types.function([], BOOL, false)
+        var cond: List<Int> = []
+        for e in exprs {
+            cond.add(self.expr(e, want(condTy)))
+        }
+        if me < 0 {
+            self.error(start, "`waitUntil` waits inside a method of a `shared class`, whose methods wake it")
+            return self.errorExpr(start, end)
+        }
+        if exprs.count != 1 {
+            return self.errorExpr(start, end)
+        }
+        let recv = self.alloc(E_LOCAL, body.locals[me].ty, start, end)
+        recv.a = me
+        let recvId = body.exprs.count - 1
+        let b = self.alloc(E_BUILTIN, UNIT, start, end)
+        b.a = BI_WAIT_UNTIL
+        b.items = [recvId, cond[0]]
+        return body.exprs.count - 1
     }
 }
