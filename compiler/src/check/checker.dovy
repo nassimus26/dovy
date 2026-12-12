@@ -3563,6 +3563,77 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     // The expression of an argument.
+    // `r.ok()`, `r.orElse(x)`, `r.orFail("why")`, `r.isOk()` and
+    // `r.isErr()` on a `Result`.
+    internal fun resultMethod(recv: Int, rt: Type, name: String, args: List<Int>, start: Int, end: Int): Int {
+        let targs = types.argsOf(rt)
+        let ok = if targs.count > 0 then targs[0] else ERROR
+        var exprs: List<Int> = []
+        var odd = false
+        for a in args {
+            let e = argExpr(a)
+            if e >= 0 {
+                exprs.add(e)
+            }
+            if tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0 {
+                odd = true
+            }
+        }
+        let wanted = if name == "ok" or name == "isOk" or name == "isErr" then 0 else 1
+        if exprs.count != wanted or odd {
+            error(start, "`$name` takes $wanted argument${if wanted == 1 then "" else "s"}")
+            for e in exprs {
+                expr(e, INFER)
+            }
+            return errorExpr(start, end)
+        }
+        if name == "isOk" or name == "isErr" {
+            let variant = if name == "isOk" then "Ok" else "Err"
+            var index = 0
+            var i = 0
+            for v in program.adts[program.result].variants {
+                if v.name == variant {
+                    index = i
+                    break
+                }
+                i += 1
+            }
+            let tag = alloc(E_BUILTIN, INT, start, end)
+            tag.a = BI_TAG
+            tag.items = [recv]
+            let tagId = body.exprs.count - 1
+            let lit = alloc(E_LIT, INT, start, end)
+            lit.lit = Lit(L_INT, index, "")
+            let litId = body.exprs.count - 1
+            let eq = alloc(E_BINARY, BOOL, start, end)
+            eq.c = B_EQ
+            eq.a = tagId
+            eq.b = litId
+            return body.exprs.count - 1
+        }
+        var dflt = -1
+        var t = ok
+        if name == "ok" {
+            t = types.nullable(ok)
+            let n = alloc(E_LIT, NULL, start, end)
+            n.lit = NULL_LIT
+            dflt = body.exprs.count - 1
+            coerce(dflt, t)
+        } else if name == "orElse" {
+            dflt = expr(exprs[0], want(ok))
+        } else {
+            let msg = expr(exprs[0], want(STR))
+            let f = alloc(E_BUILTIN, NEVER, body.exprs[msg].start, body.exprs[msg].end)
+            f.a = BI_FAIL
+            f.items = [msg]
+            dflt = body.exprs.count - 1
+        }
+        let e = alloc(E_ELVIS, t, start, end)
+        e.a = recv
+        e.b = dflt
+        return body.exprs.count - 1
+    }
+
     internal fun argExpr(a: Int): Int {
         for n in tree.nodes(a) {
             if tree.kinds[n] != Kind.NAME {
@@ -4034,7 +4105,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if isResult(rt) and (name == "ok" or name == "orElse" or name == "orFail" or name == "isOk" or name == "isErr") {
-            return notPorted("a method of `Result`")
+            return resultMethod(recv, rt, name, args, start, end)
         }
         let adt = types.adtOf(rt)
         if adt >= 0 {
