@@ -52,6 +52,7 @@ internal value Access(internal users: List<Verifier>, internal tls: TlsServerCon
 pub shared class PgServer(internal listener: TcpListener, internal store: shared () -> any Store, internal host: String, internal access: Access) : Closeable {
     let scope = TaskScope()
     let open = Connections()
+    let notifier = Notifier()
 
     // The port it listens on.
     pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
@@ -92,8 +93,9 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
                     let connections = open
                     let database = store
                     let rules = access
+                    let notices = notifier
                     scope.spawn {
-                        serveClient(tcp, database(), schema, rules)
+                        serveClient(tcp, database(), schema, rules, notices)
                         connections.remove(tcp)
                         tcp.close()
                     }
@@ -489,7 +491,9 @@ internal fun isControl(s: Statement): Bool = match s {
 }
 
 // One connection's state: its session and its statements and portals.
-internal class Client(internal wire: Wire, internal session: Session) {
+internal class Client(internal wire: Wire, internal session: Session, internal notifier: Notifier, internal id: Int) {
+    // `NOTIFY`s of the open transaction block, sent when it commits.
+    internal var pending = List<(String, String)>()
     internal var statements: Map<String, Prepared> = Map()
     internal var portals: Map<String, Portal> = Map()
     // Whether the statements since the last `Sync` run in a transaction
@@ -502,6 +506,17 @@ internal class Client(internal wire: Wire, internal session: Session) {
     }
 
     internal fun ready() {
+        // Notifications are delivered between transactions, before the
+        // connection is ready for its next query.
+        if session.status == "I" {
+            for n in notifier.take(id) {
+                let a = ByteBuffer()
+                a.addU32(n.pid, true)
+                cstr(a, n.channel)
+                cstr(a, n.payload)
+                wire.send(65, a.toBytes())
+            }
+        }
         let b = ByteBuffer()
         b.add(u8(status()))
         wire.send(90, b.toBytes())
@@ -567,6 +582,20 @@ internal class Client(internal wire: Wire, internal session: Session) {
         }
         var failed = false
         for piece in pieces {
+            let notice = noticeCommand(piece)
+            if notice != null {
+                match notice {
+                    Ok(c) -> {
+                        listenOrNotify(c)
+                        continue
+                    }
+                    Err(e) -> {
+                        fail(e)
+                        failed = true
+                        break
+                    }
+                }
+            }
             let statement = match parse(piece) {
                 Ok(s) -> s
                 Err(e) -> {
@@ -577,6 +606,20 @@ internal class Client(internal wire: Wire, internal session: Session) {
             }
             match run(statement, []) {
                 Ok(rs) -> {
+                    match statement {
+                        Statement.Commit -> {
+                            if rs.tag == "COMMIT" {
+                                for (ch, payload) in pending {
+                                    notifier.notify(id, ch, payload)
+                                }
+                            }
+                            pending = []
+                        }
+                        Statement.Rollback -> {
+                            pending = []
+                        }
+                        else -> {}
+                    }
                     if not rs.columns.isEmpty or rs.tag.startsWith("SELECT") {
                         wire.send(84, rowDescription(rs.columns, rs.types, []))
                         for r in rs.rows {
@@ -594,6 +637,23 @@ internal class Client(internal wire: Wire, internal session: Session) {
         }
         settle(failed)
         ready()
+    }
+
+    // `LISTEN`, `UNLISTEN` or `NOTIFY`: a notification sent inside a
+    // transaction block waits for its commit.
+    internal fun listenOrNotify(c: NoticeCommand) {
+        match c.verb {
+            "listen" -> notifier.listen(id, c.channel)
+            "unlisten" -> if c.channel == "*" { notifier.unlistenAll(id) } else { notifier.unlisten(id, c.channel) }
+            else -> {
+                if session.status == "T" {
+                    pending.add((c.channel, c.payload))
+                } else {
+                    notifier.notify(id, c.channel, c.payload)
+                }
+            }
+        }
+        complete(c.verb.upper())
     }
 
     internal fun describeOf(p: Prepared): Result<Description, SqlError> {
@@ -736,7 +796,7 @@ internal class Client(internal wire: Wire, internal session: Session) {
 }
 
 // Serve one client until it leaves.
-internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access) {
+internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier()) {
     _ = tcp.setNoDelay(true)
     let wire = Wire(tcp)
     // Start-up: TLS when asked for and offered, no GSS encryption, then
@@ -822,7 +882,7 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
         wire.send(83, b.toBytes())
     }
     wire.send(75, ByteBuffer().addU32(1, true).addU32(0, true).toBytes())
-    let client = Client(wire, Session(db, schema))
+    let client = Client(wire, Session(db, schema), notifier, notifier.join())
     client.ready()
     if not wire.flush() {
         return
@@ -866,6 +926,7 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
     }
     // A transaction left open by a client that left is rolled back.
     _ = client.session.run(Statement.Rollback)
+    notifier.leave(client.id)
 }
 
 // ------------------------------------------------------------- SCRAM
@@ -1038,4 +1099,104 @@ internal fun unbase64(text: String): Bytes? {
 internal fun same(a: ColumnType?, b: ColumnType): Bool {
     let x = a ?? return false
     return x == b
+}
+
+// ------------------------------------------------------- LISTEN / NOTIFY
+
+// A notification: the connection that sent it, its channel and payload.
+internal value Notice(internal pid: Int, internal channel: String, internal payload: String)
+
+// The channels the server's connections listen on, and the notifications
+// waiting for each connection.
+internal shared class Notifier() {
+    var last = 0
+    var channels = Map<String, List<Int>>()
+    var queues = Map<Int, List<Notice>>()
+
+    // A new connection's id.
+    internal fun join(): Int {
+        last += 1
+        queues[last] = []
+        return last
+    }
+
+    internal fun leave(id: Int) {
+        unlistenAll(id)
+        _ = queues.remove(id)
+    }
+
+    internal fun listen(id: Int, channel: String) {
+        var ids = channels[channel] ?? List<Int>()
+        if not ids.contains(id) {
+            ids.add(id)
+        }
+        channels[channel] = ids
+    }
+
+    internal fun unlisten(id: Int, channel: String) {
+        let ids = channels[channel] ?? return
+        channels[channel] = ids.filter { it != id }
+    }
+
+    internal fun unlistenAll(id: Int) {
+        var next = Map<String, List<Int>>()
+        for (channel, ids) in channels.entries {
+            next[channel] = ids.filter { it != id }
+        }
+        channels = next
+    }
+
+    internal fun notify(from: Int, channel: String, payload: String) {
+        for id in channels[channel] ?? List<Int>() {
+            var q = queues[id] ?? List<Notice>()
+            q.add(Notice(from, channel, payload))
+            queues[id] = q
+        }
+    }
+
+    // The notifications waiting for `id`, taken.
+    internal fun take(id: Int): List<Notice> {
+        let q = queues[id] ?? return []
+        if q.isEmpty {
+            return []
+        }
+        queues[id] = []
+        return q
+    }
+}
+
+internal value NoticeCommand(internal verb: String, internal channel: String, internal payload: String = "")
+
+// `LISTEN ch`, `UNLISTEN ch` or `UNLISTEN *`, `NOTIFY ch [, 'payload']`;
+// null for any other statement. A channel is an identifier: lowercased
+// unless it is quoted.
+internal fun noticeCommand(text: String): Result<NoticeCommand, SqlError>? {
+    let t = text.trim()
+    let words = t.split(" ")
+    if words.isEmpty {
+        return null
+    }
+    let verb = words[0].lower()
+    if verb != "listen" and verb != "unlisten" and verb != "notify" {
+        return null
+    }
+    let rest = t.drop(words[0].charCount()).trim()
+    let comma = rest.indexOf(",")
+    let name = (if comma != null { rest.slice(StrIndex(0), comma) } else { rest }).trim()
+    if name == "" {
+        return Err(SqlError("${verb.upper()} needs a channel", "42601"))
+    }
+    let channel = if name.startsWith("\"") and name.endsWith("\"") and name.byteCount > 1 { name.drop(1).take(name.charCount() - 2) } else if name == "*" and verb == "unlisten" { "*" } else { name.lower() }
+    if comma == null {
+        return Ok(NoticeCommand(verb, channel))
+    }
+    if verb != "notify" {
+        return Err(SqlError("syntax error at or near \",\"", "42601"))
+    }
+    let literal = rest.slice(comma).drop(1).trim()
+    if not literal.startsWith("'") or not literal.endsWith("'") or literal.byteCount < 2 {
+        return Err(SqlError("the payload of NOTIFY is a string literal", "42601"))
+    }
+    let payload = literal.drop(1).take(literal.charCount() - 2).replace("''", "'")
+    return Ok(NoticeCommand(verb, channel, payload))
 }
