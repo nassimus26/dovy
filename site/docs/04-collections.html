@@ -251,7 +251,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td><code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code></td><td>O(1) average</td><td>O(1) average</td><td>Insertion</td></tr>
 <tr><td><code>SortedMap&lt;K, V&gt;</code>, <code>SortedSet&lt;T&gt;</code></td><td>O(log n)</td><td>O(log n)</td><td>Key order</td></tr>
 <tr><td><code>PriorityQueue&lt;T&gt;</code></td><td>Top: O(1)</td><td>O(log n)</td><td>Priority</td></tr>
-<tr><td><code>PersistentList&lt;T&gt;</code></td><td>O(log₃₂ n)</td><td>O(log₃₂ n)</td><td>Index</td></tr>
+<tr><td><code>PersistentList&lt;T&gt;</code></td><td>O(log₃₂ n)</td><td>O(log₃₂ n); <code>concat</code>, <code>take</code>, <code>drop</code>, <code>slice</code> too</td><td>Index</td></tr>
 <tr><td><code>PersistentMap&lt;K, V&gt;</code></td><td>O(log₃₂ n)</td><td>O(log₃₂ n)</td><td>Unspecified</td></tr>
 </table></div>
 <p>Two costs come from value semantics:</p>

@@ -188,7 +188,7 @@ The main costs, on a collection with one holder (*n* elements). The full table, 
 | `Map<K, V>`, `Set<T>` | O(1) average | O(1) average | Insertion |
 | `SortedMap<K, V>`, `SortedSet<T>` | O(log n) | O(log n) | Key order |
 | `PriorityQueue<T>` | Top: O(1) | O(log n) | Priority |
-| `PersistentList<T>` | O(log₃₂ n) | O(log₃₂ n) | Index |
+| `PersistentList<T>` | O(log₃₂ n) | O(log₃₂ n); `concat`, `take`, `drop`, `slice` too | Index |
 | `PersistentMap<K, V>` | O(log₃₂ n) | O(log₃₂ n) | Unspecified |
 
 Two costs come from value semantics:
