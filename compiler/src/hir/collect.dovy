@@ -46,6 +46,10 @@ value BuiltinExtend(file: Int, tree: Tree, node: Int, recv: Type, own: List<Int>
 // written and the type parameters it may name.
 class PendingDefault(internal file: Int, internal tree: Tree, internal node: Int, internal var scope: List<Int>)
 
+// The bounds written on a type parameter, until every trait is known:
+// `T: Shape + Show`, a `where` clause, or `some Shape`.
+internal class PendingBound(internal param: Int, internal file: Int, internal tree: Tree, internal node: Int, internal scope: List<Int>)
+
 // A member of a type: what it is, and its number among the functions
 // (or, for a field or a variant, in the type).
 internal value Member(kind: Int, id: Int)
@@ -69,6 +73,9 @@ internal class Collector(internal files: List<Tree>) {
     // The type parameters a written type may name, innermost last.
     internal var scope: List<Int> = []
     internal var pendingDefaults: Map<Int, PendingDefault> = [:]
+    internal var pendingBounds: List<PendingBound> = []
+    // A bound's parameter, which a trait's defaults may name as `Self`.
+    internal var boundSelf: Type? = null
     internal var resolving: List<Int> = []
     // `any` was just read: the trait that follows is used as a type.
     internal var afterAny: Bool = false
@@ -229,6 +236,8 @@ internal class Collector(internal files: List<Tree>) {
     // The type parameters written on a declaration, numbered.
     fun typeParams(file: Int, tree: Tree, decl: Int): List<Int> {
         var out: List<Int> = []
+        var bounds: List<Int> = []
+        var boundNodes: List<Int> = []
         let list = tree.child(decl, Kind.TYPE_PARAMS)
         if list < 0 {
             return out
@@ -273,9 +282,111 @@ internal class Collector(internal files: List<Tree>) {
                         param.size = true
                     }
                 }
+                if not param.size {
+                    bounds.add(id)
+                    boundNodes.add(bound)
+                }
             }
         }
+        var inside = scope
+        for p in out {
+            inside.add(p)
+        }
+        var i = 0
+        while i < bounds.count {
+            pendingBounds.add(PendingBound(bounds[i], file, tree, boundNodes[i], inside))
+            i += 1
+        }
         return out
+    }
+
+    // `where T: Shape + Show, U: Eq`, on a declaration whose type
+    // parameters are in scope.
+    fun whereBounds(file: Int, tree: Tree, decl: Int) {
+        let clause = tree.child(decl, Kind.WHERE_CLAUSE)
+        if clause < 0 {
+            return
+        }
+        for pred in tree.nodes(clause) {
+            if tree.kinds[pred] != Kind.WHERE_PRED {
+                continue
+            }
+            let at = tree.child(pred, Kind.NAME)
+            let bound = tree.child(pred, Kind.BOUND)
+            if at < 0 or bound < 0 {
+                continue
+            }
+            let name = tree.textOf(at)
+            var found = -1
+            var k = scope.count - 1
+            while k >= 0 and found < 0 {
+                if program.params[scope[k]].name == name {
+                    found = scope[k]
+                }
+                k -= 1
+            }
+            if found >= 0 {
+                pendingBounds.add(PendingBound(found, file, tree, bound, scope))
+            } else {
+                problem(file, tree, at, "`$name` is not a type parameter here")
+            }
+        }
+    }
+
+    // `T: Shape + Show`: each bound names a trait. Then a bound brings the
+    // traits its trait extends: `T: Collection<Int>` is also
+    // `T: Iterable<Int>`, and a trait's `Self` too.
+    fun resolveBounds() {
+        let saved = scope
+        let pending = pendingBounds
+        pendingBounds = []
+        for b in pending {
+            scope = b.scope
+            for t in b.tree.nodes(b.node) {
+                if not isTypeNode(b.tree.kinds[t]) {
+                    continue
+                }
+                boundSelf = paramType(b.param)
+                let tr = self.traitRef(b.file, b.tree, t, -1)
+                boundSelf = null
+                if tr == null {
+                    continue
+                }
+                let param = program.params[b.param]
+                var twice = false
+                for have in param.bounds {
+                    twice = twice or have.id == tr.id
+                }
+                if twice {
+                    problem(b.file, b.tree, t, "`${program.traits[tr.id].name}` is listed twice")
+                } else {
+                    param.bounds.add(tr)
+                }
+            }
+        }
+        scope = saved
+        var i = 0
+        while i < program.params.count {
+            let param = program.params[i]
+            let written = param.bounds
+            var all = written
+            for b in written {
+                let supers = withSupers(b, paramType(i))
+                var k = 1
+                while k < supers.count {
+                    var seen = false
+                    for a in all {
+                        seen = seen or a.id == supers[k].id
+                    }
+                    if not seen {
+                        all.add(supers[k])
+                    }
+                    k += 1
+                }
+            }
+            param.bounds = all
+            i += 1
+        }
     }
 
     fun declareTraits() {
@@ -587,6 +698,7 @@ internal class Collector(internal files: List<Tree>) {
         for p in own {
             scope.add(p)
         }
+        whereBounds(file, tree, decl)
         // `fun List<T>.second<T>()`: the receiver may name the function's
         // own type parameters.
         var kind = how
@@ -732,6 +844,7 @@ internal class Collector(internal files: List<Tree>) {
         let own = typeParams(file, tree, decl)
         let outer = scope
         scope = own
+        whereBounds(file, tree, decl)
         let recv = self.resolveType(file, tree, written, -1)
         if tree.child(decl, Kind.PARENTS) >= 0 {
             scope = outer
@@ -894,6 +1007,7 @@ internal class Collector(internal files: List<Tree>) {
         }
         let outer = scope
         scope = written.own
+        whereBounds(file, tree, written.node)
         let shown = program.types.show(written.recv, program.names())
         var methods: List<Int> = []
         let body = tree.child(written.node, Kind.BODY)
@@ -1036,6 +1150,7 @@ internal class Collector(internal files: List<Tree>) {
             }
             def.supers = supers
         }
+        whereBounds(file, tree, node)
         var members: List<TraitMember> = []
         let body = tree.child(node, Kind.BODY)
         if body >= 0 {
@@ -1245,6 +1360,7 @@ internal class Collector(internal files: List<Tree>) {
             def.open = true
         }
         scope = def.generics
+        whereBounds(file, tree, node)
         let inherited = inherit(adt)
         // The superclass's fields, methods and properties.
         var passedOn: Map<String, Member> = [:]
@@ -1968,6 +2084,7 @@ internal class Collector(internal files: List<Tree>) {
             extendBuiltin(e)
         }
         parentParts()
+        resolveBounds()
         resolveDefaults()
         showTrait = preludeTrait("Show")
         eqTrait = preludeTrait("Eq")
