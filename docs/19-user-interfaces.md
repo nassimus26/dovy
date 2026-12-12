@@ -1,6 +1,6 @@
 # User interfaces: Dovy-UI
 
-> **Under development.** Dovy-UI is specified ([chapter 30](../spec/30-user-interfaces.md)) and is built in Phase 9 of the roadmap: the desktop and the web first, then iOS and Android. The examples on this page show the toolkit as it is designed; they do not compile yet.
+> **Under development.** Dovy-UI is specified ([chapter 30](../spec/30-user-interfaces.md)) and is built in Phase 10 of the roadmap: the desktop and the web first, then iOS and Android. The examples on this page show the toolkit as it is designed; they do not compile yet.
 
 Dovy-UI is the `ui` package: one toolkit for macOS, Windows, Linux, the web, iOS and Android. It lays out and draws the interface itself on the GPU (Metal, Direct3D 12, Vulkan, WebGPU), so an application looks and behaves the same everywhere, while what users expect from their system stays native: text input, the clipboard, menus, accessibility, dark mode and text size. The [Dovy-UI tutorial](../tutorials/14-user-interfaces.md) walks through a first application.
 
