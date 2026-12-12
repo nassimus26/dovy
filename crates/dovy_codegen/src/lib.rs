@@ -131,6 +131,10 @@ pub struct Part {
     /// Per function of the program: whether this part compiles it. The
     /// others it only declares.
     pub functions: Vec<bool>,
+    /// Whether every part is compiled by the release backend, which then
+    /// copies small functions of the other parts for its inliner: a
+    /// release build split across cores, not a mixed one.
+    pub all_release: bool,
 }
 
 /// What shared data is, for [`shared_symbol`].

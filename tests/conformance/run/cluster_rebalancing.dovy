@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rebalancing on membership (29.6): each node watches the members with a
+// label, sees a node that joins at once and a node lost only after the
+// grace period, and one node, the live member with the smallest id,
+// coordinates.
+import cluster
+import cluster.{Cluster, ClusterConfig, MemberChange, Node}
+import sync.{ConcurrentMap}
+
+fun waitFor(ready: () -> Bool): Bool {
+    var tries = 0
+    while tries < 300 {
+        if ready() {
+            return true
+        }
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    return false
+}
+
+fun short(n: Node): String = n.id.split("-")[0]
+
+// What each node saw, in order: "joined x" or "lost x", with a star when
+// that node coordinated.
+shared class Seen() {
+    var events = Map<String, List<String>>()
+
+    pub fun add(at: String, what: String) {
+        var l = events[at] ?? List<String>()
+        l.add(what)
+        events[at] = l
+    }
+
+    pub fun of(at: String): List<String> = events[at] ?? []
+}
+
+fun watch(on: Cluster, seen: Seen): cluster.Rebalancer {
+    let me = short(on.node)
+    return cluster.rebalancing(on, label = "data", grace = Duration(1500000000), every = Duration(100000000)) { change, coordinating ->
+        let star = if coordinating { "*" } else { "" }
+        match change {
+            MemberChange.Joined(n) -> seen.add(me, "joined ${short(n)}$star")
+            MemberChange.Lost(n) -> seen.add(me, "lost ${short(n)}$star")
+        }
+    }
+}
+
+fun main() {
+    let a = cluster.join(ClusterConfig(name = "a", labels = ["data"])).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "b", seeds = [seed], labels = ["data"])).ok() ?? fail("b")
+    // A member without the label is not watched.
+    let x = cluster.join(ClusterConfig(name = "x", seeds = [seed])).ok() ?? fail("x")
+    print(waitFor { a.nodes().count == 3 and b.nodes().count == 3 })
+    let seen = Seen()
+    let wa = watch(a, seen)
+    let wb = watch(b, seen)
+    // Exactly one of the two coordinates: the smaller id.
+    print(cluster.coordinates(a, label = "data") != cluster.coordinates(b, label = "data"))
+    let c = cluster.join(ClusterConfig(name = "c", seeds = [seed], labels = ["data"])).ok() ?? fail("c")
+    print(waitFor { seen.of("a").count == 1 and seen.of("b").count == 1 })
+    let first = if cluster.coordinates(a, label = "data") { "a" } else { "b" }
+    let other = if first == "a" { "b" } else { "a" }
+    print("${seen.of(first)} ${seen.of(other)}")
+    // A lost node is reported once the grace period has passed.
+    c.close()
+    print(waitFor { seen.of("a").count == 2 and seen.of("b").count == 2 })
+    print("${seen.of(first)[1]} ${seen.of(other)[1]}")
+    x.close()
+    sleep(Duration(2000000000))
+    print("${seen.of("a").count} ${seen.of("b").count}")
+    wa.close()
+    wb.close()
+    b.close()
+    a.close()
+}

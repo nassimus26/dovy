@@ -20,6 +20,7 @@ mod jupyter;
 mod link;
 mod lsp;
 mod migrate;
+mod mirtext;
 mod openapi;
 mod project;
 mod proto;
@@ -238,6 +239,22 @@ enum Command {
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
+    /// Print the MIR of a program whole, in the form the compiler written
+    /// in Dovy reads (`compiler/src/mir`).
+    #[command(hide = true)]
+    MirText { path: Option<PathBuf> },
+    /// Print the LLVM IR the release backend writes for a program, after a
+    /// first line giving the dot-product features it asked clang for, so
+    /// that the compiler written in Dovy (`compiler/src/codegen`) can be
+    /// given the same.
+    /// `--target` names the triple to write it for (the host's when left
+    /// out), so that each platform's C convention can be checked anywhere.
+    #[command(hide = true)]
+    LlvmIr {
+        path: Option<PathBuf>,
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
     #[command(hide = true)]
     BenchGate(bench::GateArgs),
@@ -493,6 +510,23 @@ fn command(cli: Cli) -> ExitCode {
             print!("{program}");
             ExitCode::SUCCESS
         }),
+        Command::MirText { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
+            print!("{}", mirtext::write(&program));
+            ExitCode::SUCCESS
+        }),
+        Command::LlvmIr { path, target } => {
+            frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(_, program)| {
+                let triple = match &target {
+                    Some(t) => t.parse::<dovy_codegen::Triple>().map_err(|e| Failure::from(format!("{t}: {e}")))?,
+                    None => dovy_codegen::Triple::host(),
+                };
+                let dot = dovy_codegen_llvm::dot_features(None, &triple);
+                let ir = dovy_codegen_llvm::emit_ir(&program, &triple).map_err(|e| Failure::from(e.to_string()))?;
+                println!("; dot {} {} {}", u8::from(dot.vnni512), u8::from(dot.vnni256), u8::from(dot.sdot));
+                print!("{ir}");
+                Ok(ExitCode::SUCCESS)
+            })
+        }
     };
     match result {
         Ok(code) => code,
@@ -1218,14 +1252,14 @@ fn emit_object(
             fast[*f] = true;
         }
         let rest: Vec<bool> = fast.iter().map(|f| !f).collect();
-        options.part = Some(dovy_codegen::Part { index: 0, count: 2, functions: rest });
+        options.part = Some(dovy_codegen::Part { index: 0, count: 2, functions: rest, all_release: false });
         let first = dovy_codegen_cranelift::Cranelift
             .compile(program, &options)
             .map_err(|e| format!("code generation failed: {e}"))?;
         let mut llvm = dovy_codegen::Options::new(&unit.name);
         llvm.target = options.target.clone();
         llvm.opt = dovy_codegen::OptLevel::Release;
-        llvm.part = Some(dovy_codegen::Part { index: 1, count: 2, functions: fast });
+        llvm.part = Some(dovy_codegen::Part { index: 1, count: 2, functions: fast, all_release: false });
         llvm.explain = explain.map(Path::to_path_buf);
         llvm.cpu = extra.cpu.clone();
         let second =
@@ -1235,6 +1269,33 @@ fn emit_object(
         write(&a, &first)?;
         write(&b, &second)?;
         link::combine(&[&a, &b], &obj_path)?;
+    } else if let Some(parts) = release.then(|| release_parts(program, extra)).flatten() {
+        let count = parts.len();
+        let objects = std::thread::scope(|scope| {
+            let handles: Vec<_> = parts
+                .into_iter()
+                .enumerate()
+                .map(|(index, functions)| {
+                    let mut o = dovy_codegen::Options::new(&unit.name);
+                    o.target = options.target.clone();
+                    o.opt = dovy_codegen::OptLevel::Release;
+                    o.cpu = extra.cpu.clone();
+                    o.profile = extra.profile.clone();
+                    o.part = Some(dovy_codegen::Part { index, count, functions, all_release: true });
+                    scope.spawn(move || dovy_codegen_llvm::Llvm.compile(program, &o))
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().expect("a code generation thread panicked")).collect::<Vec<_>>()
+        });
+        let mut paths = Vec::new();
+        for (i, object) in objects.into_iter().enumerate() {
+            let object = object.map_err(|e| format!("code generation failed: {e}"))?;
+            let path = unit.out_dir.join(format!("{}.{i}.o", unit.name));
+            write(&path, &object)?;
+            paths.push(path);
+        }
+        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        link::combine(&refs, &obj_path)?;
     } else {
         let backend: &dyn Backend = if release {
             options.opt = dovy_codegen::OptLevel::Release;
@@ -1268,6 +1329,43 @@ fn emit_object(
     let bytes = if crypto { targets::crypto_runtime(target)? } else { targets::runtime(target)? };
     write_if_changed(&runtime, bytes)?;
     Ok((obj_path, runtime))
+}
+
+/// How a release build splits its functions between objects compiled at
+/// once, one per core (chapter 21.8): `None` to compile it whole, which
+/// small programs, `--explain`, `@Hot` and profiles keep. `DOVY_UNITS`
+/// sets the most parts; 1 turns splitting off.
+fn release_parts(program: &dovy_mir::Program, extra: &Extra) -> Option<Vec<Vec<bool>>> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let most = std::env::var("DOVY_UNITS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(cores.min(8));
+    if most < 2 || extra.explain.is_some() || !matches!(extra.profile, dovy_codegen::Profile::None) {
+        return None;
+    }
+    if program.functions.iter().any(|f| f.hot) {
+        return None;
+    }
+    let size = |f: &dovy_mir::Function| f.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>();
+    let total: usize = program.functions.iter().map(size).sum();
+    // Below this a whole build takes well under a second.
+    let threshold = std::env::var("DOVY_UNIT_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(1_500);
+    if std::env::var_os("DOVY_UNIT_DEBUG").is_some() {
+        eprintln!("release parts: {total} statements");
+    }
+    if total < threshold {
+        return None;
+    }
+    let count = most.min(total / (threshold / 2)).max(2);
+    // Largest first, each to the lightest part.
+    let mut order: Vec<usize> = (0..program.functions.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(size(&program.functions[i])));
+    let mut load = vec![0usize; count];
+    let mut parts = vec![vec![false; program.functions.len()]; count];
+    for i in order {
+        let p = (0..count).min_by_key(|&p| load[p]).unwrap_or(0);
+        load[p] += size(&program.functions[i]);
+        parts[p][i] = true;
+    }
+    Some(parts)
 }
 
 /// The functions a dev build compiles with LLVM: `@Optimize` ones (and

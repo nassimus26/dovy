@@ -48,11 +48,20 @@ SQL runs on a cluster unchanged: `Session(db)` takes any `Store`, and `PgServer.
 | `db.split(range, at)` | Splits a range at a key; the halves keep their rows and their versions |
 | `db.stats(range)` | Rows, bytes and recent load of a range, from its leader |
 
+### By themselves, as nodes join and are lost
+
+Each node joins the cluster with `labels = databaseLabels(id)` (the label `dovydb` and its Raft id) and calls `db.rebalanceOnMembership(grace, every, by)`. Then nobody calls the steps above by hand:
+
+- **A node joins.** Every node learns its address (`addNode`), and the coordinating node, the live database node with the smallest id, rebalances by `by` (`Balance.Ranges` by default), so the new node takes its share of the ranges.
+- **A node is lost** for `grace` (10 seconds by default) without coming back. The coordinating node drains it: each range it held gets a new replica on the live node holding the fewest ranges and drops the lost one, so every range has its replication factor again. A node that restarts, or is cut off for less than `grace`, moves nothing.
+
+A range keeps serving while it is repaired as long as a majority of its replicas is alive, so a range that must survive a lost node needs three replicas. Until the members' views agree, two nodes may both coordinate; a move already made does nothing, so the work is safe to run twice. The watch is `cluster.rebalancing` of the standard library (29.6), which Dovy-Cache and Dovy-Stream use for their shards and partitions too. Tested by a node that joins under writes and takes its share, then a node lost under writes whose ranges come back to three replicas on the others, with every acknowledged commit on every live node.
+
 A node told about a split or a move after a client used the old layout answers `MOVED`. The client learns the new layout and the transaction fails with `40001`, so `transact` runs it again.
 
 ## Failures
 
-- **A replica's node is lost.** Its ranges keep a majority as long as fewer than half of each range's replicas are gone. A range that lost its leader elects another within an election timeout. Clients follow the new leader by the hints in each answer.
+- **A replica's node is lost.** Its ranges keep a majority as long as fewer than half of each range's replicas are gone, and with `rebalanceOnMembership` their lost replicas are made again on the live nodes. A range that lost its leader elects another within an election timeout. Clients follow the new leader by the hints in each answer.
 - **A coordinator is lost between prepare and decision.** The prepared ranges keep its intents. After `resolveAfter`, each range's leader looks up the outcome on the anchor. If the anchor has no decision yet, the leader aborts the transaction there first, so the outcome is decided exactly once.
 - **No majority answers in time.** A commit fails with `08007`: its outcome is unknown, and it may still apply. A leader cut off from the others stops answering reads when its lease ends.
 - **A replica falls behind the trimmed log.** The leader sends a snapshot marker, and the replica copies the range from it.
