@@ -2491,6 +2491,7 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             Err(e) => fail(e),
         },
         21 => std::env::var(a).map_or((10000, Vec::new()), |v| (0, v.into_bytes())),
+        28 => run_process(a, b),
         // The interpreter runs the program: its own path stands for it.
         26 => match std::env::current_exe() {
             Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
@@ -2510,6 +2511,141 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         }
         _ => (8 * 10000, Vec::new()),
     }
+}
+
+/// `os.run` (op 28): the request in `a` as `LENGTH:TEXT` fields (see
+/// the runtime's `process.rs`), `b` the standard input. Gives `STATUS
+/// TIMED_OUT OUT_LEN ERR_LEN`, a line break, then the two outputs.
+fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    if a.contains('\0') {
+        return (7 * 10000, Vec::new());
+    }
+    let mut rest = a.as_bytes();
+    let mut field = || -> Option<String> {
+        let colon = rest.iter().position(|c| *c == b':')?;
+        let len: usize = std::str::from_utf8(&rest[..colon]).ok()?.parse().ok()?;
+        let text = std::str::from_utf8(rest.get(colon + 1..colon + 1 + len)?).ok()?.to_string();
+        rest = &rest[colon + 1 + len..];
+        Some(text)
+    };
+    let parsed = (|| {
+        let millis: i64 = field()?.parse().ok()?;
+        let clear = field()? == "1";
+        let inherit = field()? == "1";
+        let dir = field()?;
+        let program = field()?;
+        let n: usize = field()?.parse().ok()?;
+        let args = (0..n).map(|_| field()).collect::<Option<Vec<_>>>()?;
+        let n: usize = field()?.parse().ok()?;
+        let env = (0..n).map(|_| field()).collect::<Option<Vec<_>>>()?;
+        Some((millis, clear, inherit, dir, program, args, env))
+    })();
+    let Some((millis, clear, inherit, dir, program, args, env)) = parsed else { return (7 * 10000, Vec::new()) };
+    let mut cmd = Command::new(&program);
+    cmd.args(&args);
+    if clear {
+        cmd.env_clear();
+    }
+    for e in &env {
+        match e.split_once('=') {
+            Some((k, v)) => cmd.env(k, v),
+            None => cmd.env_remove(e),
+        };
+    }
+    if !dir.is_empty() {
+        cmd.current_dir(&dir);
+    }
+    cmd.stdin(if b.is_empty() { Stdio::null() } else { Stdio::piped() });
+    let (out, err) = if inherit { (Stdio::inherit(), Stdio::inherit()) } else { (Stdio::piped(), Stdio::piped()) };
+    cmd.stdout(out).stderr(err);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let kind = match e.kind() {
+                std::io::ErrorKind::NotFound => 1,
+                std::io::ErrorKind::PermissionDenied => 2,
+                _ => 9,
+            };
+            return (kind * 10000 + i64::from(e.raw_os_error().unwrap_or(0)), Vec::new());
+        }
+    };
+    let input = b.to_vec();
+    let feeder = child.stdin.take().map(|mut w| std::thread::spawn(move || drop(w.write_all(&input))));
+    let reader = |r: Option<Box<dyn Read + Send>>| {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let mut r = r?;
+        let tx2 = tx.clone();
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 65536];
+            while let Ok(n) = r.read(&mut chunk) {
+                if n == 0 || tx2.send(chunk[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        drop(tx);
+        Some(rx)
+    };
+    let out_rx = reader(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let err_rx = reader(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let deadline = (millis >= 0).then(|| Instant::now() + Duration::from_millis(millis as u64));
+    let mut timed_out = false;
+    let mut pause = Duration::from_micros(100);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {}
+            Err(_) => break None,
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            let _ = child.kill();
+            timed_out = true;
+            break child.wait().ok();
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(10));
+    };
+    let grace = Instant::now() + Duration::from_secs(2);
+    let drain = |rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>| {
+        let mut all = Vec::new();
+        if let Some(rx) = rx {
+            loop {
+                let wait = if timed_out { grace.saturating_duration_since(Instant::now()) } else { Duration::MAX };
+                match rx.recv_timeout(wait) {
+                    Ok(chunk) => all.extend_from_slice(&chunk),
+                    Err(_) => break,
+                }
+            }
+        }
+        String::from_utf8_lossy(&all).into_owned()
+    };
+    let (out, err) = (drain(out_rx), drain(err_rx));
+    if let Some(f) = feeder {
+        if !timed_out {
+            let _ = f.join();
+        }
+    }
+    let code = match status {
+        Some(s) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                s.code().map_or_else(|| -i64::from(s.signal().unwrap_or(0)), i64::from)
+            }
+            #[cfg(not(unix))]
+            {
+                i64::from(s.code().unwrap_or(1) as u32)
+            }
+        }
+        None => -1,
+    };
+    let mut text = format!("{code} {} {} {}\n", u8::from(timed_out), out.len(), err.len()).into_bytes();
+    text.extend_from_slice(out.as_bytes());
+    text.extend_from_slice(err.as_bytes());
+    (0, text)
 }
 
 thread_local! {

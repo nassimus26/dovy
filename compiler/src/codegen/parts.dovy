@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How a release build splits its functions between objects compiled at
+// once, one per core (chapter 21.8), as `split_functions` in
+// crates/dovy_cli/src/main.rs does: the largest functions first, each to
+// the part with the fewest statements so far.
+
+import mir.Program
+
+// The functions of each of `count` parts.
+pub fun splitFunctions(program: Program, count: Int): List<List<Bool>> {
+    let n = program.functions.count
+    var sizes: List<Int> = []
+    for f in program.functions {
+        sizes.add(statementCount(f))
+    }
+    // Largest first; equal sizes keep their order.
+    var order: List<Int> = []
+    var i = 0
+    while i < n {
+        order.add(i)
+        i += 1
+    }
+    let sorted =
+        order.sortedWith { a, b -> if sizes[a] != sizes[b] then sizes[b] - sizes[a] else a - b }
+    var load: List<Int> = []
+    var parts: List<List<Bool>> = []
+    var p = 0
+    while p < count {
+        load.add(0)
+        var none: List<Bool> = []
+        var k = 0
+        while k < n {
+            none.add(false)
+            k += 1
+        }
+        parts.add(none)
+        p += 1
+    }
+    for f in sorted {
+        var best = 0
+        var q = 1
+        while q < count {
+            if load[q] < load[best] {
+                best = q
+            }
+            q += 1
+        }
+        load[best] = load[best] + sizes[f]
+        var part = parts[best]
+        part[f] = true
+        parts[best] = part
+    }
+    return parts
+}

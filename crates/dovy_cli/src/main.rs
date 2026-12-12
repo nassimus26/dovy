@@ -20,6 +20,7 @@ mod jupyter;
 mod link;
 mod lsp;
 mod migrate;
+mod mirmutant;
 mod mirtext;
 mod openapi;
 mod project;
@@ -243,6 +244,17 @@ enum Command {
     /// in Dovy reads (`compiler/src/mir`).
     #[command(hide = true)]
     MirText { path: Option<PathBuf> },
+    /// Print the MIR verifier's report on a program, or with `--mutant` on
+    /// one function of it broken by the seed, the broken program written
+    /// to `--out`.
+    #[command(hide = true)]
+    MirVerify {
+        path: Option<PathBuf>,
+        #[arg(long)]
+        mutant: Option<u64>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Print the LLVM IR the release backend writes for a program, after a
     /// first line giving the dot-product features it asked clang for, so
     /// that the compiler written in Dovy (`compiler/src/codegen`) can be
@@ -254,6 +266,11 @@ enum Command {
         path: Option<PathBuf>,
         #[arg(long)]
         target: Option<String>,
+        /// Split the program as a release build split across cores does,
+        /// into this many parts, and print each part's IR after a line
+        /// `; part I`.
+        #[arg(long)]
+        parts: Option<usize>,
     },
     /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
     #[command(hide = true)]
@@ -514,16 +531,43 @@ fn command(cli: Cli) -> ExitCode {
             print!("{}", mirtext::write(&program));
             ExitCode::SUCCESS
         }),
-        Command::LlvmIr { path, target } => {
+        Command::MirVerify { path, mutant, out } => {
+            frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(_, mut program)| {
+                let report = mirmutant::run(&mut program, mutant);
+                if let Some(out) = out {
+                    std::fs::write(&out, mirtext::write(&program))
+                        .map_err(|e| Failure::from(format!("cannot write {}: {e}", out.display())))?;
+                }
+                print!("{report}");
+                Ok(ExitCode::SUCCESS)
+            })
+        }
+        Command::LlvmIr { path, target, parts } => {
             frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(_, program)| {
                 let triple = match &target {
                     Some(t) => t.parse::<dovy_codegen::Triple>().map_err(|e| Failure::from(format!("{t}: {e}")))?,
                     None => dovy_codegen::Triple::host(),
                 };
                 let dot = dovy_codegen_llvm::dot_features(None, &triple);
-                let ir = dovy_codegen_llvm::emit_ir(&program, &triple).map_err(|e| Failure::from(e.to_string()))?;
                 println!("; dot {} {} {}", u8::from(dot.vnni512), u8::from(dot.vnni256), u8::from(dot.sdot));
-                print!("{ir}");
+                match parts {
+                    None => {
+                        let ir =
+                            dovy_codegen_llvm::emit_ir(&program, &triple).map_err(|e| Failure::from(e.to_string()))?;
+                        print!("{ir}");
+                    }
+                    Some(count) => {
+                        let count = count.max(2);
+                        for (index, functions) in split_functions(&program, count).into_iter().enumerate() {
+                            let mut options = dovy_codegen::Options::new("module");
+                            options.part = Some(dovy_codegen::Part { index, count, functions, all_release: true });
+                            let ir = dovy_codegen_llvm::emit_ir_with(&program, &triple, &options)
+                                .map_err(|e| Failure::from(e.to_string()))?;
+                            println!("; part {index}");
+                            print!("{ir}");
+                        }
+                    }
+                }
                 Ok(ExitCode::SUCCESS)
             })
         }
@@ -1355,7 +1399,14 @@ fn release_parts(program: &dovy_mir::Program, extra: &Extra) -> Option<Vec<Vec<b
         return None;
     }
     let count = most.min(total / (threshold / 2)).max(2);
-    // Largest first, each to the lightest part.
+    Some(split_functions(program, count))
+}
+
+/// The functions of each of `count` parts: the largest first, each to the
+/// lightest part. The compiler written in Dovy splits them the same way
+/// (`compiler/src/codegen/parts.dovy`).
+fn split_functions(program: &dovy_mir::Program, count: usize) -> Vec<Vec<bool>> {
+    let size = |f: &dovy_mir::Function| f.blocks.iter().map(|b| b.stmts.len() + 1).sum::<usize>();
     let mut order: Vec<usize> = (0..program.functions.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(size(&program.functions[i])));
     let mut load = vec![0usize; count];
@@ -1365,7 +1416,7 @@ fn release_parts(program: &dovy_mir::Program, extra: &Extra) -> Option<Vec<Vec<b
         load[p] += size(&program.functions[i]);
         parts[p][i] = true;
     }
-    Some(parts)
+    parts
 }
 
 /// The functions a dev build compiles with LLVM: `@Optimize` ones (and

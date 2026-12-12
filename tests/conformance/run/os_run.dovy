@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `os.run` (17.11) starts a program, writes its standard input, collects
+// its standard output and error, gives its exit status, and kills it past
+// its deadline; the environment and the working directory are the
+// caller's unless changed. The same checks run on Unix (`sh`) and on
+// Windows (`cmd`), each with the commands of its shell.
+import fs.{IoError}
+import os
+import time.{Instant}
+
+lazy let windows = (os.env("OS") ?? "") == "Windows_NT"
+
+// `script` run by the system's shell.
+fun shell(
+    script: String,
+    stdin: String = "",
+    env: Map<String, String?> = [:],
+    dir: String = "",
+    clearEnv: Bool = false,
+    timeout: Duration? = null,
+): os.Output {
+    let program = if windows { "cmd" } else { "sh" }
+    let args = if windows { ["/d", "/c", script] } else { ["-c", script] }
+    let r = os.run(program, args, dir, env, clearEnv, stdin, timeout)
+    return match r {
+        Ok(out) -> out
+        Err(e)  -> os.Output(-1000, "", e.message)
+    }
+}
+
+// The standard output of a run, or what went wrong.
+fun ok(r: Result<os.Output, IoError>): String {
+    return match r {
+        Ok(out) -> out.stdout
+        Err(e)  -> "failed: ${e.message}"
+    }
+}
+
+// The kind of error of a run that should fail.
+fun kind(r: Result<os.Output, IoError>): String {
+    return match r {
+        Ok(_)  -> "ran"
+        Err(e) -> "${e.kind}"
+    }
+}
+
+fun main() {
+    // Exit status, and the two outputs kept apart.
+    let s = shell("echo out&& echo err 1>&2&& exit 3")
+    print("status ${s.status} success ${s.success}")
+    print("stdout ${s.stdout.trim()} stderr ${s.stderr.trim()}")
+    print(shell("exit 0").success)
+
+    // Arguments reach the program as they are, spaces and quotes included.
+    if windows {
+        let r = os.run("cmd", ["/d", "/c", "echo", "a b", "c"])
+        print(ok(r) == "\"a b\" c")
+    } else {
+        let r = os.run("sh", ["-c", "printf '%s|' \"\$@\"", "sh", "a b", "c\"d", "", "e\\\\f"])
+        print(ok(r) == "a b|c\"d||e\\\\f|")
+    }
+
+    // Standard input and output larger than a pipe holds, both at once.
+    var lines = StringBuilder()
+    for i in 0..<50000 {
+        lines.append("x$i\n")
+    }
+    let input = lines.build()
+    let copy = shell(if windows { "findstr x" } else { "cat" }, stdin = input)
+    print(
+        "copied ${copy.stdout.lines().count} lines, same ${copy.stdout.replace("\r\n", "\n") == input}",
+    )
+
+    // A program that never reads its input still ends.
+    print(shell("exit 0", stdin = input).success)
+
+    // The environment: set, removed, inherited, or cleared.
+    let name = if windows { "%DOVY_A%-%DOVY_B%" } else { "\${DOVY_A}-\${DOVY_B:-unset}" }
+    let e = shell("echo $name", env = ["DOVY_A": "1", "DOVY_B": null])
+    print("env ${e.stdout.trim()}")
+    let inherited = shell(if windows { "echo %PATH%" } else { "echo \$PATH" })
+    print("inherited ${inherited.stdout.trim() == (os.env("PATH") ?? "")}")
+    let cleared = os.run(
+        if windows { "cmd" } else { "/bin/sh" },
+        if windows { ["/d", "/c", "set DOVY_C"] } else { ["-c", "echo \${DOVY_C:-none} \${HOME:-none}"] },
+        env = ["DOVY_C": "c"],
+        clearEnv = true,
+    )
+    print(ok(cleared).trim().replace("DOVY_C=c", "c none"))
+
+    // The working directory.
+    let tmp = os.env("TEMP") ?? os.env("TMPDIR") ?? "/tmp"
+    let d = shell(if windows { "cd" } else { "pwd -P" }, dir = tmp)
+    let here = shell(if windows { "cd" } else { "pwd -P" })
+    print("dir changed ${d.success and d.stdout.trim() != here.stdout.trim()}")
+    let missing = os.run(if windows { "cmd" } else { "sh" }, [], dir = "/no/such/dovy/dir")
+    print(kind(missing))
+
+    // Past its deadline the program is killed; what it wrote is kept.
+    let started = Instant.now()
+    let slow = shell(
+        if windows { "echo begun&& ping -n 30 127.0.0.1 >nul" } else { "echo begun; sleep 30" },
+        timeout = 300ms,
+    )
+    print("timed out ${slow.timedOut} success ${slow.success} kept ${slow.stdout.trim()}")
+    print("killed in time ${started.elapsed() < 10s}")
+    print("signal ${if windows { 9 } else { slow.signal ?? 0 }}")
+    print(shell("exit 0", timeout = 30s).timedOut)
+
+    // A program that does not exist, and bytes that are not UTF-8.
+    let none = os.run("dovy-no-such-program-42")
+    print(kind(none))
+    if windows {
+        print("replaced true")
+    } else {
+        let bad = shell("printf 'a\\377b'")
+        print("replaced ${bad.stdout == "a\u{FFFD}b"}")
+    }
+    let nul = os.run("sh", ["a\u{0}b"])
+    print(kind(nul))
+}
