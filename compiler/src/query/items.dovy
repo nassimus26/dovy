@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the first pass reads of a file (the query `items`): every token
+// outside function bodies, with the tree's shape, positions and comments
+// left out, as `items_fingerprint` of crates/dovy_hir/src/incremental.rs
+// reads it. Of a body only whether there is one and whether its result
+// is inferred count, except for `@Differentiable` functions, whose body
+// is read whole to write their derivatives. While it holds, the
+// declarations keep their ids and what the first pass collects is the
+// same, so only the bodies that changed are checked again.
+
+import syntax.{Tree, Kind}
+
+fun isTrivia(k: Kind): Bool = k == Kind.WHITESPACE or k == Kind.NEWLINE or k == Kind.COMMENT or k == Kind.DOC_COMMENT
+
+// The body of a `fun` or a `get`, which only the check of that function
+// reads.
+fun isBody(tree: Tree, node: Int): Bool {
+    if tree.kinds[node] != Kind.FUN_BODY {
+        return false
+    }
+    let parent = tree.parents[node]
+    return parent >= 0 and (tree.kinds[parent] == Kind.FUN_DECL or tree.kinds[parent] == Kind.PROPERTY)
+}
+
+// Whether the declaration `f` is annotated `@Differentiable`.
+fun differentiable(tree: Tree, f: Int): Bool {
+    for a in tree.nodes(f) {
+        if tree.kinds[a] == Kind.ANNOTATION and tree.textOf(a).trim() == "@Differentiable" {
+            return true
+        }
+    }
+    return false
+}
+
+// The items of `tree` as text: equal for two trees exactly when the
+// first pass reads the same of them.
+pub fun itemsText(tree: Tree): String {
+    var out = StringBuilder()
+    var i = 0
+    let n = tree.kinds.count
+    while i < n {
+        let k = tree.kinds[i]
+        if tree.isToken(i) {
+            if not isTrivia(k) {
+                out.append("${k.raw} ${tree.textOf(i)}\n")
+            }
+            i += 1
+            continue
+        }
+        if isBody(tree, i) {
+            if differentiable(tree, tree.parents[i]) {
+                out.append("body ${tree.textOf(i)}\n")
+            } else {
+                // Whether its result type is inferred (`= expr`), and
+                // whether it starts with a block.
+                let eq = tree.token(i, Kind.EQ) >= 0
+                let first = tree.firstNode(i)
+                let block = if first < 0 then "none" else (if tree.kinds[first] == Kind.BLOCK then "block" else "expr")
+                out.append("body ${if eq then "=" else "-"} $block\n")
+            }
+            i = tree.afters[i]
+            continue
+        }
+        out.append("node ${k.raw}\n")
+        i += 1
+    }
+    return out.build()
+}
