@@ -56,6 +56,9 @@ const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u
 pub value BodyError(pub file: Int, pub start: Int, pub message: String)
 
 // An extension function or property, under its short name.
+internal fun isWordByte(b: Int): Bool =
+    (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F or b >= 0x80
+
 value Extension(func: Int, file: Int, isPublic: Bool, exported: Bool)
 
 // The bodies of a program, checked on demand.
@@ -93,7 +96,95 @@ pub class Checker(pub cx: Collected) {
             }
             i += 1
         }
+        dropDeadExtensions()
         findReflective()
+    }
+
+    // `check_extensions` of collect.rs: an extension shadowed by a member
+    // of its type, or declared again with the same shape, is never called,
+    // so calls resolve as if it were not there. The prelude's are seen
+    // first, as the first pass collects them first.
+    internal fun dropDeadExtensions() {
+        for name in extensions.keys {
+            let list = extensions[name] ?? []
+            var ordered: List<Extension> = []
+            for e in list {
+                if cx.isPrelude(e.file) {
+                    ordered.add(e)
+                }
+            }
+            for e in list {
+                if not cx.isPrelude(e.file) {
+                    ordered.add(e)
+                }
+            }
+            var seen: List<String> = []
+            var kept: List<Extension> = []
+            for e in ordered {
+                let def = program.funcs[e.func]
+                if def.kind != FuncKind.Extension {
+                    kept.add(e)
+                    continue
+                }
+                let adt = program.types.adtOf(def.recv)
+                if adt >= 0 and cx.member(adt, name) != null {
+                    continue
+                }
+                let shape = extensionShape(def)
+                if seen.contains(shape) {
+                    continue
+                }
+                seen.add(shape)
+                kept.add(e)
+            }
+            var back: List<Extension> = []
+            for e in list {
+                if kept.contains(e) {
+                    back.add(e)
+                }
+            }
+            extensions[name] = back
+        }
+    }
+
+    // The receiver as shown with its type parameters numbered, then the
+    // bounds of each: two extensions with one shape clash.
+    internal fun extensionShape(def: FuncDef): String {
+        let shown = program.types.show(def.recv, names) + " "
+        var text = ""
+        var word = ""
+        var i = 0
+        while i < shown.byteCount {
+            let c = shown.drop(i).take(1)
+            if isWordByte(shown.__byte(i)) {
+                word = word + c
+            } else {
+                text = text + numbered(def, word) + c
+                word = ""
+            }
+            i += 1
+        }
+        var bounds: List<String> = []
+        var g = 0
+        while g < def.generics.count {
+            for b in program.params[def.generics[g]].bounds {
+                bounds.add("#$g:${program.traits[b.id].name}")
+            }
+            g += 1
+        }
+        bounds.sort()
+        return text + bounds.join(",")
+    }
+
+    internal fun numbered(def: FuncDef, word: String): String {
+        var g = 0
+        while g < def.generics.count {
+            if program.params[def.generics[g]].name == word {
+                return "#$g"
+            }
+            g += 1
+        }
+        return word
     }
 
     // `detect` of reflect.rs: the generic functions that reflect on their
@@ -1695,8 +1786,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if m != null {
             return memberValue(m, name, start, end)
         }
-        if inExtension {
-            return notPorted("a member named without `self.` in an extension")
+        let recv = implicitReceiver(name, start, end)
+        if recv >= 0 {
+            return memberOf(recv, name, start, start, end)
         }
         for p in def.generics {
             if program.params[p].name == name and program.params[p].size {
@@ -3197,8 +3289,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let c = localExpr(l, tree.starts[callee], tree.ends[callee])
                 return callValue(c, args, start, end)
             }
-            if inExtension {
-                return notPorted("a call without `self.` in an extension")
+            if member(name) == null {
+                let recv = implicitReceiver(name, nameAt, tree.ends[callee])
+                if recv >= 0 {
+                    return methodOf(recv, name, nameAt, args, start, end, expect)
+                }
             }
             let m = member(name)
             if m != null {
@@ -3778,6 +3873,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         return notPorted("the method `$name` of `${show(rt)}`")
+    }
+
+    // In an extension, `name` without `self.` when it names a member or an
+    // extension of the receiver: `self`, to read it from; or -1.
+    internal fun implicitReceiver(name: String, start: Int, end: Int): Int {
+        if not inExtension or selfLocal < 0 {
+            return -1
+        }
+        let t = body.locals[selfLocal].ty
+        if not hasOwnMember(t, name) and extensionsFor(t, name).count == 0 {
+            return -1
+        }
+        return localExpr(selfLocal, start, end)
     }
 
     // Report a member used on a value that may be null.
