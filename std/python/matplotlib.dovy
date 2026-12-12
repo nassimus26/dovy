@@ -16,6 +16,7 @@ import python
 import python.{PyObject, PyError}
 import python.numpy
 import python.numpy.NdArray
+import jupyter
 
 // `matplotlib.pyplot`, set up to draw without a window.
 pub fun pyplot(): PyObject {
@@ -47,7 +48,7 @@ pub fun grid(rows: Int, cols: Int, width: f64 = 6.4, height: f64 = 4.8): Figure 
 }
 
 // A `matplotlib.figure.Figure` and its axes.
-pub class Figure(pub obj: PyObject, pub axes: List<Axes>) : Closeable {
+pub class Figure(pub obj: PyObject, pub axes: List<Axes>) : Closeable, jupyter.Rich {
     pub get py: dyn = obj.toDyn()
     // The first axes, for a figure of one chart.
     pub get ax: Axes = axes[0]
@@ -74,6 +75,9 @@ pub class Figure(pub obj: PyObject, pub axes: List<Axes>) : Closeable {
     pub fun svg(): String = render("svg").orFail("svg").show()
     // The figure as PNG bytes.
     pub fun png(dpi: Int = 100): Bytes = render("png", dpi).orFail("png").toBytes().orFail("png")
+
+    // Shown under a notebook cell, as SVG.
+    pub fun richDisplay(): Unit = jupyter.svg(svg())
 
     // Frees the figure's memory in matplotlib.
     pub fun close() {

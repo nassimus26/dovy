@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rich output in a Jupyter notebook (chapter 18.7): what a cell shows
+// under it besides the text it prints. A value whose type implements
+// `Rich` is shown that way when it is the last expression of a cell, as
+// a figure, a data frame or an image is; anything else is printed.
+//
+// Under the kernel (`dovy jupyter`), each call writes one line that the
+// kernel turns into a `display_data` message. Outside it, `html`,
+// `markdown` and `text` print their text, and images print a one-line
+// summary, so a notebook's code also runs as a script.
+
+import os
+
+// A type with its own look in a notebook.
+pub trait Rich {
+    // Shows the value under the cell, with `display`, `html`, `svg` or `png`.
+    fun richDisplay()
+}
+
+// Whether the program runs under the Jupyter kernel.
+pub fun active(): Bool = (os.env("DOVY_JUPYTER") ?? "") == "1"
+
+// `data` shown with the MIME type `mime` (`text/html`, `image/png`, ...).
+pub fun display(mime: String, data: Bytes) {
+    if active() {
+        print("\u{1e}dovy-display $mime ${base64(data)}")
+    } else if mime.startsWith("text/") {
+        print(__string(data.toList()))
+    } else {
+        print("[$mime, ${data.count} bytes]")
+    }
+}
+
+pub fun html(text: String): Unit = display("text/html", text.bytes())
+pub fun markdown(text: String): Unit = display("text/markdown", text.bytes())
+pub fun svg(text: String): Unit = display("image/svg+xml", text.bytes())
+pub fun png(data: Bytes): Unit = display("image/png", data)
+pub fun jpeg(data: Bytes): Unit = display("image/jpeg", data)
+
+// The kernel's display of the value of a cell's last expression.
+pub fun show<T>(x: T) {
+    comptime if T.implements<Rich>() {
+        x.richDisplay()
+    } else if T.name != "Unit" {
+        print("$x")
+    }
+}
+
+// Standard base64 with padding.
+fun base64(data: Bytes): String {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var out = List<u8>()
+    var i = 0
+    while i < data.count {
+        let b0 = Int(data[i])
+        let b1 = if i + 1 < data.count { Int(data[i + 1]) } else { 0 }
+        let b2 = if i + 2 < data.count { Int(data[i + 2]) } else { 0 }
+        out.add(u8(alphabet.__byte(b0 >> 2)))
+        out.add(u8(alphabet.__byte(((b0 & 3) << 4) | (b1 >> 4))))
+        out.add(u8(if i + 1 < data.count { alphabet.__byte(((b1 & 15) << 2) | (b2 >> 6)) } else { 0x3D }))
+        out.add(u8(if i + 2 < data.count { alphabet.__byte(b2 & 63) } else { 0x3D }))
+        i += 3
+    }
+    return __string(out)
+}
