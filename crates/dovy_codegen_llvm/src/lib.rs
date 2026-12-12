@@ -46,7 +46,7 @@ use dovy_mir::{
     Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
 };
 
-pub use asm::find_clang;
+pub use asm::{DotFeatures, dot_features, find_clang};
 pub use profile::merge_profiles;
 
 /// The release backend.

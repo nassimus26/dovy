@@ -68,7 +68,7 @@ fn cpu_flag(cpu: Option<&str>, triple: &Triple) -> Vec<String> {
 /// The instructions for dot products of bytes that the target has with
 /// `--cpu` (chapter 27.5), as clang reports them.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct DotFeatures {
+pub struct DotFeatures {
     /// x86 `vpdpbusd` on 512-bit vectors (AVX-512 VNNI).
     pub vnni512: bool,
     /// x86 `vpdpbusd` on 128-bit and 256-bit vectors (AVX-512 VNNI with
@@ -80,7 +80,7 @@ pub(crate) struct DotFeatures {
 
 /// What clang defines for the target and `--cpu`; nothing if clang cannot
 /// be asked, which only costs the faster instructions.
-pub(crate) fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
+pub fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
     let Ok(clang) = find_clang() else { return DotFeatures::default() };
     let mut command = Command::new(clang);
     command.args(["-target", &super::llvm_triple(triple), "-E", "-dM", "-x", "c"]).args(cpu_flag(cpu, triple));

@@ -1,0 +1,1678 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One function of MIR as LLVM IR, as `FnGen` in
+// crates/dovy_codegen_llvm/src/lib.rs writes it: every local in memory
+// (LLVM promotes the scalars to registers), every check MIR asks for, and
+// each failure passed to the handler MIR names or out of the function.
+
+import mir.{Abi, Lane, BinOp, Callee, Const, CType, Foreign, Function, Inline, Loc, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, VTABLE_HEADER_WORDS, localPlace, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+
+// A value: its text and its LLVM type.
+internal value V(pub text: String, pub ty: String)
+
+const INT_MIN = -9223372036854775807 - 1
+
+// Which `Int` locals of `func` are never negative: every value they are
+// given is a constant that is not negative, a list's count, another such
+// local, or the checked sum, product, quotient or remainder of two such
+// values. The backend states it after each such operation, which lets
+// LLVM drop overflow checks on what is computed from them.
+fun nonNegative(func: Function): List<Bool> {
+    var ok: List<Bool> = []
+    for t in func.locals {
+        ok.add(isI64(t))
+    }
+    for p in func.params {
+        ok[p] = false
+    }
+    for b in func.byRef {
+        ok[b.local] = false
+    }
+    let exn = func.exn
+    if exn != null {
+        ok[exn] = false
+    }
+    let rl = func.retLocal
+    if rl != null {
+        ok[rl] = false
+    }
+    for b in func.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(dst, rv)     -> {
+                    if whole(dst) < 0 {
+                        taint(dst, &ok)
+                    }
+                    match rv {
+                        Rvalue.Use(a)             -> addrTaint(a, &ok)
+                        Rvalue.Un(_, _, a, _)     -> addrTaint(a, &ok)
+                        Rvalue.Splat(a)           -> addrTaint(a, &ok)
+                        Rvalue.Cast(_, _, v, _)   -> addrTaint(v, &ok)
+                        Rvalue.Bin(_, _, a, c, _) -> {
+                            addrTaint(a, &ok)
+                            addrTaint(c, &ok)
+                        }
+                        Rvalue.Offset(a, c, _)    -> {
+                            addrTaint(a, &ok)
+                            addrTaint(c, &ok)
+                        }
+                        Rvalue.Fma(_, a, c, d)    -> {
+                            addrTaint(a, &ok)
+                            addrTaint(c, &ok)
+                            addrTaint(d, &ok)
+                        }
+                    }
+                }
+                Stmt.Copy(dst, src)      -> {
+                    taint(dst, &ok)
+                    taint(src, &ok)
+                }
+                Stmt.Call(dest, _, args) -> {
+                    if dest != null {
+                        taint(dest, &ok)
+                    }
+                    for a in args {
+                        addrTaint(a, &ok)
+                    }
+                }
+            }
+        }
+    }
+    var lists: Set<Int> = Set()
+    for l in func.listBlocks {
+        lists.add(l)
+    }
+    while true {
+        var changed = false
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Assign(dst, rv) -> {
+                        let l = whole(dst)
+                        if l >= 0 and ok[l] {
+                            let keeps = match rv {
+                                Rvalue.Use(a)                -> keepsValue(a, ok, lists)
+                                Rvalue.Bin(op, num, a, c, _) -> isInt64(num) and (op == BinOp.Add or op == BinOp.Mul or op == BinOp.Div or op == BinOp.Rem) and keepsValue(a, ok, lists) and keepsValue(c, ok, lists)
+                                else                         -> false
+                            }
+                            if not keeps {
+                                ok[l] = false
+                                changed = true
+                            }
+                        }
+                    }
+                    else                 -> {}
+                }
+            }
+        }
+        if not changed {
+            break
+        }
+    }
+    return ok
+}
+
+fun isI64(t: MTy): Bool = match t {
+    MTy.I64 -> true
+    else    -> false
+}
+
+fun isPtr(t: MTy): Bool = match t {
+    MTy.Ptr -> true
+    else    -> false
+}
+
+fun isInt64(num: Num): Bool = match num {
+    Num.Int(bits, signed) -> bits == 64 and signed
+    else                  -> false
+}
+
+// The local a place is the whole of, an `Int` at offset 0; -1 otherwise.
+fun whole(p: Place): Int = if not p.deref and p.offset == 0 and isI64(p.ty) then p.local else -1
+
+fun taint(p: Place, ok: inout List<Bool>) {
+    if not p.deref {
+        ok[p.local] = false
+    }
+}
+
+fun addrTaint(o: Operand, ok: inout List<Bool>) {
+    match o {
+        Operand.Addr(p) -> taint(p, &ok)
+        else            -> {}
+    }
+}
+
+fun keepsValue(o: Operand, ok: List<Bool>, lists: Set<Int>): Bool = match o {
+    Operand.Const(c) -> match c {
+        Const.Int(v, t) -> isI64(t) and v >= 0
+        else            -> false
+    }
+    Operand.Copy(p)  -> if p.deref then p.offset == LIST_LEN and isI64(p.ty) and lists.contains(p.local) else (whole(p) >= 0 and ok[whole(p)])
+    else             -> false
+}
+
+// For `x + c`, `c + x` or `x - c` with a constant `c`: the variable
+// operand and the constant step added to it. `x - MIN` has no step.
+fun constStep(op: BinOp, a: String, b: String): (String, Int)? {
+    let la = a.toInt(10)
+    let lb = b.toInt(10)
+    if la != null and lb != null {
+        return null
+    }
+    if op == BinOp.Add and la == null and lb != null {
+        return (a, lb)
+    }
+    if op == BinOp.Add and la != null and lb == null {
+        return (b, la)
+    }
+    if op == BinOp.Sub and la == null and lb != null and lb != INT_MIN {
+        return (a, -lb)
+    }
+    return null
+}
+
+fun intMin(bits: Int): Int = if bits >= 64 then INT_MIN else -(1 << (bits - 1))
+
+fun intMax(bits: Int, signed: Bool): Int = if signed then (if bits >= 64 then 9223372036854775807 else (1 << (bits - 1)) - 1) else (if bits >= 64 then -1 else (1 << bits) - 1)
+
+// The largest value of an integer type, as LLVM text.
+fun showMax(bits: Int, signed: Bool): String = if not signed and bits >= 64 then showUnsigned(-1) else "${intMax(bits, signed)}"
+
+internal fun runFunction(m: Module, func: Function, index: Int): Result<Unit, String> {
+    let sp = m.subprogram(func)
+    let dbg = m.loc(sp, func.loc.line, func.loc.col)
+    let made = match m.cPlanOf(func) {
+        Ok(p)  -> p
+        Err(e) -> return Err(e)
+    }
+    var g = FnGen(m, func, index, sp, dbg, made, nonNegative(func))
+    g.prepare()
+    match g.body() {
+        Ok(_)  -> {}
+        Err(e) -> return Err(e)
+    }
+    m.code.append(g.out.build())
+    return Ok(())
+}
+
+class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan: Plan?, nonNeg: List<Bool>) {
+    pub var out = StringBuilder()
+    var next: Int = 0
+    // The handler of failures the statement being generated raises.
+    var unwind: Int? = null
+    // The hidden parameter an aggregate result is written through.
+    var sret: String? = null
+    // The label of the block being generated.
+    var cur: String = ""
+    // Each way out of a function returning a `{ ptr, T }` pair: the block,
+    // the failure (or null) and the result, joined in one exit block.
+    var exits: List<(String, String, String)> = []
+    // The function's maps, by local.
+    var fields: Map<Int, Bool> = Map()
+    var fieldAt: Map<Int, Int> = Map()
+    var lists: Set<Int> = Set()
+    var ranges: Map<Int, (Int, Int)> = Map()
+    var vcalls: Map<Int, Int> = Map()
+
+    pub fun prepare() {
+        for x in func.fields {
+            fields[x.local] = x.flag
+        }
+        for x in func.fieldAt {
+            fieldAt[x.local] = x.number
+        }
+        for l in func.listBlocks {
+            lists.add(l)
+        }
+        for r in func.elemRanges {
+            ranges[r.local] = (r.low, r.high)
+        }
+        for x in func.vcalls {
+            vcalls[x.local] = x.number
+        }
+    }
+
+    fun tmp(): String {
+        next += 1
+        return "%t$next"
+    }
+
+    fun label(): String {
+        next += 1
+        return "x$next"
+    }
+
+    // An instruction with a result.
+    fun ins(rhs: String): String {
+        let t = tmp()
+        out.append("  $t = $rhs, !dbg !$dbg\n")
+        return t
+    }
+
+    // An instruction without a result.
+    fun emit(text: String) {
+        out.append("  $text, !dbg !$dbg\n")
+    }
+
+    // A terminator, which takes no debug location here.
+    fun termLine(text: String) {
+        out.append("  $text\n")
+    }
+
+    fun start(l: String) {
+        out.append("$l:\n")
+        cur = l
+    }
+
+    // Leave through the shared exit block with `failure` and `value`.
+    fun exitWith(failure: String, value: String) {
+        exits.add((cur, failure, value))
+        termLine("br label %exit")
+    }
+
+    fun setLoc(loc: Loc) {
+        if loc.line != 0 {
+            dbg = m.loc(sp, loc.line, loc.col)
+        }
+    }
+
+    fun local(l: Int): String = "%l$l"
+
+    // `dotAccumulate` (27.5) computed with the target's vectors: the
+    // function under its own name, written here, and the name its body
+    // gets. None when the function is not it or has not the shape
+    // expected.
+    fun dotAccumulate(linkage: String, retText: String): String? {
+        if not func.dotAccumulate or func.abi != Abi.Dovy or cPlan != null {
+            return null
+        }
+        if func.params.count != 3 {
+            return null
+        }
+        let bytes = aggSize(func.locals[func.params[0]])
+        let r = func.ret
+        if bytes < 0 or aggSize(func.locals[func.params[1]]) != bytes or aggSize(func.locals[func.params[2]]) != bytes or r == null or aggSize(r) != bytes or retText != "ptr" or (bytes & (bytes - 1)) != 0 or bytes < 4 or bytes > 256 {
+            return null
+        }
+        let n = bytes / 4
+        let x86 = m.triple.startsWith("x86_64")
+        let arm = m.triple.startsWith("aarch64") or m.triple.startsWith("arm64")
+        let features = m.dot
+        let way = if x86 and ((n == 16 and features.vnni512) or ((n == 4 or n == 8) and features.vnni256)) then Way.Vnni else if arm and features.sdot and n >= 4 then Way.Sdot else Way.Any
+        var lanes = bytesOfHex(func.symbol)
+        for b in bytesOfText(".lanes") {
+            lanes.add(b)
+        }
+        let body = symBytes(lanes)
+        let made = wrapper(symHex(func.symbol), body, linkage, n, way, m.likely)
+        for (name, line) in made.1 {
+            m.declare(name, line)
+        }
+        out.append(made.0)
+        return body
+    }
+
+    fun aggSize(t: MTy): Int = if isAgg(t) then m.program.sizeOf(t) else -1
+
+    pub fun body(): Result<Unit, String> {
+        let export = m.isExport(index)
+        let linkage = if export != null then "" else "internal "
+        var params: List<String> = []
+        var incoming: List<V> = []
+        var n = 0
+        var retText = ""
+        let plan = cPlan
+        if plan != null {
+            var ps: List<CType> = []
+            for p in func.params {
+                ps.add(CType(func.locals[p], false))
+            }
+            let r = func.ret
+            let signed = export != null and export.retSigned == 1
+            let made = m.planned(plan, ps, if r != null then CType(r, signed) else null)
+            for t in made.0 {
+                let space = t.__find(" ", 0)
+                let (pt, attrs) = if space >= 0 then (t.__slice(0, space), " ${t.__slice(space + 1, t.byteCount)}") else (t, "")
+                n += 1
+                params.add("$pt$attrs %p$n")
+                incoming.add(V("%p$n", pt))
+            }
+            retText = made.1
+        } else {
+            let r = func.ret
+            if r != null and isAgg(r) {
+                n += 1
+                params.add("ptr %p$n")
+                incoming.add(V("%p$n", "ptr"))
+            }
+            for p in func.params {
+                n += 1
+                let t = ty(func.locals[p])
+                params.add("$t %p$n")
+                incoming.add(V("%p$n", t))
+            }
+            if func.abi == Abi.C {
+                retText = "void"
+                if r != null and not isAgg(r) {
+                    retText = if export != null and export.retSigned >= 0 then retExt(ty(r), export.retSigned == 1) else ty(r)
+                }
+            } else {
+                retText = dovyRet(r)
+            }
+        }
+        // A function the backend computes its own way keeps its body under
+        // another name, for the cases its own way leaves to it.
+        let ownWay = dotAccumulate(linkage, retText)
+        let symbol = ownWay ?? symHex(func.symbol)
+        let link = if ownWay != null then "internal " else linkage
+        let attr = if ownWay != null then 6 else match func.inline {
+            Inline.Default -> 0
+            Inline.Always  -> 4
+            Inline.Never   -> 5
+            Inline.Cold    -> 6
+        }
+        out.append("define $link$retText $symbol(${joined(params, ", ")}) #$attr !dbg !$sp {\n")
+        start("entry")
+        let program = m.program
+        var i = 0
+        while i < func.locals.count {
+            let t = func.locals[i]
+            var size = program.sizeOf(t)
+            if size < 1 {
+                size = 1
+            }
+            var align = program.alignOf(t)
+            if align < 1 {
+                align = 1
+            }
+            if align > 16 {
+                align = 16
+            }
+            if isAgg(t) {
+                out.append("  %l$i = alloca [$size x i8], align ${if align < 8 then 8 else align}\n")
+            } else {
+                out.append("  %l$i = alloca ${ty(t)}, align $align\n")
+            }
+            i += 1
+        }
+        // Every scalar starts at zero, so no path reads an undefined one.
+        i = 0
+        while i < func.locals.count {
+            let t = func.locals[i]
+            if not isAgg(t) {
+                let zero = if isFloatTy(ty(t)) then "0.0" else if isPtr(t) then "null" else "0"
+                out.append("  store ${ty(t)} $zero, ptr %l$i\n")
+            }
+            i += 1
+        }
+        var at = 0
+        let r = func.ret
+        if r != null and isAgg(r) and (plan == null or isSret(plan.ret)) {
+            if at < incoming.count {
+                sret = incoming[at].text
+                at += 1
+            }
+        }
+        if plan != null {
+            var k = 0
+            while k < func.params.count and k < plan.params.count {
+                let p = func.params[k]
+                let t = func.locals[p]
+                let dst = local(p)
+                match plan.params[k] {
+                    Pass.Scalar             -> {
+                        let v = incoming[at]
+                        at += 1
+                        emit("store ${v.ty} ${v.text}, ptr $dst")
+                    }
+                    Pass.Parts(skip, parts) -> {
+                        at += skip.count
+                        let slot = structSlot(t)
+                        for part in parts {
+                            let v = incoming[at]
+                            at += 1
+                            let a = gep(slot, part.offset)
+                            emit("store ${v.ty} ${v.text}, ptr $a")
+                        }
+                        copy(dst, slot, t)
+                    }
+                    Pass.Stack(_)           -> {
+                        let v = incoming[at]
+                        at += 1
+                        copy(dst, v.text, t)
+                    }
+                    Pass.Ref                -> {
+                        let v = incoming[at]
+                        at += 1
+                        copy(dst, v.text, t)
+                    }
+                    Pass.Enum(_, _)         -> {
+                        let v = incoming[at]
+                        at += 1
+                        emit("store ${v.ty} ${v.text}, ptr $dst")
+                    }
+                }
+                k += 1
+            }
+        } else {
+            for p in func.params {
+                if at >= incoming.count {
+                    break
+                }
+                let v = incoming[at]
+                at += 1
+                let t = func.locals[p]
+                let dst = local(p)
+                if isAgg(t) {
+                    copy(dst, v.text, t)
+                } else {
+                    emit("store ${v.ty} ${v.text}, ptr $dst")
+                }
+            }
+        }
+        termLine("br label %b0")
+        i = 0
+        while i < func.blocks.count {
+            let block = func.blocks[i]
+            start("b$i")
+            for s in block.stmts {
+                setLoc(s.loc)
+                unwind = s.unwind
+                match stmt(s.kind) {
+                    Ok(_)  -> {}
+                    Err(e) -> return Err(e)
+                }
+            }
+            setLoc(block.termLoc)
+            unwind = block.unwind
+            term(block.term)
+            i += 1
+        }
+        if not exits.isEmpty {
+            let t = func.ret ?? fail("a pair result")
+            let rt = dovyRet(t)
+            let all = exits
+            exits = []
+            start("exit")
+            var fs: List<String> = []
+            var vs: List<String> = []
+            for (b, f, v) in all {
+                fs.add("[ $f, %$b ]")
+                vs.add("[ $v, %$b ]")
+            }
+            let failure = ins("phi ptr ${joined(fs, ", ")}")
+            let value = ins("phi ${ty(t)} ${joined(vs, ", ")}")
+            let a = ins("insertvalue $rt poison, ptr $failure, 0")
+            let b = ins("insertvalue $rt $a, ${ty(t)} $value, 1")
+            termLine("ret $rt $b")
+        }
+        out.append("}\n\n")
+        return Ok(())
+    }
+
+    // ------------------------------------------------------------ places
+
+    fun gep(base: String, offset: Int): String {
+        if offset == 0 {
+            return base
+        }
+        return ins("getelementptr i8, ptr $base, i64 $offset")
+    }
+
+    fun addr(p: Place): String {
+        if p.deref {
+            let base = ins("load ptr, ptr ${local(p.local)}")
+            return gep(base, p.offset)
+        }
+        return gep(local(p.local), p.offset)
+    }
+
+    fun load(p: Place): V {
+        let at = addr(p)
+        let t = ty(p.ty)
+        let align = alignOf(p)
+        let tag = tbaa(p)
+        var range = ""
+        if p.deref and p.offset == LIST_LEN and isI64(p.ty) and lists.contains(p.local) {
+            // A list's count (`Function::list_blocks`).
+            range = ", !range !${m.countRange}"
+        } else if p.deref and p.offset == LIST_ELEMS and isI64(p.ty) {
+            // An element of a list whose elements all lie in a range; the
+            // end is one past, and wraps.
+            let r = ranges.get(p.local)
+            if r != null {
+                let end = if r.1 == 9223372036854775807 then INT_MIN else r.1 + 1
+                let id = m.md("!{i64 ${r.0}, i64 $end}")
+                range = ", !range !$id"
+            }
+        }
+        return V(ins("load $t, ptr $at$align$tag$range"), t)
+    }
+
+    fun store(p: Place, value: V) {
+        let t = ty(p.ty)
+        let v = coerce(value, t)
+        let at = addr(p)
+        let align = alignOf(p)
+        let tag = tbaa(p)
+        emit("store $t ${v.text}, ptr $at$align$tag")
+    }
+
+    // The alias tag of an access to a class field: `let` and `var` fields
+    // never overlap. Every other access carries no tag.
+    fun tbaa(p: Place): String {
+        if not p.deref {
+            return ""
+        }
+        let found = fields.get(p.local)
+        if found == null {
+            return ""
+        }
+        let fixed = found
+        if (fieldAt.get(p.local) ?? -1) == p.offset and not isAgg(p.ty) and not isVec(p.ty) {
+            let key = "$fixed ${p.offset} ${ty(p.ty)}"
+            var tag = m.fieldTags.get(key) ?? -1
+            if tag < 0 {
+                let parent = if fixed then m.fixedType else m.varType
+                let kind = if fixed then "let" else "var"
+                let node = m.md("!{!\"$kind ${ty(p.ty)} at ${p.offset}\", !$parent, i64 0}")
+                tag = m.md("!{!$node, !$node, i64 0}")
+                m.fieldTags[key] = tag
+            }
+            return ", !tbaa !$tag"
+        }
+        return if fixed then ", !tbaa !${m.fixedField}" else ", !tbaa !${m.varField}"
+    }
+
+    // The alignment a load or store of `p` states: none for a scalar
+    // local itself, one lane for a vector, and one byte inside memory.
+    fun alignOf(p: Place): String {
+        match p.ty {
+            MTy.Vec(lane, _) -> {
+                let s = laneSize(lane)
+                return if s == 1 then ", align 1" else if s == 2 then ", align 2" else if s == 4 then ", align 4" else ", align 8"
+            }
+            else             -> {}
+        }
+        if not p.deref and p.offset == 0 {
+            return ""
+        }
+        return ", align 1"
+    }
+
+    fun copy(dst: String, src: String, t: MTy) {
+        let size = m.program.sizeOf(t)
+        if size > 0 {
+            emit("call void @llvm.memmove.p0.p0.i64(ptr $dst, ptr $src, i64 $size, i1 false)")
+        }
+    }
+
+    // A stack slot for a C struct, at least 16 bytes and a multiple of 8.
+    fun structSlot(t: MTy): String {
+        var size = m.program.sizeOf(t)
+        if size < 16 {
+            size = 16
+        }
+        size = (size + 7) / 8 * 8
+        return ins("alloca [$size x i8], align 8")
+    }
+
+    // `v` as type `to`: a pointer and a pointer-sized integer are one type
+    // in MIR.
+    fun coerce(v: V, to: String): V {
+        if v.ty == to {
+            return v
+        }
+        if v.ty == "ptr" and to == "i64" {
+            return V(ins("ptrtoint ptr ${v.text} to i64"), "i64")
+        }
+        if v.ty == "i64" and to == "ptr" {
+            return V(ins("inttoptr i64 ${v.text} to ptr"), "ptr")
+        }
+        let a = intBits(v.ty)
+        let b = intBits(to)
+        if a != null and b != null {
+            let op = if a > b then "trunc" else "zext"
+            return V(ins("$op ${v.ty} ${v.text} to $to"), to)
+        }
+        if v.ty == "ptr" and b != null {
+            let w = ins("ptrtoint ptr ${v.text} to i64")
+            return V(ins("trunc i64 $w to $to"), to)
+        }
+        fail("MIR gives a `${v.ty}` where a `$to` is needed")
+    }
+
+    fun operand(o: Operand): V {
+        let p = m.program
+        match o {
+            Operand.Copy(place) -> return load(place)
+            Operand.Addr(place) -> return V(addr(place), "ptr")
+            Operand.Const(c)    -> return match c {
+                Const.Int(v, t)       -> intConst(v, t)
+                Const.F32(bits)       -> V(floatConst(f64(__f32FromBits(unsignedOf(bits)))), "float")
+                Const.F64(bits)       -> V(floatBitsConst(unsignedOf(bits)), "double")
+                Const.Data(d)         -> V("@.d$d", "ptr")
+                Const.DataAt(d, off)  -> V("getelementptr (i8, ptr @.d$d, i64 $off)", "ptr")
+                Const.VTable(v)       -> V(m.vtableName(v), "ptr")
+                Const.TypeInfo(t)     -> V(m.typeInfoName(t), "ptr")
+                Const.Global(g)       -> V(m.globalName(g), "ptr")
+                Const.FuncAddr(f)     -> V(symHex(p.functions[f].symbol), "ptr")
+                Const.ForeignAddr(id) -> foreignAddr(p.foreigns[id])
+            }
+        }
+    }
+
+    fun foreignAddr(c: Foreign): V {
+        match m.foreign(c) {
+            Ok(_)  -> {}
+            Err(e) -> fail("declaring a C function: $e")
+        }
+        return V(symHex(c.symbol), "ptr")
+    }
+
+    fun intConst(v: Int, t: MTy): V {
+        let lt = ty(t)
+        if isPtr(t) {
+            return if v == 0 then V("null", "ptr") else V("inttoptr (i64 $v to ptr)", "ptr")
+        }
+        let bits = intBits(lt) ?? 64
+        if bits < 64 {
+            let mask = (1 << bits) - 1
+            var low = v & mask
+            if low >= 1 << (bits - 1) {
+                low = low - (1 << bits)
+            }
+            return V("$low", lt)
+        }
+        return V("$v", lt)
+    }
+
+    // ---------------------------------------------------------- failures
+
+    // Go on with `failure`: to the handler of the current statement, which
+    // finds it in the function's `exn` local, or out of the function.
+    fun raise(failure: String) {
+        let h = unwind
+        if h != null {
+            let exn = func.exn ?? fail("a function with handlers has an `exn` local")
+            emit("store ptr $failure, ptr ${local(exn)}")
+            termLine("br label %b$h")
+        } else if func.abi == Abi.Dovy {
+            let r = func.ret
+            if r != null and not isAgg(r) {
+                exitWith(failure, "poison")
+            } else {
+                termLine("ret ptr $failure")
+            }
+        } else {
+            // Glue the runtime or C calls: a failure cannot go further.
+            m.runtime("dovy_rt_uncaught", ["ptr"], null, true)
+            emit("call void @dovy_rt_uncaught(ptr $failure)")
+            termLine("unreachable")
+        }
+    }
+
+    // Raise `failure` when it is not null.
+    fun checkFailure(failure: String) {
+        let failed = ins("icmp ne ptr $failure, null")
+        let bad = label()
+        let ok = label()
+        termLine("br i1 $failed, label %$bad, label %$ok, !prof !${m.unlikely}")
+        start(bad)
+        raise(failure)
+        start(ok)
+    }
+
+    // What the runtime needs to make a failure: the site, then this
+    // frame's frame pointer and this function's index, for the trace.
+    fun siteArgs(site: Int): String {
+        let len = (m.program.data[site].byteCount - 1) / 2
+        let fp = ins("call ptr @llvm.frameaddress.p0(i32 0)")
+        return "ptr @.d$site, i64 $len, ptr $fp, i32 $index"
+    }
+
+    fun trap(kind: TrapKind, site: Int) {
+        m.runtime("dovy_rt_trap_value", ["i32", "ptr", "i64", "ptr", "i32"], "ptr", true)
+        let args = siteArgs(site)
+        // Never null: the optimizer then sends the failure path straight
+        // to the function's exit.
+        let f = ins("call nonnull ptr @dovy_rt_trap_value(i32 ${trapCode(kind)}, $args) #2")
+        raise(f)
+    }
+
+    // Fail with `kind` at `site` when the `i1` `cond` holds.
+    fun check(cond: String, kind: TrapKind, site: Int) {
+        let bad = label()
+        let ok = label()
+        termLine("br i1 $cond, label %$bad, label %$ok, !prof !${m.unlikely}")
+        start(bad)
+        trap(kind, site)
+        start(ok)
+    }
+
+    // A preemption poll (chapter 11.1): read the runtime's flag, and only
+    // when it is set call the slow path, which may run other fibers.
+    fun poll() {
+        m.runtime("dovy_rt_preempt_poll", [], null, false)
+        let flag = ins("load atomic i8, ptr @$PREEMPT_SYMBOL monotonic, align 1")
+        let set = ins("icmp ne i8 $flag, 0")
+        let slow = label()
+        let go = label()
+        termLine("br i1 $set, label %$slow, label %$go, !prof !${m.unlikely}")
+        start(slow)
+        emit("call void ${sym("dovy_rt_preempt_poll")}()")
+        termLine("br label %$go")
+        start(go)
+    }
+
+    // -------------------------------------------------------- statements
+
+    fun stmt(s: Stmt): Result<Unit, String> {
+        match s {
+            Stmt.Assign(dst, rv)          -> {
+                if isVec(dst.ty) {
+                    let v = vector(dst.ty, rv)
+                    store(dst, v)
+                    return Ok(())
+                }
+                let v = rvalue(rv)
+                // A local that is never negative: say so of what an
+                // operation gives it.
+                var isBin = false
+                match rv {
+                    Rvalue.Bin(_, _, _, _, _) -> {
+                        isBin = true
+                    }
+                    else                      -> {}
+                }
+                if not dst.deref and nonNeg[dst.local] and isBin {
+                    let holds = ins("icmp sge i64 ${v.text}, 0")
+                    m.declare("@llvm.assume", "declare void @llvm.assume(i1 noundef)")
+                    emit("call void @llvm.assume(i1 $holds)")
+                }
+                store(dst, v)
+            }
+            Stmt.Copy(dst, src)           -> {
+                let d = addr(dst)
+                let s2 = addr(src)
+                copy(d, s2, dst.ty)
+            }
+            Stmt.Call(dest, callee, args) -> match callee {
+                Callee.Runtime(symbol)   -> {
+                    if symbol == "dovy_rt_preempt_poll" {
+                        poll()
+                    } else {
+                        runtimeCall(symbol, dest, args)
+                    }
+                }
+                Callee.Foreign(id)       -> return cCall(id, callee, dest, args)
+                Callee.ForeignPtr(id, _) -> return cCall(id, callee, dest, args)
+                Callee.Indirect(place)   -> {
+                    if not devirtualize(place, dest, args) {
+                        dovyCall(callee, dest, args)
+                    }
+                }
+                Callee.Func(_)           -> dovyCall(callee, dest, args)
+                Callee.IndirectC(place)  -> {
+                    let target = load(place).text
+                    var text: List<String> = []
+                    for a in args {
+                        let v = operand(a)
+                        text.add("${v.ty} ${v.text}")
+                    }
+                    let call = "call ${if dest != null then ty(dest.ty) else "void"} $target(${joined(text, ", ")})"
+                    if dest != null {
+                        let v = ins(call)
+                        store(dest, V(v, ty(dest.ty)))
+                    } else {
+                        emit(call)
+                    }
+                }
+            }
+        }
+        return Ok(())
+    }
+
+    // A call through the method table of a trait type that few types
+    // implement: the address in the table is compared with each function
+    // it can be, and the one that matches is called directly. False when
+    // the call is not such a call, and nothing was written.
+    fun devirtualize(slot: Place, dest: Place?, args: List<Operand>): Bool {
+        let p = m.program
+        if not slot.deref {
+            return false
+        }
+        let key = vcalls.get(slot.local)
+        if key == null {
+            return false
+        }
+        let index = slot.offset / p.ptrBytes - VTABLE_HEADER_WORDS
+        if index < 0 {
+            return false
+        }
+        var targets: List<Int> = []
+        for vt in p.vtables {
+            if vt.dynKey == key {
+                if index >= vt.funcs.count {
+                    return false
+                }
+                let f = vt.funcs[index]
+                if not targets.contains(f) {
+                    targets.add(f)
+                }
+            }
+        }
+        if targets.isEmpty or targets.count > 4 {
+            return false
+        }
+        // The arguments must fit each function as they fit the call.
+        for f in targets {
+            let callee = p.functions[f]
+            if callee.params.count != args.count or not sameRet(callee.ret, if dest != null then dest.ty else null) {
+                return false
+            }
+        }
+        let address = load(slot).text
+        let join = label()
+        for f in targets {
+            let direct = label()
+            let nextLabel = label()
+            let same = ins("icmp eq ptr $address, ${symHex(p.functions[f].symbol)}")
+            termLine("br i1 $same, label %$direct, label %$nextLabel")
+            start(direct)
+            dovyCall(Callee.Func(f), dest, args)
+            termLine("br label %$join")
+            start(nextLabel)
+        }
+        dovyCall(Callee.Indirect(slot), dest, args)
+        termLine("br label %$join")
+        start(join)
+        return true
+    }
+
+    fun dovyCall(callee: Callee, dest: Place?, args: List<Operand>) {
+        let p = m.program
+        var target = ""
+        var params: List<String>? = null
+        var ret: MTy? = null
+        match callee {
+            Callee.Func(f)         -> {
+                let c = p.functions[f]
+                var ps: List<String> = []
+                for l in c.params {
+                    ps.add(ty(c.locals[l]))
+                }
+                target = symHex(c.symbol)
+                params = ps
+                ret = c.ret
+            }
+            Callee.Indirect(place) -> {
+                target = load(place).text
+                ret = if dest != null then dest.ty else null
+            }
+            else                   -> fail("a Dovy call")
+        }
+        let retTy = ret
+        var values: List<String> = []
+        if retTy != null and isAgg(retTy) {
+            let d = addr(dest ?? fail("an aggregate result has a destination"))
+            values.add("ptr $d")
+        }
+        var vals: List<V> = []
+        for a in args {
+            vals.add(operand(a))
+        }
+        var i = 0
+        while i < vals.count {
+            var v = vals[i]
+            let ps = params
+            if ps != null and i < ps.count {
+                v = coerce(v, ps[i])
+            }
+            values.add("${v.ty} ${v.text}")
+            i += 1
+        }
+        let rt = dovyRet(retTy)
+        let r = ins("call $rt $target(${joined(values, ", ")})")
+        if retTy != null and not isAgg(retTy) {
+            let failure = ins("extractvalue $rt $r, 0")
+            checkFailure(failure)
+            let v = ins("extractvalue $rt $r, 1")
+            if dest != null {
+                store(dest, V(v, ty(retTy)))
+            }
+        } else {
+            checkFailure(r)
+        }
+    }
+
+    fun runtimeCall(symbol: String, dest: Place?, args: List<Operand>) {
+        let sig = runtimeSignature(symbol) ?? fail("`$symbol` is not a function of the runtime")
+        var vals: List<V> = []
+        var i = 0
+        for a in args {
+            let v = operand(a)
+            if i < sig.params.count {
+                vals.add(coerce(v, ty(sig.params[i])))
+            }
+            i += 1
+        }
+        var texts: List<String> = []
+        for v in vals {
+            texts.add("${v.ty}${ext(v.ty, false)} ${v.text}")
+        }
+        let text = joined(texts, ", ")
+        var ps: List<String> = []
+        for t in sig.params {
+            ps.add(ty(t))
+        }
+        if symbol == "dovy_rt_rethrow" {
+            raise(vals[0].text)
+            let dead = label()
+            start(dead)
+            return
+        }
+        if runtimeRaises(symbol) {
+            // The functions that park give a failure, or null.
+            let valueSymbol = "${symbol}_value"
+            m.runtime(valueSymbol, ps, "ptr", false)
+            let f = ins("call ptr ${sym(valueSymbol)}($text)")
+            checkFailure(f)
+            return
+        }
+        if symbol == "dovy_rt_alloc" and not args.isEmpty {
+            match args[0] {
+                Operand.Const(c) -> match c {
+                    Const.Int(size, _) -> {
+                        if size >= 0 and size <= 4294967295 and sizeClass(size) != 0 {
+                            // A block of a size known here: its size class
+                            // is passed, so the runtime neither computes nor
+                            // checks it.
+                            m.runtime("dovy_rt_alloc_class", ["i64"], "ptr", false)
+                            let cls = sizeClass(size)
+                            let callee = m.poolAlloc()
+                            let v = ins("call ptr $callee(i64 $cls)")
+                            if dest != null {
+                                store(dest, V(v, "ptr"))
+                            }
+                            return
+                        }
+                    }
+                    else               -> {}
+                }
+                else             -> {}
+            }
+        }
+        let sr = sig.ret
+        let r: String? = if sr != null then ty(sr) else null
+        m.runtime(symbol, ps, r, false)
+        if symbol == "dovy_rt_hash_mix" {
+            // `dovy_rt_hash_mix`, inline: it runs once per hashed field.
+            let h = vals[0].text
+            let x = vals[1].text
+            let rot = ins("call i64 @llvm.fshl.i64(i64 $x, i64 $x, i64 23)")
+            let a = ins("xor i64 $h, $rot")
+            let v = ins("mul i64 $a, -7046029254386353131")
+            let s = ins("lshr i64 $v, 29")
+            let o = ins("xor i64 $v, $s")
+            m.declare("@llvm.fshl.i64", "declare i64 @llvm.fshl.i64(i64, i64, i64)")
+            if dest != null {
+                store(dest, V(o, "i64"))
+            }
+            return
+        }
+        if symbol == "dovy_rt_atomic_load" or symbol == "dovy_rt_atomic_store" or symbol == "dovy_rt_atomic_swap" or symbol == "dovy_rt_atomic_cas" or symbol == "dovy_rt_atomic_add" {
+            // An element of a `List<Int>`'s block, changed by one atomic
+            // instruction rather than a call (chapter 28.4).
+            let list = vals[0].text
+            let idx = vals[1].text
+            let scaled = ins("shl i64 $idx, 3")
+            let offset = ins("add i64 $scaled, $LIST_HEAD")
+            let base = ins("inttoptr i64 $list to ptr")
+            let at = ins("getelementptr i8, ptr $base, i64 $offset")
+            var result: String? = null
+            if symbol == "dovy_rt_atomic_load" {
+                result = ins("load atomic i64, ptr $at seq_cst, align 8")
+            } else if symbol == "dovy_rt_atomic_store" {
+                emit("store atomic i64 ${vals[2].text}, ptr $at seq_cst, align 8")
+            } else if symbol == "dovy_rt_atomic_swap" {
+                result = ins("atomicrmw xchg ptr $at, i64 ${vals[2].text} seq_cst, align 8")
+            } else if symbol == "dovy_rt_atomic_add" {
+                result = ins("atomicrmw add ptr $at, i64 ${vals[2].text} seq_cst, align 8")
+            } else {
+                let pair = ins("cmpxchg ptr $at, i64 ${vals[2].text}, i64 ${vals[3].text} seq_cst seq_cst, align 8")
+                result = ins("extractvalue { i64, i1 } $pair, 0")
+            }
+            let got = result
+            if dest != null and got != null {
+                store(dest, V(got, "i64"))
+            }
+            return
+        }
+        let helper = m.counting(symbol) ?? m.reserving(symbol)
+        if helper != null {
+            emit("call void $helper($text)")
+            return
+        }
+        let call = "call ${r ?? "void"} ${sym(symbol)}($text)"
+        if r != null and dest != null {
+            let v = ins(call)
+            store(dest, V(v, r))
+        } else {
+            emit(call)
+        }
+    }
+
+    // A call of a C function, directly or through a pointer, with its
+    // `@Layout(C)` values passed as the platform's C convention says.
+    fun cCall(id: Int, callee: Callee, dest: Place?, args: List<Operand>): Result<Unit, String> {
+        let c = m.program.foreigns[id]
+        let n = c.variadic ?? c.params.count
+        let fixed = fixedParams(c)
+        let plan = match m.cPlan(fixed, c.ret) {
+            Ok(p)  -> p
+            Err(e) -> return Err(e)
+        }
+        if c.variadic != null {
+            var simple = true
+            for pass in plan.params {
+                match pass {
+                    Pass.Scalar     -> {}
+                    Pass.Enum(_, _) -> {}
+                    else            -> {
+                        simple = false
+                    }
+                }
+            }
+            match plan.ret {
+                Ret.None       -> {}
+                Ret.Scalar     -> {}
+                Ret.Enum(_, _) -> {}
+                else           -> {
+                    simple = false
+                }
+            }
+            if not simple {
+                return Err("`${plainOfHex(c.symbol)}` is variadic and takes or gives a struct by value, which is not compiled yet")
+            }
+        }
+        let made = m.planned(plan, fixed, c.ret)
+        let paramTys = made.0
+        let ret = made.1
+        var values: List<String> = []
+        if isSret(plan.ret) {
+            let d = addr(dest ?? fail("a struct result has a destination"))
+            values.add("${paramTys[0]} $d")
+        }
+        var k = values.count
+        var i = 0
+        while i < args.count and i < fixed.count and i < plan.params.count {
+            let v = operand(args[i])
+            let t = fixed[i].ty
+            let signed = fixed[i].signed
+            match plan.params[i] {
+                Pass.Scalar             -> {
+                    let w = coerce(v, ty(t))
+                    values.add("${w.ty}${ext(w.ty, signed)} ${w.text}")
+                    k += 1
+                }
+                Pass.Parts(skip, parts) -> {
+                    for s in skip {
+                        let zero = if isFloatTy(ty(s)) then "0.0" else "0"
+                        values.add("${ty(s)} $zero")
+                        k += 1
+                    }
+                    let slot = structSlot(t)
+                    copy(slot, v.text, t)
+                    for part in parts {
+                        let a = gep(slot, part.offset)
+                        let x = ins("load ${ty(part.ty)}, ptr $a, align 1")
+                        values.add("${ty(part.ty)} $x")
+                        k += 1
+                    }
+                }
+                Pass.Stack(_)           -> {
+                    let slot = structSlot(t)
+                    copy(slot, v.text, t)
+                    values.add("${paramTys[k]} $slot")
+                    k += 1
+                }
+                Pass.Ref                -> {
+                    let slot = structSlot(t)
+                    copy(slot, v.text, t)
+                    values.add("${paramTys[k]} $slot")
+                    k += 1
+                }
+                Pass.Enum(et, s)        -> {
+                    let x = ins("load ${ty(et)}, ptr ${v.text}, align 1")
+                    values.add("${ty(et)}${ext(ty(et), s)} $x")
+                    k += 1
+                }
+            }
+            i += 1
+        }
+        // The variable arguments, already promoted as C promotes them.
+        i = n
+        while i < args.count and i < c.params.count {
+            let v = operand(args[i])
+            let w = coerce(v, ty(c.params[i].ty))
+            values.add("${w.ty}${ext(w.ty, c.params[i].signed)} ${w.text}")
+            i += 1
+        }
+        var retTy = ret
+        if retTy.startsWith("signext ") {
+            retTy = retTy.__slice(8, retTy.byteCount)
+        } else if retTy.startsWith("zeroext ") {
+            retTy = retTy.__slice(8, retTy.byteCount)
+        }
+        var fnTy = retTy
+        if c.variadic != null {
+            var fixedTys: List<String> = []
+            for t in paramTys {
+                let space = t.__find(" ", 0)
+                fixedTys.add(if space >= 0 then t.__slice(0, space) else t)
+            }
+            let dots = if fixedTys.isEmpty then "..." else ", ..."
+            fnTy = "$retTy (${joined(fixedTys, ", ")}$dots)"
+        }
+        var target = ""
+        match callee {
+            Callee.ForeignPtr(_, place) -> {
+                target = load(place).text
+            }
+            else                        -> {
+                match m.foreign(c) {
+                    Ok(_)  -> {}
+                    Err(e) -> return Err(e)
+                }
+                target = symHex(c.symbol)
+            }
+        }
+        let call = "call $fnTy $target(${joined(values, ", ")})"
+        if retTy == "void" {
+            emit(call)
+            return Ok(())
+        }
+        let r = ins(call)
+        if dest == null {
+            return Ok(())
+        }
+        let d = dest
+        match plan.ret {
+            Ret.Scalar       -> store(d, V(r, retTy))
+            Ret.Enum(_, _)   -> {
+                let at = addr(d)
+                emit("store $retTy $r, ptr $at, align 1")
+            }
+            Ret.Parts(parts) -> {
+                let slot = structSlot(d.ty)
+                if parts.count == 1 {
+                    emit("store $retTy $r, ptr $slot")
+                } else {
+                    var j = 0
+                    while j < parts.count {
+                        let x = ins("extractvalue $retTy $r, $j")
+                        let a = gep(slot, parts[j].offset)
+                        emit("store ${ty(parts[j].ty)} $x, ptr $a, align 1")
+                        j += 1
+                    }
+                }
+                let dst = addr(d)
+                copy(dst, slot, d.ty)
+            }
+            else             -> {}
+        }
+        return Ok(())
+    }
+
+    // ----------------------------------------------------------- rvalues
+
+    fun rvalue(rv: Rvalue): V {
+        match rv {
+            Rvalue.Use(o)                      -> return operand(o)
+            Rvalue.Splat(_)                    -> fail("a splat makes a vector")
+            Rvalue.Bin(op, num, a, b, site)    -> {
+                let t = ty(numTy(num))
+                let va = operand(a)
+                let vb = operand(b)
+                let ca = coerce(va, t)
+                let cb = coerce(vb, t)
+                return binary(op, num, ca.text, cb.text, site)
+            }
+            Rvalue.Offset(a, b, k)             -> {
+                let va = operand(a)
+                let vb = operand(b)
+                let ca = coerce(va, "ptr")
+                let cb = coerce(vb, "i64")
+                let off = ins("mul nuw i64 ${cb.text}, $k")
+                return V(ins("getelementptr i8, ptr ${ca.text}, i64 $off"), "ptr")
+            }
+            Rvalue.Un(op, num, a, site)        -> {
+                let t = ty(numTy(num))
+                let va = operand(a)
+                let ca = coerce(va, t)
+                match num {
+                    Num.Half(_)           -> fail("halves are written out in lowering")
+                    Num.Float(bits)       -> {
+                        if op == UnOp.Neg {
+                            return V(ins("fneg $t ${ca.text}"), t)
+                        }
+                        if op == UnOp.Not {
+                            return V(ins("xor $t ${ca.text}, -1"), t)
+                        }
+                        let f = if bits == 32 then "f32" else "f64"
+                        return V(ins("call $t @llvm.sqrt.$f($t ${ca.text})"), t)
+                    }
+                    Num.Int(bits, signed) -> {
+                        if op == UnOp.Neg {
+                            if signed {
+                                let isMin = ins("icmp eq $t ${ca.text}, ${intMin(bits)}")
+                                check(isMin, TrapKind.Overflow, site)
+                            }
+                            return V(ins("sub $t 0, ${ca.text}"), t)
+                        }
+                        if op == UnOp.Not {
+                            return V(ins("xor $t ${ca.text}, -1"), t)
+                        }
+                        fail("the square root of a float")
+                    }
+                }
+            }
+            Rvalue.Cast(from, to, value, site) -> {
+                let v = operand(value)
+                let c = coerce(v, ty(numTy(from)))
+                return cast(from, to, c.text, site)
+            }
+            Rvalue.Fma(num, a, b, c)           -> {
+                let t = ty(numTy(num))
+                let f = if isF32(numTy(num)) then "f32" else "f64"
+                let name = "@llvm.fma.$f"
+                m.declare(name, "declare $t $name($t, $t, $t)")
+                let x = coerce(operand(a), t).text
+                let y = coerce(operand(b), t).text
+                let z = coerce(operand(c), t).text
+                return V(ins("call $t $name($t $x, $t $y, $t $z)"), t)
+            }
+        }
+    }
+
+    fun isF32(t: MTy): Bool = match t {
+        MTy.F32 -> true
+        else    -> false
+    }
+
+    // A vector rvalue of type `t`: every lane at once (chapter 27.5).
+    fun vector(t: MTy, rv: Rvalue): V {
+        let vt = ty(t)
+        var lane = Lane.I8
+        var n = 0
+        match t {
+            MTy.Vec(l, k) -> {
+                lane = l
+                n = k
+            }
+            else          -> fail("a vector")
+        }
+        let lt = laneTy(lane)
+        let bits = 8 * laneSize(lane)
+        match rv {
+            Rvalue.Use(o)                -> return operand(o)
+            Rvalue.Splat(o)              -> {
+                let s = coerce(operand(o), lt)
+                let one = ins("insertelement $vt poison, $lt ${s.text}, i64 0")
+                return V(ins("shufflevector $vt $one, $vt poison, <$n x i32> zeroinitializer"), vt)
+            }
+            Rvalue.Bin(op, num, a, b, _) -> {
+                let va = operand(a)
+                let vb = operand(b)
+                let float = match num {
+                    Num.Float(_) -> true
+                    else         -> false
+                }
+                let name = if float and op == BinOp.Add then "fadd" else if float and op == BinOp.Sub then "fsub" else if float and op == BinOp.Mul then "fmul" else if float and op == BinOp.Div then "fdiv" else if not float and op == BinOp.And then "and" else if not float and op == BinOp.Or then "or" else if not float and op == BinOp.Xor then "xor" else fail("${op.name} on a vector")
+                return V(ins("$name $vt ${va.text}, ${vb.text}"), vt)
+            }
+            Rvalue.Un(op, _, a, _)       -> {
+                let va = operand(a)
+                if op == UnOp.Neg {
+                    return V(ins("fneg $vt ${va.text}"), vt)
+                }
+                if op == UnOp.Sqrt {
+                    let f = if bits == 32 then "f32" else "f64"
+                    let name = "@llvm.sqrt.v$n$f"
+                    m.declare(name, "declare $vt $name($vt)")
+                    return V(ins("call $vt $name($vt ${va.text})"), vt)
+                }
+                fail("`not` on a vector of floats")
+            }
+            Rvalue.Fma(_, a, b, c)       -> {
+                let f = if bits == 32 then "f32" else "f64"
+                let name = "@llvm.fma.v$n$f"
+                m.declare(name, "declare $vt $name($vt, $vt, $vt)")
+                let x = operand(a).text
+                let y = operand(b).text
+                let z = operand(c).text
+                return V(ins("call $vt $name($vt $x, $vt $y, $vt $z)"), vt)
+            }
+            else                         -> fail("this rvalue as a vector")
+        }
+    }
+
+    fun bool8(cond: String): V = V(ins("zext i1 $cond to i8"), "i8")
+
+    fun binary(op: BinOp, num: Num, a: String, b: String, site: Int): V {
+        let t = ty(numTy(num))
+        match num {
+            Num.Half(_)           -> fail("halves are written out in lowering")
+            Num.Float(_)          -> {
+                if op == BinOp.Add {
+                    return V(ins("fadd $t $a, $b"), t)
+                }
+                if op == BinOp.Sub {
+                    return V(ins("fsub $t $a, $b"), t)
+                }
+                if op == BinOp.Mul {
+                    return V(ins("fmul $t $a, $b"), t)
+                }
+                if op == BinOp.Div {
+                    return V(ins("fdiv $t $a, $b"), t)
+                }
+                let cc = match op {
+                    BinOp.Eq -> "oeq"
+                    BinOp.Ne -> "une"
+                    BinOp.Lt -> "olt"
+                    BinOp.Le -> "ole"
+                    BinOp.Gt -> "ogt"
+                    BinOp.Ge -> "oge"
+                    else     -> fail("${op.name} on floats")
+                }
+                return bool8(ins("fcmp $cc $t $a, $b"))
+            }
+            Num.Int(bits, signed) -> {
+                if op == BinOp.Add or op == BinOp.Sub {
+                    let step = constStep(op, a, b)
+                    if step != null and (signed or (op == BinOp.Add) == (step.1 >= 0)) {
+                        // A constant step, as in `i += 1`: the check is a
+                        // comparison of the variable with a bound, and the
+                        // operation is marked as not wrapping.
+                        let x = step.0
+                        let c = step.1
+                        let wrap = if signed then "nsw" else "nuw"
+                        let flag = if signed then "s" else "u"
+                        if c != 0 {
+                            let cc = if c > 0 then "gt" else "lt"
+                            let bound = if c > 0 then (if not signed and bits >= 64 then showUnsigned(-1 - c) else "${intMax(bits, signed) - c}") else "${(if signed then intMin(bits) else 0) - c}"
+                            let of = ins("icmp $flag$cc $t $x, $bound")
+                            check(of, TrapKind.Overflow, site)
+                        }
+                        let r = if c >= 0 or signed then "add $wrap $t $x, $c" else "sub $wrap $t $x, ${-c}"
+                        return V(ins(r), t)
+                    }
+                }
+                if op == BinOp.Add or op == BinOp.Sub or op == BinOp.Mul {
+                    let name = if op == BinOp.Add then (if signed then "sadd" else "uadd") else if op == BinOp.Sub then (if signed then "ssub" else "usub") else (if signed then "smul" else "umul")
+                    let pair = ins("call { $t, i1 } @llvm.$name.with.overflow.$t($t $a, $t $b)")
+                    let of = ins("extractvalue { $t, i1 } $pair, 1")
+                    check(of, TrapKind.Overflow, site)
+                    return V(ins("extractvalue { $t, i1 } $pair, 0"), t)
+                }
+                if op == BinOp.Div or op == BinOp.Rem {
+                    let zero = ins("icmp eq $t $b, 0")
+                    check(zero, TrapKind.DivideByZero, site)
+                    if not signed {
+                        let name = if op == BinOp.Div then "udiv" else "urem"
+                        return V(ins("$name $t $a, $b"), t)
+                    }
+                    let minusOne = ins("icmp eq $t $b, -1")
+                    if op == BinOp.Div {
+                        let isMin = ins("icmp eq $t $a, ${intMin(bits)}")
+                        let of = ins("and i1 $isMin, $minusOne")
+                        check(of, TrapKind.Overflow, site)
+                        return V(ins("sdiv $t $a, $b"), t)
+                    }
+                    // `x % -1` is 0, as `x % 1`; the machine instruction
+                    // would fault for the most negative `x`.
+                    let d = ins("select i1 $minusOne, $t 1, $t $b")
+                    return V(ins("srem $t $a, $d"), t)
+                }
+                if op == BinOp.Shl or op == BinOp.Shr {
+                    let outOf = ins("icmp uge $t $b, $bits")
+                    check(outOf, TrapKind.ShiftOutOfRange, site)
+                    let name = if op == BinOp.Shl then "shl" else if signed then "ashr" else "lshr"
+                    return V(ins("$name $t $a, $b"), t)
+                }
+                let plain = match op {
+                    BinOp.And     -> "and"
+                    BinOp.Or      -> "or"
+                    BinOp.Xor     -> "xor"
+                    BinOp.AddWrap -> "add"
+                    BinOp.SubWrap -> "sub"
+                    BinOp.MulWrap -> "mul"
+                    else          -> ""
+                }
+                if plain != "" {
+                    return V(ins("$plain $t $a, $b"), t)
+                }
+                let cc = match op {
+                    BinOp.Eq -> "eq"
+                    BinOp.Ne -> "ne"
+                    BinOp.Lt -> if signed then "slt" else "ult"
+                    BinOp.Le -> if signed then "sle" else "ule"
+                    BinOp.Gt -> if signed then "sgt" else "ugt"
+                    BinOp.Ge -> if signed then "sge" else "uge"
+                    else     -> "uge"
+                }
+                return bool8(ins("icmp $cc $t $a, $b"))
+            }
+        }
+    }
+
+    fun cast(from: Num, to: Num, v: String, site: Int): V {
+        let toTy = ty(numTy(to))
+        let fromTy = ty(numTy(from))
+        let lossy = TrapKind.LossyConversion
+        match from {
+            Num.Half(_)     -> fail("halves are written out in lowering")
+            Num.Int(fb, fs) -> match to {
+                Num.Half(_)     -> fail("halves are written out in lowering")
+                Num.Int(tb, ts) -> {
+                    let wide = if fb >= 64 then v else if fs then ins("sext $fromTy $v to i64") else ins("zext $fromTy $v to i64")
+                    if fs {
+                        // The source is signed: its range is
+                        // [intMin(fb), intMax(fb)].
+                        let tmin = if ts then intMin(tb) else 0
+                        if tmin > intMin(fb) {
+                            let low = ins("icmp slt i64 $wide, $tmin")
+                            check(low, lossy, site)
+                        }
+                        if maxBelow(tb, ts, fb, fs) {
+                            let high = ins("icmp sgt i64 $wide, ${intMax(tb, ts)}")
+                            check(high, lossy, site)
+                        }
+                    } else if maxBelow(tb, ts, fb, fs) {
+                        let high = ins("icmp ugt i64 $wide, ${intMax(tb, ts)}")
+                        check(high, lossy, site)
+                    }
+                    if tb < 64 {
+                        return V(ins("trunc i64 $wide to $toTy"), toTy)
+                    }
+                    return V(wide, "i64")
+                }
+                Num.Float(_)    -> {
+                    let wide = if fb >= 64 then v else if fs then ins("sext $fromTy $v to i64") else ins("zext $fromTy $v to i64")
+                    let op = if fs then "sitofp" else "uitofp"
+                    return V(ins("$op i64 $wide to $toTy"), toTy)
+                }
+            }
+            Num.Float(fb)   -> match to {
+                Num.Half(_)           -> fail("halves are written out in lowering")
+                Num.Int(bits, signed) -> {
+                    // Fails for NaN, for a fraction and for a value out of
+                    // range.
+                    let x = if fb == 32 then ins("fpext float $v to double") else v
+                    let t = ins("call double @llvm.trunc.f64(double $x)")
+                    let frac = ins("fcmp une double $t, $x")
+                    check(frac, lossy, site)
+                    let lo = if signed then -twoTo(bits - 1) else 0.0
+                    let hi = if signed then twoTo(bits - 1) else twoTo(bits)
+                    let below = ins("fcmp olt double $x, ${floatConst(lo)}")
+                    let above = ins("fcmp oge double $x, ${floatConst(hi)}")
+                    let outOf = ins("or i1 $below, $above")
+                    check(outOf, lossy, site)
+                    let op = if signed then "fptosi" else "fptoui"
+                    let r = ins("$op double $x to i64")
+                    if bits < 64 {
+                        return V(ins("trunc i64 $r to $toTy"), toTy)
+                    }
+                    return V(r, "i64")
+                }
+                Num.Float(_)          -> {
+                    if fb == 32 {
+                        return V(ins("fpext float $v to double"), "double")
+                    }
+                    // Rounds to the nearest `f32`; fails only when it is
+                    // too large.
+                    let r = ins("fptrunc double $v to float")
+                    let ar = ins("call float @llvm.fabs.f32(float $r)")
+                    let av = ins("call double @llvm.fabs.f64(double $v)")
+                    let inf = floatBitsConst(9218868437227405312)
+                    let rInf = ins("fcmp oeq float $ar, $inf")
+                    let vFin = ins("fcmp olt double $av, $inf")
+                    let over = ins("and i1 $rInf, $vFin")
+                    check(over, lossy, site)
+                    return V(r, "float")
+                }
+            }
+        }
+    }
+
+    // --------------------------------------------------------- terminators
+
+    fun term(t: Terminator) {
+        match t {
+            Terminator.Goto(b)               -> termLine("br label %b$b")
+            Terminator.Branch(cond, yes, no) -> {
+                let c = coerce(operand(cond), "i8")
+                let set = ins("icmp ne i8 ${c.text}, 0")
+                termLine("br i1 $set, label %b$yes, label %b$no")
+            }
+            Terminator.Return                -> ret()
+            Terminator.Fail(message, site)   -> {
+                m.runtime("dovy_rt_fail_value", ["ptr", "ptr", "i64", "ptr", "i32"], "ptr", true)
+                let msg = operand(message)
+                let args = siteArgs(site)
+                let f = ins("call nonnull ptr @dovy_rt_fail_value(ptr ${msg.text}, $args) #2")
+                raise(f)
+            }
+            Terminator.Trap(kind, site)      -> trap(kind, site)
+            Terminator.Unreachable           -> termLine("unreachable")
+        }
+    }
+
+    fun ret() {
+        let r = func.ret
+        let rl = func.retLocal
+        let has = r != null and rl != null
+        let plan = cPlan
+        if plan != null and has {
+            let t = r ?? MTy.I64
+            let l = rl ?? 0
+            match plan.ret {
+                Ret.Parts(parts) -> {
+                    let slot = structSlot(t)
+                    copy(slot, local(l), t)
+                    if parts.count == 1 {
+                        let x = ins("load ${ty(parts[0].ty)}, ptr $slot")
+                        termLine("ret ${ty(parts[0].ty)} $x")
+                    } else {
+                        let st = partsTy(parts)
+                        var acc = "poison"
+                        var i = 0
+                        while i < parts.count {
+                            let a = gep(slot, parts[i].offset)
+                            let x = ins("load ${ty(parts[i].ty)}, ptr $a, align 1")
+                            acc = ins("insertvalue $st $acc, ${ty(parts[i].ty)} $x, $i")
+                            i += 1
+                        }
+                        termLine("ret $st $acc")
+                    }
+                    return
+                }
+                Ret.Enum(et, _)  -> {
+                    let x = ins("load ${ty(et)}, ptr ${local(l)}")
+                    termLine("ret ${ty(et)} $x")
+                    return
+                }
+                Ret.Sret         -> {
+                    let dst = sret ?? fail("a hidden result parameter")
+                    copy(dst, local(l), t)
+                    termLine("ret void")
+                    return
+                }
+                else             -> {}
+            }
+        }
+        if func.abi == Abi.Dovy {
+            if r != null and rl != null {
+                if isAgg(r) {
+                    let dst = sret ?? fail("a hidden result parameter")
+                    copy(dst, local(rl), r)
+                    termLine("ret ptr null")
+                } else {
+                    let v = coerce(load(localPlace(rl, r)), ty(r))
+                    exitWith("null", v.text)
+                }
+            } else {
+                termLine("ret ptr null")
+            }
+            return
+        }
+        if r != null and rl != null {
+            if isAgg(r) {
+                let dst = sret ?? fail("a hidden result parameter")
+                copy(dst, local(rl), r)
+                termLine("ret void")
+            } else {
+                let v = load(localPlace(rl, r))
+                termLine("ret ${v.ty} ${v.text}")
+            }
+        } else {
+            termLine("ret void")
+        }
+    }
+}
+
+fun sameRet(a: MTy?, b: MTy?): Bool {
+    if a == null or b == null {
+        return a == null and b == null
+    }
+    return showMTy(a) == showMTy(b)
+}
+
+fun showMTy(t: MTy): String = match t {
+    MTy.Agg(l) -> "agg$l"
+    else       -> ty(t)
+}
+
+// Whether the largest value of the target type is below the source's.
+fun maxBelow(tb: Int, ts: Bool, fb: Int, fs: Bool): Bool {
+    // Compare as unsigned widths: a type of b bits holds up to 2^b - 1
+    // without a sign, 2^(b-1) - 1 with one.
+    let t = if ts then tb - 1 else tb
+    let f = if fs then fb - 1 else fb
+    return t < f
+}
+
+// The code the runtime gives each kind of trap (`TrapKind as u32`).
+fun trapCode(kind: TrapKind): Int = match kind {
+    TrapKind.Overflow         -> 1
+    TrapKind.DivideByZero     -> 2
+    TrapKind.ShiftOutOfRange  -> 3
+    TrapKind.LossyConversion  -> 4
+    TrapKind.NegativeExponent -> 5
+    TrapKind.Requirement      -> 6
+    TrapKind.Assertion        -> 7
+    TrapKind.IndexOutOfRange  -> 8
+}

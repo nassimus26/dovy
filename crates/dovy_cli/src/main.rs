@@ -240,6 +240,18 @@ enum Command {
     /// in Dovy reads (`compiler/src/mir`).
     #[command(hide = true)]
     MirText { path: Option<PathBuf> },
+    /// Print the LLVM IR the release backend writes for a program, after a
+    /// first line giving the dot-product features it asked clang for, so
+    /// that the compiler written in Dovy (`compiler/src/codegen`) can be
+    /// given the same.
+    /// `--target` names the triple to write it for (the host's when left
+    /// out), so that each platform's C convention can be checked anywhere.
+    #[command(hide = true)]
+    LlvmIr {
+        path: Option<PathBuf>,
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
     #[command(hide = true)]
     BenchGate(bench::GateArgs),
@@ -491,6 +503,19 @@ fn command(cli: Cli) -> ExitCode {
             print!("{}", mirtext::write(&program));
             ExitCode::SUCCESS
         }),
+        Command::LlvmIr { path, target } => {
+            frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(_, program)| {
+                let triple = match &target {
+                    Some(t) => t.parse::<dovy_codegen::Triple>().map_err(|e| Failure::from(format!("{t}: {e}")))?,
+                    None => dovy_codegen::Triple::host(),
+                };
+                let dot = dovy_codegen_llvm::dot_features(None, &triple);
+                let ir = dovy_codegen_llvm::emit_ir(&program, &triple).map_err(|e| Failure::from(e.to_string()))?;
+                println!("; dot {} {} {}", u8::from(dot.vnni512), u8::from(dot.vnni256), u8::from(dot.sdot));
+                print!("{ir}");
+                Ok(ExitCode::SUCCESS)
+            })
+        }
     };
     match result {
         Ok(code) => code,

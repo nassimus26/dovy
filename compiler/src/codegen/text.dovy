@@ -1,0 +1,188 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// How LLVM IR spells types, symbols, strings and constants, as the
+// helpers at the top of crates/dovy_codegen_llvm/src/lib.rs spell them.
+// Names, symbols and data reach the code generator as the MIR text keeps
+// them, in hexadecimal after an `x` (mir.hexOf), and are written byte by
+// byte from there, so bytes that are not UTF-8 pass through unchanged.
+
+import mir.{Lane, MTy}
+
+const HEX = "0123456789ABCDEF"
+// The printable ASCII characters, from the space (0x20) to `~` (0x7e).
+const PRINTABLE =
+    " !\"#\$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+// The LLVM type of a scalar or a vector; an aggregate is held by its
+// address.
+internal fun ty(t: MTy): String = match t {
+    MTy.I8           -> "i8"
+    MTy.I16          -> "i16"
+    MTy.I32          -> "i32"
+    MTy.I64          -> "i64"
+    MTy.F32          -> "float"
+    MTy.F64          -> "double"
+    MTy.Ptr          -> "ptr"
+    MTy.Agg(_)       -> "ptr"
+    MTy.Vec(lane, n) -> "<$n x ${laneTy(lane)}>"
+}
+
+internal fun laneTy(lane: Lane): String = match lane {
+    Lane.I8  -> "i8"
+    Lane.I16 -> "i16"
+    Lane.I32 -> "i32"
+    Lane.I64 -> "i64"
+    Lane.F32 -> "float"
+    Lane.F64 -> "double"
+}
+
+internal fun isAgg(t: MTy): Bool = match t {
+    MTy.Agg(_) -> true
+    else       -> false
+}
+
+internal fun isVec(t: MTy): Bool = match t {
+    MTy.Vec(_, _) -> true
+    else          -> false
+}
+
+internal fun isFloatTy(t: String): Bool = t == "float" or t == "double"
+
+// The width of an LLVM integer type, `i8` to `i64`; none for another.
+internal fun intBits(t: String): Int? {
+    if t.byteCount < 2 or not t.startsWith("i") {
+        return null
+    }
+    return t.__slice(1, t.byteCount).toInt(10)
+}
+
+fun hexDigit(c: Int): Int = if c >= 97 then c - 87 else if c >= 65 then c - 55 else c - 48
+
+// The bytes of a word of the MIR text: `x` and two hex digits a byte.
+internal fun bytesOfHex(word: String): List<Int> {
+    var out: List<Int> = []
+    var i = 1
+    while i + 1 < word.byteCount {
+        out.add(hexDigit(word.__byte(i)) * 16 + hexDigit(word.__byte(i + 1)))
+        i += 2
+    }
+    return out
+}
+
+internal fun bytesOfText(text: String): List<Int> {
+    var out: List<Int> = []
+    var i = 0
+    while i < text.byteCount {
+        out.add(text.__byte(i))
+        i += 1
+    }
+    return out
+}
+
+// The text of hex word `word`, which must be printable ASCII.
+internal fun plainOfHex(word: String): String {
+    var out = StringBuilder()
+    for b in bytesOfHex(word) {
+        out.append(PRINTABLE.__slice(b - 32, b - 31))
+    }
+    return out.build()
+}
+
+// Bytes between quotes, a quote, a backslash or a byte outside printable
+// ASCII written `\XX`.
+fun quoted(out: StringBuilder, bytes: List<Int>) {
+    out.append("\"")
+    for b in bytes {
+        if b == 34 or b == 92 or b < 32 or b > 126 {
+            out.append("\\")
+            out.append(HEX.__slice(b / 16, b / 16 + 1))
+            out.append(HEX.__slice(b % 16, b % 16 + 1))
+        } else {
+            out.append(PRINTABLE.__slice(b - 32, b - 31))
+        }
+    }
+    out.append("\"")
+}
+
+// A symbol as LLVM IR spells it, quoted so that any byte is allowed.
+internal fun symBytes(bytes: List<Int>): String {
+    var out = StringBuilder()
+    out.append("@")
+    quoted(out, bytes)
+    return out.build()
+}
+
+internal fun sym(text: String): String = symBytes(bytesOfText(text))
+
+internal fun symHex(word: String): String = symBytes(bytesOfHex(word))
+
+// Bytes as an LLVM string constant.
+internal fun bytesConst(bytes: List<Int>): String {
+    var out = StringBuilder()
+    out.append("c")
+    quoted(out, bytes)
+    return out.build()
+}
+
+// Text for metadata strings.
+internal fun mdString(bytes: List<Int>): String {
+    var out = StringBuilder()
+    quoted(out, bytes)
+    return out.build()
+}
+
+// `bits` as 16 hexadecimal digits, the 64 bits taken without a sign.
+internal fun hex16(bits: Int): String {
+    var out = StringBuilder()
+    var shift = 60
+    while shift >= 0 {
+        let d = (bits >> shift) & 15
+        out.append(HEX.__slice(d, d + 1))
+        shift -= 4
+    }
+    return out.build()
+}
+
+// A float constant: LLVM takes the bits of the `double` holding it.
+internal fun floatConst(v: f64): String = "0x${hex16(__f64Bits(v))}"
+
+internal fun floatBitsConst(bits: Int): String = "0x${hex16(bits)}"
+
+// A decimal number of up to 64 bits without a sign, as the `Int` with
+// the same bits.
+internal fun unsignedOf(text: String): Int {
+    if text.byteCount < 19 {
+        return text.toInt(10) ?? fail("`$text` is not a number")
+    }
+    let high = text.__slice(0, text.byteCount - 1).toInt(10) ?? fail("`$text` is not a number")
+    let d = text.__byte(text.byteCount - 1) - 48
+    if high <= (9223372036854775807 - d) / 10 {
+        return high * 10 + d
+    }
+    // Past `Int`'s range: the value less 2^64, as the same bits.
+    let t = high * 5 + (-9223372036854775807 - 1)
+    return (t + d / 2) * 2 + d % 2
+}
+
+// `v`, an `Int` holding 64 bits, as a number without a sign.
+internal fun showUnsigned(v: Int): String {
+    if v >= 0 {
+        return "$v"
+    }
+    let half = (v >> 1) & 9223372036854775807
+    let q = half / 5
+    let r = 2 * (half - 5 * q) + (v & 1)
+    return "$q$r"
+}
+
+// The `double` 2^n.
+internal fun twoTo(n: Int): f64 {
+    var x = 1.0
+    var i = 0
+    while i < n {
+        x = x * 2.0
+        i += 1
+    }
+    return x
+}
