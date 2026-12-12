@@ -343,7 +343,10 @@ pub class Checker(pub cx: Collected) {
             retState[f] = RET_INFERRING
         }
         let ck = BodyCk(self, f)
+        let outerGenerated = cx.inGenerated
+        cx.inGenerated = cx.source(f).kind == SOURCE_GENERATED
         let body = ck.run()
+        cx.inGenerated = outerGenerated
         retState[f] = RET_KNOWN
         checked[f] = DONE
         if ck.unported != "" and unported[f] == null {
@@ -4078,7 +4081,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             b.items = [e]
             return body.exprs.count - 1
         }
-        if name == "__tag" and generated and exprs.count > 0 {
+        if name == "__tag" and (generated or ck.cx.inStd(file)) and exprs.count > 0 {
             let e = expr(exprs[0], INFER)
             let t = ty(e)
             let adt = types.adtOf(t)
