@@ -260,3 +260,60 @@ internal fun Table.rowChangesIn(kv: any Kv, commit: Int, base: Bytes, mine: List
     }
     return Ok(Unit)
 }
+
+// A live aggregate: `query` over the rows of a live query, given again at
+// each change of them. The first value is the aggregate of the snapshot;
+// then one for each row a commit brings into the result, changes or takes
+// out of it, with that commit's token. Each value is folded again from
+// the rows in the result, which the live aggregate keeps.
+pub class LiveAggregate(internal live: LiveQuery, internal query: AggQuery) : Closeable {
+    internal var rows = Map<Int, List<Datum>>()
+
+    pub get token: Int = live.token
+
+    internal fun folded(): List<AggGroup> {
+        let folder = AggFolder(query)
+        for (_, values) in rows.entries {
+            folder.add { values[it] }
+        }
+        return folder.groups()
+    }
+
+    // The groups after the next change, with its commit token.
+    pub fun next(): Result<(List<AggGroup>, Int), DbError>? {
+        let r = live.next() ?? return null
+        let e = match r {
+            Ok(v) -> v
+            Err(err) -> return Err(err)
+        }
+        let token = match e {
+            LiveEvent.Snapshot(all, t) -> {
+                for row in all {
+                    rows[row.id] = row.values
+                }
+                t
+            }
+            LiveEvent.Added(row, t) -> {
+                rows[row.id] = row.values
+                t
+            }
+            LiveEvent.Changed(row, t) -> {
+                rows[row.id] = row.values
+                t
+            }
+            LiveEvent.Removed(id, t) -> {
+                _ = rows.remove(id)
+                t
+            }
+        }
+        return Ok((folded(), token))
+    }
+
+    pub fun close() {
+        live.close()
+    }
+}
+
+// A live aggregate of the rows in all of `ranges`.
+pub fun Table.liveAggregate(db: Database, query: AggQuery, ranges: List<Range> = [], capacity: Int = 1024): Result<LiveAggregate, DbError> =
+    Ok(LiveAggregate(live(db, null, ranges, capacity)?, query))
