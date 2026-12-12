@@ -102,11 +102,41 @@ pub class FuncDef(pub name: String, pub kind: FuncKind, pub params: List<Param>,
 // Something wrong in a file, between two byte offsets.
 pub value Problem(pub file: Int, pub start: Int, pub end: Int, pub message: String)
 
+// A parameter of an annotation; `fallback` is the function of its
+// default value, or -1.
+pub value AnnParam(name: String, ty: Type, fallback: Int)
+
+// `annotation Name(params) on Targets`; `limited` when it lists the
+// kinds of declaration it is used on.
+pub class AnnotationDef(pub name: String, pub builtin: Bool) {
+    pub var params: List<AnnParam> = []
+    pub var limited: Bool = false
+    pub var targets: List<String> = []
+
+    pub fun position(name: String): Int {
+        var i = 0
+        while i < params.count {
+            if params[i].name == name {
+                return i
+            }
+            i += 1
+        }
+        return -1
+    }
+}
+
+// One annotation written on a declaration: what it is on (a kind, a
+// number, and the place of a field, variant or parameter), and the
+// function of each argument.
+pub value AnnotationUse(on: Int, id: Int, index: Int, ann: Int, args: List<Int>)
+
 pub class Program {
     pub var params: List<GenericParam> = []
     pub var traits: List<TraitDef> = []
     pub var adts: List<AdtDef> = []
     pub var funcs: List<FuncDef> = []
+    pub var annotationDefs: List<AnnotationDef> = []
+    pub var annotations: List<AnnotationUse> = []
     // For a method that replaces one of its superclass: that one.
     pub var overrides: Map<Int, Int> = [:]
     // The methods a subclass may replace, or that replace one.

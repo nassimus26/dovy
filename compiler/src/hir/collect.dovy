@@ -34,7 +34,9 @@ class Names {
 }
 
 // Where a type, or a trait, is written.
-value AdtSyntax(id: Int, file: Int, tree: Tree, node: Int)
+internal value AdtSyntax(id: Int, file: Int, tree: Tree, node: Int)
+
+internal value BuilderOf(builder: Int, target: Int, file: Int)
 
 // `extend f64 : Mul<V, V>`: where it is written, the type it extends and
 // its own type parameters.
@@ -46,14 +48,14 @@ class PendingDefault(internal file: Int, internal tree: Tree, internal node: Int
 
 // A member of a type: what it is, and its number among the functions
 // (or, for a field or a variant, in the type).
-value Member(kind: Int, id: Int)
+internal value Member(kind: Int, id: Int)
 
-const FIELD: Int = 0
-const METHOD: Int = 1
-const GETTER: Int = 2
-const STATIC: Int = 3
-const VARIANT: Int = 4
-const STATIC_GETTER: Int = 5
+internal const FIELD: Int = 0
+internal const METHOD: Int = 1
+internal const GETTER: Int = 2
+internal const STATIC: Int = 3
+internal const VARIANT: Int = 4
+internal const STATIC_GETTER: Int = 5
 
 // What an enum can be backed by, besides C's integer types.
 const BACKING_TYPES: List<String> = ["Int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "String"]
@@ -75,7 +77,7 @@ internal class Collector(internal files: List<Tree>) {
     internal var someOpen: Bool = false
     internal var someParams: List<Int> = []
     // The types in the order they are declared, then superclasses first.
-    var syntax: List<AdtSyntax> = []
+    internal var syntax: List<AdtSyntax> = []
     // The traits in the order they are declared.
     var traitSyntax: List<AdtSyntax> = []
     // The `extend Type : Trait` blocks, of declared types and of
@@ -87,9 +89,27 @@ internal class Collector(internal files: List<Tree>) {
     var superNodes: Map<Int, Int> = [:]
     var superClasses: Map<Int, Int> = [:]
     // The members of each type, by name.
-    var members: List<Map<String, Member>> = []
+    internal var members: List<Map<String, Member>> = []
     // The types marked `@Layout(C)`.
     internal var layoutC: Map<Int, Bool> = [:]
+    // The declarations with annotations, read by `annotations()`.
+    internal var noted: List<Noted> = []
+    // What `@Derive` asks for: traits the compiler knows, and `Default`.
+    internal var derives: List<Derived> = []
+    internal var deriveDefault: List<Int> = []
+    // The prelude's traits a type can derive, or -1.
+    internal var showTrait: Int = -1
+    internal var eqTrait: Int = -1
+    internal var hashTrait: Int = -1
+    internal var ordTrait: Int = -1
+    // The enums with a backing value.
+    internal var backings: Map<Int, Backing> = [:]
+    // Each builder with the type it builds.
+    internal var builders: List<BuilderOf> = []
+    // The types declared `pub(read)`.
+    internal var readOnly: List<Int> = []
+    // Counts the temporaries of a generated `compare`.
+    internal var temporaries: Int = 0
 
     internal fun isPrelude(file: Int): Bool = file + 1 == files.count
 
@@ -137,6 +157,12 @@ internal class Collector(internal files: List<Tree>) {
         let found = prelude.items[name] ?? return null
         let how = prelude.declared[name] ?? return found
         return if how.vis == Vis.Pub or how.vis == Vis.PubRead then found else null
+    }
+
+    // The prelude's trait of that name, or -1.
+    internal fun preludeTrait(name: String): Int {
+        let found = prelude.items[name] ?? return -1
+        return if found.kind == TRAIT then found.id else -1
     }
 
     // The prelude's type of that name, which the compiler knows, or -1.
@@ -350,6 +376,9 @@ internal class Collector(internal files: List<Tree>) {
             names.declared[name] = Declared(visOf(tree, decl), file)
         }
         names.items[name] = Item(ADT, id)
+        if visOf(tree, decl) == Vis.PubRead {
+            readOnly.add(id)
+        }
         syntax.add(AdtSyntax(id, file, tree, decl))
         return id
     }
@@ -387,7 +416,10 @@ internal class Collector(internal files: List<Tree>) {
                 }
                 for node in written.nodes(0) {
                     if written.kinds[node] == Kind.VALUE_DECL {
-                        declareAdt(file, written, node, AdtKind.Value)
+                        let b = declareAdt(file, written, node, AdtKind.Value)
+                        if b >= 0 {
+                            builders.add(BuilderOf(b, id, file))
+                        }
                         program.generated.add(written)
                         break
                     }
@@ -420,7 +452,9 @@ internal class Collector(internal files: List<Tree>) {
                     } else {
                         def.known = false
                     }
-                    namesOf(file).items[tree.textOf(at)] = Item(CONST, addFunc(def))
+                    let id = addFunc(def)
+                    self.note(file, tree, decl, ON_FUNC, id, 0, "Constant")
+                    namesOf(file).items[tree.textOf(at)] = Item(CONST, id)
                 } else if kind == Kind.ANNOTATION_DECL {
                     annotationDecl(file, tree, decl)
                 } else if kind == Kind.EXTEND_DECL {
@@ -436,6 +470,7 @@ internal class Collector(internal files: List<Tree>) {
                     let owner = program.types.show(recv, program.names())
                     let id = propertySignature(file, tree, decl, owner, FuncKind.Getter, -1)
                     program.funcs[id].recv = recv
+                    self.note(file, tree, decl, ON_FUNC, id, 0, "Property")
                 } else if kind == Kind.LET_DECL {
                     let modifiers = tree.child(decl, Kind.MODIFIERS)
                     let comptime = modifiers >= 0 and tree.token(modifiers, Kind.COMPTIME_KW) >= 0
@@ -463,27 +498,34 @@ internal class Collector(internal files: List<Tree>) {
             return
         }
         let header = tree.child(decl, Kind.HEADER)
+        let def = AnnotationDef(name, isPrelude(file))
         if header >= 0 {
-            var seen: List<String> = []
             for f in tree.nodes(header) {
                 let nameAt = tree.child(f, Kind.NAME)
                 if tree.kinds[f] != Kind.FIELD or nameAt < 0 {
                     continue
                 }
                 let pname = tree.textOf(nameAt)
-                if seen.contains(pname) {
+                if def.position(pname) >= 0 {
                     problem(file, tree, nameAt, "`$pname` is declared twice in `$name`")
                     continue
                 }
-                seen.add(pname)
                 let written = typeNode(tree, f)
                 let ty = if written >= 0 then self.resolveType(file, tree, written, -1) else ERROR
+                var fallback = -1
                 if initializer(tree, f) >= 0 {
-                    addFunc(FuncDef("@$name.$pname\$default", FuncKind.Free, [], ty, scope))
+                    fallback = addFunc(FuncDef("@$name.$pname\$default", FuncKind.Free, [], ty, scope))
                 }
+                def.params.add(AnnParam(pname, ty, fallback))
             }
         }
-        namesOf(file).items[name] = Item(ANNOTATION, 0)
+        let targets = tree.child(decl, Kind.ANNOTATION_TARGETS)
+        if targets >= 0 {
+            def.limited = true
+            def.targets = self.targetsOf(tree, targets)
+        }
+        program.annotationDefs.add(def)
+        namesOf(file).items[name] = Item(ANNOTATION, program.annotationDefs.count - 1)
     }
 
     internal fun addFunc(def: FuncDef): Int {
@@ -502,7 +544,10 @@ internal class Collector(internal files: List<Tree>) {
         }
         let name = tree.textOf(at)
         if tree.child(decl, Kind.RECEIVER) >= 0 {
-            funSignature(file, tree, decl, name, FuncKind.Free, -1)
+            let id = funSignature(file, tree, decl, name, FuncKind.Free, -1)
+            if id >= 0 {
+                self.note(file, tree, decl, ON_FUNC, id, 0, "Function")
+            }
             return
         }
         if not declare(file, tree, name, at) {
@@ -512,6 +557,7 @@ internal class Collector(internal files: List<Tree>) {
         if id < 0 {
             return
         }
+        self.note(file, tree, decl, ON_FUNC, id, 0, "Function")
         namesOf(file).items[name] = Item(FUNC, id)
         // The program starts at `main` of the root package.
         if name == "main" and not isPrelude(file) {
@@ -720,11 +766,13 @@ internal class Collector(internal files: List<Tree>) {
                     }
                     let id = funSignature(file, tree, m, "$shown.${tree.textOf(at)}", FuncKind.Extension, -1)
                     if id >= 0 {
+                        self.note(file, tree, m, ON_FUNC, id, 0, "Function")
                         program.funcs[id].recv = recv
                     }
                 } else if tree.kinds[m] == Kind.PROPERTY {
                     let id = propertySignature(file, tree, m, shown, FuncKind.Getter, -1)
                     program.funcs[id].recv = recv
+                    self.note(file, tree, m, ON_FUNC, id, 0, "Property")
                 }
                 scope = inside
             }
@@ -774,6 +822,7 @@ internal class Collector(internal files: List<Tree>) {
                 let how = if mutates then FuncKind.MutMethod else FuncKind.Method
                 let func = funSignature(file, tree, m, "${def.name}.$name", how, id)
                 if func >= 0 {
+                    self.note(file, tree, m, ON_FUNC, func, 0, "Function")
                     names[name] = Member(METHOD, func)
                 }
                 scope = def.generics
@@ -869,6 +918,7 @@ internal class Collector(internal files: List<Tree>) {
                 if at >= 0 and tree.textOf(at) == wanted {
                     let func = funSignature(file, tree, m, "$shown.$wanted", FuncKind.Extension, -1)
                     if func >= 0 {
+                        self.note(file, tree, m, ON_FUNC, func, 0, "Function")
                         program.funcs[func].recv = written.recv
                     }
                     break
@@ -954,6 +1004,7 @@ internal class Collector(internal files: List<Tree>) {
         let tree = written.tree
         let node = written.node
         let def = program.traits[id]
+        self.note(file, tree, node, ON_TRAIT, id, 0, "Type")
         scope = def.generics
         scope.add(def.selfParam)
         let parents = tree.child(node, Kind.PARENTS)
@@ -1019,6 +1070,7 @@ internal class Collector(internal files: List<Tree>) {
                         continue
                     }
                 }
+                self.note(file, tree, m, ON_FUNC, func, 0, if what == Kind.PROPERTY then "Property" else "Function")
                 program.funcs[func].owner = id
                 program.funcs[func].index = members.count
                 members.add(TraitMember(name, func, tree.child(m, Kind.FUN_BODY) < 0, what == Kind.PROPERTY, mutates))
@@ -1182,6 +1234,7 @@ internal class Collector(internal files: List<Tree>) {
         let node = adt.node
         let def = program.adts[id]
         let kind = def.kind
+        self.note(file, tree, node, ON_ADT, id, 0, "Type")
         let modifiers = tree.child(node, Kind.MODIFIERS)
         if modifiers >= 0 and kind == AdtKind.Class and tree.token(modifiers, Kind.OPEN_KW) >= 0 {
             def.open = true
@@ -1242,11 +1295,13 @@ internal class Collector(internal files: List<Tree>) {
                 if theirs != null and theirs.kind == FIELD {
                     continue
                 }
+                self.note(file, tree, f, ON_FIELD, id, fields.count, "Field")
                 names[name] = Member(FIELD, fields.count)
                 fields.add(FieldDef(name, ty, kind == AdtKind.Value or tree.token(f, Kind.VAR_KW) >= 0, false))
             }
         }
         var variants: List<VariantDef> = []
+        var rawInits: List<Int> = []
         let body = tree.child(node, Kind.BODY)
         if body >= 0 {
             for m in tree.nodes(body) {
@@ -1264,6 +1319,7 @@ internal class Collector(internal files: List<Tree>) {
                         if taken(names, file, tree, at, name, def.name) {
                             continue
                         }
+                        rawInits.add(initializer(tree, v))
                         var inside: List<FieldDef> = []
                         var named = false
                         var index = 0
@@ -1282,6 +1338,7 @@ internal class Collector(internal files: List<Tree>) {
                             inside.add(FieldDef(fname, ty, true, false))
                             index += 1
                         }
+                        self.note(file, tree, v, ON_VARIANT, id, variants.count, "Variant")
                         names[name] = Member(VARIANT, variants.count)
                         variants.add(VariantDef(name, inside, named))
                     }
@@ -1332,6 +1389,7 @@ internal class Collector(internal files: List<Tree>) {
                         let how = if mutates then FuncKind.MutMethod else FuncKind.Method
                         let second = funSignature(file, tree, m, "${def.name}.$name\$$k", how, id)
                         if second >= 0 {
+                            self.note(file, tree, m, ON_FUNC, second, 0, "Function")
                             overloadNames.add(name)
                             overloads.add(Member(METHOD, second))
                         }
@@ -1343,6 +1401,7 @@ internal class Collector(internal files: List<Tree>) {
                     let how = if isStatic then FuncKind.Static else if mutates then FuncKind.MutMethod else FuncKind.Method
                     let func = funSignature(file, tree, m, "${def.name}.$name", how, id)
                     if func >= 0 {
+                        self.note(file, tree, m, ON_FUNC, func, 0, "Function")
                         names[name] = Member(if isStatic then STATIC else METHOD, func)
                     }
                 } else if what == Kind.PROPERTY {
@@ -1363,6 +1422,7 @@ internal class Collector(internal files: List<Tree>) {
                         continue
                     }
                     let func = propertySignature(file, tree, m, def.name, if isStatic then FuncKind.Static else FuncKind.Method, id)
+                    self.note(file, tree, m, ON_FUNC, func, 0, "Property")
                     names[name] = Member(if isStatic then STATIC_GETTER else GETTER, func)
                 } else if what == Kind.BODY_FIELD and kind == AdtKind.Class {
                     let at = tree.child(m, Kind.NAME)
@@ -1382,6 +1442,7 @@ internal class Collector(internal files: List<Tree>) {
                     // constructor is checked.
                     let ty = if written >= 0 then self.resolveType(file, tree, written, id) else ERROR
                     let isWeak = mods >= 0 and tree.token(mods, Kind.WEAK_KW) >= 0
+                    self.note(file, tree, m, ON_FIELD, id, fields.count, "Field")
                     names[name] = Member(FIELD, fields.count)
                     fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak))
                 }
@@ -1389,6 +1450,9 @@ internal class Collector(internal files: List<Tree>) {
         }
         def.fields = fields
         def.variants = variants
+        if kind == AdtKind.Enum {
+            self.backingValues(adt, backingParent(adt), variants, rawInits)
+        }
         if inherited {
             merge(id, passedOn, &names)
         }
@@ -1859,6 +1923,12 @@ internal class Collector(internal files: List<Tree>) {
         }
         parentParts()
         resolveDefaults()
+        showTrait = preludeTrait("Show")
+        eqTrait = preludeTrait("Eq")
+        hashTrait = preludeTrait("Hash")
+        ordTrait = preludeTrait("Ord")
+        self.annotations()
+        self.generatedMembers()
         wellKnown()
     }
 }
@@ -1915,7 +1985,7 @@ fun tokensOf(tree: Tree, node: Int): String {
     return out.build()
 }
 
-fun isTrivia(kind: Kind): Bool =
+internal fun isTrivia(kind: Kind): Bool =
     kind == Kind.WHITESPACE or kind == Kind.NEWLINE or kind == Kind.COMMENT or kind == Kind.DOC_COMMENT
 
 fun isStatement(kind: Kind): Bool = match kind {

@@ -53,8 +53,10 @@ test "a type marked @Builder gets its builder next to it" {
     let source = "@Builder\npub value Request<T>(url: String, body: T?, retries: Int = 3)\nclass After\n"
     let program = collect([parse(source), parse(PRELUDE)])
     assert from(program.declarations(), "value 8 ") == "value 8 RequestBuilder<T>\n  var __url: String?\n  var __body: T?\n  var __has_body: Bool\n  var __retries: Int\nclass 9 After\n"
-    assert program.generated.count == 1
     assert program.generated[0].text.contains("pub fun build(): Result<Request<T>, BuildError>")
+    // The members written for it: `Request.builder()` and its `show()`.
+    assert program.signatures().contains(" static Request.builder<T>(): RequestBuilder<T>\n")
+    assert program.signatures().contains(" method Request.show<T>(): String\n")
 }
 
 test "written types are resolved, defaults filled in" {
