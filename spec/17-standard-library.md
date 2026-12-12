@@ -33,7 +33,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
-| `os` | Environment, arguments, processes, signals |
+| `os` | Environment, arguments, running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
@@ -380,6 +380,40 @@ fun caa(domain: String): Result<List<String>> {
 - `Resolver(servers, transport = Udp)` also speaks TCP, DNS over TLS and DNS over HTTPS. An `Answer` carries the records, their time to live, and `authenticated`: true only when the resolver validated DNSSEC itself (`dnssec = true`), never on the word of an upstream server over a plain transport.
 
 *Status (17.11): what exists is the part TLS needed. `tls.x509` reads certificates in Dovy with an internal DER reader (`Certificate.parse` checks structure only, and gives the subject, issuer, validity, public key, names and the CA flag), and the TLS client hands the chain it receives to `x509.verify`. `encoding.der` is public: a strict reader with byte offsets in its errors (a `lenient` mode accepts BER's non-minimal lengths and integers) and a writer that sorts `SET OF`; `crypto.algorithms` names hashes, signatures, curves, ciphers, key derivations, post-quantum algorithms and TLS suites, groups and schemes with their status, quantum safety and strength, keeping unknown identifiers; `BigInt` converts to and from big-endian bytes. `crypto.x509` reads certificates (DER or PEM) into the members above, with names attribute by attribute, typed public keys, every extension and typed readers for alternative names, basic constraints, key usage, extended key usage and key identifiers, and `x509.verify(chain, roots, at, host)` is the only way to a `VerifiedChain`, checking validity, signatures, CA flags, path lengths, key usage and unknown critical extensions. The TLS client trusts a server only through `x509.verify` (its roots, the system's or a `TrustStore`'s, read again by `crypto.x509`), and keeps the result as `stream.verifiedChain` and `session.verifiedChain`; `tls.x509` still reads the roots' PEM. Not yet: requests, revocation lists and OCSP response parsing, `PublicKeyInfo.toVerifyKey()`; in `crypto.keystore` (which inspects and opens PKCS#12, plain and encrypted PKCS#8, PKCS#7 bundles and PEM bundles, with `crypto.pbkdf2` and CBC ciphers in `crypto.legacy` added to the runtime) the obsolete opening as a `crypto.legacy` call with its lint, rather than `keystore.openLegacy`, and RC2; in `TlsSession` (which gives the version, suite, group and scheme as registry values, the chain as descriptions, ALPN and the server name, through `stream.session` and `tls.observe`, whose `ObservedTlsStream` has no way to send data) resumption and Encrypted Client Hello (the client asks for an OCSP staple and certificate timestamps, and the session keeps what the server attached to its leaf, as bytes; `tls.observe(..., offer = TlsOffer(versions, suites, groups))` narrows the offer and refuses a version or suite the library does not implement before connecting). `net.dns` queries typed records over UDP, falling back to TCP on truncation, or encrypted with `Resolver.overTls` (RFC 7858) and `Resolver.overHttps` (RFC 8484, ID 0, `application/dns-message`), checked by the resolver's `tls` config, with HTTPS parameters by name and unknown types kept raw (`run/net_dns_encrypted.dovy`). `queryValidated` validates DNSSEC itself from the root's anchors (or anchors given) down, through DS and DNSKEY sets, with RSA/SHA-256 and SHA-512, ECDSA P-256 and P-384, and Ed25519, wildcards and the signatures' validity periods, asking with the CD bit so a bogus answer reaches it; `authenticated` is true only then, a signature that does not validate is a `Bogus` error, an empty answer is authenticated when signed NSEC or NSEC3 records prove the name has no records of the type or does not exist (with the closest encloser and the wildcard; `nsec3Hash`, `base32Hex` and `compareNames` are public), and an answer without signatures is accepted only when a signed parent proves, by NSEC or NSEC3 (with opt-out), that a delegation on the way has no DS record: it comes back unauthenticated with `insecure` true, and is `Bogus` otherwise (`run/net_dnssec.dovy`; the upstream AD bit stays in `upstreamAuthenticated`). The rest is scheduled in Phase 2, step 4. The package `keystore-java` (`packages/keystore-java`) inspects and opens JKS, JCEKS and BKS (versions 1 and 2) with `inspect`, `open`, which refuses them as `Legacy`, and `openLegacy`, which checks the store's integrity with the password before decrypting its private keys; `crypto.legacy` gained `md5` and `hmacSha1` for it, and `Format` the three formats. Secret keys are listed and not opened, and stores are not written.*
+
+## 17.12 Running programs
+
+`os.run` starts another program, writes its standard input, collects its standard output and error, and waits for it to end:
+
+```kotlin dovy
+import os
+import fs.{IoError}
+
+fun compiles(source: String): Result<Bool, IoError> {
+    let r = os.run("clang", ["-fsyntax-only", source], timeout = 60s)?
+    if not r.success {
+        print("clang failed (status ${r.status}):\n${r.stderr}")
+    }
+    return Ok(r.success)
+}
+```
+
+| Parameter | Meaning |
+|---|---|
+| `program`, `args` | The program, found on `PATH` when its name holds no path separator, and its arguments. No shell runs in between: each argument arrives as it is, spaces and quotes included, and nothing is expanded |
+| `dir` | The working directory; the caller's when empty |
+| `env`, `clearEnv` | Changes to the environment the program starts with, which is the caller's, or empty with `clearEnv`: a value sets a variable, `null` removes it. On Windows names compare without case |
+| `stdin` | Written to the program's standard input, which then ends; the program reads end of input at once when it is empty |
+| `timeout` | Past it the program is killed (`SIGKILL` on Unix, `TerminateProcess` on Windows). Output written until then is kept, and read for at most two more seconds when a program it started still holds the pipes |
+| `inherit` | The program writes to the caller's standard output and error instead of having them collected |
+
+- The result is an `Output`: `status`, `stdout`, `stderr`, `timedOut`, `success` (status 0 and not timed out) and `signal`, the signal that ended the program on Unix, whose `status` is then minus that signal. Output is text: bytes that are not UTF-8 are each replaced by U+FFFD.
+- The error is an `IoError` naming the program: `NotFound` when the program or the directory does not exist, `PermissionDenied` when it may not run, `InvalidData` for a NUL character in an argument, the directory or a variable, or a variable without a name.
+- Input and output move together, so a program that writes more than a pipe holds while its input is still being written does not deadlock. The call parks its fiber and the wait runs on the runtime's I/O threads.
+- The program gets no descriptor or handle of the caller's besides its three standard streams: on Linux and FreeBSD the pipes are made close-on-exec atomically, Apple systems start it with `POSIX_SPAWN_CLOEXEC_DEFAULT`, and Windows makes the handles inheritable only while one program at a time is started. It starts with no signal blocked and `SIGPIPE` at its default.
+- On Unix it is started with `posix_spawnp`; on Windows with `CreateProcessW`, its command line quoted as the C runtime reads it back.
+
+*Status (17.12): implemented in the runtime for Linux, macOS, FreeBSD and Windows, and in the reference interpreter. Tested by `run/os_run.dovy` (status, both outputs, arguments with spaces and quotes, input and output larger than a pipe at once, the environment set, removed, inherited and cleared, the working directory, the deadline and the kill, missing programs, bytes that are not UTF-8, a NUL in an argument) in every build and the interpreter, through `sh` on Unix and `cmd` on Windows. Not yet: a `Process` handle to stream input and output while the program runs, wait for it later and send it a signal; killing what the program itself started (a process group, a Windows job object); reading bytes rather than text; resource limits.*
 
 ---
 

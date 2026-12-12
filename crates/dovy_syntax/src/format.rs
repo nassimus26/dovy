@@ -324,9 +324,9 @@ fn layout(items: &mut [Item]) {
             if starts && items[k].breaks > 0 && !is_comment(items[k].kind) {
                 split = true;
             }
-            match items[k].kind {
-                L_PAREN | L_BRACK | L_BRACE | QUESTION_BRACK => depth += 1,
-                R_PAREN | R_BRACK | R_BRACE => depth = depth.saturating_sub(1),
+            match nesting(&items[k]) {
+                1 => depth += 1,
+                -1 => depth = depth.saturating_sub(1),
                 _ => {}
             }
         }
@@ -787,16 +787,29 @@ fn break_line(items: &mut [Item], start: usize) -> bool {
     false
 }
 
+/// Whether an item opens (1) or closes (-1) a nested list: brackets, and
+/// the angle brackets of type arguments and parameters, so the commas of
+/// `Map<String, Int>` are not those of the list around it.
+fn nesting(item: &Item) -> i32 {
+    match item.kind {
+        L_PAREN | L_BRACK | L_BRACE | QUESTION_BRACK => 1,
+        R_PAREN | R_BRACK | R_BRACE => -1,
+        LT if matches!(item.parent, TYPE_ARGS | TYPE_PARAMS) => 1,
+        GT if matches!(item.parent, TYPE_ARGS | TYPE_PARAMS) => -1,
+        _ => 0,
+    }
+}
+
 fn break_list(items: &mut [Item], i: usize, close: usize) {
     items[i].broken = true;
     items[i + 1].breaks = items[i + 1].breaks.max(1);
     items[close].breaks = items[close].breaks.max(1);
     let mut depth = 0usize;
     for k in i + 1..close {
-        match items[k].kind {
-            L_PAREN | L_BRACK | L_BRACE | QUESTION_BRACK => depth += 1,
-            R_PAREN | R_BRACK | R_BRACE => depth = depth.saturating_sub(1),
-            COMMA if depth == 0 && k + 1 < close => {
+        match nesting(&items[k]) {
+            1 => depth += 1,
+            -1 => depth = depth.saturating_sub(1),
+            _ if items[k].kind == COMMA && depth == 0 && k + 1 < close => {
                 // A comment after the comma stays on its line.
                 let next = if is_comment(items[k + 1].kind) && items[k + 1].breaks == 0 { k + 2 } else { k + 1 };
                 if next < close {

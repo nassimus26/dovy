@@ -342,6 +342,8 @@ fn run(arg: *mut u8) {
     let job = unsafe { &mut *arg.cast::<Job>() };
     if job.op >= crate::net::FIRST {
         crate::net::run(job);
+    } else if crate::process::owns(job.op) {
+        crate::process::run(job);
     } else {
         imp::run(job);
     }
