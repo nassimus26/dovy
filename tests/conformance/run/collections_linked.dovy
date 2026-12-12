@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `LinkedList` of chapter 28.3: both ends, links that add, remove and
+// move next to an element in O(1), stale links refused, value semantics,
+// the queue traits, literals and `collect(into = ...)`, and an LRU order
+// kept by moving links.
+
+import collections.*
+
+fun drain<Q: DoubleEnded<Int>>(q: inout Q): List<Int> {
+    q.addFirst(0)
+    q.addLast(9)
+    var out: List<Int> = []
+    while true {
+        let x = q.removeFirst() ?? break
+        out.add(x)
+    }
+    return out
+}
+
+fun main() {
+    var list = LinkedList<String>()
+    let b = list.linkLast("b")
+    let a = list.linkFirst("a")
+    let d = list.linkLast("d")
+    let c = list.insertBefore(d, "c")
+    _ = list.insertAfter(d, "e")
+    print("$list ${list.count} ${list.first} ${list.last}")
+    print("${list[c]} ${list.get(a)} ${list[list.after(b) ?? b]} ${list.before(a)}")
+
+    // Removing through a link: the link and its copies stop working.
+    print(list.remove(c))
+    print("$list ${list.isLive(c)} ${list.isLive(d)}")
+    let stale = catchFailure { list.get(c) }
+    match stale {
+        Ok(_)  -> print("read a removed element")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    // The freed slot is reused, but the old link still does not match.
+    let f = list.linkLast("f")
+    print("${list.isLive(c)} ${list[f]} $list")
+
+    // Moving keeps the link.
+    list.moveToFront(d)
+    list.moveToBack(a)
+    list[d] = "D"
+    print("$list ${list[d]} ${list.toReversedList()}")
+
+    // A value: the copy keeps its elements.
+    let saved = list
+    _ = list.removeFirst()
+    _ = list.removeLast()
+    print("$saved | $list")
+
+    // Iteration, and the read-only queue members.
+    var joined = ""
+    for x in saved {
+        joined = joined + x
+    }
+    print("$joined ${saved.peek()} ${saved.contains("e")} ${saved[saved.linkOf("e") ?? a]}")
+
+    // clear invalidates every link.
+    list.clear()
+    print("${list.isEmpty} ${list.isLive(f)} ${list.first} ${list.firstLink}")
+    _ = list.linkLast("x")
+    print(list)
+
+    // As a DoubleEnded queue, from a literal, and collected into.
+    var nums: LinkedList<Int> = [1, 2, 3]
+    print(drain(&nums))
+    print([5, 6].collect(into = LinkedList<Int>()))
+
+    // An LRU order: touching a key moves it to the back; the front is evicted.
+    var order = LinkedList<String>()
+    var links = Map<String, Link>()
+    for key in ["a", "b", "c", "a", "d", "b"] {
+        let known = links[key]
+        if known != null {
+            order.moveToBack(known)
+        } else {
+            links[key] = order.linkLast(key)
+            if order.count > 3 {
+                let gone = order.removeFirst() ?? fail("empty")
+                links.remove(gone)
+            }
+        }
+    }
+    print("$order ${links.keys}")
+
+    // Many additions and removals at both ends reuse the slots.
+    var big = LinkedList<Int>()
+    for i in 0..<10000 {
+        big.addLast(i)
+        if i % 3 == 0 {
+            _ = big.removeFirst()
+        }
+    }
+    print("${big.count} ${big.first} ${big.last}")
+}

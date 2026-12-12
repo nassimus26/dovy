@@ -6,7 +6,13 @@
 /// element is the smallest by the element type's `Ord`, or by `order`
 /// when one is given: `PriorityQueue<Job>(order = { a, b -> b.priority -
 /// a.priority })` puts the highest priority first.
-pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) : Queue<T> {
+pub value PriorityQueue<T>(order: ((T, T) -> Int)? = null, heap: List<T> = []) : Queue<T>, Buildable<T> {
+    /// Adds `element` as `push` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub mut fun include(element: T) {
+        push(element)
+    }
+
     /// A queue ordered by `key` of each element, smallest first.
     pub static fun by<K>(key: (T) -> K): PriorityQueue<T> =
         PriorityQueue(order = { a, b -> __compare(key(a), key(b)) })

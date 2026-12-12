@@ -283,6 +283,28 @@ internal shared class SkipList<K, V>() : Closeable {
         return out
     }
 
+    // The live nodes with keys from `start` up to, not including, `end`,
+    // as entries: found from the top level down in O(log n), then walked
+    // at level 0, O(log n + k).
+    internal fun entriesBetween(order: (K, K) -> Int, start: K, end: K): List<(K, V)> {
+        var out: List<(K, V)> = []
+        __epochEnter()
+        var n = seek(order, start).1
+        while true {
+            let c = n ?? break
+            let nw = next(c, 0)
+            if order(keyOf(c), end) >= 0 {
+                break
+            }
+            if (nw & 1) == 0 {
+                out.add((keyOf(c), valueOf(c)))
+            }
+            n = node(nw)
+        }
+        __epochLeave()
+        return out
+    }
+
     internal fun first(): (K, V)? {
         __epochEnter()
         var w = next(head(), 0)

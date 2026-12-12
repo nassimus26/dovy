@@ -7,7 +7,13 @@ import collections.{ListCursor}
 /// and that writers replace whole. For lists read far more often than
 /// changed, such as listeners. A word refers to the list now: readers load
 /// it, with no lock; writers take turns, copy it and publish the copy.
-pub shared class CopyOnWriteList<T>() : Closeable, MutableIndexed<T> {
+pub shared class CopyOnWriteList<T>() : Closeable, MutableIndexed<T>, Buildable<T> {
+    /// Adds `element` as `add` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: T) {
+        add(element)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: CopyOnWriteList<Int> = [1, 2]`.
     pub static fun of(elements: List<T>): CopyOnWriteList<T> {
         let out = CopyOnWriteList<T>()

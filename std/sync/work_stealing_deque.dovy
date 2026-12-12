@@ -21,7 +21,13 @@ internal shared class StealRing(size: Int) : Closeable {
 /// pop takes one compare-and-swap only for the last element; a steal is
 /// one compare-and-swap of the top. Thieves read the ring through a word,
 /// so a ring the owner replaced stays alive while they read it.
-pub shared class WorkStealingDeque<T>() : Closeable {
+pub shared class WorkStealingDeque<T>() : Closeable, Buildable<T> {
+    /// Adds `element` as `push` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: T) {
+        push(element)
+    }
+
     // The top, the bottom and the ring.
     let words: List<Int> = zeroWords(3)
 

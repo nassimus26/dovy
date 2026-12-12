@@ -44,7 +44,13 @@ internal value DequeState<T>(front: PersistentList<T> = PersistentList(), back: 
 /// wait. Adding at either end and removing are O(1) amortized: taking from
 /// an end that ran out splits the other in two, O(n), at most once per n
 /// removals.
-pub shared class ConcurrentDeque<T>() : Closeable, DoubleEnded<T> {
+pub shared class ConcurrentDeque<T>() : Closeable, DoubleEnded<T>, Buildable<T> {
+    /// Adds `element` as `addLast` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: T) {
+        addLast(element)
+    }
+
     /// Built from a literal too (chapter 28.3): `let x: ConcurrentDeque<Int> = [1, 2]`.
     pub static fun of(elements: List<T>): ConcurrentDeque<T> {
         let out = ConcurrentDeque<T>()
