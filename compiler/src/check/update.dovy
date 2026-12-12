@@ -1,0 +1,123 @@
+// `m[k] = f(m[k])` as one lookup, `m.update(k) { old -> f(old) }`
+// (chapter 27.4): `single_lookup` and `update_lambda` of check.rs.
+
+import syntax.{Kind}
+import types.{Type, ERROR}
+
+// The text with no white space, as two writings of one element compare.
+internal fun squeezed(text: String): String {
+    var out = ""
+    var run = 0
+    var i = 0
+    while i < text.byteCount {
+        let b = text.__byte(i)
+        if b == 0x20 or b == 0x09 or b == 0x0A or b == 0x0D {
+            if i > run {
+                out = out + text.__slice(run, i)
+            }
+            run = i + 1
+        }
+        i += 1
+    }
+    if text.byteCount > run {
+        out = out + text.__slice(run, text.byteCount)
+    }
+    return out
+}
+
+extend BodyCk {
+    // The squeezed text of `m[k]` when `m[k] = v` reads `m[k]` in `v`
+    // and nothing else of `m`, and `v` is simple: one lookup does.
+    internal fun singleLookup(recv: Int, lhs: Int, base: Int, args: List<Int>, rhs: Int): String? {
+        let map = self.preludeAdt("Map")
+        if map < 0 or self.types.adtOf(self.ty(recv)) != map {
+            return null
+        }
+        if tree.kinds[base] != Kind.PATH_EXPR or args.count != 1 {
+            return null
+        }
+        let name = tree.textOf(base)
+        var i = 0
+        while i < name.byteCount {
+            if not isWordByte(name.__byte(i)) {
+                return null
+            }
+            i += 1
+        }
+        let argKids = tree.nodes(args[0])
+        if argKids.count != 1 {
+            return null
+        }
+        let kk = tree.kinds[argKids[0]]
+        if kk != Kind.PATH_EXPR and kk != Kind.LITERAL {
+            return null
+        }
+        let text = squeezed(tree.textOf(lhs))
+        var matched = 0
+        var mentions = 0
+        var at = rhs
+        while at < tree.afters[rhs] {
+            if tree.tokens[at] {
+                if tree.textOf(at) == name {
+                    mentions += 1
+                }
+            } else {
+                let k = tree.kinds[at]
+                if not (k == Kind.LITERAL or k == Kind.PATH_EXPR or k == Kind.NAME_REF or k == Kind.PAREN_EXPR or k == Kind.BIN_EXPR or k == Kind.PREFIX_EXPR or k == Kind.INDEX_EXPR or k == Kind.ARG) {
+                    return null
+                }
+                if k == Kind.INDEX_EXPR and squeezed(tree.textOf(at)) == text {
+                    matched += 1
+                }
+            }
+            at += 1
+        }
+        if matched > 0 and matched == mentions {
+            return text
+        }
+        return null
+    }
+
+    // The lambda of `m.update(k) { old -> value }`, made from `value`,
+    // with each `m[k]` in it read from the lambda's parameter.
+    internal fun updateLambda(node: Int, text: String, expect: Expect): Int {
+        let h = expect.hint
+        let wanted: Type? = if h != null then self.types.inner(h) ?? h else null
+        if wanted == null or not self.isFn(wanted) {
+            return self.expr(node, expect)
+        }
+        let params = self.types.paramsOf(wanted)
+        if params.count != 1 {
+            return self.expr(node, expect)
+        }
+        let r = self.types.resultOf(wanted) ?? ERROR
+        let first = body.locals.count
+        scopes.push()
+        let old = self.addLocal(text, params[0], false, false)
+        let outerRet = ret
+        ret = r
+        let outerLoops = loops
+        loops = []
+        lambdaStarts.add(first)
+        lambdaCaptures.add([])
+        let outerText = updateText
+        let outerOld = updateOld
+        updateText = text
+        updateOld = old
+        let b = self.expr(node, want(r))
+        updateText = outerText
+        updateOld = outerOld
+        lambdaStarts.removeLast()
+        let captures = lambdaCaptures.removeLast() ?? []
+        loops = outerLoops
+        ret = outerRet
+        scopes.pop()
+        let e = self.alloc(E_LAMBDA, self.types.function(params, r, false), tree.starts[node], tree.ends[node])
+        e.items = [old]
+        e.a = b
+        e.places = captures
+        e.b = first
+        e.c = body.locals.count
+        return body.exprs.count - 1
+    }
+}
