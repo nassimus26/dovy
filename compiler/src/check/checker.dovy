@@ -651,6 +651,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var explicitAt: Int = -1
     // A trailing lambda for the call being checked, or -1.
     internal var extraArg: Int = -1
+    // `m[k] = v` as `m.update(k) { old -> v }`: the node of `v` and the
+    // text of `m[k]`, then, inside, the text and the lambda's parameter.
+    internal var updateRhs: Int = -1
+    internal var updateRhsText: String = ""
+    internal var updateText: String? = null
+    internal var updateOld: Int = -1
     internal var pending: List<Stmt> = []
     // The pattern of the `for` being checked, when it takes its elements apart, or -1.
     internal var forPat: Int = -1
@@ -1228,10 +1234,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 i += 1
             }
             let recv = expr(kids[0], INFER)
-            let map = preludeAdt("Map")
-            if map >= 0 and types.adtOf(ty(recv)) == map and tree.kinds[kids[0]] == Kind.PATH_EXPR and args.count == 1 {
-                notPorted("an element of a map assigned")
-                return null
+            let text = self.singleLookup(recv, lhs, kids[0], args, rhs)
+            if text != null {
+                // One lookup instead of two (chapter 27.4).
+                extraArg = rhs
+                updateRhs = rhs
+                updateRhsText = text
+                let call = indexCall(recv, "update", args, tree.starts[lhs], tree.ends[lhs], DISCARD)
+                extraArg = -1
+                updateRhs = -1
+                return exprStmt(call)
             }
             extraArg = rhs
             let call = indexCall(recv, "set", args, tree.starts[lhs], tree.ends[lhs], DISCARD)
@@ -1448,6 +1460,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // ----------------------------------------------------- expressions
 
     internal fun expr(node: Int, expect: Expect): Int {
+        if updateRhs >= 0 and updateRhs == node {
+            updateRhs = -1
+            let id = self.updateLambda(node, updateRhsText, expect)
+            if expect.kind == X_TY {
+                coerce(id, expect.ty)
+            }
+            return id
+        }
         let e = exprInner(node, expect)
         if expect.kind == X_TY {
             coerce(e, expect.ty)
@@ -1508,6 +1528,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return lambda(node, expect)
         }
         if k == Kind.INDEX_EXPR {
+            let ut = updateText
+            if ut != null and squeezed(tree.textOf(node)) == ut {
+                let e = alloc(E_LOCAL, body.locals[updateOld].ty, tree.starts[node], tree.ends[node])
+                e.a = updateOld
+                return body.exprs.count - 1
+            }
             return index(node, expect)
         }
         if k == Kind.TRY_EXPR {
