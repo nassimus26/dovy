@@ -37,6 +37,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: NumPy, for the typed `python.numpy` test
+        run: python -m pip install numpy
       - name: Python tests
         env:
           DOVY_PYTHON: python

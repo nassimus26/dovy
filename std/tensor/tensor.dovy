@@ -402,6 +402,43 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return Tensor(out, shape, rowMajor(shape), 0, kind)
     }
 
+    // Element `indices[i]` of each row `i` of a matrix, as a vector: the
+    // score of each example's class, for instance.
+    pub fun picked(indices: List<Int>): Tensor<T> {
+        if rank != 2 or indices.count != dims[0] {
+            fail("picked needs a matrix and one index per row; the shape is ${dims}")
+        }
+        var out: List<T> = []
+        out.reserve(indices.count)
+        for (i, j) in indices.indexed() {
+            out.add(at([i, j]))
+        }
+        return Tensor(out, [indices.count], [1], 0, kind)
+    }
+
+    // The gradient of `picked(indices)` for a matrix of `shape`: each
+    // element of this vector where it was picked, zeros elsewhere.
+    pub fun placedPicks(indices: List<Int>, shape: List<Int>): Tensor<T> {
+        let c = toList()
+        var out = repeated(kind.zero, product(shape))
+        for (i, j) in indices.indexed() {
+            out[i * shape[1] + j] = c[i]
+        }
+        return Tensor(out, shape, rowMajor(shape), 0, kind)
+    }
+
+    // This tensor, contiguous, with `value` added at `index`: the gradient
+    // of `at(index)` when called on zeros.
+    pub fun placedAt(index: List<Int>, value: T): Tensor<T> {
+        var out = toList()
+        var k = 0
+        for (axis, i) in index.indexed() {
+            k = k * dims[axis] + i
+        }
+        out[k] = out[k] + value
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
+
     // --- Element-wise ---
 
     // `f` applied to every element.
