@@ -268,6 +268,17 @@ pub class Checker(pub cx: Collected) {
                 unported[g] = "compile-time reflection outside a free function"
             }
         }
+        // An annotation's wrap block and the `lazy let`s before it are
+        // made generic in the target's types, and expanded for each
+        // function wrapped (wrap.rs).
+        var g = 0
+        while g < program.funcs.count {
+            let name = program.funcs[g].name
+            if name.startsWith("@") and not name.contains("\$") and not name.contains("<") {
+                reflective[g] = true
+            }
+            g += 1
+        }
     }
 
     // `comptime for`, `comptime if`, or a type parameter used as a value.
@@ -875,10 +886,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let l = addLocal("self", me, mutates, true)
             selfLocal = l
             body.params.add(l)
-        }
-        if def.name.startsWith("@") {
-            notPorted("a function an annotation's wrap block makes")
-            return null
         }
         if source.kind == SOURCE_FUN or source.kind == SOURCE_GENERATED {
             funBody(source.node)
@@ -1656,7 +1663,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return body.exprs.count - 1
         }
         if tk == Kind.DURATION {
-            return notPorted("a duration literal")
+            return duration(tree.textOf(tok), start, end)
         }
         return errorExpr(start, end)
     }
@@ -2672,6 +2679,53 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // ------------------------------------------- lists and indexing
 
     // A type of the prelude, by name, or -1.
+    // `250ms`: a `Duration`, in nanoseconds.
+    internal fun duration(text: String, start: Int, end: Int): Int {
+        var split = 0
+        while split < text.byteCount {
+            let b = text.__byte(split)
+            if (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) {
+                break
+            }
+            split += 1
+        }
+        let unit = text.drop(split)
+        let scale = if unit == "ns" then 1 else if unit == "us" then 1000 else if unit == "ms" then 1000000 else if unit == "s" then 1000000000 else if unit == "min" then 60000000000 else if unit == "h" then 3600000000000 else if unit == "d" then 86400000000000 else 0
+        let adt = preludeAdt("Duration")
+        if adt < 0 {
+            return errorExpr(start, end)
+        }
+        var value = 0
+        var fits = scale > 0 and split > 0
+        var i = 0
+        while fits and i < split {
+            let b = text.__byte(i)
+            i += 1
+            if b == 0x5F {
+                continue
+            }
+            if b < 0x30 or b > 0x39 or value > (9223372036854775807 - (b - 0x30)) / 10 {
+                fits = false
+            } else {
+                value = value * 10 + (b - 0x30)
+            }
+        }
+        if fits and value > 9223372036854775807 / scale {
+            fits = false
+        }
+        if not fits {
+            error(start, "this duration does not fit in 64-bit nanoseconds (about 292 years)")
+            return errorExpr(start, end)
+        }
+        let lit = alloc(E_LIT, INT, start, end)
+        lit.lit = Lit(L_INT, value * scale, "")
+        let litId = body.exprs.count - 1
+        let nw = alloc(E_NEW, adtType(adt), start, end)
+        nw.a = adt
+        nw.items = [litId]
+        return body.exprs.count - 1
+    }
+
     internal fun preludeAdt(name: String): Int {
         let found = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return -1
         return if found.kind == ITEM_ADT then found.id else -1
