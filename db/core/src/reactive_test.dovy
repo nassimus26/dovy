@@ -182,3 +182,31 @@ test "a live query read as a Seq stops when it is closed" {
     assert kinds.join(",").startsWith("snapshot 1,added")
     db.close()
 }
+
+internal fun nextAgg(a: LiveAggregate): List<AggGroup> {
+    let r = a.next() ?? fail("ended")
+    return match r {
+        Ok(v) -> v.0
+        Err(e) -> fail(e.message)
+    }
+}
+
+test "a live aggregate gives the count and sum of its rows again at each change" {
+    let db = liveDb("agg")
+    let t = liveTable(db, "orders", Storage.Rows)
+    let one = insertRow(db, t, 10, "a")
+    _ = insertRow(db, t, 1, "small")
+    let a = t.liveAggregate(db, AggQuery([], [AggSpec(AggKind.CountAll), AggSpec(AggKind.Sum, 0)]), [Range(0, low = Datum.I(5))]).must()
+    var g = nextAgg(a)
+    assert g[0].states[0].result(AggKind.CountAll) == Datum.I(1) and g[0].states[1].result(AggKind.Sum) == Datum.I(10)
+    _ = insertRow(db, t, 32, "b")
+    g = nextAgg(a)
+    assert g[0].states[0].result(AggKind.CountAll) == Datum.I(2) and g[0].states[1].result(AggKind.Sum) == Datum.I(42)
+    let x = db.begin()
+    _ = t.delete(x, one).must()
+    _ = x.commit().must()
+    g = nextAgg(a)
+    assert g[0].states[1].result(AggKind.Sum) == Datum.I(32)
+    a.close()
+    db.close()
+}

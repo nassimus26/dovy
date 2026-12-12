@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Gathering in compiled derivatives (chapter 27.8): `row`, `rows` (a row
+// read twice gets both adjoints) and `concatenated` along either axis, a
+// constant joined on and indices computed from an `Int` parameter, in
+// reverse mode against finite differences and in forward mode.
+
+import math.diff.{grad, vjp, jvp}
+import tensor.{Tensor, tensor, randn}
+
+@Differentiable
+fun picked(x: Tensor<f64>, w: Tensor<f64>): f64 {
+    let r = (x @ w).tanh()
+    return (r.row(1) * r.row(2)).sum().item()
+}
+
+@Differentiable
+fun embedded(table: Tensor<f64>, w: Tensor<f64>): f64 {
+    let e = table.rows([2, 0, 2, 3])
+    return ((e @ w).tanh() * 2.0).sum().item()
+}
+
+@Differentiable
+fun joined(a: Tensor<f64>, b: Tensor<f64>): f64 {
+    let rowsJoined = a.concatenated(b, 0)
+    let colsJoined = a.concatenated(b * 0.5, 1)
+    return (rowsJoined.exp().sum() + (colsJoined * colsJoined).sum()).item()
+}
+
+// A constant joined on, and indices the forward pass computes.
+@Differentiable
+fun padded(a: Tensor<f64>, k: Int): f64 {
+    let z = a.concatenated(tensor([1.0, 2.0, 3.0], [1, 3]), 0).rows([k, k - 1, k])
+    return (z * z).sum().item()
+}
+
+fun close(a: f64, b: f64): Bool = a - b < 0.00001 and b - a < 0.00001
+
+fun numeric(f: (Tensor<f64>) -> f64, x: Tensor<f64>): Tensor<f64> {
+    let h = 0.000001
+    var out: List<f64> = []
+    for i in 0..<x.count {
+        var up = x.toList()
+        var down = x.toList()
+        up[i] = up[i] + h
+        down[i] = down[i] - h
+        out.add((f(tensor(up, x.shape)) - f(tensor(down, x.shape))) / (2.0 * h))
+    }
+    return tensor(out, x.shape)
+}
+
+fun allClose(a: Tensor<f64>, b: Tensor<f64>): Bool {
+    let (l, r) = (a.toList(), b.toList())
+    for i in 0..<l.count {
+        if not close(l[i], r[i]) {
+            return false
+        }
+    }
+    return a.shape == b.shape
+}
+
+fun main() {
+    let x: Tensor<f64> = randn([4, 3], seed = 1)
+    let w: Tensor<f64> = randn([3, 3], seed = 2)
+    let (gx, gw) = grad(picked)(x, w)
+    print("row ${allClose(gx, numeric({ t -> picked(t, w) }, x))} ${allClose(gw, numeric({ t -> picked(x, t) }, w))}")
+    let table: Tensor<f64> = randn([5, 3], seed = 3)
+    let (gt, gw2) = grad(embedded)(table, w)
+    print("rows ${allClose(gt, numeric({ t -> embedded(t, w) }, table))} ${allClose(gw2, numeric({ t -> embedded(table, t) }, w))}")
+    let b: Tensor<f64> = randn([4, 3], seed = 4)
+    let (ga, gb) = grad(joined)(x, b)
+    print("concatenated ${allClose(ga, numeric({ t -> joined(t, b) }, x))} ${allClose(gb, numeric({ t -> joined(x, t) }, b))}")
+    let gp = grad(padded)(x, 4)
+    print("padded ${allClose(gp, numeric({ t -> padded(t, 4) }, x))}")
+    let dx: Tensor<f64> = randn([4, 3], seed = 5)
+    let dw: Tensor<f64> = randn([3, 3], seed = 6)
+    let (_, t1) = jvp(picked)(x, w, dx, dw)
+    let (_, t2) = jvp(joined)(x, b, dx, dx)
+    print("jvp ${close(t1, (gx * dx).sum().item() + (gw * dw).sum().item())} ${close(t2, (ga * dx).sum().item() + (gb * dx).sum().item())}")
+}

@@ -2,6 +2,19 @@
 
 Dovy talks to databases through the `sql` package and repositories that the compiler writes from your types. The same code runs on PostgreSQL, MySQL, SQLite, the in-memory database used by tests, and Dovy-DB, the database written in Dovy. Every complete program on this page is part of the compiler's test suite.
 
+## Choosing an approach
+
+| You need | Use | Checked at compile time |
+|---|---|---|
+| Create, read, update and delete records of a type | A `@Repository` trait extending `Crud<T, K>` | The type's mapping, derived method names |
+| Filters, sorting and paging built in code | `query()` with lambdas | Field names and types; the SQL is generated |
+| A query only SQL expresses well (window functions, CTEs, reports) | `@Query("...")` on a repository method, or `db.query(sql, params)` | Parameters against the method's parameters |
+| Several statements that succeed or fail together | `@Transactional` methods, or `db.transaction { }` | Propagation rules |
+| A database inside the program, or one you run as a server | Dovy-DB, embedded or over the PostgreSQL protocol | Its SQL and its key-value API |
+| Data that pushes its changes to the program | Dovy-DB's reactive API: watches and live queries | |
+
+All of them take parameters apart from the SQL text, so input never becomes SQL ([Security](17-security.md#threats-and-what-stops-them)).
+
 ## Connecting
 
 ```kotlin dovy preview
@@ -143,7 +156,305 @@ print(q.text())
 print((q.list()?).map { it.name })
 ```
 
+A complete program, with relations turned into `exists` clauses:
+
+```kotlin dovy
+import sql
+import sql.{Crud, Migration, Rel}
+
+value Address(street: String, city: String)
+
+@Table("customers")
+value Customer(
+    @Id id: Int,
+    name: String,
+    @Embedded address: Address,
+    vip: Bool,
+    credit: Int,
+    nickname: String? = null,
+    @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel(),
+)
+
+@Table("orders")
+value Order(@Id id: Int, customerId: Int, total: Int)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table customers (id integer primary key, name text, addressStreet text, addressCity text, vip boolean, credit integer, nickname text); create table orders (id integer primary key, customerId integer, total integer)")])?
+    let customers: any CustomerRepo = CustomerRepoImpl(db)
+    customers.insertAll([
+        Customer(1, "Ada", Address("1 Lovelace Way", "London"), true, 300, "countess"),
+        Customer(2, "Grace", Address("2 Hopper St", "Arlington"), false, 120),
+        Customer(3, "Alan", Address("3 Turing Rd", "London"), false, 80),
+        Customer(4, "Edsger", Address("4 Dijkstra Ln", "Austin"), true, 50, "50%_off"),
+    ])?
+    db.execute("insert into orders (id, customerId, total) values (1, 1, 10), (2, 1, 20), (3, 3, 5)")?
+
+    let city = "London"
+    let limit = 100
+    let q = customers.query()
+        .filter { it.address.city == city and it.credit > limit - 10 * 2 }
+        .orderBy { it.name }
+    print(q.text())
+    print((q.list()?).map { it.name })
+
+    // Several filters all hold; `or`, `not`, null checks and arithmetic.
+    let some = customers.query()
+        .filter { it.vip or it.credit * 2 >= 240 }
+        .filter { not (it.nickname == null) }
+        .orderByDescending { it.credit }
+    print(some.text())
+    print((some.list()?).map { it.name })
+
+    // String matching: the word is a pattern parameter, its `%` and `_`
+    // matched as themselves.
+    let word = "Hopper"
+    print((customers.query().filter { it.address.street.contains(word) }.list()?).map { it.name })
+    print((customers.query().filter { it.name.startsWith("A") }.orderBy { it.id }.list()?).map { it.name })
+    print((customers.query().filter { it.name.lower().endsWith("ce") }.list()?).map { it.name })
+
+    // `in` a list from outside, limits, the first row, counts.
+    let ids = [2, 3, 4]
+    let picked = customers.query().filter { ids.contains(it.id) }.orderBy { it.credit }
+    print((picked.limit(2).list()?).map { it.name })
+    print((picked.offset(1).limit(1).first()?)?.name ?? "none")
+    print("${picked.count()?} picked, any in Paris: ${customers.query().filter { it.address.city == "Paris" }.exists()?}")
+
+    // A relation inside the lambda is an `exists` over the related rows:
+    // customers with an order over the limit, and those whose orders all
+    // stay under it (no orders at all included).
+    let small = 15
+    let big = customers.query().filter { it.orders.value.any { o -> o.total > small } }
+    print(big.text())
+    print((big.list()?).map { it.name })
+    let modest = customers.query().filter { it.orders.value.all { o -> o.total <= small } and it.credit > 60 }.orderBy { it.id }
+    print((modest.list()?).map { it.name })
+
+    // Relations named by `load` are read for every row at once.
+    let withOrders = customers.query().filter { it.address.city == city }.orderBy { it.id }.load("orders").list()?
+    for c in withOrders {
+        print("${c.name}: ${c.orders.value.map { it.total }}")
+    }
+    return Ok(())
+}
+```
+
+```text
+select id, name, addressStreet, addressCity, vip, credit, nickname from customers where (((customers.addressCity = ?) and (customers.credit > ?))) order by customers.name
+[Ada]
+select id, name, addressStreet, addressCity, vip, credit, nickname from customers where ((customers.vip or ((customers.credit * ?) >= ?))) and (not (customers.nickname is null)) order by customers.credit desc
+[Ada, Edsger]
+[Grace]
+[Ada, Alan]
+[Grace]
+[Edsger, Alan]
+Alan
+3 picked, any in Paris: false
+select id, name, addressStreet, addressCity, vip, credit, nickname from customers where (exists (select 1 from orders where orders.customerId = customers.id and ((orders.total > ?))))
+[Ada]
+[Grace, Alan]
+Ada: [10, 20]
+Alan: [5]
+```
+
 Relations are declared on fields: `@HasMany(by = "customerId") orders: Rel<List<Order>>`, `@HasOne`, `@BelongsTo`, `@ManyToMany` and `@Embedded`. Which relations a query loads is tracked by the type checker, so reading a relation that was not loaded is a compile error.
+
+## Paging and streaming
+
+`Paging(page, size)` reads one page; a derived query can return a `Slice` (a page and whether there is a next one) or a `PageOf` (with the total count, which costs a `count` query). A `Sort` is checked against the row type when it runs, so a client-supplied sort field that does not exist is an error, not SQL. For large results, a `RowStream` reads rows in batches instead of holding them all:
+
+```kotlin dovy
+import sql
+import sql.{Migration, Page, Paging, Slice, PageOf, Sort, RowStream}
+
+@Table("products")
+value Product(@Id id: Int, name: String, price: Int, active: Bool)
+
+value Named(id: Int, name: String)
+
+@Repository
+trait ProductRepo : Paging<Product, Int> {
+    fun findByActiveTrue(page: Page): Result<Slice<Product>>
+
+    fun findByPriceGreaterThan(price: Int, page: Page, sort: Sort): Result<PageOf<Product>>
+
+    fun findByNameStartingWith(prefix: String, sort: Sort): Result<List<Product>>
+
+    fun streamByActiveTrueOrderByPriceDesc(): RowStream<Product>
+
+    fun streamAllOrderById(): RowStream<Named>
+
+    @Query("select id, name, price, active from products where price < ? order by id")
+    fun cheap(limit: Int): RowStream<Product>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table products (id integer primary key, name text, price integer, active boolean)")])?
+    let repo: any ProductRepo = ProductRepoImpl(db)
+    for i in 1..<8 {
+        repo.insert(Product(i, "item$i", i * 10 % 45, i % 3 != 0))?
+    }
+    let p0 = repo.page(Page(0, 3))?
+    print("${p0.items.map { it.id }} of ${p0.total}, ${p0.pages} pages, more: ${p0.hasNext}")
+    let p2 = repo.page(Page(2, 3))?
+    print("${p2.items.map { it.id }} more: ${p2.hasNext}")
+    let s = repo.pageSorted(Page.first(4), Sort.by("price").desc().thenBy("id"))?
+    print(s.items.map { "${it.id}:${it.price}" })
+    print((repo.allSorted(Sort.by("name").desc())?).map { it.name })
+    print(repo.allSorted(Sort.by("colour")))
+    var slice = repo.findByActiveTrue(Page(0, 2))?
+    while true {
+        print("slice ${slice.page.number}: ${slice.items.map { it.id }}")
+        if not slice.hasNext {
+            break
+        }
+        slice = repo.findByActiveTrue(slice.page.next)?
+    }
+    let big = repo.findByPriceGreaterThan(15, Page(0, 2), Sort.by("price"))?
+    print("${big.items.map { it.price }} of ${big.total}")
+    print((repo.findByNameStartingWith("item", Sort.by("price").desc())?).map { it.id })
+    let st = repo.streamByActiveTrueOrderByPriceDesc()
+    while true {
+        let x = st.next()?
+        if x == null {
+            break
+        }
+        let p: Product = x
+        print("stream ${p.id} ${p.price}")
+    }
+    print((repo.streamAllOrderById().collect()?).map { it.name })
+    print((repo.cheap(25).collect()?).count)
+    return Ok(())
+}
+```
+
+```text
+[1, 2, 3] of 7, 3 pages, more: true
+[7] more: false
+[4:40, 3:30, 7:25, 2:20]
+[item7, item6, item5, item4, item3, item2, item1]
+Err(`Product` has no field `colour` to sort by)
+slice 0: [1, 2]
+slice 1: [4, 5]
+slice 2: [7]
+[20, 25] of 4
+[4, 3, 7, 2, 6, 1, 5]
+stream 4 40
+stream 7 25
+stream 2 20
+stream 1 10
+stream 5 5
+[item1, item2, item3, item4, item5, item6, item7]
+4
+```
+
+## Relations and optimistic locking
+
+`Rel<T>` fields are loaded in batches (one query per relation, never one per row) by `@Load` paths on a repository method or by `load(x, path)`, and `@Loaded` on a parameter says which relations a function needs, checked at compile time. A `@Version` field makes `update` refuse a row that someone else changed since it was read:
+
+```kotlin dovy
+import sql
+import sql.{Crud, Migration, Rel}
+
+@Table("customers")
+value Customer(
+    @Id(generated = true) id: Int,
+    name: String,
+    @HasMany(by = "customerId") orders: Rel<List<Order>> = Rel(),
+    @HasOne(by = "customerId") profile: Rel<Profile?> = Rel(),
+)
+
+@Table("profiles")
+value Profile(@Id id: Int, customerId: Int, bio: String)
+
+@Table("orders")
+value Order(
+    @Id id: Int,
+    customerId: Int,
+    total: Int,
+    @Version version: Int = 0,
+    @BelongsTo(by = "customerId") customer: Rel<Customer> = Rel(),
+    @HasMany(by = "orderId") lines: Rel<List<OrderLine>> = Rel(),
+)
+
+@Table("lines")
+value OrderLine(@Id id: Int, orderId: Int, item: String)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+    @Load("orders.lines", "profile")
+    fun getWithOrdersById(id: Int): Result<Customer>
+
+    @Load("orders")
+    fun findByNameStartingWith(prefix: String): Result<List<Customer>>
+}
+
+@Repository
+trait OrderRepo : Crud<Order, Int> {
+    @Load("customer")
+    fun findByTotalGreaterThan(total: Int): Result<List<Order>>
+}
+
+fun invoiceTotal(@Loaded("orders") c: Customer): Int {
+    var sum = 0
+    for o in c.orders {
+        sum += o.total
+    }
+    return sum
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table customers (id integer primary key, name text not null); create table profiles (id integer primary key, customerId integer, bio text); create table orders (id integer primary key, customerId integer, total integer, version integer); create table lines (id integer primary key, orderId integer, item text)")])?
+    let customers: any CustomerRepo = CustomerRepoImpl(db)
+    let orders: any OrderRepo = OrderRepoImpl(db)
+    let ada = customers.insert(Customer(0, "Ada"))?
+    let bob = customers.insert(Customer(0, "Bob"))?
+    orders.insertAll([Order(1, ada.id, 30), Order(2, ada.id, 12), Order(3, bob.id, 7)])?
+    db.execute("insert into lines (orderId, item) values (1, 'pen'), (1, 'ink'), (3, 'cup')")?
+    db.execute("insert into profiles (customerId, bio) values (1, 'mathematician')")?
+    let c = customers.getWithOrdersById(ada.id)?
+    print("${c.name}: ${c.orders.count} orders, total ${invoiceTotal(c)}, profile ${c.profile?.bio}")
+    for o in c.orders {
+        print("  order ${o.id}: ${o.lines.map { it.item }}")
+    }
+    for x in customers.findByNameStartingWith("B")? {
+        print("${x.name} ${x.orders.map { it.total }} ${x.profile.isLoaded}")
+    }
+    for o in orders.findByTotalGreaterThan(10)? {
+        print("order ${o.id} of ${o.customer.name}")
+    }
+    let plain = customers.get(bob.id)?
+    print(plain.orders.isLoaded)
+    let loaded = customers.load(plain, "orders.lines")?
+    print((loaded.orders)[0].lines.value.map { it.item })
+    print(customers.load(plain, "friends"))
+    let o1 = orders.get(1)?
+    orders.update(o1)?
+    print((orders.get(1)?).version)
+    print(orders.update(o1))
+    return Ok(())
+}
+```
+
+```text
+Ada: 2 orders, total 42, profile mathematician
+  order 1: [pen, ink]
+  order 2: []
+Bob [7] false
+order 1 of Ada
+order 2 of Ada
+false
+[cup]
+Err(`Customer` has no relation `friends`)
+1
+Err(the row of `orders` with the key 1 was changed since it was read)
+```
 
 ## Transactions
 
@@ -253,7 +564,123 @@ In a program, `db.apply(migrations)` applies them at startup.
 
 Dovy-DB is a database written in Dovy. One core holds the data models as modules compiled in only when used: relational tables (row and columnar), documents and key-value, vectors, geospatial, graphs and time series, all under one transaction model with serializable isolation. It runs embedded in a program or as a server that speaks the PostgreSQL protocol, so `psql` and every PostgreSQL driver can use it. It has hot and incremental backups with point-in-time recovery, encryption per database, table or field, and Raft-replicated ranges across a cluster.
 
-Its own documentation is in [db/docs](../db/docs/README.md): getting started, data models, transactions, storage format, replication, clusters and operations.
+### Embedded, with SQL, live queries and keys
+
+A program embeds Dovy-DB by adding its packages as dependencies (here from a checkout of the repository; a project elsewhere names the repository):
+
+```toml
+[dependencies]
+dovydb = { path = "db/core" }
+dovydb_sql = { path = "db/sql" }
+```
+
+The program below opens a database, runs SQL with parameters, keeps a query **live** while another session changes the table, and uses the key-value layer directly:
+
+```kotlin dovy preview
+import dovydb.*
+import dovydb_sql.*
+import fs
+
+fun show(d: Datum): String = match d {
+    Datum.I(x) -> "$x"
+    Datum.S(s) -> s
+    else -> "?"
+}
+
+fun main(): Result<Unit> {
+    let dir = "data-${__wallNanos()}"
+    _ = fs.createDir(dir)
+    let db = Database.open(dir)?
+    let s = Session(db)
+    s.execute("create table jobs (id integer, state text, prio integer)")?
+    s.execute("insert into jobs values (1, 'ready', 5), (2, 'done', 9), (3, 'ready', 2)")?
+
+    // Parameters are sent apart from the SQL text.
+    let rs = s.execute("select id, prio from jobs where state = \$1", [Datum.S("ready")])?
+    for row in rs.rows {
+        print(row.map { show(it) }.join(" "))
+    }
+
+    // A live query: the matching rows now, then each change of the result.
+    let live = s.live("select id, state from jobs where state = 'ready' and prio >= 5")?
+    let worker = Session(db)
+    worker.execute("insert into jobs values (4, 'ready', 8)")?
+    worker.execute("update jobs set prio = 6 where id = 3")?
+    worker.execute("update jobs set state = 'done' where id = 1")?
+    worker.execute("insert into jobs values (5, 'ready', 1)")?
+    var seen = 0
+    while seen < 4 {
+        let e = (live.next() ?? break)?
+        seen += 1
+        match e {
+            LiveEvent.Snapshot(rows, _) -> print("now: ${rows.map { show(it.values[0]) }}")
+            LiveEvent.Added(row, _) -> print("added ${show(row.values[0])}")
+            LiveEvent.Changed(row, _) -> print("changed ${show(row.values[0])}")
+            LiveEvent.Removed(id, _) -> print("removed row $id")
+        }
+    }
+    live.close()
+
+    // Without SQL: a transactional, ordered key-value store.
+    let stored: Result<Int, DbError> = db.transact<Int> { t ->
+        t.put("user/42".bytes(), "Ada".bytes())?
+        t.put("user/43".bytes(), "Bob".bytes())?
+        Ok(2)
+    }
+    print("stored ${stored?}")
+    let t = db.begin()
+    for (key, value) in t.scan("user/".bytes(), "user0".bytes())? {
+        print("${key.decodeUtf8() ?? ""} = ${value.decodeUtf8() ?? ""}")
+    }
+    _ = t.commit()?
+    db.close()
+    return Ok(Unit)
+}
+```
+
+```text
+1 5
+3 2
+now: [1]
+added 4
+added 3
+removed row 1
+stored 2
+user/42 = Ada
+user/43 = Bob
+```
+
+The live query first gave the rows that matched (`now: [1]`), then one event per change of its result: job 4 was inserted ready with priority 8, job 3 entered the result when its priority rose to 6, and job 1 left it when it was done. Job 5 never matched, so it gave nothing. `db.transact { }` runs its body again when the commit is refused by a conflict, so the body must have no other effects.
+
+### The reactive API
+
+A program does not poll a table to find new rows: it asks for the changes, or for a query to be kept up to date, and gets each commit's effect as it commits. Everything is read by pulling, with `next()` or as a `Seq` (`events()`), so a reader that does not ask is not sent anything, a slow reader never slows the database's commits, and one that falls behind is caught up from the log without missing or repeating a commit.
+
+| Level | Call | Gives |
+|---|---|---|
+| Commits | `db.changes(since)` | Every commit: its token, wall time and writes |
+| Keys | `db.watchKeys(low, high, since)` | The commits that write keys in `[low, high)`, with only those writes |
+| Rows | `table.watch(db, since)` | `RowChange(commit, id, row)` for each row inserted, updated or deleted (`row` is null for a delete) |
+| Live query | `table.live(db, select, ranges)` | The result now (`Snapshot`), then `Added`, `Changed` and `Removed` for each change of it |
+| Live SQL | `session.live("select ... where ...")` | A live query from SQL, with its column names |
+
+Every watch takes a commit token, so a reader that stops (a cache that restarts, a search indexer that crashed) goes on later from the last token it handled. As a `Seq`, the events combine with the stream stages (`map`, `filter`, `batch`, `debounce`, `throttle`), for example to update a search index in batches of 100 or at most once a second. A live SQL query reads one table with a conjunction of `=`, `<=`, `>=`, `between` and `in`; joins, aggregates and `order by ... limit` are not live yet.
+
+Uses: caches that invalidate themselves, dashboards and user interfaces that update as data changes, notifications, search indexes, and event pipelines that must not lose a change.
+
+### Its own documentation
+
+[db/docs](../db/docs/README.md) covers getting started, data models, transactions and isolation, the [reactive API](../db/docs/reactive.md), the storage format and why it was chosen, replication, clusters, backups, security and operations.
+
+## Pitfalls
+
+- **One query per row (N+1).** Reading orders and then each order's customer in a loop is one query per order. Load relations with `@Load` or `load(x, path)`, which batch them.
+- **Long transactions.** A transaction holds locks or a snapshot until it ends; do the slow work (calls to other services) before or after it, never inside.
+- **Retries with side effects.** `transact { }` and serialization retries run the body again: send e-mails and publish events after the commit, or from the change feed.
+- **Building SQL from input.** Never concatenate input into SQL; use parameters, typed queries, or a `Sort` checked against the type.
+- **Unbounded reads.** `all()` on a large table loads it all; page, or stream with `RowStream`.
+- **Pools and fibers.** A `Database` holds a pool of connections shared by every fiber; a fiber holding a transaction holds a connection, so thousands of fibers in transactions need a pool sized for it, or a bounded `parMap`.
+- **Tests against the real dialect.** `sql.memory()` is fast and covers most of SQL; run the driver tests against the database you deploy for dialect-specific queries.
 
 ---
 

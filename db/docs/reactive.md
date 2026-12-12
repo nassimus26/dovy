@@ -13,8 +13,14 @@ Everything here is read by pulling. Each kind of watch has a `next()` that waits
 | Rows | `table.watch(db, since)` | `RowChange(commit, id, row)` for each row a commit inserts, updates or deletes (`row` is null for a delete), with sealed columns opened |
 | Live query | `table.live(db, select, ranges)` | the query's result now, then each change of it |
 | Live SQL | `session.live("select ... where ...")` | a live query from SQL, with its column names |
+| Live aggregate | `table.liveAggregate(db, query, ranges)` | the groups of `count`, `sum`, `min` and `max` over a live query's rows, again at each change, with the commit token |
+| Live documents | `collection.live(db, filter)` | `DocEvent.Snapshot`, then `Added`, `Changed` and `Removed` documents matching a document filter, sealed fields opened |
 
 A watch starts now unless it is given a commit token (`since`). It gives the commits after that token, starting with those the log still holds, so a reader that stops can go on later from the last token it handled (`watch.token`). A token older than the log fails with SQLSTATE 55000, as for the change feed.
+
+## LISTEN and NOTIFY
+
+Over the PostgreSQL wire protocol, `LISTEN channel`, `UNLISTEN channel` (or `*`) and `NOTIFY channel, 'payload'` work as in PostgreSQL in the simple query protocol: a notification sent inside a transaction block is sent when it commits and dropped when it rolls back, and a listening connection receives it (a `NotificationResponse`) between transactions, before its next ready message. Channel names are lowercased unless quoted.
 
 ## Live queries
 
@@ -47,6 +53,6 @@ Every watch reads the change feed. A row watch keeps the writes under the table'
 ## Not yet
 
 - Live queries over a cluster: each range has its own feed, and one token for the whole cluster comes with cluster-wide change feeds.
-- Live queries with joins, aggregates (a live `count` or `sum` kept by folding the events) and `order by ... limit` (a live top-n).
-- Watches of documents (`collection.watch(filter)`) and of the other models.
-- The PostgreSQL wire protocol's `LISTEN` and `NOTIFY`, and live queries over the wire.
+- Live queries with joins and `order by ... limit` (a live top-n); live aggregates from SQL, and folded by change rather than again over the result.
+- Watches of the other models (vectors, geospatial, graphs, time series).
+- Live queries over the wire protocol, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).

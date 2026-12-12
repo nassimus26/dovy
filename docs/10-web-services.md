@@ -2,6 +2,20 @@
 
 The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, OpenAPI, gRPC and GraphQL. Requests are served on fibers, so a handler is plain sequential code that may wait on a database or another service without blocking anything. Every program on this page is part of the compiler's test suite.
 
+## Choosing the pieces
+
+| You are building | Use |
+|---|---|
+| A small service or a few endpoints | A `Router` with handlers |
+| A JSON API with validation, typed parameters and OpenAPI | `@Controller` classes |
+| Partial updates of resources | `@Patch` routes taking `Partial<T>`: JSON Merge Patch or JSON Patch |
+| Calls to another HTTP service | A typed client trait, or `http.get`/`http.post` with a pooled `Client` |
+| Pushing events to browsers | Server-sent events (one way) or WebSockets (both ways) |
+| Services talking to services with a schema | gRPC from `.proto` files |
+| A flexible API for front ends | GraphQL from a `@GraphQL` class |
+
+Every handler runs on its own fiber, so it is written as straight-line code: a database call or a call to another service parks the fiber, not a thread. A failure in a handler answers 500 and the server goes on.
+
 ## Routers and the server
 
 A `Router` maps methods and paths to handlers. `{id}` captures a segment and `{path...}` the rest of the path. `Server(...).bind()` opens the port and `serve` handles connections on fibers.
@@ -231,6 +245,257 @@ Err(busy)
 
 For one-off calls, `http.get`, `http.postText` and `http.send` return a `Response`, and the client keeps connections in a pool.
 
+## PATCH: partial updates
+
+A PATCH request changes some fields of a resource and leaves the others. Dovy supports both standard formats: **JSON Merge Patch** (RFC 7396, `application/merge-patch+json`: the fields given replace the old ones, `null` removes) and **JSON Patch** (RFC 6902, `application/json-patch+json`: a list of `add`, `remove`, `replace`, `move`, `copy` and `test` operations). A `@Patch` route takes a `Partial<T>` body, which accepts either and applies it to a value of type `T`; the result is validated against `T`'s constraints before it is saved, and OpenAPI describes both formats.
+
+```kotlin dovy
+import json
+import json.{JsonValue, Partial}
+
+value Todo(pub id: Int, @Length(1..80) pub title: String, pub done: Bool = false, pub tags: List<String> = [], pub note: String? = null)
+
+fun doc(text: String): JsonValue = json.parse(text).ok() ?? JsonValue.Null
+
+fun merged(target: String, patch: String): String = json.mergePatch(doc(target), doc(patch)).show()
+
+fun patched(target: String, ops: String): String = match json.jsonPatch(doc(target), doc(ops)) {
+    Ok(v) -> v.show()
+    Err(e) -> "error: ${e.message}"
+}
+
+fun main() {
+    // RFC 7396, appendix A.
+    print(merged("{\"a\":\"b\"}", "{\"a\":\"c\"}"))
+    print(merged("{\"a\":\"b\"}", "{\"b\":\"c\"}"))
+    print(merged("{\"a\":\"b\"}", "{\"a\":null}"))
+    print(merged("{\"a\":\"b\",\"b\":\"c\"}", "{\"a\":null}"))
+    print(merged("{\"a\":[\"b\"]}", "{\"a\":\"c\"}"))
+    print(merged("{\"a\":{\"b\":\"c\"}}", "{\"a\":{\"b\":\"d\",\"c\":null}}"))
+    print(merged("{\"a\":[{\"b\":\"c\"}]}", "{\"a\":[1]}"))
+    print(merged("[\"a\",\"b\"]", "[\"c\",\"d\"]"))
+    print(merged("{\"e\":null}", "{\"a\":1}"))
+    print(merged("{}", "{\"a\":{\"bb\":{\"ccc\":null}}}"))
+
+    // RFC 6902, appendix A.
+    print(patched("{\"foo\":\"bar\"}", "[{\"op\":\"add\",\"path\":\"/baz\",\"value\":\"qux\"}]"))
+    print(patched("{\"foo\":[\"bar\",\"baz\"]}", "[{\"op\":\"add\",\"path\":\"/foo/1\",\"value\":\"qux\"}]"))
+    print(patched("{\"baz\":\"qux\",\"foo\":\"bar\"}", "[{\"op\":\"remove\",\"path\":\"/baz\"}]"))
+    print(patched("{\"foo\":[\"bar\",\"qux\",\"baz\"]}", "[{\"op\":\"remove\",\"path\":\"/foo/1\"}]"))
+    print(patched("{\"baz\":\"qux\",\"foo\":\"bar\"}", "[{\"op\":\"replace\",\"path\":\"/baz\",\"value\":\"boo\"}]"))
+    print(patched("{\"foo\":{\"bar\":\"baz\",\"waldo\":\"fred\"},\"qux\":{\"corge\":\"grault\"}}", "[{\"op\":\"move\",\"from\":\"/foo/waldo\",\"path\":\"/qux/thud\"}]"))
+    print(patched("{\"foo\":[\"all\",\"grass\",\"cows\",\"eat\"]}", "[{\"op\":\"move\",\"from\":\"/foo/1\",\"path\":\"/foo/3\"}]"))
+    print(patched("{\"baz\":\"qux\",\"foo\":[\"a\",2,\"c\"]}", "[{\"op\":\"test\",\"path\":\"/baz\",\"value\":\"qux\"},{\"op\":\"test\",\"path\":\"/foo/1\",\"value\":2}]"))
+    print(patched("{\"baz\":\"qux\"}", "[{\"op\":\"test\",\"path\":\"/baz\",\"value\":\"bar\"}]"))
+    print(patched("{\"foo\":\"bar\"}", "[{\"op\":\"add\",\"path\":\"/child\",\"value\":{\"grandchild\":{}}}]"))
+    print(patched("{\"foo\":\"bar\"}", "[{\"op\":\"add\",\"path\":\"/baz/bat\",\"value\":\"qux\"}]"))
+    print(patched("{\"foo\":[\"bar\"]}", "[{\"op\":\"add\",\"path\":\"/foo/-\",\"value\":[\"abc\",\"def\"]}]"))
+    print(patched("{\"/\":9,\"~1\":10}", "[{\"op\":\"test\",\"path\":\"/~01\",\"value\":10},{\"op\":\"copy\",\"from\":\"/~1\",\"path\":\"/c\"}]"))
+    print(patched("{\"foo\":1}", "[{\"op\":\"replace\",\"path\":\"/foo\",\"value\":2},{\"op\":\"remove\",\"path\":\"/nope\"}]"))
+    print(patched("{\"foo\":[1]}", "[{\"op\":\"add\",\"path\":\"/foo/01\",\"value\":2}]"))
+
+    // Partial<T>: only the fields sent change; the result is checked.
+    let todo = Todo(7, "write the docs", tags = ["docs"])
+    let p = json.decode<Partial<Todo>>("{\"done\":true,\"note\":\"by Friday\"}").ok() ?? fail("decode")
+    print(p.fields())
+    print(json.encode(json.applyPatch(todo, p).ok() ?? fail("apply")))
+    let ops = json.decode<Partial<Todo>>("[{\"op\":\"add\",\"path\":\"/tags/-\",\"value\":\"urgent\"},{\"op\":\"remove\",\"path\":\"/note\"}]").ok() ?? fail("decode")
+    print("${ops.isJsonPatch} ${ops.fields()}")
+    print(json.encode(json.applyPatch(Todo(7, "write the docs", tags = ["docs"], note = "x"), ops).ok() ?? fail("apply")))
+    let empty = json.decode<Partial<Todo>>("{\"title\":\"\"}").ok() ?? fail("decode")
+    match json.applyPatch(todo, empty) {
+        Ok(_) -> print("accepted")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    let wrong = json.decode<Partial<Todo>>("{\"done\":\"yes\"}").ok() ?? fail("decode")
+    match json.applyPatch(todo, wrong) {
+        Ok(_) -> print("accepted")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    let cleared = Partial<Todo>.merge([json.JsonMember("note", JsonValue.Null)])
+    print(json.encode(json.applyPatch(Todo(7, "write the docs", note = "gone"), cleared).ok() ?? fail("apply")))
+}
+```
+
+```text
+{"a":"c"}
+{"a":"b","b":"c"}
+{}
+{"b":"c"}
+{"a":"c"}
+{"a":{"b":"d"}}
+{"a":[1]}
+["c","d"]
+{"e":null,"a":1}
+{"a":{"bb":{}}}
+{"foo":"bar","baz":"qux"}
+{"foo":["bar","qux","baz"]}
+{"foo":"bar"}
+{"foo":["bar","baz"]}
+{"baz":"boo","foo":"bar"}
+{"foo":{"bar":"baz"},"qux":{"corge":"grault","thud":"fred"}}
+{"foo":["all","cows","eat","grass"]}
+{"baz":"qux","foo":["a",2,"c"]}
+error: operation 0: the test of `/baz` failed
+{"foo":"bar","child":{"grandchild":{}}}
+error: operation 0: `/baz` does not exist
+{"foo":["bar",["abc","def"]]}
+{"/":9,"~1":10,"c":9}
+error: operation 1: `/nope` does not exist
+error: operation 0: `/foo/01` is not an index of the array
+[done, note]
+{"id":7,"title":"write the docs","done":true,"tags":["docs"],"note":"by Friday"}
+true [tags, note]
+{"id":7,"title":"write the docs","done":false,"tags":["docs","urgent"],"note":null}
+refused: $.title: length must be at least 1
+refused: $.done: expected a boolean, found a string
+{"id":7,"title":"write the docs","done":false,"tags":[],"note":null}
+```
+
+The same patches through a controller and a repository row:
+
+```kotlin dovy
+import http.{Request, Response, Headers}
+import json
+import json.{Partial}
+import sql
+import sql.{Crud, Migration}
+import web
+import web.{HttpStatus}
+
+@Table("todos")
+value Todo(@Id pub id: Int, @Length(1..40) pub title: String, pub done: Bool = false, pub note: String? = null)
+
+@Repository
+trait TodoRepo : Crud<Todo, Int> {
+}
+
+shared class Todos {
+    var current = Todo(1, "write the docs", note = "draft")
+
+    pub fun todo(): Todo = current
+
+    // Apply `changes` to the todo `id` under the lock: the new todo, null
+    // when there is none, or why the patch was refused.
+    pub fun patch(id: Int, changes: Partial<Todo>): Result<Todo?, HttpStatus> {
+        if id != current.id {
+            return Ok(null)
+        }
+        current = match json.applyPatch(current, changes) {
+            Ok(t) -> t
+            Err(e) -> return Err(HttpStatus(422, e.message))
+        }
+        return Ok(current)
+    }
+}
+
+@Controller("/todos")
+shared class TodoApi(todos: Todos) {
+    @Patch("/{id}")
+    fun edit(id: Int, @Body changes: Partial<Todo>): Result<Todo?, HttpStatus> = todos.patch(id, changes)
+}
+
+fun show(r: Response) {
+    print("${r.status} ${r.bodyText().ok() ?? ""}")
+}
+
+fun main(): Result<Unit> {
+    let todos = Todos()
+    let api = TodoApi(todos)
+    let router = api.router()
+    let merge = Headers().with("content-type", "application/merge-patch+json")
+    let ops = Headers().with("content-type", "application/json-patch+json")
+    show(router.handle(Request("PATCH", "/todos/1", headers = merge, body = "{\"done\":true,\"note\":null}".bytes())))
+    show(router.handle(Request("PATCH", "/todos/1", headers = ops, body = "[{\"op\":\"test\",\"path\":\"/done\",\"value\":true},{\"op\":\"replace\",\"path\":\"/title\",\"value\":\"ship it\"}]".bytes())))
+    // Refused: a constraint, a failed test, a missing row; nothing changes.
+    show(router.handle(Request("PATCH", "/todos/1", headers = merge, body = "{\"title\":\"\"}".bytes())))
+    show(router.handle(Request("PATCH", "/todos/1", headers = ops, body = "[{\"op\":\"test\",\"path\":\"/done\",\"value\":false}]".bytes())))
+    show(router.handle(Request("PATCH", "/todos/9", headers = merge, body = "{\"done\":true}".bytes())))
+    print(todos.todo().title)
+    // OpenAPI: both patch media types.
+    let doc = json.parse(api.openApi().text()).ok()
+    let content = doc?.get("paths")?.get("/todos/{id}")?.get("patch")?.get("requestBody")?.get("content")
+    match content ?? json.JsonValue.Null {
+        json.JsonValue.Object(members) -> print(members.map { it.key })
+        else -> print("no body")
+    }
+    print(doc?.get("components")?.get("schemas")?.get("JsonPatchOperation") != null)
+
+    // A repository row: read, patched, checked, updated; the key stays.
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table todos (id integer primary key, title text, done integer, note text)")])?
+    let repo: any TodoRepo = TodoRepoImpl(db)
+    repo.insert(Todo(1, "write the docs", note = "draft"))?
+    let p = json.decode<Partial<Todo>>("{\"done\":true,\"note\":null}").ok() ?? fail("decode")
+    let patched = sql.patch(repo, 1, p)?
+    print("${patched.done} ${patched.note ?? "none"} ${(repo.get(1)?).done}")
+    let rekey = json.decode<Partial<Todo>>("{\"id\":2}").ok() ?? fail("decode")
+    match sql.patch(repo, 1, rekey) {
+        Ok(_) -> print("accepted")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    match sql.patch(repo, 9, p) {
+        Ok(_) -> print("accepted")
+        Err(e) -> print("refused: ${e.message}")
+    }
+    return Ok(())
+}
+```
+
+```text
+200 {"id":1,"title":"write the docs","done":true,"note":null}
+200 {"id":1,"title":"ship it","done":true,"note":null}
+422 $.title: length must be at least 1
+422 operation 0: the test of `/done` failed
+404 not found
+ship it
+[application/merge-patch+json, application/json-patch+json, application/json]
+true
+true none true
+refused: $.id: the key of a row cannot be patched
+refused: no row
+```
+
+## Timeouts and failures
+
+A client call's `timeout` covers the whole exchange, so a slow server ends the call with a `TimedOut` error instead of a hung fiber:
+
+```kotlin dovy
+import http.{Server, Router, Response, HttpError, HttpErrorKind}
+import http
+
+fun main(): Result<Unit, HttpError> {
+    let router = Router()
+        .get("/fast") { req -> Response.text("fast") }
+        .get("/slow") { req ->
+            sleep(400ms)
+            Response.text("slow")
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let port = server.port
+    let serving = async { server.serve(router, connections = 3) }
+    let base = "http://127.0.0.1:$port"
+    let fast = http.get("$base/fast", timeout = 2s)?
+    print("${fast.status} ${fast.bodyText()?}")
+    match http.get("$base/slow", timeout = 50ms) {
+        Ok(r) -> print("unexpected ${r.status}")
+        Err(e) -> print("slow: ${e.kind == HttpErrorKind.TimedOut}")
+    }
+    let late = http.get("$base/slow")?
+    print("${late.status} ${late.bodyText()?}")
+    (await serving)?
+    return Ok(Unit)
+}
+```
+
+```text
+200 fast
+slow: true
+200 slow
+```
+
+On the server side, wrap a handler's slow parts in `timeout(d) { }`, and use the `resilience` package (`retry`, `Breaker`, `Bulkhead`) around calls to other services ([Application services](11-application-services.md#resilience)).
+
 ## Server-sent events and WebSockets
 
 `.events(path)` streams server-sent events, and `EventSource` reads them.
@@ -303,7 +568,92 @@ server.serve(shop.shopRouter(Shop()))
 let client = shop.ShopClient("http://127.0.0.1:8080", timeout = 5s)
 ```
 
-Unary calls, server streams, client streams and both-way streams are supported, with status codes and deadlines.
+Unary calls, server streams, client streams and both-way streams are supported, with status codes and deadlines. A complete unary service, served and called over HTTP/2:
+
+```kotlin dovy
+import grpc
+import http
+import http.{Server, HttpError}
+import proto "proto_messages.proto" as shop
+
+shared class Shop() : shop.Shop {
+    fun place(request: shop.Order): Result<shop.Order> {
+        if request.lines.isEmpty {
+            return Err(grpc.GrpcStatus(grpc.INVALID_ARGUMENT, "an order needs lines — at least one"))
+        }
+        return Ok(shop.Order(id = "placed-${request.lines.count}", status = shop.OrderStatus.Placed, lines = request.lines))
+    }
+
+    fun watch(request: shop.Customer): Result<List<shop.Order>> =
+        Ok([shop.Order(id = "${request.name}-1"), shop.Order(id = "${request.name}-2", status = shop.OrderStatus.Shipped)])
+
+    fun collect(requests: List<shop.OrderLine>): Result<shop.Order> =
+        Ok(shop.Order(id = "collected", lines = requests))
+
+    fun echo(requests: List<shop.Test1>): Result<List<shop.Test1>> {
+        var out = List<shop.Test1>()
+        for r in requests {
+            out.add(shop.Test1(a = r.a * 10))
+        }
+        return Ok(out)
+    }
+}
+
+fun main(): Result<Unit, HttpError> {
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(shop.shopRouter(Shop()), connections = 4) }
+    let pooled = shop.ShopClient("http://127.0.0.1:${server.port}", timeout = 5s)
+    let client: any shop.Shop = pooled
+    match client.place(shop.Order(lines = [shop.OrderLine("tea", 2)])) {
+        Ok(o) -> print("${o.id} ${o.status} ${o.lines}")
+        Err(e) -> print("failed: ${e.message}")
+    }
+    match client.place(shop.Order()) {
+        Ok(o) -> print("unexpected $o")
+        Err(e) -> print(e.message)
+    }
+    // Streams, as whole lists: server, client and both ways.
+    match client.watch(shop.Customer(name = "ana")) {
+        Ok(orders) -> print(orders.map { o -> "${o.id} ${o.status}" })
+        Err(e) -> print("failed: ${e.message}")
+    }
+    match client.collect([shop.OrderLine("tea", 1), shop.OrderLine("milk", 3)]) {
+        Ok(o) -> print("${o.id} ${o.lines}")
+        Err(e) -> print("failed: ${e.message}")
+    }
+    match client.echo([shop.Test1(a = 1), shop.Test1(a = 2), shop.Test1(a = 3)]) {
+        Ok(xs) -> print(xs.map { x -> x.a })
+        Err(e) -> print("failed: ${e.message}")
+    }
+    let missing = grpc.call("http://127.0.0.1:${server.port}", "/shop.v1.Shop/Nope", Bytes.empty())
+    print(missing)
+    // The health service answers SERVING (1).
+    // gRPC-Web over HTTP/1.1: the message, then the status as a last frame.
+    let web = http.send("POST", "http://127.0.0.1:${server.port}/shop.v1.Shop/Place", grpc.frame(shop.Order(lines = [shop.OrderLine("tea", 1)]).encode()), http.Headers().with("content-type", "application/grpc-web+proto"))?
+    print("${web.status} ${web.header("content-type") ?? ""} ${web.body.count}")
+    print((web.body.drop(web.body.count - 15).decodeUtf8() ?? "").trim())
+    print((grpc.call("http://127.0.0.1:${server.port}", "/grpc.health.v1.Health/Check", Bytes.empty()).ok() ?? Bytes.empty()).hex())
+    // Both calls went over one kept connection.
+    print("opened ${pooled.opened()}")
+    pooled.close()
+    let _ = await serving
+    return Ok(())
+}
+```
+
+```text
+placed-1 Placed [OrderLine(sku=tea, quantity=2)]
+gRPC status 3: an order needs lines — at least one
+[ana-1 Unspecified, ana-2 Shipped]
+collected [OrderLine(sku=tea, quantity=1), OrderLine(sku=milk, quantity=3)]
+[10, 20, 30]
+Err(GrpcStatus(code=12, details=HTTP status 404))
+200 application/grpc-web+proto 46
+grpc-status:0
+0801
+opened 1
+```
+
 
 ## GraphQL
 
@@ -326,6 +676,72 @@ shared class TodoGraph() {
     }
 }
 ```
+
+## OpenAPI
+
+`dovy doc --openapi` writes the OpenAPI document of a program's controllers: paths, parameters, bodies, responses and the validation constraints of each type. `import openapi "spec.yaml"` goes the other way and generates a typed client from someone else's document.
+
+```kotlin dovy
+import http.{Request}
+import json
+import web
+import web.{Created, HttpStatus}
+
+enum Status { Open, Done }
+
+value TodoId(pub value: Int)
+
+value Todo(pub id: TodoId, pub title: String, pub status: Status = Status.Open, pub tags: Set<String> = Set(), pub parent: TodoId? = null)
+
+value NewTodo(@Length(1..40) pub title: String, @Range(0..5) pub priority: Int = 0, @Email pub owner: String? = null)
+
+@Controller("/todos")
+shared class TodoApi() {
+    @Get
+    fun list(@Query status: Status? = null, @Query limit: Int = 50): List<Todo> = []
+
+    @Get("/{id}")
+    fun find(id: Int): Result<Todo?, HttpStatus> = Ok(null)
+
+    @Post
+    fun add(@Body todo: NewTodo, @RequestHeader("x-user") user: String): Created<Todo> = Created(Todo(TodoId(1), todo.title))
+
+    @Delete("/{id}")
+    fun remove(id: Int) {
+    }
+
+    @Get("/counts")
+    fun counts(): Map<String, Int> = Map()
+
+    @Get("/hello/{name}")
+    fun hello(name: String): String = "hello $name"
+}
+
+fun main() {
+    let api = TodoApi()
+    print(api.openApi().text())
+    let served = api.router().handle(Request("GET", "/openapi.json"))
+    print("${served.status} ${served.headers.get("content-type") ?? ""} ${(served.bodyText().ok() ?? "") == api.openApi().text()}")
+    // The document reads back as JSON.
+    let doc = json.parse(api.openApi().text()).ok()
+    print(doc?.get("paths")?.get("/todos/{id}")?.get("get")?.get("operationId") != null)
+}
+```
+
+```text
+{"openapi":"3.1.0","info":{"title":"TodoApi","version":"1.0.0"},"paths":{"/todos":{"get":{"operationId":"list","parameters":[{"name":"status","in":"query","required":false,"schema":{"anyOf":[{"type":"string","enum":["Open","Done"]},{"type":"null"}]}},{"name":"limit","in":"query","required":false,"schema":{"type":"integer","format":"int64"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/Todo"}}}}},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"}}},"post":{"operationId":"add","parameters":[{"name":"x-user","in":"header","required":true,"schema":{"type":"string"}}],"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewTodo"}}}},"responses":{"201":{"description":"Created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Todo"}}}},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"}}}},"/todos/{id}":{"get":{"operationId":"find","parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer","format":"int64"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Todo"}}}},"404":{"description":"Not found"},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"},"default":{"description":"An error, with its status and message"}}},"delete":{"operationId":"remove","parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"integer","format":"int64"}}],"responses":{"204":{"description":"No content"},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"}}}},"/todos/counts":{"get":{"operationId":"counts","responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","additionalProperties":{"type":"integer","format":"int64"}}}}}}}},"/todos/hello/{name}":{"get":{"operationId":"hello","parameters":[{"name":"name","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK","content":{"text/plain":{"schema":{"type":"string"}}}},"400":{"description":"A parameter or the body cannot be read, or breaks a constraint"}}}}},"components":{"schemas":{"Todo":{"type":"object","properties":{"id":{"type":"integer","format":"int64"},"title":{"type":"string"},"status":{"type":"string","enum":["Open","Done"]},"tags":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"parent":{"anyOf":[{"type":"integer","format":"int64"},{"type":"null"}]}},"required":["id","title"]},"NewTodo":{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":40},"priority":{"type":"integer","format":"int64","minimum":0,"maximum":5},"owner":{"anyOf":[{"type":"string"},{"type":"null"}],"format":"email"}},"required":["title"]}}}}
+200 application/json true
+true
+```
+
+## Pitfalls
+
+- **Blocking calls in handlers.** There are none to worry about: I/O parks the fiber. But CPU-heavy work in a handler holds its core; split it with `parMap` or move it to a worker pool ([Producers and consumers](21-producer-consumer.md#a-pool-of-workers)).
+- **No timeouts.** Give every outgoing call a `timeout`, and every incoming request a limit, or one slow dependency holds every fiber that waits for it.
+- **Unbounded request bodies.** Set the server's body limit for the largest request you accept, and stream large uploads instead of reading them whole.
+- **Shared state in controllers.** A controller is a `shared class`: its `var` fields are locked per call. Keep state in a database or a `sync` collection, not in controller fields.
+- **PUT for partial updates.** PUT replaces the whole resource; use PATCH with `Partial<T>` for changes of some fields, so a client that does not know a new field does not erase it.
+- **Validation in handlers.** Put constraints on the types: they are checked when the body is decoded, for every route that takes the type.
 
 ---
 
