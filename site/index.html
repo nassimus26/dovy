@@ -410,7 +410,7 @@ fun main(): Result&lt;Unit&gt; {
         _ = Session(db).execute("update jobs set state = 'done' where id = 1")
     }
     for _ in 0..&lt;3 {                 // each event arrives as the writer commits
-        match (live.next() ?? break)? {  // parks this fiber only: no await
+        match (live.next() ?? break)? {
             LiveEvent.Snapshot(rows, _) -&gt; print("matching now: ${rows.count}")  // first event
             LiveEvent.Added(_, _) -&gt; print("a job became ready")
             LiveEvent.Changed(_, _) -&gt; print("a ready job changed")
