@@ -16,3 +16,4 @@ Ok(primary)
 [0, 1]
 transient: true
 failed: bug at 2
+failed: bug at 2, finished 0

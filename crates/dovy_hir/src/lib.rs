@@ -1678,6 +1678,63 @@ pub fn check_view(
     (hir, diags)
 }
 
+/// What the first pass collects from a package of `files`, as text: the
+/// traits and the types in the order they are numbered, each with its type
+/// parameters (`N: Int` for a size), and under each type its superclass,
+/// its own fields and its variants. The compiler written in Dovy (`compiler/`) prints the same,
+/// and the `selfhost` test compares the two; the dump grows with it.
+pub fn declarations(files: &[Parse]) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let cx = collect::collect_with(&all, &layout, TyTable::default());
+    let hir = &cx.hir;
+    let generics = |ids: &[ParamId]| {
+        if ids.is_empty() {
+            return String::new();
+        }
+        let names: Vec<String> = ids
+            .iter()
+            .map(|p| {
+                let p = &hir.params[p.0 as usize];
+                if p.size { format!("{}: Int", p.name) } else { p.name.clone() }
+            })
+            .collect();
+        format!("<{}>", names.join(", "))
+    };
+    let mut out = String::new();
+    for (i, t) in hir.traits.iter().enumerate() {
+        let _ = writeln!(out, "trait {i} {}{}", t.name, generics(&t.generics));
+    }
+    for (i, a) in hir.adts.iter().enumerate() {
+        let kind = match a.kind {
+            AdtKind::Value => "value",
+            AdtKind::Class => "class",
+            AdtKind::Enum => "enum",
+        };
+        let shared = if a.shared { "shared " } else { "" };
+        let parent = a.parent.map(|t| format!(" : {}", hir.show(t))).unwrap_or_default();
+        let _ = writeln!(out, "{shared}{kind} {i} {}{}{parent}", a.name, generics(&a.generics));
+        for f in &a.fields[a.inherited..] {
+            let weak = if f.weak { "weak " } else { "" };
+            let var = if f.mutable { "var" } else { "let" };
+            let _ = writeln!(out, "  {weak}{var} {}: {}", f.name, hir.show(f.ty));
+        }
+        for v in &a.variants {
+            let fields: Vec<String> = v
+                .fields
+                .iter()
+                .map(|f| if v.named { format!("{}: {}", f.name, hir.show(f.ty)) } else { hir.show(f.ty) })
+                .collect();
+            let fields = if fields.is_empty() { String::new() } else { format!("({})", fields.join(", ")) };
+            let _ = writeln!(out, "  case {}{fields}", v.name);
+        }
+    }
+    out
+}
+
 /// Where each file of a check belongs: its package, and its project.
 pub(crate) struct Layout<'a> {
     pub packages: &'a [&'a str],

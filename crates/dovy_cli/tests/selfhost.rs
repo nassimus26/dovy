@@ -5,7 +5,9 @@
 //! stage by stage against this one. Its lexer and parser must give the
 //! syntax tree and the errors of `dovy_syntax` on every Dovy file of the
 //! repository, and on damaged copies of them, where recovery decides the
-//! tree.
+//! tree. Its first pass must declare the traits and types `dovy_hir`
+//! declares for each of them, with the same superclasses, fields and
+//! variants.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -315,6 +317,110 @@ fn the_dovy_parser_recovers_as_the_rust_parser_does() {
     if !failures.is_empty() {
         let kept = dir.keep();
         panic!("the parsers differ (files kept in {}):\n{}", kept.display(), failures.join("\n"));
+    }
+}
+
+/// What `dovyc declarations` prints for each of `files`.
+fn declared_by_dovy(exe: &Path, files: &[PathBuf]) -> Vec<String> {
+    let mut all = Vec::new();
+    // In lots, and never one file alone: with several, each gets a header.
+    for lot in files.chunks(200) {
+        let out = Command::new(exe)
+            .arg("declarations")
+            .arg(root().join("crates/dovy_hir/src"))
+            .args(lot)
+            .arg(&lot[0])
+            .output()
+            .expect("runs dovyc");
+        assert!(out.status.success(), "dovyc failed:\n{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8(out.stdout).expect("the declarations are text");
+        let mut found: Vec<String> = Vec::new();
+        for line in text.lines() {
+            match line.strip_prefix("== ") {
+                Some(_) => found.push(String::new()),
+                None => {
+                    let last = found.last_mut().expect("a header comes first");
+                    last.push_str(line);
+                    last.push('\n');
+                }
+            }
+        }
+        assert_eq!(found.len(), lot.len() + 1, "one answer for each file");
+        found.pop();
+        all.extend(found);
+    }
+    all
+}
+
+#[test]
+fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut files = Vec::new();
+    for part in ["tests/conformance", "std", "db", "db-drivers", "compiler", "tutorials", "bench"] {
+        sources(&root().join(part), &mut files);
+    }
+    files.sort();
+    // The classes generated for `@HttpClient` and `@Repository` traits
+    // come with a later stage.
+    let mut texts: Vec<String> = Vec::new();
+    files.retain(|f| {
+        let text = std::fs::read_to_string(f).unwrap();
+        let kept = !text.contains("@HttpClient") && !text.contains("@Repository");
+        if kept {
+            texts.push(text);
+        }
+        kept
+    });
+    assert!(files.len() > 500, "only {} sources found", files.len());
+    // Damaged copies: what is declared when the tree has holes.
+    let mut numbers = Numbers(0x2545_F491_4F6C_DD1D);
+    let small: Vec<usize> = (0..files.len()).filter(|i| texts[*i].len() < 6000).collect();
+    for round in 0..300 {
+        let text = damaged(&texts[small[numbers.next(small.len())]], &mut numbers);
+        let file = dir.path().join(format!("damaged{round}.dovy"));
+        std::fs::write(&file, &text).unwrap();
+        files.push(file);
+        texts.push(text);
+    }
+    let got = declared_by_dovy(&exe, &files);
+    let expected: Vec<String> = std::thread::scope(|scope| {
+        let lots: Vec<_> = texts
+            .chunks(texts.len().div_ceil(4))
+            .map(|lot| {
+                scope.spawn(move || {
+                    lot.iter().map(|t| dovy_hir::declarations(&[dovy_syntax::parse(t)])).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        lots.into_iter().flat_map(|l| l.join().unwrap()).collect()
+    });
+    let mut failures = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        if got[i] == expected[i] {
+            continue;
+        }
+        let line = expected[i].lines().zip(got[i].lines()).position(|(a, b)| a != b);
+        failures.push(match line {
+            Some(n) => format!(
+                "{}: line {}:\n  rust: {}\n  dovy: {}",
+                file.display(),
+                n + 1,
+                expected[i].lines().nth(n).unwrap(),
+                got[i].lines().nth(n).unwrap()
+            ),
+            None => format!(
+                "{}: {} lines from Rust, {} from Dovy",
+                file.display(),
+                expected[i].lines().count(),
+                got[i].lines().count()
+            ),
+        });
+    }
+    if !failures.is_empty() {
+        let kept = dir.keep();
+        failures.truncate(20);
+        panic!("the declarations differ (files kept in {}):\n{}", kept.display(), failures.join("\n"));
     }
 }
 

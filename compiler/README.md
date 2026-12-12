@@ -9,7 +9,7 @@ It grows stage by stage. The Rust compiler builds it until it can build itself, 
 | Stage | Where | State |
 |---|---|---|
 | Lexer, parser and syntax tree | `src/syntax` | Done: the same trees and errors as `dovy_syntax` |
-| Names, types and compile-time evaluation | | Next |
+| Names, types and compile-time evaluation | `src/types`, `src/hir` | Started: the table of types; the traits and types a program declares, numbered as `dovy_hir` numbers them, with their superclasses, fields and variants |
 | MIR, ownership passes and the verifier | | |
 | Code generation | | |
 | Driver and tools | | |
@@ -17,18 +17,23 @@ It grows stage by stage. The Rust compiler builds it until it can build itself, 
 
 `src/syntax` holds the kinds of tokens and nodes (`kinds.dovy`, written by `tools/kinds.py` from the Rust kinds), the lexer (`lexer.dovy`, with the Unicode tables of `letters.dovy`), the parser machinery (`parser.dovy`), the grammar (`grammar.dovy`, `items.dovy`, `exprs.dovy`, `types.dovy`, `patterns.dovy`) and the tree (`tree.dovy`).
 
+`src/types` holds the types (`types.dovy`): a type is a kind and a number, and the types built from others (`T?`, `List<Int>`, `any Show`, function types) are made once in a table.
+
+`src/hir` holds the checked program (`program.dovy`), the first pass over the declarations (`collect.dovy`), which follows `collect_with` of `crates/dovy_hir/src/collect.rs` phase by phase, the resolution of written types (`resolve.dovy`), and the declarations the compiler writes itself (`derive.dovy`: the builder of a `@Builder` type). Ported so far: the built-in `Result`; the traits and the types with their type parameters and the defaults of these; builders; written types (type arguments, `any Trait`, tuples, function types, `@Convention(C)`, sizes and `Simd<T, auto>`, C types); superclasses, the order that puts them before their subclasses and the `Name.parts` types; the fields of every type and the variants of every enum; the naming of `dyn`. Not yet: bounds and `where`, `some Trait`, packages and imports, function signatures, members and implementations, the classes generated for `@HttpClient` and `@Repository` traits, and most of the messages (a problem is recorded where the Rust compiler reports one, but only some of the texts are the same).
+
 ## Building and running
 
 ```text
 dovy build compiler -o dovyc
 ./dovyc parse file.dovy
+./dovyc declarations crates/dovy_hir/src file.dovy
 ```
 
-`dovyc parse` prints the syntax tree and the syntax errors of a file, in the form `dovy parse` prints them.
+`dovyc parse` prints the syntax tree and the syntax errors of a file, in the form `dovy parse` prints them. `dovyc declarations` prints the traits and types a file declares after the prelude's, each type with its superclass, fields and variants, in the form `dovy declarations` prints them; it reads the prelude from the directory given first, until this compiler carries its own.
 
 ## How it is checked
 
-The test `selfhost` of `crates/dovy_cli` builds this compiler and compares its trees with those of the Rust parser on every Dovy file of the repository, on 1,500 damaged copies of them, and on the limits of nesting, chain length and error count. Two tools do the same by hand on any directory:
+The test `selfhost` of `crates/dovy_cli` builds this compiler and compares its trees with those of the Rust parser on every Dovy file of the repository, on 1,500 damaged copies of them, and on the limits of nesting, chain length and error count. It then compares the declarations of both compilers on the same files (but those with `@HttpClient` or `@Repository`) and on 300 damaged copies, and runs this compiler's own tests (`dovy test` in `compiler/`). Two tools do the same by hand on any directory:
 
 ```text
 python3 compiler/tools/mutate.py --out /tmp/mutants --count 4000 --seed 1 tests std

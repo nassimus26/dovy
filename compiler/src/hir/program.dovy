@@ -1,0 +1,167 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The checked program: what the declarations of a package come to once
+// their names are known. Traits, declared types and type parameters are
+// numbered in the order the first pass meets them, as the compiler
+// written in Rust numbers them (crates/dovy_hir/src/lib.rs).
+
+import syntax.Tree
+import types.{Type, TypeTable, TypeNames, TraitRef}
+
+pub enum AdtKind: Int {
+    Value = 0
+    Class = 1
+    Enum = 2
+}
+
+// A type parameter of a trait, a type or a function.
+pub class GenericParam(pub name: String) {
+    // The traits it must implement.
+    pub var bounds: List<TraitRef> = []
+    // The type taken when none is written: `Result<T, E = any Error>`.
+    pub var fallback: Type? = null
+    // `N: Int`: a size known at compile time, not a type.
+    pub var size: Bool = false
+}
+
+pub class TraitDef(pub name: String, pub generics: List<Int>, pub selfParam: Int)
+
+// A field of a type or of an enum's variant.
+pub value FieldDef(pub name: String, pub ty: Type, pub mutable: Bool, pub isWeak: Bool)
+
+// A variant of an enum; `named` when its fields are written with names.
+pub value VariantDef(pub name: String, pub fields: List<FieldDef>, pub named: Bool)
+
+// A `value`, a `class` or an `enum`.
+pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int>, pub var shared: Bool) {
+    // The superclass's fields first, then the header's, then the body's.
+    pub var fields: List<FieldDef> = []
+    pub var variants: List<VariantDef> = []
+    // An `open class`, which other classes may extend.
+    pub var open: Bool = false
+    // The superclass, with the type's own parameters in its arguments.
+    pub var parent: Type? = null
+    // How many of `fields` come from the superclass.
+    pub var inherited: Int = 0
+}
+
+// Something wrong in a file, between two byte offsets.
+pub value Problem(pub file: Int, pub start: Int, pub end: Int, pub message: String)
+
+pub class Program {
+    pub var params: List<GenericParam> = []
+    pub var traits: List<TraitDef> = []
+    pub var adts: List<AdtDef> = []
+    pub var types: TypeTable = TypeTable()
+    // The built-in `Result<T, E>`.
+    pub var result: Int = -1
+    // `dyn`, declared in the prelude as `Dynamic`.
+    pub var dynamic: Int = -1
+    // The prelude's `Tuple2` to `Tuple8`, and `CFunction` (-1 when absent).
+    pub var tuples: List<Int> = []
+    pub var cfunction: Int = -1
+    pub var problems: List<Problem> = []
+    // The declarations the compiler wrote itself, parsed.
+    pub var generated: List<Tree> = []
+
+    fun generics(ids: List<Int>, out: StringBuilder) {
+        if ids.count == 0 {
+            return
+        }
+        out.append("<")
+        var i = 0
+        while i < ids.count {
+            if i > 0 {
+                out.append(", ")
+            }
+            let p = params[ids[i]]
+            out.append(p.name)
+            if p.size {
+                out.append(": Int")
+            }
+            i += 1
+        }
+        out.append(">")
+    }
+
+    // The names that showing a type needs.
+    pub fun names(): TypeNames {
+        let names = TypeNames()
+        for adt in adts {
+            names.adts.add(adt.name)
+        }
+        for t in traits {
+            names.traits.add(t.name)
+        }
+        for p in params {
+            names.params.add(p.name)
+        }
+        names.tuples = tuples
+        names.cfn = cfunction
+        return names
+    }
+
+    // The traits and the types in the order they are numbered, each with
+    // its type parameters, and under each type its superclass, its own
+    // fields and its variants: what `dovy declarations` prints.
+    pub fun declarations(): String {
+        var out = StringBuilder()
+        let names = names()
+        var i = 0
+        while i < traits.count {
+            out.append("trait $i ${traits[i].name}")
+            generics(traits[i].generics, out)
+            out.append("\n")
+            i += 1
+        }
+        i = 0
+        while i < adts.count {
+            let adt = adts[i]
+            if adt.shared {
+                out.append("shared ")
+            }
+            let kind = match adt.kind {
+                AdtKind.Value -> "value"
+                AdtKind.Class -> "class"
+                AdtKind.Enum -> "enum"
+            }
+            out.append("$kind $i ${adt.name}")
+            generics(adt.generics, out)
+            let parent = adt.parent
+            if parent != null {
+                out.append(" : ${types.show(parent, names)}")
+            }
+            out.append("\n")
+            var f = adt.inherited
+            while f < adt.fields.count {
+                let field = adt.fields[f]
+                let held = if field.isWeak then "weak " else ""
+                let binding = if field.mutable then "var" else "let"
+                out.append("  $held$binding ${field.name}: ${types.show(field.ty, names)}\n")
+                f += 1
+            }
+            for v in adt.variants {
+                out.append("  case ${v.name}")
+                if v.fields.count > 0 {
+                    out.append("(")
+                    var k = 0
+                    while k < v.fields.count {
+                        if k > 0 {
+                            out.append(", ")
+                        }
+                        if v.named {
+                            out.append("${v.fields[k].name}: ")
+                        }
+                        out.append(types.show(v.fields[k].ty, names))
+                        k += 1
+                    }
+                    out.append(")")
+                }
+                out.append("\n")
+            }
+            i += 1
+        }
+        return out.build()
+    }
+}

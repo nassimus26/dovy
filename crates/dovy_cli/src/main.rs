@@ -187,6 +187,9 @@ enum Command {
     /// Print the syntax tree of a file.
     #[command(hide = true)]
     Parse { file: PathBuf },
+    /// Print what the first pass of checking collects from a file.
+    #[command(hide = true)]
+    Declarations { file: PathBuf },
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
@@ -386,6 +389,14 @@ fn command(cli: Cli) -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         Command::Parse { file } => parse_tree(&file),
+        Command::Declarations { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::declarations(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
         Command::Interpret { path, args } => interpret(path.as_deref(), &args),
         Command::BenchGate(args) => bench::run(&args).map_err(Failure::from),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {

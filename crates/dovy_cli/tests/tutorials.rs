@@ -1013,21 +1013,34 @@ fn unescape(html: &str) -> String {
     html.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
 }
 
-/// The service on the home page runs and prints what the page shows.
+/// Every example on the home page (one per tab) runs and prints what the
+/// page shows.
 #[test]
 fn the_home_page_service_runs_as_shown() {
     let html = std::fs::read_to_string(repo().join("site/index.html")).unwrap();
-    let card = &html[html.find("<em>todo.dovy</em>").expect("todo.dovy card")..];
-    let code = &card[card.find("<code class=\"dovy\">").unwrap() + "<code class=\"dovy\">".len()..];
-    let code = unescape(&code[..code.find("</code>").unwrap()]);
-    let out = &card[card.find("$ dovy run todo.dovy</span>").unwrap() + "$ dovy run todo.dovy</span>".len()..];
-    let shown = unescape(&out[..out.find("</div>").unwrap()]);
-    let dir = std::env::temp_dir().join(format!("dovy-home-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("todo.dovy"), code).unwrap();
-    let got = dovy(&dir, &["run", "todo.dovy"]);
-    std::fs::remove_dir_all(&dir).ok();
-    assert_eq!(lines(&got), lines(&shown));
+    let mut rest = html.as_str();
+    let mut seen = 0;
+    while let Some(at) = rest.find("<div class=\"code-head\">") {
+        let card = &rest[at..];
+        rest = &card[1..];
+        let Some(name) = card.find("<em>").map(|s| &card[s + 4..s + card[s..].find("</em>").unwrap()]) else {
+            continue;
+        };
+        let prompt = format!("$ dovy run {name}</span>");
+        let Some(p) = card.find(&prompt) else { continue };
+        let code = &card[card.find("<code class=\"dovy\">").unwrap() + "<code class=\"dovy\">".len()..];
+        let code = unescape(&code[..code.find("</code>").unwrap()]);
+        let out = &card[p + prompt.len()..];
+        let shown = unescape(&out[..out.find("</div>").unwrap()]);
+        let dir = std::env::temp_dir().join(format!("dovy-home-{}-{seen}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), code).unwrap();
+        let got = dovy(&dir, &["run", name]);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(lines(&got), lines(&shown), "{name}");
+        seen += 1;
+    }
+    assert!(seen >= 2, "the home page shows its examples");
 }
 
 /// The guides of the documentation (docs/08 onwards) show only examples
