@@ -1061,6 +1061,7 @@ internal class RowFold(internal folder: AggFolder, internal identity: List<Int>)
 
 // What a row scan gathers while the store streams it the rows.
 internal class RowScan(internal var out: List<Row>) {
+    internal var slots = List<Datum>()
     internal var rows = 0
 }
 
@@ -1462,12 +1463,8 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
             }
         }
         let acc = RowScan(out)
-        // When every column is wanted in order, a row's list is the row.
-        var identity = wanted.count == columns.count
-        for (i, c) in wanted.indexed() {
-            if c != i {
-                identity = false
-            }
+        for _ in 0..<columns.count {
+            acc.slots.add(Datum.Null)
         }
         // One reader, moved from row to row; the rows are streamed where
         // the store can.
@@ -1478,19 +1475,17 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 r.reset(v)
                 let stored = r.varint()
                 var keep = true
-                var row = List<Datum>()
                 for c in 0..<(last + 1) {
                     if c >= stored {
-                        row.add(Datum.Null)
+                        acc.slots[c] = Datum.Null
                     } else if used[c] {
-                        row.add(readDatum(r))
+                        acc.slots[c] = readDatum(r)
                     } else {
                         skipDatum(r)
-                        row.add(Datum.Null)
                         continue
                     }
                     for range in ranges {
-                        if range.column == c and not inRange(row[c], range) {
+                        if range.column == c and not inRange(acc.slots[c], range) {
                             keep = false
                             break
                         }
@@ -1501,13 +1496,11 @@ pub shared class Table(pub name: String, pub columns: List<Column>, pub storage:
                 }
                 if keep {
                     if fold != null {
-                        fold.folder.addPlaced(row, fold.identity)
-                    } else if identity {
-                        acc.out.add(Row(fixedAt(k, k.count - 8, 8), row))
+                        fold.folder.addPlaced(acc.slots, fold.identity)
                     } else {
                         var values = List<Datum>()
                         for c in wanted {
-                            values.add(row[c])
+                            values.add(acc.slots[c])
                         }
                         acc.out.add(Row(fixedAt(k, k.count - 8, 8), values))
                     }
