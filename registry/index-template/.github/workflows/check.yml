@@ -1,0 +1,33 @@
+# Checks a pull request that publishes or yanks a version: the entry is
+# well formed, merged entries are unchanged, the name stays with its
+# repository, and the tag, commit and checksum match the repository.
+name: check
+
+on:
+  pull_request:
+    paths: ["packages/**"]
+  push:
+    branches: [main]
+    paths: ["packages/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the entries
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 tools/index.py check --base "origin/${{ github.base_ref }}"
+          else
+            python3 tools/index.py check --base "${{ github.event.before }}" || python3 tools/index.py check --no-fetch
+          fi
