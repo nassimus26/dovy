@@ -223,7 +223,7 @@ pub enum Stmt {
 
 // A statement, where it comes from, and the block a failure it raises
 // goes to.
-pub class Statement(pub var kind: Stmt, pub loc: Loc, pub unwind: Int?)
+pub class Statement(pub var kind: Stmt, pub loc: Loc, pub var unwind: Int?)
 
 pub enum Terminator {
     Goto(block: Int)

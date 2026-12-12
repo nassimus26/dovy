@@ -134,6 +134,10 @@ pub fn lower(
         l.program.prototypes.push(crate::CPrototype { ret, params });
     }
     let verify = crate::verify::enabled();
+    // `DOVY_MIR_RAW=1` leaves the program as lowering made it, before the
+    // passes below: the compiler written in Dovy is given that program,
+    // and its own passes must give this one's result (`selfhost_mir`).
+    let raw = std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1");
     let mut unoptimized = Vec::new();
     while let Some(work) = l.queue.pop_front() {
         let id = FuncId(l.program.functions.len() as u32);
@@ -158,7 +162,9 @@ pub fn lower(
         if verify {
             unoptimized.push(func.clone());
         }
-        crate::opt::moves(&mut func);
+        if !raw {
+            crate::opt::moves(&mut func);
+        }
         l.program.functions.push(func);
     }
     // Classes named only in debug information get their layouts now.
@@ -166,7 +172,9 @@ pub fn lower(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
-    crate::opt::components(&mut l.program);
+    if !raw {
+        crate::opt::components(&mut l.program);
+    }
     if verify {
         // Each pass is checked on its own output: lowering, then the
         // cancelling of retain/release pairs.
