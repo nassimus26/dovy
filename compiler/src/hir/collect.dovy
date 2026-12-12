@@ -2707,6 +2707,13 @@ pub fun collectProject(files: List<Tree>, layout: Layout): Program {
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
+    // The problems found in `@Repository` traits come first.
+    var i = 0
+    while i < g.errors.count {
+        let e = g.errors[i]
+        c.program.problems.add(Problem(g.errorFiles[i], e.start, e.end, e.message))
+        i += 1
+    }
     c.run()
     return c.program
 }
