@@ -1,0 +1,812 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The first pass over a package: every trait and type is declared with
+// its type parameters before anything names one, so that a signature can
+// name a type declared further down; then each type gets its superclass,
+// its fields and its variants. It follows `collect_with` of the compiler
+// written in Rust (crates/dovy_hir/src/collect.rs), phase by phase; what
+// is not ported yet is listed in compiler/README.md. Written types are
+// resolved in resolve.dovy.
+
+import syntax.{Tree, Kind, parse}
+import types.{Type, TraitRef, Bind, TypeKind, primitive, paramType, ERROR}
+
+// What a name of a package stands for.
+internal const TRAIT: Int = 0
+internal const ADT: Int = 1
+// Anything that is not a type: a function, a constant, a variant.
+internal const OTHER: Int = 2
+
+internal value Item(kind: Int, id: Int)
+
+// The visibility written on a top-level declaration, with its file.
+value Declared(vis: Vis, file: Int)
+
+// The names declared in one package.
+class Names {
+    internal var items: Map<String, Item> = [:]
+    internal var declared: Map<String, Declared> = [:]
+}
+
+// Where a type is written.
+value AdtSyntax(id: Int, file: Int, tree: Tree, node: Int)
+
+// The default of a type parameter, until something needs it: where it is
+// written and the type parameters it may name.
+class PendingDefault(internal file: Int, internal tree: Tree, internal node: Int, internal var scope: List<Int>)
+
+// What a member of a type is, as far as a clash of names goes.
+const FIELD: Int = 0
+const METHOD: Int = 1
+const GETTER: Int = 2
+const STATIC: Int = 3
+const VARIANT: Int = 4
+
+internal class Collector(internal files: List<Tree>) {
+    internal var program: Program = Program()
+    // The package of the files, and the prelude's: the last file.
+    var own: Names = Names()
+    internal var prelude: Names = Names()
+    // The type parameters a written type may name, innermost last.
+    internal var scope: List<Int> = []
+    internal var pendingDefaults: Map<Int, PendingDefault> = [:]
+    internal var resolving: List<Int> = []
+    // `any` was just read: the trait that follows is used as a type.
+    internal var afterAny: Bool = false
+    // The types in the order they are declared, then superclasses first.
+    var syntax: List<AdtSyntax> = []
+    // For a class with a superclass: the entry of its parent list, and
+    // the superclass.
+    var superNodes: Map<Int, Int> = [:]
+    var superClasses: Map<Int, Int> = [:]
+    // The members of each type, by name.
+    var members: List<Map<String, Int>> = []
+    // The types marked `@Layout(C)`.
+    internal var layoutC: Map<Int, Bool> = [:]
+
+    internal fun isPrelude(file: Int): Bool = file + 1 == files.count
+
+    fun namesOf(file: Int): Names = if isPrelude(file) then prelude else own
+
+    internal fun problem(file: Int, tree: Tree, node: Int, message: String) {
+        program.problems.add(Problem(file, tree.starts[node], tree.ends[node], message))
+    }
+
+    // The files in the order every phase reads them: the prelude first.
+    fun order(): List<Int> {
+        var out: List<Int> = []
+        if files.count == 0 {
+            return out
+        }
+        out.add(files.count - 1)
+        var i = 0
+        while i + 1 < files.count {
+            out.add(i)
+            i += 1
+        }
+        return out
+    }
+
+    // The declarations of a file: the nodes under its root, but those the
+    // parser could make nothing of.
+    fun decls(file: Int): List<Int> {
+        let tree = files[file]
+        var out: List<Int> = []
+        for node in tree.nodes(0) {
+            if tree.kinds[node] != Kind.ERROR {
+                out.add(node)
+            }
+        }
+        return out
+    }
+
+    // A top-level name as `file` sees it: its package's, then the
+    // prelude's public ones. (Imports come with packages.)
+    internal fun lookup(file: Int, name: String): Item? {
+        let mine = namesOf(file).items[name]
+        if mine != null {
+            return mine
+        }
+        let found = prelude.items[name] ?? return null
+        let how = prelude.declared[name] ?? return found
+        return if how.vis == Vis.Pub or how.vis == Vis.PubRead then found else null
+    }
+
+    // The prelude's type of that name, which the compiler knows, or -1.
+    internal fun preludeAdt(name: String): Int {
+        let found = prelude.items[name] ?? return -1
+        return if found.kind == ADT then found.id else -1
+    }
+
+    // `Result<T, E>` is declared by the compiler, before any file.
+    fun builtinResult() {
+        var generics: List<Int> = []
+        for name in ["T", "E"] {
+            generics.add(program.params.count)
+            program.params.add(GenericParam(name))
+        }
+        program.result = program.adts.count
+        let result = AdtDef("Result", AdtKind.Enum, generics, false)
+        result.variants.add(VariantDef("Ok", [FieldDef("value", paramType(generics[0]), true, false)], true))
+        result.variants.add(VariantDef("Err", [FieldDef("error", paramType(generics[1]), true, false)], true))
+        program.adts.add(result)
+        members.add(["Ok": VARIANT, "Err": VARIANT])
+        prelude.items["Result"] = Item(ADT, program.result)
+        prelude.items["Ok"] = Item(OTHER, 0)
+        prelude.items["Err"] = Item(OTHER, 1)
+    }
+
+    // The visibility of every top-level name, as first written.
+    fun readVisibility() {
+        for file in order() {
+            let tree = files[file]
+            let names = namesOf(file)
+            for decl in decls(file) {
+                let kind = tree.kinds[decl]
+                let at = tree.child(decl, Kind.NAME)
+                if at < 0 or kind == Kind.IMPORT or isStatement(kind) or tree.child(decl, Kind.RECEIVER) >= 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                if not names.declared.containsKey(name) {
+                    names.declared[name] = Declared(visOf(tree, decl), file)
+                }
+            }
+        }
+    }
+
+    // Whether `name` can be declared in the package of `file`. A
+    // package's own declaration hides the prelude's name inside it.
+    fun declare(file: Int, tree: Tree, name: String, at: Int): Bool {
+        if namesOf(file).items.containsKey(name) {
+            problem(file, tree, at, "`$name` is declared twice in this package")
+            return false
+        }
+        if primitive(name) != null or name == "print" or name == "require" or name == "fail" {
+            problem(file, tree, at, "`$name` is a built-in name and cannot be declared again")
+            return false
+        }
+        return true
+    }
+
+    // The type parameters written on a declaration, numbered.
+    fun typeParams(file: Int, tree: Tree, decl: Int): List<Int> {
+        var out: List<Int> = []
+        let list = tree.child(decl, Kind.TYPE_PARAMS)
+        if list < 0 {
+            return out
+        }
+        for tp in tree.nodes(list) {
+            if tree.kinds[tp] != Kind.TYPE_PARAM {
+                continue
+            }
+            let at = tree.child(tp, Kind.NAME)
+            if at < 0 {
+                continue
+            }
+            let name = tree.textOf(at)
+            var twice = false
+            for p in out {
+                if program.params[p].name == name {
+                    twice = true
+                }
+            }
+            if twice {
+                problem(file, tree, at, "there are two type parameters named `$name`")
+                continue
+            }
+            let id = program.params.count
+            let param = GenericParam(name)
+            program.params.add(param)
+            // `T = Int`: resolved when something needs it.
+            let fallback = typeNode(tree, tp)
+            if fallback >= 0 and tree.kinds[decl] != Kind.FUN_DECL {
+                var seen = scope
+                for p in out {
+                    seen.add(p)
+                }
+                pendingDefaults[id] = PendingDefault(file, tree, fallback, seen)
+            }
+            out.add(id)
+            let bound = tree.child(tp, Kind.BOUND)
+            if bound >= 0 {
+                // `N: Int`: a compile-time integer.
+                for written in tree.nodes(bound) {
+                    if isTypeNode(tree.kinds[written]) and tree.textOf(written) == "Int" {
+                        param.size = true
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    fun declareTraits() {
+        for file in order() {
+            let tree = files[file]
+            for decl in decls(file) {
+                if tree.kinds[decl] != Kind.TRAIT_DECL {
+                    continue
+                }
+                let at = tree.child(decl, Kind.NAME)
+                if at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                if not declare(file, tree, name, at) {
+                    continue
+                }
+                let id = program.traits.count
+                let generics = typeParams(file, tree, decl)
+                // `Self` inside the trait: a type that implements it.
+                let selfParam = program.params.count
+                var args: List<Type> = []
+                for g in generics {
+                    args.add(paramType(g))
+                }
+                let me = GenericParam("Self")
+                me.bounds.add(TraitRef(id, args))
+                program.params.add(me)
+                // A default may name `Self`.
+                for g in generics {
+                    let pending = pendingDefaults[g]
+                    if pending != null {
+                        pending.scope.add(selfParam)
+                    }
+                }
+                program.traits.add(TraitDef(name, generics, selfParam))
+                namesOf(file).items[name] = Item(TRAIT, id)
+            }
+        }
+        // `Result<T>` is `Result<T, any Error>`.
+        let error = prelude.items["Error"]
+        if error != null and error.kind == TRAIT and program.result >= 0 {
+            let e = program.adts[program.result].generics[1]
+            program.params[e].fallback = program.types.dynamic(TraitRef(error.id, []))
+        }
+    }
+
+    // `@Layout(C)`, `@Layout(Packed)` and `@Align(n)` on a type: a
+    // `@Layout(C)` value crosses to C, which written types need to know.
+    fun readLayout(tree: Tree, decl: Int, id: Int, kind: AdtKind) {
+        var c = false
+        var packed = false
+        var any = false
+        for a in tree.nodes(decl) {
+            if tree.kinds[a] != Kind.ANNOTATION {
+                continue
+            }
+            let text = squeezed(tree.textOf(a))
+            if text.startsWith("@Layout(") and text.endsWith(")") {
+                any = true
+                if text == "@Layout(C)" {
+                    c = true
+                } else if text == "@Layout(Packed)" {
+                    packed = true
+                } else {
+                    continue
+                }
+            } else if text.startsWith("@Align(") and text.endsWith(")") {
+                any = true
+            } else {
+                continue
+            }
+            if kind != AdtKind.Value and not (kind == AdtKind.Enum and text == "@Layout(C)") {
+                return
+            }
+        }
+        if any and not (c and packed) and c {
+            layoutC[id] = true
+        }
+    }
+
+    // A `value`, `class` or `enum` written at `decl` of `tree`: its
+    // number, or -1 when its name is taken.
+    fun declareAdt(file: Int, tree: Tree, decl: Int, kind: AdtKind): Int {
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return -1
+        }
+        let name = tree.textOf(at)
+        if not declare(file, tree, name, at) {
+            return -1
+        }
+        let id = program.adts.count
+        let generics = typeParams(file, tree, decl)
+        let modifiers = tree.child(decl, Kind.MODIFIERS)
+        let shared = modifiers >= 0 and tree.token(modifiers, Kind.SHARED_KW) >= 0
+        program.adts.add(AdtDef(name, kind, generics, shared and kind == AdtKind.Class))
+        members.add([:])
+        let names = namesOf(file)
+        if not names.declared.containsKey(name) {
+            names.declared[name] = Declared(visOf(tree, decl), file)
+        }
+        names.items[name] = Item(ADT, id)
+        syntax.add(AdtSyntax(id, file, tree, decl))
+        return id
+    }
+
+    fun declareAdts() {
+        for file in order() {
+            let tree = files[file]
+            for decl in decls(file) {
+                let kind = match tree.kinds[decl] {
+                    Kind.VALUE_DECL -> AdtKind.Value
+                    Kind.CLASS_DECL -> AdtKind.Class
+                    Kind.ENUM_DECL -> AdtKind.Enum
+                    _ -> continue
+                }
+                let id = declareAdt(file, tree, decl, kind)
+                if id < 0 {
+                    continue
+                }
+                readLayout(tree, decl, id, kind)
+                if kind == AdtKind.Enum {
+                    continue
+                }
+                // `@Builder`: a value type declared next to it.
+                let builder = builderOf(tree, decl) ?? continue
+                if builder.refused != "" {
+                    problem(file, tree, builder.at, "${builder.refused} is not compiled yet")
+                }
+                if builder.text == "" {
+                    continue
+                }
+                let written = parse(builder.text)
+                if written.errors.count > 0 {
+                    problem(file, tree, builder.at, "`@Builder` on this type is not compiled yet")
+                    continue
+                }
+                for node in written.nodes(0) {
+                    if written.kinds[node] == Kind.VALUE_DECL {
+                        declareAdt(file, written, node, AdtKind.Value)
+                        program.generated.add(written)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    // The other top-level names: a function or a constant of the package
+    // hides a type of the prelude that has its name.
+    fun declareOthers() {
+        for file in order() {
+            let tree = files[file]
+            for decl in decls(file) {
+                let kind = tree.kinds[decl]
+                let at = tree.child(decl, Kind.NAME)
+                if at < 0 {
+                    continue
+                }
+                if kind == Kind.FUN_DECL {
+                    let modifiers = tree.child(decl, Kind.MODIFIERS)
+                    if modifiers >= 0 and hasOtherToken(tree, modifiers, Kind.UNSAFE_KW) {
+                        continue
+                    }
+                    if tree.child(decl, Kind.RECEIVER) >= 0 {
+                        continue
+                    }
+                } else if kind != Kind.CONST_DECL {
+                    continue
+                }
+                let name = tree.textOf(at)
+                if declare(file, tree, name, at) {
+                    namesOf(file).items[name] = Item(OTHER, 0)
+                }
+            }
+        }
+    }
+
+    // The class that the parent list of the type at `node` names, with
+    // the entry that names it; nothing is recorded when there is none.
+    fun readSuperclass(adt: AdtSyntax) {
+        let tree = adt.tree
+        let parents = tree.child(adt.node, Kind.PARENTS)
+        if parents < 0 {
+            return
+        }
+        for p in tree.nodes(parents) {
+            if tree.kinds[p] != Kind.PARENT or tree.child(p, Kind.DELEGATE) >= 0 {
+                continue
+            }
+            let written = typeNode(tree, p)
+            if written < 0 {
+                continue
+            }
+            let path = tree.child(written, Kind.PATH)
+            if path < 0 {
+                continue
+            }
+            var names: List<String> = []
+            for n in tree.nodes(path) {
+                if tree.kinds[n] == Kind.NAME_REF {
+                    names.add(tree.textOf(n))
+                }
+            }
+            if names.count != 1 {
+                continue
+            }
+            let found = lookup(adt.file, names[0]) ?? continue
+            if found.kind == ADT and program.adts[found.id].kind == AdtKind.Class {
+                superNodes[adt.id] = p
+                superClasses[adt.id] = found.id
+                return
+            }
+        }
+    }
+
+    // The types ordered so that a superclass comes before its subclasses.
+    // A class that would inherit from itself keeps no superclass.
+    fun parentsFirst() {
+        for a in syntax {
+            readSuperclass(a)
+        }
+        let parent = superClasses
+        for a in syntax {
+            var seen: List<Int> = [a.id]
+            var at = a.id
+            while true {
+                let p = parent[at] ?? break
+                if seen.contains(p) {
+                    if p == a.id {
+                        let name = a.tree.child(a.node, Kind.NAME)
+                        problem(a.file, a.tree, name, "`${program.adts[a.id].name}` inherits from itself")
+                        superClasses.remove(a.id)
+                        superNodes.remove(a.id)
+                    }
+                    break
+                }
+                seen.add(p)
+                at = p
+            }
+        }
+        var position: Map<Int, Int> = [:]
+        var i = 0
+        while i < syntax.count {
+            position[syntax[i].id] = i
+            i += 1
+        }
+        var taken: List<Bool> = []
+        for a in syntax {
+            taken.add(false)
+        }
+        var out: List<AdtSyntax> = []
+        i = 0
+        while i < syntax.count {
+            // The chain of superclasses not yet placed, the furthest first.
+            var chain: List<Int> = []
+            var at = i
+            while not taken[at] {
+                taken[at] = true
+                chain.add(at)
+                let p = superClasses[syntax[at].id] ?? break
+                at = position[p] ?? break
+            }
+            while chain.count > 0 {
+                let last = chain.removeLast() ?? break
+                out.add(syntax[last])
+            }
+            i += 1
+        }
+        syntax = out
+    }
+
+    // What the class `id` takes from its superclass: true when it has one
+    // it can extend. Its fields come first, and its members' names count.
+    fun inherit(adt: AdtSyntax): Bool {
+        let id = adt.id
+        let parent = superClasses[id] ?? return false
+        let entry = superNodes[id] ?? return false
+        let written = typeNode(adt.tree, entry)
+        if written < 0 {
+            return false
+        }
+        let def = program.adts[id]
+        let pdef = program.adts[parent]
+        if def.kind != AdtKind.Class {
+            let what = if def.kind == AdtKind.Value then "a value" else "an enum"
+            problem(adt.file, adt.tree, written, "$what cannot extend a class")
+            return false
+        }
+        if not pdef.open {
+            problem(adt.file, adt.tree, written, "`${pdef.name}` is not open, so `${def.name}` cannot extend it")
+            return false
+        }
+        // A subclass of a shared class is shared.
+        def.shared = def.shared or pdef.shared
+        let ty = self.resolveType(adt.file, adt.tree, written, id)
+        if program.types.adtOf(ty) < 0 {
+            return false
+        }
+        let args = program.types.argsOf(ty)
+        var binds: List<Bind> = []
+        var i = 0
+        while i < pdef.generics.count and i < args.count {
+            binds.add(Bind(pdef.generics[i], args[i]))
+            i += 1
+        }
+        var fields: List<FieldDef> = []
+        for f in pdef.fields {
+            let fty = if f.ty.kind == TypeKind.Error then f.ty else program.types.subst(f.ty, binds)
+            fields.add(FieldDef(f.name, fty, f.mutable, f.isWeak))
+        }
+        def.fields = fields
+        def.parent = ty
+        def.inherited = fields.count
+        return true
+    }
+
+    // The fields and the variants of a type.
+    fun adtMembers(adt: AdtSyntax) {
+        let id = adt.id
+        let file = adt.file
+        let tree = adt.tree
+        let node = adt.node
+        let def = program.adts[id]
+        let kind = def.kind
+        let modifiers = tree.child(node, Kind.MODIFIERS)
+        if modifiers >= 0 and kind == AdtKind.Class and tree.token(modifiers, Kind.OPEN_KW) >= 0 {
+            def.open = true
+        }
+        scope = def.generics
+        let inherited = inherit(adt)
+        // The superclass's members a subclass may not name again.
+        var passedOn: Map<String, Int> = [:]
+        if inherited {
+            let theirs = members[superClasses[id] ?? id]
+            for name in theirs.keys {
+                let what = theirs[name] ?? VARIANT
+                if what == FIELD or what == METHOD or what == GETTER {
+                    passedOn[name] = what
+                }
+            }
+        }
+        var fields = def.fields
+        var names: Map<String, Int> = [:]
+        let header = tree.child(node, Kind.HEADER)
+        if header >= 0 {
+            for f in tree.nodes(header) {
+                if tree.kinds[f] != Kind.FIELD {
+                    continue
+                }
+                let at = tree.child(f, Kind.NAME)
+                if at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                let written = writtenType(tree, f)
+                var ty = ERROR
+                if written >= 0 {
+                    ty = self.resolveType(file, tree, written, id)
+                } else {
+                    problem(file, tree, at, "the field `$name` needs a type: `$name: Type`")
+                }
+                if names.containsKey(name) {
+                    problem(file, tree, at, "`$name` is declared twice in `${def.name}`")
+                    continue
+                }
+                // Named like an inherited field: passed on to the
+                // superclass, not a field of its own.
+                if (passedOn[name] ?? VARIANT) == FIELD {
+                    continue
+                }
+                names[name] = FIELD
+                fields.add(FieldDef(name, ty, kind == AdtKind.Value or tree.token(f, Kind.VAR_KW) >= 0, false))
+            }
+        }
+        var variants: List<VariantDef> = []
+        let body = tree.child(node, Kind.BODY)
+        if body >= 0 {
+            for m in tree.nodes(body) {
+                let what = tree.kinds[m]
+                if what == Kind.VARIANT_LIST {
+                    for v in tree.nodes(m) {
+                        if tree.kinds[v] != Kind.VARIANT {
+                            continue
+                        }
+                        let at = tree.child(v, Kind.NAME)
+                        if at < 0 {
+                            continue
+                        }
+                        let name = tree.textOf(at)
+                        if taken(names, file, tree, at, name, def.name) {
+                            continue
+                        }
+                        var inside: List<FieldDef> = []
+                        var named = false
+                        var index = 0
+                        for f in tree.nodes(v) {
+                            if tree.kinds[f] != Kind.VARIANT_FIELD {
+                                continue
+                            }
+                            var fname = "$index"
+                            let fieldName = tree.child(f, Kind.NAME)
+                            if fieldName >= 0 {
+                                named = true
+                                fname = tree.textOf(fieldName)
+                            }
+                            let written = typeNode(tree, f)
+                            let ty = if written >= 0 then self.resolveType(file, tree, written, id) else ERROR
+                            inside.add(FieldDef(fname, ty, true, false))
+                            index += 1
+                        }
+                        names[name] = VARIANT
+                        variants.add(VariantDef(name, inside, named))
+                    }
+                } else if what == Kind.FUN_DECL {
+                    // Its signature comes with a later stage; its name
+                    // is taken from here on.
+                    let at = tree.child(m, Kind.NAME)
+                    if at >= 0 and not names.containsKey(tree.textOf(at)) {
+                        let mods = tree.child(m, Kind.MODIFIERS)
+                        let isStatic = mods >= 0 and tree.token(mods, Kind.STATIC_KW) >= 0
+                        names[tree.textOf(at)] = if isStatic then STATIC else METHOD
+                    }
+                } else if what == Kind.PROPERTY {
+                    let at = tree.child(m, Kind.NAME)
+                    if at >= 0 and tree.child(m, Kind.RECEIVER) < 0 and not names.containsKey(tree.textOf(at)) {
+                        let mods = tree.child(m, Kind.MODIFIERS)
+                        let isStatic = mods >= 0 and tree.token(mods, Kind.STATIC_KW) >= 0
+                        names[tree.textOf(at)] = if isStatic then STATIC else GETTER
+                    }
+                } else if what == Kind.BODY_FIELD and kind == AdtKind.Class {
+                    let at = tree.child(m, Kind.NAME)
+                    if at < 0 {
+                        continue
+                    }
+                    let name = tree.textOf(at)
+                    let mods = tree.child(m, Kind.MODIFIERS)
+                    if mods >= 0 and hasOtherToken(tree, mods, Kind.WEAK_KW) {
+                        continue
+                    }
+                    if taken(names, file, tree, at, name, def.name) {
+                        continue
+                    }
+                    let written = writtenType(tree, m)
+                    // Without a written type, it is found when the
+                    // constructor is checked.
+                    let ty = if written >= 0 then self.resolveType(file, tree, written, id) else ERROR
+                    let isWeak = mods >= 0 and tree.token(mods, Kind.WEAK_KW) >= 0
+                    names[name] = FIELD
+                    fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak))
+                }
+            }
+        }
+        def.fields = fields
+        def.variants = variants
+        // What the superclass gives and the class does not replace.
+        for name in passedOn.keys {
+            if not names.containsKey(name) {
+                names[name] = passedOn[name] ?? FIELD
+            }
+        }
+        members[id] = names
+        scope = []
+    }
+
+    fun taken(names: Map<String, Int>, file: Int, tree: Tree, at: Int, name: String, owner: String): Bool {
+        if names.containsKey(name) {
+            problem(file, tree, at, "`$name` is declared twice in `$owner`")
+            return true
+        }
+        return false
+    }
+
+    // For each class that has subclasses, the value type that holds its
+    // fields while a subclass is being constructed: `Name.parts`.
+    fun parentParts() {
+        var parents: List<Int> = []
+        for a in syntax {
+            let def = program.adts[a.id]
+            let parent = def.parent
+            if def.kind == AdtKind.Class and parent != null {
+                let p = program.types.adtOf(parent)
+                if p >= 0 and not parents.contains(p) {
+                    parents.add(p)
+                }
+            }
+        }
+        for p in parents.sorted() {
+            let def = program.adts[p]
+            let parts = AdtDef("${def.name}.parts", AdtKind.Value, def.generics, false)
+            parts.fields = def.fields
+            program.adts.add(parts)
+            members.add([:])
+        }
+    }
+
+    // Every default no written type needed is resolved too.
+    fun resolveDefaults() {
+        for p in pendingDefaults.keys.sorted() {
+            self.paramDefault(p)
+        }
+    }
+
+    // The prelude's types that the compiler itself knows.
+    fun wellKnown() {
+        var n = 2
+        while n <= MAX_TUPLE {
+            let tuple = preludeAdt("Tuple$n")
+            if tuple >= 0 {
+                program.tuples.add(tuple)
+            }
+            n += 1
+        }
+        program.cfunction = preludeAdt("CFunction")
+        let dynamic = preludeAdt("Dynamic")
+        if dynamic >= 0 {
+            program.dynamic = dynamic
+            // Shown, and reflected on, as it is written.
+            program.adts[dynamic].name = "dyn"
+        }
+    }
+
+    // Every phase, in the order of the compiler written in Rust.
+    internal fun run() {
+        builtinResult()
+        readVisibility()
+        declareTraits()
+        declareAdts()
+        declareOthers()
+        parentsFirst()
+        for adt in syntax {
+            adtMembers(adt)
+        }
+        parentParts()
+        resolveDefaults()
+        wellKnown()
+    }
+}
+
+// Whether a node under `node` holds a token that is not `kind`.
+fun hasOtherToken(tree: Tree, node: Int, kind: Kind): Bool {
+    var at = tree.first(node)
+    while at >= 0 {
+        if tree.isToken(at) and tree.kinds[at] != kind and not isTrivia(tree.kinds[at]) {
+            return true
+        }
+        at = tree.next(at)
+    }
+    return false
+}
+
+fun isTrivia(kind: Kind): Bool =
+    kind == Kind.WHITESPACE or kind == Kind.NEWLINE or kind == Kind.COMMENT or kind == Kind.DOC_COMMENT
+
+fun isStatement(kind: Kind): Bool = match kind {
+    Kind.EXPR_STMT -> true
+    Kind.LOCAL_DECL -> true
+    Kind.ASSIGN_STMT -> true
+    Kind.WHILE_STMT -> true
+    Kind.FOR_STMT -> true
+    Kind.ASSERT_STMT -> true
+    Kind.USE_STMT -> true
+    _ -> false
+}
+
+// `text` without its white space.
+internal fun squeezed(text: String): String {
+    var out = StringBuilder()
+    var from = 0
+    var i = 0
+    let n = text.byteCount
+    while i < n {
+        let b = text.__byte(i)
+        if b == 32 or (b >= 9 and b <= 13) {
+            out.append(text.__slice(from, i))
+            from = i + 1
+        }
+        i += 1
+    }
+    out.append(text.__slice(from, n))
+    return out.build()
+}
+
+// The program declared by `files`, the prelude being the last of them.
+pub fun collect(files: List<Tree>): Program {
+    let c = Collector(files)
+    c.run()
+    return c.program
+}
