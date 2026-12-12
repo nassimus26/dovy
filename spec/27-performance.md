@@ -21,6 +21,7 @@ Three consequences shape the rest of the specification:
 | Area | Metric | Target |
 |---|---|---|
 | Scalar code | Geometric mean over the general suite, release build | Within 1.1x of reference; no single benchmark worse than 1.5x |
+| Whole small programs | Geometric mean over the apps suite (an interpreter, a ray tracer, a log report), release build | Within 1.1x of reference; no single benchmark worse than 1.5x |
 | Numeric loops over value types | Geometric mean over the numeric suite | Parity with reference (within 1.05x) |
 | SIMD | `Simd<T, N>` code against reference code using intrinsics | Parity (within 1.05x) |
 | Auto-vectorized loops | Plain loops of 14.5 against the same loops in reference | Parity (within 1.05x) |
@@ -239,11 +240,14 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 | channels | general | 0.18x | met |
 | words (strings) | general | 1.30x | met: 1.18x to 1.39x over three runs (single 1.50x) |
 | regex (three patterns over a text) | general | 0.46x | met |
-| append (a text grown with `+=`) | general | 1.31x | met (single 1.50x) |
+| append (a text grown with `+=`) | general | 1.07x | met |
 | fannkuch | general | 0.82x | met |
 | matrix product (flat lists) | general | 1.01x | met |
 | format (text records) | general | 1.31x | met (single 1.50x) |
 | stencil (grid as a list of rows) | general | 0.96x | met |
+| interpreter (a script read, parsed and run) | apps | 0.88x | met |
+| raytracer (spheres, shadows, mirrors) | apps | 0.84x | met |
+| logs (a server log split, summed and sorted) | apps | 1.44x | met (single 1.50x); the suite's mean is 1.02x |
 | dot product | numeric | 1.02x | met |
 | `Simd` dot product | SIMD | 1.05x | at the limit: 0.99x to 1.07x over four runs |
 | quantized dot product | SIMD | 0.94x | met |
