@@ -436,10 +436,10 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 6. Distributed cache and message broker: Dovy-Cache and Dovy-Stream | 1.5 to 2.5 weeks, after Phase 3 | ⬜ 0% | A distributed cache compatible with Redis clients and a message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis and Kafka |
 | 7. AI proof of concept: Dovy-AI | 2 to 4 weeks | 🔄 25% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 8. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 9. Usable 0.x | 2 to 4 weeks | ⬜ 0% | WebAssembly, embedded targets, package registry, Rust and JavaScript interop, stable APIs, outside users |
+| 9. Usable 0.x | 2 to 4 weeks | 🔄 12% | WebAssembly, embedded targets, Rust and JavaScript interop, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1) |
 | 10. User interfaces: Dovy-UI | 3 to 5 weeks | ⬜ 0% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 11. Stable release: every platform | 2 to 4 weeks | 🔄 2% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 1.0, code complete** | **about 5.5 to 6.5 months** | **about 39%** | Outside users and an outside security review set the final date |
+| **Total to 1.0, code complete** | **about 5.5 to 6.5 months** | **about 40%** | Outside users and an outside security review set the final date |
 
 Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 

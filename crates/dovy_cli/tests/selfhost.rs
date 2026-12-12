@@ -362,16 +362,11 @@ fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
         sources(&root().join(part), &mut files);
     }
     files.sort();
-    // The classes generated for `@HttpClient` and `@Repository` traits
-    // come with a later stage.
     let mut texts: Vec<String> = Vec::new();
     files.retain(|f| {
         let text = std::fs::read_to_string(f).unwrap();
-        let kept = !text.contains("@HttpClient") && !text.contains("@Repository");
-        if kept {
-            texts.push(text);
-        }
-        kept
+        texts.push(text);
+        true
     });
     assert!(files.len() > 500, "only {} sources found", files.len());
     // Damaged copies: what is declared when the tree has holes.
@@ -441,11 +436,11 @@ fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
         sources(&root().join(part), &mut files);
     }
     files.sort();
-    // Generated classes and derivatives come with a later stage.
+    // Derivatives come with a later stage.
     let mut texts: Vec<String> = Vec::new();
     files.retain(|f| {
         let text = std::fs::read_to_string(f).unwrap();
-        let kept = !["@HttpClient", "@Repository", "@Differentiable"].iter().any(|a| text.contains(a));
+        let kept = !text.contains("@Differentiable");
         if kept {
             texts.push(text);
         }
@@ -463,6 +458,22 @@ fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
     }
     let got = collected_by_dovy(&exe, "signatures", &files);
     let wrote = collected_by_dovy(&exe, "generated", &files);
+    // The text the generators write into each file, line by line.
+    let expanded = collected_by_dovy(&exe, "expanded", &files);
+    for (i, file) in files.iter().enumerate() {
+        let want: String =
+            dovy_hir::expanded(&[dovy_syntax::parse(&texts[i])]).lines().map(|l| format!("{l}\n")).collect();
+        if want != expanded[i] {
+            let line = want.lines().zip(expanded[i].lines()).position(|(a, b)| a != b);
+            panic!(
+                "{}: the expanded text differs at line {:?}:\n  rust: {:?}\n  dovy: {:?}",
+                file.display(),
+                line.map(|n| n + 1),
+                line.and_then(|n| want.lines().nth(n)),
+                line.and_then(|n| expanded[i].lines().nth(n))
+            );
+        }
+    }
     // The signatures, and the text of the members the compiler writes.
     let collected = |text: &String| {
         let files = [dovy_syntax::parse(text)];

@@ -44,6 +44,14 @@ pub struct Manifest {
     /// `[build] embed-sbom = true` (chapter 18.12): the bill of materials
     /// is stored inside the executable as well.
     pub embed_sbom: bool,
+    /// `[package] description`, `repository` and `keywords`: what `dovy
+    /// publish` writes into the registry index.
+    pub description: Option<String>,
+    pub repository: Option<String>,
+    pub keywords: Vec<String>,
+    /// `[registries]`: registries other than the default, by name, with
+    /// the repository of each one's index.
+    pub registries: Vec<(String, String)>,
 }
 
 /// `[python]`: which interpreter, and whether packages may be built from
@@ -149,6 +157,21 @@ pub enum Source {
     /// `{ path = "../utils" }`, relative to the manifest's directory.
     Path(PathBuf),
     Git(Git),
+    /// `http = "1.4"`: a package of a registry, which resolution turns into
+    /// the Git repository the registry's index names.
+    Registry(Registry),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registry {
+    /// The package's name in the registry.
+    pub package: String,
+    /// The registry's name; `None` for the default one.
+    pub registry: Option<String>,
+    /// The repository of the registry's index, when the manifest that
+    /// names the registry also declares it in `[registries]`.
+    pub index: Option<String>,
+    pub req: Req,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,10 +268,15 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
                 Some((r, v)) if !r.contains(':') || r.contains('/') => (r, Some(v)),
                 _ => (s.as_str(), None),
             };
-            if Req::parse(s).is_ok() && !s.contains('/') {
-                return Err(format!(
-                    "{ctx}: a bare version needs a registry, which Dovy does not have yet; name the repository: `{key} = \"github.com/owner/{key}@{s}\"`"
-                ));
+            if !s.contains('/') {
+                // A bare version: from the default registry.
+                let req = Req::parse(s).map_err(|e| {
+                    format!("{ctx}: {e}; write a version requirement such as \"1.4\", or a repository such as \"github.com/owner/{key}@1.4\"")
+                })?;
+                return Ok(Dep {
+                    key: key.to_string(),
+                    source: Source::Registry(Registry { package: key.to_string(), registry: None, index: None, req }),
+                });
             }
             let (url, id) = normalize_url(repo).map_err(|e| format!("{ctx}: {e}"))?;
             let select = match req {
@@ -258,10 +286,41 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
             Source::Git(Git { url, id, dir: String::new(), select })
         }
         toml::Value::Table(t) => {
-            const KNOWN: [&str; 11] =
-                ["git", "path", "version", "tag", "branch", "rev", "dir", "features", "optional", "link", "load"];
+            const KNOWN: [&str; 13] = [
+                "git", "path", "version", "tag", "branch", "rev", "dir", "features", "optional", "link", "load",
+                "registry", "package",
+            ];
             if let Some(k) = t.keys().find(|k| !KNOWN.contains(&k.as_str())) {
                 return Err(format!("{ctx}: unknown field `{k}`"));
+            }
+            let registry = str_field(t, "registry", &ctx)?;
+            let package = str_field(t, "package", &ctx)?;
+            if (registry.is_some() || package.is_some())
+                && ["git", "path", "tag", "branch", "rev", "dir"].iter().any(|k| t.contains_key(*k))
+            {
+                return Err(format!(
+                    "{ctx}: a registry dependency takes `version`, and `registry` or `package`, but not `git`, `path`, `tag`, `branch`, `rev` or `dir`"
+                ));
+            }
+            if !t.contains_key("git") && !t.contains_key("path") && t.contains_key("version") {
+                let v = str_field(t, "version", &ctx)?.unwrap_or_default();
+                let req = Req::parse(v).map_err(|e| format!("{ctx}: {e}"))?;
+                let package = package.unwrap_or(key).to_string();
+                if !is_import_name(&package) {
+                    return Err(format!("{ctx}: `{package}` is not a package name"));
+                }
+                return Ok(Dep {
+                    key: key.to_string(),
+                    source: Source::Registry(Registry {
+                        package,
+                        registry: registry.map(str::to_string),
+                        index: None,
+                        req,
+                    }),
+                });
+            }
+            if registry.is_some() || package.is_some() {
+                return Err(format!("{ctx}: a registry dependency needs a `version`"));
             }
             match (str_field(t, "git", &ctx)?, str_field(t, "path", &ctx)?) {
                 (Some(_), Some(_)) => return Err(format!("{ctx}: give `git` or `path`, not both")),
@@ -328,6 +387,35 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         Some(toml::Value::String(s)) => Some(s.clone()),
         Some(_) => return Err("[package] license is an SPDX expression, like \"MIT OR Apache-2.0\"".into()),
     };
+    let text_field = |k: &str| -> Result<Option<String>, String> {
+        match package.get(k) {
+            None => Ok(None),
+            Some(toml::Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("[package] {k} must be a string")),
+        }
+    };
+    let description = text_field("description")?;
+    let repository = text_field("repository")?;
+    if let Some(r) = &repository {
+        normalize_url(r).map_err(|e| format!("[package] repository: {e}"))?;
+    }
+    let keywords = match package.get("keywords") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|x| x.as_str().map(str::to_string).ok_or("[package] keywords lists strings"))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("[package] keywords lists strings, like [\"web\", \"http\"]".into()),
+    };
+    let mut registries = Vec::new();
+    if let Some(t) = table.get("registries") {
+        let t = t.as_table().ok_or("[registries] must be a table, like `acme = \"github.com/acme/dovy-index\"`")?;
+        for (k, v) in t {
+            let u = v.as_str().ok_or_else(|| format!("[registries] {k} is the repository of an index, as a string"))?;
+            normalize_url(u).map_err(|e| format!("[registries] {k}: {e}"))?;
+            registries.push((k.clone(), u.to_string()));
+        }
+    }
     let migrated = match package.get("migrated") {
         None => false,
         Some(toml::Value::Boolean(b)) => *b,
@@ -358,8 +446,20 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         out.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(out)
     };
-    let dependencies = deps("dependencies")?;
-    let dev_dependencies = deps("dev-dependencies")?;
+    // A registry the manifest declares is found from the manifest, even
+    // when it is a dependency of another project.
+    let declare = |mut list: Vec<Dep>| -> Vec<Dep> {
+        for d in &mut list {
+            if let Source::Registry(r) = &mut d.source
+                && let Some(name) = &r.registry
+            {
+                r.index = registries.iter().find(|(n, _)| n == name).map(|(_, u)| u.clone());
+            }
+        }
+        list
+    };
+    let dependencies = declare(deps("dependencies")?);
+    let dev_dependencies = declare(deps("dev-dependencies")?);
     if let Some(d) = dev_dependencies.iter().find(|d| dependencies.iter().any(|x| x.key == d.key)) {
         return Err(format!("`{}` is in both [dependencies] and [dev-dependencies]", d.key));
     }
@@ -506,6 +606,10 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         inject_profile,
         features,
         embed_sbom,
+        description,
+        repository,
+        keywords,
+        registries,
     })
 }
 
@@ -803,7 +907,7 @@ mod tests {
     fn every_form_of_dependency_parses() {
         let git = |d: Dep| match d.source {
             Source::Git(g) => g,
-            Source::Path(_) => panic!("not git"),
+            _ => panic!("not git"),
         };
         let g = git(dep("http", "\"github.com/dovy-lang/http@1.4\"").unwrap());
         assert_eq!(g.url, "https://github.com/dovy-lang/http");
@@ -823,7 +927,17 @@ mod tests {
                 .unwrap_err()
                 .contains("exactly one")
         );
-        assert!(dep("x", "\"1.4\"").unwrap_err().contains("registry"));
+        let reg = |d: Dep| match d.source {
+            Source::Registry(r) => r,
+            _ => panic!("not from a registry"),
+        };
+        let r = reg(dep("http", "\"1.4\"").unwrap());
+        assert_eq!((r.package.as_str(), r.registry.as_deref(), r.req.text()), ("http", None, "1.4"));
+        let r = reg(dep("serde", "{ registry = \"acme\", package = \"json\", version = \"2\" }").unwrap());
+        assert_eq!((r.package.as_str(), r.registry.as_deref()), ("json", Some("acme")));
+        assert!(dep("x", "{ registry = \"acme\" }").unwrap_err().contains("needs a `version`"));
+        assert!(dep("x", "{ registry = \"acme\", git = \"github.com/a/x\", version = \"1\" }").is_err());
+        assert!(dep("x", "\"latest\"").is_err());
         assert!(dep("Http", "\"github.com/a/http\"").unwrap_err().contains("lowercase"));
         assert!(dep("x", "{ git = \"github.com/a/x\", rev = \"zz\" }").is_err());
     }
