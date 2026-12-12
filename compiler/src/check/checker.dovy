@@ -11,7 +11,7 @@
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 
@@ -927,6 +927,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
             finishInferred(root)
             body.root = root
+        } else if source.kind == SOURCE_LAZY {
+            let node = initializer(tree, source.node)
+            if node >= 0 {
+                let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
+                travellingKey(node)
+                finishInferred(root)
+                body.root = root
+            }
+        } else if source.kind == SOURCE_LAZY_GETTER {
+            lazyGetter(source.node)
         } else if source.kind == SOURCE_CTOR {
             ctorBody(source.node)
         }
@@ -939,6 +949,34 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             r += 1
         }
         return body
+    }
+
+    // The getter of `lazy let NAME = ...`: no body, the type of its
+    // initializer, which any fiber may read.
+    internal fun lazyGetter(at: Int) {
+        let init = func - 1
+        let t = ck.retOf(init) ?? program.funcs[init].ret
+        let why = ck.leftOut(init)
+        if why != null {
+            notPorted(why)
+            return
+        }
+        def.ret = t
+        if t != ERROR and not self.shareable(t, []) {
+            errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not")
+        }
+    }
+
+    // `lazy let KEY = ContextKey<T>()` outside the standard library gets
+    // the key's travelling form (`travelling_key` of check/remote.rs).
+    internal fun travellingKey(node: Int) {
+        if ck.cx.isPrelude(file) or ck.cx.inStd(file) {
+            return
+        }
+        let text = tree.textOf(node).trim()
+        if text.startsWith("ContextKey<") and text.endsWith(">()") {
+            notPorted("a travelling context key")
+        }
     }
 
     internal fun finishInferred(root: Int) {
