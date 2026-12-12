@@ -1165,7 +1165,7 @@ fn the_kafka_package_passes_its_tests() {
     assert!(both.contains("7 passed, 0 failed"), "{both}");
 }
 
-/// Dovy-DB's packages pass their tests (Phase 4): the storage engine's
+/// Dovy-DB's packages pass their tests (Phase 5): the storage engine's
 /// recovery, snapshots, serializable commits, compaction and model check.
 #[test]
 fn the_database_packages_pass_their_tests() {
