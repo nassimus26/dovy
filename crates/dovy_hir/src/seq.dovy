@@ -463,6 +463,17 @@ pub class Seq<T, E = Never>(pull: () -> Result<T?, E>, finish: () -> Unit) : Ite
         return Ok(out)
     }
 
+    /// Every element added to `into`, or the first error.
+    pub fun tryCollect<C: Buildable<T>>(into: C): Result<C, E> {
+        var out = into
+        while true {
+            let x = next()?
+            let v = x ?? break
+            out.include(v)
+        }
+        return Ok(out)
+    }
+
     /// `combine` over every element from `initial`, or the first error.
     pub fun tryFold<A>(initial: A, combine: (A, T) -> A): Result<A, E> {
         var acc = initial
@@ -838,6 +849,13 @@ pub fun Channel<T>.seq<T>(): Seq<T> {
 
 /// Every element.
 pub fun Seq<T, Never>.toList<T>(): List<T> = noError(tryToList())
+
+/// Every element added to `into` with its `include`, in order (chapter
+/// 28.5): `lines.collect(into = Set())`.
+pub fun Seq<T, Never>.collect<T, C: Buildable<T>>(into: C): C = noError(tryCollect(into))
+
+/// Every element added to `into`, or the sequence's first error.
+pub fun Seq<T, E>.collect<T, E, C: Buildable<T>>(into: C): Result<C, E> = tryCollect(into)
 
 /// Every element, or the first error.
 pub fun Seq<T, E>.toList<T, E>(): Result<List<T>, E> = tryToList()

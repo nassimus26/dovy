@@ -90,7 +90,7 @@ fun main() {
 
     var ms = SortedMultiSet.of([3, 1, 3, 2, 3])
     print(ms)
-    print("${ms.size} ${ms.count(3)} ${ms.first} ${ms.toList()}")
+    print("${ms.count} ${ms.countOf(3)} ${ms.first} ${ms.toList()}")
     print(ms.pollLast())
     print(ms)
 

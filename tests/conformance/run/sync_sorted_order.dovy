@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The thread-safe sorted collections of chapter 28.4 ordered by something
+// other than `Ord` (an `order`, a `priority` or `by(key)`), and their
+// ranges, found from the top of the skip list rather than by walking it
+// all, while fibers change them.
+
+import sync.{ConcurrentPriorityQueue, ConcurrentSortedMap, ConcurrentSortedSet}
+
+value Job(name: String, rank: Int)
+
+fun main() {
+    // Descending keys through `order`, case-insensitive ones through `by`.
+    let down = ConcurrentSortedMap<Int, String>(order = { a, b -> b - a })
+    for i in [3, 9, 1, 7] {
+        down[i] = "v$i"
+    }
+    print("${down.firstKey} ${down.lastKey} ${down.floor(5)} ${down.ceiling(5)} ${down.entries}")
+    print("${down.range(8, 2)} ${down.snapshot()}")
+
+    let names = ConcurrentSortedSet<String>.by { it.lower() }
+    for n in ["bob", "Alice", "carol", "ALICE", "Bob"] {
+        _ = names.add(n)
+    }
+    print("${names.snapshot()} ${names.contains("CAROL")} ${names.first}")
+
+    // Priorities by a field, equal ones in arrival order.
+    let jobs = ConcurrentPriorityQueue<Job>.by { it.rank }
+    for (n, r) in [("b", 2), ("a", 1), ("c", 2), ("d", 0)] {
+        jobs.push(Job(n, r))
+    }
+    var order: List<String> = []
+    while true {
+        let j = jobs.pop() ?? break
+        order.add(j.name)
+    }
+    print(order)
+    let urgent = ConcurrentPriorityQueue<Int>(priority = { a, b -> b - a })
+    for x in [4, 8, 1] {
+        urgent.push(x)
+    }
+    print("${urgent.pop()} ${urgent.pop()}")
+
+    // Ranges by natural order, at the edges and while fibers write.
+    let m = ConcurrentSortedMap<Int, Int>()
+    for i in 0..<1000 {
+        m[i * 2] = i
+    }
+    print(
+        "${m.range(10, 20)} ${m.range(1997, 5000).count} ${m.range(-5, 1)} ${m.range(7, 7).count}",
+    )
+    let s = ConcurrentSortedSet<Int>()
+    for i in 0..<100 {
+        _ = s.add(i)
+    }
+    print(s.range(95, 200))
+    let writer = async {
+        for i in 0..<1000 {
+            m[i * 2 + 1] = -i
+            _ = m.remove(i * 2 + 1)
+        }
+    }
+    // Every key present for the whole call is in each range.
+    var ranges = true
+    for _ in 0..<50 {
+        var even = 0
+        for (k, _) in m.range(100, 200) {
+            if k % 2 == 0 {
+                even += 1
+            }
+        }
+        ranges = ranges and even == 50
+    }
+    await writer
+    print("$ranges ${m.count}")
+}

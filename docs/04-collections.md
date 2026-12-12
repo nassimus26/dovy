@@ -22,7 +22,7 @@ Every collection is in one of three places. The names are the same in all of the
 | Place | What is there | How to use it |
 |---|---|---|
 | The prelude | `List`, `Map`, `Set`, `Array`, and the collection traits of section 3 | Nothing to import |
-| The `collections` package (`std/collections/`) | Every other plain collection: `Deque`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `WeakMap`, `BiMap`, `MultiMap`, `MultiSet`, `Table`, `RangeMap`, `RangeSet`, `RecencyMap`, `Cache`, `Trie`, `SmallList`, the persistent collections and the sketches | `import collections.{Deque, SortedMap}` |
+| The `collections` package (`std/collections/`) | Every other plain collection: `Deque`, `LinkedList`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `WeakMap`, `BiMap`, `MultiMap`, `MultiSet`, `Table`, `RangeMap`, `RangeSet`, `RecencyMap`, `Cache`, `Trie`, `SmallList`, the persistent collections and the sketches | `import collections.{Deque, SortedMap}` |
 | The `sync` package (`std/sync/`) | The thread-safe collections: `ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`, and the atomics | `import sync.{ConcurrentMap}` |
 
 ```kotlin dovy
@@ -70,6 +70,8 @@ Iterable<T>                          for x in c
                                          removeFirst, removeLast
 
     Every MUTABLE trait also extends MutableCollection<T> (clear).
+
+Buildable<T>                         include(x)        beside the tree: what collect(into = ...) fills
 ```
 
 How to read it:
@@ -91,8 +93,10 @@ Who implements what:
 | `MutableSortedKeyed` | `SortedMap` | `ConcurrentSortedMap` (also `ConcurrentKeyed`) |
 | `ConcurrentKeyed` | | `ConcurrentMap`, `ConcurrentSortedMap` |
 | `Queue` | `PriorityQueue` | `ConcurrentQueue`, `SpscQueue`, `ConcurrentPriorityQueue` |
-| `DoubleEnded` | `Deque` | `ConcurrentDeque` |
+| `DoubleEnded` | `Deque`, `LinkedList` | `ConcurrentDeque` |
 | `MutableCollection` of entries | `MultiMap`, `Table`, `RangeSet`, `RangeMap`, `SortedMultiMap`, `RecencyMap` | |
+| `MutableCollection` of elements, repeats included | `MultiSet`, `SortedMultiSet` | |
+| `Buildable` | Every collection above, and `Cache` | Every collection above, and `WorkStealingDeque` |
 
 ### No optional operations
 
@@ -101,6 +105,21 @@ Every member of a trait works on every type that implements it. Nothing throws "
 - `Array<T, N>` has a fixed size, so it is `Indexed` but not `MutableIndexed`: there is no `add` to call.
 - `RecencyMap.get` moves the entry it reads to the newest end, so `get` changes the map. It is therefore not `Keyed`, whose `get` is a read; it has `peek` for that.
 - A `Set` has no index, so passing one where an `Indexed` is expected is a compile error, not a crash.
+
+### Building a collection: `Buildable` and `collect`
+
+`Buildable<T>` has one member, `include(x)`, which adds the way the collection adds: at the end of a list, once to a set, as an entry of a map (a later value for a key wins), by priority to a queue. `collect(into = ...)` fills any `Buildable` from a list, a set, a map or a sequence:
+
+```kotlin dovy
+import collections.{MultiSet, SortedMap, SortedSet}
+
+let words = ["pear", "fig", "apple", "fig"]
+let sorted = words.collect(into = SortedSet<String>())     // [apple, fig, pear]
+let counts = words.collect(into = MultiSet<String>())      // counts.countOf("fig") == 2
+let byName = [("b", 2), ("a", 1)].collect(into = SortedMap<String, Int>())
+```
+
+The target may already hold elements; they stay. A thread-safe target is a shared object, so the one passed in is the one filled. On a sequence that can fail, `collect` returns a `Result`. Each collection is built from its own element shape: pairs for maps, `(start, end)` for a `RangeSet`, `(row, column, value)` for a `Table`.
 
 ### Writing functions over collections
 
@@ -142,6 +161,7 @@ Start from what you need to do most often:
 | A fixed, small number of elements inline | `Array<T, N>` | No heap allocation at all |
 | A list that is usually small | `SmallList<T, N>` | Inline up to `N`, then a heap list |
 | A queue, a stack, or both ends | `Deque<T>` | O(1) at both ends |
+| Removing or moving elements in the middle, by handle (LRU order, schedulers) | `LinkedList<T>` | O(1) through the `Link` each addition returns |
 | The smallest (or largest) element next | `PriorityQueue<T>` | Binary heap: O(log n) push and pop |
 | Membership tests | `Set<T>` | O(1) average, keeps insertion order |
 | Small integers or enum values as a set | `BitSet`, `EnumSet<E>` | One bit per element, set operations with SIMD |
@@ -151,6 +171,7 @@ Start from what you need to do most often:
 | An LRU cache | `RecencyMap(capacity = n)` or `Cache(maxBytes = ...)` | Evicts the least recently used |
 | Many versions that each change a little | `PersistentList`, `PersistentMap`, `PersistentSet` | Each version shares almost all of its structure |
 | Several values per key | `MultiMap<K, V>` | Empty lists removed for you |
+| Counting occurrences | `MultiSet<T>` | `countOf(x)`, `mostCommon(n)` |
 | Strings by prefix | `Trie<V>` | `withPrefix(p)` in O(p + k) |
 | Many fibers changing one collection | See section 6 | |
 
@@ -208,6 +229,8 @@ Rule of thumb: keep data in plain collections owned by one fiber, and pass snaps
 
 The collections were reorganized in December 2026 around the trait tree above. What it means for existing code:
 
+- **`Buildable`, `collect(into = ...)` and `LinkedList` are new.** See above.
+- **`MultiSet` and `SortedMultiSet` count repeats as elements.** `count` is now the total (it was `size`), `for x in bag` gives each element as many times as it is there, and counting one element is `countOf(x)` (it was `count(x)`). Loops over `(element, count)` pairs use `bag.entries`.
 - **No collection type was renamed or moved between packages.** `List`, `Map` and `Set` are still in the prelude, the others still come from `collections` and `sync`, and every `import` keeps working.
 - **The traits are new.** Before, a function that wanted "any list" had to take a `List<T>`. It still can, but it can now take `Indexed<T>` (or `Iterable<T>`) and accept every list-like collection, plain or thread-safe. Change parameters to the weakest trait as you touch the code; nothing forces it.
 - **`std/sync/collections.dovy` was split** into one file per thread-safe collection. Programs import `sync.{...}` and are not affected; only links into the source change.
@@ -242,6 +265,7 @@ Java uses the same names for some interfaces and classes as Dovy, but not always
 | `TreeMap` | `SortedMap` (`collections`) |
 | `TreeSet` | `SortedSet` (`collections`) |
 | `ArrayDeque`, `Stack`, `LinkedList` used as a queue | `Deque` (`collections`) |
+| `LinkedList` with `ListIterator.remove`/`add` in the middle | `LinkedList` (`collections`), with `Link`s |
 | `PriorityQueue` | `PriorityQueue` (`collections`) |
 | `EnumMap`, `EnumSet`, `BitSet`, `IdentityHashMap`, `WeakHashMap` | `EnumMap`, `EnumSet`, `BitSet`, `IdentityMap`, `WeakMap` (`collections`) |
 | `ConcurrentHashMap` | `ConcurrentMap` (`sync`) |
@@ -257,6 +281,8 @@ And the habits:
 | `Collections.unmodifiableList(xs)` | `let`, or a function taking `Indexed<T>` |
 | `UnsupportedOperationException` | A compile error: the type lacks the trait |
 | `list.stream().collect(...)` | `list.map { ... }.filter { ... }`, fused into one loop |
+| `stream.collect(Collectors.toCollection(TreeSet::new))` | `xs.collect(into = SortedSet())` |
+| Guava `Multiset.count(e)` | `MultiSet.countOf(e)` |
 
 ## 9. Coming from Python, Kotlin or Rust
 
@@ -269,7 +295,7 @@ And the habits:
 | `collections.deque` | `ArrayDeque` | `VecDeque` | `Deque` |
 | `heapq` | `PriorityQueue` (Java) | `BinaryHeap` | `PriorityQueue` |
 | `sortedcontainers.SortedDict` | `TreeMap` (Java) | `BTreeMap` | `SortedMap` |
-| `collections.Counter` | | | `MultiSet` |
+| `collections.Counter` | | | `MultiSet` (`countOf`, `mostCommon`) |
 | `functools.lru_cache` storage | `LinkedHashMap` with eviction | `lru::LruCache` | `RecencyMap`, `Cache` |
 | `typing.Iterable[T]` | `Iterable<T>` | `impl IntoIterator<Item = T>` | `Iterable<T>` |
 

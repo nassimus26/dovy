@@ -16,7 +16,13 @@ pub shared class Cache<K: Hash, V>(
     pub maxBytes: Int = 64 * 1024 * 1024,
     sizeOf: (shared (K, V) -> Int)? = null,
     budget: Budget? = null,
-) {
+) : Buildable<(K, V)> {
+    /// Adds `element` as `set` does: the `Buildable` member that
+    /// `collect(into = ...)` calls.
+    pub fun include(element: (K, V)) {
+        set(element.0, element.1)
+    }
+
     // Each value with its size, least recently used first.
     var map: RecencyMap<K, (V, Int)> = RecencyMap()
     var bytes = 0

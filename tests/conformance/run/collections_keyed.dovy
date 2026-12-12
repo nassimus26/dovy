@@ -35,7 +35,7 @@ fun main() {
 
     var ms = MultiSet.of(["x", "y", "x", "z", "x", "y"])
     print(ms)
-    print("${ms.size} ${ms.distinctCount} ${ms.count("x")} ${ms.count("q")}")
+    print("${ms.count} ${ms.distinctCount} ${ms.countOf("x")} ${ms.countOf("q")}")
     ms.remove("x", 2)
     ms.remove("z")
     print(ms)
