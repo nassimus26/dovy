@@ -1,0 +1,467 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reference-count optimizations on lowered functions (chapter 27.4), as
+// crates/dovy_mir/src/opt.rs makes them.
+//
+// Lowering keeps ownership simple: storing a variable's value somewhere
+// retains it, and the variable is released when its scope ends. When the
+// store is the variable's last use, the pair cancels: the reference moves
+// to its new holder. `moves` finds such pairs inside a block.
+
+const RETAIN = "dovy_rt_retain"
+const RELEASE = "dovy_rt_release"
+const RETAIN_STR = "dovy_rt_retain_str"
+const RELEASE_STR = "dovy_rt_release_str"
+const POLL = "dovy_rt_preempt_poll"
+const USE_CYCLES = "dovy_rt_use_cycles"
+
+// Whether a runtime function may raise a failure where it is called.
+pub fun runtimeRaises(symbol: String): Bool = symbol == "dovy_rt_rethrow" or symbol == "dovy_rt_sleep" or symbol == "dovy_rt_fiber_wait" or symbol == "dovy_rt_monitor_wait" or symbol == "dovy_rt_monitor_rewait" or symbol == "dovy_rt_check_cancelled"
+
+pub fun isComparison(op: BinOp): Bool = op == BinOp.Eq or op == BinOp.Ne or op == BinOp.Lt or op == BinOp.Le or op == BinOp.Gt or op == BinOp.Ge
+
+fun isInt(num: Num): Bool = match num {
+    Num.Int(_, _) -> true
+    else -> false
+}
+
+// Whether a statement may raise a failure: a call to Dovy code, a raising
+// runtime function, or arithmetic that is checked.
+pub fun mayRaise(s: Stmt): Bool = match s {
+    Stmt.Call(_, callee, _) -> match callee {
+        Callee.Func(_) -> true
+        Callee.Indirect(_) -> true
+        Callee.Runtime(symbol) -> runtimeRaises(symbol)
+        else -> false
+    }
+    Stmt.Assign(_, rv) -> match rv {
+        Rvalue.Bin(op, num, _, _, _) -> isInt(num) and not isComparison(op)
+        Rvalue.Un(_, num, _, _) -> isInt(num)
+        Rvalue.Cast(_, _, _, _) -> true
+        else -> false
+    }
+    else -> false
+}
+
+fun samePlace(a: Place, b: Place): Bool = a.deref == b.deref and a.local == b.local and a.offset == b.offset and showTy(a.ty) == showTy(b.ty)
+
+// The place a call of the runtime's `symbol` is made on, when the call
+// has no result and that one place, copied, as its argument.
+fun runtimeCallOn(s: Stmt, symbol: String): Place? {
+    match s {
+        Stmt.Call(dest, callee, args) -> {
+            if dest != null or args.count != 1 {
+                return null
+            }
+            match callee {
+                Callee.Runtime(name) -> {
+                    if name != symbol {
+                        return null
+                    }
+                }
+                else -> return null
+            }
+            match args[0] {
+                Operand.Copy(p) -> return p
+                else -> return null
+            }
+        }
+        else -> return null
+    }
+}
+
+fun isRelease(s: Stmt, release: String, place: Place): Bool {
+    let p = runtimeCallOn(s, release)
+    return p != null and samePlace(p, place)
+}
+
+value Move(pub dst: Place, pub src: Place)
+
+// The assignment of one place's value to another, if `s` is one.
+fun plainCopy(s: Stmt): Move? {
+    match s {
+        Stmt.Assign(dst, rv) -> match rv {
+            Rvalue.Use(o) -> match o {
+                Operand.Copy(src) -> return Move(dst, src)
+                else -> return null
+            }
+            else -> return null
+        }
+        else -> return null
+    }
+}
+
+fun raisesToHandler(s: Statement): Bool = s.unwind != null and mayRaise(s.kind)
+
+fun uses(p: Place, l: Int): Bool = p.local == l
+
+fun opUses(o: Operand, l: Int): Bool = match o {
+    Operand.Copy(p) -> uses(p, l)
+    Operand.Addr(p) -> uses(p, l)
+    Operand.Const(_) -> false
+}
+
+fun calleeUses(callee: Callee, l: Int): Bool = match callee {
+    Callee.Indirect(p) -> uses(p, l)
+    Callee.IndirectC(p) -> uses(p, l)
+    Callee.ForeignPtr(_, p) -> uses(p, l)
+    else -> false
+}
+
+fun readsOrWrites(s: Stmt, l: Int): Bool {
+    match s {
+        Stmt.Assign(dst, rv) -> {
+            if uses(dst, l) {
+                return true
+            }
+            return match rv {
+                Rvalue.Use(o) -> opUses(o, l)
+                Rvalue.Splat(o) -> opUses(o, l)
+                Rvalue.Un(_, _, o, _) -> opUses(o, l)
+                Rvalue.Cast(_, _, o, _) -> opUses(o, l)
+                Rvalue.Bin(_, _, a, b, _) -> opUses(a, l) or opUses(b, l)
+                Rvalue.Offset(a, b, _) -> opUses(a, l) or opUses(b, l)
+                Rvalue.Fma(_, a, b, c) -> opUses(a, l) or opUses(b, l) or opUses(c, l)
+            }
+        }
+        Stmt.Copy(dst, src) -> return uses(dst, l) or uses(src, l)
+        Stmt.Call(dest, callee, args) -> {
+            if dest != null and uses(dest, l) {
+                return true
+            }
+            if calleeUses(callee, l) {
+                return true
+            }
+            for a in args {
+                if opUses(a, l) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+}
+
+fun noteAddressed(o: Operand, out: inout Set<Int>) {
+    match o {
+        Operand.Addr(p) -> {
+            if not p.deref {
+                out.add(p.local)
+            }
+        }
+        else -> {}
+    }
+}
+
+// Locals whose address is taken: they can change behind the statements'
+// backs.
+fun addressedLocals(f: Function): Set<Int> {
+    var out: Set<Int> = Set()
+    for b in f.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(_, rv) -> match rv {
+                    Rvalue.Use(o) -> noteAddressed(o, &out)
+                    Rvalue.Splat(o) -> noteAddressed(o, &out)
+                    Rvalue.Un(_, _, o, _) -> noteAddressed(o, &out)
+                    Rvalue.Cast(_, _, o, _) -> noteAddressed(o, &out)
+                    Rvalue.Bin(_, _, a, c, _) -> {
+                        noteAddressed(a, &out)
+                        noteAddressed(c, &out)
+                    }
+                    Rvalue.Offset(a, c, _) -> {
+                        noteAddressed(a, &out)
+                        noteAddressed(c, &out)
+                    }
+                    Rvalue.Fma(_, a, b2, c) -> {
+                        noteAddressed(a, &out)
+                        noteAddressed(b2, &out)
+                        noteAddressed(c, &out)
+                    }
+                }
+                Stmt.Call(_, _, args) -> {
+                    for a in args {
+                        noteAddressed(a, &out)
+                    }
+                }
+                Stmt.Copy(_, _) -> {}
+            }
+        }
+        match b.term {
+            Terminator.Branch(cond, _, _) -> noteAddressed(cond, &out)
+            else -> {}
+        }
+    }
+    return out
+}
+
+// Where the release that ends an ownership is, counted from the statement
+// after the retain, with the statements before it that may raise to a
+// handler.
+class Found(pub at: Int) {
+    pub var raising: List<Int> = []
+}
+
+fun isAgg(ty: MTy): Bool = match ty {
+    MTy.Agg(_) -> true
+    else -> false
+}
+
+// Whether the aggregate copied from `src` includes `place`.
+fun covers(src: Place, place: Place): Bool = place.offset >= src.offset and (isAgg(src.ty) or place.offset == src.offset)
+
+// The release of `place` that ends the variable's ownership, if nothing
+// between needs the variable to keep its own reference.
+//
+// The variable may also hand its value over to a temporary before it is
+// reassigned, as `x = y` does (`t = x; x = y; release(t)`): after the
+// move to its new owner, the release of that temporary ends the old
+// value's ownership just the same, as long as nothing in between can
+// raise or touch the temporary.
+fun matchingRelease(stmts: List<Statement>, from: Int, place: Place, release: String, addressed: Set<Int>): Found? {
+    let l = place.local
+    var copies = 0
+    var raising: List<Int> = []
+    // After a hand-over: the temporary holding the value.
+    var handed: Place? = null
+    var j = 0
+    while from + j < stmts.count {
+        let s = stmts[from + j]
+        if raisesToHandler(s) {
+            if copies == 0 or handed != null {
+                return null
+            }
+            raising.add(j)
+        }
+        let temporary = handed
+        let now = temporary ?? place
+        if isRelease(s.kind, release, now) {
+            let found = Found(j)
+            found.raising = raising
+            return found
+        }
+        if temporary != null {
+            if readsOrWrites(s.kind, temporary.local) {
+                return null
+            }
+        } else {
+            let move = plainCopy(s.kind)
+            var done = false
+            if move != null and samePlace(move.src, place) {
+                let dst = move.dst
+                if not dst.deref and dst.offset == 0 and copies == 1 and dst.local != l and not addressed.contains(dst.local) and showTy(dst.ty) == showTy(place.ty) {
+                    // The hand-over, once the value has its new owner.
+                    handed = dst
+                    done = true
+                } else if not uses(dst, l) {
+                    // The move: the value goes to another place.
+                    copies += 1
+                    done = true
+                }
+            }
+            if not done {
+                match s.kind {
+                    Stmt.Copy(dst, src) -> {
+                        if not src.deref and src.local == l and covers(src, place) and not uses(dst, l) {
+                            copies += 1
+                            done = true
+                        }
+                    }
+                    else -> {}
+                }
+            }
+            if not done and readsOrWrites(s.kind, l) {
+                return null
+            }
+        }
+        if copies > 1 {
+            return null
+        }
+        j += 1
+    }
+    return null
+}
+
+// For a variable whose address was taken, which a call could reach: the
+// release of `place` that comes right after its one copy to a new owner,
+// as in `return out`. Nothing runs between the retain and the release
+// but that copy, so nothing can see the count they would have held.
+fun nextRelease(stmts: List<Statement>, from: Int, place: Place, release: String): Found? {
+    if from + 1 >= stmts.count {
+        return null
+    }
+    let move = plainCopy(stmts[from].kind)
+    if move == null or not samePlace(move.src, place) or move.dst.deref {
+        return null
+    }
+    if not place.deref and move.dst.local == place.local {
+        return null
+    }
+    if not isRelease(stmts[from + 1].kind, release, place) {
+        return null
+    }
+    return Found(1)
+}
+
+// A copy of the handler `h` without its release of `place`, made once;
+// null when the handler does not release it.
+fun lighterHandler(f: Function, h: Int, place: Place, release: String, made: inout Map<String, Int>): Int? {
+    let key = "$h ${showPlace(place)} $release"
+    let before = made[key]
+    if before != null {
+        return before
+    }
+    let from = f.blocks[h]
+    var at = -1
+    var i = 0
+    while i < from.stmts.count and at < 0 {
+        if isRelease(from.stmts[i].kind, release, place) {
+            at = i
+        }
+        i += 1
+    }
+    if at < 0 {
+        return null
+    }
+    let block = Block(from.unwind, from.termLoc)
+    block.term = from.term
+    i = 0
+    while i < from.stmts.count {
+        if i != at {
+            let s = from.stmts[i]
+            block.stmts.add(Statement(s.kind, s.loc, s.unwind))
+        }
+        i += 1
+    }
+    f.blocks.add(block)
+    made[key] = f.blocks.count - 1
+    return f.blocks.count - 1
+}
+
+// Remove each `retain(x)` followed in the same block by `release(x)` when,
+// in between, `x`'s local is neither changed nor read except by at most
+// one copy to another place: that copy is the new owner. The count is
+// then exactly the number of owners at every point, so calls in between
+// observe the same counts as before, less the one the dead variable held.
+//
+// A statement in between may raise a failure, whose handler releases
+// both `x` and its new owner. Before the copy, the pair cannot cancel:
+// the retained reference has no owner yet. After it, the statement gets a
+// handler of its own that releases `x` once less.
+pub fun moves(f: Function) {
+    let addressed = addressedLocals(f)
+    var lighter: Map<String, Int> = [:]
+    let count = f.blocks.count
+    var bi = 0
+    while bi < count {
+        let block = f.blocks[bi]
+        var i = 0
+        while i < block.stmts.count {
+            var release = RELEASE
+            var retained = runtimeCallOn(block.stmts[i].kind, RETAIN)
+            if retained == null {
+                release = RELEASE_STR
+                retained = runtimeCallOn(block.stmts[i].kind, RETAIN_STR)
+            }
+            let place = retained
+            if place == null or place.deref {
+                i += 1
+                continue
+            }
+            let found = if addressed.contains(place.local) then nextRelease(block.stmts, i + 1, place, release) else matchingRelease(block.stmts, i + 1, place, release, addressed)
+            if found == null {
+                i += 1
+                continue
+            }
+            var handlers: List<Int> = []
+            for k in found.raising {
+                let h = block.stmts[i + 1 + k].unwind ?? fail("a raising statement with a handler")
+                let h2 = lighterHandler(f, h, place, release, &lighter)
+                if h2 == null {
+                    break
+                }
+                handlers.add(h2)
+            }
+            var n = 0
+            var k = 0
+            while k < found.at {
+                if raisesToHandler(block.stmts[i + 1 + k]) {
+                    n += 1
+                }
+                k += 1
+            }
+            if handlers.count != n {
+                i += 1
+                continue
+            }
+            k = 0
+            while k < handlers.count {
+                block.stmts[i + 1 + found.raising[k]].unwind = handlers[k]
+                k += 1
+            }
+            block.stmts.removeAt(i + 1 + found.at)
+            block.stmts.removeAt(i)
+        }
+        bi += 1
+    }
+}
+
+fun isPoll(s: Stmt): Bool = match s {
+    Stmt.Call(_, callee, _) -> match callee {
+        Callee.Runtime(symbol) -> symbol == POLL
+        else -> false
+    }
+    else -> false
+}
+
+// Leave out the runtime components the program cannot reach, even
+// where the runtime's start-up would name them (chapter 23.7).
+//
+// - Preemption polls, when nothing can run beside `main`: no fiber is
+//   started, and no C thread calls in. One fiber never needs to yield,
+//   and without the polls the scheduler's slow paths are not linked.
+// - The cycle collector, unless a type can be part of a cycle: the
+//   runtime reaches it only through a hook that the entry point sets.
+//
+// A C library (no entry point) keeps both: its callers are C threads.
+pub fun components(program: Program) {
+    let entry = program.entry
+    if entry == null {
+        return
+    }
+    let reached = reach(program)
+    let alone = not reached.runtime.containsKey("dovy_rt_fiber_start") and not reached.runtime.containsKey("dovy_rt_run_foreign") and not reached.runtime.containsKey("dovy_rt_callback_enter") and program.exports.count == 0
+    if alone {
+        for f in program.functions {
+            for b in f.blocks {
+                var kept: List<Statement> = []
+                for s in b.stmts {
+                    if not isPoll(s.kind) {
+                        kept.add(s)
+                    }
+                }
+                b.stmts = kept
+            }
+        }
+    }
+    var cyclic = false
+    for t in reached.typeInfos {
+        if program.typeInfos[t].cyclic {
+            cyclic = true
+        }
+    }
+    if cyclic {
+        let f = program.functions[entry]
+        let noArgs: List<Operand> = []
+        f.blocks[0].stmts.insert(0, Statement(Stmt.Call(null, Callee.Runtime(USE_CYCLES), noArgs), f.loc, null))
+    }
+}
+
+// The passes run on a lowered program, in the order lowering runs them.
+pub fun optimize(program: Program) {
+    for f in program.functions {
+        moves(f)
+    }
+    components(program)
+}
