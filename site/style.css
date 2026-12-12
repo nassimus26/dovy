@@ -354,3 +354,7 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 :root:not([data-theme="light"]) .why-now { border-left-color: var(--cyan); }
 :root:not([data-theme="light"]) .why-now strong { color: var(--cyan); }
 
+/* The example tabs above "A neural network in one file". */
+.taste-tabs { margin: 0 0 28px; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.taste-tabs button { flex: none; white-space: nowrap; }
+.taste[hidden] { display: none; }
