@@ -301,7 +301,7 @@ pub value List<T>() : MutableIndexed<T> {
 
     /// What `transform` gives for each element, in order, computed on
     /// fibers running at once (11.2): at most `limit` at a time when it is
-    /// above zero. A failure in one fails the call once all have ended.
+    /// above zero. A failure in one cancels the others and goes on.
     pub fun parMap<R>(limit: Int = 0, transform: shared (T) -> R): List<R> = __parMap(self, limit, transform)
 
     /// The lists `transform` gives for each element, joined.
@@ -3050,55 +3050,15 @@ shared class ParCursor() {
     }
 }
 
-// What one worker of `parMap` computed: the indexes it took and their
-// values, in the same order.
-value ParPart<R>(indexes: List<Int>, values: List<R>)
 
 fun __parMap<T, R>(items: List<T>, limit: Int, transform: shared (T) -> R): List<R> {
-    let n = items.count
-    let width = if limit <= 0 or limit > n { n } else { limit }
-    let cursor = ParCursor()
-    var workers: List<Task<ParPart<R>>> = []
-    for _ in 0..<width {
-        workers.add(async {
-            var indexes: List<Int> = []
-            var values: List<R> = []
-            var i = cursor.take()
-            while i < n {
-                indexes.add(i)
-                values.add(transform(items[i]))
-                i = cursor.take()
-            }
-            ParPart<R>(indexes, values)
-        })
-    }
-    var parts: List<ParPart<R>> = []
-    for w in workers {
-        parts.add(await w)
-    }
-    // Where each index's value is: its part, and its place in the part.
-    var part: List<Int> = []
-    var place: List<Int> = []
-    part.reserve(n)
-    place.reserve(n)
-    for _ in 0..<n {
-        part.add(0)
-        place.add(0)
-    }
-    for p in 0..<parts.count {
-        let indexes = parts[p].indexes
-        for k in 0..<indexes.count {
-            part[indexes[k]] = p
-            place[indexes[k]] = k
-        }
-    }
-    var out: List<R> = []
-    out.reserve(n)
-    for i in 0..<n {
-        out.add(parts[part[i]].values[place[i]])
-    }
-    return out
+    // Runs as `tryParMap` with an error that never comes, so a failure in
+    // one element cancels the others (11.3).
+    let result = __tryParMap<T, R, Bool>(items, limit) { x -> __okOf(transform, x) }
+    return result.orFail("parMap: no error is made")
 }
+
+fun __okOf<T, R>(transform: shared (T) -> R, x: T): Result<R, Bool> = Ok(transform(x))
 
 /// Runs `first` and `second` at once and gives the value of the first to
 /// finish; the other is cancelled (11.2). A body that fails does not win:

@@ -359,6 +359,16 @@ impl Fwd<'_> {
             let b = self.expr(&arg)?;
             return self.binary(&a, &b, "@", at);
         }
+        if name == "concatenated" {
+            let Some(other) = args.first().and_then(|x| x.children().last()) else {
+                return Err((at, "`.concatenated()` needs the tensor to join".into()));
+            };
+            let b = self.expr(&other)?;
+            let along = self.plain(&args[1..])?.first().cloned().unwrap_or_else(|| "0".into());
+            let d = (a.d.is_some() || b.d.is_some())
+                .then(|| format!("{}.concatenated({}, {along})", a.tangent(), b.tangent()));
+            return Ok(self.bind(format!("{}.concatenated({}, {along})", a.v, b.v), d, true));
+        }
         let list = self.plain(args)?.join(", ");
         let value = format!("{}.{name}({list})", a.v);
         let r = self.fresh();
@@ -366,7 +376,7 @@ impl Fwd<'_> {
         let tensor = name != "item";
         let Some(da) = a.d.clone() else { return Ok(Dual::constant(r, tensor)) };
         let d = match name {
-            "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" => {
+            "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" | "row" | "rows" => {
                 format!("{da}.{name}({list})")
             }
             "exp" => format!("{da} * {r}"),
@@ -383,7 +393,7 @@ impl Fwd<'_> {
                     at,
                     format!(
                         "`.{name}()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, \
-                         tanh, sqrt, neg, matmul, reshaped, transposed, slice and contiguous are)"
+                         tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows and concatenated are)"
                     ),
                 ));
             }
