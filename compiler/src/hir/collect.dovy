@@ -2132,6 +2132,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // Every phase, in the order of the compiler written in Rust.
     internal fun run() {
+        // The syntax errors first, the prelude's before the others.
+        for file in order() {
+            for e in files[file].errors {
+                program.problems.add(Problem(file, e.start, e.end, e.message))
+            }
+        }
         builtinResult()
         readVisibility()
         self.readImports()

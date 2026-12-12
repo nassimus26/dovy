@@ -375,11 +375,16 @@ extend Collector {
             }
         }
         if lang == "py" {
-            // Python modules, as `dyn`, come with the checking of bodies.
+            pythonImport(file, tree, decl, target, lit)
             return
         }
         if lang != "c" and lang != "openapi" and lang != "proto" {
-            problem(file, tree, decl, "importing from `$lang` is not compiled yet")
+            let what = if lang == "java" then "Java" else if lang == "js" then "JavaScript" else if lang == "rust" then "Rust" else if lang == "cpp" then "C++" else ""
+            if what == "" {
+                problem(file, tree, decl, "Dovy does not import from `$lang`")
+            } else {
+                problem(file, tree, decl, "importing from $what is not compiled yet")
+            }
             return
         }
         let aliasAt = tree.child(decl, Kind.IMPORT_ALIAS)
@@ -414,7 +419,8 @@ extend Collector {
         }
         let pkg = pkgs.findFrom(file, "__${lang}_${clean.build()}")
         if pkg < 0 {
-            problem(file, tree, lit, "the file `$target` was not read")
+            let what = if lang == "proto" then "the Protocol Buffers file" else if lang == "openapi" then "the OpenAPI document" else "the C header"
+            problem(file, tree, lit, "$what `$target` was not read")
             return
         }
         if not pkgs.foreignPkgs.contains(pkg) {
@@ -422,6 +428,27 @@ extend Collector {
             pkgs.foreignShown.add(if lang == "c" then "the C header \"$target\"" else if lang == "proto" then "the Protocol Buffers file \"$target\"" else "the OpenAPI document \"$target\"")
         }
         pushImport(file, IMPORT_PACKAGE, pkg, "", bind, public, tree, decl)
+    }
+
+    // `import py "module" as name`: `name` is the module, as `dyn`,
+    // imported when first used (chapter 15.3).
+    fun pythonImport(file: Int, tree: Tree, decl: Int, target: String, lit: Int) {
+        let aliasAt = tree.child(decl, Kind.IMPORT_ALIAS)
+        let aliasName = if aliasAt >= 0 then tree.child(aliasAt, Kind.NAME) else -1
+        var bind = target
+        if aliasName >= 0 {
+            bind = tree.textOf(aliasName)
+        } else {
+            let parts = target.split(".")
+            bind = parts[parts.count - 1]
+        }
+        if not isIdentifier(bind) {
+            problem(file, tree, lit, "`$target` does not give a name to import it as")
+            return
+        }
+        if pkgs.findFrom(file, "python") < 0 {
+            problem(file, tree, decl, "Python modules are imported through the standard library's `python` package, which is not available")
+        }
     }
 
     // `pkg.name`, written in `file` with `pkg` an imported package,
@@ -441,5 +468,18 @@ extend Collector {
             problem(file, tree, at, "`$name` is private to its file in $shown")
         }
         return null
+    }
+
+    // A top-level declaration named in `file`, recording a problem when it
+    // is private to another file.
+    internal fun item(file: Int, tree: Tree, at: Int, name: String): Item? {
+        let found = lookup(file, name) ?? return null
+        let owner = if found.kind == OTHER then "Result" else name
+        let own = namesOf(file)
+        let how = own.declared[owner]
+        if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file {
+            problem(file, tree, at, "`$owner` is private to the file that declares it")
+        }
+        return found
     }
 }

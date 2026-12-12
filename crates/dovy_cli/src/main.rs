@@ -229,6 +229,9 @@ enum Command {
     /// written in Dovy to compare.
     #[command(hide = true)]
     Unit { path: PathBuf, out: PathBuf },
+    /// Print the problems the first pass records in a file.
+    #[command(hide = true)]
+    Problems { file: PathBuf },
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
@@ -457,6 +460,14 @@ fn command(cli: Cli) -> ExitCode {
             .map_err(Failure::from)
         }
         Command::Unit { path, out } => write_unit(&path, &out).map(|()| ExitCode::SUCCESS).map_err(Failure::from),
+        Command::Problems { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::problems(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
         Command::Generated { file } => {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {

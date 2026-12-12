@@ -290,7 +290,7 @@ extend Collector {
         if simple != null {
             return plain(file, tree, node, given, simple)
         }
-        let found = lookup(file, name)
+        let found = item(file, tree, node, name)
         if found == null {
             problem(file, tree, node, "unknown type `$name`")
             return ERROR
@@ -317,7 +317,10 @@ extend Collector {
         let want = generics.count
         let required = requiredCount(generics)
         if given.nodes.count < required or given.nodes.count > want {
-            problem(file, tree, node, "`$name` takes $want type arguments, and ${given.nodes.count} are given")
+            let s = if want == 1 then "" else "s"
+            let verb = if given.nodes.count == 1 then "is" else "are"
+            let wanted = if required < want then "$required or $want" else "$want"
+            problem(file, tree, node, "`$name` takes $wanted type argument$s, and ${given.nodes.count} $verb given")
             return ERROR
         }
         var args = autoLanes(file, tree, id, given.nodes, selfAdt)
@@ -430,11 +433,27 @@ extend Collector {
             return null
         }
         let name = tree.textOf(names[names.count - 1])
-        let found = if qualifier >= 0 then qualifiedItem(file, tree, names[1], qualifier, name) else lookup(file, name)
+        let found = if qualifier >= 0 then qualifiedItem(file, tree, names[1], qualifier, name) else item(file, tree, node, name)
         if qualifier >= 0 and found == null {
             return null
         }
-        if found == null or found.kind != TRAIT {
+        if found == null {
+            if scoped(name) >= 0 or primitive(name) != null {
+                problem(file, tree, node, "`$name` is not a trait")
+            } else {
+                problem(file, tree, node, "unknown trait `$name`")
+            }
+            return null
+        }
+        if found.kind == ADT {
+            if program.adts[found.id].kind == AdtKind.Class {
+                problem(file, tree, node, "`$name` is a class, not a trait")
+            } else {
+                problem(file, tree, node, "`$name` is a type, not a trait")
+            }
+            return null
+        }
+        if found.kind != TRAIT {
             problem(file, tree, node, "`$name` is not a trait")
             return null
         }
@@ -444,7 +463,10 @@ extend Collector {
         let required = requiredCount(generics)
         let given = typeArgs(tree, node).nodes
         if given.count < required or given.count > want {
-            problem(file, tree, node, "`$name` takes $want type arguments, and ${given.count} are given")
+            let s = if want == 1 then "" else "s"
+            let verb = if given.count == 1 then "is" else "are"
+            let wanted = if required < want then "$required to $want" else "$want"
+            problem(file, tree, node, "`$name` takes $wanted type argument$s, and ${given.count} $verb given")
             return null
         }
         var args: List<Type> = []

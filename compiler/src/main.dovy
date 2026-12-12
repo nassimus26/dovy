@@ -77,7 +77,7 @@ fun main(args: List<String>): Int {
         show(tree.dump())
         return if tree.errors.count == 0 then 0 else 1
     }
-    if args.count >= 3 and (args[0] == "declarations" or args[0] == "signatures" or args[0] == "generated" or args[0] == "expanded") {
+    if args.count >= 3 and (args[0] == "declarations" or args[0] == "signatures" or args[0] == "generated" or args[0] == "expanded" or args[0] == "problems") {
         // The prelude is parsed once; each file is a program of its own.
         let prelude = parse(preludeText(args[1]))
         var i = 2
@@ -93,6 +93,17 @@ fun main(args: List<String>): Int {
                 continue
             }
             let program = collect([file, prelude])
+            if args[0] == "problems" {
+                var out = StringBuilder()
+                for p in program.problems {
+                    if p.file == 0 {
+                        out.append("${p.start}..${p.end} ${p.message}\n")
+                    }
+                }
+                show(out.build())
+                i += 1
+                continue
+            }
             show(if args[0] == "declarations" then program.declarations() else if args[0] == "signatures" then program.signatures() else program.writings())
             i += 1
         }
