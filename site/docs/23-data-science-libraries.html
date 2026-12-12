@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -90,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -106,7 +106,6 @@
 <h2 id="what-is-bound">What is bound</h2>
 <div class="table"><table>
 <tr><th>Library</th><th>Dovy package</th><th>What is typed</th><th>Status</th></tr>
-<tr><td>---|---|---|---</td></tr>
 <tr><td>NumPy</td><td><code>python.numpy</code></td><td><code>NdArray</code> with operators and <code>@</code>, reductions, element-wise functions, <code>linalg</code>, Dovy lists and tensors lent without a copy</td><td>✅ Bound and tested</td></tr>
 <tr><td>pandas</td><td><code>python.pandas</code></td><td><code>DataFrame</code>, <code>Series</code> and <code>GroupBy</code>: typed columns, filters with <code>&amp;</code> <code>\|</code> <code>~</code>, group-by, joins, queries, CSV, Parquet and JSON</td><td>✅ Bound and tested</td></tr>
 <tr><td>Polars</td><td><code>python.polars</code></td><td><code>DataFrame</code>, <code>LazyFrame</code>, <code>Series</code> and expressions (<code>col</code>, <code>lit</code>, <code>ifElse</code>) with Dovy's operators; lazy queries over CSV and Parquet scans</td><td>✅ Bound and tested</td></tr>

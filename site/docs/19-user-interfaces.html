@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -90,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -108,7 +108,6 @@
 <h2 id="the-principles">The principles</h2>
 <div class="table"><table>
 <tr><th>Principle</th><th>What it means for your code</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td>One toolkit, one look</td><td>An interface is written once and drawn the same on every platform; no per-platform widget differences leak in</td></tr>
 <tr><td>Native where the platform is the product</td><td>Text input methods, clipboard, drag and drop, file dialogs, notifications, the macOS menu bar, <code>Cmd</code> or <code>Ctrl</code> shortcuts, scrolling physics, accessibility and system settings are the system's own</td></tr>
 <tr><td>Responsive by construction</td><td>Layout works from the space a component is given, not from the screen</td></tr>
@@ -133,7 +132,6 @@ fun Counter(start: Int = 0) {
 fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
 <div class="table"><table>
 <tr><th>Tool</th><th>Does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>state(v)</code></td><td>A value kept at this place in the tree across calls, read and written through <code>.value</code></td></tr>
 <tr><td><code>derived { ... }</code></td><td>A value computed from other state, recomputed only when they change</td></tr>
 <tr><td>A <code>shared class</code> model or a <code>Signal</code></td><td>Application state outside the tree, observed by any number of components and changed by other fibers</td></tr>
@@ -233,7 +231,6 @@ fun Badge(count: Int) {
 <h2 id="building-for-each-device">Building for each device</h2>
 <div class="table"><table>
 <tr><th>Device</th><th>Target</th><th>Drawing</th><th>Accessibility</th></tr>
-<tr><td>---|---|---|---</td></tr>
 <tr><td>macOS</td><td>the native targets</td><td>Metal</td><td>NSAccessibility</td></tr>
 <tr><td>Windows</td><td>the native targets</td><td>Direct3D 12</td><td>UI Automation</td></tr>
 <tr><td>Linux</td><td>the native targets</td><td>Vulkan (Wayland, X11 fallback)</td><td>AT-SPI</td></tr>
@@ -267,7 +264,7 @@ test "the counter cannot go below zero" {
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="18-performance.html"><small>Previous</small>Performance</a><a class="next" href="04-collections.html"><small>Next</small>Collections</a></nav>
+<nav class="pager"><a class="prev" href="18-performance.html"><small>Previous</small>Performance</a><a class="next" href="02-memory-model.html"><small>Next</small>Memory without a garbage collector</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
