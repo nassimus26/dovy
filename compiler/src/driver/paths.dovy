@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Paths as text, with `/` between parts, as the driver needs them: made
+// absolute, joined, split into their directory and name. They follow
+// what crates/dovy_cli/src/project.rs does with `Path`.
+
+import fs
+import os
+
+// The directory `dovyc` runs in: `PWD`, which every shell sets.
+fun workingDir(): String = os.env("PWD") ?? "."
+
+// `path` absolute, with `.` and `..` removed but symbolic links kept,
+// so it matches the path editors and debuggers were given (`absolute` of
+// project.rs).
+internal fun absolute(path: String): String {
+    let full = if path.startsWith("/") then path else joinPath(workingDir(), path)
+    return normalize(full)
+}
+
+// `.` and `..` removed and `/` not repeated, without reading the disk.
+internal fun normalize(path: String): String {
+    var parts: List<String> = []
+    for part in path.split("/") {
+        if part == "" or part == "." {
+            continue
+        }
+        if part == ".." {
+            if parts.count > 0 {
+                parts.removeLast()
+            }
+            continue
+        }
+        parts.add(part)
+    }
+    let joined = parts.join("/")
+    return if path.startsWith("/") then "/$joined" else (if joined == "" then "." else joined)
+}
+
+// `second` under `first`, as `Path::join` does: an absolute `second`
+// stands alone.
+internal fun joinPath(first: String, second: String): String {
+    if second.startsWith("/") or first == "" {
+        return second
+    }
+    if second == "" {
+        return first
+    }
+    return if first.endsWith("/") then "$first$second" else "$first/$second"
+}
+
+// The directory holding `path`, or null at the top.
+internal fun parentOf(path: String): String? {
+    var end = path.byteCount
+    while end > 1 and path.__byte(end - 1) == 47 {
+        end -= 1
+    }
+    var at = end - 1
+    while at >= 0 and path.__byte(at) != 47 {
+        at -= 1
+    }
+    if at < 0 {
+        return null
+    }
+    if at == 0 {
+        return if end == 1 then null else "/"
+    }
+    return path.__slice(0, at)
+}
+
+// The last part of `path`.
+internal fun fileName(path: String): String {
+    var end = path.byteCount
+    while end > 1 and path.__byte(end - 1) == 47 {
+        end -= 1
+    }
+    var at = end - 1
+    while at >= 0 and path.__byte(at) != 47 {
+        at -= 1
+    }
+    return path.__slice(at + 1, end)
+}
+
+// The name without its last extension: `main` for `main.dovy`.
+internal fun fileStem(path: String): String {
+    let name = fileName(path)
+    var at = name.byteCount - 1
+    while at > 0 and name.__byte(at) != 46 {
+        at -= 1
+    }
+    return if at > 0 then name.__slice(0, at) else name
+}
+
+// The extension, without its dot; empty when there is none.
+internal fun extensionOf(path: String): String {
+    let name = fileName(path)
+    var at = name.byteCount - 1
+    while at > 0 and name.__byte(at) != 46 {
+        at -= 1
+    }
+    return if at > 0 then name.__slice(at + 1, name.byteCount) else ""
+}
+
+internal fun isFile(path: String): Bool = fs.exists(path) and not fs.isDirectory(path)
+
+// The order of two strings by their bytes, as Rust compares `String`s:
+// negative, zero or positive.
+internal fun compareBytes(a: String, b: String): Int {
+    let n = if a.byteCount < b.byteCount then a.byteCount else b.byteCount
+    var i = 0
+    while i < n {
+        let d = a.__byte(i) - b.__byte(i)
+        if d != 0 {
+            return d
+        }
+        i += 1
+    }
+    return a.byteCount - b.byteCount
+}
+
+// The order of two paths part by part, as Rust compares `PathBuf`s.
+internal fun comparePaths(a: String, b: String): Int {
+    let pa = a.split("/").filter { it != "" }
+    let pb = b.split("/").filter { it != "" }
+    let ra = if a.startsWith("/") then 0 else 1
+    let rb = if b.startsWith("/") then 0 else 1
+    if ra != rb {
+        return ra - rb
+    }
+    var i = 0
+    while i < pa.count and i < pb.count {
+        let d = compareBytes(pa[i], pb[i])
+        if d != 0 {
+            return d
+        }
+        i += 1
+    }
+    return pa.count - pb.count
+}

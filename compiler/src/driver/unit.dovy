@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc unit STD_DIR PROJECT OUT`: the files of a project's unit laid
+// out as `dovy unit` writes them (crates/dovy_cli/src/main.rs,
+// `write_unit`), for selfhost to compare: `OUT/files/N.dovy`, and
+// `OUT/layout.txt` with a `library` line, a `scope` line per project
+// (prefix, name, migrated, Python module, and its dependencies as
+// `key=prefix`, separated by tabs) and a `file` line per file (its
+// project and package).
+
+import fs
+
+fun flag(b: Bool): String = if b then "1" else "0"
+
+// The text of `layout.txt` for `unit`.
+internal fun unitLayout(unit: BuildUnit): String {
+    var out = StringBuilder()
+    out.append("library ${flag(unit.library or unit.packageOnly)}\n")
+    for s in unit.scopes {
+        var deps: List<String> = []
+        for d in s.deps {
+            deps.add("${d.0}=${d.1}")
+        }
+        out.append("scope ${s.prefix}\t${s.name}\t${flag(s.migrated)}\t${flag(s.pythonModule)}\t${deps.join(",")}\n")
+    }
+    var i = 0
+    while i < unit.files.count {
+        let scope = if i < unit.fileScope.count then unit.fileScope[i] else 0
+        out.append("file $scope\t${unit.files[i].package}\n")
+        i += 1
+    }
+    return out.build()
+}
+
+// Load the unit of `path` and write it under `out`.
+pub fun writeUnit(std: String, path: String, out: String): Result<Unit, String> {
+    let unit = loadUnit(path, std, false)?
+    let files = joinPath(out, "files")
+    match fs.createDir(files, parents = true) {
+        Err(e) -> return Err("cannot create $files: ${e.message}")
+        else -> {}
+    }
+    var i = 0
+    while i < unit.files.count {
+        let at = joinPath(files, "$i.dovy")
+        match fs.writeText(at, unit.files[i].text) {
+            Err(e) -> return Err("cannot write $at: ${e.message}")
+            else -> {}
+        }
+        i += 1
+    }
+    let layout = joinPath(out, "layout.txt")
+    match fs.writeText(layout, unitLayout(unit)) {
+        Err(e) -> return Err("cannot write $layout: ${e.message}")
+        else -> {}
+    }
+    return Ok(Unit)
+}
