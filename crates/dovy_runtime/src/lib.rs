@@ -41,6 +41,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
     start_counting();
+    hash_init();
     ARGC.store(argc.max(0) as usize, Ordering::Relaxed);
     ARGV.store(argv as *mut *const c_char, Ordering::Relaxed);
     fiber::init();
@@ -791,14 +792,97 @@ fn out_of_memory() -> ! {
 
 // ---------------------------------------------------------------- hashing
 
-/// Combine a hash with the hash of one more part.
+/// Combine a hash with the hash of one more part: the halves of the
+/// 128-bit product of the two, combined, so that every bit of each moves
+/// every bit of the result.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_hash_mix(h: u64, x: u64) -> u64 {
-    let v = (h ^ x.rotate_left(23)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    v ^ (v >> 29)
+    fold_mul(h ^ x, 0x9E37_79B9_7F4A_7C15)
 }
 
-/// The hash of a string's bytes (FNV-1a).
+/// The process's hash keys (chapter 28.3): `[0]` starts every hash, `[1]`
+/// and `[2]` are mixed in at its end, and `[3]` keys string hashes. Random
+/// per process, so that keys that collide cannot be worked out ahead of a
+/// run (hash flooding); `DOVY_HASH_SEED=n` fixes them, to replay a run.
+/// Compiled code reads them inline; they change only in `hash_init`,
+/// before any Dovy code runs.
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+pub static dovy_rt_hash_keys: [AtomicU64; 4] = [
+    AtomicU64::new(0x2545_f491_4f6c_dd1d),
+    AtomicU64::new(0xa076_1d64_78bd_642f),
+    AtomicU64::new(0xe703_7ed1_a0b4_28db),
+    AtomicU64::new(0x8ebc_6af0_9c88_c6e3),
+];
+
+/// Set the hash keys, once, before any Dovy code runs.
+pub(crate) fn hash_init() {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let fixed = sys::env_value(b"DOVY_HASH_SEED\0")
+        .and_then(|v| core::str::from_utf8(v).ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let mut bytes = [0u8; 32];
+    let mut state = match fixed {
+        Some(seed) => seed,
+        None if sys::random_bytes(&mut bytes) => 0,
+        // No secure source: the clock and where the system placed this
+        // process's stack and code, which a remote sender cannot see.
+        None => {
+            let here = 0u8;
+            sys::now() ^ (&here as *const u8 as u64).rotate_left(32) ^ (hash_init as usize as u64).rotate_left(17)
+        }
+    };
+    for (i, key) in dovy_rt_hash_keys.iter().enumerate() {
+        let mut k = u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
+        if fixed.is_some() || k == 0 {
+            k ^= splitmix(&mut state);
+        }
+        // Odd, so that no key multiplies a hash to zero.
+        key.store(k | 1, Ordering::Relaxed);
+    }
+}
+
+/// The next number of a SplitMix64 sequence.
+fn splitmix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn hash_key(i: usize) -> u64 {
+    dovy_rt_hash_keys[i].load(Ordering::Relaxed)
+}
+
+/// The two halves of the 128-bit product of `a` and `b`, combined.
+#[inline(always)]
+fn fold_mul(a: u64, b: u64) -> u64 {
+    let p = u128::from(a) * u128::from(b);
+    (p as u64) ^ ((p >> 64) as u64)
+}
+
+/// The start of every hash.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_hash_seed() -> u64 {
+    hash_key(0)
+}
+
+/// The last step of every hash: a multiply and add with random keys
+/// (multiply-shift hashing, which is universal in the upper bits that
+/// tables use), and the upper half folded into the lower one for tables
+/// that use the lower bits.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_hash_finish(h: u64) -> u64 {
+    let m = h.wrapping_mul(hash_key(1)).wrapping_add(hash_key(2));
+    m ^ (m >> 32)
+}
+
+/// The hash of a string's bytes, keyed: eight bytes at a time through
+/// 128-bit multiplies with the keys, as Go's and wyhash do.
 ///
 /// # Safety
 /// `s` must point to a string.
@@ -806,11 +890,47 @@ pub extern "C" fn dovy_rt_hash_mix(h: u64, x: u64) -> u64 {
 pub unsafe extern "C" fn dovy_rt_hash_str(s: *const Str) -> u64 {
     // SAFETY: guaranteed by the caller.
     let bytes = unsafe { (*s).bytes() };
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
-    }
-    dovy_rt_hash_mix(h, bytes.len() as u64)
+    hash_bytes(bytes, [hash_key(3), hash_key(0), hash_key(1), hash_key(2)])
+}
+
+/// The keyed hash of `p`; `k[0]` is the seed and the others are secrets.
+fn hash_bytes(p: &[u8], k: [u64; 4]) -> u64 {
+    const M5: u64 = 0x1d8e_4e27_c47d_124f;
+    let r8 = |i: usize| u64::from_le_bytes(p[i..i + 8].try_into().unwrap());
+    let r4 = |i: usize| u64::from(u32::from_le_bytes(p[i..i + 4].try_into().unwrap()));
+    let n = p.len();
+    let mut seed = k[0];
+    let (a, b) = match n {
+        0 => return fold_mul(seed ^ k[1], M5),
+        1..=3 => (u64::from(p[0]) | u64::from(p[n >> 1]) << 8 | u64::from(p[n - 1]) << 16, 0),
+        4..=8 => {
+            let (lo, hi) = if n == 8 { (r8(0), r8(0)) } else { (r4(0), r4(n - 4)) };
+            (lo, hi)
+        }
+        9..=16 => (r8(0), r8(n - 8)),
+        _ => {
+            let mut i = 0;
+            let mut left = n;
+            if left > 48 {
+                let (mut s1, mut s2) = (seed, seed);
+                while left > 48 {
+                    seed = fold_mul(r8(i) ^ k[1], r8(i + 8) ^ seed);
+                    s1 = fold_mul(r8(i + 16) ^ k[2], r8(i + 24) ^ s1);
+                    s2 = fold_mul(r8(i + 32) ^ k[3], r8(i + 40) ^ s2);
+                    i += 48;
+                    left -= 48;
+                }
+                seed ^= s1 ^ s2;
+            }
+            while left > 16 {
+                seed = fold_mul(r8(i) ^ k[1], r8(i + 8) ^ seed);
+                i += 16;
+                left -= 16;
+            }
+            (r8(i + left - 16), r8(i + left - 8))
+        }
+    };
+    fold_mul(M5 ^ n as u64, fold_mul(a ^ k[1], b ^ seed))
 }
 
 /// The hash of a float; `0.0` and `-0.0`, which are equal, hash the same.

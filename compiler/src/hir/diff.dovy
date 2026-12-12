@@ -15,7 +15,12 @@ import syntax.{Tree, Kind, parse, parseSnippet}
 
 // The type of a parameter or a result: `f64`, `f32` or `Int`, or a
 // `Tensor` of `f64` or `f32`.
-internal value DTy(elem: String, tensor: Bool)
+// `mesh` names the type of a tensor on a mesh of devices,
+// `ShardedTensor` or `PerDevice`, of `f32`; "" for any other.
+internal value DTy(elem: String, tensor: Bool, mesh: String = "")
+
+const SHARDED: String = "ShardedTensor"
+const PER_DEVICE: String = "PerDevice"
 
 fun dtyParse(text: String): DTy? {
     var t = StringBuilder()
@@ -28,17 +33,21 @@ fun dtyParse(text: String): DTy? {
     while s.startsWith(":") {
         s = s.drop(1)
     }
-    if s == "f64" or s == "f32" or s == "Int" {
+    if s == "f64" or s == "f32" or s == "Int" or s == "Mesh" {
         return DTy(s, false)
+    }
+    if s == SHARDED or s == PER_DEVICE {
+        return DTy("f32", true, s)
     }
     let inner = stripEnds(s, "Tensor<", ">") ?? return null
     return if inner == "f64" or inner == "f32" then DTy(inner, true) else null
 }
 
-fun dtyText(t: DTy): String = if t.tensor then "Tensor<${t.elem}>" else t.elem
+fun dtyText(t: DTy): String = if t.mesh != "" then t.mesh else if t.tensor then "Tensor<${t.elem}>" else t.elem
 
-// An `Int` parameter: a constant of the computation, with no gradient.
-fun dtyConstant(t: DTy): Bool = t.elem == "Int"
+// An `Int` parameter: a constant of the computation, with no gradient;
+// and a `Mesh`, which only names the devices.
+fun dtyConstant(t: DTy): Bool = t.elem == "Int" or t.elem == "Mesh"
 
 // The type of the gradients of `params`.
 fun gradsType(params: List<DTy>): String {
@@ -56,7 +65,7 @@ internal value DSig(params: List<DTy>, ret: DTy)
 
 // A value in the forward pass: a variable with an adjoint, or a constant
 // without one; a scalar or a tensor.
-internal value DOp(text: String, isVar: Bool, tensor: Bool)
+internal value DOp(text: String, isVar: Bool, tensor: Bool, mesh: String = "")
 
 fun dvar(text: String, tensor: Bool): DOp = DOp(text, true, tensor)
 
@@ -280,6 +289,10 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     internal var mutable: List<String> = []
     internal var frame: Frame? = null
     internal var failed: String = ""
+    // The variables that are tensors on a mesh, whose adjoints are too.
+    internal var meshes: List<String> = []
+    // The `Mesh` parameters.
+    internal var meshParams: List<String> = []
 
     fun fail(m: String): DOp {
         if failed == "" {
@@ -295,22 +308,42 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         varTensors.add(tensor)
     }
 
-    fun temp(value: String, tensor: Bool): DOp {
+    fun temp(value: String, tensor: Bool): DOp = tempOn(value, tensor, "")
+
+    // A temporary, on a mesh when `mesh` names its type.
+    fun tempOn(value: String, tensor: Bool, mesh: String): DOp {
         if tensor and depth > 0 {
             return fail(SCALAR_BRANCHES)
         }
         next += 1
         let t = "__t$next"
+        if mesh != "" {
+            meshes.add(t)
+        }
         if frame != null and depth == 0 {
             forward.add("let $t = $value")
-            record(t, ty(tensor), if tensor then 1 else 0)
-            return dvar(t, tensor)
+            record(t, if mesh != "" then mesh else ty(tensor), if tensor then 1 else 0)
+            return DOp(t, true, tensor, mesh)
         }
         bind(t, elem, "0.0", value)
         if frame == null {
             addVar(t, tensor)
         }
-        return dvar(t, tensor)
+        return DOp(t, true, tensor, mesh)
+    }
+
+    // A temporary that is a tensor on a mesh.
+    fun meshTemp(value: String, kind: String): DOp = tempOn(value, true, kind)
+
+    // The type of an operand's value.
+    fun tyOf(o: DOp): String = if o.mesh != "" then o.mesh else ty(o.tensor)
+
+    // A variable like `o`, a tensor on a mesh if `o` is.
+    fun varLike(name: String, o: DOp): DOp {
+        if o.mesh != "" {
+            meshes.add(name)
+        }
+        return DOp(name, true, o.tensor, o.mesh)
     }
 
     // Inside a loop: `name`'s value of each iteration is kept in a list.
@@ -326,7 +359,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         }
     }
 
-    internal fun zero(v: String, tensor: Bool): String = if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
+    internal fun zero(v: String, tensor: Bool): String =
+        if meshes.contains(v) then "var ${adj(v)} = $v.zerosLike().must()" else if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
 
     // `let name = value`, or, inside a branch, an assignment to a variable
     // declared before the forward pass.
@@ -340,13 +374,19 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     }
 
     fun add(of: DOp, amount: String) {
-        if of.isVar {
+        if of.isVar and of.mesh != "" {
+            let d = adj(of.text)
+            backward.add("$d = $d.add($amount).must()")
+        } else if of.isVar {
             backward.add("${adj(of.text)} += $amount")
         }
     }
 
     fun sub(of: DOp, amount: String) {
-        if of.isVar {
+        if of.isVar and of.mesh != "" {
+            let d = adj(of.text)
+            backward.add("$d = $d.sub($amount).must()")
+        } else if of.isVar {
             backward.add("${adj(of.text)} -= $amount")
         }
     }
@@ -556,8 +596,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             let saved = locals
             var n = 0
             while n < carried.count {
-                let tensor = (locals[carried[n]] ?? NO_OP).tensor
-                locals[carried[n]] = dvar("__v${k}_$n", tensor)
+                let o = locals[carried[n]] ?? NO_OP
+                locals[carried[n]] = varLike("__v${k}_$n", o)
                 n += 1
             }
             cond = condition(tree, kids[0])
@@ -573,8 +613,10 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             let v = "__v${k}_$n"
             let snap = "__s${k}_$n"
             forward.add("let $snap = $v")
-            record(snap, ty(init.tensor), if init.tensor then 1 else 0)
-            locals[name] = dvar(snap, init.tensor)
+            record(snap, tyOf(init), if init.tensor then 1 else 0)
+            let o = varLike(snap, init)
+            varLike(v, init)
+            locals[name] = o
             slotVars.add(v)
             slotSnaps.add(snap)
             inits.add(init)
@@ -590,7 +632,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         n = 0
         while n < carried.count {
             let o = locals[carried[n]] ?? NO_OP
-            if o.tensor != inits[n].tensor {
+            if o.tensor != inits[n].tensor or o.mesh != inits[n].mesh {
                 fail("`${carried[n]}` changes between a scalar and a tensor in the loop")
                 return
             }
@@ -626,7 +668,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             }
             n = 0
             while n < slotVars.count {
-                record(slotVars[n], ty(inits[n].tensor), if inits[n].tensor then 1 else 0)
+                record(slotVars[n], tyOf(inits[n]), if inits[n].tensor then 1 else 0)
                 n += 1
             }
         }
@@ -651,7 +693,12 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             n = 0
             while n < slotVars.count {
                 if finals[n].isVar {
-                    back.add("${adj(finals[n].text)} += ${adj(slotVars[n])}")
+                    let d = adj(finals[n].text)
+                    if finals[n].mesh != "" {
+                        back.add("$d = $d.add(${adj(slotVars[n])}).must()")
+                    } else {
+                        back.add("$d += ${adj(slotVars[n])}")
+                    }
                 }
                 n += 1
             }
@@ -675,7 +722,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             if frame == null {
                 addVar(slotVars[n], inits[n].tensor)
             }
-            locals[carried[n]] = dvar(slotVars[n], inits[n].tensor)
+            locals[carried[n]] = varLike(slotVars[n], inits[n])
             n += 1
         }
         backward.add(back.join("\n"))
@@ -1010,9 +1057,19 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     fun isNamedArg(tree: Tree, arg: Int): Bool = tree.child(arg, Kind.NAME) >= 0
 
     fun method(tree: Tree, e: Int, recv: Int, name: String, args: List<Int>): DOp {
+        if name == "must" and args.count == 0 {
+            return meshOp(tree, recv)
+        }
+        let meshParam = tree.kinds[recv] == Kind.PATH_EXPR and meshParams.contains(tree.textOf(recv).trim())
+        if meshParam {
+            return fail("`.$name()` on a mesh is written `.$name(...).must()` in a @Differentiable function")
+        }
         let a = expr(tree, recv)
         if failed != "" {
             return NO_OP
+        }
+        if a.mesh != "" {
+            return fail("`.$name()` on a mesh is written `.$name(...).must()` in a @Differentiable function")
         }
         if not a.tensor {
             return fail("`.$name()` of a scalar is not differentiated")
@@ -1037,6 +1094,9 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         if name == "row" or name == "rows" or name == "concatenated" or name == "at" or name == "picked" {
             return gather(tree, a, name, args)
         }
+        if ["rowsAdded", "rowsReplaced", "placedAt", "replacedAt", "addedRows", "placedPicks"].contains(name) {
+            return scatter(tree, a, name, args)
+        }
         if args.count > 0 {
             return fail("`.$name()` with arguments is not differentiated yet")
         }
@@ -1051,7 +1111,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         }
         let scalar = name == "item"
         if not ["sum", "mean", "item", "relu", "exp", "log", "tanh", "sqrt", "neg"].contains(name) {
-            return fail("`.$name()` is not differentiated")
+            return fail("`.$name()` is not differentiated (sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)")
         }
         let r = temp("$ta.$name()", not scalar)
         if failed != "" {
@@ -1077,6 +1137,312 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             add(a, "$dr / ($tr + $tr)")
         } else {
             sub(a, dr)
+        }
+        return r
+    }
+
+    // The values of an argument list written by position, or null,
+    // reported.
+    fun positional(tree: Tree, name: String, args: List<Int>): List<Int>? {
+        var values: List<Int> = []
+        for arg in args {
+            if isNamedArg(tree, arg) {
+                fail("`.$name()` takes its arguments by position here")
+                return null
+            }
+            let value = argValue(tree, arg)
+            if value < 0 {
+                fail("an empty argument")
+                return null
+            }
+            values.add(value)
+        }
+        return values
+    }
+
+    // An operation on a mesh, written `x.op(...).must()`, outside loops
+    // and branches. Collectives go back as their transposes: `allGather`
+    // as `reduceScatter` and the other way, `allReduce` as itself,
+    // `broadcast(from)` as a sum to device `from`, `shard` as `gather` and
+    // `replicate` as a sum of the devices' adjoints. A `matmul` by a
+    // replicated right side gives that side the sum over the devices of
+    // each shard's `xᵀ @ dy`.
+    fun meshOp(tree: Tree, call: Int): DOp {
+        let wrong = "`.must()` in a @Differentiable function follows an operation on a mesh"
+        if tree.kinds[call] != Kind.CALL_EXPR {
+            return fail(wrong)
+        }
+        let callee = firstKid(tree, call)
+        if callee < 0 or tree.kinds[callee] != Kind.FIELD_EXPR {
+            return fail(wrong)
+        }
+        let recv = firstKid(tree, callee)
+        let nameAt = tree.child(callee, Kind.NAME_REF)
+        if recv < 0 or nameAt < 0 {
+            return fail(wrong)
+        }
+        let name = tree.textOf(nameAt).trim()
+        if depth > 0 {
+            return fail("an operation on a mesh is differentiated outside branches only yet")
+        }
+        var args: List<Int> = []
+        let list = tree.child(call, Kind.ARG_LIST)
+        if list >= 0 {
+            for a in tree.nodes(list) {
+                if tree.kinds[a] == Kind.ARG {
+                    args.add(a)
+                }
+            }
+        }
+        let values = positional(tree, name, args) ?? return NO_OP
+        let recvText = tree.textOf(recv).trim()
+        if tree.kinds[recv] == Kind.PATH_EXPR and meshParams.contains(recvText) {
+            // `mesh.shard(t, axis)` and `mesh.replicate(t)`.
+            if values.count == 0 {
+                return fail("`.$name()` needs a tensor")
+            }
+            let t = expr(tree, values[0])
+            if failed != "" {
+                return NO_OP
+            }
+            if t.mesh != "" or not t.tensor {
+                return fail("`.$name()` takes a `Tensor<f32>` here")
+            }
+            var extra = StringBuilder()
+            var k = 1
+            while k < values.count {
+                let c = condition(tree, values[k])
+                if failed != "" {
+                    return NO_OP
+                }
+                extra.append(", $c")
+                k += 1
+            }
+            var kind = ""
+            var back = ""
+            if name == "shard" and values.count <= 2 {
+                kind = SHARDED
+                back = "gather"
+            } else if name == "replicate" and values.count == 1 {
+                kind = PER_DEVICE
+                back = "summed"
+            } else {
+                return fail("`$recvText.$name()` is not differentiated (shard and replicate are)")
+            }
+            let r = meshTemp("$recvText.$name(${t.text}${extra.build()}).must()", kind)
+            if failed != "" {
+                return NO_OP
+            }
+            add(t, "${adj(r.text)}.$back().must()")
+            return r
+        }
+        let a = expr(tree, recv)
+        if failed != "" {
+            return NO_OP
+        }
+        let kind = a.mesh
+        if kind == "" {
+            return fail(wrong)
+        }
+        let ta = a.text
+        let sharded = kind == SHARDED
+        if (sharded and (name == "add" or name == "sub" or name == "mul")) or (not sharded and name == "add") {
+            if values.count != 1 {
+                return fail("`.$name()` takes one argument")
+            }
+            let b = expr(tree, values[0])
+            if failed != "" {
+                return NO_OP
+            }
+            if b.mesh != kind {
+                return fail("`.$name()` combines two `$kind`s")
+            }
+            let r = meshTemp("$ta.$name(${b.text}).must()", kind)
+            if failed != "" {
+                return NO_OP
+            }
+            let dr = adj(r.text)
+            if name == "add" {
+                add(a, dr)
+                add(b, dr)
+            } else if name == "sub" {
+                add(a, dr)
+                sub(b, dr)
+            } else {
+                add(a, "$dr.mul(${b.text}).must()")
+                add(b, "$dr.mul($ta).must()")
+            }
+            return r
+        }
+        if sharded and name == "scaled" {
+            if values.count != 1 {
+                return fail("`.scaled()` takes one argument")
+            }
+            let c = condition(tree, values[0])
+            if failed != "" {
+                return NO_OP
+            }
+            let r = meshTemp("$ta.scaled($c).must()", kind)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, "${adj(r.text)}.scaled($c).must()")
+            return r
+        }
+        if sharded and (name == "relu" or name == "exp" or name == "tanh") {
+            if values.count > 0 {
+                return fail("`.$name()` takes no argument")
+            }
+            let r = meshTemp("$ta.$name().must()", kind)
+            if failed != "" {
+                return NO_OP
+            }
+            let slope = if name == "relu" then "$ta.step().must()" else if name == "exp" then r.text else "${r.text}.tanhSlope().must()"
+            add(a, "${adj(r.text)}.mul($slope).must()")
+            return r
+        }
+        if sharded and name == "matmul" {
+            if values.count != 1 {
+                return fail("`.matmul()` takes one argument")
+            }
+            let w = expr(tree, values[0])
+            if failed != "" {
+                return NO_OP
+            }
+            if w.mesh != "" or not w.tensor {
+                return fail("`.matmul()` takes a `Tensor<f32>` here")
+            }
+            let r = meshTemp("$ta.matmul(${w.text}).must()", kind)
+            if failed != "" {
+                return NO_OP
+            }
+            let dr = adj(r.text)
+            add(a, "$dr.matmul(${w.text}.t).must()")
+            add(w, "$ta.transposeTimes($dr).must()")
+            return r
+        }
+        if sharded and (name == "sum" or name == "gather" or name == "allGather") {
+            if values.count > 0 {
+                return fail("`.$name()` takes no argument")
+            }
+            if name == "sum" {
+                let r = temp("$ta.sum().must()", false)
+                if failed != "" {
+                    return NO_OP
+                }
+                add(a, "$ta.filled(${adj(r.text)}).must()")
+                return r
+            }
+            if name == "gather" {
+                let r = temp("$ta.gather().must()", true)
+                if failed != "" {
+                    return NO_OP
+                }
+                add(a, "$ta.reshard(${adj(r.text)}).must()")
+                return r
+            }
+            let r = meshTemp("$ta.allGather().must()", PER_DEVICE)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, "${adj(r.text)}.reduceScatter($ta.axis).must()")
+            return r
+        }
+        if not sharded and (name == "reduceScatter" or name == "broadcast") {
+            if values.count > 1 {
+                return fail("`.$name()` takes at most one argument")
+            }
+            var arg = "0"
+            if values.count == 1 {
+                arg = condition(tree, values[0])
+                if failed != "" {
+                    return NO_OP
+                }
+            }
+            if name == "reduceScatter" {
+                let r = meshTemp("$ta.reduceScatter($arg).must()", SHARDED)
+                if failed != "" {
+                    return NO_OP
+                }
+                add(a, "${adj(r.text)}.allGather().must()")
+                return r
+            }
+            let r = meshTemp("$ta.broadcast($arg).must()", PER_DEVICE)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, "${adj(r.text)}.reducedTo($arg).must()")
+            return r
+        }
+        if not sharded and name == "allReduce" {
+            if values.count > 0 {
+                return fail("`.allReduce()` takes no argument")
+            }
+            let r = meshTemp("$ta.allReduce().must()", PER_DEVICE)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, "${adj(r.text)}.allReduce().must()")
+            return r
+        }
+        return fail("`.$name()` of a `$kind` is not differentiated (add, sub, mul, scaled, relu, exp, tanh, matmul, sum, gather and allGather of a ShardedTensor; add, reduceScatter, allReduce and broadcast of a PerDevice are)")
+    }
+
+    // Writes at indices (scatter): `rowsAdded(indices, src)` and
+    // `rowsReplaced(indices, src)` write rows of a tensor `src`,
+    // `placedAt(index, value)` and `replacedAt(index, value)` one scalar,
+    // and `addedRows(indices, shape)` and `placedPicks(indices, shape)`
+    // place the receiver into zeros. The adjoint of what was written is
+    // read back at the indices; a replaced element gets none.
+    fun scatter(tree: Tree, a: DOp, name: String, args: List<Int>): DOp {
+        let values = positional(tree, name, args) ?? return NO_OP
+        if values.count != 2 {
+            return fail("`.$name()` takes two arguments")
+        }
+        let v = condition(tree, values[0])
+        if failed != "" {
+            return NO_OP
+        }
+        let ta = a.text
+        if name == "addedRows" or name == "placedPicks" {
+            let shape = condition(tree, values[1])
+            if failed != "" {
+                return NO_OP
+            }
+            let r = temp("$ta.$name($v, $shape)", true)
+            if failed != "" {
+                return NO_OP
+            }
+            let back = if name == "addedRows" then "rows" else "picked"
+            add(a, "${adj(r.text)}.$back($v)")
+            return r
+        }
+        let b = expr(tree, values[1])
+        if failed != "" {
+            return NO_OP
+        }
+        let rows = name.startsWith("rows")
+        if b.tensor != rows {
+            let what = if rows then "a tensor of rows" else "a scalar"
+            return fail("`.$name()` writes $what")
+        }
+        let r = temp("$ta.$name($v, ${b.text})", true)
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        if name == "rowsAdded" {
+            add(a, dr)
+            add(b, "$dr.rows($v)")
+        } else if name == "rowsReplaced" {
+            add(a, "$dr.rowsCleared($v)")
+            add(b, "$dr.rowsWritten($v)")
+        } else if name == "placedAt" {
+            add(a, dr)
+            add(b, "$dr.at($v)")
+        } else {
+            add(a, "$dr.clearedAt($v)")
+            add(b, "$dr.at($v)")
         }
         return r
     }
@@ -1343,7 +1709,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             }
             i = 0
             while i < ops.count {
-                if ops[i].tensor != s.params[i].tensor {
+                if ops[i].tensor != s.params[i].tensor or ops[i].mesh != s.params[i].mesh {
                     return fail("`$path` takes a `${dtyText(s.params[i])}` here")
                 }
                 i += 1
@@ -1531,7 +1897,13 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
     let w = DiffWriter(sigs, returns, ret.elem)
     var i = 0
     while i < pnames.count {
-        w.locals[pnames[i]] = if dtyConstant(ptys[i]) then DOp(pnames[i], false, false) else dvar(pnames[i], ptys[i].tensor)
+        w.locals[pnames[i]] = if dtyConstant(ptys[i]) then DOp(pnames[i], false, false) else DOp(pnames[i], true, ptys[i].tensor, ptys[i].mesh)
+        if ptys[i].mesh != "" {
+            w.meshes.add(pnames[i])
+        }
+        if ptys[i].elem == "Mesh" {
+            w.meshParams.add(pnames[i])
+        }
         i += 1
     }
     let body = tree.child(f, Kind.FUN_BODY)
@@ -1560,6 +1932,9 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         if w.failed != "" {
             return DText("", w.failed)
         }
+    }
+    if ret.mesh != "" or result.mesh != "" {
+        return DText("", "@Differentiable `$name` returns a scalar or a `Tensor`; gather a mesh's result first")
     }
     if result.tensor != ret.tensor {
         return DText("", "@Differentiable `$name` must return a `${dtyText(ret)}`")
@@ -1630,7 +2005,7 @@ fun gradients(vis: String, name: String, sig: String, args: String, ret: DTy, ty
             diff.add(t)
         }
     }
-    if diff.count == 1 {
+    if diff.count == 1 and diff[0].mesh == "" {
         let x = diff[0]
         let elem = ret.elem
         let jac = if ret.tensor or x.tensor then "Tensor<$elem>" else elem
@@ -1883,13 +2258,14 @@ internal fun withDerivatives(files: List<Tree>): List<Tree> {
 }
 
 // A value and its tangent ("" when the tangent is zero).
-internal value Dual(v: String, d: String, tensor: Bool)
+// `mesh`: a tensor on a mesh, whose tangent is one too.
+internal value Dual(v: String, d: String, tensor: Bool, mesh: Bool = false)
 
 fun dualTangent(x: Dual): String {
     if x.d != "" {
         return x.d
     }
-    return if x.tensor then "${x.v}.zerosLike()" else "0.0"
+    return if x.mesh then "${x.v}.zerosLike().must()" else if x.tensor then "${x.v}.zerosLike()" else "0.0"
 }
 
 const NO_DUAL: Dual = Dual("", "", false)
@@ -1901,6 +2277,8 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
     internal var mutable: List<String> = []
     internal var next: Int = 0
     internal var failed: String = ""
+    // The `Mesh` parameters.
+    internal var meshParams: List<String> = []
 
     fun fail(m: String): Dual {
         if failed == "" {
@@ -1952,7 +2330,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
                 if not mutable.contains(name) {
                     mutable.add(name)
                 }
-                locals[name] = Dual(name, dn, x.tensor)
+                locals[name] = Dual(name, dn, x.tensor, x.mesh)
             } else {
                 out.add("let $name = ${x.v}")
                 var d = ""
@@ -1960,7 +2338,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
                     out.add("let $dn = ${x.d}")
                     d = dn
                 }
-                locals[name] = Dual(name, d, x.tensor)
+                locals[name] = Dual(name, d, x.tensor, x.mesh)
             }
             return null
         }
@@ -2239,9 +2617,18 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
     }
 
     fun method(tree: Tree, recv: Int, name: String, args: List<Int>): Dual {
+        if name == "must" and args.count == 0 {
+            return meshOp(tree, recv)
+        }
+        if tree.kinds[recv] == Kind.PATH_EXPR and meshParams.contains(tree.textOf(recv).trim()) {
+            return fail("`.$name()` on a mesh is written `.$name(...).must()` here")
+        }
         let a = expr(tree, recv)
         if failed != "" {
             return NO_DUAL
+        }
+        if a.mesh {
+            return fail("`.$name()` on a mesh is written `.$name(...).must()` here")
         }
         if not a.tensor {
             return fail("`.$name()` of a scalar is not differentiated")
@@ -2277,6 +2664,23 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             let d = if a.d != "" or b.d != "" then "${dualTangent(a)}.concatenated(${dualTangent(b)}, $alongText)" else ""
             return bind("${a.v}.concatenated(${b.v}, $alongText)", d, true)
         }
+        if ["rowsAdded", "rowsReplaced", "placedAt", "replacedAt"].contains(name) {
+            // Linear in both the tensor written into and what is written.
+            let second = if args.count > 1 then lastKid(tree, args[1]) else -1
+            if args.count == 0 or second < 0 {
+                return fail("`.$name()` takes two arguments")
+            }
+            let index = (plain(tree, [args[0]]) ?? return NO_DUAL)[0]
+            let b = expr(tree, second)
+            if failed != "" {
+                return NO_DUAL
+            }
+            if b.tensor != name.startsWith("rows") or args.count != 2 {
+                return fail("`.$name()` writes rows of a tensor or one scalar at an index")
+            }
+            let d = if a.d != "" or b.d != "" then "${dualTangent(a)}.$name($index, ${dualTangent(b)})" else ""
+            return bind("${a.v}.$name($index, ${b.v})", d, true)
+        }
         let values = plain(tree, args) ?? return NO_DUAL
         let list = values.join(", ")
         let r = fresh()
@@ -2287,7 +2691,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
         }
         let da = a.d
         var d = ""
-        if ["sum", "mean", "item", "reshaped", "transposed", "slice", "contiguous", "neg", "row", "rows", "at", "picked"].contains(name) {
+        if ["sum", "mean", "item", "reshaped", "transposed", "slice", "contiguous", "neg", "row", "rows", "at", "picked", "addedRows", "placedPicks"].contains(name) {
             d = "$da.$name($list)"
         } else if name == "exp" {
             d = "$da * $r"
@@ -2303,11 +2707,141 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             let alongText = if list == "" then "-1" else list
             d = "$r * ($da - ($r * $da).sum($alongText, true))"
         } else {
-            return fail("`.$name()` is not differentiated in forward mode")
+            return fail("`.$name()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)")
         }
         let dr = adj(r)
         out.add("let $dr = $d")
         return Dual(r, dr, tensor)
+    }
+
+    // An operation on a mesh, `x.op(...).must()`: every one is linear in
+    // its tangents or has the slope of its element-wise function, so the
+    // tangent is the same operation, run on the mesh beside the value.
+    fun meshOp(tree: Tree, call: Int): Dual {
+        let wrong = "`.must()` in a @Differentiable function follows an operation on a mesh"
+        if tree.kinds[call] != Kind.CALL_EXPR {
+            return fail(wrong)
+        }
+        let callee = firstKid(tree, call)
+        if callee < 0 or tree.kinds[callee] != Kind.FIELD_EXPR {
+            return fail(wrong)
+        }
+        let recv = firstKid(tree, callee)
+        let nameAt = tree.child(callee, Kind.NAME_REF)
+        if recv < 0 or nameAt < 0 {
+            return fail(wrong)
+        }
+        let name = tree.textOf(nameAt).trim()
+        var args: List<Int> = []
+        let list = tree.child(call, Kind.ARG_LIST)
+        if list >= 0 {
+            for x in tree.nodes(list) {
+                if tree.kinds[x] == Kind.ARG {
+                    args.add(x)
+                }
+            }
+        }
+        let recvText = tree.textOf(recv).trim()
+        var value = ""
+        var d = ""
+        var tensor = true
+        var onMesh = true
+        if tree.kinds[recv] == Kind.PATH_EXPR and meshParams.contains(recvText) {
+            let first = if args.count > 0 then lastKid(tree, args[0]) else -1
+            if first < 0 {
+                return fail("`.$name()` needs a tensor")
+            }
+            let t = expr(tree, first)
+            if failed != "" {
+                return NO_DUAL
+            }
+            if t.mesh or not t.tensor or (name != "shard" and name != "replicate") {
+                return fail("`$recvText.$name()` is not differentiated (shard and replicate are)")
+            }
+            var restArgs: List<Int> = []
+            var i = 1
+            while i < args.count {
+                restArgs.add(args[i])
+                i += 1
+            }
+            var rest = StringBuilder()
+            for r in plain(tree, restArgs) ?? return NO_DUAL {
+                rest.append(", $r")
+            }
+            let restText = rest.build()
+            if t.d != "" {
+                d = "$recvText.$name(${t.d}$restText).must()"
+            }
+            value = "$recvText.$name(${t.v}$restText).must()"
+        } else {
+            let a = expr(tree, recv)
+            if failed != "" {
+                return NO_DUAL
+            }
+            if not a.mesh {
+                return fail(wrong)
+            }
+            let firstArg = if args.count > 0 then lastKid(tree, args[0]) else -1
+            let binaryOp = name == "add" or name == "sub" or name == "mul" or name == "matmul"
+            var other: Dual? = null
+            if firstArg >= 0 and binaryOp {
+                other = expr(tree, firstArg)
+                if failed != "" {
+                    return NO_DUAL
+                }
+            }
+            var listText = ""
+            if other == null {
+                listText = (plain(tree, args) ?? return NO_DUAL).join(", ")
+            }
+            let av = a.v
+            let da = a.d
+            let b = other
+            if b != null and (name == "add" or name == "sub") {
+                if da != "" or b.d != "" {
+                    d = "${dualTangent(a)}.$name(${dualTangent(b)}).must()"
+                }
+                value = "$av.$name(${b.v}).must()"
+            } else if b != null and (name == "mul" or name == "matmul") {
+                var terms: List<String> = []
+                if da != "" {
+                    terms.add("$da.$name(${b.v}).must()")
+                }
+                if b.d != "" {
+                    terms.add("$av.$name(${b.d}).must()")
+                }
+                if terms.count == 1 {
+                    d = terms[0]
+                } else if terms.count == 2 {
+                    d = "${terms[0]}.add(${terms[1]}).must()"
+                }
+                value = "$av.$name(${b.v}).must()"
+            } else if b == null and ["scaled", "allGather", "reduceScatter", "allReduce", "broadcast"].contains(name) {
+                if da != "" {
+                    d = "$da.$name($listText).must()"
+                }
+                value = "$av.$name($listText).must()"
+            } else if b == null and (name == "sum" or name == "gather") {
+                if da != "" {
+                    d = "$da.$name().must()"
+                }
+                value = "$av.$name().must()"
+                tensor = name == "gather"
+                onMesh = false
+            } else if b == null and (name == "relu" or name == "exp" or name == "tanh") {
+                let r = fresh()
+                out.add("let $r = $av.$name().must()")
+                let slope = if name == "relu" then "$av.step().must()" else if name == "exp" then r else "$r.tanhSlope().must()"
+                if da != "" {
+                    d = "$da.mul($slope).must()"
+                }
+                value = r
+            } else {
+                return fail("`.$name()` on a mesh is not differentiated in forward mode (add, sub, mul, scaled, relu, exp, tanh, matmul, sum, gather, allGather, reduceScatter, allReduce and broadcast are)")
+            }
+        }
+        let r = bind(value, d, tensor)
+        return Dual(r.v, r.d, r.tensor, onMesh)
     }
 
     // Whether `e` reads a value that has a tangent.
@@ -2517,10 +3051,16 @@ fun jvp(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>,
         ptys.add(t)
     }
     let ret = dtyParse(retOf(tree, f)) ?? return DText("", "`$name`: a result of another type")
+    if ret.mesh != "" {
+        return DText("", "`$name` returns a tensor on a mesh")
+    }
     let w = FwdWriter(sigs, returns, forwardable)
     var i = 0
     while i < pnames.count {
-        w.locals[pnames[i]] = Dual(pnames[i], if dtyConstant(ptys[i]) then "" else adj(pnames[i]), ptys[i].tensor)
+        w.locals[pnames[i]] = Dual(pnames[i], if dtyConstant(ptys[i]) then "" else adj(pnames[i]), ptys[i].tensor, ptys[i].mesh != "")
+        if ptys[i].elem == "Mesh" {
+            w.meshParams.add(pnames[i])
+        }
         i += 1
     }
     let body = tree.child(f, Kind.FUN_BODY)

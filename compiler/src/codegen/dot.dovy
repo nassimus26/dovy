@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dotAccumulate` (chapter 27.5) with the target's vectors, as
+// crates/dovy_codegen_llvm/src/dot.rs writes it: `n` lanes of 32-bit
+// accumulators, each given the sum of four products of signed bytes. The
+// function first checks that no lane is near enough to the ends of `i32`
+// for the sums to leave it, and otherwise calls its body as written,
+// which fails exactly as the source says.
+
+internal enum Way {
+    // `vpdpbusd` (AVX-512 VNNI or AVX-VNNI), which takes unsigned bytes on
+    // one side: the other side's sum, times 128, is taken back off.
+    Vnni
+    // `sdot` (Arm's dot product of signed bytes).
+    Sdot
+    // Widening multiplies any target has.
+    Any
+}
+
+fun all(t: String, v: Int, count: Int): String {
+    var out = StringBuilder()
+    out.append("<")
+    var i = 0
+    while i < count {
+        if i > 0 {
+            out.append(", ")
+        }
+        out.append("$t $v")
+        i += 1
+    }
+    out.append(">")
+    return out.build()
+}
+
+fun pick(start: Int, step: Int, count: Int): String {
+    var out = StringBuilder()
+    out.append("<")
+    var i = 0
+    while i < count {
+        if i > 0 {
+            out.append(", ")
+        }
+        out.append("i32 ${start + step * i}")
+        i += 1
+    }
+    out.append(">")
+    return out.build()
+}
+
+// The function `symbol`, which calls `body` for the cases it leaves to
+// it, and the declarations it needs, by name.
+internal fun wrapper(
+    symbol: String,
+    body: String,
+    linkage: String,
+    n: Int,
+    way: Way,
+    likely: Int,
+): (String, List<(String, String)>) {
+    let bytes = 4 * n
+    var declares: List<(String, String)> = []
+    let wide = "<$n x i32>"
+    let narrow = "<$bytes x i8>"
+    var o = StringBuilder()
+    o.append("define ${linkage}ptr $symbol(ptr %out, ptr %accp, ptr %ap, ptr %bp) #0 {\n")
+    o.append("entry:\n")
+    for name in ["out", "acc", "a", "b"] {
+        o.append("  %$name.m = alloca $narrow, align 8\n")
+    }
+    o.append("  %acc = load $wide, ptr %accp, align 4\n")
+    o.append("  %a = load $narrow, ptr %ap, align 1\n")
+    o.append("  %b = load $narrow, ptr %bp, align 1\n")
+    o.append("  %moved = add $wide %acc, ${all("i32", 2147418112, n)}\n")
+    o.append("  %inside = icmp ult $wide %moved, ${all("i32", 4294836224, n)}\n")
+    let reduce = "@llvm.vector.reduce.and.v${n}i1"
+    declares.add((reduce, "declare i1 $reduce(<$n x i1>)"))
+    o.append("  %safe = call i1 $reduce(<$n x i1> %inside)\n")
+    o.append("  br i1 %safe, label %fast, label %slow, !prof !$likely\n")
+    o.append("slow:\n")
+    o.append("  store $wide %acc, ptr %acc.m, align 4\n")
+    o.append("  store $narrow %a, ptr %a.m, align 1\n")
+    o.append("  store $narrow %b, ptr %b.m, align 1\n")
+    o.append("  %f = call ptr $body(ptr %out.m, ptr %acc.m, ptr %a.m, ptr %b.m)\n")
+    o.append("  %slowly = load $wide, ptr %out.m, align 4\n")
+    o.append("  store $wide %slowly, ptr %out, align 4\n")
+    o.append("  ret ptr %f\n")
+    o.append("fast:\n")
+    match way {
+        Way.Vnni -> {
+            let dp = "@llvm.x86.avx512.vpdpbusd.${bytes * 8}"
+            declares.add((dp, "declare $wide $dp($wide, $wide, $wide)"))
+            o.append("  %au = xor $narrow %a, ${all("i8", -128, bytes)}\n")
+            o.append("  %au32 = bitcast $narrow %au to $wide\n")
+            o.append("  %b32 = bitcast $narrow %b to $wide\n")
+            o.append("  %d1 = call $wide $dp($wide %acc, $wide %au32, $wide %b32)\n")
+            o.append("  %ones = bitcast $narrow ${all("i8", 1, bytes)} to $wide\n")
+            o.append("  %d2 = call $wide $dp($wide zeroinitializer, $wide %ones, $wide %b32)\n")
+            o.append("  %over = shl $wide %d2, ${all("i32", 7, n)}\n")
+            o.append("  %r = sub $wide %d1, %over\n")
+        }
+        Way.Sdot -> {
+            let dp = "@llvm.aarch64.neon.sdot.v4i32.v16i8"
+            declares.add((dp, "declare <4 x i32> $dp(<4 x i32>, <16 x i8>, <16 x i8>)"))
+            let parts = n / 4
+            var i = 0
+            while i < parts {
+                o.append(
+                    "  %acc$i = shufflevector $wide %acc, $wide poison, <4 x i32> ${pick(4 * i, 1, 4)}\n",
+                )
+                o.append("  %a$i = shufflevector $narrow %a, $narrow poison, <16 x i32> ${pick(16 * i, 1, 16)}\n")
+                o.append("  %b$i = shufflevector $narrow %b, $narrow poison, <16 x i32> ${pick(16 * i, 1, 16)}\n")
+                o.append("  %r${i}w1 = call <4 x i32> $dp(<4 x i32> %acc$i, <16 x i8> %a$i, <16 x i8> %b$i)\n")
+                i += 1
+            }
+            var width = 1
+            var count = parts
+            while count > 1 {
+                let lanes = 4 * width
+                var k = 0
+                while k < count / 2 {
+                    o.append("  %r${k}w${2 * width} = shufflevector <$lanes x i32> %r${2 * k}w$width, <$lanes x i32> %r${2 * k + 1}w$width, <${2 * lanes} x i32> ${pick(0, 1, 2 * lanes)}\n")
+                    k += 1
+                }
+                width *= 2
+                count /= 2
+            }
+            o.append("  %r = add $wide %r0w$width, zeroinitializer\n")
+        }
+        Way.Any  -> {
+            let n2 = 2 * n
+            let half = "<$n2 x i32>"
+            let h16 = "<$n2 x i16>"
+            o.append("  %a16 = sext $narrow %a to <$bytes x i16>\n")
+            o.append("  %b16 = sext $narrow %b to <$bytes x i16>\n")
+            for (name, from, first) in [("ae", "a16", 0), ("ao", "a16", 1), ("be", "b16", 0), ("bo", "b16", 1)] {
+                o.append("  %$name = shufflevector <$bytes x i16> %$from, <$bytes x i16> poison, <$n2 x i32> ${pick(first, 2, n2)}\n")
+                o.append("  %${name}32 = sext $h16 %$name to $half\n")
+            }
+            o.append("  %pe = mul nsw $half %ae32, %be32\n")
+            o.append("  %po = mul nsw $half %ao32, %bo32\n")
+            o.append("  %pm = add nsw $half %pe, %po\n")
+            o.append("  %se = shufflevector $half %pm, $half poison, $wide ${pick(0, 2, n)}\n")
+            o.append("  %so = shufflevector $half %pm, $half poison, $wide ${pick(1, 2, n)}\n")
+            o.append("  %s = add nsw $wide %se, %so\n")
+            o.append("  %r = add $wide %acc, %s\n")
+        }
+    }
+    o.append("  store $wide %r, ptr %out, align 4\n")
+    o.append("  ret ptr null\n}\n\n")
+    return (o.build(), declares)
+}
