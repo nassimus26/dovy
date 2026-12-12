@@ -105,7 +105,7 @@ true
 - **The file system.** Windows paths are case-insensitive and some names are reserved (`CON`, `NUL`); macOS is case-insensitive by default too. Do not rely on two names that differ only by case.
 - **Environment and processes.** `os.env("HOME")` exists on Unix, not on Windows. Read settings through `config.load`, which reads files, environment and arguments the same way everywhere.
 - **Line endings in files you write.** `fs.writeText` writes what you give it; write `\n` unless a Windows tool reading the file insists on `\r\n`.
-- **Shell commands.** A command started with the `os` process API is the system's own; prefer the standard library over shelling out (`fs.walk`, not `find`).
+- **Running programs.** `os.run(program, args)` passes each argument as it is, with no shell, so quoting never differs; but the program itself is the system's own (`sh` or `cmd`), and its output on Windows ends lines with `\r\n`. A killed program has `signal` set on Unix; on Windows it simply exits with status 1. Prefer the standard library over shelling out (`fs.walk`, not `find`). See [17.12](../spec/17-standard-library.md#1712-running-programs).
 - **Code that must differ by platform**, such as a C library that exists on one system only, goes in its own package with a `[c-dependencies]` entry limited to the targets that have it (`targets = ["linux-x64"]`).
 
 ## One file to ship

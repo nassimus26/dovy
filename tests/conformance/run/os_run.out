@@ -1,0 +1,18 @@
+status 3 success false
+stdout out stderr err
+true
+true
+copied 50000 lines, same true
+true
+env 1-unset
+inherited true
+c none
+dir changed true
+NotFound
+timed out true success false kept begun
+killed in time true
+signal 9
+false
+NotFound
+replaced true
+InvalidData

@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Running other programs (17.11): `os.run` starts a program, gives it its
+// standard input, collects its standard output and error, and waits for it
+// to end, killing it past a deadline. The program is found on `PATH` when
+// its name has no `/` (no `\` or `/` on Windows); its arguments reach it as
+// they are, with no shell in between, so no quoting is needed and none is
+// interpreted.
+
+import fs.{IoError, IoErrorKind}
+
+/// What a finished program gave back: its exit status, what it wrote to
+/// its standard output and error (as UTF-8, a byte that is not replaced by
+/// U+FFFD), and whether it was killed at its deadline.
+pub value Output(
+    pub status: Int,
+    pub stdout: String,
+    pub stderr: String,
+    pub timedOut: Bool = false,
+) {
+    /// Whether the program ended by itself with status 0.
+    pub get success: Bool = status == 0 and not timedOut
+
+    /// The signal that ended the program, on Unix; null when it exited.
+    /// Windows has no signals: a program killed there exits with status 1.
+    pub get signal: Int? = if status < 0 { -status } else { null }
+}
+
+/// Run `program` with `args` and wait for it to end.
+///
+/// - `dir`: the working directory, the caller's when empty.
+/// - `env`: changes to the environment the program starts with, which is
+///   this process's (or an empty one with `clearEnv`): a value sets the
+///   variable, null removes it.
+/// - `stdin`: written to the program's standard input, which then ends.
+/// - `timeout`: past it the program is killed (`SIGKILL`, or
+///   `TerminateProcess` on Windows); what it wrote until then is kept and
+///   `timedOut` is true.
+/// - `inherit`: the program writes to this process's standard output and
+///   error instead of having them collected; `stdout` and `stderr` are
+///   then empty.
+///
+/// The error is `NotFound` when the program (or the directory) does not
+/// exist, `PermissionDenied` when it may not be run, and `InvalidData` for
+/// an argument, directory or variable holding a NUL character or a
+/// variable with no name; its path is the program.
+pub fun run(
+    program: String,
+    args: List<String> = [],
+    dir: String = "",
+    env: Map<String, String?> = [:],
+    clearEnv: Bool = false,
+    stdin: String = "",
+    timeout: Duration? = null,
+    inherit: Bool = false,
+): Result<Output, IoError> {
+    var millis = -1
+    if timeout != null {
+        millis = if timeout.nanos <= 0 { 0 } else { (timeout.nanos + 999999) / 1000000 }
+    }
+    var request = ""
+    request = request + field("$millis") + field(if clearEnv { "1" } else { "0" })
+    request = request + field(if inherit { "1" } else { "0" }) + field(dir) + field(program)
+    request = request + field("${args.count}")
+    for a in args {
+        request = request + field(a)
+    }
+    request = request + field("${env.count}")
+    for (name, value) in env {
+        if name == "" or name.contains("=") {
+            return Err(IoError(IoErrorKind.InvalidData, program))
+        }
+        if value != null {
+            request = request + field("$name=$value")
+        } else {
+            request = request + field(name)
+        }
+    }
+    let text = __fs(RUN, request, stdin)
+    let status = __fsStatus()
+    if status != 0 {
+        return Err(failure(status, program))
+    }
+    // `STATUS TIMED_OUT OUT_LEN ERR_LEN`, a line break, the two outputs.
+    let end = (text.indexOf("\n") ?? text.endIndex).byte
+    let head = text.slice(StrIndex(0), StrIndex(end)).split(" ")
+    let outLen = head[2].toInt() ?? 0
+    let errLen = head[3].toInt() ?? 0
+    let out = text.slice(StrIndex(end + 1), StrIndex(end + 1 + outLen))
+    let err = text.slice(StrIndex(end + 1 + outLen), StrIndex(end + 1 + outLen + errLen))
+    return Ok(Output(head[0].toInt() ?? -1, out, err, head[1] == "1"))
+}
+
+// The runtime's operation (`dovy_rt_fs`).
+const RUN: Int = 28
+
+// `LENGTH:TEXT`, the length in bytes.
+fun field(text: String): String = "${text.byteCount}:$text"
+
+fun failure(status: Int, program: String): IoError {
+    let kind = match status / 10000 {
+        1 -> IoErrorKind.NotFound
+        2 -> IoErrorKind.PermissionDenied
+        7 -> IoErrorKind.InvalidData
+        8 -> IoErrorKind.Unsupported
+        _ -> IoErrorKind.Other
+    }
+    return IoError(kind, program, status % 10000)
+}
