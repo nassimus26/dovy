@@ -49,8 +49,13 @@ jobs:
         run: cargo test --workspace
         # Where clang is known to be installed, a missing clang fails the
         # release and mixed conformance runs instead of skipping them.
+        # The test build verifies the MIR of every program it compiles,
+        # standard library included, which is most of the suite's time:
+        # linux-x64 verifies, the other targets, whose MIR is the same,
+        # skip it.
         env:
           DOVY_CONFORMANCE: ${{ (matrix.target == 'linux-x64' || matrix.target == 'macos-arm64') && 'required' || '' }}
+          DOVY_VERIFY_MIR: ${{ matrix.target != 'linux-x64' && '0' || '' }}
       # The Phase 0 milestone: a native binary produced by `dovy build`
       # prints a line.
       - name: Hello world
