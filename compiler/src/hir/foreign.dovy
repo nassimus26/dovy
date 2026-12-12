@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What crosses to C (chapter 25.8): `@Foreign` functions, written in C,
+// `@Export` functions, called from C, and `@Layout(C)` types. It follows
+// `collect` and `check_c_structs` of crates/dovy_hir/src/foreign.rs of
+// the compiler written in Rust.
+
+import syntax.Kind
+import types.{Type, TypeKind, UNIT}
+
+// `name` with its article: "a `Ptr`", "an `Int`".
+internal fun withArticle(name: String): String {
+    let an = name.startsWith("A") or name.startsWith("E") or name.startsWith("I") or name.startsWith("O") or name.startsWith("U") or name.startsWith("i") or name.startsWith("f")
+    return if an then "an `$name`" else "a `$name`"
+}
+
+extend Collector {
+    // Each field of a `@Layout(C)` value has a C layout itself, and a
+    // `@Layout(C)` enum an integer backing type.
+    fun checkCStructs() {
+        for a in syntax {
+            if not layoutC.containsKey(a.id) {
+                continue
+            }
+            let def = program.adts[a.id]
+            let n = a.tree.child(a.node, Kind.NAME)
+            let at = if n >= 0 then n else a.node
+            if def.kind == AdtKind.Enum {
+                let b = backings[a.id]
+                if b == null or b.ty.kind != TypeKind.Int {
+                    problem(a.file, a.tree, at, "a `@Layout(C)` enum has an integer backing type, which `${def.name}` lacks")
+                }
+                continue
+            }
+            if def.generics.count > 0 {
+                problem(a.file, a.tree, at, "a `@Layout(C)` value has no type parameters")
+                continue
+            }
+            for f in def.fields {
+                if not self.crossesC(f.ty) {
+                    problem(a.file, a.tree, at, "the field `${f.name}` is ${withArticle(program.types.show(f.ty, program.names()))}, which has no C layout")
+                }
+            }
+        }
+    }
+
+    // Whether a value of `ty` crosses the C boundary by value, once the
+    // backing types of enums are known.
+    fun crossesC(ty: Type): Bool {
+        let k = ty.kind
+        if k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Int or k == TypeKind.Float {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            return isPointer(program.types.inner(ty) ?? UNIT)
+        }
+        if isPointer(ty) {
+            return true
+        }
+        let adt = program.types.adtOf(ty)
+        if adt < 0 or not layoutC.containsKey(adt) {
+            return false
+        }
+        let def = program.adts[adt]
+        if def.kind == AdtKind.Value {
+            return true
+        }
+        let b = backings[adt]
+        return def.kind == AdtKind.Enum and b != null and b.ty.kind == TypeKind.Int
+    }
+
+    // Check that a C function takes and gives only what crosses the C
+    // boundary, and that C calls an `@Export` function with such values.
+    internal fun foreignFunctions() {
+        self.checkCStructs()
+        var i = 0
+        while i < program.funcs.count {
+            let f = i
+            i += 1
+            let spot = funcSpots[f] ?? continue
+            let def = program.funcs[f]
+            let s = pkgs.scopeOfFile(spot.file)
+            let short = def.name.__slice(lastDot(def.name) + 1, def.name.byteCount)
+            let python = s >= 0 and pkgs.scopes[s].pythonModule and not short.startsWith("__py")
+            let n = spot.tree.child(spot.node, Kind.NAME)
+            let at = if n >= 0 then n else spot.node
+            if hasAnnotation(spot.tree, spot.node, "Export") and not python {
+                self.exported(f, spot, at)
+            }
+            if not isForeignDecl(spot.tree, spot.node) {
+                continue
+            }
+            if def.kind != FuncKind.Free or def.generics.count > 0 {
+                problem(spot.file, spot.tree, at, "only a top-level function without type parameters can be `@Foreign`")
+                continue
+            }
+            if spot.tree.child(spot.node, Kind.FUN_BODY) >= 0 {
+                problem(spot.file, spot.tree, at, "a `@Foreign` function is written in C, so it has no body here")
+                continue
+            }
+            for p in def.params {
+                if not self.crossesC(p.ty) {
+                    problem(spot.file, spot.tree, at, "the parameter `${p.name}` is ${withArticle(program.types.show(p.ty, program.names()))}, which cannot cross to C")
+                }
+            }
+            if def.ret.kind != TypeKind.Unit and not self.crossesC(def.ret) {
+                problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross from C")
+            }
+        }
+    }
+
+    // An `@Export` function: C calls it with values that cross.
+    fun exported(f: Int, spot: Spot, at: Int) {
+        let def = program.funcs[f]
+        if def.kind != FuncKind.Free or def.generics.count > 0 {
+            problem(spot.file, spot.tree, at, "only a top-level function without type parameters can be `@Export`")
+            return
+        }
+        if isForeignDecl(spot.tree, spot.node) {
+            problem(spot.file, spot.tree, at, "a function is `@Foreign` or `@Export`, not both")
+            return
+        }
+        for p in def.params {
+            if not self.crossesC(p.ty) {
+                problem(spot.file, spot.tree, at, "the parameter `${p.name}` is ${withArticle(program.types.show(p.ty, program.names()))}, which C cannot pass")
+            }
+        }
+        if def.ret.kind != TypeKind.Unit and not self.crossesC(def.ret) {
+            problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross to C")
+        }
+    }
+}

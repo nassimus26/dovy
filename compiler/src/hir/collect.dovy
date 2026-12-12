@@ -509,7 +509,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // `@Layout(C)`, `@Layout(Packed)` and `@Align(n)` on a type: a
     // `@Layout(C)` value crosses to C, which written types need to know.
-    fun readLayout(tree: Tree, decl: Int, id: Int, kind: AdtKind) {
+    fun readLayout(file: Int, tree: Tree, decl: Int, id: Int, kind: AdtKind) {
         var c = false
         var packed = false
         var any = false
@@ -525,18 +525,43 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 } else if text == "@Layout(Packed)" {
                     packed = true
                 } else {
+                    problem(file, tree, a, "`@Layout` takes `C` or `Packed`")
                     continue
                 }
             } else if text.startsWith("@Align(") and text.endsWith(")") {
                 any = true
+                let n = text.__slice(7, text.byteCount - 1)
+                var value = 0
+                var digits = n.byteCount > 0 and n.byteCount < 6
+                var k = 0
+                while digits and k < n.byteCount {
+                    let b = n.__byte(k)
+                    digits = b >= 0x30 and b <= 0x39
+                    value = value * 10 + b - 0x30
+                    k += 1
+                }
+                var power = digits and value > 0
+                var v = value
+                while power and v > 1 {
+                    power = v % 2 == 0
+                    v = v / 2
+                }
+                if not power or value > 4096 {
+                    problem(file, tree, a, "`@Align` takes a power of two up to 4096, such as `@Align(64)`")
+                }
             } else {
                 continue
             }
             if kind != AdtKind.Value and not (kind == AdtKind.Enum and text == "@Layout(C)") {
+                problem(file, tree, a, "only a `value` type chooses its layout")
                 return
             }
         }
-        if any and not (c and packed) and c {
+        if c and packed {
+            program.problems.add(Problem(file, tree.starts[decl], tree.starts[decl], "a type is `@Layout(C)` or `@Layout(Packed)`, not both"))
+            return
+        }
+        if any and c {
             layoutC[id] = true
         }
     }
@@ -584,7 +609,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 if id < 0 {
                     continue
                 }
-                readLayout(tree, decl, id, kind)
+                readLayout(file, tree, decl, id, kind)
                 if kind == AdtKind.Enum {
                     continue
                 }
@@ -1565,6 +1590,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             problem(adt.file, adt.tree, written, "`${pdef.name}` is not open, so `${def.name}` cannot extend it")
             return false
         }
+        if adt.tree.child(entry, Kind.ARG_LIST) < 0 {
+            problem(adt.file, adt.tree, written, "`${def.name}` must call the constructor of `${pdef.name}`")
+        }
+        if def.shared and not pdef.shared {
+            problem(adt.file, adt.tree, written, "a `shared class` cannot extend `${pdef.name}`, which is not shared")
+        }
         // A subclass of a shared class is shared.
         def.shared = def.shared or pdef.shared
         let ty = self.resolveType(adt.file, adt.tree, written, id)
@@ -1650,6 +1681,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var overloadNames: List<String> = []
         // The members marked `open`.
         var opened: List<String> = []
+        var openedAt: List<Int> = []
         let header = tree.child(node, Kind.HEADER)
         if header >= 0 {
             for f in tree.nodes(header) {
@@ -1744,6 +1776,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     var isStatic = false
                     var mutates = false
                     var isOpen = false
+                    var openTok = -1
                     var ok = true
                     let mods = tree.child(m, Kind.MODIFIERS)
                     var t = if mods >= 0 then tree.first(mods) else -1
@@ -1757,6 +1790,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                             } else if k == Kind.OPEN_KW {
                                 if kind == AdtKind.Class and not isStatic {
                                     isOpen = true
+                                    openTok = t
                                 } else {
                                     ok = false
                                 }
@@ -1773,6 +1807,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     if isOpen {
                         opened.add(name)
+                        openedAt.add(openTok)
                     }
                     // A second `mul` (or other operator method) may
                     // implement another `Mul<Rhs>` of the type.
@@ -1812,6 +1847,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     let mods = tree.child(m, Kind.MODIFIERS)
                     if mods >= 0 and tree.token(mods, Kind.OPEN_KW) >= 0 {
                         opened.add(name)
+                        openedAt.add(tree.token(mods, Kind.OPEN_KW))
                     }
                     let marked = if mods >= 0 then tree.token(mods, Kind.OVERRIDE_KW) else -1
                     if marked >= 0 and not overrideNames.contains(name) {
@@ -1869,13 +1905,30 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         // An `open` member can be replaced when the class is open and
         // the member has no type parameters of its own.
-        for name in opened {
+        var o = 0
+        while o < opened.count {
+            let name = opened[o]
+            let at = openedAt[o]
+            o += 1
             let m = names[name] ?? continue
-            if (m.kind == METHOD or m.kind == GETTER) and def.open and program.funcs[m.id].generics.count <= def.generics.count {
+            if m.kind != METHOD and m.kind != GETTER {
+                continue
+            }
+            if not def.open {
+                problem(file, tree, at, "`$name` is `open`, and `${def.name}` is not, so nothing can replace it")
+            } else if program.funcs[m.id].generics.count > def.generics.count {
+                problem(file, tree, at, "`$name` has type parameters of its own, so it cannot be `open`")
+            } else {
                 program.virtuals[m.id] = true
             }
         }
         def.impls = adtImpls(adt, &names, &overloads, &overloadNames)
+        // A second operator method that no implementation took.
+        var ov = 0
+        while ov < overloads.count {
+            memberProblem(id, overloads[ov], overloadNames[ov], "`${overloadNames[ov]}` is declared twice in `${def.name}`")
+            ov += 1
+        }
         // Implementing a trait member keeps the trait's visibility.
         for i in def.impls {
             for m in program.traits[i.traitRef.id].members {
@@ -1961,7 +2014,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             if not marked {
                 memberProblem(id, own, name, "`$name` replaces `$pname.$name`")
             }
-            sameSignature(own.id, m.id, def.parent ?? ERROR)
+            if not sameSignature(own.id, m.id, def.parent ?? ERROR) {
+                memberProblem(id, own, name, "`$name` does not have the signature of `$pname.$name`")
+            }
             program.overrides[own.id] = m.id
             if def.open {
                 program.virtuals[own.id] = true
@@ -1998,6 +2053,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
         }
         let a = adtSpot(id) ?? return
+        if m.kind == FIELD {
+            let node = fieldNode(a.tree, a.node, name)
+            let at = if node >= 0 then a.tree.child(node, Kind.NAME) else -1
+            if at >= 0 {
+                problem(a.file, a.tree, at, message)
+                return
+            }
+        }
         problem(a.file, a.tree, a.node, message)
     }
 
@@ -2026,10 +2089,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // An override without a written result takes the result of what it
     // replaces, with the superclass's type arguments put in.
-    fun sameSignature(f: Int, g: Int, parent: Type) {
+    fun sameSignature(f: Int, g: Int, parent: Type): Bool {
         let padt = program.types.adtOf(parent)
         if padt < 0 {
-            return
+            return true
         }
         let pargs = program.types.argsOf(parent)
         let pdef = program.adts[padt]
@@ -2058,10 +2121,18 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
             }
         }
+        let wantRet = program.types.subst(gdef.ret, binds)
         if not fdef.known and gdef.known {
-            fdef.ret = program.types.subst(gdef.ret, binds)
+            fdef.ret = wantRet
             fdef.known = true
         }
+        var same = fdef.params.count == gdef.params.count
+        var k = 0
+        while same and k < fdef.params.count {
+            same = fdef.params[k].ty == program.types.subst(gdef.params[k].ty, binds)
+            k += 1
+        }
+        return same and (not fdef.known or not gdef.known or fdef.ret == wantRet)
     }
 
     // The first parent of an enum when it names a backing type, an
@@ -2518,6 +2589,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             self.dynCalls()
         }
         self.remoteCalls()
+        self.checkTasks()
+        self.foreignFunctions()
         self.controllers()
         self.graphqlSchemas()
         self.transactional()
@@ -2634,6 +2707,13 @@ pub fun collectProject(files: List<Tree>, layout: Layout): Program {
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
+    // The problems found in `@Repository` traits come first.
+    var i = 0
+    while i < g.errors.count {
+        let e = g.errors[i]
+        c.program.problems.add(Problem(g.errorFiles[i], e.start, e.end, e.message))
+        i += 1
+    }
     c.run()
     return c.program
 }
@@ -2915,4 +2995,80 @@ internal fun Collector.checkCloseable() {
             }
         }
     }
+}
+
+// A `Task` belongs to the block that started it: it is not stored in a
+// field nor returned. Long-lived work goes to a `TaskScope`. The prelude's
+// scope keeps its own tasks.
+internal fun Collector.checkTasks() {
+    let task = preludeAdt("Task")
+    if task < 0 {
+        return
+    }
+    for a in syntax {
+        if isPrelude(a.file) {
+            continue
+        }
+        let def = program.adts[a.id]
+        var fields: List<FieldDef> = []
+        for f in def.fields {
+            fields.add(f)
+        }
+        for v in def.variants {
+            for f in v.fields {
+                fields.add(f)
+            }
+        }
+        for f in fields {
+            var seen: List<Type> = []
+            if not self.holdsTask(task, f.ty, &seen) {
+                continue
+            }
+            var node = fieldNode(a.tree, a.node, f.name)
+            if node < 0 {
+                node = a.node
+            }
+            let n = a.tree.child(node, Kind.NAME)
+            problem(a.file, a.tree, if n >= 0 then n else node, "the field `${f.name}` of `${def.name}` holds a `Task` (`${program.types.show(f.ty, program.names())}`): a task cannot outlive the block that started it")
+        }
+    }
+    var i = 0
+    while i < program.funcs.count {
+        let f = program.funcs[i]
+        let spot = funcSpots[i]
+        i += 1
+        if spot == null or isPrelude(spot.file) or f.kind == FuncKind.Ctor {
+            continue
+        }
+        var seen: List<Type> = []
+        if not self.holdsTask(task, f.ret, &seen) {
+            continue
+        }
+        let n = spot.tree.child(spot.node, Kind.NAME)
+        problem(spot.file, spot.tree, if n >= 0 then n else spot.node, "`${f.name}` returns a `Task` (`${program.types.show(f.ret, program.names())}`): a task cannot outlive the block that started it")
+    }
+}
+
+internal fun Collector.holdsTask(task: Int, ty: Type, seen: inout List<Type>): Bool {
+    if seen.contains(ty) {
+        return false
+    }
+    seen.add(ty)
+    let inner = program.types.inner(ty)
+    if inner != null {
+        return self.holdsTask(task, inner, &seen)
+    }
+    let id = program.types.adtOf(ty)
+    if id < 0 {
+        return false
+    }
+    if id == task {
+        return true
+    }
+    for t in program.types.argsOf(ty) {
+        if self.holdsTask(task, t, &seen) {
+            return true
+        }
+    }
+    return false
 }
