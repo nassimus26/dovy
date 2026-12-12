@@ -74,6 +74,11 @@ internal class Collector(internal files: List<Tree>) {
     internal var scope: List<Int> = []
     internal var pendingDefaults: Map<Int, PendingDefault> = [:]
     internal var pendingBounds: List<PendingBound> = []
+    // Where the argument of an annotation, or an annotation's default, is
+    // written, by the function that computes it; where each constant's
+    // value is, by its function.
+    internal var argExprs: Map<Int, Spot> = [:]
+    internal var constExprs: Map<Int, Spot> = [:]
     // A bound's parameter, which a trait's defaults may name as `Self`.
     internal var boundSelf: Type? = null
     internal var resolving: List<Int> = []
@@ -569,6 +574,10 @@ internal class Collector(internal files: List<Tree>) {
                         def.known = false
                     }
                     let id = addFunc(def)
+                    let value = initializer(tree, decl)
+                    if value >= 0 {
+                        constExprs[id] = Spot(file, tree, value)
+                    }
                     self.note(file, tree, decl, ON_FUNC, id, 0, "Constant")
                     namesOf(file).items[tree.textOf(at)] = Item(CONST, id)
                 } else if kind == Kind.ANNOTATION_DECL {
@@ -631,6 +640,7 @@ internal class Collector(internal files: List<Tree>) {
                 var fallback = -1
                 if initializer(tree, f) >= 0 {
                     fallback = addFunc(FuncDef("@$name.$pname\$default", FuncKind.Free, [], ty, scope))
+                    argExprs[fallback] = Spot(file, tree, initializer(tree, f))
                 }
                 def.params.add(AnnParam(pname, ty, fallback))
             }
@@ -2097,6 +2107,7 @@ internal class Collector(internal files: List<Tree>) {
         if self.writesDyn() {
             self.dynCalls()
         }
+        self.wire()
         wellKnown()
     }
 }

@@ -43,7 +43,7 @@ internal fun writtenType(tree: Tree, node: Int): Int {
 // whether there are any brackets.
 value TypeArgs(written: Bool, nodes: List<Int>)
 
-fun typeArgs(tree: Tree, node: Int): TypeArgs {
+internal fun typeArgs(tree: Tree, node: Int): TypeArgs {
     let list = tree.child(node, Kind.TYPE_ARGS)
     if list < 0 {
         return TypeArgs(false, [])

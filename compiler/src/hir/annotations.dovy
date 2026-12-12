@@ -237,7 +237,9 @@ extend Collector {
             let p = def.params[i]
             if given[i] >= 0 {
                 // Unique: each use has its own.
-                args.add(addFunc(FuncDef("@$name.${p.name}\$${program.funcs.count}", FuncKind.Free, [], p.ty, [])))
+                let arg = addFunc(FuncDef("@$name.${p.name}\$${program.funcs.count}", FuncKind.Free, [], p.ty, []))
+                argExprs[arg] = Spot(file, tree, given[i])
+                args.add(arg)
             } else if p.fallback >= 0 {
                 args.add(p.fallback)
             } else {
