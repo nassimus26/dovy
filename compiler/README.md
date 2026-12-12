@@ -9,15 +9,9 @@ It grows stage by stage. The Rust compiler builds it until it can build itself, 
 | Stage | Where | State |
 |---|---|---|
 | Lexer, parser and syntax tree | `src/syntax` | Done: the same trees and errors as `dovy_syntax` |
-<<<<<<< HEAD
 | Names, types and compile-time evaluation | `src/types`, `src/hir`, `src/check` | Started: the table of types; the first pass over declarations, signatures and generated members, as `dovy_hir` collects them; 91% of the repository's function bodies checked as `dovy_hir` checks them |
-| MIR, ownership passes and the verifier | | |
-| Code generation | | |
-=======
-| Names, types and compile-time evaluation | `src/types`, `src/hir` | Started: the table of types; the traits and types a program declares, numbered as `dovy_hir` numbers them, with their superclasses, fields and variants |
 | MIR, ownership passes and the verifier | `src/mir` | Started: the MIR, read and written as text; retain and release pairs cancelled and unreached runtime components left out, as `dovy_mir` does |
 | Code generation | `src/codegen` | Started: the LLVM IR of the release backend, the same byte for byte as `dovy_codegen_llvm` writes it, with each platform's C convention |
->>>>>>> origin/main
 | Driver and tools | `src/driver`, `src/query` | Started: a project's unit loaded as `dovy` loads it, with its dependencies, lock file and standard packages; the incremental query engine and a session kept across edits |
 | The compiler compiling itself | | |
 
