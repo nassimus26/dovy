@@ -2586,8 +2586,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return notPorted("an operator on two types")
         }
         if kind == B_LT or kind == B_LE or kind == B_GT or kind == B_GE {
-            if lt.kind == TypeKind.Param or types.adtOf(lt) >= 0 {
-                return notPorted("an order through `compare`")
+            let o = self.orderedByCompare(kind, l, r, tree.starts[node], tree.ends[node])
+            if o >= 0 {
+                return o
             }
         }
         if kind == B_EQ or kind == B_NE {
