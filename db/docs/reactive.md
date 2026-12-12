@@ -14,6 +14,7 @@ Everything here is read by pulling. Each kind of watch has a `next()` that waits
 | Live query | `table.live(db, select, ranges)` | the query's result now, then each change of it |
 | Live SQL | `session.live("select ... where ...")` | a live query from SQL, with its column names |
 | Live aggregate | `table.liveAggregate(db, query, ranges)` | the groups of `count`, `sum`, `min` and `max` over a live query's rows, again at each change, with the commit token |
+| Live SQL aggregate | `session.liveAggregate("select state, count(*), sum(n) from t where ... group by state")` | the result's rows again at each change of the rows it folds, with the commit token: group columns and `count`, `sum`, `avg`, `min` and `max` of columns |
 | Live documents | `collection.live(db, filter)` | `DocEvent.Snapshot`, then `Added`, `Changed` and `Removed` documents matching a document filter, sealed fields opened |
 | Live places | `index.live(db, region)` | `GeoEvent.Snapshot` of the places in a `GeoRegion` (a circle, a box or a polygon), then each place that `Entered` it, `Moved` inside it or `Left` it, in plain and encrypted geo indexes |
 | Live window | `store.live(db, series, from, to)` | `SeriesEvent.Snapshot` of a series' points in `from..<to`, then each point `Added`, `Changed` (a late point replacing one) or `Removed` (retention); sealing the head into chunks gives nothing |
@@ -87,6 +88,6 @@ Every watch reads the change feed. A row watch keeps the writes under the table'
 ## Not yet
 
 - Live queries over a cluster: each range has its own feed, and one token for the whole cluster comes with cluster-wide change feeds.
-- Live queries with joins and `order by ... limit` (a live top-n); live aggregates from SQL, and folded by change rather than again over the result.
+- Live queries with joins and `order by ... limit` (a live top-n); live aggregates folded by change rather than again over the result, and with `having` and `order by`.
 - Live nearest-neighbour queries of vectors, and live graph patterns (`follow` kept up to date).
 - `SUBSCRIBE` in the extended query protocol and over a cluster, and notifications pushed to a connection while it is idle (they are delivered before its next ready message, between transactions).

@@ -56,3 +56,103 @@ pub fun Session.live(sql: String, params: List<Datum> = [], capacity: Int = 1024
     let q = lift(tbl.live(database, select, ranges, capacity))?
     return Ok(LiveSql(names, q))
 }
+
+// A live grouped query from SQL: the names of its columns, and its result
+// again at each change of the rows it folds, with the change's commit
+// token.
+pub class LiveSqlGroups(pub columns: List<String>, internal agg: LiveAggregate, internal items: List<(Int, Int)>, internal kinds: List<AggKind>, internal averages: List<Bool>, internal bare: Bool) : Closeable {
+    pub get token: Int = agg.token
+
+    // The result after the next change: one row a group, each item a
+    // group column (`(0, i)`) or an aggregate (`(1, i)`).
+    pub fun next(): Result<(List<List<Datum>>, Int), DbError>? {
+        let r = agg.next() ?? return null
+        let (groups, token) = match r {
+            Ok(v) -> v
+            Err(e) -> return Err(e)
+        }
+        var all = groups
+        if all.isEmpty and bare {
+            // Without GROUP BY, one row even over no rows.
+            all = [AggGroup([], kinds.map { AggState() })]
+        }
+        var out = List<List<Datum>>()
+        for g in all {
+            var row = List<Datum>()
+            for (what, i) in items {
+                row.add(if what == 0 { g.key[i] } else if averages[i] { g.states[i].average() } else { g.states[i].result(kinds[i]) })
+            }
+            out.add(row)
+        }
+        return Ok((out, token))
+    }
+
+    pub fun events(): Seq<(List<List<Datum>>, Int), DbError> = Seq<(List<List<Datum>>, Int), DbError>.pulling({ ->
+        let r = next() ?? return Ok(null)
+        match r {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(e)
+        }
+    })
+
+    pub fun close() {
+        agg.close()
+    }
+}
+
+// `select <group columns and count(*), count, sum, avg, min or max of
+// columns> from <table> [where <exact filter>] [group by <columns>]` as a
+// live query: the groups now, then again at each change of the rows they
+// fold. Each item is a group column or one aggregate call.
+pub fun Session.liveAggregate(sql: String, params: List<Datum> = [], capacity: Int = 1024): Result<LiveSqlGroups, SqlError> {
+    let database = db.oneDatabase() ?? return Err(notLive("needs one database, not a cluster"))
+    let s = parseSelect(sql)?
+    let from = s.from ?? return Err(notLive("reads one table"))
+    if not s.joins.isEmpty or s.fromArgs != null {
+        return Err(notLive("reads one table, without joins"))
+    }
+    if s.distinct or s.having != null or not s.orderBy.isEmpty or s.limit != null or s.offset != null or s.lock != null {
+        return Err(notLive("aggregate has no distinct, having, order by, limit, offset or locking clause"))
+    }
+    let t = db.beginTxn(Isolation.ReadCommitted)
+    let found = tableNamed(t, from)
+    t.txnRollback()
+    let tbl = found?
+    let alias = if s.alias == "" { from } else { s.alias }
+    var groupBy = List<Int>()
+    for g in s.groupBy {
+        groupBy.add(columnOf(g, tbl, alias) ?? return Err(notLive("groups by columns")))
+    }
+    var specs = List<AggSpec>()
+    var calls = List<String>()
+    var averages = List<Bool>()
+    var items = List<(Int, Int)>()
+    var names = List<String>()
+    for item in s.items {
+        let e = item.expr ?? return Err(notLive("aggregate selects group columns and aggregates, not *"))
+        if item.star != null {
+            return Err(notLive("aggregate selects group columns and aggregates, not *"))
+        }
+        match e {
+            Expr.Call(name, args, star) -> {
+                if not AGGREGATES.contains(name) or not foldable(e, tbl, alias, groupBy, true, &specs, &calls, &averages) {
+                    return Err(notLive("aggregate takes count(*), and count, sum, avg, min and max of a column"))
+                }
+                items.add((1, calls.indexOf(callKey(name, args, star)) ?? 0))
+                names.add(if item.alias != "" { item.alias } else { name })
+            }
+            else -> {
+                let c = columnOf(e, tbl, alias) ?? return Err(notLive("aggregate selects group columns and aggregate calls"))
+                let at = groupBy.indexOf(c) ?? return Err(SqlError("column \"${tbl.columns[c].name}\" must appear in the GROUP BY clause or be used in an aggregate function", "42803"))
+                items.add((0, at))
+                names.add(if item.alias != "" { item.alias } else { tbl.columns[c].name })
+            }
+        }
+    }
+    if specs.isEmpty and groupBy.isEmpty {
+        return Err(notLive("aggregate needs an aggregate call or GROUP BY"))
+    }
+    let ranges = exactRanges(s.filter, tbl, alias, params) ?? return Err(notLive("filters by a conjunction of column = value, <=, >=, between and in"))
+    let agg = lift(tbl.liveAggregate(database, AggQuery(groupBy, specs), ranges, capacity))?
+    return Ok(LiveSqlGroups(names, agg, items, specs.map { it.kind }, averages, groupBy.isEmpty))
+}
