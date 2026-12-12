@@ -1,0 +1,1206 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dependency injection (chapter 24.4): each `wire<T>()` becomes a
+// generated function that builds `T` and what it needs with plain
+// constructor and provider calls, in dependency order. `@Component` types
+// are bound under their own type and every trait they implement,
+// `@Provides` functions under their result type (`Result<T>` makes the
+// wiring fallible). It follows crates/dovy_hir/src/inject.rs of the
+// compiler written in Rust, and writes the same text.
+
+import syntax.{Tree, Kind, parse}
+import types.{Type, TypeKind}
+
+// The system and processor this compiler was built for, which a build
+// is for until targets other than the host are chosen.
+const HOST_OS: String = Target.os()
+const HOST_ARCH: String = Target.arch()
+
+// How long a component lives.
+internal const LIFE_SHARED: Int = 0
+internal const LIFE_EACH: Int = 1
+internal const LIFE_REQUEST: Int = 2
+internal const LIFE_FIBER: Int = 3
+
+fun lifeName(life: Int): String {
+    if life == LIFE_EACH {
+        return "Each"
+    }
+    if life == LIFE_REQUEST {
+        return "Request"
+    }
+    if life == LIFE_FIBER {
+        return "Fiber"
+    }
+    return "Shared"
+}
+
+// Whether a component living as `holder` may hold one living as `held`
+// directly: only what lives at least as long.
+fun mayHold(holder: Int, held: Int): Bool = held == LIFE_SHARED or held == LIFE_EACH or holder == held
+
+// Where an expression is written: an annotation's argument, its default,
+// or a constant's value.
+internal value Spot(file: Int, tree: Tree, node: Int)
+
+// A `@Component` type.
+internal value Comp(adt: Int, life: Int, primary: Bool, order: Int)
+
+// A `@Provides` function, the type it provides and whether it returns a
+// `Result`.
+internal value Provides(func: Int, ty: Type, fallible: Bool)
+
+// A component left out by a `when` condition that is false.
+internal value Excluded(adt: Int, condition: String)
+
+// The bindings of the program.
+internal class Graph {
+    internal var components: List<Comp> = []
+    internal var providers: List<Provides> = []
+    internal var excluded: List<Excluded> = []
+}
+
+// A value of a `when` condition, or why it cannot be computed.
+internal value Cond(isBool: Bool, flag: Bool, text: String, error: String?)
+
+fun condBool(b: Bool): Cond = Cond(true, b, "", null)
+fun condStr(s: String): Cond = Cond(false, false, s, null)
+fun condError(m: String): Cond = Cond(false, false, "", m)
+
+// A `wire<T>()` already generated in a file.
+internal value WireDone(file: Int, ty: Type, closing: Bool)
+
+// What `atTop` keeps to put back.
+internal value TopSave(outer: List<List<String>>, here: List<String>, scopes: List<Int>)
+
+// The text of a type as a map key.
+fun typeKey(t: Type): String = "${t.kind.raw}:${t.id}"
+
+// Whether `spec` lets a declaration exist in the profile `current`: an
+// empty spec always, `dev` only in `dev`, `!prod` in every profile but
+// `prod`, and `dev, test` in either.
+fun inProfile(spec: String, current: String?): Bool {
+    let s = spec.trim()
+    if s.byteCount == 0 {
+        return true
+    }
+    for part in s.split(",") {
+        let p = part.trim()
+        if p.startsWith("!") {
+            let negated = p.__slice(1, p.byteCount).trim()
+            if current == null or current != negated {
+                return true
+            }
+        } else if current != null and current == p {
+            return true
+        }
+    }
+    return false
+}
+
+// The text of `node` without the spaces around it.
+fun trimmed(tree: Tree, node: Int): String = tree.textOf(node).trim()
+
+// The first token inside `node` that is not trivia, as text.
+fun opOf(tree: Tree, node: Int): String {
+    var at = tree.first(node)
+    while at >= 0 {
+        if tree.isToken(at) and not isTrivia(tree.kinds[at]) {
+            return tree.textOf(at)
+        }
+        at = tree.next(at)
+    }
+    return ""
+}
+
+// The text of a function's name after its last `.`.
+internal fun lastPart(name: String): String {
+    let parts = name.split(".")
+    return parts[parts.count - 1]
+}
+
+// One wiring being written: the lines of the generated function, the
+// values built so far and what is being built.
+internal class Plan(internal c: Collector, internal graph: Graph, internal file: Int) {
+    internal var lines: List<String> = []
+    internal var made: Map<String, String> = [:]
+    internal var making: List<String> = []
+    internal var fallible: Bool = false
+    internal var named: Int = 0
+    internal var closers: List<String> = []
+    internal var scopes: List<Int> = [LIFE_SHARED]
+    internal var outer: List<List<String>> = []
+    internal var getters: Map<Int, String> = [:]
+    internal var forward: Map<String, String> = [:]
+    internal var lazyMarks: List<Int> = []
+    internal var decls: List<String> = []
+    // The first error, which ends the wiring.
+    internal var failed: String? = null
+
+    fun fail(message: String): String {
+        if failed == null {
+            failed = message
+        }
+        return ""
+    }
+
+    fun show(ty: Type): String = c.program.types.show(ty, c.program.names())
+
+    fun adtName(adt: Int): String = c.program.adts[adt].name
+
+    fun own(adt: Int): Type = c.program.types.app(adt, [])
+
+    fun ctx(): Int = scopes[scopes.count - 1]
+
+    // The wiring function's own lines, as for a component built once for
+    // the graph, from inside a lambda.
+    fun enterTop(): TopSave? {
+        if outer.count == 0 {
+            return null
+        }
+        let saved = TopSave(outer, lines, scopes)
+        lines = outer[0]
+        outer = []
+        scopes = [LIFE_SHARED]
+        return saved
+    }
+
+    fun leaveTop(saved: TopSave?) {
+        if saved == null {
+            return
+        }
+        var back = saved.outer
+        back[0] = lines
+        lines = saved.here
+        outer = back
+        scopes = saved.scopes
+    }
+
+    // A lambda whose body is written between these two, for a component
+    // living as `life`.
+    fun beginLambda(life: Int) {
+        outer.add(lines)
+        lines = []
+        scopes.add(life)
+    }
+
+    fun endLambda(v: String): String {
+        scopes.removeLast()
+        let body = lines
+        lines = outer.removeLast() ?? []
+        if failed != null {
+            return ""
+        }
+        if body.count == 0 {
+            return "{ $v }"
+        }
+        var indented: List<String> = []
+        for l in body {
+            indented.add("    $l")
+        }
+        return "{\n${indented.join("\n")}\n        $v\n    }"
+    }
+
+    // The methods of `adt` marked with the annotation `name`, by the last
+    // part of their names.
+    fun marked(adt: Int, name: String): List<Int> {
+        var out: List<Int> = []
+        var f = 0
+        while f < c.program.funcs.count {
+            let def = c.program.funcs[f]
+            if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner == adt and c.hasBuiltin(ON_FUNC, f, 0, name) {
+                out.add(f)
+            }
+            f += 1
+        }
+        return out
+    }
+
+    fun closeable(adt: Int): Bool {
+        for i in c.program.adts[adt].impls {
+            if c.program.traits[i.traitRef.id].name == "Closeable" {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The lambda that closes an instance of `adt` when its scope ends.
+    fun destroyer(adt: Int): String {
+        var steps: List<String> = []
+        for f in marked(adt, "Destroy") {
+            steps.add("x.${lastPart(c.program.funcs[f].name)}()")
+        }
+        if closeable(adt) {
+            steps.add("(x as any Closeable).close()")
+        }
+        if steps.count == 0 {
+            return "{ x -> }"
+        }
+        return "{ x ->\n        ${steps.join("\n        ")}\n    }"
+    }
+
+    // The value giving the current request's or fiber's instance of
+    // `adt`, made once per graph.
+    fun getter(adt: Int, life: Int): String {
+        let have = getters[adt]
+        if have != null {
+            return have
+        }
+        let top = enterTop()
+        let name = adtName(adt)
+        beginLambda(life)
+        let built = construct(adt, true)
+        let body = endLambda(built)
+        if failed != null {
+            leaveTop(top)
+            return ""
+        }
+        let destroy = destroyer(adt)
+        let slot = fresh()
+        lines.add("    let $slot = ScopedSlot<$name>(\"$name\", Scope.${lifeName(life)}, $destroy)")
+        let g = fresh()
+        lines.add("    let $g: shared () -> $name = { scoped($slot, $body) }")
+        getters[adt] = g
+        leaveTop(top)
+        return g
+    }
+
+    // The component that provides `want` with how long it lives, when one
+    // does: -1 otherwise.
+    fun kindOf(want: Type): Comp? {
+        let comps = components(want)
+        if providersOf(want).count > 0 {
+            return null
+        }
+        var primary: List<Comp> = []
+        for comp in comps {
+            if comp.primary {
+                primary.add(comp)
+            }
+        }
+        if comps.count == 1 {
+            return comps[0]
+        }
+        if primary.count == 1 {
+            return primary[0]
+        }
+        return null
+    }
+
+    // `Provider<T>`: a value whose `get()` gives the current `T`.
+    fun resolveProvider(inner: Type): String {
+        let shown = show(inner)
+        let k = kindOf(inner)
+        if k != null and (k.life == LIFE_REQUEST or k.life == LIFE_FIBER) {
+            let g = getter(k.adt, k.life)
+            if failed != null {
+                return ""
+            }
+            return "Provider<$shown>($g)"
+        }
+        if k != null and k.life == LIFE_EACH {
+            let mine = own(k.adt)
+            beginLambda(ctx())
+            let v = if mine == inner then construct(k.adt, true) else resolve(mine)
+            let body = endLambda(v)
+            if failed != null {
+                return ""
+            }
+            return "Provider<$shown>($body)"
+        }
+        let top = enterTop()
+        let v = resolve(inner)
+        leaveTop(top)
+        if failed != null {
+            return ""
+        }
+        return "Provider<$shown> { $v }"
+    }
+
+    // A new name for a value of the generated code.
+    fun fresh(): String {
+        named += 1
+        return "v$named"
+    }
+
+    // `Lazy<T>`: a `Lazy` whose first `get()` builds `T` and what it needs
+    // that is not built already, sharing what is.
+    fun resolveLazy(inner: Type): String {
+        let have = made[typeKey(inner)]
+        if have != null {
+            return "Lazy { $have }"
+        }
+        let outerLines = lines
+        let outerMade = made
+        let outerFallible = fallible
+        lines = []
+        fallible = false
+        lazyMarks.add(making.count)
+        let v = resolve(inner)
+        lazyMarks.removeLast()
+        let built = lines
+        let wasFallible = fallible
+        lines = outerLines
+        made = outerMade
+        fallible = outerFallible
+        if failed != null {
+            return ""
+        }
+        if wasFallible {
+            return fail("`Lazy<${show(inner)}>` needs a provider that can fail, and a lazy value cannot fail yet${chain()}")
+        }
+        var body: List<String> = []
+        for l in built {
+            body.add("    $l")
+        }
+        return "Lazy {\n${body.join("\n")}\n        $v\n    }"
+    }
+
+    fun chain(): String = if making.count == 0 then "" else ", needed by ${making.join(" → ")}"
+
+    // The components of type `want`, or implementing its trait.
+    fun components(want: Type): List<Comp> {
+        let tr = c.program.types.dynOf(want)
+        var out: List<Comp> = []
+        for comp in graph.components {
+            var fits = false
+            if tr != null {
+                for i in c.program.adts[comp.adt].impls {
+                    fits = fits or i.traitRef.id == tr.id
+                }
+            } else {
+                fits = c.program.types.adtOf(want) == comp.adt and c.program.types.argsOf(want).count == 0
+            }
+            if fits {
+                out.add(comp)
+            }
+        }
+        return out
+    }
+
+    fun providersOf(want: Type): List<Provides> {
+        var out: List<Provides> = []
+        for p in graph.providers {
+            if p.ty == want {
+                out.add(p)
+            }
+        }
+        return out
+    }
+
+    fun isList(ty: Type): Bool = c.program.types.adtOf(ty) == c.preludeAdt("List") and c.program.types.argsOf(ty).count == 1
+    fun isLazy(ty: Type): Bool = c.program.types.adtOf(ty) == c.preludeAdt("Lazy") and c.program.types.argsOf(ty).count == 1
+    fun isProvider(ty: Type): Bool = c.program.types.adtOf(ty) == c.preludeAdt("Provider") and c.program.types.argsOf(ty).count == 1
+
+    // `Map<String, any T>`.
+    fun isNamedMap(ty: Type): Bool {
+        let args = c.program.types.argsOf(ty)
+        return c.program.types.adtOf(ty) == c.preludeAdt("Map") and args.count == 2 and args[0].kind == TypeKind.Str and c.program.types.dynOf(args[1]) != null
+    }
+
+    fun unwrapped(want: Type): Type = c.program.types.inner(want) ?? want
+
+    fun bound(want: Type): Bool {
+        let inner = unwrapped(want)
+        if isList(inner) and c.program.types.dynOf(c.program.types.argsOf(inner)[0]) != null {
+            return true
+        }
+        if isNamedMap(inner) {
+            return true
+        }
+        if isLazy(inner) {
+            return bound(c.program.types.argsOf(inner)[0])
+        }
+        return components(inner).count > 0 or providersOf(inner).count > 0
+    }
+
+    // An expression of the generated code giving a `want`.
+    internal fun resolve(want: Type): String {
+        if failed != null {
+            return ""
+        }
+        if want.kind == TypeKind.Nullable {
+            let inner = unwrapped(want)
+            return if bound(inner) then resolve(inner) else "null"
+        }
+        let have = made[typeKey(want)]
+        if have != null {
+            return have
+        }
+        if isLazy(want) {
+            return resolveLazy(c.program.types.argsOf(want)[0])
+        }
+        if isProvider(want) {
+            return resolveProvider(c.program.types.argsOf(want)[0])
+        }
+        // Inside a lambda building a request's or fiber's instance, what is
+        // built once for the graph is built with the graph.
+        if outer.count > 0 {
+            let k = kindOf(want)
+            if k == null or k.life == LIFE_SHARED {
+                let top = enterTop()
+                let v = resolve(want)
+                leaveTop(top)
+                return v
+            }
+        }
+        // `List<any T>`: every component implementing `T`, by `@Order`.
+        if isList(want) and c.program.types.dynOf(c.program.types.argsOf(want)[0]) != null {
+            var items: List<String> = []
+            for comp in components(c.program.types.argsOf(want)[0]) {
+                items.add(resolve(own(comp.adt)))
+                if failed != null {
+                    return ""
+                }
+            }
+            return bindTyped(want, "[${items.join(", ")}]", show(want))
+        }
+        // `Map<String, any T>`: every component implementing `T`, under its
+        // `@Named` name or else its type's name.
+        if isNamedMap(want) {
+            var items: List<String> = []
+            for comp in components(c.program.types.argsOf(want)[1]) {
+                let v = resolve(own(comp.adt))
+                if failed != null {
+                    return ""
+                }
+                let name = c.namedOf(ON_ADT, comp.adt, 0) ?? adtName(comp.adt)
+                items.add("\"$name\": $v")
+            }
+            let literal = if items.count == 0 then "[:]" else "[${items.join(", ")}]"
+            return bindTyped(want, literal, show(want))
+        }
+        var comps = components(want)
+        let provs = providersOf(want)
+        let shown = show(want)
+        if comps.count + provs.count > 1 {
+            var primary: List<Comp> = []
+            for comp in comps {
+                if comp.primary {
+                    primary.add(comp)
+                }
+            }
+            if primary.count == 1 and provs.count == 0 {
+                comps = primary
+            } else {
+                var names: List<String> = []
+                for comp in comps {
+                    names.add("`${adtName(comp.adt)}`")
+                }
+                for p in provs {
+                    names.add("`${c.program.funcs[p.func].name}()`")
+                }
+                return fail("${names.join(" and ")} provide `$shown`${chain()}; mark one `@Primary`, or give each its own one-field `value` type")
+            }
+        }
+        if provs.count > 0 {
+            let p = provs[0]
+            let name = c.program.funcs[p.func].name
+            if making.contains(name) {
+                return fail("`$name` needs itself: ${making.join(" → ")} → $name")
+            }
+            making.add("$name()")
+            let args = argsFor(p.func)
+            making.removeLast()
+            if failed != null {
+                return ""
+            }
+            fallible = fallible or p.fallible
+            let call = "$name($args)${if p.fallible then "?" else ""}"
+            return bind(want, call, false)
+        }
+        if comps.count == 0 {
+            let tr = c.program.types.dynOf(want)
+            for ex in graph.excluded {
+                var fits = false
+                if tr != null {
+                    for i in c.program.adts[ex.adt].impls {
+                        fits = fits or i.traitRef.id == tr.id
+                    }
+                } else {
+                    fits = c.program.types.adtOf(want) == ex.adt
+                }
+                if fits {
+                    return fail("`${adtName(ex.adt)}` exists only when `${ex.condition}`, which is false in this build${chain()}; take it as `$shown?` to accept its absence")
+                }
+            }
+            return fail("nothing provides `$shown`${chain()}; mark a type `@Component` or a function `@Provides`")
+        }
+        let comp = comps[0]
+        let adt = comp.adt
+        let life = comp.life
+        let def = c.program.adts[adt]
+        if def.kind == AdtKind.Enum or def.generics.count > 0 {
+            return fail("`${def.name}` cannot be a component: it needs a constructor without type parameters")
+        }
+        // What lives shorter is reached through `Provider<T>`.
+        let here = ctx()
+        if not mayHold(here, life) {
+            let holder = if making.count > 0 then making[making.count - 1] else "wire<$shown>()"
+            return fail("`${def.name}` has scope `${lifeName(life)}`, so `$holder`, of scope `${lifeName(here)}`, cannot hold it, since the instance would outlive its request or fiber; ask for `Provider<$shown>`, whose `get()` gives the current one${chain()}")
+        }
+        var at = -1
+        var i = 0
+        while i < making.count and at < 0 {
+            if making[i] == def.name {
+                at = i
+            }
+            i += 1
+        }
+        if at >= 0 {
+            // A `Lazy<T>` reaching back to a component being built gets it
+            // once it is built: the lazy value is read after wiring.
+            let mark = if lazyMarks.count > 0 then lazyMarks[lazyMarks.count - 1] else -1
+            if lazyMarks.count > 0 and at < mark and life == LIFE_SHARED {
+                var fwd = forward[def.name]
+                if fwd == null {
+                    let f = "late${forward.count + 1}"
+                    decls.add("    var $f: ${def.name}? = null")
+                    forward[def.name] = f
+                    fwd = f
+                }
+                return "(${fwd ?? ""} ?? fail(\"`${def.name}` is used before it is wired\"))"
+            }
+            return fail("`${def.name}` needs itself: ${making.join(" → ")} → ${def.name}; take one side as `Lazy<T>` to break the cycle")
+        }
+        if life == LIFE_REQUEST or life == LIFE_FIBER {
+            let g = getter(adt, life)
+            if failed != null {
+                return ""
+            }
+            return "$g()"
+        }
+        let mine = own(adt)
+        // A trait is given the component of its own type, shared.
+        if mine != want {
+            let v = resolve(mine)
+            if failed != null {
+                return ""
+            }
+            return if life == LIFE_EACH then v else bind(want, v, true)
+        }
+        if life == LIFE_SHARED and outer.count > 0 {
+            let top = enterTop()
+            let v = resolve(want)
+            leaveTop(top)
+            return v
+        }
+        let v = construct(adt, life == LIFE_EACH)
+        if failed != null {
+            return ""
+        }
+        if life == LIFE_EACH or made.containsKey(typeKey(want)) {
+            return v
+        }
+        return bind(want, v, false)
+    }
+
+    // Build the component `adt`: its constructor called with what it
+    // needs, then its `@Init` methods.
+    fun construct(adt: Int, isFresh: Bool): String {
+        let def = c.program.adts[adt]
+        making.add(def.name)
+        let args = argsFor(def.ctor)
+        making.removeLast()
+        if failed != null {
+            return ""
+        }
+        let call = "${def.name}($args)"
+        var inits: List<String> = []
+        var fallibleInits: List<Bool> = []
+        for f in marked(adt, "Init") {
+            inits.add(lastPart(c.program.funcs[f].name))
+            fallibleInits.add(c.resultOk(c.program.funcs[f].ret) != null)
+        }
+        let late = forward[def.name]
+        if inits.count == 0 and late == null {
+            return call
+        }
+        let v = fresh()
+        lines.add("    let $v = $call")
+        let mine = own(adt)
+        if outer.count == 0 {
+            closable(mine, v)
+        }
+        if late != null {
+            lines.add("    $late = $v")
+        }
+        var k = 0
+        while k < inits.count {
+            let method = inits[k]
+            if fallibleInits[k] and outer.count > 0 {
+                lines.add("    $v.$method().orFail(\"`${def.name}.$method` failed\")")
+            } else {
+                fallible = fallible or fallibleInits[k]
+                lines.add("    $v.$method()${if fallibleInits[k] then "?" else ""}")
+            }
+            k += 1
+        }
+        if not isFresh and outer.count == 0 {
+            made[typeKey(mine)] = v
+        }
+        return v
+    }
+
+    // The component named `name` (`@Named`) for `want`.
+    fun resolveNamed(want: Type, name: String): String {
+        let inner = unwrapped(want)
+        for comp in components(inner) {
+            let given = c.namedOf(ON_ADT, comp.adt, 0)
+            if (given != null and given == name) or adtName(comp.adt) == name {
+                return resolve(own(comp.adt))
+            }
+        }
+        if want.kind == TypeKind.Nullable {
+            return "null"
+        }
+        return fail("no component named \"$name\" provides `${show(inner)}`${chain()}")
+    }
+
+    // The arguments for the parameters of `func`: each bound one, by name;
+    // a parameter with a default and no binding keeps its default.
+    fun argsFor(func: Int): String {
+        let def = c.program.funcs[func]
+        var out: List<String> = []
+        var i = 0
+        while i < def.params.count {
+            let p = def.params[i]
+            var name = c.namedOf(ON_PARAM, func, i)
+            if name == null and def.kind == FuncKind.Ctor {
+                // A header parameter's annotations are on its field.
+                let fields = c.program.adts[def.owner].fields
+                var k = 0
+                while k < fields.count {
+                    if fields[k].name == p.name {
+                        name = c.namedOf(ON_FIELD, def.owner, k)
+                        break
+                    }
+                    k += 1
+                }
+            }
+            let given = name
+            if given != null {
+                let v = resolveNamed(p.ty, given)
+                if failed != null {
+                    return ""
+                }
+                out.add("${p.name} = $v")
+            } else if not (p.fallback >= 0 and not bound(p.ty)) {
+                let v = resolve(p.ty)
+                if failed != null {
+                    return ""
+                }
+                out.add("${p.name} = $v")
+            }
+            i += 1
+        }
+        return out.join(", ")
+    }
+
+    fun bind(ty: Type, expr: String, alias: Bool): String {
+        if alias {
+            made[typeKey(ty)] = expr
+            return expr
+        }
+        return bindTyped(ty, expr, null)
+    }
+
+    fun bindTyped(ty: Type, expr: String, shown: String?): String {
+        let v = fresh()
+        if shown != null {
+            lines.add("    let $v: $shown = $expr")
+        } else {
+            lines.add("    let $v = $expr")
+        }
+        made[typeKey(ty)] = v
+        closable(ty, v)
+        return v
+    }
+
+    // Record how `v`, of type `ty`, is closed: its `@Destroy` methods,
+    // then `close()` when it is `Closeable`.
+    fun closable(ty: Type, v: String) {
+        let adt = c.program.types.adtOf(ty)
+        if adt < 0 {
+            return
+        }
+        for f in marked(adt, "Destroy") {
+            closers.add("{ $v.${lastPart(c.program.funcs[f].name)}() }")
+        }
+        if closeable(adt) {
+            closers.add("{ ($v as any Closeable).close() }")
+        }
+    }
+}
+
+extend Collector {
+    // The use of the prelude's annotation `name` on a declaration.
+    internal fun builtinOn(on: Int, id: Int, index: Int, name: String): AnnotationUse? {
+        for u in program.annotations {
+            if u.on == on and u.id == id and u.index == index {
+                let def = program.annotationDefs[u.ann]
+                if def.builtin and def.name == name {
+                    return u
+                }
+            }
+        }
+        return null
+    }
+
+    // The text of a string argument of an annotation, as written.
+    internal fun argStr(u: AnnotationUse, index: Int): String? {
+        if index >= u.args.count {
+            return null
+        }
+        let at = argExprs[u.args[index]] ?? return null
+        let t = trimmed(at.tree, at.node)
+        if t.byteCount >= 2 and t.startsWith("\"") and t.endsWith("\"") {
+            return t.__slice(1, t.byteCount - 1)
+        }
+        if t.byteCount == 1 and t == "\"" {
+            return null
+        }
+        return null
+    }
+
+    // The integer argument of an annotation, as written.
+    internal fun argInt(u: AnnotationUse, index: Int): Int? {
+        if index >= u.args.count {
+            return null
+        }
+        let at = argExprs[u.args[index]] ?? return null
+        return trimmed(at.tree, at.node).replace("_", "").toInt(10)
+    }
+
+    // The `@Named` name of a declaration.
+    internal fun namedOf(on: Int, id: Int, index: Int): String? {
+        let u = builtinOn(on, id, index, "Named") ?? return null
+        return argStr(u, 0)
+    }
+
+    // `T` of `Result<T, E>`, or null.
+    internal fun resultOk(ty: Type): Type? {
+        if program.result >= 0 and program.types.adtOf(ty) == program.result {
+            let args = program.types.argsOf(ty)
+            if args.count == 2 {
+                return args[0]
+            }
+        }
+        return null
+    }
+
+    // Compute a `when = ...` condition while wiring: literals, `not`,
+    // `and`, `or`, `==` and `!=`, `Feature.enabled("name")`, `Target.os()`,
+    // `Target.arch()`, and the program's constants made of these.
+    fun condition(file: Int, tree: Tree, e: Int, depth: Int): Cond {
+        let unsupported = "`${tree.textOf(e)}` cannot be computed while wiring: a `when` condition is made of literals, constants, `Feature.enabled(name)`, `Target.os()`, `Target.arch()`, `not`, `and`, `or`, `==` and `!=`"
+        if depth > 32 {
+            return condError("the condition's constants refer to each other too deeply")
+        }
+        let kids = tree.nodes(e)
+        let op = opOf(tree, e)
+        let kind = tree.kinds[e]
+        if kind == Kind.STRING_LIT or kind == Kind.LITERAL {
+            let t = trimmed(tree, e)
+            if t == "true" {
+                return condBool(true)
+            }
+            if t == "false" {
+                return condBool(false)
+            }
+            if t.byteCount >= 2 and t.startsWith("\"") and t.endsWith("\"") and not t.contains("\$") {
+                return condStr(t.__slice(1, t.byteCount - 1))
+            }
+            return condError(unsupported)
+        }
+        if kind == Kind.PAREN_EXPR and kids.count == 1 {
+            return condition(file, tree, kids[0], depth)
+        }
+        if kind == Kind.PREFIX_EXPR and kids.count == 1 and (op == "not" or op == "!") {
+            let x = condition(file, tree, kids[0], depth)
+            if x.error != null {
+                return x
+            }
+            if not x.isBool {
+                return condError("`not` needs a `Bool`, and `${tree.textOf(kids[0])}` is a `String`")
+            }
+            return condBool(not x.flag)
+        }
+        if kind == Kind.BIN_EXPR and kids.count == 2 {
+            let a = condition(file, tree, kids[0], depth)
+            if a.error != null {
+                return a
+            }
+            let b = condition(file, tree, kids[1], depth)
+            if b.error != null {
+                return b
+            }
+            if op == "and" and a.isBool and b.isBool {
+                return condBool(a.flag and b.flag)
+            }
+            if op == "or" and a.isBool and b.isBool {
+                return condBool(a.flag or b.flag)
+            }
+            let same = a.isBool == b.isBool and a.flag == b.flag and a.text == b.text
+            if op == "==" {
+                return condBool(same)
+            }
+            if op == "!=" {
+                return condBool(not same)
+            }
+            return condError(unsupported)
+        }
+        if kind == Kind.CALL_EXPR {
+            var callee = ""
+            if kids.count > 0 {
+                callee = tree.textOf(kids[0]).replace(" ", "").replace("\n", "").replace("\t", "").replace("\r", "")
+            }
+            var args: List<Int> = []
+            let list = tree.child(e, Kind.ARG_LIST)
+            if list >= 0 {
+                for a in tree.nodes(list) {
+                    if tree.kinds[a] == Kind.ARG {
+                        let inside = tree.nodes(a)
+                        if inside.count > 0 {
+                            args.add(inside[inside.count - 1])
+                        }
+                    }
+                }
+            }
+            if callee == "Feature.enabled" and args.count == 1 {
+                let n = condition(file, tree, args[0], depth)
+                if n.error != null {
+                    return n
+                }
+                if n.isBool {
+                    return condError("`Feature.enabled` takes the feature's name")
+                }
+                // No feature is enabled here.
+                return condBool(false)
+            }
+            if callee == "Target.os" and args.count == 0 {
+                return condStr(HOST_OS)
+            }
+            if callee == "Target.arch" and args.count == 0 {
+                return condStr(HOST_ARCH)
+            }
+            return condError(unsupported)
+        }
+        if kind == Kind.PATH_EXPR {
+            let name = trimmed(tree, e)
+            let found = lookup(file, name)
+            if found == null or found.kind != CONST {
+                return condError(unsupported)
+            }
+            let at = constExprs[found.id] ?? return condError(unsupported)
+            let x = condition(at.file, at.tree, at.node, depth + 1)
+            if x.error != null {
+                return condError("the constant `$name` cannot be computed while wiring: ${x.error ?? ""}")
+            }
+            return x
+        }
+        return condError(unsupported)
+    }
+
+    // Whether the `when` of a `@Component` holds; an error is reported,
+    // and the component left out.
+    fun holds(u: AnnotationUse, graph: Graph, adt: Int): Bool {
+        if u.args.count < 3 {
+            return true
+        }
+        let at = argExprs[u.args[2]] ?? return true
+        let x = condition(at.file, at.tree, at.node, 0)
+        if x.error != null {
+            problem(at.file, at.tree, at.node, x.error ?? "")
+            return false
+        }
+        if not x.isBool {
+            problem(at.file, at.tree, at.node, "a `when` condition is a `Bool`")
+            return false
+        }
+        if not x.flag {
+            graph.excluded.add(Excluded(adt, trimmed(at.tree, at.node)))
+        }
+        return x.flag
+    }
+
+    // The components and providers of the program in the profile
+    // `current`.
+    fun bindings(current: String?): Graph {
+        let graph = Graph()
+        var found: List<Comp> = []
+        var a = 0
+        while a < program.adts.count {
+            let primary = hasBuiltin(ON_ADT, a, 0, "Primary")
+            var order = 0
+            let ordered = builtinOn(ON_ADT, a, 0, "Order")
+            if ordered != null {
+                order = argInt(ordered, 0) ?? 0
+            }
+            let u = builtinOn(ON_ADT, a, 0, "Component")
+            if u != null {
+                var life = LIFE_SHARED
+                if u.args.count > 0 {
+                    let at = argExprs[u.args[0]]
+                    if at != null {
+                        let t = at.tree.textOf(at.node)
+                        if t.endsWith("Each") {
+                            life = LIFE_EACH
+                        } else if t.endsWith("Request") {
+                            life = LIFE_REQUEST
+                        } else if t.endsWith("Fiber") {
+                            life = LIFE_FIBER
+                        }
+                    }
+                }
+                if inProfile(argStr(u, 1) ?? "", current) and holds(u, graph, a) {
+                    found.add(Comp(a, life, primary, order))
+                }
+            } else if hasBuiltin(ON_ADT, a, 0, "Controller") {
+                // A controller is a shared component, so `wire` builds it
+                // with what it needs.
+                found.add(Comp(a, LIFE_SHARED, primary, order))
+            }
+            a += 1
+        }
+        // By `@Order`, then in the order they are declared.
+        var sorted: List<Comp> = []
+        for comp in found {
+            var at = sorted.count
+            while at > 0 and sorted[at - 1].order > comp.order {
+                at -= 1
+            }
+            sorted.insert(at, comp)
+        }
+        graph.components = sorted
+        var f = 0
+        while f < program.funcs.count {
+            let u = builtinOn(ON_FUNC, f, 0, "Provides")
+            if u != null and inProfile(argStr(u, 0) ?? "", current) {
+                let ret = program.funcs[f].ret
+                let ok = resultOk(ret)
+                if ok != null {
+                    graph.providers.add(Provides(f, ok, true))
+                } else {
+                    graph.providers.add(Provides(f, ret, false))
+                }
+            }
+            f += 1
+        }
+        return graph
+    }
+
+    // The type of a replacement written as `Type(...)` or `f<Type>(...)`.
+    fun replacementType(file: Int, tree: Tree, item: Int): Type? {
+        if tree.kinds[item] != Kind.CALL_EXPR {
+            return null
+        }
+        let callee = tree.firstNode(item)
+        if callee < 0 {
+            return null
+        }
+        var targs = typeArgs(tree, item).nodes
+        if tree.child(item, Kind.TYPE_ARGS) < 0 {
+            targs = typeArgs(tree, callee).nodes
+        }
+        if targs.count == 1 {
+            let t = self.resolveType(file, tree, targs[0], -1)
+            return if t.kind == TypeKind.Error then null else t
+        }
+        if tree.kinds[callee] != Kind.PATH_EXPR {
+            return null
+        }
+        let name = tree.textOf(callee)
+        if name.byteCount == 0 or not (name.__slice(0, 1) >= "A" and name.__slice(0, 1) <= "Z") {
+            return null
+        }
+        let snippet = parse("fun __replacement(x: $name) {}\n")
+        var node = -1
+        var at = 0
+        while at < snippet.count and node < 0 {
+            if not snippet.isToken(at) and isTypeNode(snippet.kinds[at]) {
+                node = at
+            }
+            at += 1
+        }
+        if node < 0 {
+            return null
+        }
+        let t = self.resolveType(file, snippet, node, -1)
+        return if t.kind == TypeKind.Error then null else t
+    }
+
+    // The elements of a `with = [...]` argument.
+    fun withItems(tree: Tree, call: Int): List<Int> {
+        let list = tree.child(call, Kind.ARG_LIST)
+        if list < 0 {
+            return []
+        }
+        for arg in tree.nodes(list) {
+            if tree.kinds[arg] != Kind.ARG {
+                continue
+            }
+            let name = tree.child(arg, Kind.NAME)
+            if name < 0 or tree.textOf(name) != "with" {
+                continue
+            }
+            for e in tree.nodes(arg) {
+                if tree.kinds[e] != Kind.NAME {
+                    if tree.kinds[e] == Kind.LIST_EXPR {
+                        return tree.nodes(e)
+                    }
+                    break
+                }
+            }
+        }
+        return []
+    }
+
+    // Each `wire<T>()` of the program becomes a function that builds `T`.
+    internal fun wire() {
+        let saved = scope
+        scope = []
+        var graph: Graph? = null
+        var done: List<WireDone> = []
+        var file = 0
+        while file < files.count {
+            let tree = files[file]
+            var call = 0
+            while call < tree.count {
+                if tree.isToken(call) or tree.kinds[call] != Kind.CALL_EXPR {
+                    call += 1
+                    continue
+                }
+                let callee = tree.firstNode(call)
+                let name = if callee >= 0 then tree.textOf(callee) else ""
+                if callee < 0 or tree.kinds[callee] != Kind.PATH_EXPR or (name != "wire" and name != "wireClosing") {
+                    call += 1
+                    continue
+                }
+                let closing = name == "wireClosing"
+                let targs = typeArgs(tree, call).nodes
+                if tree.child(call, Kind.TYPE_ARGS) < 0 or targs.count != 1 {
+                    call += 1
+                    continue
+                }
+                if graph == null {
+                    graph = bindings(null)
+                }
+                let g = graph ?? Graph()
+                let ty = self.resolveType(file, tree, targs[0], -1)
+                if ty.kind == TypeKind.Error {
+                    call += 1
+                    continue
+                }
+                let items = withItems(tree, call)
+                if items.count > 0 {
+                    // Replacements: each binds its type and the traits it
+                    // implements.
+                    var seeds: List<Type> = []
+                    var bad = false
+                    for item in items {
+                        let t = replacementType(file, tree, item)
+                        if t == null {
+                            problem(file, tree, item, "`with` needs to see the type of each replacement: write a constructor call such as `FakeClock()`, or a call with its type, such as `mock<Mailer>()`")
+                            bad = true
+                        } else {
+                            seeds.add(t)
+                        }
+                    }
+                    if not bad {
+                        generateWith(g, done.count, file, tree, call, ty, seeds, closing)
+                    }
+                    done.add(WireDone(file, ty, closing))
+                    call += 1
+                    continue
+                }
+                var seen = false
+                for w in done {
+                    seen = seen or (w.file == file and w.ty == ty and w.closing == closing)
+                }
+                if not seen {
+                    generateWith(g, done.count, file, tree, call, ty, [], closing)
+                    done.add(WireDone(file, ty, closing))
+                }
+                call += 1
+            }
+            file += 1
+        }
+        scope = saved
+    }
+
+    // The function for one `wire<T>()`, taking the replacements `seeds`,
+    // in order; -1 when the graph has an error, reported.
+    fun generateWith(graph: Graph, n: Int, file: Int, tree: Tree, call: Int, ty: Type, seeds: List<Type>, closing: Bool): Int {
+        let names = program.names()
+        let shown = program.types.show(ty, names)
+        let plan = Plan(self, graph, file)
+        var params: List<String> = []
+        var i = 0
+        while i < seeds.count {
+            let seed = seeds[i]
+            let v = "with$i"
+            params.add("$v: ${program.types.show(seed, names)}")
+            plan.made[typeKey(seed)] = v
+            let adt = program.types.adtOf(seed)
+            if adt >= 0 and program.types.argsOf(seed).count == 0 {
+                for imp in program.adts[adt].impls {
+                    plan.made[typeKey(program.types.dynamic(imp.traitRef))] = v
+                }
+            }
+            i += 1
+        }
+        let root = plan.resolve(ty)
+        let failed = plan.failed
+        if failed != null {
+            problem(file, tree, call, "`wire<$shown>()` cannot build it: $failed")
+            return -1
+        }
+        var all = plan.decls
+        for l in plan.lines {
+            all.add(l)
+        }
+        let lines = all.join("\n")
+        var shownRet = shown
+        var value = root
+        if closing {
+            shownRet = "Wired<$shown>"
+            value = "Wired($root, [${plan.closers.join(", ")}])"
+        }
+        var ret = shownRet
+        var tail = value
+        if plan.fallible {
+            ret = "Result<$shownRet>"
+            tail = "Ok($value)"
+        }
+        let text = "fun __wire$n(${params.join(", ")}): $ret {\n$lines\n    return $tail\n}\n"
+        let written = parse(text)
+        if written.errors.count > 0 {
+            problem(file, tree, call, "wiring `$shown` is not compiled yet")
+            return -1
+        }
+        var node = -1
+        for d in written.nodes(0) {
+            if written.kinds[d] == Kind.FUN_DECL {
+                node = d
+                break
+            }
+        }
+        if node < 0 {
+            return -1
+        }
+        program.generated.add(written)
+        let f = funSignature(file, written, node, "wire<$shown>", FuncKind.Free, -1)
+        if f < 0 {
+            return -1
+        }
+        funcSpots.remove(f)
+        let adt = program.types.adtOf(ty)
+        if adt >= 0 {
+            program.written.add(Written(adt, text))
+        }
+        return f
+    }
+}

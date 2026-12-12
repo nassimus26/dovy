@@ -95,7 +95,7 @@
 <h1>User interfaces with Dovy-UI</h1>
 <p class="hero-lead"><strong>Level 14 · Advanced.</strong> One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.</p>
 </header>
-<div class="note"><strong>Under development.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30</a>) and scheduled for Phase 9 of the roadmap: the desktop and the web first, then iOS and Android. The examples on this page show the toolkit as it is designed; they do not compile yet. The page will become a series of tutorials, one per kind of device, as the toolkit lands.</div>
+<div class="note"><strong>Under development.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30</a>) and scheduled for Phase 10 of the roadmap: the desktop and the web first, then iOS and Android. The examples on this page show the toolkit as it is designed; they do not compile yet. The page will become a series of tutorials, one per kind of device, as the toolkit lands.</div>
 <p>Dovy-UI is the <code>ui</code> package. It lays out and draws the interface itself, on the GPU (Metal, Direct3D 12, Vulkan, WebGPU), so an application looks and behaves the same everywhere, while what users expect from their system stays native: text input, the clipboard, menus, accessibility, dark mode and text size.</p>
 <h2 id="a-component">A component</h2>
 <p>A component is a function marked <code>@View</code>. It describes what to show, and Dovy-UI calls it again when the state it read changes.</p>
@@ -138,7 +138,6 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <h2 id="building-for-each-device">Building for each device</h2>
 <div class="table"><table>
 <tr><th>Device</th><th>Target</th><th>How it draws</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>macOS, Windows, Linux</td><td>the native targets (<code>dovy build</code>)</td><td>Metal, Direct3D 12, Vulkan</td></tr>
 <tr><td>The web</td><td><code>dovy build --target wasm32-web</code></td><td>WebGPU in a canvas, with a hidden HTML layer for screen readers, find and text input; <code>--prerender</code> writes the first frame as HTML for search engines</td></tr>
 <tr><td>iOS</td><td>the iOS application target</td><td>Metal</td></tr>

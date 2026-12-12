@@ -163,7 +163,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 16.6 Libraries and frameworks | none |
 | 16.7 The report | none |
 | 16.8 Source maps | none |
-| 16.9 Expected gains, to be proven in Phase 7 | none |
+| 16.9 Expected gains, to be proven in Phase 8 | none |
 | 16.10 Order | none |
 | 16.11 The migration service | none |
 | 16.12 The porting kit | none |

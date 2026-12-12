@@ -1,0 +1,322 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The Jupyter kernel (chapter 18.7): `dovy jupyter install` registers
+//! Dovy with Jupyter, and the kernel runs each cell through `dovy jupyter
+//! cell`, which compiles it with Cranelift together with the cells before
+//! it, so a notebook keeps its declarations and its values from cell to
+//! cell.
+//!
+//! The notebook is one script. Imports go to its top; declarations
+//! (functions, types, constants) are kept by name, so a cell that declares
+//! `fun f` again replaces the earlier one; statements run in cell order,
+//! each cell's inside the block of the cell before it, so a later cell may
+//! bind a name again. The cells before the new one run again with their
+//! output dropped: only what the new cell prints is shown. A cell whose
+//! last statement is an expression shows its value through `jupyter.show`,
+//! as a figure, a table or plain text. A cell that fails to compile or
+//! fails while it runs is not kept.
+//!
+//! The transport (ZeroMQ and the messaging protocol) is `ipykernel`'s,
+//! through a small kernel in Python that the install writes next to
+//! `kernel.json` (`jupyter_kernel.py`).
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+use dovy_syntax::{SyntaxKind, SyntaxNode};
+
+const KERNEL: &str = include_str!("jupyter_kernel.py");
+/// The line before the new cell's output: everything printed earlier is
+/// the output of cells already shown.
+const MARKER: &str = "\u{1e}dovy-cell";
+
+#[derive(clap::Subcommand)]
+pub enum JupyterAction {
+    /// Register the Dovy kernel with Jupyter (needs `ipykernel`).
+    Install {
+        /// Install under `<prefix>/share/jupyter/kernels/dovy` (a virtual
+        /// environment's prefix, say) instead of the user's Jupyter directory.
+        #[arg(long)]
+        prefix: Option<PathBuf>,
+    },
+    /// Run one cell, read from standard input, after the cells kept in
+    /// `--state`; the kernel calls this for each cell.
+    Cell {
+        /// The notebook's directory of kept cells.
+        #[arg(long)]
+        state: PathBuf,
+    },
+    /// Show the script the cells kept in `--state` and a new cell (from
+    /// standard input) make, without running it.
+    Script {
+        #[arg(long)]
+        state: PathBuf,
+    },
+}
+
+pub fn run(action: &JupyterAction) -> Result<ExitCode, String> {
+    match action {
+        JupyterAction::Install { prefix } => install(prefix.as_deref()).map(|()| ExitCode::SUCCESS),
+        JupyterAction::Cell { state } => cell(state),
+        JupyterAction::Script { state } => {
+            let new = stdin()?;
+            let cells = kept(state)?;
+            let script = compose(&cells, &new)?;
+            print!("{script}");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn stdin() -> Result<String, String> {
+    let mut s = String::new();
+    std::io::stdin().read_to_string(&mut s).map_err(|e| format!("cannot read the cell: {e}"))?;
+    Ok(s)
+}
+
+/// The cells kept so far, in order.
+fn kept(state: &Path) -> Result<Vec<String>, String> {
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(state) {
+        Ok(dir) => dir
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("cell-") && n.ends_with(".dovy"))
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    files.sort();
+    files.iter().map(|p| std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))).collect()
+}
+
+fn cell(state: &Path) -> Result<ExitCode, String> {
+    let new = stdin()?;
+    if new.trim().is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let cells = kept(state)?;
+    let script = match compose(&cells, &new) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    std::fs::create_dir_all(state).map_err(|e| format!("cannot create {}: {e}", state.display()))?;
+    let file = state.join("notebook.dovy");
+    std::fs::write(&file, &script).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find dovy: {e}"))?;
+    let mut child = Command::new(exe)
+        .args(["run", "notebook.dovy"])
+        .current_dir(state)
+        .env("DOVY_JUPYTER", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("cannot run the cell: {e}"))?;
+    // Only what follows the marker is this cell's: pass it on as it comes.
+    let mut out = child.stdout.take().unwrap();
+    let mut seen = String::new();
+    let mut shown = false;
+    let mut buf = [0u8; 8192];
+    let stdout = std::io::stdout();
+    loop {
+        let n = out.read(&mut buf).map_err(|e| format!("cannot read the cell's output: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let chunk = String::from_utf8_lossy(&buf[..n]);
+        let mut lock = stdout.lock();
+        if shown {
+            let _ = lock.write_all(chunk.as_bytes());
+        } else {
+            seen.push_str(&chunk);
+            if let Some(at) = seen.find(MARKER) {
+                let rest = seen[at + MARKER.len()..].strip_prefix('\n').unwrap_or(&seen[at + MARKER.len()..]);
+                let _ = lock.write_all(rest.as_bytes());
+                shown = true;
+            }
+        }
+        let _ = lock.flush();
+    }
+    let status = child.wait().map_err(|e| format!("cannot run the cell: {e}"))?;
+    if !status.success() {
+        return Ok(ExitCode::FAILURE);
+    }
+    let next = state.join(format!("cell-{:05}.dovy", cells.len() + 1));
+    std::fs::write(&next, &new).map_err(|e| format!("cannot keep the cell: {e}"))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One cell, split.
+#[derive(Default)]
+struct Parts {
+    imports: Vec<String>,
+    /// Declarations with the key that a later one of the same name replaces.
+    decls: Vec<(String, String)>,
+    stmts: Vec<String>,
+    /// Whether the last statement is an expression, whose value is shown.
+    last_is_expr: bool,
+}
+
+fn split(cell: &str, number: usize) -> Result<Parts, String> {
+    let parse = dovy_syntax::parse_snippet(cell);
+    if let Some(e) = parse.errors().first() {
+        let at: usize = e.range.start().into();
+        let line = cell[..at.min(cell.len())].matches('\n').count() + 1;
+        return Err(format!("error: {} (cell {number}, line {line})", e.message));
+    }
+    let mut parts = Parts::default();
+    for node in parse.syntax().children() {
+        let text = node.text().to_string();
+        let kind = node.kind();
+        use SyntaxKind::*;
+        match kind {
+            IMPORT => parts.imports.push(text.trim().to_string()),
+            FUN_DECL | VALUE_DECL | CLASS_DECL | TRAIT_DECL | ENUM_DECL | TYPE_ALIAS | ANNOTATION_DECL | CONST_DECL
+            | LET_DECL => {
+                let key = name_of(&node).map_or_else(|| text.clone(), |n| format!("{kind:?} {n}"));
+                parts.decls.push((key, text));
+            }
+            EXTEND_DECL | TEST_DECL | BENCH_DECL => parts.decls.push((text.clone(), text)),
+            _ => {
+                parts.last_is_expr = kind == EXPR_STMT;
+                parts.stmts.push(text);
+            }
+        }
+    }
+    Ok(parts)
+}
+
+/// The declared name of a declaration node.
+fn name_of(node: &SyntaxNode) -> Option<String> {
+    node.children().find(|c| c.kind() == SyntaxKind::NAME).map(|n| n.text().to_string())
+}
+
+/// The script of the kept cells and a new one.
+fn compose(cells: &[String], new: &str) -> Result<String, String> {
+    let mut imports: Vec<String> = vec!["import jupyter".to_string()];
+    let mut decls: Vec<(String, String)> = Vec::new();
+    let mut bodies: Vec<String> = Vec::new();
+    let count = cells.len() + 1;
+    for (i, text) in cells.iter().map(String::as_str).chain(std::iter::once(new)).enumerate() {
+        let parts = split(text, i + 1)?;
+        for import in parts.imports {
+            if !imports.contains(&import) {
+                imports.push(import);
+            }
+        }
+        for (key, text) in parts.decls {
+            match decls.iter_mut().find(|(k, _)| *k == key) {
+                Some(slot) => slot.1 = text,
+                None => decls.push((key, text)),
+            }
+        }
+        let last = i + 1 == count;
+        let mut body = String::new();
+        if last {
+            body.push_str(&format!("print(\"{}\")\n", MARKER.replace('\u{1e}', "\\u{1e}")));
+        }
+        let n = parts.stmts.len();
+        for (k, stmt) in parts.stmts.iter().enumerate() {
+            if last && k + 1 == n && parts.last_is_expr {
+                body.push_str(&format!("jupyter.show(\n{}\n)\n", stmt.trim()));
+            } else {
+                body.push_str(stmt.trim());
+                body.push('\n');
+            }
+        }
+        bodies.push(body);
+    }
+    let mut out = String::new();
+    for import in &imports {
+        out.push_str(import);
+        out.push('\n');
+    }
+    out.push('\n');
+    for (_, text) in &decls {
+        out.push_str(text.trim());
+        out.push_str("\n\n");
+    }
+    // Each cell's statements inside the block of the one before, so a
+    // later cell may bind a name again.
+    for (i, body) in bodies.iter().enumerate() {
+        if i > 0 {
+            out.push_str("if true {\n");
+        }
+        out.push_str(body);
+    }
+    for _ in 1..bodies.len() {
+        out.push_str("}\n");
+    }
+    Ok(out)
+}
+
+/// Writes the kernel spec where Jupyter finds it.
+fn install(prefix: Option<&Path>) -> Result<(), String> {
+    let python =
+        std::env::var("DOVY_PYTHON").unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
+    let base = match prefix {
+        Some(p) => p.join("share").join("jupyter"),
+        None => {
+            let out = Command::new(&python)
+                .args(["-c", "import jupyter_core.paths as p; print(p.jupyter_data_dir())"])
+                .output()
+                .map_err(|e| format!("cannot run {python}: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "Jupyter is not installed for {python}: `{python} -m pip install jupyterlab` (or set DOVY_PYTHON)"
+                ));
+            }
+            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
+        }
+    };
+    let dir = base.join("kernels").join("dovy");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let script = dir.join("jupyter_kernel.py");
+    std::fs::write(&script, KERNEL).map_err(|e| format!("cannot write {}: {e}", script.display()))?;
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find dovy: {e}"))?;
+    let spec = format!(
+        "{{\n  \"argv\": [{}, {}, \"-f\", \"{{connection_file}}\"],\n  \"display_name\": \"Dovy\",\n  \"language\": \"dovy\",\n  \"env\": {{\"DOVY_EXE\": {}}}\n}}\n",
+        json(&python),
+        json(&script.display().to_string()),
+        json(&exe.display().to_string())
+    );
+    std::fs::write(dir.join("kernel.json"), spec).map_err(|e| format!("cannot write kernel.json: {e}"))?;
+    println!("Installed the Dovy kernel in {}", dir.display());
+    Ok(())
+}
+
+fn json(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_nest_and_declarations_are_replaced() {
+        let cells = vec![
+            "import python.numpy\nlet x = 1\nfun f(): Int = 1\n".to_string(),
+            "let x = x + 1\nprint(x)\n".to_string(),
+        ];
+        let s = compose(&cells, "fun f(): Int = 2\nimport python.numpy\nx + f()\n").unwrap();
+        assert_eq!(s.matches("import python.numpy").count(), 1);
+        assert!(s.contains("fun f(): Int = 2") && !s.contains("fun f(): Int = 1"));
+        assert!(s.contains("jupyter.show(\nx + f()\n)"));
+        assert_eq!(s.matches("if true {").count(), 2);
+        assert!(split("let = \n", 1).is_err());
+    }
+}

@@ -1,0 +1,315 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed OpenCV (chapter 15.3): images and video. An `Image` is OpenCV's
+// own array (rows by columns by channels, BGR for colour, `uint8` unless
+// converted), typed: reading and writing files, colour conversions,
+// resizing, filters, edges, thresholds, contours, drawing, and face
+// detection with the cascades OpenCV ships. `VideoReader` reads frames
+// from a file or a camera and `VideoWriter` writes them. Pixels cross as
+// NumPy arrays without a copy (`image.array`, `opencv.fromArray`), and an
+// image is shown under a notebook cell as a PNG.
+//
+// OpenCV comes from the project's `[python-dependencies]`
+// (`opencv-python`, or `opencv-python-headless` on servers). A file that
+// cannot be read returns a `Result`.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+import jupyter
+
+pub fun module(): PyObject = python.module("cv2").orFail("OpenCV is not installed: add `opencv-python` to [python-dependencies]")
+
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("cv2")?
+    return Ok(())
+}
+
+// --- Images ---
+
+// The image at `path` (PNG, JPEG, TIFF, WebP, ...), in colour unless `gray`.
+pub fun read(path: String, gray: Bool = false): Result<Image, PyError> {
+    let flag = (module().attr(if gray { "IMREAD_GRAYSCALE" } else { "IMREAD_COLOR" })?).toInt()?
+    let a = module().invoke("imread", path, flag)?
+    if a.isNone {
+        return Err(PyError("FileNotFoundError", "cannot read an image from $path", ""))
+    }
+    return Ok(Image(a))
+}
+
+// An image of the encoded bytes of a file (PNG, JPEG, ...).
+pub fun decode(data: Bytes): Result<Image, PyError> {
+    let buf = NdArray(named(numpy.module(), "frombuffer", [python.viewBytes(data)?], ["dtype": "uint8"])?)
+    let a = module().invoke("imdecode", buf.obj, 1)?
+    if a.isNone {
+        return Err(PyError("ValueError", "the bytes are not an image OpenCV reads", ""))
+    }
+    return Ok(Image(a))
+}
+
+// A black image `width` by `height` with `channels` channels (1 or 3).
+pub fun blank(width: Int, height: Int, channels: Int = 3): Image {
+    let shape = if channels == 1 { [height, width] } else { [height, width, channels] }
+    return Image(numpy.zeros(shape, dtype = "uint8").obj)
+}
+
+// An array (rows by columns, or by channels too) as an image, sharing it.
+pub fun fromArray(a: NdArray): Image = Image(a.obj)
+
+// A rectangle in pixels.
+pub value Rect(pub x: Int, pub y: Int, pub width: Int, pub height: Int)
+
+// A colour, as OpenCV orders it: blue, green, red.
+pub value Color(pub blue: Int, pub green: Int, pub red: Int) {
+    internal fun tuple(): PyObject {
+        let parts: List<dyn> = [blue, green, red]
+        return python.eval("tuple").orFail("tuple").call(parts).orFail("tuple")
+    }
+}
+
+pub fun rgb(red: Int, green: Int, blue: Int): Color = Color(blue, green, red)
+
+// An image: an OpenCV array.
+pub class Image(pub obj: PyObject) : jupyter.Rich {
+    pub get py: dyn = obj.toDyn()
+    // The pixels, sharing the image's memory.
+    pub get array: NdArray = NdArray(obj)
+    pub get width: Int = array.shape[1]
+    pub get height: Int = array.shape[0]
+    pub get channels: Int = if array.ndim == 2 { 1 } else { array.shape[2] }
+    pub get dtype: String = array.dtype
+
+    pub fun write(path: String): Result<Unit, PyError> {
+        let ok = (module().invoke("imwrite", path, obj)?).truthy()
+        return if ok { Ok(()) } else { Err(PyError("OSError", "cannot write an image to $path", "")) }
+    }
+
+    // The image encoded as a file of type `ext` (`.png`, `.jpg`, `.webp`).
+    pub fun encode(ext: String = ".png"): Bytes {
+        let r = module().invoke("imencode", ext, obj).orFail("imencode").toList().orFail("imencode")
+        return r[1].invoke("tobytes").orFail("tobytes").toBytes().orFail("imencode")
+    }
+
+    // A copy, to draw on without changing this one.
+    pub fun copy(): Image = Image(obj.invoke("copy").orFail("copy"))
+
+    // Converted with OpenCV's conversion code named without its prefix:
+    // `BGR2GRAY`, `BGR2RGB`, `BGR2HSV`, `GRAY2BGR`, ...
+    pub fun convert(code: String): Image = Image(module().invoke("cvtColor", obj, cvConst("COLOR_$code")).orFail("cvtColor"))
+    pub fun gray(): Image = if channels == 1 { self } else { convert("BGR2GRAY") }
+
+    // Resized to `width` by `height`, by area when shrinking and bilinear otherwise.
+    pub fun resize(width: Int, height: Int): Image {
+        let shrinking = width < self.width
+        let mode = cvConst(if shrinking { "INTER_AREA" } else { "INTER_LINEAR" })
+        let size = python.eval("tuple").orFail("tuple").call([width, height]).orFail("tuple")
+        return Image(named(module(), "resize", [obj, size], ["interpolation": mode]).orFail("resize"))
+    }
+
+    // The rectangle `r`, sharing the image's memory.
+    pub fun crop(r: Rect): Image {
+        let rows = python.eval("slice").orFail("slice").call(r.y, r.y + r.height).orFail("slice")
+        let cols = python.eval("slice").orFail("slice").call(r.x, r.x + r.width).orFail("slice")
+        let key: List<dyn> = [rows, cols]
+        return Image(obj.get(python.eval("tuple").orFail("tuple").call(key).orFail("tuple")).orFail("crop"))
+    }
+
+    // Flipped left to right, or upside down when `vertical`.
+    pub fun flip(vertical: Bool = false): Image = Image(module().invoke("flip", obj, if vertical { 0 } else { 1 }).orFail("flip"))
+    // Turned clockwise by 90, 180 or 270 degrees.
+    pub fun rotate(degrees: Int): Image {
+        let code = match degrees {
+            90 -> "ROTATE_90_CLOCKWISE"
+            180 -> "ROTATE_180"
+            270 -> "ROTATE_90_COUNTERCLOCKWISE"
+            _ -> fail("rotate takes 90, 180 or 270 degrees, not $degrees")
+        }
+        return Image(module().invoke("rotate", obj, cvConst(code)).orFail("rotate"))
+    }
+
+    // A box blur over `size` by `size` pixels.
+    pub fun blur(size: Int): Image = Image(module().invoke("blur", obj, square(size)).orFail("blur"))
+    // A Gaussian blur over `size` by `size` pixels (odd), of deviation `sigma` (0: from the size).
+    pub fun gaussianBlur(size: Int, sigma: f64 = 0.0): Image = Image(module().invoke("GaussianBlur", obj, square(size), sigma).orFail("GaussianBlur"))
+    pub fun medianBlur(size: Int): Image = Image(module().invoke("medianBlur", obj, size).orFail("medianBlur"))
+    // The edges found by Canny's method, between the two thresholds.
+    pub fun canny(low: f64, high: f64): Image = Image(module().invoke("Canny", gray().obj, low, high).orFail("Canny"))
+    // `max` where the gray level is above `level`, 0 elsewhere; with `otsu`,
+    // the level is chosen from the histogram.
+    pub fun threshold(level: f64, max: f64 = 255.0, otsu: Bool = false): Image {
+        var kind = (cvConst("THRESH_BINARY") as? Int) ?? 0
+        if otsu {
+            kind = kind + ((cvConst("THRESH_OTSU") as? Int) ?? 0)
+        }
+        let r = module().invoke("threshold", gray().obj, level, max, kind).orFail("threshold").toList().orFail("threshold")
+        return Image(r[1])
+    }
+
+    // The outer contours of the white shapes of a black-and-white image,
+    // each a list of points.
+    pub fun contours(): List<List<(Int, Int)>> {
+        let r = module().invoke("findContours", gray().obj, cvConst("RETR_EXTERNAL"), cvConst("CHAIN_APPROX_SIMPLE")).orFail("findContours")
+        var out: List<List<(Int, Int)>> = []
+        for c in r.toList().orFail("findContours")[0].toList().orFail("contours") {
+            let flat = NdArray(c).reshaped([-1, 2]).toInts()
+            var points: List<(Int, Int)> = []
+            var i = 0
+            while i + 1 < flat.count {
+                points.add((flat[i], flat[i + 1]))
+                i += 2
+            }
+            out.add(points)
+        }
+        return out
+    }
+
+    // The bounding rectangle of a set of points.
+    pub fun boundingRect(points: List<(Int, Int)>): Rect {
+        var flat: List<Int> = []
+        for (x, y) in points {
+            flat.add(x)
+            flat.add(y)
+        }
+        let a = numpy.array(flat, [points.count, 2]).astype("int32")
+        let r = module().invoke("boundingRect", a.obj).orFail("boundingRect").toDyn() as List<Int>
+        return Rect(r[0], r[1], r[2], r[3])
+    }
+
+    // Faces found with a Haar cascade: `cascade` is its XML file, by default
+    // the frontal-face one that OpenCV's wheels ship (some builds leave the
+    // cascades out: that is an error here).
+    pub fun faces(cascade: String = "", scale: f64 = 1.1, neighbours: Int = 5): Result<List<Rect>, PyError> {
+        let path = if cascade.isEmpty {
+            "${((module().attr("data")?).attr("haarcascades")?).show()}haarcascade_frontalface_default.xml"
+        } else {
+            cascade
+        }
+        let c = module().invoke("CascadeClassifier", path)?
+        if (c.invoke("empty")?).truthy() {
+            return Err(PyError("FileNotFoundError", "no Haar cascade at $path", ""))
+        }
+        let found = named(c, "detectMultiScale", [gray().obj], ["scaleFactor": scale, "minNeighbors": neighbours])?
+        var out: List<Rect> = []
+        for r in found.toList()? {
+            let v = NdArray(r).toInts()
+            out.add(Rect(v[0], v[1], v[2], v[3]))
+        }
+        return Ok(out)
+    }
+
+    // Drawing changes this image and returns it, so calls chain; draw on a `copy()` to keep the original.
+    pub fun rectangle(r: Rect, color: Color, thickness: Int = 2): Image =
+        draw("rectangle", [obj, point(r.x, r.y), point(r.x + r.width, r.y + r.height), color.tuple(), thickness])
+    pub fun line(x1: Int, y1: Int, x2: Int, y2: Int, color: Color, thickness: Int = 2): Image =
+        draw("line", [obj, point(x1, y1), point(x2, y2), color.tuple(), thickness])
+    // A circle; a thickness of -1 fills it.
+    pub fun circle(x: Int, y: Int, radius: Int, color: Color, thickness: Int = 2): Image =
+        draw("circle", [obj, point(x, y), radius, color.tuple(), thickness])
+    pub fun text(s: String, x: Int, y: Int, color: Color, scale: f64 = 1.0, thickness: Int = 2): Image =
+        draw("putText", [obj, s, point(x, y), cvConst("FONT_HERSHEY_SIMPLEX"), scale, color.tuple(), thickness])
+
+    // The mean of each channel.
+    pub fun mean(): List<f64> {
+        let m = module().invoke("mean", obj).orFail("mean").toList().orFail("mean")
+        var out: List<f64> = []
+        for i in 0..<channels {
+            out.add(m[i].toFloat().orFail("mean"))
+        }
+        return out
+    }
+
+    // Shown under a notebook cell as a PNG.
+    pub fun richDisplay(): Unit = jupyter.png(encode(".png"))
+
+    fun draw(name: String, args: List<dyn>): Image {
+        _ = module().attr(name).orFail(name).callWith(args, [:]).orFail(name)
+        return self
+    }
+}
+
+// --- Video ---
+
+// Frames from a video file or a camera (`camera(0)`).
+pub fun video(path: String): Result<VideoReader, PyError> {
+    let v = module().invoke("VideoCapture", path)?
+    if not (v.invoke("isOpened")?).truthy() {
+        return Err(PyError("FileNotFoundError", "cannot open the video $path", ""))
+    }
+    return Ok(VideoReader(v))
+}
+
+pub fun camera(index: Int = 0): Result<VideoReader, PyError> {
+    let v = module().invoke("VideoCapture", index)?
+    if not (v.invoke("isOpened")?).truthy() {
+        return Err(PyError("OSError", "cannot open camera $index", ""))
+    }
+    return Ok(VideoReader(v))
+}
+
+// A `cv2.VideoCapture`.
+pub class VideoReader(pub obj: PyObject) : Closeable {
+    pub get fps: f64 = prop("CAP_PROP_FPS")
+    pub get frameCount: Int = Int(prop("CAP_PROP_FRAME_COUNT"))
+    pub get width: Int = Int(prop("CAP_PROP_FRAME_WIDTH"))
+    pub get height: Int = Int(prop("CAP_PROP_FRAME_HEIGHT"))
+
+    // The next frame, or null at the end.
+    pub fun next(): Image? {
+        let r = obj.invoke("read").orFail("read").toList().orFail("read")
+        return if r[0].truthy() { Image(r[1]) } else { null }
+    }
+
+    // Every remaining frame passed to `body`, in order.
+    pub fun each(body: (Image) -> Unit) {
+        while true {
+            let f = next() ?? break
+            body(f)
+        }
+    }
+
+    pub fun close() {
+        _ = obj.invoke("release")
+    }
+
+    fun prop(name: String): f64 = obj.invoke("get", cvConst(name)).orFail("get").toFloat().orFail(name)
+}
+
+// A video file of `width` by `height` frames at `fps`, encoded with the
+// four-character `codec` (`mp4v`, `avc1`, `MJPG`, `XVID`).
+pub fun videoWriter(path: String, fps: f64, width: Int, height: Int, codec: String = "mp4v"): Result<VideoWriter, PyError> {
+    let cv = python.module("cv2")?
+    let fourcc = (python.eval("lambda c: __import__('cv2').VideoWriter_fourcc(*c)")?).call(codec)?
+    let w = cv.invoke("VideoWriter", path, fourcc, fps, point(width, height))?
+    if not (w.invoke("isOpened")?).truthy() {
+        return Err(PyError("OSError", "cannot write the video $path with codec $codec", ""))
+    }
+    return Ok(VideoWriter(w))
+}
+
+// A `cv2.VideoWriter`.
+pub class VideoWriter(pub obj: PyObject) : Closeable {
+    // Adds a frame of the writer's size, in BGR.
+    pub fun write(frame: Image) {
+        _ = obj.invoke("write", frame.obj).orFail("write")
+    }
+
+    pub fun close() {
+        _ = obj.invoke("release")
+    }
+}
+
+// --- Helpers ---
+
+fun cvConst(name: String): dyn = module().attr(name).orFail("no OpenCV constant $name").toDyn()
+
+fun point(x: Int, y: Int): PyObject {
+    let parts: List<dyn> = [x, y]
+    return python.eval("tuple").orFail("tuple").call(parts).orFail("tuple")
+}
+
+fun square(n: Int): PyObject = point(n, n)
+
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)

@@ -169,7 +169,6 @@ quick, 8 distinct words</div></div>
 <p>A chain such as <code>filter</code>, <code>sortedBy</code>, <code>map</code>, <code>take</code> reads top to bottom, in the order the data flows. Each step gives a new list, and the compiler fuses chains where it can, so writing it this way costs little against a hand-written loop.</p>
 <div class="table"><table>
 <tr><th>Operation</th><th>Gives</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>sumOf { ... }</code></td><td>the sum of what the function gives for each element</td></tr>
 <tr><td><code>sortedBy { key }</code></td><td>a copy sorted by a key (<code>-key</code> for the largest first)</td></tr>
 <tr><td><code>maxBy { key }</code></td><td>the element with the largest key, or <code>null</code> for an empty list</td></tr>

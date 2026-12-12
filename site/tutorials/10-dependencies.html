@@ -139,7 +139,6 @@ testkit = "github.com/acme/testkit@1.2"                         # for tests only
 <p>The first build writes <code>dovy.lock</code>: the exact commit and checksum of every dependency. Commit it. Every later build, on any machine, uses exactly those versions, until you ask for newer ones.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>dovy add &lt;repo&gt;@&lt;version&gt;</code></td><td>Adds a dependency (<code>--path</code>, <code>--branch</code>, <code>--tag</code>, <code>--rev</code>, <code>--dev</code>, <code>--features</code>)</td></tr>
 <tr><td><code>dovy remove &lt;name&gt;</code></td><td>Removes it</td></tr>
 <tr><td><code>dovy update [name]</code></td><td>Moves to the newest versions the requirements allow, and rewrites the lock file</td></tr>

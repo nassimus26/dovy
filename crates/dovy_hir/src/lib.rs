@@ -1754,20 +1754,71 @@ pub fn generated(files: &[Parse]) -> String {
     out
 }
 
+/// The text of the first of `files` once the classes of its `@HttpClient`
+/// and `@Repository` traits and the derivatives of its `@Differentiable`
+/// functions are written into it, as the first pass reads it; for the
+/// compiler written in Dovy to write the same.
+pub fn expanded(files: &[Parse]) -> String {
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let (augmented, _, _) = crate::web::with_generated(&all);
+    let all: Vec<Parse> = augmented.unwrap_or(all);
+    match crate::diff::with_derivatives(&all) {
+        Some((out, _)) => out[0].syntax().text().to_string(),
+        None => all[0].syntax().text().to_string(),
+    }
+}
+
 /// The functions the first pass collects from a package of `files`, as
 /// text, in the order they are numbered: what each is (a function, a
 /// method, a constructor, a trait member), its name, the type parameters
 /// in its scope, its parameters and its result. Like [`declarations`],
 /// for the compiler written in Dovy to print the same.
 pub fn signatures(files: &[Parse]) -> String {
+    project_signatures(files, &vec![""; files.len()], &[], &[], false)
+}
+
+/// [`signatures`] of a project with its dependencies, laid out as
+/// [`check_view`] takes it: the package of each file, its project in
+/// `scopes`, and whether it is a library.
+pub fn project_signatures(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    library: bool,
+) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
     all.push(dovy_syntax::parse(PRELUDE));
-    let pkgs = vec![""; all.len()];
-    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
     let hir = &cx.hir;
     let mut out = String::new();
+    // The bounds of every type parameter, with the traits they bring, first:
+    // a list cut short by a generator not written in Dovy yet still has
+    // them whole.
+    for (i, p) in hir.params.iter().enumerate() {
+        if p.bounds.is_empty() {
+            continue;
+        }
+        let bounds: Vec<String> = p
+            .bounds
+            .iter()
+            .map(|b| {
+                let name = &hir.traits[b.trait_.0 as usize].name;
+                if b.args.is_empty() {
+                    name.clone()
+                } else {
+                    let args: Vec<String> = b.args.iter().map(|a| hir.show(*a)).collect();
+                    format!("{name}<{}>", args.join(", "))
+                }
+            })
+            .collect();
+        let _ = writeln!(out, "bound {i} {}: {}", p.name, bounds.join(" + "));
+    }
     for (i, f) in hir.funcs.iter().enumerate() {
         let kind = match f.kind {
             FuncKind::Free => "fun".to_string(),

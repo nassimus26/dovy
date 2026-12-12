@@ -1,0 +1,357 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed Polars (chapter 15.3): `DataFrame`, `LazyFrame`, `Series` and the
+// expressions `Expr` wrap Polars' own, typed, so a query is checked when
+// the program compiles and editors complete it. Expressions take Dovy's
+// operators: `pl.col("price") * pl.col("qty")`, `pl.col("age").gt(30) &
+// pl.col("city").eq("Paris")`. Numeric columns cross both ways without a
+// copy: a Dovy list reaches Polars through NumPy's view of Dovy's own
+// buffer, and `Series.values` is an `NdArray` over Polars' memory.
+// Anything not typed here is reached through `.py` (a `dyn`) or
+// `polars.module()`.
+//
+// Polars comes from the project's `[python-dependencies]`. Reading files
+// returns a `Result`; a Polars error on a query (a column that does not
+// exist, types that do not match) fails the program with Polars' message.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+import jupyter
+import python.pandas
+
+// The `polars` module, imported once.
+pub fun module(): PyObject = python.module("polars").orFail("Polars is not installed: add `polars` to [python-dependencies]")
+
+// Whether Polars can be imported, with Python's error if not.
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("polars")?
+    return Ok(())
+}
+
+// --- Expressions ---
+
+// The column `name`.
+pub fun col(name: String): Expr = Expr(module().invoke("col", name).orFail("polars.col"))
+// A constant.
+pub fun lit(value: dyn): Expr = Expr(module().invoke("lit", value).orFail("polars.lit"))
+// The number of rows (of each group in an aggregation).
+pub fun len(): Expr = Expr(module().invoke("len").orFail("polars.len"))
+// `yes` where `condition` holds, `no` elsewhere (Polars' `when`, `then`
+// and `otherwise`).
+pub fun ifElse(condition: Expr, yes: dyn, no: dyn): Expr {
+    let w = module().invoke("when", condition.obj).orFail("polars.when")
+    let t = w.invoke("then", operand(yes)).orFail("polars.then")
+    return Expr(t.invoke("otherwise", operand(no)).orFail("polars.otherwise"))
+}
+
+// A Polars expression. Arithmetic takes expressions or numbers;
+// comparisons give boolean expressions combined by `&`, `|` and `~`.
+pub class Expr(pub obj: PyObject) : Add, Sub, Mul, Div, Neg, BitAnd, BitOr, BitNot, Add<f64, Expr>, Sub<f64, Expr>, Mul<f64, Expr>, Div<f64, Expr> {
+    pub get py: dyn = obj.toDyn()
+
+    // The expression under another name in the result.
+    pub fun alias(name: String): Expr = method("alias", name)
+    pub fun sum(): Expr = method0("sum")
+    pub fun mean(): Expr = method0("mean")
+    pub fun median(): Expr = method0("median")
+    pub fun min(): Expr = method0("min")
+    pub fun max(): Expr = method0("max")
+    pub fun std(): Expr = method0("std")
+    pub fun count(): Expr = method0("count")
+    pub fun first(): Expr = method0("first")
+    pub fun last(): Expr = method0("last")
+    pub fun nUnique(): Expr = method0("n_unique")
+    pub fun abs(): Expr = method0("abs")
+    pub fun sqrt(): Expr = method0("sqrt")
+    pub fun log(): Expr = method0("log")
+    pub fun exp(): Expr = method0("exp")
+    pub fun round(decimals: Int = 0): Expr = method("round", decimals)
+    pub fun isNull(): Expr = method0("is_null")
+    pub fun fillNull(value: dyn): Expr = method("fill_null", operand(value))
+    // Converted to the Polars type of that name (`Float64`, `Int32`, `String`, ...).
+    pub fun cast(dtype: String): Expr = method("cast", dtypeNamed(dtype))
+    // The expression computed over each group of `keys`, kept on every row (a window).
+    pub fun over(keys: List<String>): Expr = method("over", keys)
+    pub fun isIn(values: List<dyn>): Expr = method("is_in", values)
+
+    pub fun gt(x: dyn): Expr = method("__gt__", operand(x))
+    pub fun ge(x: dyn): Expr = method("__ge__", operand(x))
+    pub fun lt(x: dyn): Expr = method("__lt__", operand(x))
+    pub fun le(x: dyn): Expr = method("__le__", operand(x))
+    pub fun eq(x: dyn): Expr = method("__eq__", operand(x))
+    pub fun ne(x: dyn): Expr = method("__ne__", operand(x))
+
+    pub fun show(): String = obj.show()
+
+    pub fun add(other: Expr): Expr = method("__add__", other.obj)
+    pub fun sub(other: Expr): Expr = method("__sub__", other.obj)
+    pub fun mul(other: Expr): Expr = method("__mul__", other.obj)
+    pub fun div(other: Expr): Expr = method("__truediv__", other.obj)
+    pub fun add(other: f64): Expr = method("__add__", other)
+    pub fun sub(other: f64): Expr = method("__sub__", other)
+    pub fun mul(other: f64): Expr = method("__mul__", other)
+    pub fun div(other: f64): Expr = method("__truediv__", other)
+    pub fun neg(): Expr = method0("__neg__")
+    pub fun bitAnd(other: Expr): Expr = method("__and__", other.obj)
+    pub fun bitOr(other: Expr): Expr = method("__or__", other.obj)
+    pub fun bitNot(): Expr = method0("__invert__")
+
+    fun method0(name: String): Expr = Expr(obj.invoke(name).orFail("Expr.$name"))
+    fun method(name: String, arg: dyn): Expr = Expr(obj.invoke(name, arg).orFail("Expr.$name"))
+}
+
+// --- Making frames ---
+
+// Columns added one at a time, each with its own static type, then made
+// into a frame: `polars.columns().add("city", cities).add("temp", temps).frame()`.
+pub fun columns(): Columns = Columns([])
+
+pub value Columns(parts: List<Series>) {
+    // These columns and one more, named `name`.
+    pub fun add<T>(name: String, values: List<T>): Columns {
+        var s = parts
+        s.add(series(values, name))
+        return Columns(s)
+    }
+
+    pub fun frame(): DataFrame {
+        var objs: List<dyn> = []
+        for s in parts {
+            objs.add(s.obj)
+        }
+        return DataFrame(module().invoke("DataFrame", objs).orFail("polars.DataFrame"))
+    }
+}
+
+// A series of `values`, named `name`. Numbers are read from Dovy's buffer
+// without a copy.
+pub fun series<T>(values: List<T>, name: String = ""): Series {
+    comptime if T.name == "String" {
+        let strings: List<String> = values
+        return Series(module().invoke("Series", name, strings).orFail("polars.Series"))
+    } else if T.name == "Bool" {
+        let flags: List<Bool> = values
+        var out: List<dyn> = []
+        for b in flags {
+            out.add(b)
+        }
+        return Series(module().invoke("Series", name, out).orFail("polars.Series"))
+    } else {
+        return Series(module().invoke("Series", name, numpy.array(values).obj).orFail("polars.Series"))
+    }
+}
+
+// An `NdArray` as a series, sharing its memory where Polars can.
+pub fun fromNumpy(a: NdArray, name: String = ""): Series = Series(module().invoke("Series", name, a.obj).orFail("polars.Series"))
+
+// A pandas frame as a Polars frame.
+pub fun fromPandas(df: pandas.DataFrame): DataFrame = DataFrame(module().invoke("from_pandas", df.obj).orFail("polars.from_pandas"))
+
+pub fun readCsv(path: String, separator: String = ","): Result<DataFrame, PyError> =
+    Ok(DataFrame(named(module(), "read_csv", [path], ["separator": separator])?))
+pub fun readParquet(path: String): Result<DataFrame, PyError> = Ok(DataFrame(module().invoke("read_parquet", path)?))
+// One JSON object per line.
+pub fun readNdjson(path: String): Result<DataFrame, PyError> = Ok(DataFrame(module().invoke("read_ndjson", path)?))
+
+// A query over a CSV file, read only as far as `collect` needs.
+pub fun scanCsv(path: String, separator: String = ","): LazyFrame =
+    LazyFrame(named(module(), "scan_csv", [path], ["separator": separator]).orFail("polars.scan_csv"))
+pub fun scanParquet(path: String): LazyFrame = LazyFrame(module().invoke("scan_parquet", path).orFail("polars.scan_parquet"))
+
+// The frames one after the other.
+pub fun concat(frames: List<DataFrame>): DataFrame {
+    var objs: List<dyn> = []
+    for f in frames {
+        objs.add(f.obj)
+    }
+    return DataFrame(module().invoke("concat", objs).orFail("polars.concat"))
+}
+
+// --- The frame ---
+
+// A `polars.DataFrame`.
+pub class DataFrame(pub obj: PyObject) : jupyter.Rich {
+    pub get py: dyn = obj.toDyn()
+
+    pub get rows: Int = obj.attr("height").orFail("height").toInt().orFail("height")
+    pub get shape: List<Int> = obj.attr("shape").orFail("shape").toDyn() as List<Int>
+    pub get columns: List<String> = obj.attr("columns").orFail("columns").toDyn() as List<String>
+    // Each column's Polars type, by name (`Int64`, `Float64`, `String`, ...).
+    pub get schema: Map<String, String> {
+        var out: Map<String, String> = [:]
+        let s = obj.attr("schema").orFail("schema")
+        for name in columns {
+            out[name] = s.get(name).orFail("schema").show()
+        }
+        return out
+    }
+
+    pub fun col(name: String): Series = Series(obj.invoke("get_column", name).orFail("column $name"))
+    pub fun select(exprs: List<Expr>): DataFrame = DataFrame(obj.invoke("select", objects(exprs)).orFail("select"))
+    pub fun withColumns(exprs: List<Expr>): DataFrame = DataFrame(obj.invoke("with_columns", objects(exprs)).orFail("with_columns"))
+    pub fun filter(condition: Expr): DataFrame = DataFrame(obj.invoke("filter", condition.obj).orFail("filter"))
+    pub fun sort(by: List<String>, descending: Bool = false): DataFrame =
+        DataFrame(named(obj, "sort", [by], ["descending": descending]).orFail("sort"))
+    // Rows grouped by `keys`, the groups in the order they first appear.
+    pub fun groupBy(keys: List<String>): GroupBy = GroupBy(named(obj, "group_by", [keys], ["maintain_order": true]).orFail("group_by"))
+    // `how` is `inner`, `left`, `right`, `full`, `semi`, `anti` or `cross`.
+    pub fun join(other: DataFrame, on: List<String>, how: String = "inner"): DataFrame =
+        DataFrame(named(obj, "join", [other.obj], ["on": on, "how": how]).orFail("join"))
+    pub fun head(n: Int = 5): DataFrame = DataFrame(obj.invoke("head", n).orFail("head"))
+    pub fun tail(n: Int = 5): DataFrame = DataFrame(obj.invoke("tail", n).orFail("tail"))
+    // `count` rows from `offset`.
+    pub fun slice(offset: Int, count: Int): DataFrame = DataFrame(obj.invoke("slice", offset, count).orFail("slice"))
+    pub fun drop(names: List<String>): DataFrame = DataFrame(obj.invoke("drop", names).orFail("drop"))
+    pub fun rename(names: Map<String, String>): DataFrame = DataFrame(obj.invoke("rename", names).orFail("rename"))
+    pub fun dropNulls(): DataFrame = DataFrame(obj.invoke("drop_nulls").orFail("drop_nulls"))
+    pub fun fillNull(value: dyn): DataFrame = DataFrame(obj.invoke("fill_null", value).orFail("fill_null"))
+    pub fun unique(): DataFrame = DataFrame(named(obj, "unique", [], ["maintain_order": true]).orFail("unique"))
+    pub fun describe(): DataFrame = DataFrame(obj.invoke("describe").orFail("describe"))
+
+    // The frame as a query, to chain steps that Polars optimizes together.
+    pub fun lazy(): LazyFrame = LazyFrame(obj.invoke("lazy").orFail("lazy"))
+
+    // The columns as one 2-D array, rows by columns.
+    pub fun toNumpy(): NdArray = NdArray(obj.invoke("to_numpy").orFail("to_numpy"))
+    pub fun toPandas(): pandas.DataFrame = pandas.DataFrame(obj.invoke("to_pandas").orFail("to_pandas"))
+    // Each row as a map from column name to value.
+    pub fun records(): List<Map<String, dyn>> {
+        var out: List<Map<String, dyn>> = []
+        for r in obj.invoke("to_dicts").orFail("to_dicts").toList().orFail("to_dicts") {
+            var m: Map<String, dyn> = [:]
+            for name in columns {
+                m[name] = python.fromPython(r.get(name).orFail("records"))
+            }
+            out.add(m)
+        }
+        return out
+    }
+
+    pub fun writeCsv(path: String): Result<Unit, PyError> {
+        _ = obj.invoke("write_csv", path)?
+        return Ok(())
+    }
+
+    pub fun writeParquet(path: String): Result<Unit, PyError> {
+        _ = obj.invoke("write_parquet", path)?
+        return Ok(())
+    }
+
+    // Shown under a notebook cell, as an HTML table.
+    pub fun richDisplay(): Unit = jupyter.html(obj.invoke("_repr_html_").orFail("_repr_html_").show())
+
+    pub fun show(): String = obj.show()
+}
+
+// Rows grouped by key columns.
+pub class GroupBy(pub obj: PyObject) {
+    // One row per group: the keys, then each expression over the group.
+    pub fun agg(exprs: List<Expr>): DataFrame = DataFrame(obj.invoke("agg", objects(exprs)).orFail("agg"))
+    // The number of rows in each group, in a column `len`.
+    pub fun len(): DataFrame = DataFrame(obj.invoke("len").orFail("len"))
+}
+
+// A query (`polars.LazyFrame`): nothing runs until `collect`, and Polars
+// plans the whole chain at once, pushing filters and column choices down
+// to the scan.
+pub class LazyFrame(pub obj: PyObject) {
+    pub get py: dyn = obj.toDyn()
+
+    pub fun select(exprs: List<Expr>): LazyFrame = LazyFrame(obj.invoke("select", objects(exprs)).orFail("select"))
+    pub fun withColumns(exprs: List<Expr>): LazyFrame = LazyFrame(obj.invoke("with_columns", objects(exprs)).orFail("with_columns"))
+    pub fun filter(condition: Expr): LazyFrame = LazyFrame(obj.invoke("filter", condition.obj).orFail("filter"))
+    pub fun sort(by: List<String>, descending: Bool = false): LazyFrame =
+        LazyFrame(named(obj, "sort", [by], ["descending": descending]).orFail("sort"))
+    pub fun groupBy(keys: List<String>): LazyGroupBy =
+        LazyGroupBy(named(obj, "group_by", [keys], ["maintain_order": true]).orFail("group_by"))
+    pub fun join(other: LazyFrame, on: List<String>, how: String = "inner"): LazyFrame =
+        LazyFrame(named(obj, "join", [other.obj], ["on": on, "how": how]).orFail("join"))
+    pub fun head(n: Int = 5): LazyFrame = LazyFrame(obj.invoke("head", n).orFail("head"))
+    // The optimized plan, as Polars prints it.
+    pub fun explain(): String = obj.invoke("explain").orFail("explain").show()
+    // Runs the query.
+    pub fun collect(): Result<DataFrame, PyError> = Ok(DataFrame(obj.invoke("collect")?))
+}
+
+pub class LazyGroupBy(pub obj: PyObject) {
+    pub fun agg(exprs: List<Expr>): LazyFrame = LazyFrame(obj.invoke("agg", objects(exprs)).orFail("agg"))
+}
+
+// --- The series ---
+
+// A `polars.Series`: one column.
+pub class Series(pub obj: PyObject) : Add, Sub, Mul, Div, Add<f64, Series>, Sub<f64, Series>, Mul<f64, Series>, Div<f64, Series> {
+    pub get py: dyn = obj.toDyn()
+
+    pub get name: String = obj.attr("name").orFail("name").show()
+    pub get count: Int = obj.len().orFail("len")
+    pub get dtype: String = obj.attr("dtype").orFail("dtype").show()
+    pub get nullCount: Int = obj.invoke("null_count").orFail("null_count").toInt().orFail("null_count")
+
+    // The values as an array over Polars' memory, without a copy for
+    // numeric columns without missing values.
+    pub get values: NdArray = NdArray(obj.invoke("to_numpy").orFail("to_numpy"))
+    pub fun toFloats(): List<f64> = values.toFloats()
+    pub fun toInts(): List<Int> = values.toInts()
+    pub fun toStrings(): List<String> {
+        var out: List<String> = []
+        for v in obj.invoke("to_list").orFail("to_list").toList().orFail("to_list") {
+            out.add(v.show())
+        }
+        return out
+    }
+
+    pub fun sum(): f64 = scalar("sum")
+    pub fun mean(): f64 = scalar("mean")
+    pub fun min(): f64 = scalar("min")
+    pub fun max(): f64 = scalar("max")
+    pub fun std(): f64 = scalar("std")
+    pub fun median(): f64 = scalar("median")
+
+    pub fun unique(): Series = Series(named(obj, "unique", [], ["maintain_order": true]).orFail("unique"))
+    pub fun sorted(descending: Bool = false): Series = Series(named(obj, "sort", [], ["descending": descending]).orFail("sort"))
+    pub fun cast(dtype: String): Series = Series(obj.invoke("cast", dtypeNamed(dtype)).orFail("cast"))
+    pub fun rename(name: String): Series = Series(obj.invoke("rename", name).orFail("rename"))
+
+    pub fun show(): String = obj.show()
+
+    pub fun add(other: Series): Series = binary("__add__", other.obj)
+    pub fun sub(other: Series): Series = binary("__sub__", other.obj)
+    pub fun mul(other: Series): Series = binary("__mul__", other.obj)
+    pub fun div(other: Series): Series = binary("__truediv__", other.obj)
+    pub fun add(other: f64): Series = binary("__add__", other)
+    pub fun sub(other: f64): Series = binary("__sub__", other)
+    pub fun mul(other: f64): Series = binary("__mul__", other)
+    pub fun div(other: f64): Series = binary("__truediv__", other)
+
+    fun scalar(name: String): f64 = obj.invoke(name).orFail(name).toFloat().orFail(name)
+    fun binary(name: String, other: dyn): Series = Series(obj.invoke(name, other).orFail(name))
+}
+
+// --- Helpers ---
+
+// An operand of an expression: an `Expr` as it is, anything else a literal.
+fun operand(x: dyn): dyn {
+    let e = x as? Expr
+    if e != null {
+        return e.obj
+    }
+    return x
+}
+
+fun dtypeNamed(name: String): PyObject = module().attr(name).orFail("no Polars type $name")
+
+fun objects(exprs: List<Expr>): List<dyn> {
+    var out: List<dyn> = []
+    for e in exprs {
+        out.add(e.obj)
+    }
+    return out
+}
+
+// `o.name(*args, **kw)`.
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)

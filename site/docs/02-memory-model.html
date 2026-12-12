@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -82,6 +83,7 @@
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
 <li><a href="18-performance.html">Performance</a></li>
@@ -89,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html" aria-current="page">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -110,7 +111,6 @@
 <h2 id="pattern-by-pattern">Pattern by pattern</h2>
 <div class="table"><table>
 <tr><th>Ownership pattern</th><th>Dovy</th><th>Status in the compiler today</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>Move semantics</td><td><strong>Adapted.</strong> Automatic, not declared</td><td>Last-use moves of references ✅</td></tr>
 <tr><td>Copy types and value semantics</td><td><strong>Adopted, extended</strong> to every <code>value</code></td><td>✅</td></tr>
 <tr><td><code>&amp;mut</code> exclusive borrow</td><td><strong>Adapted</strong> as <code>inout</code>, with the same exclusivity</td><td>Not yet compiled</td></tr>
@@ -182,7 +182,6 @@
 <h2 id="what-the-trade-buys">What the trade buys</h2>
 <div class="table"><table>
 <tr><th></th><th>Rust</th><th>Dovy</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>Memory safety</td><td>Proven at compile time</td><td>Proven at compile time, with counts at run time</td></tr>
 <tr><td>Data races</td><td>Impossible in safe code</td><td>Impossible in safe code</td></tr>
 <tr><td>Pauses</td><td>None</td><td>None</td></tr>
@@ -193,7 +192,7 @@
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="04-collections.html"><small>Previous</small>Collections</a><a class="next" href="05-dovy-for-python-developers.html"><small>Next</small>Dovy for Python developers</a></nav>
+<nav class="pager"><a class="prev" href="19-user-interfaces.html"><small>Previous</small>User interfaces: Dovy-UI</a><a class="next" href="05-dovy-for-python-developers.html"><small>Next</small>Dovy for Python developers</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
