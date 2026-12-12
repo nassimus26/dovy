@@ -1,0 +1,1265 @@
+// Compile-time reflection in a body (chapter 13.5): `T.name`, `T.kind`,
+// `T.fields`, `comptime for`, `comptime if`, `x.get(field)`, and the
+// expansion of a reflective function for the types of a call
+// (check/reflect.rs of the compiler written in Rust).
+
+import syntax.{Kind}
+import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType}
+import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, SOURCE_NONE}
+
+// Where an expansion was asked for: what reflection may see from there.
+internal value Site(internal pkg: Int, internal adt: Int, internal test: Bool)
+
+// A reflective function checked for some types: its template, the types
+// bound to the template's type parameters, and where it was asked for.
+internal class Expansion(internal template: Int, internal bindings: List<Bind>, internal site: Site) {
+    internal var failed: Bool = false
+}
+
+// Something that exists only while the compiler checks the program.
+internal const META_TYPE: Int = 0           // owner: the type
+internal const META_FIELD: Int = 1          // a field of owner: adt, index
+internal const META_VARIANT: Int = 2        // a variant of owner: adt, index
+internal const META_VARIANT_FIELD: Int = 3  // a field of a variant: adt, variant, index
+
+internal value Meta(internal kind: Int, internal owner: Type, internal adt: Int, internal index: Int, internal variant: Int)
+
+internal value MetaVar(internal name: String, internal meta: Meta)
+
+// How many expansions a template may have, and how deep they may nest.
+const EXPANSION_LIMIT: Int = 1000
+const NESTING_LIMIT: Int = 48
+
+extend Checker {
+    // The type parameters in scope in the body of `f`: an expansion's are
+    // its template's.
+    internal fun scopeOf(f: Int): List<Int> {
+        let x = expansions[f] ?? return program.funcs[f].generics
+        return program.funcs[x.template].generics
+    }
+
+    // The types bound to type parameters while `f` is checked.
+    internal fun bindingsOf(f: Int): List<Bind> {
+        let x = expansions[f] ?? return []
+        return x.bindings
+    }
+
+    // Declare a function the checker makes, such as an expansion.
+    internal fun addFunc(def: FuncDef, src: FuncSource): Int {
+        let id = program.funcs.count
+        program.funcs.add(def)
+        cx.addSource(src)
+        checked.add(NOT_STARTED)
+        retState.add(RET_KNOWN)
+        return id
+    }
+}
+
+extend BodyCk {
+    // Where this body is, for what reflection may see.
+    internal fun siteHere(): Site = Site(ck.cx.pkgOf(file), selfAdt, false)
+
+    // What reflection sees: the members visible where the expansion was
+    // asked for.
+    internal fun reflectSite(): Site {
+        let x = ck.expansions[func] ?? return self.siteHere()
+        return x.site
+    }
+
+    // The meta-object `node` names: a type parameter of an expansion, a
+    // variable of `comptime for`, or a member of one.
+    internal fun metaOf(node: Int): Meta? {
+        if metas.count == 0 and bindings.count == 0 {
+            return null
+        }
+        let k = tree.kinds[node]
+        if k == Kind.PATH_EXPR {
+            let name = tree.textOf(node)
+            var i = metas.count - 1
+            while i >= 0 {
+                if metas[i].name == name {
+                    return metas[i].meta
+                }
+                i -= 1
+            }
+            if lookupLocal(name) >= 0 {
+                return null
+            }
+            let t = self.boundNamed(name) ?? return null
+            // A size parameter is a number, read as one.
+            if t.kind == TypeKind.Size {
+                return null
+            }
+            return Meta(META_TYPE, t, -1, 0, 0)
+        }
+        if k == Kind.FIELD_EXPR {
+            // Only these members give meta-objects.
+            let nameN = tree.child(node, Kind.NAME_REF)
+            if nameN < 0 {
+                return null
+            }
+            let name = tree.textOf(nameN)
+            if name != "inner" and name != "type" {
+                return null
+            }
+            let base = tree.firstNode(node)
+            if base < 0 {
+                return null
+            }
+            let m = self.metaOf(base) ?? return null
+            if m.kind == META_TYPE and name == "inner" {
+                let t = self.innerType(m.owner) ?? return null
+                return Meta(META_TYPE, t, -1, 0, 0)
+            }
+            if m.kind == META_FIELD and name == "type" {
+                return Meta(META_TYPE, self.reflectedFieldTy(m.owner, m.adt, m.index), -1, 0, 0)
+            }
+            if m.kind == META_VARIANT_FIELD and name == "type" {
+                return Meta(META_TYPE, self.variantFieldTy(m.owner, m.adt, m.variant, m.index), -1, 0, 0)
+            }
+            return null
+        }
+        if k == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(node)
+            return if inner >= 0 then self.metaOf(inner) else null
+        }
+        return null
+    }
+
+    // The type bound to the type parameter `name` in scope, if any.
+    internal fun boundNamed(name: String): Type? {
+        var g = scope.count - 1
+        while g >= 0 {
+            let p = scope[g]
+            if program.params[p].name == name {
+                for b in bindings {
+                    if b.param == p {
+                        return b.ty
+                    }
+                }
+                return null
+            }
+            g -= 1
+        }
+        return null
+    }
+
+    internal fun innerType(t: Type): Type? {
+        let i = types.inner(t)
+        if i != null {
+            return i
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 or adt != self.preludeAdt("List") {
+            return null
+        }
+        let args = types.argsOf(t)
+        return if args.count > 0 then args[0] else null
+    }
+
+    internal fun ownerSubst(owner: Type): List<Bind> {
+        let adt = types.adtOf(owner)
+        var out: List<Bind> = []
+        if adt < 0 {
+            return out
+        }
+        let gs = program.adts[adt].generics
+        let args = types.argsOf(owner)
+        var i = 0
+        while i < gs.count and i < args.count {
+            out.add(Bind(gs[i], args[i]))
+            i += 1
+        }
+        return out
+    }
+
+    internal fun variantFieldTy(owner: Type, adt: Int, variant: Int, index: Int): Type {
+        let t = program.adts[adt].variants[variant].fields[index].ty
+        return types.subst(t, self.ownerSubst(owner))
+    }
+
+    internal fun reflectedFieldTy(owner: Type, adt: Int, index: Int): Type {
+        let t = self.fieldTy(adt, index) ?? ERROR
+        return types.subst(t, self.ownerSubst(owner))
+    }
+
+    // The fields of `t` that reflection sees from the site.
+    internal fun reflectedFields(t: Type): List<Meta> {
+        var out: List<Meta> = []
+        let adt = types.adtOf(t)
+        if adt < 0 or program.adts[adt].kind == AdtKind.Enum {
+            return out
+        }
+        let site = self.reflectSite()
+        var i = 0
+        while i < program.adts[adt].fields.count {
+            if self.reflectionSees(site, adt, program.adts[adt].fields[i].name) {
+                out.add(Meta(META_FIELD, t, adt, i, 0))
+            }
+            i += 1
+        }
+        return out
+    }
+
+    internal fun reflectionSees(site: Site, adt: Int, name: String): Bool {
+        // A type that derives a format asked for every field to be read.
+        if site.adt == adt or ck.cx.derivesFormat(adt) {
+            return true
+        }
+        let v = ck.cx.memberVis(adt, name) ?? return true
+        if v == Vis.Pub or v == Vis.PubRead {
+            return true
+        }
+        if v == Vis.Internal {
+            return ck.cx.adtPkg(adt) == site.pkg
+        }
+        return false
+    }
+
+    // The default of a field, from the constructor's parameter of its
+    // name: the function computing it, or -1.
+    internal fun fieldDefault(adt: Int, index: Int): Int {
+        let name = program.adts[adt].fields[index].name
+        let ctor = program.adts[adt].ctor
+        if ctor < 0 {
+            return -1
+        }
+        for p in program.funcs[ctor].params {
+            if p.name == name {
+                return p.fallback
+            }
+        }
+        return -1
+    }
+
+    // `T.fields` and the like, which `comptime for` goes over; null when
+    // `node` is not one.
+    internal fun metaList(node: Int): List<Meta>? {
+        if tree.kinds[node] != Kind.FIELD_EXPR {
+            return null
+        }
+        let base = tree.firstNode(node)
+        let nameN = tree.child(node, Kind.NAME_REF)
+        if base < 0 or nameN < 0 {
+            return null
+        }
+        let name = tree.textOf(nameN)
+        let meta = self.metaOf(base) ?? return null
+        var out: List<Meta> = []
+        if meta.kind == META_VARIANT and name == "fields" {
+            var i = 0
+            while i < program.adts[meta.adt].variants[meta.index].fields.count {
+                out.add(Meta(META_VARIANT_FIELD, meta.owner, meta.adt, i, meta.index))
+                i += 1
+            }
+            return out
+        }
+        if meta.kind != META_TYPE {
+            return null
+        }
+        let t = meta.owner
+        if name == "fields" {
+            return self.reflectedFields(t)
+        }
+        if name == "variants" {
+            let adt = types.adtOf(t)
+            if adt < 0 or program.adts[adt].kind != AdtKind.Enum {
+                return out
+            }
+            var i = 0
+            while i < program.adts[adt].variants.count {
+                out.add(Meta(META_VARIANT, t, adt, i, 0))
+                i += 1
+            }
+            return out
+        }
+        if name == "typeArgs" {
+            if types.adtOf(t) >= 0 {
+                for a in types.argsOf(t) {
+                    out.add(Meta(META_TYPE, a, -1, 0, 0))
+                }
+            }
+            return out
+        }
+        return null
+    }
+
+    internal fun strExpr(text: String, start: Int, end: Int): Int {
+        let e = alloc(E_LIT, STR, start, end)
+        e.lit = strLit(text)
+        return body.exprs.count - 1
+    }
+
+    internal fun boolExpr(b: Bool, start: Int, end: Int): Int {
+        let e = alloc(E_LIT, BOOL, start, end)
+        e.lit = Lit(L_BOOL, if b then 1 else 0, "")
+        return body.exprs.count - 1
+    }
+
+    // `T.name`, `field.isVar` and the other members that are data; -2
+    // when `node`'s base is not a meta-object.
+    internal fun reflectMember(node: Int): Int {
+        if metas.count == 0 and bindings.count == 0 {
+            return -2
+        }
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let base = tree.firstNode(node)
+        let nameN = tree.child(node, Kind.NAME_REF)
+        if base < 0 or nameN < 0 {
+            return -2
+        }
+        let name = tree.textOf(nameN)
+        let nameAt = tree.starts[nameN]
+        // `T.fields.count` and the like: how many there are.
+        if name == "count" {
+            let list = self.metaList(base)
+            if list != null {
+                return intLit(list.count, INT, start, end)
+            }
+        }
+        let meta = self.metaOf(base) ?? return -2
+        if self.metaOf(node) != null or self.metaList(node) != null {
+            return self.metaAsValue(node)
+        }
+        let k = meta.kind
+        if k == META_TYPE {
+            let t = meta.owner
+            if name == "name" {
+                return self.strExpr(self.typeName(t, false), start, end)
+            }
+            if name == "qualifiedName" {
+                return self.strExpr(self.typeName(t, true), start, end)
+            }
+            if name == "kind" {
+                return self.typeKind(t, start, end)
+            }
+            if name == "constructor" or name == "methods" or name == "traits" or name == "supertype" {
+                return notPorted("reflection's `$name`")
+            }
+            error(nameAt, "a type has no `$name` at compile time (here `${show(t)}`)")
+            return errorExpr(start, end)
+        }
+        if k == META_FIELD {
+            let fd = program.adts[meta.adt].fields[meta.index]
+            if name == "name" {
+                return self.strExpr(fd.name, start, end)
+            }
+            if name == "isVar" {
+                return self.boolExpr(program.adts[meta.adt].kind == AdtKind.Class and fd.mutable, start, end)
+            }
+            if name == "hasDefault" {
+                return self.boolExpr(self.fieldDefault(meta.adt, meta.index) >= 0, start, end)
+            }
+            if name == "default" {
+                let thunk = self.fieldDefault(meta.adt, meta.index)
+                if thunk < 0 {
+                    error(start, "the field `${fd.name}` has no default")
+                    return errorExpr(start, end)
+                }
+                let n = program.funcs[thunk].generics.count
+                let args = types.argsOf(meta.owner)
+                var targs: List<Type> = []
+                var i = 0
+                while i < n {
+                    targs.add(if i < args.count then args[i] else UNIT)
+                    i += 1
+                }
+                let c = alloc(E_CALL, self.reflectedFieldTy(meta.owner, meta.adt, meta.index), start, end)
+                c.a = thunk
+                c.b = -1
+                c.tys = targs
+                return body.exprs.count - 1
+            }
+            if name == "visibility" or name == "annotations" {
+                return notPorted("reflection's `$name`")
+            }
+            error(nameAt, "a field has no `$name` at compile time")
+            return errorExpr(start, end)
+        }
+        if k == META_VARIANT {
+            let vd = program.adts[meta.adt].variants[meta.index]
+            if name == "name" {
+                return self.strExpr(vd.name, start, end)
+            }
+            if name == "hasFields" {
+                return self.boolExpr(vd.fields.count > 0, start, end)
+            }
+            if name == "value" {
+                if vd.fields.count > 0 {
+                    return notPorted("the value of a variant with fields")
+                }
+                let e = alloc(E_VARIANT, meta.owner, start, end)
+                e.a = meta.adt
+                e.b = meta.index
+                return body.exprs.count - 1
+            }
+            error(nameAt, "a variant has no `$name` at compile time")
+            return errorExpr(start, end)
+        }
+        if name == "name" {
+            return self.strExpr(program.adts[meta.adt].variants[meta.variant].fields[meta.index].name, start, end)
+        }
+        error(nameAt, "a field of a variant has no `$name` at compile time")
+        return errorExpr(start, end)
+    }
+
+    // A meta-object where a value is needed.
+    internal fun metaAsValue(node: Int): Int {
+        error(tree.starts[node], "`${tree.textOf(node)}` exists only while the program is compiled, so it has no value at run time")
+        return errorAtNode(node)
+    }
+
+    internal fun typeName(t: Type, qualified: Bool): String {
+        let adt = types.adtOf(t)
+        if adt < 0 or self.tupleArity(t) >= 0 {
+            return show(t)
+        }
+        let name = program.adts[adt].name
+        let pkg = ck.cx.adtPkg(adt)
+        let pname = ck.cx.pkgName(pkg)
+        if qualified and pname != "" and pkg != ck.cx.preludePkg() {
+            return "$pname.$name"
+        }
+        return name
+    }
+
+    internal fun typeKind(t: Type, start: Int, end: Int): Int {
+        let kindAdt = self.preludeAdt("TypeKind")
+        if kindAdt < 0 {
+            return errorExpr(start, end)
+        }
+        var name = "Primitive"
+        let k = t.kind
+        if k == TypeKind.Unit {
+            name = "Tuple"
+        } else if k == TypeKind.Nullable or k == TypeKind.Null {
+            name = "Nullable"
+        } else if k == TypeKind.Dyn {
+            name = "Trait"
+        } else if k == TypeKind.Fn {
+            name = "Function"
+        } else if self.tupleArity(t) >= 0 {
+            name = "Tuple"
+        } else {
+            let adt = types.adtOf(t)
+            if adt >= 0 {
+                let ak = program.adts[adt].kind
+                name = if ak == AdtKind.Value then "Value" else if ak == AdtKind.Class then "Class" else "Enum"
+            }
+        }
+        var v = 0
+        var i = 0
+        while i < program.adts[kindAdt].variants.count {
+            if program.adts[kindAdt].variants[i].name == name {
+                v = i
+                break
+            }
+            i += 1
+        }
+        let e = alloc(E_VARIANT, adtType(kindAdt), start, end)
+        e.a = kindAdt
+        e.b = v
+        return body.exprs.count - 1
+    }
+
+    // `T.implements<Show>()` and `x.get(field)`; -2 when the call is not
+    // one of them.
+    internal fun reflectCall(callee: Int, call: Int, args: List<Int>, start: Int, end: Int): Int {
+        if metas.count == 0 and bindings.count == 0 {
+            return -2
+        }
+        let base = tree.firstNode(callee)
+        let nameN = tree.child(callee, Kind.NAME_REF)
+        if base < 0 or nameN < 0 {
+            return -2
+        }
+        let name = tree.textOf(nameN)
+        let nameAt = tree.starts[nameN]
+        let meta = self.metaOf(base)
+        if meta != null {
+            explicitTargs = null
+            if meta.kind == META_TYPE and name == "implements" {
+                let tr = self.namedTrait(call, start) ?? return errorExpr(start, end)
+                if args.count > 0 {
+                    error(start, "`implements` takes no arguments")
+                }
+                return self.boolExpr(self.implements(meta.owner, tr), start, end)
+            }
+            if name == "annotation" {
+                return notPorted("reflection's `annotation`")
+            }
+            if meta.kind == META_FIELD and name == "call" {
+                return notPorted("reflection's `$name`")
+            }
+            error(nameAt, "`$name` cannot be called on what reflection gives")
+            return errorExpr(start, end)
+        }
+        if name != "get" and name != "set" and name != "isVariant" {
+            return -2
+        }
+        if args.count == 0 {
+            return -2
+        }
+        let first = argExpr(args[0])
+        if first < 0 {
+            return -2
+        }
+        let fm = self.metaOf(first) ?? return -2
+        if fm.kind == META_VARIANT and name == "isVariant" {
+            return notPorted("reflection's `isVariant`")
+        }
+        if fm.kind == META_VARIANT_FIELD and name == "get" {
+            return notPorted("reflection's `get` of a variant's field")
+        }
+        if fm.kind != META_FIELD {
+            return -2
+        }
+        if name == "set" {
+            return notPorted("reflection's `set`")
+        }
+        if args.count != 1 {
+            error(start, "`get` takes the field only")
+        }
+        let recv = expr(base, hintOf(fm.owner))
+        let rt = ty(recv)
+        if rt.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if rt != fm.owner {
+            error(body.exprs[recv].start, "this field belongs to `${show(fm.owner)}`, and this is ${articled("`${show(rt)}`")}")
+            return errorExpr(start, end)
+        }
+        let e = alloc(E_FIELD, self.reflectedFieldTy(fm.owner, fm.adt, fm.index), start, end)
+        e.a = recv
+        e.b = fm.index
+        return body.exprs.count - 1
+    }
+
+    internal fun namedTrait(call: Int, start: Int): TraitRef? {
+        let ta = tree.child(call, Kind.TYPE_ARGS)
+        var name = ""
+        if ta >= 0 {
+            for n in tree.nodes(ta) {
+                if tree.kinds[n] == Kind.PATH_TYPE {
+                    name = tree.textOf(n)
+                    break
+                }
+            }
+        }
+        if name == "" {
+            error(start, "`implements` needs the trait")
+            return null
+        }
+        let found = ck.cx.lookup(file, name)
+        if found != null and found.kind == ITEM_TRAIT {
+            if program.traits[found.id].generics.count == 0 {
+                return TraitRef(found.id, [])
+            }
+            notPorted("`implements` with a generic trait")
+            return null
+        }
+        error(start, "`$name` is not a trait")
+        return null
+    }
+
+    // `comptime for x in T.fields { ... }`: the body, once for each.
+    internal fun comptimeFor(node: Int, start: Int, end: Int): Int {
+        var name = ""
+        var list = -1
+        var blk = -1
+        for n in tree.nodes(node) {
+            let k = tree.kinds[n]
+            if k == Kind.BIND_PAT {
+                if name == "" {
+                    name = tree.textOf(n)
+                }
+            } else if k == Kind.BLOCK {
+                if blk < 0 {
+                    blk = n
+                }
+            } else if list < 0 {
+                list = n
+            }
+        }
+        if name == "" or list < 0 or blk < 0 {
+            return notPorted("this form of `comptime for`")
+        }
+        let items = self.metaList(list) ?? {
+            error(tree.starts[list], "`comptime for` goes over what reflection lists")
+            return errorExpr(start, end)
+        }
+        var stmts: List<Stmt> = []
+        unrolled.add(loops.count)
+        var diverges = false
+        for m in items {
+            metas.add(MetaVar(name, m))
+            var t = ERROR
+            var isField = true
+            if m.kind == META_TYPE {
+                t = m.owner
+                isField = false
+            } else if m.kind == META_FIELD {
+                t = self.reflectedFieldTy(m.owner, m.adt, m.index)
+            } else if m.kind == META_VARIANT_FIELD {
+                t = self.variantFieldTy(m.owner, m.adt, m.variant, m.index)
+            }
+            metaTypes.add(MetaType(name, t, isField))
+            let e = block(blk, DISCARD)
+            metaTypes.removeLast()
+            metas.removeLast()
+            stmts.add(exprStmt(e))
+            if ty(e) == NEVER {
+                diverges = true
+            }
+        }
+        unrolled.removeLast()
+        let b = alloc(E_BLOCK, if diverges then NEVER else UNIT, start, end)
+        b.stmts = stmts
+        b.a = -1
+        return body.exprs.count - 1
+    }
+
+    // `comptime if cond { ... } else { ... }`: only the branch taken is
+    // checked, so the other may use what this type does not have.
+    internal fun comptimeIf(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let parts = tree.nodes(node)
+        if parts.count == 0 {
+            return errorExpr(start, end)
+        }
+        let outer = scopes.barrier
+        scopes.barrier = scopes.depth()
+        let cond = expr(parts[0], want(BOOL))
+        scopes.barrier = outer
+        if parts.count < 2 or tree.kinds[parts[1]] == Kind.ELSE_BRANCH {
+            return errorExpr(start, end)
+        }
+        let thenNode = parts[1]
+        var elseNode = -1
+        for p in parts {
+            if tree.kinds[p] == Kind.ELSE_BRANCH {
+                elseNode = tree.firstNode(p)
+                break
+            }
+        }
+        if ty(cond).kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let taken = self.constBool(cond)
+        if taken < 0 {
+            return notPorted("a `comptime if` condition this compiler cannot compute yet")
+        }
+        let chosen = if taken == 1 then thenNode else elseNode
+        if chosen < 0 {
+            let e = alloc(E_LIT, UNIT, start, end)
+            e.lit = UNIT_LIT
+            return body.exprs.count - 1
+        }
+        if tree.kinds[chosen] == Kind.IF_EXPR {
+            return self.comptimeIf(chosen, expect)
+        }
+        if elseNode < 0 and expect.kind == X_TY and expect.ty != UNIT and expect.ty.kind != TypeKind.Error {
+            error(start, "an `if` without `else` has no value, and a `${show(expect.ty)}` is expected here")
+        }
+        let inner = if elseNode < 0 then DISCARD else expect
+        let e = branch(chosen, [], inner)
+        if elseNode < 0 and ty(e) != NEVER {
+            let b = alloc(E_BLOCK, UNIT, start, end)
+            b.stmts = [exprStmt(e)]
+            b.a = -1
+            return body.exprs.count - 1
+        }
+        return e
+    }
+
+    // The value of a condition computed now: 1 for true, 0 for false, -1
+    // when this compiler cannot compute it yet.
+    internal fun constBool(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind == E_LIT and x.lit.kind == L_BOOL {
+            return x.lit.int
+        }
+        if x.kind == E_LOGIC {
+            let a = self.constBool(x.a)
+            if a < 0 {
+                return -1
+            }
+            // `and` stops at false, `or` at true.
+            if x.c == 0 and a == 0 {
+                return 0
+            }
+            if x.c == 1 and a == 1 {
+                return 1
+            }
+            return self.constBool(x.b)
+        }
+        if x.kind == E_UNARY and x.b == U_NOT {
+            let a = self.constBool(x.a)
+            return if a < 0 then -1 else 1 - a
+        }
+        if x.kind == E_BLOCK and x.stmts.count == 0 and x.a >= 0 {
+            return self.constBool(x.a)
+        }
+        if x.kind == E_BINARY and (x.c == B_EQ or x.c == B_NE) {
+            let same = self.constSame(x.a, x.b)
+            if same < 0 {
+                return -1
+            }
+            return if x.c == B_EQ then same else 1 - same
+        }
+        return -1
+    }
+
+    // Whether two constant values are equal: 1 or 0, -1 when either is
+    // not known now.
+    internal fun constSame(a: Int, b: Int): Int {
+        let x = body.exprs[a]
+        let y = body.exprs[b]
+        if x.kind == E_LIT and y.kind == E_LIT {
+            if x.lit.kind != y.lit.kind or x.lit.kind == L_FLOAT {
+                return -1
+            }
+            return if x.lit.int == y.lit.int and x.lit.text == y.lit.text then 1 else 0
+        }
+        if x.kind == E_VARIANT and y.kind == E_VARIANT and x.a == y.a and x.items.count == 0 and y.items.count == 0 {
+            return if x.b == y.b then 1 else 0
+        }
+        let p = self.constBool(a)
+        let q = self.constBool(b)
+        if p >= 0 and q >= 0 {
+            return if p == q then 1 else 0
+        }
+        return -1
+    }
+
+    // `break` or `continue` directly in `comptime for`, which is not a
+    // loop when the program runs.
+    internal fun jumpOutOfUnrolled(): Bool = unrolled.count > 0 and unrolled[unrolled.count - 1] == loops.count
+
+    // The expansion of reflective `f` for `targs`, checked: its number;
+    // -1 when an error was reported; -2 when `f` is not reflective.
+    internal fun expandFor(f: Int, targs: List<Type>, start: Int, end: Int): Int {
+        if ck.reflective[f] == null {
+            return -2
+        }
+        let fd = program.funcs[f]
+        let fname = fd.name
+        for t in targs {
+            if t.kind == TypeKind.Error {
+                return -1
+            }
+        }
+        for t in targs {
+            if types.hasParams(t) {
+                error(start, "`$fname` is expanded for each type it is called with, and here the type is not known yet")
+                return -1
+            }
+        }
+        let site = self.siteHere()
+        var tkey = StringBuilder()
+        for t in targs {
+            tkey.append("${t.kind.raw}/${t.id},")
+        }
+        let typesKey = "$f|${tkey.build()}"
+        let key = "$typesKey|${site.pkg}|${site.adt}|${site.test}"
+        let found = ck.made[key]
+        if found != null {
+            return self.reportFailed(found, fname, targs, start)
+        }
+        // A default that depends on the types would differ per expansion.
+        for p in fd.params {
+            if p.fallback >= 0 and types.hasParams(p.ty) {
+                notPorted("a default argument in a function that reflects on its types")
+                return -1
+            }
+        }
+        var count = 0
+        for x in ck.expansions.values {
+            if x.template == f {
+                count += 1
+            }
+        }
+        if count >= EXPANSION_LIMIT or ck.nesting >= NESTING_LIMIT {
+            error(start, "`$fname` is expanded for too many types")
+            return -1
+        }
+        var binds: List<Bind> = []
+        var i = 0
+        while i < fd.generics.count and i < targs.count {
+            binds.add(Bind(fd.generics[i], targs[i]))
+            i += 1
+        }
+        var shown: List<String> = []
+        for t in targs {
+            shown.add(show(t))
+        }
+        var name = "$fname<${shown.join(", ")}>"
+        // The same types, asked for where other members are visible.
+        var twins = 0
+        for k in ck.made.keys {
+            if k.startsWith("$typesKey|") {
+                twins += 1
+            }
+        }
+        if twins > 0 {
+            name = "$name\$$twins"
+        }
+        var params: List<Param> = []
+        for p in fd.params {
+            params.add(Param(p.name, types.subst(p.ty, binds), p.fallback, p.isInout, p.isLazy, p.variadic))
+        }
+        let spec = FuncDef(name, fd.kind, params, types.subst(fd.ret, binds), [])
+        spec.owner = fd.owner
+        spec.index = fd.index
+        spec.recv = fd.recv
+        spec.known = true
+        let id = ck.addFunc(spec, ck.cx.source(f))
+        ck.made[key] = id
+        let x = Expansion(f, binds, site)
+        ck.expansions[id] = x
+        let before = ck.errors.count
+        ck.nesting += 1
+        ck.ensure(id)
+        ck.nesting -= 1
+        // An expansion this compiler cannot check yet: what it reported is
+        // not to be trusted, and the call says it is left out.
+        if ck.unported[id] != null {
+            while ck.errors.count > before {
+                ck.errors.removeLast()
+            }
+            return id
+        }
+        if ck.errors.count > before {
+            x.failed = true
+        }
+        // The same mistake in the template, met by several expansions, is
+        // reported once.
+        var kept: List<BodyError> = []
+        var j = before
+        while j < ck.errors.count {
+            let d = ck.errors[j]
+            var dup = false
+            var k = 0
+            while k < before {
+                let o = ck.errors[k]
+                if o.file == d.file and o.start == d.start and o.message == d.message {
+                    dup = true
+                    break
+                }
+                k += 1
+            }
+            for o in kept {
+                if o.file == d.file and o.start == d.start and o.message == d.message {
+                    dup = true
+                }
+            }
+            if not dup {
+                kept.add(d)
+            }
+            j += 1
+        }
+        while ck.errors.count > before {
+            ck.errors.removeLast()
+        }
+        for d in kept {
+            ck.errors.add(d)
+        }
+        return self.reportFailed(id, fname, targs, start)
+    }
+
+    internal fun reportFailed(x: Int, fname: String, targs: List<Type>, start: Int): Int {
+        let e = ck.expansions[x] ?? return x
+        if not e.failed {
+            return x
+        }
+        // Inside another expansion, the outermost call says it.
+        if ck.expansions[func] != null {
+            return -1
+        }
+        var shown: List<String> = []
+        for t in targs {
+            shown.add("`${show(t)}`")
+        }
+        error(start, "`$fname` does not compile for ${shown.join(", ")}")
+        return -1
+    }
+}
+
+// A variable of `comptime for` that names a type: `f.type` for a field,
+// `a` itself for a type of `T.typeArgs`.
+internal value MetaType(internal name: String, internal ty: Type, internal isField: Bool)
+
+extend BodyCk {
+    // A type written through reflection in an expansion: `T.inner`,
+    // `f.type` for a field `f` of `comptime for`, or `a` for a type of
+    // `T.typeArgs`; null when `node` is not one.
+    internal fun metaType(node: Int): Type? {
+        if tree.kinds[node] != Kind.PATH_TYPE {
+            // A type that holds one, such as `List<f.type>`, is not
+            // resolved here yet.
+            var at = node + 1
+            while at < tree.afters[node] {
+                if not tree.isToken(at) and tree.kinds[at] == Kind.PATH_TYPE and self.metaType(at) != null {
+                    notPorted("a type named through reflection inside another type")
+                    return ERROR
+                }
+                at += 1
+            }
+            return null
+        }
+        if tree.child(node, Kind.TYPE_ARGS) >= 0 {
+            return null
+        }
+        let path = tree.child(node, Kind.PATH)
+        if path < 0 {
+            return null
+        }
+        var names: List<String> = []
+        for n in tree.nodes(path) {
+            if tree.kinds[n] == Kind.NAME_REF {
+                names.add(tree.textOf(n))
+            }
+        }
+        if names.count == 0 {
+            return null
+        }
+        let first = names[0]
+        var found = -1
+        var i = metaTypes.count - 1
+        while i >= 0 {
+            if metaTypes[i].name == first {
+                found = i
+                break
+            }
+            i -= 1
+        }
+        var t = ERROR
+        if found >= 0 {
+            let m = metaTypes[found]
+            if m.isField {
+                if names.count < 2 or names[1] != "type" {
+                    return null
+                }
+            }
+            t = m.ty
+        } else {
+            let bound = self.boundNamed(first) ?? return null
+            if names.count == 1 {
+                return null
+            }
+            t = bound
+        }
+        let skip = if names.count > 1 and names[1] == "type" then 2 else 1
+        var k = skip
+        while k < names.count {
+            if names[k] != "inner" {
+                return null
+            }
+            let inner = types.inner(t)
+            if inner != null {
+                t = inner
+            } else {
+                // A list's or a set's element, a map's value.
+                let adt = types.adtOf(t)
+                let args = types.argsOf(t)
+                if adt >= 0 and (adt == self.preludeAdt("List") or adt == self.preludeAdt("Set")) and args.count > 0 {
+                    t = args[0]
+                } else if adt >= 0 and adt == self.preludeAdt("Map") and args.count > 1 {
+                    t = args[1]
+                } else {
+                    return null
+                }
+            }
+            k += 1
+        }
+        return t
+    }
+
+    // A type argument written in a body, with the expansion's bindings.
+    internal fun resolveTargBound(node: Int): Type {
+        if metaTypes.count > 0 or bindings.count > 0 {
+            let m = self.metaType(node)
+            if m != null {
+                return m
+            }
+        }
+        let t = ck.cx.resolveTarg(file, tree, node, scope, selfAdt)
+        return if bindings.count > 0 then types.subst(t, bindings) else t
+    }
+}
+
+extend BodyCk {
+    // The name a block of `construct` gives its field, or "" after an
+    // error.
+    internal fun constructVar(lambda: Int, start: Int): String {
+        var written: List<Int> = []
+        let ps = tree.child(lambda, Kind.LAMBDA_PARAMS)
+        if ps >= 0 {
+            for n in tree.nodes(ps) {
+                if tree.kinds[n] == Kind.LAMBDA_PARAM {
+                    written.add(n)
+                }
+            }
+        }
+        if written.count != 1 {
+            error(tree.starts[lambda], "the block of `construct` names the field it gives a value for")
+            return ""
+        }
+        return tree.textOf(written[0])
+    }
+
+    // `T.construct(args...)` and `T.construct { field -> value }`, and
+    // `v.construct { field -> value }` for a variant `v`; -2 when the call
+    // is not one of them.
+    internal fun reflectConstruct(callee: Int, args: List<Int>, trailing: Int, start: Int, end: Int, expect: Expect): Int {
+        let nameN = tree.child(callee, Kind.NAME_REF)
+        let base = tree.firstNode(callee)
+        if nameN < 0 or base < 0 or tree.textOf(nameN) != "construct" {
+            return -2
+        }
+        let meta = self.metaOf(base) ?? return -2
+        if meta.kind == META_VARIANT {
+            explicitTargs = null
+            if trailing < 0 or args.count > 0 {
+                error(start, "a variant is built from a block for each field")
+                return errorExpr(start, end)
+            }
+            let name = self.constructVar(trailing, start)
+            if name == "" {
+                return errorExpr(start, end)
+            }
+            let vd = program.adts[meta.adt].variants[meta.index]
+            var items: List<Int> = []
+            var places: List<Int> = []
+            var i = 0
+            while i < vd.fields.count {
+                let t = self.variantFieldTy(meta.owner, meta.adt, meta.index, i)
+                metas.add(MetaVar(name, Meta(META_VARIANT_FIELD, meta.owner, meta.adt, i, meta.index)))
+                metaTypes.add(MetaType(name, t, true))
+                let e = block(trailing, want(t))
+                metaTypes.removeLast()
+                metas.removeLast()
+                items.add(e)
+                places.add(i)
+                i += 1
+            }
+            let v = alloc(E_VARIANT, meta.owner, start, end)
+            v.a = meta.adt
+            v.b = meta.index
+            v.items = items
+            v.places = places
+            return body.exprs.count - 1
+        }
+        if meta.kind != META_TYPE {
+            return -2
+        }
+        let t = meta.owner
+        explicitTargs = null
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            error(start, "`${show(t)}` has no constructor to call")
+            return errorExpr(start, end)
+        }
+        let targs = types.argsOf(t)
+        let def = program.adts[adt]
+        if def.kind == AdtKind.Enum or self.tupleArity(t) >= 0 {
+            error(start, "`${show(t)}` has no constructor to call")
+            return errorExpr(start, end)
+        }
+        if ck.cx.isReadOnly(adt) and self.reflectSite().adt != adt {
+            error(start, "`${def.name}` is `pub(read)`, so only `${def.name}` itself can make one")
+            return errorExpr(start, end)
+        }
+        if trailing < 0 {
+            // The arguments as written, as in a call of the type's name.
+            if targs.count > 0 {
+                explicitTargs = targs
+                explicitAt = tree.starts[nameN]
+            }
+            let e = finishCall(def.ctor, -1, args, start, end, expect)
+            explicitTargs = null
+            return e
+        }
+        if args.count > 0 {
+            error(start, "`construct` takes either the arguments or a block for each field, not both")
+            return errorExpr(start, end)
+        }
+        let name = self.constructVar(trailing, start)
+        if name == "" {
+            return errorExpr(start, end)
+        }
+        let subst = self.ownerSubst(t)
+        var items: List<Int> = []
+        var places: List<Int> = []
+        var k = 0
+        for p in program.funcs[def.ctor].params {
+            var index = -1
+            var i = 0
+            while i < def.fields.count {
+                if def.fields[i].name == p.name {
+                    index = i
+                    break
+                }
+                i += 1
+            }
+            if index < 0 {
+                return notPorted("`construct` on a type whose constructor takes a parameter that is not a field")
+            }
+            let pt = types.subst(p.ty, subst)
+            metas.add(MetaVar(name, Meta(META_FIELD, t, adt, index, 0)))
+            metaTypes.add(MetaType(name, pt, true))
+            let e = block(trailing, want(pt))
+            metaTypes.removeLast()
+            metas.removeLast()
+            items.add(e)
+            places.add(k)
+            k += 1
+        }
+        let c = alloc(E_CALL, t, start, end)
+        c.a = def.ctor
+        c.b = -1
+        c.items = items
+        c.places = places
+        c.tys = targs
+        return body.exprs.count - 1
+    }
+}
+
+extend Checker {
+    // `check_impls` of check.rs: each function implementing a trait
+    // member has the member's signature, with the trait's type arguments
+    // and `Self` put in (chapter 5.4).
+    internal fun checkImpls() {
+        var a = 0
+        while a < program.adts.count {
+            let gs = program.adts[a].generics
+            var args: List<Type> = []
+            for g in gs {
+                args.add(paramType(g))
+            }
+            let selfT = if gs.count == 0 then adtType(a) else program.types.app(a, args)
+            for imp in program.adts[a].impls {
+                let members = program.traits[imp.traitRef.id].members
+                var i = 0
+                while i < members.count and i < imp.funcs.count {
+                    if members[i].func != imp.funcs[i] {
+                        self.checkImpl(selfT, imp.traitRef, members[i], imp.funcs[i])
+                    }
+                    i += 1
+                }
+            }
+            a += 1
+        }
+    }
+
+    internal fun implSubst(selfT: Type, tr: TraitRef, m: Int, f: Int): List<Bind> {
+        let t = program.traits[tr.id]
+        var s: List<Bind> = []
+        var i = 0
+        while i < t.generics.count and i < tr.args.count {
+            s.add(Bind(t.generics[i], tr.args[i]))
+            i += 1
+        }
+        s.add(Bind(t.selfParam, selfT))
+        let mg = program.funcs[m].generics
+        let fd = program.funcs[f]
+        let outer = if (fd.kind == FuncKind.Method or fd.kind == FuncKind.MutMethod or fd.kind == FuncKind.Static) and fd.owner >= 0 then program.adts[fd.owner].generics.count else 0
+        var k = t.generics.count + 1
+        var j = outer
+        while k < mg.count and j < fd.generics.count {
+            s.add(Bind(mg[k], paramType(fd.generics[j])))
+            k += 1
+            j += 1
+        }
+        return s
+    }
+
+    internal fun checkImpl(selfT: Type, tr: TraitRef, member: TraitMember, f: Int) {
+        let m = member.func
+        let s = self.implSubst(selfT, tr, m, f)
+        let mret = retOf(m) ?? ERROR
+        let fret = retOf(f) ?? ERROR
+        let types = program.types
+        let wantRet = types.subst(mret, s)
+        let md = program.funcs[m]
+        let fd = program.funcs[f]
+        var sameInout = md.params.count == fd.params.count
+        var i = 0
+        while sameInout and i < md.params.count {
+            if md.params[i].isInout != fd.params[i].isInout {
+                sameInout = false
+            }
+            i += 1
+        }
+        let ownM = md.generics.count - (program.traits[tr.id].generics.count + 1)
+        let outer = if (fd.kind == FuncKind.Method or fd.kind == FuncKind.MutMethod) and fd.owner >= 0 then program.adts[fd.owner].generics.count else 0
+        let ownF = fd.generics.count - outer
+        var matches = ownM == ownF and md.params.count == fd.params.count and sameInout
+        var want: List<Type> = []
+        for p in md.params {
+            want.add(types.subst(p.ty, s))
+        }
+        i = 0
+        while matches and i < want.count {
+            if not self.sameOrError(want[i], fd.params[i].ty) {
+                matches = false
+            }
+            i += 1
+        }
+        if matches and not self.sameOrError(wantRet, fret) and not self.returnsImplementation(wantRet, fret) {
+            matches = false
+        }
+        let tname = program.traits[tr.id].name
+        let name = member.name
+        let src = cx.source(f)
+        if src.kind == SOURCE_NONE {
+            return
+        }
+        let nameN = src.tree.child(src.node, Kind.NAME)
+        let at = src.tree.starts[if nameN >= 0 then nameN else src.node]
+        if not matches {
+            error(src.file, at, "`$name` does not match its declaration in `$tname`")
+        } else if fd.kind == FuncKind.MutMethod and not member.mutates {
+            error(src.file, at, "`$name` changes `self`, and `$tname` declares it without `mut`")
+        }
+    }
+
+    internal fun sameOrError(a: Type, b: Type): Bool = a == b or a.kind == TypeKind.Error or b.kind == TypeKind.Error
+
+    // A member declared to return `any Trait`, implemented by a method
+    // returning a type that implements `Trait`.
+    internal fun returnsImplementation(want: Type, got: Type): Bool {
+        let tr = program.types.dynOf(want) ?? return false
+        if program.types.dynOf(got) != null {
+            return false
+        }
+        let adt = program.types.adtOf(got)
+        if adt < 0 {
+            return false
+        }
+        let gs = program.adts[adt].generics
+        let args = program.types.argsOf(got)
+        var s: List<Bind> = []
+        var i = 0
+        while i < gs.count and i < args.count {
+            s.add(Bind(gs[i], args[i]))
+            i += 1
+        }
+        for imp in program.adts[adt].impls {
+            if imp.traitRef.id == tr.id {
+                var same = imp.traitRef.args.count == tr.args.count
+                var k = 0
+                while same and k < tr.args.count {
+                    if program.types.subst(imp.traitRef.args[k], s) != tr.args[k] {
+                        same = false
+                    }
+                    k += 1
+                }
+                return same
+            }
+        }
+        return false
+    }
+}

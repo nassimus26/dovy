@@ -228,6 +228,20 @@ fun hex(n: Int): String {
     return hex(n / 16) + digits.__slice(n % 16, n % 16 + 1)
 }
 
+// Whether `name` is that of an expansion of a reflective function,
+// `name<Type, ...>` or `name<Type>\$n`: shown by name, as expansions are
+// numbered in the order they are made.
+pub fun isExpansionName(name: String): Bool {
+    var end = name.byteCount
+    while end > 0 and name.__byte(end - 1) >= 48 and name.__byte(end - 1) <= 57 {
+        end -= 1
+    }
+    if end < name.byteCount and end >= 2 and name.__byte(end - 1) == 36 and name.__byte(end - 2) == 62 {
+        return true
+    }
+    return name.byteCount > 0 and name.__byte(name.byteCount - 1) == 62
+}
+
 fun showLit(l: Lit): String = match l.kind {
     0 -> if l.text != "" then l.text else "${l.int}"
     1 -> "float"
@@ -256,6 +270,21 @@ fun lids(list: List<Int>): String = ids(list)
 // The dump of one body, as `dump` in bodies.rs prints it.
 pub class Dumper(pub program: Program, pub names: TypeNames) {
     fun show(t: Type): String = program.types.show(t, names)
+
+    // A function called: its number, or an expansion's name.
+    fun funcRef(f: Int): String {
+        let name = program.funcs[f].name
+        if not isExpansionName(name) {
+            return "f$f"
+        }
+        // The same types expanded for another site are numbered in the
+        // order they are made too.
+        var end = name.byteCount
+        while end > 0 and name.__byte(end - 1) != 62 {
+            end -= 1
+        }
+        return "x ${name.take(end)}"
+    }
 
     fun stmt(s: Stmt): String = match s.kind {
         0 -> if s.b >= 0 then "let l${s.a} = ${s.b}" else "let l${s.a}"
@@ -302,7 +331,7 @@ pub class Dumper(pub program: Program, pub names: TypeNames) {
         }
         if k == E_CALL {
             var out = StringBuilder()
-            out.append("Call f${e.a}")
+            out.append("Call ${funcRef(e.a)}")
             if e.b >= 0 {
                 out.append(" on ${e.b}")
             }
@@ -526,7 +555,7 @@ pub class Dumper(pub program: Program, pub names: TypeNames) {
 
     // The function `id`, named `name`, with its result and its body.
     pub fun body(id: Int, name: String, ret: Type, body: Body, out: StringBuilder) {
-        out.append("fun $id $name: ${show(ret)}\n")
+        out.append("fun ${if isExpansionName(name) then "x" else "$id"} $name: ${show(ret)}\n")
         var l = 0
         while l < body.locals.count {
             let local = body.locals[l]

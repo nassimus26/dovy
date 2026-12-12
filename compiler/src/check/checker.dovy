@@ -11,18 +11,18 @@
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 
 // Where a body stands: not started, being checked, or done.
-const NOT_STARTED: Int = 0
+internal const NOT_STARTED: Int = 0
 const RUNNING: Int = 1
 const DONE: Int = 2
 
 // Whether a function's result is written, to be inferred from its body,
 // or being inferred.
-const RET_KNOWN: Int = 0
+internal const RET_KNOWN: Int = 0
 const RET_INFER: Int = 1
 const RET_INFERRING: Int = 2
 
@@ -75,6 +75,11 @@ pub class Checker(pub cx: Collected) {
     // The generic functions that reflect on their type parameters, checked
     // only in their expansions (chapter 13.5).
     pub var reflective: Map<Int, Bool> = [:]
+    // The expansions of reflective functions, by their number; the one
+    // made for each template, types and site; how deep they nest.
+    internal var expansions: Map<Int, Expansion> = [:]
+    internal var made: Map<String, Int> = [:]
+    internal var nesting: Int = 0
 
     // Ready the state every body shares.
     pub fun start() {
@@ -98,6 +103,7 @@ pub class Checker(pub cx: Collected) {
         }
         dropDeadExtensions()
         findReflective()
+        self.checkImpls()
     }
 
     // `check_extensions` of collect.rs: an extension shadowed by a member
@@ -589,6 +595,23 @@ class Scopes {
     internal var names: List<String> = []
     internal var ids: List<Int> = []
     internal var depths: List<Int> = []
+    // Blocks below this depth are hidden: the condition of `comptime if`
+    // runs in the compiler and sees no variable of the program.
+    internal var barrier: Int = 0
+
+    internal fun depth(): Int = frames.count
+
+    // Whether `name` is a variable hidden by the barrier.
+    internal fun behindBarrier(name: String): Bool {
+        var i = names.count - 1
+        while i >= 0 {
+            if names[i] == name {
+                return depths[i] < barrier
+            }
+            i -= 1
+        }
+        return false
+    }
 
     internal fun push() {
         frames.add([])
@@ -616,7 +639,7 @@ class Scopes {
         var i = names.count - 1
         while i >= 0 {
             if names[i] == name {
-                return ids[i]
+                return if depths[i] >= barrier then ids[i] else -1
             }
             i -= 1
         }
@@ -659,6 +682,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var body: Body = Body()
     internal var scopes: Scopes = Scopes()
     internal var narrow: List<Fact> = []
+    // The type parameters in scope, and the types bound to them in an
+    // expansion (chapter 13.5).
+    internal var scope: List<Int> = ck.scopeOf(func)
+    internal var bindings: List<Bind> = ck.bindingsOf(func)
+    // The variables of `comptime for` being unrolled, and for each, how
+    // many loops were open.
+    internal var metas: List<MetaVar> = []
+    internal var unrolled: List<Int> = []
+    internal var metaTypes: List<MetaType> = []
     // The `lazy` parameters of the function: a read runs `Lazy.get`.
     internal var lazyLocals: List<Int> = []
     internal var loops: List<Loop> = []
@@ -881,7 +913,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun isFn(t: Type): Bool = t.kind == TypeKind.Fn
 
-    internal fun resolve(node: Int): Type = ck.cx.resolveType(file, tree, node, def.generics, selfAdt)
+    internal fun resolve(node: Int): Type {
+        if metaTypes.count > 0 or bindings.count > 0 {
+            let m = self.metaType(node)
+            if m != null {
+                return m
+            }
+        }
+        let t = ck.cx.resolveType(file, tree, node, scope, selfAdt)
+        return if bindings.count > 0 then types.subst(t, bindings) else t
+    }
 
     // ------------------------------------------------------------- run
 
@@ -940,6 +981,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 finishInferred(root)
                 body.root = root
             }
+        } else if source.kind == SOURCE_FIELD_GETTER {
+            let base = localExpr(selfLocal, 0, 0)
+            let t = fieldTy(selfAdt, source.node) ?? ERROR
+            let e = alloc(E_FIELD, t, 0, 0)
+            e.a = base
+            e.b = source.node
+            let root = body.exprs.count - 1
+            finishInferred(root)
+            body.root = root
         } else if source.kind == SOURCE_LAZY_GETTER {
             lazyGetter(source.node)
         } else if source.kind == SOURCE_CTOR {
@@ -1212,6 +1262,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if k == Kind.FOR_STMT {
             return exprStmt(forLoop(node))
+        }
+        if k == Kind.COMPTIME_EXPR {
+            return exprStmt(expr(node, DISCARD))
         }
         if k == Kind.ASSERT_STMT {
             let parts = tree.nodes(node)
@@ -1735,11 +1788,25 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.MAP_EXPR {
             return self.mapLit(node, expect)
         }
+        if k == Kind.COMPTIME_EXPR {
+            let f = tree.child(node, Kind.FOR_STMT)
+            if f >= 0 {
+                return self.comptimeFor(f, tree.starts[node], tree.ends[node])
+            }
+            let i = tree.child(node, Kind.IF_EXPR)
+            if i >= 0 {
+                return self.comptimeIf(i, expect)
+            }
+            return notPorted("a `comptime` block")
+        }
         if k == Kind.BREAK_EXPR or k == Kind.CONTINUE_EXPR {
             if tree.child(node, Kind.NAME_REF) >= 0 {
                 return notPorted("a labelled `break` or `continue`")
             }
             let isBreak = k == Kind.BREAK_EXPR
+            if self.jumpOutOfUnrolled() {
+                return notPorted("`break` or `continue` in `comptime for`")
+            }
             if loops.count == 0 {
                 errorAt(node, if isBreak then "`break` outside a loop" else "`continue` outside a loop")
                 return errorAtNode(node)
@@ -2134,6 +2201,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let start = tree.starts[node]
         let end = tree.ends[node]
         let name = tree.textOf(node)
+        if self.metaOf(node) != null {
+            return self.metaAsValue(node)
+        }
         let l = lookupLocal(name)
         if l >= 0 {
             let lt = body.locals[l].ty
@@ -2162,11 +2232,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if recv >= 0 {
             return memberOf(recv, name, start, start, end)
         }
-        var g = def.generics.count - 1
+        var g = scope.count - 1
         while g >= 0 {
-            let p = def.generics[g]
+            let p = scope[g]
             if program.params[p].name == name {
                 if program.params[p].size {
+                    for b in bindings {
+                        if b.param == p and b.ty.kind == TypeKind.Size {
+                            return intLit(b.ty.id, INT, start, end)
+                        }
+                    }
                     let e = alloc(E_SIZE_PARAM, INT, start, end)
                     e.a = p
                     return body.exprs.count - 1
@@ -2195,7 +2270,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun itemValue(found: ItemRef?, name: String, start: Int, end: Int, expect: Expect): Int {
         let item = found ?? {
-            error(start, "cannot find `$name`")
+            if scopes.behindBarrier(name) {
+                error(start, "`$name` is a variable of the running program, which a `comptime` block cannot read")
+            } else {
+                error(start, "cannot find `$name`")
+            }
             return errorExpr(start, end)
         }
         if item.kind == ITEM_CONST {
@@ -2230,7 +2309,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // reporting that it depends on itself.
     internal fun retOf(f: Int, at: Int): Type? {
         let t = ck.retOf(f)
-        let why = ck.leftOut(f)
+        // Only a result inferred from the body depends on it.
+        let why = if program.funcs[f].known then null else ck.leftOut(f)
         if why != null {
             notPorted("a call of a function whose body is not ported ($why)")
         }
@@ -3750,6 +3830,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             seen = true
         }
         let args = argsOf(node)
+        if tree.kinds[callee] == Kind.FIELD_EXPR {
+            let made = self.reflectConstruct(callee, args, trailing, tree.starts[node], tree.ends[node], expect)
+            if made != -2 {
+                return made
+            }
+            if trailing < 0 {
+                let r = self.reflectCall(callee, node, args, tree.starts[node], tree.ends[node])
+                if r != -2 {
+                    return r
+                }
+            }
+        }
         let outerTargs = explicitTargs
         let outerAt = explicitAt
         explicitTargs = null
@@ -3757,7 +3849,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if ta >= 0 {
             var tys: List<Type> = []
             for t in ck.cx.typeArgNodes(tree, node) {
-                tys.add(ck.cx.resolveTarg(file, tree, t, def.generics, selfAdt))
+                tys.add(self.resolveTargBound(t))
             }
             explicitTargs = tys
             explicitAt = tree.starts[ta]
@@ -4239,7 +4331,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         var targs: List<Type> = []
         for t in given {
-            targs.add(ck.cx.resolveTarg(file, tree, t, def.generics, selfAdt))
+            targs.add(self.resolveTargBound(t))
         }
         let generics = program.adts[adt].generics
         let wanted = generics.count
@@ -4695,6 +4787,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if tree.kinds[base] == Kind.SUPER_EXPR {
             return notPorted("`super`")
         }
+        let reflected = self.reflectMember(node)
+        if reflected != -2 {
+            return reflected
+        }
         let adt = staticBase(base)
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
@@ -4818,9 +4914,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let explicitWhere = explicitAt
         explicitTargs = null
         let fd = program.funcs[f]
-        if ck.reflective[f] != null {
-            return notPorted("a call of a reflective function")
-        }
         // The receiver of a method a class inherits, seen as an instance
         // of the class that declares it.
         if receiver >= 0 and (fd.kind == FuncKind.Method or fd.kind == FuncKind.MutMethod) {
@@ -4955,13 +5048,33 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             i += 1
         }
+        // A reflective function: its expansion for these types.
+        var callee = f
+        var callTargs = targs
+        if ck.reflective[f] != null {
+            if (ck.unported[f] ?? "") == "compile-time reflection outside a free function" {
+                return notPorted("a call of a reflective function outside a free function")
+            }
+            let x = self.expandFor(f, targs, start, end)
+            if x == -1 {
+                return errorExpr(start, end)
+            }
+            if x >= 0 {
+                let why = ck.leftOut(x)
+                if why != null {
+                    return notPorted("a call of an expansion not ported ($why)")
+                }
+                callee = x
+                callTargs = []
+            }
+        }
         let e = alloc(E_CALL, t, start, end)
-        e.a = f
+        e.a = callee
         e.b = receiver
         e.items = written.items
         e.places = written.places
         e.more = defaults
-        e.tys = targs
+        e.tys = callTargs
         return body.exprs.count - 1
     }
 

@@ -46,6 +46,33 @@ fn lit(l: &Lit) -> String {
     }
 }
 
+/// Whether `name` is that of an expansion of a reflective function,
+/// `name<Type, ...>` or `name<Type>$n`. Expansions are numbered in the
+/// order they are made, which differs while the compiler written in Dovy
+/// leaves some bodies out; they are shown by name instead.
+fn is_expansion_name(name: &str) -> bool {
+    let base = match name.rfind(">$") {
+        Some(i) if name[i + 2..].chars().all(|c| c.is_ascii_digit()) && i + 2 < name.len() => &name[..=i],
+        _ => name,
+    };
+    base.ends_with('>')
+}
+
+/// A function called: its number, or an expansion's name.
+fn func_ref(hir: &Hir, f: usize) -> String {
+    let name = &hir.funcs[f].name;
+    if !is_expansion_name(name) {
+        return format!("f{f}");
+    }
+    // The same types expanded for another site are numbered in the order
+    // they are made too.
+    let base = match name.rfind(">$") {
+        Some(i) => &name[..=i],
+        None => name.as_str(),
+    };
+    format!("x {base}")
+}
+
 fn ids<T: Copy>(items: &[T], id: impl Fn(T) -> u32) -> String {
     items.iter().map(|i| id(*i).to_string()).collect::<Vec<_>>().join(" ")
 }
@@ -109,7 +136,7 @@ fn kind(hir: &Hir, k: &ExprKind) -> String {
         ExprKind::CallValue { callee, args } => format!("CallValue {} ({})", callee.0, ids(args, |e| e.0)),
         ExprKind::Field { base, index } => format!("Field {}.{index}", base.0),
         ExprKind::Call { func, receiver, args, defaults, targs } => {
-            let mut out = format!("Call f{}", func.0);
+            let mut out = format!("Call {}", func_ref(hir, func.0 as usize));
             if let Some(r) = receiver {
                 let _ = write!(out, " on {}", r.0);
             }
@@ -231,7 +258,8 @@ pub(crate) fn dump(hir: &Hir, errors: &[(usize, String)]) -> String {
             continue;
         }
         let Some(body) = &f.body else { continue };
-        let _ = writeln!(out, "fun {i} {}: {}", f.name, hir.show(f.ret));
+        let id = if is_expansion_name(&f.name) { "x".to_string() } else { i.to_string() };
+        let _ = writeln!(out, "fun {id} {}: {}", f.name, hir.show(f.ret));
         for (l, local) in body.locals.iter().enumerate() {
             let flags = format!(
                 "{}{}{}",
