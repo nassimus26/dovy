@@ -2406,6 +2406,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         self.remoteCalls()
         self.controllers()
+        self.transactional()
         self.wire()
         self.generateWraps()
         wellKnown()
