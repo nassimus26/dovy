@@ -12,7 +12,7 @@ import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, MEMBER_VARIANT}
 // The names a pattern binds. Inside the second and later alternatives of
 // `a | b`, `first` holds what the first alternative bound, and each name
 // must reuse its local.
-class Binds {
+internal class Binds {
     internal var names: List<String> = []
     internal var locals: List<Int> = []
     internal var tys: List<Type> = []
@@ -25,7 +25,7 @@ fun isPattern(k: Kind): Bool =
 fun startsUpper(name: String): Bool = name.byteCount > 0 and name.__byte(0) >= 0x41 and name.__byte(0) <= 0x5A
 
 // A type name with its article: "an `Int`", "a `String`".
-fun articled(name: String): String {
+internal fun articled(name: String): String {
     let an = name.byteCount > 0 and "AEIOUif".contains(name.take(1))
     return "${if an then "an" else "a"} `$name`"
 }

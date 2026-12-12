@@ -1,0 +1,275 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tuples (chapter 2.7), and taking values apart in `let` and `for`
+// (chapter 3.1), as crates/dovy_hir/src/check/tuple.rs and the end of
+// pattern.rs check them.
+
+import syntax.{Kind}
+import types.{Type, TypeKind, UNIT, NEVER, NULL}
+import hir.{initializer}
+
+// The most elements a tuple has (chapter 2.7).
+const MAX_TUPLE: Int = 8
+
+extend BodyCk {
+    // The number of elements of a tuple type, or -1.
+    internal fun tupleArity(t: Type): Int {
+        let adt = types.adtOf(t)
+        if adt >= 0 and program.tuples.contains(adt) {
+            return program.adts[adt].fields.count
+        }
+        return -1
+    }
+
+    // `(a, b)`: the prelude's `TupleN`, each element checked against the
+    // one the context expects. `()` is `Unit`.
+    internal fun tupleLit(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let elems = tree.nodes(node)
+        if elems.count == 0 {
+            let e = alloc(E_LIT, UNIT, start, end)
+            e.lit = UNIT_LIT
+            return body.exprs.count - 1
+        }
+        if elems.count == 1 {
+            error(start, "a tuple has two or more elements")
+            return errorExpr(start, end)
+        }
+        if elems.count > MAX_TUPLE {
+            error(start, "a tuple has at most $MAX_TUPLE elements, and this one has ${elems.count}")
+            return errorExpr(start, end)
+        }
+        let adt = preludeAdt("Tuple${elems.count}")
+        if adt < 0 {
+            return errorExpr(start, end)
+        }
+        var wantTys: List<Type>? = null
+        let h = expect.hint
+        if h != null {
+            let s = strip(h)
+            if types.adtOf(s) == adt {
+                wantTys = types.argsOf(s)
+            }
+        }
+        var ids: List<Int> = []
+        var i = 0
+        while i < elems.count {
+            let w = wantTys
+            ids.add(if w != null then expr(elems[i], want(w[i])) else expr(elems[i], INFER))
+            i += 1
+        }
+        var tys: List<Type> = []
+        let w = wantTys
+        if w != null {
+            tys = w
+        } else {
+            for e in ids {
+                tys.add(ty(e))
+            }
+        }
+        for t in tys {
+            if t.kind == TypeKind.Error {
+                return errorExpr(start, end)
+            }
+        }
+        var fixed: List<Type> = []
+        i = 0
+        while i < tys.count {
+            let t = tys[i]
+            if t == NULL {
+                error(body.exprs[ids[i]].start, "the type of `null` alone is unknown")
+                return errorExpr(start, end)
+            }
+            fixed.add(if t == NEVER then UNIT else t)
+            i += 1
+        }
+        let e = alloc(E_NEW, types.app(adt, fixed), start, end)
+        e.a = adt
+        e.items = ids
+        return body.exprs.count - 1
+    }
+
+    // `t.0`, and `t.0.1`, which the lexer reads as `t` then `0.1`.
+    internal fun tupleField(node: Int, baseNode: Int): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        var tok = -1
+        for t in ownTokens(node) {
+            if tree.kinds[t] == Kind.INT_NUMBER or tree.kinds[t] == Kind.FLOAT_NUMBER {
+                tok = t
+                break
+            }
+        }
+        if tok < 0 {
+            return errorExpr(start, end)
+        }
+        let text = tree.textOf(tok)
+        var indexes: List<Int> = []
+        var ok = text.byteCount > 0
+        for part in text.split(".") {
+            var digits = part.byteCount > 0
+            var i = 0
+            while i < part.byteCount {
+                let b = part.__byte(i)
+                if b < 0x30 or b > 0x39 {
+                    digits = false
+                }
+                i += 1
+            }
+            if not digits {
+                ok = false
+                break
+            }
+            indexes.add(part.toInt() ?? 0)
+        }
+        if not ok {
+            error(tree.starts[tok], "`.$text` is not an element of a tuple")
+            return errorExpr(start, end)
+        }
+        let base = expr(baseNode, INFER)
+        if tree.token(node, Kind.QUESTION_DOT) >= 0 {
+            return notPorted("`?.`")
+        }
+        var e = base
+        for i in indexes {
+            e = tupleElement(e, i, tree.starts[tok], tree.ends[tok])
+        }
+        return e
+    }
+
+    internal fun tupleElement(base: Int, index: Int, at: Int, atEnd: Int): Int {
+        let bt = ty(base)
+        let wholeStart = body.exprs[base].start
+        if bt.kind == TypeKind.Error {
+            return errorExpr(wholeStart, atEnd)
+        }
+        let n = tupleArity(bt)
+        if n < 0 {
+            error(at, "`.$index` reads an element of a tuple, and this is ${articled(show(bt))}")
+            return errorExpr(wholeStart, atEnd)
+        }
+        if index >= n {
+            error(at, "`${show(bt)}` has elements 0 to ${n - 1}, so there is no `.$index`")
+            return errorExpr(wholeStart, atEnd)
+        }
+        let adt = types.adtOf(bt)
+        let raw = fieldTy(adt, index) ?? return errorExpr(wholeStart, atEnd)
+        let e = alloc(E_FIELD, types.subst(raw, adtSubst(bt)), wholeStart, atEnd)
+        e.a = base
+        e.b = index
+        return body.exprs.count - 1
+    }
+
+    // `let (x, y) = point`: the value into a temporary, then a binding for
+    // each name of the pattern (chapter 3.1).
+    internal fun destructuringLet(node: Int, pat: Int, mutable: Bool): Stmt? {
+        let tn = ck.cx.writtenTypeOf(tree, node)
+        let declared: Type? = if tn >= 0 then resolve(tn) else null
+        let i = initializer(tree, node)
+        if i < 0 {
+            errorAt(node, "a binding that takes a value apart needs the value: `let (a, b) = pair`")
+            return null
+        }
+        let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
+        let t = declared ?? ty(init)
+        let tmp = temp(t)
+        let lets = letPattern(pat, t, tmp, mutable)
+        for l in lets {
+            pending.add(l)
+        }
+        return Stmt(S_LET, tmp, init, -1)
+    }
+
+    // The names `node` binds, each set from its part of `src`. The pattern
+    // must always match (chapter 3.1).
+    internal fun letPattern(node: Int, t: Type, src: Int, mutable: Bool): List<Stmt> {
+        let binds = Binds()
+        let p = pattern(node, t, binds)
+        var i = 0
+        while i < binds.names.count {
+            let name = binds.names[i]
+            let l = binds.locals[i]
+            if scopes.inLast(name) {
+                var at = tree.starts[node]
+                for q in body.pats {
+                    if q.kind == P_BIND and q.a == l {
+                        at = q.start
+                        break
+                    }
+                }
+                error(at, "`$name` is already declared in this block")
+            }
+            body.locals[l].mutable = mutable
+            scopes.add(name, l)
+            i += 1
+        }
+        let bad = refutable(p)
+        if bad >= 0 {
+            error(bad, "this pattern can fail to match, and a binding needs one that always does")
+            return []
+        }
+        return bindParts(p, src, [])
+    }
+
+    // Where `p` can fail to match, or -1.
+    internal fun refutable(p: Int): Int {
+        let pat = body.pats[p]
+        if pat.kind == P_WILD or pat.kind == P_BIND {
+            return -1
+        }
+        if pat.kind == P_FIELDS {
+            for f in pat.items {
+                let r = refutable(f)
+                if r >= 0 {
+                    return r
+                }
+            }
+            return -1
+        }
+        if pat.ty.kind == TypeKind.Error {
+            return -1
+        }
+        return pat.start
+    }
+
+    internal fun bindParts(p: Int, src: Int, path: List<Int>): List<Stmt> {
+        let pat = body.pats[p]
+        var out: List<Stmt> = []
+        if pat.kind == P_BIND {
+            let init = place(src, path, pat.start, pat.end)
+            out.add(Stmt(S_LET, pat.a, init, -1))
+            return out
+        }
+        if pat.kind == P_FIELDS {
+            var i = 0
+            while i < pat.items.count {
+                var more: List<Int> = []
+                for x in path {
+                    more.add(x)
+                }
+                more.add(pat.places[i])
+                more.add(pat.items[i])
+                out.addAll(bindParts(pat.items[i], src, more))
+                i += 1
+            }
+        }
+        return out
+    }
+
+    // `src.i.j...`, read afresh; `path` holds pairs of an index and the
+    // pattern whose type the part has.
+    internal fun place(src: Int, path: List<Int>, start: Int, end: Int): Int {
+        var e = localExpr(src, start, end)
+        var i = 0
+        while i + 1 < path.count {
+            let f = alloc(E_FIELD, body.pats[path[i + 1]].ty, start, end)
+            f.a = e
+            f.b = path[i]
+            e = body.exprs.count - 1
+            i += 2
+        }
+        return e
+    }
+}
