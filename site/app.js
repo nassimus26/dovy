@@ -9,7 +9,7 @@ const LANGS = ["C", "Rust", "Go", "Java", "C#", "JavaScript", "PHP", "Python"];
 // The languages shown per program until the reader picks others.
 const CLOSE = new Set(["C", "Rust", "Go", "Java", "C#", "Python"]);
 // Languages with no build. Their start time is not a build time, so the
-// build charts leave them out; the table still lists it.
+// build views leave them out.
 const INTERPRETED = new Set(["JavaScript", "PHP", "Python"]);
 const charted = () => LANGS.filter((l) => !(state.metric === "build" && INTERPRETED.has(l)));
 const SVG = "http://www.w3.org/2000/svg";
@@ -245,13 +245,13 @@ function drawPerBench() {
 function drawTable() {
   const { data, metric } = state;
   tip.hidden = true;
-  const head = ["Program", "Dovy"].concat(LANGS);
+  const head = ["Program", "Dovy"].concat(charted());
   let html = `<div class="table-wrap"><table class="data"><thead><tr>${head.map((h) =>
     `<th scope="col">${h}${h !== "Program" ? `<br><span style="font-weight:400">${version(h)}</span>` : ""}</th>`).join("")}</tr></thead><tbody>`;
   for (const b of programs()) {
     const by = results(b);
     html += `<tr><th scope="row" style="text-align:left"><span class="hinted" tabindex="0" data-hint="${b.name}">${b.name}</span> <span style="color:var(--ink-2);font-weight:400">(${b.size})</span></th>`;
-    for (const l of ["Dovy"].concat(LANGS)) {
+    for (const l of ["Dovy"].concat(charted())) {
       const r = by[l];
       if (!r || !r[metric]) { html += `<td>${r && r.note ? "✗" : ""}</td>`; continue; }
       const rel = l === "Dovy" ? "" : ` <span style="color:var(--ink-2)">(${fmtRatio(ratio(b, l, metric))})</span>`;
@@ -278,9 +278,6 @@ function draw() {
   // Text of this page's own, so it can carry emphasis.
   const note = state.metric === "build"
     ? "<strong>Dovy's figures are those of today's compiler, which is written in Rust; the compiler written in Dovy itself is meant to build faster.</strong> "
-      + "<strong>A build and an interpreter's start are not the same thing and should not be compared:</strong> "
-      + "JavaScript, PHP and Python have no build, so the charts leave them out; the table lists their time from launch to the output at the smallest size, with no cache. "
-      + "For the compiled languages it is the best of two builds from the source alone. "
     : "";
   document.getElementById("chart-sub").innerHTML = note + (state.view === "table"
     ? "In brackets: relative to Dovy. Above 1× took longer or used more."
