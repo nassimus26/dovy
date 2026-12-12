@@ -115,4 +115,21 @@ fun main() {
         Ok(v) -> print(v)
         Err(e) -> print("failed: ${e.message}")
     }
+
+    // A bug in one element of `parMap` cancels the others too.
+    let slow = Tally()
+    let g = catchFailure { [1, 2, 3].parMap { x -> crashOrWait(x, slow) } }
+    match g {
+        Ok(v) -> print(v)
+        Err(e) -> print("failed: ${e.message}, finished ${slow.done()}")
+    }
+}
+
+fun crashOrWait(x: Int, tally: Tally): Int {
+    if x == 2 {
+        fail("bug at $x")
+    }
+    sleep(Duration(200000000))
+    tally.finish()
+    return x
 }
