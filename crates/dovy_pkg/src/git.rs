@@ -124,13 +124,22 @@ pub fn read_file(url: &str, commit: &str, path: &str, cache: &Path) -> Result<Op
 /// The files under `dir` (`""` for all) in `commit`, as relative paths
 /// with their bytes, in path order.
 pub fn files(url: &str, commit: &str, dir: &str, cache: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    files_if_any(url, commit, dir, cache)?.ok_or_else(|| format!("commit {commit} of {url} has no directory {dir}"))
+}
+
+/// As [`files`], with `None` when `commit` has no directory `dir`.
+pub fn files_if_any(
+    url: &str,
+    commit: &str,
+    dir: &str,
+    cache: &Path,
+) -> Result<Option<Vec<(PathBuf, Vec<u8>)>>, String> {
     let repo = cache_repo(url, cache)?;
     let mut tree = commit_tree(&repo, commit)?;
     if !dir.is_empty() {
-        let entry = tree
-            .lookup_entry_by_path(dir)
-            .map_err(|e| err("cannot read the tree")(&e))?
-            .ok_or_else(|| format!("commit {commit} of {url} has no directory {dir}"))?;
+        let Some(entry) = tree.lookup_entry_by_path(dir).map_err(|e| err("cannot read the tree")(&e))? else {
+            return Ok(None);
+        };
         tree = entry
             .object()
             .map_err(|e| err("cannot read a directory")(&e))?
@@ -140,7 +149,16 @@ pub fn files(url: &str, commit: &str, dir: &str, cache: &Path) -> Result<Vec<(Pa
     let mut out = Vec::new();
     walk(&repo, tree, PathBuf::new(), &mut out)?;
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    Ok(Some(out))
+}
+
+/// The commit `refname` (such as `refs/heads/main`) was at when it was
+/// last fetched from `url` into the cache, without the network.
+pub fn cached_ref(url: &str, refname: &str, cache: &Path) -> Option<String> {
+    let repo = cache_repo(url, cache).ok()?;
+    let mut r = repo.find_reference(refname).ok()?;
+    let id = r.peel_to_id().ok()?;
+    Some(id.to_string())
 }
 
 fn walk(
@@ -230,4 +248,14 @@ fn write_tree(repo: &gix::Repository, tree: gix::Tree<'_>, at: &Path) -> Result<
         }
     }
     Ok(())
+}
+
+/// The local repository holding `dir`: its working directory, and the URL
+/// of its `origin` remote, if it has one.
+pub fn local_repo(dir: &Path) -> Option<(PathBuf, Option<String>)> {
+    let repo = gix::discover(dir).ok()?;
+    let work = repo.workdir()?.to_path_buf();
+    let origin =
+        repo.find_remote("origin").ok().and_then(|r| r.url(Direction::Fetch).map(|u| u.to_bstring().to_string()));
+    Some((work, origin))
 }
