@@ -14,6 +14,12 @@
 //! (`opt::components`, over `reach`), and must give the program this
 //! compiler gives without the switch.
 //!
+//! The verifier is checked on programs it must refuse. `dovy mir-verify
+//! --mutant SEED` breaks one function of a program as the seed says,
+//! writes the broken program and prints this compiler's report on that
+//! function; `dovyc mir-verify` must print the same report on it, word
+//! for word.
+//!
 //! Lowering a program takes this compiler seconds in a test build, so one
 //! conformance program in eight is taken, with every benchmark;
 //! `DOVY_SELFHOST_ALL=1` takes them all.
@@ -161,4 +167,52 @@ fn the_dovy_compiler_moves_references_as_the_rust_compiler_does() {
     assert!(compared > 40, "only {compared} programs compared");
     // The passes must have had something to do, or nothing was checked.
     assert!(changed * 2 > compared, "the passes changed only {changed} of {compared} programs");
+}
+
+#[test]
+fn the_dovy_verifier_refuses_what_the_rust_verifier_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let text = dir.path().join("mutant.mir");
+    let mut refused = 0;
+    for (i, program) in programs().iter().enumerate() {
+        for seed in 0..4u64 {
+            let seed = i as u64 * 4 + seed + 1;
+            let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
+                .arg("mir-verify")
+                .arg(program)
+                .arg("--mutant")
+                .arg(seed.to_string())
+                .arg("--out")
+                .arg(&text)
+                .output()
+                .expect("runs dovy");
+            if !want.status.success() {
+                break;
+            }
+            let want = String::from_utf8(want.stdout).unwrap();
+            let (function, report) = want.split_once('\n').unwrap();
+            let Some(function) = function.strip_prefix("function ").filter(|f| *f != "-") else { continue };
+            // The ownership proof is not written in Dovy yet: only the
+            // functions the contract check refuses are compared.
+            if !report.ends_with("states 0\n") || !report.starts_with("MIR verifier") {
+                continue;
+            }
+            let got = Command::new(&exe).arg("mir-verify").arg(&text).arg(function).output().expect("runs dovyc");
+            assert!(
+                got.status.success(),
+                "dovyc mir-verify failed on {} with seed {seed}:\n{}",
+                program.display(),
+                String::from_utf8_lossy(&got.stderr)
+            );
+            let got = String::from_utf8(got.stdout).unwrap();
+            assert!(
+                report == got,
+                "{} with seed {seed}: the reports differ\n  rust: {report}\n  dovy: {got}",
+                program.display()
+            );
+            refused += 1;
+        }
+    }
+    assert!(refused > 20, "only {refused} broken programs compared");
 }

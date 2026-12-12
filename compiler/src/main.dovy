@@ -16,7 +16,7 @@ import driver.{writeUnit, projectSignatures}
 import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
-import mir.{optimize, readMir, writeMir}
+import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
 import syntax.{parse, Tree}
 
 // The prelude every program sees, as the compiler written in Rust puts
@@ -144,6 +144,17 @@ fun main(args: List<String>): Int {
         show(writeMir(program))
         return 0
     }
+    if (args.count == 2 or args.count == 3) and args[0] == "mir-verify" {
+        let program = readMir(fs.readText(args[1]).ok() ?? "")
+        if args.count == 2 {
+            show(showReport(verify(program, "lowering")))
+            return 0
+        }
+        let report = Report()
+        verifyFunction(program, program.functions[args[2].toInt(10) ?? 0], "mutant", report)
+        show(showReport(report))
+        return 0
+    }
     print("usage: dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
     print("       dovyc signatures PRELUDE_DIR FILE...")
@@ -152,5 +163,6 @@ fun main(args: List<String>): Int {
     print("       dovyc project-signatures STD_DIR PRELUDE_DIR PROJECT_DIR")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
+    print("       dovyc mir-verify MIR_TEXT [FUNCTION]")
     return 2
 }

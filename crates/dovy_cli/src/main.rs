@@ -20,6 +20,7 @@ mod jupyter;
 mod link;
 mod lsp;
 mod migrate;
+mod mirmutant;
 mod mirtext;
 mod openapi;
 mod project;
@@ -240,6 +241,17 @@ enum Command {
     /// in Dovy reads (`compiler/src/mir`).
     #[command(hide = true)]
     MirText { path: Option<PathBuf> },
+    /// Print the MIR verifier's report on a program, or with `--mutant` on
+    /// one function of it broken by the seed, the broken program written
+    /// to `--out`.
+    #[command(hide = true)]
+    MirVerify {
+        path: Option<PathBuf>,
+        #[arg(long)]
+        mutant: Option<u64>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
     #[command(hide = true)]
     BenchGate(bench::GateArgs),
@@ -491,6 +503,17 @@ fn command(cli: Cli) -> ExitCode {
             print!("{}", mirtext::write(&program));
             ExitCode::SUCCESS
         }),
+        Command::MirVerify { path, mutant, out } => {
+            frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(_, mut program)| {
+                let report = mirmutant::run(&mut program, mutant);
+                if let Some(out) = out {
+                    std::fs::write(&out, mirtext::write(&program))
+                        .map_err(|e| Failure::from(format!("cannot write {}: {e}", out.display())))?;
+                }
+                print!("{report}");
+                Ok(ExitCode::SUCCESS)
+            })
+        }
     };
     match result {
         Ok(code) => code,
