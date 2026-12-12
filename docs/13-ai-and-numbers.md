@@ -800,7 +800,7 @@ true
 
 ## Python libraries
 
-When a model or library only exists in Python, Dovy calls it directly with a pinned interpreter: see [Interoperability](15-interoperability.md). `dovy migrate --from python` translates Python code into Dovy.
+When a model or library only exists in Python, Dovy calls it directly with a pinned interpreter: see [Interoperability](15-interoperability.md). For NumPy, the `python.numpy` package gives a typed `NdArray`: a `Tensor` goes to NumPy without a copy with `numpy.fromTensor(t)`, and comes back with `numpy.toTensor<f64>(a)` (see [Typed NumPy](15-interoperability.md#typed-numpy)). `dovy migrate --from python` translates Python code into Dovy.
 
 ## Pitfalls
 

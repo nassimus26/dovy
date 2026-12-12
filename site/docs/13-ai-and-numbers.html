@@ -808,7 +808,7 @@ null
 true
 0.125</div></div>
 <h2 id="python-libraries">Python libraries</h2>
-<p>When a model or library only exists in Python, Dovy calls it directly with a pinned interpreter: see <a href="15-interoperability.html">Interoperability</a>. <code>dovy migrate --from python</code> translates Python code into Dovy.</p>
+<p>When a model or library only exists in Python, Dovy calls it directly with a pinned interpreter: see <a href="15-interoperability.html">Interoperability</a>. For NumPy, the <code>python.numpy</code> package gives a typed <code>NdArray</code>: a <code>Tensor</code> goes to NumPy without a copy with <code>numpy.fromTensor(t)</code>, and comes back with <code>numpy.toTensor&lt;f64&gt;(a)</code> (see <a href="15-interoperability.html#typed-numpy">Typed NumPy</a>). <code>dovy migrate --from python</code> translates Python code into Dovy.</p>
 <h2 id="pitfalls">Pitfalls</h2>
 <ul>
 <li><strong>Only <code>@Differentiable</code> functions are differentiated.</strong> A plain function called from one is a constant to the compiler and gets no gradient; mark it, or give it a derivative with <code>@Derivative(of = f)</code>. <code>Int</code> parameters are constants as well.</li>

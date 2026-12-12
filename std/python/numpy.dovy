@@ -1,0 +1,274 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed NumPy (chapter 15.3): `NdArray` wraps a `numpy.ndarray`, with the
+// core of its API typed, so calls are checked when the program compiles
+// and editors complete them; the arithmetic operators and `@` work on it
+// as on a `Tensor`. A Dovy `Tensor` or list goes to NumPy without a copy
+// (NumPy reads Dovy's own buffer, read-only, through the buffer protocol);
+// an array comes back as a `Tensor` with one copy. Anything not typed here
+// is reached through `a.py` (a `dyn`) or `numpy.module()`.
+//
+// NumPy comes from the project's `[python-dependencies]`. A NumPy error
+// (shapes that do not broadcast, a singular matrix) fails the program with
+// NumPy's message, as a `Tensor` does; `numpy.ready()` checks that NumPy
+// can be imported.
+
+import python
+import python.{PyObject, PyError}
+import tensor.{Tensor, tensor}
+
+// The `numpy` module, imported once.
+pub fun module(): PyObject = python.module("numpy").must("NumPy is not installed: add `numpy` to [python-dependencies]")
+
+// Whether NumPy can be imported, with Python's error if not.
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("numpy")?
+    return Ok(())
+}
+
+// --- Making arrays ---
+
+// An array of `values`, in `shape` (one dimension when it is empty).
+// The values are lent to NumPy without a copy; the array is read-only
+// until `copy()`.
+pub fun array<T>(values: List<T>, shape: List<Int> = []): NdArray {
+    let view = python.view(values).must("numpy.array")
+    let a = NdArray(named(module(), "frombuffer", [view], ["dtype": dtypeOf<T>()]).must("numpy.array"))
+    return if shape.isEmpty { a } else { a.reshaped(shape) }
+}
+
+// A Dovy `Tensor` as an array, without a copy when the tensor is
+// contiguous (`t.contiguous()` copies once otherwise). Read-only.
+pub fun fromTensor<T>(t: Tensor<T>): NdArray = array(t.toList(), t.shape)
+
+// The array as a `Tensor<T>` (`f64`, `f32` or `Int`), converted to that
+// type if needed: one copy.
+pub fun toTensor<T>(a: NdArray): Tensor<T> {
+    let c = a.contiguousAs(dtypeOf<T>())
+    comptime if T.name == "f64" {
+        return tensor(c.obj.toFloats().must("toTensor"), a.shape)
+    } else if T.name == "f32" {
+        return tensor(c.obj.toFloats().must("toTensor").map { f32(it) }, a.shape)
+    } else if T.name == "Int" {
+        return tensor(c.obj.toInts().must("toTensor"), a.shape)
+    } else {
+        fail("toTensor makes tensors of f64, f32 or Int, not ${T.name}")
+    }
+}
+
+// The NumPy dtype of a Dovy element type.
+pub fun dtypeOf<T>(): String = match T.name {
+    "f64" -> "float64"
+    "f32" -> "float32"
+    "Int" -> "int64"
+    "i64" -> "int64"
+    "i32" -> "int32"
+    "i16" -> "int16"
+    "i8" -> "int8"
+    "u8" -> "uint8"
+    "u16" -> "uint16"
+    "u32" -> "uint32"
+    "u64" -> "uint64"
+    _ -> fail("NumPy has no dtype for ${T.name}")
+}
+
+pub fun zeros(shape: List<Int>, dtype: String = "float64"): NdArray = make("zeros", [shape], dtype)
+pub fun ones(shape: List<Int>, dtype: String = "float64"): NdArray = make("ones", [shape], dtype)
+pub fun full(shape: List<Int>, value: f64, dtype: String = "float64"): NdArray = make("full", [shape, value], dtype)
+pub fun eye(n: Int, dtype: String = "float64"): NdArray = make("eye", [n], dtype)
+
+// `start`, `start + step`, ... below `stop`.
+pub fun arange(start: f64, stop: f64, step: f64 = 1.0): NdArray = make("arange", [start, stop, step], "float64")
+
+// `count` values evenly spaced from `start` to `stop`, both included.
+pub fun linspace(start: f64, stop: f64, count: Int): NdArray = call("linspace", start, stop, count)
+
+// Uniform values in [0, 1), from a generator seeded with `seed`.
+pub fun random(shape: List<Int>, seed: Int): NdArray = NdArray(rng(seed).invoke("random", shape).must("numpy.random"))
+
+// Normally distributed values (mean 0, deviation 1), seeded.
+pub fun randn(shape: List<Int>, seed: Int): NdArray =
+    NdArray(named(rng(seed), "standard_normal", [shape], [:]).must("numpy.random"))
+
+// The arrays joined along an existing axis.
+pub fun concatenate(arrays: List<NdArray>, axis: Int = 0): NdArray =
+    NdArray(named(module(), "concatenate", [objects(arrays)], ["axis": axis]).must("numpy.concatenate"))
+
+// The arrays stacked along a new axis.
+pub fun stack(arrays: List<NdArray>, axis: Int = 0): NdArray =
+    NdArray(named(module(), "stack", [objects(arrays)], ["axis": axis]).must("numpy.stack"))
+
+// Elements of `a` where `condition` holds, of `b` elsewhere
+// (`numpy.where`; `where` is a Dovy keyword).
+pub fun select(condition: NdArray, a: NdArray, b: NdArray): NdArray = call("where", condition.obj, a.obj, b.obj)
+
+// Einstein summation, as `numpy.einsum("ij,jk->ik", a, b)`.
+pub fun einsum(subscripts: String, arrays: List<NdArray>): NdArray {
+    var args: List<dyn> = [subscripts]
+    for a in arrays {
+        args.add(a.obj)
+    }
+    return NdArray(named(module(), "einsum", args, [:]).must("numpy.einsum"))
+}
+
+// `numpy.load` of an `.npy` file.
+pub fun load(path: String): Result<NdArray, PyError> = Ok(NdArray(module().invoke("load", path)?))
+
+// --- Linear algebra (`numpy.linalg`) ---
+
+pub fun inv(a: NdArray): Result<NdArray, PyError> = Ok(NdArray(linalg().invoke("inv", a.obj)?))
+pub fun solve(a: NdArray, b: NdArray): Result<NdArray, PyError> = Ok(NdArray(linalg().invoke("solve", a.obj, b.obj)?))
+pub fun det(a: NdArray): Result<f64, PyError> = (linalg().invoke("det", a.obj)?).toFloat()
+pub fun norm(a: NdArray): f64 = linalg().invoke("norm", a.obj).must("numpy.linalg.norm").toFloat().must("norm")
+
+// `a == u @ diag(s) @ vt`, the singular values `s` largest first.
+pub fun svd(a: NdArray): Result<(NdArray, NdArray, NdArray), PyError> {
+    let r = named(linalg(), "svd", [a.obj], ["full_matrices": false])?
+    let parts = r.toList()?
+    return Ok((NdArray(parts[0]), NdArray(parts[1]), NdArray(parts[2])))
+}
+
+// --- The array ---
+
+// A `numpy.ndarray`. `py` gives it as a `dyn` for what is not typed here.
+pub class NdArray(pub obj: PyObject) : Add, Sub, Mul, Div, Neg, MatMul, Add<f64, NdArray>, Sub<f64, NdArray>, Mul<f64, NdArray>, Div<f64, NdArray> {
+    pub get py: dyn = obj.toDyn()
+
+    pub get shape: List<Int> = obj.attr("shape").must("shape").toDyn() as List<Int>
+    pub get ndim: Int = int("ndim")
+    pub get size: Int = int("size")
+    pub get dtype: String = obj.attr("dtype").must("dtype").show()
+    // Whether the array holds its own memory (false for an array that
+    // reads a Dovy buffer, or a view of another array).
+    pub get ownsData: Bool = flag("owndata")
+    pub get writable: Bool = flag("writeable")
+
+    // The array with this shape (one size may be -1), sharing the data.
+    pub fun reshaped(shape: List<Int>): NdArray = NdArray(obj.invoke("reshape", shape).must("reshape"))
+    pub get t: NdArray = NdArray(obj.attr("T").must("T"))
+    pub fun astype(dtype: String): NdArray = NdArray(obj.invoke("astype", dtype).must("astype"))
+    // A writable copy.
+    pub fun copy(): NdArray = NdArray(obj.invoke("copy").must("copy"))
+
+    // Rows `from` up to `until` of the first axis, sharing the data.
+    pub fun rows(from: Int, until: Int): NdArray {
+        let s = python.eval("slice").must("slice").call(from, until).must("slice")
+        return NdArray(obj.get(s).must("rows"))
+    }
+
+    // The element at `index`, one entry per axis.
+    pub fun at(index: List<Int>): f64 {
+        let key = python.eval("tuple").must("tuple").call(index).must("tuple")
+        return obj.get(key).must("at").toFloat().must("at")
+    }
+
+    // The only element of an array of size 1.
+    pub fun item(): f64 = obj.invoke("item").must("item").toFloat().must("item")
+
+    // Reductions over the whole array, or along `axis`.
+    pub fun sum(axis: Int? = null): NdArray = reduce("sum", axis)
+    pub fun mean(axis: Int? = null): NdArray = reduce("mean", axis)
+    pub fun max(axis: Int? = null): NdArray = reduce("max", axis)
+    pub fun min(axis: Int? = null): NdArray = reduce("min", axis)
+    pub fun std(axis: Int? = null): NdArray = reduce("std", axis)
+    pub fun argmax(axis: Int? = null): NdArray = reduce("argmax", axis)
+
+    // Element-wise functions.
+    pub fun sqrt(): NdArray = ufunc("sqrt")
+    pub fun exp(): NdArray = ufunc("exp")
+    pub fun log(): NdArray = ufunc("log")
+    pub fun abs(): NdArray = ufunc("abs")
+    pub fun tanh(): NdArray = ufunc("tanh")
+    pub fun clip(low: f64, high: f64): NdArray = call("clip", obj, low, high)
+
+    // The elements in order, as Dovy numbers.
+    pub fun toFloats(): List<f64> = contiguousAs("float64").obj.toFloats().must("toFloats")
+    pub fun toInts(): List<Int> = contiguousAs("int64").obj.toInts().must("toInts")
+
+    pub fun show(): String = obj.show()
+
+    pub fun add(other: NdArray): NdArray = binary("add", other.obj)
+    pub fun sub(other: NdArray): NdArray = binary("subtract", other.obj)
+    pub fun mul(other: NdArray): NdArray = binary("multiply", other.obj)
+    pub fun div(other: NdArray): NdArray = binary("divide", other.obj)
+    pub fun matmul(other: NdArray): NdArray = binary("matmul", other.obj)
+    pub fun neg(): NdArray = ufunc("negative")
+    pub fun add(other: f64): NdArray = binary("add", other)
+    pub fun sub(other: f64): NdArray = binary("subtract", other)
+    pub fun mul(other: f64): NdArray = binary("multiply", other)
+    pub fun div(other: f64): NdArray = binary("divide", other)
+
+    internal fun contiguousAs(dtype: String): NdArray =
+        NdArray(named(module(), "ascontiguousarray", [obj], ["dtype": dtype]).must("ascontiguousarray"))
+
+    fun int(name: String): Int = obj.attr(name).must(name).toInt().must(name)
+    fun flag(name: String): Bool = obj.attr("flags").must("flags").attr(name).must(name).truthy()
+    fun ufunc(name: String): NdArray = call(name, obj)
+    fun binary(name: String, other: dyn): NdArray = call(name, obj, other)
+
+    fun reduce(name: String, axis: Int?): NdArray {
+        let kw: Map<String, dyn> = if axis == null { [:] } else { ["axis": axis] }
+        return NdArray(named(module(), name, [obj], kw).must("numpy.$name"))
+    }
+}
+
+// --- Helpers ---
+
+fun call(name: String, args: dyn...): NdArray = NdArray(named(module(), name, args, [:]).must("numpy.$name"))
+
+// `o.name(*args, **kw)`.
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)
+
+fun make(name: String, args: List<dyn>, dtype: String): NdArray =
+    NdArray(named(module(), name, args, ["dtype": dtype]).must("numpy.$name"))
+
+fun linalg(): PyObject = module().attr("linalg").must("numpy.linalg")
+
+fun rng(seed: Int): PyObject = module().attr("random").must("numpy.random").invoke("default_rng", seed).must("numpy.random")
+
+fun objects(arrays: List<NdArray>): List<dyn> {
+    var out: List<dyn> = []
+    for a in arrays {
+        out.add(a.obj)
+    }
+    return out
+}
+
+// What failed, with NumPy's own error: `numpy.add: ValueError: operands
+// could not be broadcast together...`.
+extend Result<PyObject, PyError> {
+    fun must(what: String): PyObject = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
+
+extend Result<f64, PyError> {
+    fun must(what: String): f64 = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
+
+extend Result<Int, PyError> {
+    fun must(what: String): Int = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
+
+extend Result<List<f64>, PyError> {
+    fun must(what: String): List<f64> = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
+
+extend Result<List<Int>, PyError> {
+    fun must(what: String): List<Int> = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
