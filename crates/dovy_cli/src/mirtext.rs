@@ -14,8 +14,8 @@
 use std::fmt::Write;
 
 use dovy_mir::{
-    Abi, Base, Callee, Const, DbgTy, Function, GuardTest, Inline, Lane, LayoutField, MTy, Num, Operand, Place,
-    Program, RefSlot, Rvalue, Stmt, TableEntry, Terminator,
+    Abi, Base, Callee, Const, DbgTy, Function, GuardTest, Inline, Lane, LayoutField, MTy, Num, Operand, Place, Program,
+    RefSlot, Rvalue, Stmt, TableEntry, Terminator,
 };
 
 fn hex(bytes: &[u8]) -> String {
@@ -165,8 +165,7 @@ fn function(out: &mut String, f: &Function) {
     let _ = writeln!(out, "params{}", words(f.params.iter().map(|p| p.0.to_string()).collect()));
     let _ = writeln!(out, "locals{}", words(f.locals.iter().map(|t| mty(*t)).collect()));
     for v in &f.vars {
-        let _ =
-            writeln!(out, "var {} {} {} {} {}", text(&v.name), v.local.0, dbg(v.ty), flag(v.param), flag(v.by_ref));
+        let _ = writeln!(out, "var {} {} {} {} {}", text(&v.name), v.local.0, dbg(v.ty), flag(v.param), flag(v.by_ref));
     }
     for r in &f.ret_refs {
         let _ = writeln!(out, "retref {}", slot(r));
@@ -326,7 +325,8 @@ pub fn write(program: &Program) -> String {
     }
     let signed = |(t, s): (MTy, bool)| format!("{}:{}", mty(t), flag(s));
     for c in &program.foreigns {
-        let _ = write!(out, "foreign {} {} {}", text(&c.symbol), opt(c.variadic), c.ret.map_or_else(|| "-".into(), signed));
+        let _ =
+            write!(out, "foreign {} {} {}", text(&c.symbol), opt(c.variadic), c.ret.map_or_else(|| "-".into(), signed));
         for p in &c.params {
             let _ = write!(out, " {}", signed(*p));
         }
