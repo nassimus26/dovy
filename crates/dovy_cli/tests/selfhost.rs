@@ -429,7 +429,7 @@ fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
 /// Rust compiler collects, with the same signatures: those declared at
 /// the top of the files, the members of the traits, then the members and
 /// the constructor of each type. What the Rust compiler adds after them
-/// (extensions for traits, derived members) comes with a later stage.
+/// (derived members, generated classes) comes with a later stage.
 #[test]
 fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
     let dir = tempfile::tempdir().unwrap();
@@ -481,7 +481,9 @@ fn the_dovy_compiler_collects_the_signatures_of_the_rust_compiler() {
     let mut failures = Vec::new();
     for (i, file) in files.iter().enumerate() {
         // Every constructor is there: the last functions of the stage.
-        let ctors = got[i].lines().filter(|l| l.split(' ').nth(1) == Some("ctor")).count();
+        // The functions that fill the parent's part of a subclass are of
+        // the same kind and come later: they are not counted.
+        let ctors = got[i].lines().filter(|l| l.split(' ').nth(1) == Some("ctor") && !l.ends_with(".parts")).count();
         if expected[i].starts_with(&got[i]) && ctors == types[i] {
             continue;
         }

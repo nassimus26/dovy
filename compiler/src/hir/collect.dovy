@@ -1405,7 +1405,7 @@ internal class Collector(internal files: List<Tree>) {
         if kind != AdtKind.Enum {
             let ctor = FuncDef(def.name, FuncKind.Ctor, params, selfOf(id), scope)
             ctor.owner = id
-            addFunc(ctor)
+            def.ctor = addFunc(ctor)
         }
         scope = []
     }
@@ -1800,8 +1800,14 @@ internal class Collector(internal files: List<Tree>) {
             let def = program.adts[p]
             let parts = AdtDef("${def.name}.parts", AdtKind.Value, def.generics, false)
             parts.fields = def.fields
+            let state = program.adts.count
             program.adts.add(parts)
             members.add([:])
+            // The function that runs the class's constructor body for a
+            // subclass and gives its fields.
+            let init = FuncDef(def.name, FuncKind.Ctor, program.funcs[def.ctor].params, selfOf(state), def.generics)
+            init.owner = p
+            addFunc(init)
         }
     }
 

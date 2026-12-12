@@ -54,6 +54,8 @@ pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int
     pub var inherited: Int = 0
     // The traits it implements.
     pub var impls: List<Impl> = []
+    // Its constructor, or -1 (an enum has none).
+    pub var ctor: Int = -1
 }
 
 // A trait implemented by a type: for each member of the trait, the
