@@ -17,6 +17,140 @@ let back = json.decode<Line>(text)              // Ok(Line(productName=pen, unit
 let doc = json.parse(text)                      // a JsonValue, for documents of any shape
 ```
 
+The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
+
+```kotlin dovy
+import json
+import json.{JsonValue}
+
+enum Status {
+    Open
+    Shipped
+}
+
+// One field: written as that field.
+value OrderId(id: Int)
+
+@Naming(Snake)
+value Line(pub productName: String, pub unitPrice: f64, pub qty: i32 = 1)
+
+@Derive(Json)
+value Order(
+    pub id: OrderId,
+    @Name("customer") pub customerId: Int,
+    pub lines: List<Line>,
+    pub status: Status,
+    pub note: String? = null,
+    @Skip pub cachedTotal: Int = 0,
+    pub tags: Map<String, Int> = Map(),
+    secret: String = "",
+) {
+    pub get code: String = secret
+}
+
+@Strict
+@Naming(Kebab)
+class Settings(pub maxSize: Int, pub initial: Char, pub ratio: f64?, pub flags: Set<String>)
+
+fun main() {
+    let order = Order(
+        OrderId(7),
+        42,
+        [Line("pen \"blue\"", 1.5, 2), Line("ink\n", 3.25)],
+        Status.Shipped,
+        tags = ["rush": 1],
+        secret = "s3",
+    )
+    let text = json.encode(order)
+    print(text)
+    let back = json.decode<Order>(text)
+    print(back)
+    print(back.ok()?.code ?? "none")
+    print(json.encode(order.lines[0], pretty = true))
+
+    // Defaults, nulls, and what is missing or wrong, with its path.
+    print(json.decode<Order>("{\"id\": 1, \"customer\": 2, \"lines\": [], \"status\": \"Open\"}"))
+    print(json.decode<Order>("{\"id\": 1, \"lines\": [], \"status\": \"Open\"}"))
+    print(json.decode<Order>("{\"id\": 1, \"customer\": 2, \"lines\": [{\"product_name\": \"x\", \"unit_price\": \"cheap\"}], \"status\": \"Open\"}"))
+    print(json.decode<Order>("{\"id\": 1, \"customer\": 2, \"lines\": [], \"status\": \"Lost\"}"))
+    print(json.decode<Line>("{\"product_name\": \"x\", \"unit_price\": 1, \"qty\": 3000000000}"))
+
+    let settings = Settings(10, 'é', null, Set())
+    print(json.encode(settings))
+    let s = json.decode<Settings>("{\"max-size\": 3, \"initial\": \"z\", \"ratio\": 0.5, \"flags\": [\"a\", \"a\"]}")
+    print("${s.ok()?.maxSize} ${s.ok()?.initial} ${s.ok()?.ratio} ${s.ok()?.flags?.count}")
+    print(json.decode<Settings>("{\"max-size\": 3, \"initial\": \"z\", \"ratio\": null, \"flags\": [], \"extra\": 1}"))
+
+    // Collections and primitives on their own.
+    print(json.decode<List<Int?>>("[1, null, 3]"))
+    print(json.decode<Map<String, List<Bool>>>("{\"a\": [true], \"b\": []}"))
+    print(json.encode([1.0 / 0.0, 0.5, -2.0]))
+    print(json.encode("tab\tquote\" é \u{1F600}"))
+
+    // Documents of any shape.
+    let doc = json.parse("{\"a\": [1, 2.5e1, \"x\\u00e9\\ud83d\\ude00\"], \"b\": {\"c\": null}, \"d\": true}")
+    print(doc)
+    let tree = doc.ok() ?? JsonValue.Null
+    print(tree.get("a")?.at(2))
+    print(tree.get("b")?.get("c")?.isNull)
+    print(tree.get("zz"))
+    print(tree.pretty())
+    print(json.toJson(OrderId(3)))
+    for bad in ["[1, 2,", "{\"a\" 1}", "\"\\q\"", "01", "[1] x", "\"\\ud800\""] {
+        match json.parse(bad) {
+            Ok(v) -> print("parsed $v")
+            Err(e) -> print(e.message)
+        }
+    }
+}
+```
+
+```text
+{"id":7,"customer":42,"lines":[{"product_name":"pen \"blue\"","unit_price":1.5,"qty":2},{"product_name":"ink\n","unit_price":3.25,"qty":1}],"status":"Shipped","note":null,"tags":{"rush":1},"secret":"s3"}
+Ok(Order(id=OrderId(id=7), customerId=42, lines=[Line(productName=pen "blue", unitPrice=1.5, qty=2), Line(productName=ink
+, unitPrice=3.25, qty=1)], status=Shipped, note=null, cachedTotal=0, tags=[rush: 1], secret=s3))
+s3
+{
+  "product_name": "pen \"blue\"",
+  "unit_price": 1.5,
+  "qty": 2
+}
+Ok(Order(id=OrderId(id=1), customerId=2, lines=[], status=Open, note=null, cachedTotal=0, tags=[:], secret=))
+Err($.customer: missing)
+Err($.lines[0].unit_price: expected a number, found a string)
+Err($.status: `Lost` is not a `Status`)
+Err($.qty: 3000000000 is out of range: from -2147483648 to 2147483647)
+{"max-size":10,"initial":"é","ratio":null,"flags":[]}
+3 z 0.5 1
+Err($.extra: `Settings` has no such field)
+Ok([1, null, 3])
+Ok([a: [true], b: []])
+[null,0.5,-2]
+"tab\tquote\" é 😀"
+Ok({"a":[1,25,"xé😀"],"b":{"c":null},"d":true})
+"xé😀"
+true
+null
+{
+  "a": [
+    1,
+    25,
+    "xé😀"
+  ],
+  "b": {
+    "c": null
+  },
+  "d": true
+}
+3
+line 1, column 7: the document ends where a value is expected
+line 1, column 6: expected `:` after the member name
+line 1, column 4: unknown escape in a string
+line 1, column 3: a number does not start with 0
+line 1, column 5: unexpected text after the document
+line 1, column 8: a high surrogate must be followed by a low one
+```
+
 ## Validation
 
 Constraints are annotations on fields: `@Length`, `@Range`, `@NotBlank`, `@Pattern`, `@Email`, `@Url`. `validation.validate(x)` lists every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) checks them as it reads.
@@ -247,6 +381,167 @@ let total = trace.span("checkout") { s ->
 }
 ```
 
+Levels per logger, lazy messages, JSON lines, the three kinds of metric and a trace continued from a `traceparent` header, as one program:
+
+```kotlin dovy
+import log
+import log.{Level, Format, Record, field}
+import metrics
+import trace
+import sync.{CopyOnWriteList}
+
+value Failed(pub why: String) : Error {
+    pub get message: String = why
+}
+
+fun expensive(calls: CopyOnWriteList<String>): String {
+    calls.add("computed")
+    return "expensive"
+}
+
+fun main() {
+    // Logging into a sink, at levels set as `DOVY_LOG` would.
+    let lines = CopyOnWriteList<String>()
+    log.setSink { r -> lines.add(log.formatRecord(r, withTime = false)) }
+    log.configure("warn,orders=debug,orders.db=error")
+    log.info("not shown")
+    log.warn("disk low", [field("free", 12), field("unit", "GB")])
+    let orders = log.logger("orders")
+    orders.debug("order placed", [field("orderId", 42), field("total", 9.5), field("note", "gift wrap")])
+    orders.trace("not shown")
+    let db = orders.child("db")
+    db.warn("not shown")
+    db.error("connection lost")
+    let calls = CopyOnWriteList<String>()
+    log.debug("state: ${expensive(calls)}")
+    print("lazy message computed ${calls.count} times")
+    let tagged = orders.with([field("requestId", "req-7")])
+    tagged.info("handled")
+    print("${log.levelOf("orders.api")} ${log.levelOf("ordersx")} ${log.enabled(Level.Debug, "orders")}")
+    log.setLevel(Level.Trace, "orders")
+    orders.trace("now shown")
+    for l in lines.snapshot() {
+        print(l)
+    }
+    print(log.formatRecord(Record(Level.Info, "api", "say \"hi\"\n", [field("path", "/a b")], 0), Format.Json))
+    print(log.formatRecord(Record(Level.Error, "", "at a fixed time", [], 1765275330123000000)))
+    log.reset()
+    print(log.levelOf())
+
+    // Metrics.
+    let requests = metrics.counter("http_requests_total", "Requests served.", [("method", "GET")])
+    requests.increment()
+    requests.add(2)
+    metrics.counter("http_requests_total", labels = [("method", "POST")]).increment()
+    print(metrics.counter("http_requests_total", labels = [("method", "GET")]).value)
+    let queue = metrics.gauge("queue_depth")
+    queue.set(5.0)
+    queue.decrement()
+    let latency = metrics.histogram("latency_seconds", "Time to answer.", buckets = [0.1, 0.5, 1.0])
+    for v in [0.05, 0.1, 0.3, 0.7, 2.0] {
+        latency.observe(v)
+    }
+    let answer = metrics.timed("work_seconds") { 6 * 7 }
+    let ok: Result<Int, Failed> = metrics.counted("calls") { Ok(1) }
+    let bad: Result<Int, Failed> = metrics.counted("calls") { Err(Failed("no")) }
+    print("$answer ${metrics.histogram("work_seconds").count}")
+    print(metrics.render().replace("work_seconds_sum ", "work_seconds_sum? ").split("\n").filter { not it.startsWith("work_seconds_sum?") }.join("\n"))
+
+    // Spans.
+    let names = CopyOnWriteList<String>()
+    trace.addExporter { r -> names.add(r.name) }
+    let total = trace.span("checkout") { s ->
+        s.set("orderId", 42)
+        let charged = s.span("charge") { c ->
+            c.set("amount", 9.5)
+            10
+        }
+        s.span("email") { e ->
+            e.fail("mailbox full")
+        }
+        charged + 1
+    }
+    print(total)
+    let caught: Result<Unit, Failure> = catchFailure {
+        trace.span<Unit>("crash") { s ->
+            fail("boom")
+        }
+    }
+    let spans = trace.recent()
+    for r in spans {
+        print(r)
+    }
+    print(names.snapshot())
+    let root = spans[2]
+    print("${spans[0].traceId == root.traceId} ${spans[0].parentId == root.spanId} ${root.parentId.isEmpty} ${root.traceId.byteCount} ${root.spanId.byteCount}")
+    print(spans[3].traceId != root.traceId)
+    let header = "00-${root.traceId}-${root.spanId}-01"
+    trace.continued(header, "remote") { s ->
+        print("${s.traceId == root.traceId} ${s.parentId == root.spanId}")
+    }
+    trace.continued("garbage", "fresh") { s ->
+        print(s.traceId != root.traceId)
+    }
+}
+```
+
+```text
+lazy message computed 0 times
+Debug Warn true
+WARN  app: disk low free=12 unit=GB
+DEBUG orders: order placed orderId=42 total=9.5 note="gift wrap"
+ERROR orders.db: connection lost
+INFO  orders: handled requestId=req-7
+TRACE orders: now shown
+{"time":"1970-01-01T00:00:00.000Z","level":"info","logger":"api","message":"say \"hi\"\n","path":"/a b"}
+2025-12-09T10:15:30.123Z ERROR at a fixed time
+Info
+3
+42 1
+# HELP http_requests_total Requests served.
+# TYPE http_requests_total counter
+http_requests_total{method="GET"} 3
+http_requests_total{method="POST"} 1
+# TYPE queue_depth gauge
+queue_depth 4
+# HELP latency_seconds Time to answer.
+# TYPE latency_seconds histogram
+latency_seconds_bucket{le="0.1"} 2
+latency_seconds_bucket{le="0.5"} 3
+latency_seconds_bucket{le="1"} 4
+latency_seconds_bucket{le="+Inf"} 5
+latency_seconds_sum 3.15
+latency_seconds_count 5
+# TYPE work_seconds histogram
+work_seconds_bucket{le="0.005"} 1
+work_seconds_bucket{le="0.01"} 1
+work_seconds_bucket{le="0.025"} 1
+work_seconds_bucket{le="0.05"} 1
+work_seconds_bucket{le="0.1"} 1
+work_seconds_bucket{le="0.25"} 1
+work_seconds_bucket{le="0.5"} 1
+work_seconds_bucket{le="1"} 1
+work_seconds_bucket{le="2.5"} 1
+work_seconds_bucket{le="5"} 1
+work_seconds_bucket{le="10"} 1
+work_seconds_bucket{le="+Inf"} 1
+work_seconds_count 1
+# TYPE calls counter
+calls{outcome="ok"} 1
+calls{outcome="err"} 1
+
+11
+charge ok amount=9.5
+email failed: mailbox full
+checkout ok orderId=42
+crash failed: the body failed
+[charge, email, checkout, crash]
+true true true 32 16
+true
+true true
+true
+```
+
 ## Resilience
 
 The `resilience` package wraps calls that may fail: `retry` with back-off for transient errors, `withTimeout`, a circuit `Breaker` that opens after repeated failures and half-opens after a delay, a `RateLimiter` that refuses or waits, and a `Bulkhead` that limits concurrent calls.
@@ -264,6 +559,163 @@ let limiter = RateLimiter(permits = 100, per = 1min)
 let answer = limiter.call { callPartner() }
 ```
 
+Every policy at work: a transient error retried and a permanent one not, a time limit, a breaker going open, half-open and closed again, a rate limiter refusing and waiting, and a bulkhead running two calls, queueing one and refusing the next:
+
+```kotlin dovy
+import resilience
+import resilience.{ResilienceError, ResilienceErrorKind, Breaker, RateLimiter, Bulkhead}
+
+value Flaky(pub transient: Bool) : Error {
+    pub get message: String = if transient { "flaky" } else { "broken" }
+    override get isTransient: Bool = transient
+}
+
+fun kindOf(r: Result<Int>): String = match r {
+    Ok(v) -> "ok $v"
+    Err(e) -> e.message
+}
+
+fun main() {
+    // Retry: transient errors are retried, others are not.
+    var calls = 0
+    let r1: Result<Int, Flaky> = resilience.retry(times = 4, delay = 1ms) {
+        calls += 1
+        if calls < 3 { Err(Flaky(true)) } else { Ok(calls) }
+    }
+    print("$r1 after $calls calls")
+    calls = 0
+    let r2: Result<Int, Flaky> = resilience.retry(times = 4, delay = 1ms) {
+        calls += 1
+        Err(Flaky(false))
+    }
+    print("$r2 after $calls calls")
+    calls = 0
+    let r3: Result<Int, Flaky> = resilience.retry(times = 3, delay = 1ms) {
+        calls += 1
+        Err(Flaky(true))
+    }
+    print("$r3 after $calls calls")
+    calls = 0
+    let r4: Result<Int, Flaky> = resilience.retry(times = 5, delay = 1ms, retryOn = { e -> not e.isTransient }) {
+        calls += 1
+        if calls < 2 { Err(Flaky(false)) } else { Ok(7) }
+    }
+    print("$r4 after $calls calls")
+    // A trailing lambda after a positional argument, with defaults between.
+    calls = 0
+    let r5: Result<Int, Flaky> = resilience.retry(2) {
+        calls += 1
+        Err(Flaky(true))
+    }
+    print("$r5 after $calls calls")
+    print(resilience.backoffDelay(1, 200ms, 2.0, 1s))
+    print(resilience.backoffDelay(3, 200ms, 2.0, 1s))
+    print(resilience.backoffDelay(10, 200ms, 2.0, 1s))
+
+    // Time limits.
+    print(kindOf(resilience.withTimeout(20ms) {
+        sleep(10s)
+        Ok(1)
+    }))
+    print(kindOf(resilience.withTimeout(5s) { Ok(2) }))
+
+    // A circuit breaker.
+    let breaker = Breaker(failures = 3, reset = 30ms)
+    for i in 0..<3 {
+        let r: Result<Int> = breaker.call { Err(Flaky(true)) }
+    }
+    print(breaker.state)
+    print(kindOf(breaker.call { Ok(1) }))
+    print("rejected ${breaker.rejected}")
+    sleep(40ms)
+    print(breaker.state)
+    print(kindOf(breaker.call { Ok(5) }))
+    print(breaker.state)
+    breaker.trip()
+    print(kindOf(breaker.call { Ok(6) }))
+    breaker.closeCircuit()
+    print(kindOf(breaker.call { Ok(7) }))
+
+    // A rate limiter: a burst of 3 in an hour, then refused.
+    let limiter = RateLimiter(permits = 3, per = 1h)
+    var outcomes: List<String> = []
+    for i in 0..<5 {
+        outcomes.add(kindOf(limiter.call { Ok(i) }))
+    }
+    print(outcomes)
+    print(limiter.available)
+    let waiting = RateLimiter(permits = 2, per = 20ms, wait = true)
+    var got = 0
+    for i in 0..<6 {
+        let r: Result<Int> = waiting.call { Ok(i) }
+        if r.ok() != null {
+            got += 1
+        }
+    }
+    print("waited for $got")
+
+    // A bulkhead: two run, one waits, the rest are refused.
+    let bulkhead = Bulkhead(maxConcurrent = 2, maxWaiting = 1)
+    let gate = Channel<Int>()
+    var tasks: List<Task<String>> = []
+    for i in 0..<2 {
+        tasks.add(async {
+            kindOf(bulkhead.call {
+                gate.receive()
+                Ok(i)
+            })
+        })
+    }
+    while bulkhead.active < 2 {
+        sleep(1ms)
+    }
+    tasks.add(async { kindOf(bulkhead.call { Ok(9) }) })
+    while bulkhead.waiting < 1 {
+        sleep(1ms)
+    }
+    print(kindOf(bulkhead.call { Ok(10) }))
+    gate.send(0)
+    gate.send(0)
+    var results: List<String> = []
+    for t in tasks {
+        results.add(await t)
+    }
+    print(results)
+    print("${bulkhead.active} ${bulkhead.waiting}")
+    print(ResilienceError(ResilienceErrorKind.TimedOut).isTransient)
+}
+```
+
+```text
+Ok(3) after 3 calls
+Err(Flaky(transient=false)) after 1 calls
+Err(Flaky(transient=true)) after 3 calls
+Ok(7) after 2 calls
+Err(Flaky(transient=true)) after 2 calls
+PT0.2S
+PT0.8S
+PT1S
+timed out: after PT0.02S
+ok 2
+Open
+circuit open: after 3 failures
+rejected 1
+HalfOpen
+ok 5
+Closed
+circuit open: after 3 failures
+ok 7
+[ok 0, ok 1, ok 2, rate limited: 3 per PT1H, rate limited: 3 per PT1H]
+0
+waited for 6
+bulkhead full: 2 running
+[ok 0, ok 1, ok 9]
+0 0
+true
+```
+
+Only errors whose `isTransient` is true are retried. Put the breaker outside the retry, so that a retried call counts once, and give a retry a total time limit with `withTimeout` around it.
+
 ## Scheduling
 
 `CronExpression.parse("30 9 * * MON-FRI")` reads cron expressions, including names, steps and `@hourly`, and gives their next times across time-zone changes. A `Scheduler` runs jobs on fibers at a fixed rate, once after a delay, or on a cron expression; failures are counted and logged, and overlapping runs are skipped.
@@ -274,6 +726,135 @@ import schedule.{Scheduler}
 var s = Scheduler()
 s.every(5min, name = "refresh") { refreshRates() }
 s.after(10s, name = "warm-up") { warmCaches() }
+```
+
+Cron expressions with ranges, steps, lists and names, their next times across a daylight-saving change, and jobs run at a fixed rate, once after a delay and on a cron line, with failures counted, an overlapping run skipped and a job stopping the scheduler from inside:
+
+```kotlin dovy
+import schedule.{CronExpression, Scheduler}
+import time.{DateTime, TimeZone, Instant}
+import sync.{Counter, CopyOnWriteList}
+import log
+import log.{Level}
+
+fun nextOf(expression: String, from: String): String {
+    let cron = match CronExpression.parse(expression) {
+        Ok(c) -> c
+        Err(e) -> return e.message
+    }
+    let at = DateTime.parse(from) ?? return "bad date"
+    var out: List<String> = []
+    var t = at
+    for _ in 0..<3 {
+        let n = cron.next(t) ?? break
+        out.add(n.iso())
+        t = n
+    }
+    return "$expression: $out"
+}
+
+fun main() {
+    print(nextOf("*/15 * * * *", "2026-12-09T10:07:00"))
+    print(nextOf("0 3 * * *", "2026-12-09T10:07:00"))
+    print(nextOf("30 9 * * MON-FRI", "2026-12-11T10:00:00"))
+    print(nextOf("0 0 1 JAN,JUL *", "2026-12-09T00:00:00"))
+    print(nextOf("0 12 13 * 5", "2026-12-09T00:00:00"))
+    print(nextOf("@hourly", "2026-12-31T23:30:00"))
+    print(nextOf("0 0 29 2 *", "2026-03-01T00:00:00"))
+    print(nextOf("0 0 30 2 *", "2026-03-01T00:00:00"))
+    print(nextOf("5-10/2 1 * * 7", "2026-12-09T00:00:00"))
+    print(nextOf("61 * * * *", "2026-12-09T00:00:00"))
+    print(nextOf("* * *", "2026-12-09T00:00:00"))
+    print(nextOf("0 0 * FOO *", "2026-12-09T00:00:00"))
+    let c = match CronExpression.parse("0 9 * * 1") {
+        Ok(x) -> x
+        Err(e) -> fail(e.message)
+    }
+    print(c.matches(DateTime.parse("2026-12-14T09:00:00") ?? fail("date")))
+    print(c.matches(DateTime.parse("2026-12-15T09:00:00") ?? fail("date")))
+    // In Paris, 02:30 on 2027-03-28 does not exist: it runs at 03:00 local.
+    let paris = TimeZone("Europe/Paris")
+    let spring = CronExpression.parse("30 2 * * *").ok() ?? fail("cron")
+    let after = Instant.parse("2027-03-27T12:00:00Z") ?? fail("instant")
+    let first = spring.nextInstant(after, paris) ?? fail("none")
+    let second = spring.nextInstant(first, paris) ?? fail("none")
+    print("${first.inZone(paris).iso()} ${second.inZone(paris).iso()}")
+
+    // Jobs on fibers, their failures logged under `schedule`.
+    let logged = CopyOnWriteList<String>()
+    log.setSink { r ->
+        if r.level == Level.Error {
+            logged.add(log.formatRecord(r, withTime = false))
+        }
+    }
+    let ticks = Counter()
+    let once = Counter()
+    let failing = Counter()
+    var s = Scheduler()
+    s.every(5ms, name = "tick", times = 4) {
+        ticks.increment()
+    }
+    s.after(10ms, name = "once") {
+        once.increment()
+    }
+    s.every(5ms, name = "flaky", times = 3) {
+        failing.increment()
+        if failing.sum() % 2 == 1 {
+            fail("odd run")
+        }
+    }
+    s.every(3ms, name = "slow", initialDelay = 1ms, times = 2) {
+        sleep(10ms)
+    }
+    let reports = s.run()
+    for r in reports {
+        let overlapped = if r.name == "slow" { ", overlapping runs skipped: ${r.skipped > 0}" } else { "" }
+        print("${r.name}: ${r.runs} runs, ${r.failures} failures, last error: ${r.lastError}$overlapped")
+    }
+    print("${ticks.sum()} ${once.sum()} ${failing.sum()}")
+    print(logged.snapshot())
+
+    // Stopping from a job.
+    var t = Scheduler()
+    let control = t.control
+    let seen = Counter()
+    t.every(2ms, name = "forever") {
+        seen.increment()
+        if seen.sum() == 5 {
+            control.stop()
+        }
+    }
+    t.cron("0 0 1 1 *", zone = "Europe/Paris", name = "new year") {
+        print("happy new year")
+    }
+    let stopped = t.run()
+    print("${stopped[0].runs} ${stopped[1].runs} ${control.isStopped}")
+}
+```
+
+```text
+*/15 * * * *: [2026-12-09T10:15:00, 2026-12-09T10:30:00, 2026-12-09T10:45:00]
+0 3 * * *: [2026-12-10T03:00:00, 2026-12-11T03:00:00, 2026-12-12T03:00:00]
+30 9 * * MON-FRI: [2026-12-14T09:30:00, 2026-12-15T09:30:00, 2026-12-16T09:30:00]
+0 0 1 JAN,JUL *: [2027-01-01T00:00:00, 2027-07-01T00:00:00, 2028-01-01T00:00:00]
+0 12 13 * 5: [2026-12-11T12:00:00, 2026-12-13T12:00:00, 2026-12-18T12:00:00]
+@hourly: [2027-01-01T00:00:00, 2027-01-01T01:00:00, 2027-01-01T02:00:00]
+0 0 29 2 *: [2028-02-29T00:00:00, 2032-02-29T00:00:00, 2036-02-29T00:00:00]
+0 0 30 2 *: []
+5-10/2 1 * * 7: [2026-12-13T01:05:00, 2026-12-13T01:07:00, 2026-12-13T01:09:00]
+bad cron expression `61 * * * *`: `61` is outside 0-59 in the minute field
+bad cron expression `* * *`: it needs five fields, minute hour day month weekday, not 3
+bad cron expression `0 0 * FOO *`: `FOO` is not a value of the month field
+true
+false
+2027-03-28T03:30:00+02:00[Europe/Paris] 2027-03-29T02:30:00+02:00[Europe/Paris]
+tick: 4 runs, 0 failures, last error: 
+once: 1 runs, 0 failures, last error: 
+flaky: 3 runs, 2 failures, last error: odd run
+slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
+4 1 3
+[ERROR schedule: job failed job=flaky error="odd run", ERROR schedule: job failed job=flaky error="odd run"]
+5 0 true
 ```
 
 ## Events
@@ -290,6 +871,86 @@ placed.subscribe { e -> sendConfirmation(e.orderId) }
 placed.publish(OrderPlaced(1, 30))
 ```
 
+Handlers run on fibers of the task scope around `publish`, so a scope that joins waits for them. The program below cancels a subscription, keeps going past a failing handler, and publishes from eight fibers at once:
+
+```kotlin dovy
+import events.{Topic}
+import sync.{Counter, CopyOnWriteList}
+
+value OrderPlaced(pub orderId: Int, pub total: Int)
+
+// `publish` returns at once; the handlers run in the scope around it.
+fun delivered(body: () -> Unit) {
+    let scope = TaskScope()
+    scope.within(body)
+    scope.join()
+}
+
+fun main() {
+    let placed = Topic<OrderPlaced>()
+    let mails = CopyOnWriteList<String>()
+    let revenue = Counter()
+    placed.subscribe { e -> mails.add("confirm ${e.orderId}") }
+    let audit = placed.subscribe { e -> revenue.add(e.total) }
+    print(placed.subscribers)
+    delivered { placed.publish(OrderPlaced(1, 30)) }
+    print(placed.failed)
+    print(placed.publishAndWait(OrderPlaced(2, 12)).ok() != null)
+    print("${mails.snapshot().contains("confirm 1")} ${mails.snapshot().contains("confirm 2")} ${revenue.sum()}")
+    print(audit.cancel())
+    print(audit.cancel())
+    delivered { placed.publish(OrderPlaced(3, 100)) }
+    print("${mails.count} ${revenue.sum()} ${placed.delivered}")
+
+    // A failing handler does not stop the others.
+    placed.subscribe { e ->
+        if e.total > 50 {
+            fail("too big: ${e.total}")
+        }
+    }
+    delivered { placed.publish(OrderPlaced(4, 60)) }
+    print(placed.failed)
+    match placed.publishAndWait(OrderPlaced(5, 70)) {
+        Ok(_) -> print("no failure")
+        Err(f) -> print("failed: ${f.message}")
+    }
+    print("${mails.count} ${placed.failed}")
+
+    // Publishing from many fibers at once.
+    let count = Counter()
+    let ticks = Topic<Int>()
+    ticks.subscribe { n -> count.add(n) }
+    delivered {
+        var tasks: List<Task<Unit>> = []
+        for w in 0..<8 {
+            tasks.add(async {
+                for i in 0..<10 {
+                    ticks.publish(1)
+                }
+            })
+        }
+        for t in tasks {
+            await t
+        }
+    }
+    print(count.sum())
+}
+```
+
+```text
+2
+0
+true
+true true 42
+true
+false
+3 42 5
+1
+failed: too big: 70
+5 2
+80
+```
+
 ## Caches
 
 `Cache<K, V>(size = …)` evicts the least recently used entries past a size and can expire them after a time to live. `getOrLoad` loads each missing key once, even when many fibers ask at the same time, `getOrTry` keeps only successful loads, and `cache.memoize` caches a function.
@@ -303,9 +964,249 @@ let v = squares.getOrLoad(12) { 12 * 12 }
 let slowSquare = cache.memoize(size = 10) { n: Int -> n * n }
 ```
 
+Eviction by size, expiry after a time to live, loads kept only when they succeed, statistics, one load for eight fibers asking for the same keys, and a memoized function:
+
+```kotlin dovy
+import cache
+import cache.{Cache}
+import sync.{Counter}
+
+value Failed(pub why: String) : Error {
+    pub get message: String = why
+}
+
+fun main() {
+    let c = Cache<String, Int>(size = 3)
+    c["a"] = 1
+    c["b"] = 2
+    c["c"] = 3
+    print(c.get("a"))
+    c["d"] = 4
+    print("${c.keys} ${c.get("b")} ${c.count}")
+    print(c.stats())
+    print(c.invalidate("a"))
+    print(c.invalidate("a"))
+    print(c.keys)
+
+    let loads = Counter()
+    let squares = Cache<Int, Int>()
+    var total = 0
+    for i in [3, 4, 3, 3, 4, 5] {
+        total += squares.getOrLoad(i) {
+            loads.increment()
+            i * i
+        }
+    }
+    print("$total ${loads.sum()} ${squares.stats().hits} ${squares.stats().hitRate}")
+
+    // Only `Ok` results are kept.
+    var attempts = 0
+    let texts = Cache<String, String>()
+    for _ in 0..<3 {
+        let r = texts.getOrTry("k") {
+            attempts += 1
+            let out: Result<String, Failed> = if attempts < 2 { Err(Failed("down")) } else { Ok("up $attempts") }
+            out
+        }
+        print(r)
+    }
+    print(attempts)
+
+    // Expiry.
+    let short = Cache<String, Int>(ttl = 30ms)
+    short["x"] = 1
+    short.put("forever", 2, ttl = 1h)
+    print("${short.get("x")} ${short.get("forever")}")
+    sleep(40ms)
+    print("${short.get("x")} ${short.get("forever")} ${short.stats().expirations}")
+    short["y"] = 3
+    sleep(40ms)
+    print("${short.purgeExpired()} ${short.count}")
+
+    // Shared between fibers.
+    let shared = Cache<Int, Int>(size = 100)
+    let computed = Counter()
+    var tasks: List<Task<Int>> = []
+    for w in 0..<8 {
+        tasks.add(async {
+            var sum = 0
+            for i in 0..<50 {
+                sum += shared.getOrLoad(i) {
+                    computed.increment()
+                    i * 2
+                }
+            }
+            sum
+        })
+    }
+    var sums: List<Int> = []
+    for t in tasks {
+        sums.add(await t)
+    }
+    print("$sums ${shared.count} ${computed.sum()}")
+
+    let slowSquare = cache.memoize(size = 10) { n: Int -> n * n }
+    print("${slowSquare(7)} ${slowSquare(7)}")
+}
+```
+
+```text
+1
+[c, a, d] null 3
+CacheStats(hits=1, misses=1, evictions=1, expirations=0, size=3)
+true
+false
+[c, d]
+84 3 3 0.5
+Err(Failed(why=down))
+Ok(up 2)
+Ok(up 2)
+2
+1 2
+null 2 1
+1 1
+[2450, 2450, 2450, 2450, 2450, 2450, 2450, 2450] 50 50
+49 49
+```
+
 ## Time
 
 The `time` package has instants, durations, dates and date-times, time zones from the embedded tz database, and formatting in several locales. Durations have literals: `30ms`, `5s`, `10min`, `2h`.
+
+Time zones come from the embedded database, so a program gives the same answer on every machine. Zoned dates and times, a daylight-saving gap and overlap resolved with `ambiguous`, and exact against calendar arithmetic:
+
+```kotlin dovy
+import time.{Instant, Date, Time, DateTime, Period, TimeZone, ZonedDateTime, Ambiguous}
+
+fun main() {
+    let paris = TimeZone("Europe/Paris")
+    let summer = Instant.parse("2026-07-01T12:00:00Z") ?? return
+    let winter = Instant.parse("2026-01-15T12:00:00Z") ?? return
+    print("${paris.offsetAt(summer)} ${paris.abbreviationAt(summer)} ${paris.isDaylightSaving(summer)}")
+    print("${paris.offsetAt(winter)} ${paris.abbreviationAt(winter)} ${paris.isDaylightSaving(winter)}")
+    print(summer.inZone(paris))
+    print(summer.atZone("America/New_York"))
+    print(summer.atZone("Asia/Kolkata"))
+    print(summer.atZone("Asia/Kathmandu"))
+    print(summer.atZone("Australia/Lord_Howe"))
+    // Southern hemisphere, and years past the last listed change.
+    print(Instant.parse("2050-01-15T00:00:00Z")?.atZone("Australia/Sydney"))
+    print(Instant.parse("2099-07-15T00:00:00Z")?.atZone("America/Santiago"))
+    // History: before standard time, and a zone that changed its offset.
+    print(Instant.parse("1890-01-01T00:00:00Z")?.atZone("Europe/Paris"))
+    print(Instant.parse("1995-06-01T00:00:00Z")?.atZone("Pacific/Kiritimati"))
+    print(Instant.parse("1994-12-30T00:00:00Z")?.atZone("Pacific/Kiritimati"))
+
+    // A gap: 02:30 does not exist in Paris on 29 March 2026.
+    let gap = DateTime(Date(2026, 3, 29), Time(2, 30))
+    print(gap.atZone("Europe/Paris"))
+    print(gap.atZone("Europe/Paris", ambiguous = Ambiguous.Later))
+    // An overlap: 02:30 happens twice on 25 October 2026.
+    let overlap = DateTime(Date(2026, 10, 25), Time(2, 30))
+    print(overlap.atZone("Europe/Paris"))
+    print(overlap.atZone("Europe/Paris", ambiguous = Ambiguous.Later))
+    print(overlap.atZone("Europe/Paris").toInstant() < overlap.atZone("Europe/Paris", ambiguous = Ambiguous.Later).toInstant())
+
+    // Exact time and calendar time differ across a change.
+    let evening = DateTime(Date(2026, 3, 28), Time(20, 0)).atZone("Europe/Paris")
+    print(evening + 24h)
+    print(evening.plus(Period(days = 1)))
+    print((evening.plus(Period(days = 1)) - evening).hours)
+    print(evening.withZone("Asia/Tokyo"))
+    print(evening.withZone("Asia/Tokyo") == evening)
+    print(evening.withZone("Asia/Tokyo").compare(evening))
+
+    // Transitions.
+    print(paris.nextTransition(summer))
+    print(paris.nextTransition(Instant.parse("2080-12-01T00:00:00Z") ?? return))
+    print(TimeZone("Asia/Tokyo").nextTransition(summer))
+    print("${TimeZone("Asia/Tokyo").isFixed} ${TimeZone("+05:30").isFixed} ${paris.isFixed}")
+
+    // Fixed offsets and UTC.
+    print(summer.atZone("+05:30"))
+    print(summer.atZone("-03"))
+    print(summer.atZone("UTC"))
+    print(summer.inZone(TimeZone.ofOffset(-(9h + 30min))))
+    print(TimeZone.utc().offsetAt(summer))
+
+    // Names that are not zones.
+    print(TimeZone.of("Mars/Olympus_Mons"))
+    print(TimeZone.of("Europe/Paris")?.id)
+    print(TimeZone.of("+19:00"))
+    print(TimeZone.problem("europe/paris"))
+    print(TimeZone.problem("Asia/Tokio"))
+    print(TimeZone.ids().contains("America/Argentina/Buenos_Aires"))
+
+    // ISO 8601 text with the zone's name.
+    print(ZonedDateTime.parse("2026-12-09T10:15:30+01:00[Europe/Paris]"))
+    print(ZonedDateTime.parse("2026-12-09T10:15:30+02:00[Europe/Paris]"))
+    print(ZonedDateTime.parse("2026-12-09T10:15:30[America/Chicago]"))
+    print(ZonedDateTime.parse("2026-12-09T09:15:30Z"))
+    print(ZonedDateTime.parse("2026-12-09T10:15:30.5-04:00"))
+    print(ZonedDateTime.parse("2026-12-09T10:15:30"))
+    let z = ZonedDateTime.parse("2026-07-04T09:00:00-04:00[America/New_York]") ?? return
+    print("${z.date} ${z.time} ${z.offset} ${z.abbreviation} ${z.isDaylightSaving} ${z.toInstant()}")
+}
+```
+
+```text
+PT2H CEST true
+PT1H CET false
+2026-07-01T14:00:00+02:00[Europe/Paris]
+2026-07-01T08:00:00-04:00[America/New_York]
+2026-07-01T17:30:00+05:30[Asia/Kolkata]
+2026-07-01T17:45:00+05:45[Asia/Kathmandu]
+2026-07-01T22:30:00+10:30[Australia/Lord_Howe]
+2050-01-15T11:00:00+11:00[Australia/Sydney]
+2099-07-14T20:00:00-04:00[America/Santiago]
+1890-01-01T00:09:21+00:09:21[Europe/Paris]
+1995-06-01T14:00:00+14:00[Pacific/Kiritimati]
+1994-12-29T14:00:00-10:00[Pacific/Kiritimati]
+2026-03-29T03:30:00+02:00[Europe/Paris]
+2026-03-29T01:30:00+01:00[Europe/Paris]
+2026-10-25T02:30:00+02:00[Europe/Paris]
+2026-10-25T02:30:00+01:00[Europe/Paris]
+true
+2026-03-29T21:00:00+02:00[Europe/Paris]
+2026-03-29T20:00:00+02:00[Europe/Paris]
+23
+2026-03-29T04:00:00+09:00[Asia/Tokyo]
+false
+0
+2026-10-25T01:00:00Z
+2081-03-30T01:00:00Z
+null
+false true false
+2026-07-01T17:30:00+05:30
+2026-07-01T09:00:00-03:00
+2026-07-01T12:00:00Z
+2026-07-01T02:30:00-09:30
+PT0S
+null
+Europe/Paris
+null
+"europe/paris" is not in the IANA database 2026f; did you mean "Europe/Paris"?
+"Asia/Tokio" is not in the IANA database 2026f; did you mean "Asia/Tokyo"?
+true
+2026-12-09T10:15:30+01:00[Europe/Paris]
+null
+2026-12-09T10:15:30-06:00[America/Chicago]
+2026-12-09T09:15:30Z
+2026-12-09T10:15:30.5-04:00
+null
+2026-07-04 09:00:00 -PT4H EDT true 2026-07-04T13:00:00Z
+```
+
+## Pitfalls
+
+- **Encoding a type is compiled, not reflected.** A field added to a type is encoded at once; a field renamed changes the JSON unless it keeps its old name with `@Name`. Keep `@Strict` for inputs you control, since it refuses fields that newer clients may send.
+- **Validation runs on decoding, not on construction.** A value built in code with `Order(qty = -1)` is not checked until you call `validation.validate` or it goes through a decoder.
+- **Retry only what can succeed later.** A retry around a call that is not idempotent (a payment, an email) can do it twice; give such calls an idempotency key, or retry only the read that checks whether it happened.
+- **A breaker per dependency, not per call site.** Two breakers on the same service each need their own failures before opening.
+- **Event handlers run later.** `publish` returns before the handlers run; use `publishAndWait` when the next step needs their effects.
+- **Scheduled jobs skip, they do not queue.** A run that is still going when the next is due makes the scheduler skip that run and count it; a job that must never be skipped needs a queue (see [producer and consumer](21-producer-consumer.md)).
+- **Caches hold values, not a snapshot.** A cached mutable object is shared by every reader; cache values or copies.
+- **Keep times as instants, show them in zones.** Store and compare `Instant`s; convert to a `ZonedDateTime` only to show a time or to do calendar arithmetic, since a local time can fall in a gap or an overlap.
 
 ---
 
