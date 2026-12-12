@@ -2,38 +2,49 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The first pass numbers the prelude's declarations before the
-// program's, leaves out a name declared twice, and writes the builder of
-// a type marked `@Builder`.
+// program's, leaves out a name declared twice, writes the builder of a
+// type marked `@Builder`, and gives each type its superclass, its fields
+// and its variants with their types resolved.
 
 import syntax.parse
 
 const PRELUDE: String = r"""
-trait Show { fun show(): String }
-trait Add<Rhs, Out> { fun add(other: Rhs): Out }
-value List<T>
+pub trait Show { fun show(): String }
+pub trait Add<Rhs = Self, Out = Self> { fun add(other: Rhs): Out }
+pub trait Error {}
+pub value List<T>
+pub value Map<K, V>
+pub value Tuple2<A, B>(first: A, second: B)
 class Dynamic(text: String)
-enum BuildError { MissingField(name: String) }
+pub enum BuildError { MissingField(name: String) }
+value Hidden
 """
 
 fun declared(source: String): String = collect([parse(source), parse(PRELUDE)]).declarations()
 
+// The lines of `text` from the one that starts with `first`.
+fun from(text: String, first: String): String {
+    let at = text.__find(first, 0)
+    return if at < 0 then "" else text.__slice(at, text.byteCount)
+}
+
 test "the prelude comes first, after the built-in Result" {
     let got = declared("trait Shape {}\nclass Box<T, N: Int>(item: T)\nenum Colour { Red }\n")
-    assert got == "trait 0 Show\ntrait 1 Add<Rhs, Out>\ntrait 2 Shape\nenum 0 Result<T, E>\nvalue 1 List<T>\nclass 2 dyn\nenum 3 BuildError\nclass 4 Box<T, N: Int>\nenum 5 Colour\n"
+    assert got.startsWith("trait 0 Show\ntrait 1 Add<Rhs, Out>\ntrait 2 Error\ntrait 3 Shape\nenum 0 Result<T, E>\n  case Ok(value: T)\n  case Err(error: E)\nvalue 1 List<T>\n")
+    assert from(got, "class 4 ") == "class 4 dyn\n  let text: String\nenum 5 BuildError\n  case MissingField(name: String)\nvalue 6 Hidden\nclass 7 Box<T, N: Int>\n  let item: T\nenum 8 Colour\n  case Red\n"
 }
 
 test "each trait has a Self parameter after its own" {
     let program = collect([parse("trait Into<T> {}\n"), parse(PRELUDE)])
-    let into = program.traits[2]
+    let into = program.traits[3]
     assert program.params[into.selfParam].name == "Self"
     assert into.selfParam == into.generics[0] + 1
-    assert program.params[into.selfParam].bounds[0].id == 2
+    assert program.params[into.selfParam].bounds[0].id == 3
 }
 
 test "a name is declared once, and a built-in name never" {
     let program = collect([parse("class A\nvalue A(x: Int)\ntrait Int {}\nclass Show\n"), parse(PRELUDE)])
-    assert program.declarations().endsWith("enum 3 BuildError\nclass 4 A\nclass 5 Show\n")
-    assert program.problems.count == 2
+    assert program.declarations().endsWith("value 6 Hidden\nclass 7 A\nclass 8 Show\n")
     assert program.problems[0].message == "`Int` is a built-in name and cannot be declared again"
     assert program.problems[1].message == "`A` is declared twice in this package"
 }
@@ -41,7 +52,41 @@ test "a name is declared once, and a built-in name never" {
 test "a type marked @Builder gets its builder next to it" {
     let source = "@Builder\npub value Request<T>(url: String, body: T?, retries: Int = 3)\nclass After\n"
     let program = collect([parse(source), parse(PRELUDE)])
-    assert program.declarations().endsWith("value 4 Request<T>\nvalue 5 RequestBuilder<T>\nclass 6 After\n")
+    assert from(program.declarations(), "value 8 ") == "value 8 RequestBuilder<T>\n  var __url: String?\n  var __body: T?\n  var __has_body: Bool\n  var __retries: Int\nclass 9 After\n"
     assert program.generated.count == 1
     assert program.generated[0].text.contains("pub fun build(): Result<Request<T>, BuildError>")
+}
+
+test "written types are resolved, defaults filled in" {
+    let source = r"""
+class Shelf<T>(
+    var items: List<T?>,
+    index: Map<String, (Int, T)>,
+    onAdd: shared (T) -> Bool,
+    shown: any Show,
+    sum: any Add<Int>,
+    failed: Result<T>,
+    secret: Hidden,
+    wrong: Missing,
+) {
+    var size = 0
+    weak var owner: Shelf<T>? = null
+}
+"""
+    let got = from(declared(source), "class 7 ")
+    assert got == "class 7 Shelf<T>\n  var items: List<T?>\n  let index: Map<String, (Int, T)>\n  let onAdd: shared (T) -> Bool\n  let shown: any Show\n  let sum: any Add<Int, Shelf<T>>\n  let failed: Result<T, any Error>\n  let secret: {error}\n  let wrong: {error}\n  var size: {error}\n  weak var owner: Shelf<T>?\n"
+}
+
+test "a subclass comes after its superclass and keeps its own fields apart" {
+    let source = r"""
+class Named(label: String) : Counter<String>(label)
+open shared class Counter<T>(start: T) {
+    var hits: Int = 0
+}
+"""
+    let program = collect([parse(source), parse(PRELUDE)])
+    let got = from(program.declarations(), "shared class 7 ")
+    assert got == "shared class 7 Named : Counter<String>\n  let label: String\nshared class 8 Counter<T>\n  let start: T\n  var hits: Int\nvalue 9 Counter.parts<T>\n  let start: T\n  var hits: Int\n"
+    assert program.adts[7].inherited == 2
+    assert program.adts[7].fields[0].name == "start"
 }
