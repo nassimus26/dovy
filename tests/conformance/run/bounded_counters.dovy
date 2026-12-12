@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A count that starts at a literal and grows by one at most once a turn
+// of a loop over a range or a list cannot pass `Int.max`, and is written
+// without its overflow check (27.4). Counts that could pass it keep the
+// check: each case below that is not such a count must still fail.
+
+fun why<T>(body: () -> T): String {
+    match catchFailure(body) {
+        Ok(v) -> return "no failure: $v"
+        Err(f) -> return f.message
+    }
+}
+
+fun largest(): Int = 9223372036854775807
+
+fun bump(x: inout Int) {
+    x = largest()
+}
+
+fun main() {
+    // Counted in an `if`, over a range and over a list.
+    var inside = 0
+    var under = 0
+    var x = 1
+    for _ in 0..<1000 {
+        x = x * 48271 % 2147483647
+        if x % 3 == 0 {
+            inside += 1
+        }
+        if x % 5 < 2 {
+            under += 1
+        }
+    }
+    print("$inside $under")
+    var evens = 0
+    for v in [1, 2, 3, 4, 6, 8] {
+        if v % 2 == 0 {
+            evens += 1
+        }
+    }
+    print(evens)
+    // A start the range does not cover: checked.
+    print(why {
+        var n = 9223372036854775806
+        for _ in 0..<5 {
+            n += 1
+        }
+        n
+    })
+    // Changed elsewhere too: checked.
+    print(why {
+        var n = 0
+        for i in 0..<3 {
+            if i == 1 {
+                n = largest()
+            }
+            n += 1
+        }
+        n
+    })
+    // Passed as `inout`: checked.
+    print(why {
+        var n = 0
+        for _ in 0..<3 {
+            bump(&n)
+            n += 1
+        }
+        n
+    })
+    // Counted twice a turn: checked, and counts as written.
+    var twice = 0
+    for _ in 0..<10 {
+        twice += 1
+        twice += 1
+    }
+    print(twice)
+    // Declared outside a loop around the counting loop: checked, and
+    // counts across all its turns.
+    var all = 0
+    for _ in 0..<4 {
+        for _ in 0..<5 {
+            all += 1
+        }
+    }
+    print(all)
+}

@@ -187,6 +187,50 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
         return Ok(PerDevice(mesh, to))
     }
 
+    /// Every element replaced by `x`, sharded the same way.
+    pub fun filled(x: f32): Result<ShardedTensor, MeshError> = unary("fill", encodeArg(x))
+
+    /// Zeros sharded the same way: the adjoint a compiled derivative
+    /// starts from (27.8).
+    pub fun zerosLike(): Result<ShardedTensor, MeshError> = filled(f32(0))
+
+    /// One where an element is positive, zero elsewhere: the slope of
+    /// `relu`.
+    pub fun step(): Result<ShardedTensor, MeshError> = unary("step", Bytes.empty())
+
+    /// `1 - x * x` for each element: the slope of `tanh` from its result.
+    pub fun tanhSlope(): Result<ShardedTensor, MeshError> = unary("slope", Bytes.empty())
+
+    /// The sum over the devices of each shard transposed times the shard
+    /// of `other` (row shards of the same sizes): `xᵀ @ other` of the
+    /// whole tensors, each product computed where the shards are and the
+    /// products added here in device order. The gradient of `matmul`'s
+    /// right side.
+    pub fun transposeTimes(other: ShardedTensor): Result<Tensor<f32>, MeshError> {
+        if axis != 0 or other.axis != 0 or sizes != other.sizes or shape.count != 2 or other.shape.count != 2 {
+            return Err(MeshError(MeshErrorKind.Shape, "transposeTimes of $shape and ${other.shape} sharded differently"))
+        }
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("tmatmul"), encodeArg(slot(key, i)), encodeArg(slot(other.key, i))])
+        }
+        let got = meshAll(mesh, args)?
+        var total = unpiece(decodePiece(got[0])?)
+        for k in 1..<got.count {
+            total = total + unpiece(decodePiece(got[k])?)
+        }
+        return Ok(total)
+    }
+
+    /// `t`, of this tensor's shape, sharded along the same axis on the
+    /// same mesh: the gradient of `gather`.
+    pub fun reshard(t: Tensor<f32>): Result<ShardedTensor, MeshError> {
+        if t.shape != shape {
+            return Err(MeshError(MeshErrorKind.Shape, "reshard of ${t.shape} like $shape"))
+        }
+        return mesh.shard(t, axis)
+    }
+
     /// Frees the shards.
     pub fun free() {
         _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
@@ -206,12 +250,7 @@ pub class ShardedTensor(internal mesh: Mesh, internal key: String, pub shape: Li
     }
 
     internal fun unary(op: String, extra: Bytes): Result<ShardedTensor, MeshError> {
-        let to = mesh.fresh(op)
-        var args: List<List<Bytes>> = []
-        for i in 0..<mesh.count {
-            args.add([encodeArg("unary"), encodeArg(op), encodeArg(slot(key, i)), extra, encodeArg(slot(to, i))])
-        }
-        meshAll(mesh, args)?
+        let to = unaryAll(mesh, key, op, extra)?
         return Ok(ShardedTensor(mesh, to, shape, axis, sizes))
     }
 }
@@ -276,10 +315,106 @@ pub class PerDevice(internal mesh: Mesh, internal key: String) {
         return Ok(PerDevice(mesh, to))
     }
 
+    /// Each device's tensor plus `other`'s on the same device, there.
+    pub fun add(other: PerDevice): Result<PerDevice, MeshError> {
+        let to = mesh.fresh("add")
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            args.add([encodeArg("binary"), encodeArg("add"), encodeArg(slot(key, i)), encodeArg(slot(other.key, i)), encodeArg(slot(to, i))])
+        }
+        meshAll(mesh, args)?
+        return Ok(PerDevice(mesh, to))
+    }
+
+    /// Zeros of each device's shape, on each device: the adjoint a
+    /// compiled derivative starts from (27.8).
+    pub fun zerosLike(): Result<PerDevice, MeshError> {
+        let to = unaryAll(mesh, key, "fill", encodeArg(f32(0)))?
+        return Ok(PerDevice(mesh, to))
+    }
+
+    /// The sum of the devices' tensors on device `to`, zeros on the
+    /// others, each device fetching from the others' nodes: the gradient
+    /// of `broadcast(to)`.
+    pub fun reducedTo(to: Int = 0): Result<PerDevice, MeshError> {
+        if to < 0 or to >= mesh.count {
+            return Err(MeshError(MeshErrorKind.Shape, "device $to of ${mesh.count}"))
+        }
+        let first = meshAll(mesh, [[encodeArg("shape"), encodeArg(slot(key, 0))]])?
+        let shape = decodeMesh<List<Int>>(first[0])?
+        let rows = if shape.count == 0 { 1 } else { shape[0] }
+        let out = mesh.fresh("reduced")
+        let from = slotsAt(mesh, key)
+        var args: List<List<Bytes>> = []
+        for i in 0..<mesh.count {
+            if i == to {
+                args.add([encodeArg("reduce"), encodeArg(from), encodeArg(0), encodeArg(0), encodeArg(rows), encodeArg(slot(out, i))])
+            } else {
+                args.add([encodeArg("unary"), encodeArg("fill"), encodeArg(slot(key, i)), encodeArg(f32(0)), encodeArg(slot(out, i))])
+            }
+        }
+        meshAll(mesh, args)?
+        return Ok(PerDevice(mesh, out))
+    }
+
+    /// The sum of the devices' tensors, fetched here and added in device
+    /// order: the gradient of `mesh.replicate(t)`.
+    pub fun summed(): Result<Tensor<f32>, MeshError> {
+        let all = tensors()?
+        var total = all[0]
+        for k in 1..<all.count {
+            total = total + all[k]
+        }
+        return Ok(total)
+    }
+
     /// Frees the tensors.
     pub fun free() {
         _ = meshAll(mesh, eachSlot(mesh, key) { s -> [encodeArg("drop"), encodeArg(s)] })
     }
+}
+
+// The value of a mesh operation, or a failure with its error: the form
+// `@Differentiable` functions write mesh operations in (27.8), since a
+// derivative has no `Result` to give.
+extend Result<ShardedTensor, MeshError> {
+    pub fun must(): ShardedTensor = match self {
+        Ok(v) -> v
+        Err(e) -> fail(e.message)
+    }
+}
+
+extend Result<PerDevice, MeshError> {
+    pub fun must(): PerDevice = match self {
+        Ok(v) -> v
+        Err(e) -> fail(e.message)
+    }
+}
+
+extend Result<Tensor<f32>, MeshError> {
+    pub fun must(): Tensor<f32> = match self {
+        Ok(v) -> v
+        Err(e) -> fail(e.message)
+    }
+}
+
+extend Result<f32, MeshError> {
+    pub fun must(): f32 = match self {
+        Ok(v) -> v
+        Err(e) -> fail(e.message)
+    }
+}
+
+// `op` applied on its node to each device's tensor under `key`, kept
+// under a fresh key, which is returned.
+fun unaryAll(mesh: Mesh, key: String, op: String, extra: Bytes): Result<String, MeshError> {
+    let to = mesh.fresh(op)
+    var args: List<List<Bytes>> = []
+    for i in 0..<mesh.count {
+        args.add([encodeArg("unary"), encodeArg(op), encodeArg(slot(key, i)), extra, encodeArg(slot(to, i))])
+    }
+    meshAll(mesh, args)?
+    return Ok(to)
 }
 
 // Where a device's tensor is: its node and its key there.
@@ -478,7 +613,10 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         let t = unpiece(local(me, decodeArg<String>(args[2])?)?)
         let out = match what {
             "scale" -> t * decodeArg<f32>(args[3])?
+            "fill" -> t.zerosLike() + decodeArg<f32>(args[3])?
             "relu" -> t.relu()
+            "step" -> t.step()
+            "slope" -> t.zerosLike() + f32(1) - t * t
             "exp" -> t.exp()
             else -> t.tanh()
         }
@@ -497,6 +635,11 @@ internal fun runMesh(args: List<Bytes>): Result<Bytes, String> {
         let b = unpiece(decodeArg<Piece>(args[2])?)
         keep(me, decodeArg<String>(args[3])?, pieceOf(a.matmul(b)))
         return Ok(Bytes.empty())
+    }
+    if op == "tmatmul" {
+        let a = unpiece(local(me, decodeArg<String>(args[1])?)?)
+        let b = unpiece(local(me, decodeArg<String>(args[2])?)?)
+        return Ok(encodeArg(pieceOf(a.t.matmul(b))))
     }
     if op == "gather" {
         let from = decodeArg<List<SlotAt>>(args[1])?

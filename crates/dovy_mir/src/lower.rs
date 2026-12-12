@@ -15,6 +15,7 @@ mod affine;
 mod array;
 mod close;
 mod closure;
+mod counter;
 mod eq;
 mod foreign;
 mod fuse;
@@ -1384,6 +1385,8 @@ struct FnLower<'l, 'a> {
     /// Set while the copy of a loop whose integers were shown to stay
     /// small is written: its `Int` operations are not checked.
     wrap: bool,
+    /// Locals whose `+= 1` cannot overflow ([`counter`]).
+    counters: HashSet<hir::LocalId>,
     /// This function is the version of a method returning `self` that
     /// is called where the result is dropped (see [`Shim::quiet`]).
     quiet: bool,
@@ -1537,6 +1540,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             in_place: Vec::new(),
             proven: Vec::new(),
             wrap: false,
+            counters: HashSet::new(),
             quiet: false,
             dropped: None,
             growing: None,
@@ -1647,6 +1651,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             f.poll();
             f.start_ownership();
             f.count_lists();
+            f.counters = f.bounded_counters();
             f.close_once();
             let v = f.expr(root);
             // The implicit return stops at the end of the body.
@@ -4063,7 +4068,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 let v = self.expr(*value);
                 let site = self.site(*value);
                 self.grow = *op == hir::BinOp::Add && self.grows(*target);
+                let counted = matches!(self.body.expr(*target).kind, ExprKind::Local(l) if self.counters.contains(&l));
+                let wrap = self.wrap;
+                self.wrap |= counted;
                 let r = self.binary(site, *op, self.ty(*target), current, v);
+                self.wrap = wrap;
                 self.grow = false;
                 self.replace(p, r, self.ty(*target));
             }

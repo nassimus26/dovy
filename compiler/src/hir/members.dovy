@@ -20,7 +20,7 @@ value Shown(id: Int, file: Int)
 const INT_MAX: Int = 9223372036854775807
 
 // The first token under `node`.
-fun firstToken(tree: Tree, node: Int): Int {
+internal fun firstToken(tree: Tree, node: Int): Int {
     var at = node + 1
     while at < tree.afters[node] {
         if tree.isToken(at) {
@@ -308,7 +308,19 @@ extend Collector {
     fun equality(all: List<Shown>) {
         for a in all {
             let def = program.adts[a.id]
-            if def.kind != AdtKind.Class or not derivesEquality(a.id) {
+            if def.kind != AdtKind.Class {
+                continue
+            }
+            let derived = derivesEquality(a.id)
+            if not derived {
+                var i = 0
+                while i < def.fields.count {
+                    let at = self.builtinSpot(ON_FIELD, a.id, i, "Key")
+                    if at != null {
+                        problem(at.file, at.tree, at.node, "`@Key` chooses the fields `==` compares, but `${def.name}` has no derived `==`")
+                    }
+                    i += 1
+                }
                 continue
             }
             addMember(a.id, a.file, "__eq", "fun __eq(other: ${ownType(a.id)}): Bool = intrinsic()\n", false)
@@ -374,9 +386,11 @@ extend Collector {
     // fields.
     fun orders(all: List<Shown>) {
         var deriving: List<Int> = []
+        var spots: Map<Int, Spot> = [:]
         for d in derives {
             if d.traitId == ordTrait {
                 deriving.add(d.adt)
+                spots[d.adt] = d.at
             }
         }
         for a in all {
@@ -400,7 +414,8 @@ extend Collector {
             var ok = true
             for f in fields {
                 if not ordered(f.ty, deriving) {
-                    problem(a.file, files[a.file], 0, "`Ord` compares `${f.name}`, whose type has no order")
+                    let at = spots[id] ?? Spot(a.file, files[a.file], 0)
+                    problem(at.file, at.tree, at.node, "`Ord` compares `${f.name}`, and `${program.types.show(f.ty, program.names())}` has no order")
                     ok = false
                 }
             }
@@ -490,7 +505,15 @@ extend Collector {
         for a in all {
             let id = a.id
             let def = program.adts[id]
-            if not deriveDefault.contains(id) or def.kind == AdtKind.Enum or members[id].containsKey("default") or def.ctor < 0 {
+            if not deriveDefault.contains(id) {
+                continue
+            }
+            let at = deriveDefaultAt[id] ?? Spot(a.file, files[a.file], 0)
+            if def.kind == AdtKind.Enum {
+                problem(at.file, at.tree, at.node, "an enum has no `Default` to derive")
+                continue
+            }
+            if members[id].containsKey("default") or def.ctor < 0 {
                 continue
             }
             var args: List<String> = []
@@ -500,7 +523,7 @@ extend Collector {
                     continue
                 }
                 let v = defaultText(p.ty) ?? {
-                    problem(a.file, files[a.file], 0, "`Default` needs a value for `${p.name}`, whose type has no default")
+                    problem(at.file, at.tree, at.node, "`Default` needs a value for `${p.name}`, and `${program.types.show(p.ty, program.names())}` has no default")
                     ok = false
                     continue
                 }

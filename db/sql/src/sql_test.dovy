@@ -542,3 +542,50 @@ internal fun nextLive(live: LiveSql): LiveEvent = match live.next() ?? fail("end
     Ok(e) -> e
     Err(e) -> fail(e.message)
 }
+
+fun nextGroups(live: LiveSqlGroups): List<String> = match live.next() ?? fail("ended") {
+    Ok((rows, _)) -> rows.map({ r -> r.map({ shownDatum(it) }).join(" ") }).sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+    Err(e) -> fail(e.message)
+}
+
+fun shownDatum(d: Datum): String = match d {
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "$v"
+    Datum.S(v) -> v
+    Datum.Null -> "null"
+    else -> "?"
+}
+
+test "a live SQL aggregate gives its groups, then again at each change of the rows they fold" {
+    let db = open("live-agg")
+    let s = Session(db)
+    ok(s, "create table jobs (id integer, state text, prio integer)")
+    ok(s, "insert into jobs values (1, 'ready', 5), (2, 'done', 9), (3, 'ready', 7)")
+    let live = match s.liveAggregate("select state, count(*), sum(prio) as total, max(prio) from jobs where prio >= 5 group by state") {
+        Ok(l) -> l
+        Err(e) -> fail(e.detail)
+    }
+    assert live.columns.join(",") == "state,count,total,max"
+    assert nextGroups(live) == ["done 1 9 9", "ready 2 12 7"]
+    ok(s, "insert into jobs values (4, 'ready', 8)")
+    assert nextGroups(live) == ["done 1 9 9", "ready 3 20 8"]
+    // A row filtered out changes nothing; a row leaving its group does.
+    ok(s, "insert into jobs values (5, 'ready', 1)")
+    ok(s, "update jobs set state = 'done' where id = 4")
+    assert nextGroups(live) == ["done 2 17 9", "ready 2 12 7"]
+    live.close()
+    // Without GROUP BY: one row, even when no row is left.
+    let all = match s.liveAggregate("select count(*), avg(prio) from jobs where state = 'done'") {
+        Ok(l) -> l
+        Err(e) -> fail(e.detail)
+    }
+    assert nextGroups(all) == ["2 8.5"]
+    ok(s, "delete from jobs where state = 'done'")
+    _ = nextGroups(all)
+    assert nextGroups(all) == ["0 null"]
+    all.close()
+    assert s.liveAggregate("select state, count(*) from jobs group by state order by state").isErr()
+    assert s.liveAggregate("select prio, count(*) from jobs group by state").isErr()
+    assert s.liveAggregate("select count(*) + 1 from jobs").isErr()
+    db.close()
+}

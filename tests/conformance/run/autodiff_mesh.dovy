@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Compiled derivatives through operations on a mesh (chapters 27.8 and
+// 29.10): shards and replicas made from tensors, operations that run
+// where the shards are, and the collectives, whose pullbacks are their
+// transposes (`allGather` and `reduceScatter` swap, `allReduce` stays,
+// `broadcast` sums to its device). The gradients equal those of the
+// same computation written on plain tensors.
+import cluster
+import cluster.{Mesh, ShardedTensor, Simulation, must}
+import math.diff.{grad, jvp}
+import tensor.{Tensor, randn, ones, tensor}
+
+@Differentiable
+fun onMesh(mesh: Mesh, x: Tensor<f32>, w: Tensor<f32>, v: Tensor<f32>): f32 {
+    let s = mesh.shard(x).must()
+    let h = s.matmul(w).must().tanh().must()
+    // Every device's whole `h`, summed back: four times `h`, by rows.
+    let g = h.allGather().must().reduceScatter(0).must()
+    // `v` on every device, summed, copied from device 1, summed again.
+    let p = mesh.replicate(v).must().allReduce().must().broadcast(1).must().reduceScatter(0).must()
+    let q = g.mul(p.scaled(f32(0.0625)).must()).must().sub(g).must().relu().must().exp().must()
+    return q.sum().must() + s.gather().must().sum().item()
+}
+
+// The same on plain tensors, for a mesh of four devices.
+@Differentiable
+fun plain(x: Tensor<f32>, w: Tensor<f32>, v: Tensor<f32>): f32 {
+    let g = (x @ w).tanh() * f32(4)
+    let p = v * f32(16)
+    let q = (g * (p * f32(0.0625)) - g).relu().exp()
+    return q.sum().item() + x.sum().item()
+}
+
+// A loop over shards, differentiated in both modes.
+@Differentiable
+fun layers(mesh: Mesh, x: Tensor<f32>, w: Tensor<f32>): f32 {
+    var h = mesh.shard(x).must()
+    for i in 0..<2 {
+        h = h.matmul(w).must().tanh().must()
+    }
+    return h.sum().must()
+}
+
+@Differentiable
+fun plainLayers(x: Tensor<f32>, w: Tensor<f32>): f32 {
+    var h = x
+    for i in 0..<2 {
+        h = (h @ w).tanh()
+    }
+    return h.sum().item()
+}
+
+// A sharded parameter: its gradient is sharded the same way.
+@Differentiable
+fun rows(s: ShardedTensor, w: Tensor<f32>): f32 = s.matmul(w).must().sum().must()
+
+fun close(a: Tensor<f32>, b: Tensor<f32>): Bool {
+    let (l, r) = (a.toList(), b.toList())
+    for i in 0..<l.count {
+        // Relative to the size of the value, as f32 sums round.
+        let d = l[i] - r[i]
+        let size = if r[i] < f32(0) { f32(1) - r[i] } else { f32(1) + r[i] }
+        if d > f32(0.0001) * size or d < f32(-0.0001) * size {
+            return false
+        }
+    }
+    return a.shape == b.shape
+}
+
+fun near(a: f32, b: f32): Bool = close(tensor([a], [1]), tensor([b], [1]))
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 2).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 2) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let mesh = a.mesh([a.node, b.node], perNode = 2)
+    let x: Tensor<f32> = randn([6, 3], seed = 1)
+    let w: Tensor<f32> = randn([3, 2], seed = 2)
+    let v: Tensor<f32> = randn([6, 2], seed = 3)
+    let (gx, gw, gv) = grad(onMesh)(mesh, x, w, v)
+    let (px, pw, pv) = grad(plain)(x, w, v)
+    print("collectives ${close(gx, px)} ${close(gw, pw)} ${close(gv, pv)}")
+    let dx: Tensor<f32> = randn([6, 3], seed = 4)
+    let dw: Tensor<f32> = randn([3, 2], seed = 5)
+    let dv: Tensor<f32> = randn([6, 2], seed = 6)
+    let (_, t) = jvp(onMesh)(mesh, x, w, v, dx, dw, dv)
+    let along = (px * dx).sum().item() + (pw * dw).sum().item() + (pv * dv).sum().item()
+    let w3: Tensor<f32> = randn([3, 3], seed = 7)
+    let d3: Tensor<f32> = randn([3, 3], seed = 8)
+    let (y1, t1) = jvp(layers)(mesh, x, w3, dx, d3)
+    let (y2, t2) = jvp(plainLayers)(x, w3, dx, d3)
+    print("forward ${near(t, along)} ${near(y1, y2)} ${near(t1, t2)}")
+    let (lx, lw) = grad(layers)(mesh, x, w3)
+    let (qx, qw) = grad(plainLayers)(x, w3)
+    print("loop ${close(lx, qx)} ${close(lw, qw)}")
+    let s = mesh.shard(x).must()
+    let (ds, gr) = grad(rows)(s, w)
+    print("sharded ${ds.sizes} ${close(ds.gather().must(), ones<f32>([6, 2]) @ w.t)} ${close(gr, x.t @ ones<f32>([6, 2]))}")
+    mesh.close()
+    sim.close()
+}

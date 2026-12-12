@@ -276,7 +276,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.5 SIMD: portable vectors, first class from the first release | run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, errors/simd.dovy |
 | 27.6 Tensors | none |
 | 27.7 GPU programming | none |
-| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/ml_functional.dovy, run/ml_tasks.dovy |
+| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, errors/autodiff_mesh.dovy |
 | 27.9 Benchmark gates | none |
 | 27.10 Web and I/O | none |
 | 27.11 What is written where | none |
@@ -296,11 +296,11 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.3 What may cross machines | run/binary_format.dovy, run/binary_unknown_fields.dovy, run/binary_wire.dovy, errors/binary_transfer.dovy, errors/distributed.dovy, errors/remote_objects.dovy, errors/remote_tasks.dovy |
 | 29.4 Remote tasks | run/cluster_clock_drift.dovy, run/cluster_context_travel.dovy, run/cluster_fencing.dovy, run/cluster_par_map_race.dovy, run/cluster_placement.dovy, run/cluster_remote_settle.dovy, run/cluster_remote_spawn.dovy, run/cluster_remote_tasks.dovy, run/cluster_remote_traces.dovy, run/cluster_spawn_placed.dovy, run/cluster_task_state.dovy, errors/remote_tasks.dovy |
 | 29.5 Remote objects | run/cluster_remote_objects.dovy, run/cluster_shard_moves.dovy, run/cluster_sharded.dovy, errors/remote_objects.dovy |
-| 29.6 Failure | none |
+| 29.6 Failure | run/cluster_rebalancing.dovy |
 | 29.7 Channels across machines | run/cluster_channels.dovy |
 | 29.8 Code identity and rolling upgrades | none |
 | 29.9 Agreement: leases, leaders and replicated state | run/raft_consensus.dovy, run/raft_file_log.dovy, run/raft_lease.dovy, run/raft_replicated.dovy, run/raft_service.dovy |
-| 29.10 Data-parallel work on a cluster | run/cluster_distributed.dovy, run/cluster_mesh.dovy, run/cluster_sources.dovy, run/cluster_text_files.dovy, run/ml_distributed.dovy, errors/distributed.dovy |
+| 29.10 Data-parallel work on a cluster | run/autodiff_mesh.dovy, run/cluster_distributed.dovy, run/cluster_mesh.dovy, run/cluster_sources.dovy, run/cluster_text_files.dovy, run/ml_distributed.dovy, errors/autodiff_mesh.dovy, errors/distributed.dovy |
 | 29.11 Observability, debugging and testing | run/cluster_clock_drift.dovy, run/cluster_deterministic.dovy, run/cluster_simulation.dovy |
 | 29.12 WebAssembly and other targets | none |
 | 29.13 Performance requirements | none |
@@ -315,4 +315,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-104 of 308 sections named; 85 programs name no section.
+105 of 308 sections named; 85 programs name no section.

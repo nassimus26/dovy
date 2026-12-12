@@ -110,7 +110,7 @@ internal value Scope(names: List<(String, String)>) {
     }
 }
 
-const AGGREGATES: List<String> = ["count", "sum", "avg", "min", "max"]
+internal const AGGREGATES: List<String> = ["count", "sum", "avg", "min", "max"]
 
 internal fun hasAggregate(e: Expr): Bool = match e {
     Expr.Call(name, args, _) -> {
