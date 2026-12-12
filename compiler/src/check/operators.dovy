@@ -2,7 +2,7 @@
 // for a type that implements `Add` (`operator_impl`, `trait_operator`
 // and `operator_choices` of check.rs).
 
-import types.{Type, TypeKind, Bind, ERROR}
+import types.{Type, TypeKind, Bind, ERROR, INT, BOOL}
 import hir.{MEMBER_METHOD}
 
 // The implementation an operator reaches: the method, the type of the
@@ -181,6 +181,62 @@ extend BodyCk {
             e.places = [0]
         }
         e.tys = o.targs
+        return body.exprs.count - 1
+    }
+
+    // `a < b` on a type with `compare` (`Ord`): `a.compare(b) < 0`; -1
+    // when it has none.
+    internal fun orderedByCompare(op: Int, l: Int, r: Int, start: Int, end: Int): Int {
+        let ord = self.preludeTrait("Ord")
+        if ord < 0 {
+            return -1
+        }
+        let t = self.ty(l)
+        var func = -1
+        if t.kind == TypeKind.Param {
+            for b in program.params[t.id].bounds {
+                if b.id == ord {
+                    func = program.traits[ord].members[0].func
+                }
+            }
+        } else {
+            let adt = self.types.adtOf(t)
+            if adt < 0 {
+                return -1
+            }
+            var implemented = self.generatedMethod(adt, "compare") >= 0
+            for imp in program.adts[adt].impls {
+                if imp.traitRef.id == ord {
+                    implemented = true
+                }
+            }
+            if not implemented {
+                return -1
+            }
+            let m = self.ck.cx.member(adt, "compare") ?? return -1
+            if m.kind != MEMBER_METHOD {
+                return -1
+            }
+            func = m.id
+        }
+        if func < 0 or self.ty(r) != t {
+            return -1
+        }
+        let targs = if t.kind == TypeKind.Param then [t] else self.types.argsOf(t)
+        let c = self.alloc(E_CALL, INT, start, end)
+        c.a = func
+        c.b = l
+        c.items = [r]
+        c.places = [0]
+        c.tys = targs
+        let call = body.exprs.count - 1
+        let z = self.alloc(E_LIT, INT, start, end)
+        z.lit = Lit(L_INT, 0, "")
+        let zero = body.exprs.count - 1
+        let b = self.alloc(E_BINARY, BOOL, start, end)
+        b.c = op
+        b.a = call
+        b.b = zero
         return body.exprs.count - 1
     }
 }
