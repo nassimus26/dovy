@@ -11,7 +11,7 @@ It grows stage by stage. The Rust compiler builds it until it can build itself, 
 | Lexer, parser and syntax tree | `src/syntax` | Done: the same trees and errors as `dovy_syntax` |
 | Names, types and compile-time evaluation | `src/types`, `src/hir` | Started: the table of types; the traits and types a program declares, numbered as `dovy_hir` numbers them, with their superclasses, fields and variants |
 | MIR, ownership passes and the verifier | `src/mir` | Started: the MIR, read and written as text; retain and release pairs cancelled and unreached runtime components left out, as `dovy_mir` does |
-| Code generation | | |
+| Code generation | `src/codegen` | Started: the LLVM IR of the release backend, the same byte for byte as `dovy_codegen_llvm` writes it, with each platform's C convention |
 | Driver and tools | `src/driver`, `src/query` | Started: a project's unit loaded as `dovy` loads it, with its dependencies, lock file and standard packages; the incremental query engine and a session kept across edits |
 | The compiler compiling itself | | |
 
@@ -56,3 +56,5 @@ On the development machine (Linux x64, 4 cores), 12 December 2026, with the lexe
 | The same with the Rust-written parser | 0.15 s |
 
 `src/mir` holds the MIR (`mir.dovy`, following `crates/dovy_mir/src/lib.rs`), its text form (`text.dovy`: `dovy mir-text FILE` writes a lowered program with nothing left out, and `dovyc mir` reads it and writes it back the same), what a program reaches (`reach.dovy`) and the passes run after lowering (`opt.dovy`: `moves` and `components`). Until lowering is written here, the passes are run on the program the Rust compiler lowers and leaves untouched under `DOVY_MIR_RAW=1`, and `dovyc mir-optimized` must give the program the Rust compiler gives; `crates/dovy_cli/tests/selfhost_mir.rs` checks both.
+
+`src/codegen` holds the release backend as far as its text: the LLVM IR of a whole program (`llvm.dovy` for the module, its data, method tables, type information, declarations, inline reference-count helpers and entry points; `function.dovy` for each function, its checks, failures, calls and the C convention's struct passing; `cabi.dovy`, how System V, Windows and Arm64 pass `@Layout(C)` structs and C enums; `dot.dovy`, `dotAccumulate` on vectors). `dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT` writes it from the MIR text, and must write what `dovy llvm-ir FILE [--target T]` writes; `crates/dovy_cli/tests/selfhost_llvm.rs` checks it on the host and, for the programs that call C, on Arm64 macOS and Linux and on Windows. Handing the text to `clang`, with the trace table and debug line tables, needs a way to run programs, which the standard library does not have yet.

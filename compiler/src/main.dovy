@@ -16,6 +16,7 @@ import driver.{writeUnit, projectSignatures}
 import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
+import codegen.{emitIr, DotFeatures}
 import mir.{optimize, readMir, writeMir}
 import syntax.{parse, Tree}
 
@@ -144,6 +145,17 @@ fun main(args: List<String>): Int {
         show(writeMir(program))
         return 0
     }
+    if args.count == 6 and args[0] == "llvm-ir" {
+        let program = readMir(fs.readText(args[1]).ok() ?? "")
+        match emitIr(program, args[2], DotFeatures(args[3] == "1", args[4] == "1", args[5] == "1")) {
+            Ok(text) -> show(text)
+            Err(e) -> {
+                print("error: $e")
+                return 1
+            }
+        }
+        return 0
+    }
     print("usage: dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
     print("       dovyc signatures PRELUDE_DIR FILE...")
@@ -152,5 +164,6 @@ fun main(args: List<String>): Int {
     print("       dovyc project-signatures STD_DIR PRELUDE_DIR PROJECT_DIR")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
+    print("       dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT")
     return 2
 }
