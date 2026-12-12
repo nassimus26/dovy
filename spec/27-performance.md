@@ -21,6 +21,7 @@ Three consequences shape the rest of the specification:
 | Area | Metric | Target |
 |---|---|---|
 | Scalar code | Geometric mean over the general suite, release build | Within 1.1x of reference; no single benchmark worse than 1.5x |
+| Whole small programs | Geometric mean over the apps suite (an interpreter, a ray tracer, a log report), release build | Within 1.1x of reference; no single benchmark worse than 1.5x |
 | Numeric loops over value types | Geometric mean over the numeric suite | Parity with reference (within 1.05x) |
 | SIMD | `Simd<T, N>` code against reference code using intrinsics | Parity (within 1.05x) |
 | Auto-vectorized loops | Plain loops of 14.5 against the same loops in reference | Parity (within 1.05x) |
@@ -64,6 +65,7 @@ Safety is not traded for speed. The compiler removes the cost instead, and repor
 - **Loops whose integers stay small.** In `while j < n { sum += weight(i, j) * v[j]; j += 1 }` with `fun weight(i: Int, j: Int): f64 = f64((i + j) * (i + j + 1) / 2 + i + 1)`, every integer is made of the loop's variable, of variables the loop does not change and of literals, with `+`, `-`, `*` and division or remainder by a literal above zero. When those variables are all at least 0 and below a power of two that the expressions themselves decide (2^29 here), no operation of any turn can leave `Int`. The compiler tests that once before the loop, with one comparison for each variable and for the loop's end, and writes the loop twice: one copy whose integer operations are not checked, and the loop as written, which runs when the test does not hold and fails where the program says. The loop is `while j < end { ...; j += 1 }` with `end` a variable, a literal or a list's `count`; its statements are `let`s and assignments to `f64` variables; its expressions are those integers, `f64` arithmetic and conversions, elements of lists of `f64`, and calls of functions of `Int` and `f64` whose whole body is such an expression of their parameters, which the unchecked copy writes in place (`run/small_loops.dovy`; a loop summing such weights went from 0.15 s to 0.11 s, and when a division sets the pace, as in spectral-norm, the time stays the same).
 - **Ranges of a list's elements.** A function that fills a local `List<Int>` itself knows what is in it: a list that starts as a literal, that only `add`, `xs[i] = v` and a literal assigned whole change, and that is otherwise read by `for` and by methods that cannot change it. Its elements lie in the range of the values added, computed from intervals over the function's own `Int` variables (a remainder by a constant, a loop's bounds, sums and products of those). Arithmetic on the elements that cannot leave `Int` for that range is not checked. A list passed `inout`, captured by a lambda that changes it, changed by another method, or received from a call has no such range, and its elements are checked as before.
 - **Reference counting** never touches value types that hold no class references, so loops over `List<f64>`, `List<Point>` or a `Tensor` do no counting at all. For classes, borrow inference makes parameters and loop variables borrowed, increments and decrements of the same object cancel, and an object confined to one fiber uses a non-atomic count. Atomic counts are used only for objects shared across fibers.
+- **Text grown in a loop.** `s += x` and `s = s + x` on a String variable of the function alone (not captured, not `inout`) do not copy `s` each time. When nothing else holds the string's block and the block has room after its bytes, `x` is copied there and the new value is the same block with a greater length; otherwise the new block is made with room for as much again. A string that shared the old value keeps reading the bytes it held, which nothing changes. A loop of `n` appends therefore copies each byte a bounded number of times: 200,000 appends of a short piece went from 32 s to 15 ms. `StringBuilder` stays the tool for text built by several functions (`run/string_append.dovy`, benchmark `append`).
 - **Reuse.** A value or object that is dropped and rebuilt with the same shape reuses its memory in place, so functional updates in a loop do not allocate.
 - **Cycle collection** runs per fiber, off the hot path, and never over value types.
 - **One lookup per update.** `counts[word] = (counts[word] ?? 0) + 1` reads and writes the same entry. When the map is named by a plain name, the key is a name or a literal, and the right side reads the map only as that same `map[key]`, through operators, names, literals and other indexing, the compiler checks it as `counts.update(word) { old -> (old ?? 0) + 1 }`, which finds the entry once. The meaning is unchanged: the old value is read before the new one is computed, and a failure while computing it leaves the map as it was.
@@ -238,10 +240,14 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 | channels | general | 0.18x | met |
 | words (strings) | general | 1.30x | met: 1.18x to 1.39x over three runs (single 1.50x) |
 | regex (three patterns over a text) | general | 0.46x | met |
+| append (a text grown with `+=`) | general | 1.07x | met |
 | fannkuch | general | 0.82x | met |
 | matrix product (flat lists) | general | 1.01x | met |
 | format (text records) | general | 1.31x | met (single 1.50x) |
 | stencil (grid as a list of rows) | general | 0.96x | met |
+| interpreter (a script read, parsed and run) | apps | 0.88x | met |
+| raytracer (spheres, shadows, mirrors) | apps | 0.84x | met |
+| logs (a server log split, summed and sorted) | apps | 1.44x | met (single 1.50x); the suite's mean is 1.02x |
 | dot product | numeric | 1.02x | met |
 | `Simd` dot product | SIMD | 1.05x | at the limit: 0.99x to 1.07x over four runs |
 | quantized dot product | SIMD | 0.94x | met |

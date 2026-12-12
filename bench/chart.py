@@ -29,18 +29,24 @@ SLOTS = {
     "Rust": ("#f47230", "#e76624"),
     "Go": ("#00b894", "#00a888"),
     "Java": ("#f2a600", "#d28e05"),
+    "C#": ("#9c5a2c", "#c98a5a"),
     "JavaScript": ("#ee7fac", "#e24d8b"),
     "PHP": ("#008a17", "#0aac23"),
     "Python": ("#6a4ce2", "#9887ef"),
 }
-CLOSE = ["C", "Rust", "Go", "Java"]
+CLOSE = ["C", "Rust", "Go", "Java", "C#", "Python"]
+
+
+def css_key(lang):
+    """A language's name as a CSS class."""
+    return lang.replace("#", "Sharp")
 
 FONT = 'system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif'
 
 
 def style():
-    light = "".join(f".s-{k}{{fill:{v[0]}}}" for k, v in SLOTS.items())
-    dark = "".join(f".s-{k}{{fill:{v[1]}}}" for k, v in SLOTS.items())
+    light = "".join(f".s-{css_key(k)}{{fill:{v[0]}}}" for k, v in SLOTS.items())
+    dark = "".join(f".s-{css_key(k)}{{fill:{v[1]}}}" for k, v in SLOTS.items())
     return f"""<style>
 text{{font-family:{FONT};fill:#191919}}
 .sub,.tick,.note{{fill:#666666}}
@@ -166,7 +172,7 @@ def overall(data, key, title, subtitle, faster, slower):
         body.append(f'<text class="label" x="20" y="{cy:.1f}">{esc(lang)}</text>')
         body.append(f'<text class="sub" x="100" y="{cy:.1f}">{esc(versions[lang]["version"])}</text>')
         x1, x = axis(1), axis(ratio)
-        body.append(bar(x1, x, y, bar_h, f"s-{lang}"))
+        body.append(bar(x1, x, y, bar_h, f"s-{css_key(lang)}"))
         if x >= x1:
             body.append(f'<text class="value" x="{x + 6:.1f}" y="{cy:.1f}">{fmt_ratio(ratio)}</text>')
         else:
@@ -200,7 +206,7 @@ def by_benchmark(data):
     # Legend: one row above the plot, in slot order.
     lx = 20
     for lang in langs:
-        body.append(f'<rect class="s-{lang}" x="{lx}" y="78" width="10" height="10" rx="2"/>')
+        body.append(f'<rect class="s-{css_key(lang)}" x="{lx}" y="78" width="10" height="10" rx="2"/>')
         label = f'{lang} ({data["versions"][lang]["version"]})'
         body.append(f'<text class="sub" x="{lx + 15}" y="87">{esc(label)}</text>')
         lx += 22 + 7 * len(label)
@@ -214,7 +220,7 @@ def by_benchmark(data):
                 continue
             y = gy + j * (bar_h + gap)
             x1, x = axis(1), axis(ratio)
-            body.append(bar(x1, x, y, bar_h, f"s-{lang}"))
+            body.append(bar(x1, x, y, bar_h, f"s-{css_key(lang)}"))
             cy = y + bar_h - 1
             if x >= x1:
                 body.append(f'<text class="value" x="{x + 5:.1f}" y="{cy:.1f}">{fmt_ratio(ratio)}</text>')

@@ -40,9 +40,15 @@ def tool(name, default):
     return os.environ.get("BENCH_" + name.upper(), default)
 
 
-CLANG, RUSTC, GO, JAVAC, JAVA, NODE, PHP, PYTHON = (
+CLANG, RUSTC, GO, JAVAC, JAVA, NODE, PHP, PYTHON, DOTNET = (
     tool("clang", "clang"), tool("rustc", "rustc"), tool("go", "go"), tool("javac", "javac"),
-    tool("java", "java"), tool("node", "node"), tool("php", "php"), tool("python", "python3"))
+    tool("java", "java"), tool("node", "node"), tool("php", "php"), tool("python", "python3"),
+    tool("dotnet", "dotnet"))
+
+# C# programs are one file each, built by the project file beside this
+# script: a release build, run by the runtime with its defaults (tiered
+# JIT, the workstation collector).
+CSPROJ = os.path.join(ROOT, "csharp.csproj")
 
 # How each language is built and run: (file, name, build, run). `build`
 # and `run` are lists in which {src}, {dir} and {out} are replaced; a build
@@ -57,6 +63,9 @@ LANGUAGES = [
     ("main.rs", "Rust", [RUSTC, "-C", "opt-level=3", "-C", "codegen-units=1", "-C", "panic=abort", "{src}", "-o", "{out}"], ["{out}"]),
     ("main.go", "Go", [GO, "build", "-o", "{out}", "{src}"], ["{out}"]),
     ("Main.java", "Java", [JAVAC, "-d", "{dir}", "{src}"], [JAVA, "-cp", "{dir}", "Main"]),
+    ("Program.cs", "C#", [DOTNET, "build", "-c", "Release", "-o", "{dir}/cs", CSPROJ, "-p:Src={src}",
+                          "-p:BaseIntermediateOutputPath={dir}/csobj/", "-p:MSBuildProjectExtensionsPath={dir}/csobj/"],
+     ["{dir}/cs/bench"]),
     ("main.js", "JavaScript", None, [NODE, "{src}"]),
     ("main.php", "PHP", None, [PHP, "-d", "memory_limit=-1", "{src}"]),
     ("main.py", "Python", None, [PYTHON, "{src}"]),
@@ -64,7 +73,9 @@ LANGUAGES = [
 
 # Settings that change what a runtime does must not leak in from the
 # environment (a JVM picks up _JAVA_OPTIONS, for one).
-for var in ("_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "GOFLAGS", "RUSTFLAGS", "NODE_OPTIONS", "PYTHONOPTIMIZE"):
+os.environ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
+os.environ["DOTNET_NOLOGO"] = "1"
+for var in ("DOTNET_TieredPGO", "DOTNET_TieredCompilation", "DOTNET_gcServer", "DOTNET_ReadyToRun", "_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "GOFLAGS", "RUSTFLAGS", "NODE_OPTIONS", "PYTHONOPTIMIZE"):
     os.environ.pop(var, None)
 
 
@@ -85,6 +96,7 @@ def versions(dovy):
         "Rust": ("rustc " + first_line([RUSTC, "--version"], r"rustc ([\d.]+)"), "-C opt-level=3 -C codegen-units=1 -C panic=abort"),
         "Go": ("go " + first_line([GO, "version"], r"go version go([\d.]+)"), "go build"),
         "Java": ("OpenJDK " + first_line([JAVA, "-version"], r'version "([\d.]+)'), "javac, HotSpot C2 JIT"),
+        "C#": (".NET " + first_line([DOTNET, "--version"], r"([\d.]+)"), "dotnet build -c Release, tiered JIT"),
         "JavaScript": ("Node.js " + first_line([NODE, "--version"], r"v([\d.]+)"), "V8 JIT"),
         "PHP": ("PHP " + first_line([PHP, "-v"], r"PHP ([\d.]+)"), "php CLI, no JIT, no memory limit"),
         "Python": ("CPython " + first_line([PYTHON, "-V"], r"Python ([\d.]+)"), "python3"),
@@ -209,13 +221,23 @@ def main():
     ap.add_argument("--render", default="", help="only write the report of an earlier run's JSON")
     ap.add_argument("--merge", default="",
                     help="a JSON of an earlier run: its benchmarks not run now are kept, and the report covers all")
+    ap.add_argument("--builds", default="",
+                    help="time the build of every program of this JSON of an earlier run, and write the JSON and report again")
     ap.add_argument("--dovy", default=os.path.join(REPO, "target", "release", "dovy"))
     args = ap.parse_args()
 
     with open(os.path.join(ROOT, "manifest.toml"), "rb") as f:
         manifest = tomllib.load(f)
+    SUITES.update({b["name"]: b["suite"] for b in manifest["bench"]})
     only = {s for s in args.only.split(",") if s}
     runs = 1 if args.quick else args.runs
+    if args.builds:
+        import json
+        old = json.load(open(args.builds))
+        time_builds(args, manifest, old)
+        with open(args.builds, "w") as f:
+            json.dump(old, f, indent=1)
+        args.render = args.builds
     if args.render:
         import json
         old = json.load(open(args.render))
@@ -224,6 +246,7 @@ def main():
         rows = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
                 for b in old["benchmarks"]]
         keep_samples(old, set())
+        keep_builds(old)
         report = render(rows, {}, old["runs"], old.get("date"), old.get("machine"), old.get("commit"))
         if args.out:
             with open(args.out, "w") as f:
@@ -257,7 +280,13 @@ def main():
                 skipped[label] = f"`{exe}` not found"
                 continue
             sub = {"{src}": src, "{dir}": out_dir, "{out}": os.path.join(out_dir, file.replace(".", "_"))}
-            fill = lambda cmd: [sub.get(a, a) for a in cmd]
+            def fill(cmd):
+                out = []
+                for a in cmd:
+                    for k, v in sub.items():
+                        a = a.replace(k, v)
+                    out.append(a)
+                return out
             try:
                 if file == "main.dovy":
                     text = open(src).read()
@@ -319,6 +348,7 @@ def main():
         kept = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
                 for b in old["benchmarks"] if b["name"] not in fresh]
         keep_samples(old, fresh)
+        keep_builds(old, fresh)
         order = [b["name"] for b in old["benchmarks"]]
         rows = sorted(kept + rows, key=lambda r: order.index(r[0]) if r[0] in order else len(order))
     report = render(rows, skipped, runs)
@@ -333,8 +363,9 @@ def main():
         data = {"date": str(datetime.date.today()), "machine": machine_name(), "runs": runs,
                 "commit": commit(),
                 "versions": {k: {"version": v, "build": b} for k, (v, b) in VERSIONS.items()},
-                "benchmarks": [{"name": n, "size": s, "results": [
+                "benchmarks": [{"name": n, "size": s, "suite": SUITES.get(n, ""), "results": [
                     {"language": l, "seconds": t, "mib": m, "note": note,
+                     **({"build": BUILDS[(n, l)]} if (n, l) in BUILDS else {}),
                      **({"samples": SAMPLES[(n, l)], "median": median(SAMPLES[(n, l)])} if (n, l) in SAMPLES else {})}
                     for l, t, m, note in res]}
                     for n, s, res in rows]}
@@ -344,6 +375,75 @@ def main():
 
 # Every timed run of each program: (benchmark, language) -> seconds.
 SAMPLES = {}
+
+# How long each program takes to build: (benchmark, language) -> seconds.
+BUILDS = {}
+BUILT = ["Dovy", "C", "Rust", "Go", "Java", "C#"]
+# Languages with no build: what is timed for them is a run at the smallest
+# size, from launch to the output, with no cache of an earlier run (none
+# of the three keeps one for a script given on the command line).
+STARTED = ["JavaScript", "PHP", "Python"]
+
+
+def keep_builds(old, fresh=()):
+    for b in old["benchmarks"]:
+        if b["name"] in fresh:
+            continue
+        for r in b["results"]:
+            if r.get("build") is not None:
+                BUILDS[(b["name"], r["language"])] = r["build"]
+
+
+def time_builds(args, manifest, data):
+    """Time the build of each program in the languages that have one: the
+    best of two builds from the program's source alone, with the
+    toolchain's own libraries already built, as after a first build on
+    the machine. Nothing of an earlier build of the program is reused: a
+    C# build starts without its output folders, and a Go build gets a
+    source that differs by a comment, which its build cache has not seen."""
+    import time
+    work = os.path.join(REPO, "target", "bench-compare")
+    sizes = {b["name"]: b["size"] for b in data["benchmarks"]}
+    for bench in manifest["bench"]:
+        name = bench["name"]
+        entry = next((b for b in data["benchmarks"] if b["name"] == name), None)
+        if entry is None:
+            continue
+        src_dir = os.path.join(ROOT, bench["dir"])
+        out_dir = os.path.join(work, name, "build")
+        for file, label, build, run in LANGUAGES:
+            src = os.path.join(src_dir, file)
+            result = next((r for r in entry["results"] if r["language"] == label), None)
+            if label not in BUILT + STARTED or result is None or not os.path.exists(src):
+                continue
+            best = None
+            for turn in range(2):
+                shutil.rmtree(out_dir, ignore_errors=True)
+                os.makedirs(out_dir)
+                if label in STARTED:
+                    cmd = [a.replace("{src}", src) for a in run] + [str(bench["quick_size"])]
+                elif label == "Dovy":
+                    text = re.sub(r"const SIZE: Int = \d+", f"const SIZE: Int = {sizes[name]}", open(src).read(), count=1)
+                    src_now = os.path.join(out_dir, "main.dovy")
+                    open(src_now, "w").write(text)
+                    cmd = [args.dovy, "build", "--release", src_now, "-o", os.path.join(out_dir, "dovy_main")]
+                else:
+                    src_now = src
+                    if label == "Go":
+                        src_now = os.path.join(out_dir, "main.go")
+                        open(src_now, "w").write(open(src).read() + f"\n// build {time.time_ns()}\n")
+                    sub = {"{src}": src_now, "{dir}": out_dir, "{out}": os.path.join(out_dir, "program")}
+                    cmd = []
+                    for a in build:
+                        for k, v in sub.items():
+                            a = a.replace(k, v)
+                        cmd.append(a)
+                start = time.perf_counter()
+                subprocess.run(cmd, check=True, capture_output=True, cwd=out_dir)
+                took = time.perf_counter() - start
+                best = took if best is None else min(best, took)
+            result["build"] = round(best, 3)
+            print(f"{name}: {label}: built in {best:.3f} s", file=sys.stderr)
 
 
 def median(xs):
@@ -389,6 +489,11 @@ def machine_name():
 
 VERSIONS = {}
 
+# The suite of each benchmark, from the manifest. The programs of the
+# suite `apps` are whole small programs; the others are kernels. The
+# report gives a mean for each group and one for all.
+SUITES = {}
+
 
 def render(rows, skipped, runs, date=None, machine=None, at=None):
     machine = machine or machine_name()
@@ -420,8 +525,19 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
     rows = [r for r in rows if len(r[2]) >= 4]
     lines.append("| Benchmark | " + " | ".join(map(head, labels)) + " |")
     lines.append("|---|" + "---|" * len(labels))
+    mean_row = lambda title, rs: (
+        f"| **{title}** | "
+        + " | ".join(f"**{math.exp(sum(map(math.log, v)) / len(v)):.2f}x**" if v else "" for v in rs.values())
+        + " |"
+    )
+    apps = [r for r in rows if SUITES.get(r[0]) == "apps"]
+    rows = [r for r in rows if SUITES.get(r[0]) != "apps"] + apps
     ratios = {l: [] for l in labels}
+    group = {l: [] for l in labels}
     for name, size, results in rows:
+        if apps and name == apps[0][0]:
+            lines.append(mean_row("Geometric mean of the kernels above", group))
+            group = {l: [] for l in labels}
         by = {r[0]: r for r in results}
         dovy = by.get("Dovy")
         cells = []
@@ -436,16 +552,13 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
                 if dovy and dovy[1]:
                     ratio = r[1] / dovy[1]
                     ratios[l].append(ratio)
+                    group[l].append(ratio)
                     rel = " (1.00x)" if l == "Dovy" else f" ({ratio:.2f}x)"
                 cells.append(f"{r[1]:.3f} s{rel}")
         lines.append(f"| {name} ({size}) | " + " | ".join(cells) + " |")
-    lines.append(
-        "| **Geometric mean, time relative to Dovy** | "
-        + " | ".join(
-            f"**{math.exp(sum(map(math.log, v)) / len(v)):.2f}x**" if v else "" for v in ratios.values()
-        )
-        + " |"
-    )
+    if apps:
+        lines.append(mean_row("Geometric mean of the app-shaped programs above", group))
+    lines.append(mean_row("Geometric mean, time relative to Dovy", ratios))
     lines += ["", "A figure above 1.00x means that language took longer than Dovy."]
     if alone:
         checked = any(r[0] == "C, checked" for _, _, results in alone for r in results)
@@ -460,6 +573,26 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
                 if checked:
                     last = f" {k[1]:.3f} s ({k[1] / d[1]:.2f}x) |" if k and k[1] else " |"
                 lines.append(f"| {name} ({size}) | {d[1]:.3f} s | {c[1]:.3f} s ({c[1] / d[1]:.2f}x) |{last}")
+    if BUILDS:
+        built = [l for l in BUILT + STARTED if l in labels]
+        lines += ["", "Build time, best of two builds of the program's source alone (the toolchain's own libraries are"
+                  " already built; nothing of an earlier build of the program is reused). JavaScript, PHP and Python"
+                  " have no build: theirs is the time from launch to the output at the smallest size, with no cache:", "",
+                  "| Benchmark | " + " | ".join(built) + " |", "|---|" + "---|" * len(built)]
+        slower = {l: [] for l in built}
+        for name, size, results in rows:
+            d = BUILDS.get((name, "Dovy"))
+            cells = []
+            for l in built:
+                t = BUILDS.get((name, l))
+                if t is None:
+                    cells.append("")
+                    continue
+                if d:
+                    slower[l].append(t / d)
+                cells.append(f"{t:.2f} s" + (f" ({t / d:.2f}x)" if d and l != "Dovy" else ""))
+            lines.append(f"| {name} | " + " | ".join(cells) + " |")
+        lines.append(mean_row("Geometric mean, build time relative to Dovy", slower))
     lines += ["", "Peak memory (MiB):", ""]
     lines.append("| Benchmark | " + " | ".join(labels) + " |")
     lines.append("|---|" + "---|" * len(labels))
