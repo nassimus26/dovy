@@ -1,0 +1,194 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Classes generated from source text before the first pass (chapters 24.5
+// and 24.6): each `@HttpClient` trait gets a class `NameClient`
+// implementing it over the `web` package, added at the end of its file.
+// It follows `with_generated` and `client_classes` of
+// crates/dovy_hir/src/web.rs of the compiler written in Rust, and writes
+// the same text.
+
+import syntax.{Tree, Kind, parse, parseSnippet}
+
+// The annotations of an HTTP method, with the method they send.
+const VERB_NAMES: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
+const VERB_METHODS: List<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+// The annotation `@name` written directly on `node`, or -1.
+internal fun annotationNamed(tree: Tree, node: Int, name: String): Int {
+    for a in tree.nodes(node) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        let path = tree.child(a, Kind.PATH)
+        if path >= 0 and tree.textOf(path) == name {
+            return a
+        }
+    }
+    return -1
+}
+
+// The string argument of an annotation, without its quotes, or null.
+internal fun annotationString(tree: Tree, a: Int): String? {
+    let list = tree.child(a, Kind.ARG_LIST)
+    if list < 0 {
+        return null
+    }
+    var at = list + 1
+    while at < tree.afters[list] {
+        if not tree.isToken(at) and tree.kinds[at] == Kind.STRING_LIT {
+            return trimQuotes(tree.textOf(at))
+        }
+        at += 1
+    }
+    return null
+}
+
+// `text` without the `"` at either end.
+fun trimQuotes(text: String): String {
+    var start = 0
+    var end = text.byteCount
+    while start < end and text.__byte(start) == 0x22 {
+        start += 1
+    }
+    while end > start and text.__byte(end - 1) == 0x22 {
+        end -= 1
+    }
+    return text.__slice(start, end)
+}
+
+// `T` of a result type written `Result<T>` or `Result<T, E>`, or null.
+internal fun resultOk(text: String): String? {
+    let t = text.trim()
+    if not t.startsWith("Result<") or not t.endsWith(">") or t.byteCount < 8 {
+        return null
+    }
+    let inner = t.__slice(7, t.byteCount - 1)
+    var depth = 0
+    var i = 0
+    while i < inner.byteCount {
+        let c = inner.__byte(i)
+        if c == 0x3C or c == 0x28 {
+            depth += 1
+        } else if c == 0x3E or c == 0x29 {
+            depth -= 1
+        } else if c == 0x2C and depth == 0 {
+            return inner.__slice(0, i).trim()
+        }
+        i += 1
+    }
+    return inner.trim()
+}
+
+// The class implementing each `@HttpClient` trait of a file, as text.
+fun clientClasses(tree: Tree): String {
+    var out = StringBuilder()
+    for decl in tree.nodes(0) {
+        if tree.kinds[decl] != Kind.TRAIT_DECL or annotationNamed(tree, decl, "HttpClient") < 0 {
+            continue
+        }
+        let nameAt = tree.child(decl, Kind.NAME)
+        if nameAt < 0 {
+            continue
+        }
+        let name = tree.textOf(nameAt)
+        var methods: List<String> = []
+        let body = tree.child(decl, Kind.BODY)
+        let funs = if body >= 0 then tree.nodes(body) else []
+        for member in funs {
+            if tree.kinds[member] != Kind.FUN_DECL {
+                continue
+            }
+            var ann = -1
+            var method = ""
+            var v = 0
+            while v < VERB_NAMES.count {
+                ann = annotationNamed(tree, member, VERB_NAMES[v])
+                if ann >= 0 {
+                    method = VERB_METHODS[v]
+                    break
+                }
+                v += 1
+            }
+            if ann < 0 {
+                continue
+            }
+            let path = annotationString(tree, ann) ?? ""
+            let fnameAt = tree.child(member, Kind.NAME)
+            if fnameAt < 0 {
+                continue
+            }
+            let fname = tree.textOf(fnameAt)
+            let retAt = tree.child(member, Kind.RET_TYPE)
+            var ret = if retAt >= 0 then tree.textOf(retAt).trim() else ""
+            while ret.startsWith(":") {
+                ret = ret.__slice(1, ret.byteCount)
+            }
+            ret = ret.trim()
+            let ok = resultOk(ret) ?? continue
+            var params: List<String> = []
+            var query: List<String> = []
+            var bodyArg = "Bytes.empty()"
+            var url = "\"\${base}$path\""
+            for list in tree.nodes(member) {
+                if tree.kinds[list] != Kind.PARAM_LIST {
+                    continue
+                }
+                for p in tree.nodes(list) {
+                    if tree.kinds[p] != Kind.PARAM {
+                        continue
+                    }
+                    let pnameAt = tree.child(p, Kind.NAME)
+                    if pnameAt < 0 {
+                        continue
+                    }
+                    let ptext = tree.text.__slice(tree.starts[pnameAt], tree.ends[p])
+                    let pname = tree.textOf(pnameAt)
+                    let nullable = ptext.split("=")[0].trimEnd().endsWith("?")
+                    params.add(ptext)
+                    let q = annotationNamed(tree, p, "Query")
+                    if q >= 0 {
+                        var key = annotationString(tree, q) ?? ""
+                        if key == "" {
+                            key = pname
+                        }
+                        let add = "query.add(\"$key=\" + web.segment(\"\${$pname}\"))"
+                        query.add(if nullable then "if $pname != null { $add }" else add)
+                    } else if annotationNamed(tree, p, "Body") >= 0 {
+                        bodyArg = "web.jsonBody($pname)"
+                    } else {
+                        url = url.replace("{$pname}", "\${web.segment(\"\${$pname}\")}")
+                    }
+                }
+            }
+            var queries = StringBuilder()
+            for q in query {
+                queries.append("        $q\n")
+            }
+            methods.add("    pub fun $fname(${params.join(", ")}): $ret {\n        var query: List<String> = []\n${queries.build()}        return Ok(web.call<$ok>(\"$method\", $url, query, $bodyArg, headers)?)\n    }\n")
+        }
+        out.append("\n// Generated for `@HttpClient` on `$name` (chapter 24.5).\npub class ${name}Client(pub base: String, pub headers: web.Headers = web.Headers()) : $name {\n${methods.join("\n")}}\n")
+    }
+    return out.build()
+}
+
+// The files with the classes generated for `@HttpClient` traits added at
+// their end.
+internal fun withGenerated(files: List<Tree>): List<Tree> {
+    var out: List<Tree> = []
+    for tree in files {
+        if not tree.text.contains("@HttpClient") {
+            out.add(tree)
+            continue
+        }
+        let extra = clientClasses(tree)
+        if extra == "" {
+            out.add(tree)
+            continue
+        }
+        let text = "${tree.text}$extra"
+        let full = parse(text)
+        out.add(if full.errors.count == 0 then full else parseSnippet(text))
+    }
+    return out
+}
