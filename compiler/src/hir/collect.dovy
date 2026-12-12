@@ -79,6 +79,14 @@ internal class Collector(internal files: List<Tree>) {
     // value is, by its function.
     internal var argExprs: Map<Int, Spot> = [:]
     internal var constExprs: Map<Int, Spot> = [:]
+    // Where each function the program writes is declared; the ones the
+    // compiler wrote have none.
+    internal var funcSpots: Map<Int, Spot> = [:]
+    // What each acting annotation does, the functions made for the wrap
+    // ones, by their number, and the compile-time registries.
+    internal var applies: List<Apply> = []
+    internal var made: Map<Int, Made> = [:]
+    internal var registries: List<RegistryDecl> = []
     // A bound's parameter, which a trait's defaults may name as `Self`.
     internal var boundSelf: Type? = null
     internal var resolving: List<Int> = []
@@ -129,7 +137,7 @@ internal class Collector(internal files: List<Tree>) {
 
     internal fun isPrelude(file: Int): Bool = file + 1 == files.count
 
-    fun namesOf(file: Int): Names = if isPrelude(file) then prelude else own
+    internal fun namesOf(file: Int): Names = if isPrelude(file) then prelude else own
 
     internal fun problem(file: Int, tree: Tree, node: Int, message: String) {
         program.problems.add(Problem(file, tree.starts[node], tree.ends[node], message))
@@ -598,9 +606,11 @@ internal class Collector(internal files: List<Tree>) {
                     self.note(file, tree, decl, ON_FUNC, id, 0, "Property")
                 } else if kind == Kind.LET_DECL {
                     let modifiers = tree.child(decl, Kind.MODIFIERS)
-                    let comptime = modifiers >= 0 and tree.token(modifiers, Kind.COMPTIME_KW) >= 0
+                    let isComptime = modifiers >= 0 and tree.token(modifiers, Kind.COMPTIME_KW) >= 0
                     let isLazy = modifiers >= 0 and tree.token(modifiers, Kind.LAZY_KW) >= 0
-                    if not comptime and isLazy and tree.token(decl, Kind.LET_KW) >= 0 {
+                    if isComptime {
+                        self.comptimeLet(file, tree, decl)
+                    } else if isLazy and tree.token(decl, Kind.LET_KW) >= 0 {
                         lazyLet(file, tree, decl)
                     }
                 }
@@ -652,6 +662,10 @@ internal class Collector(internal files: List<Tree>) {
         }
         program.annotationDefs.add(def)
         namesOf(file).items[name] = Item(ANNOTATION, program.annotationDefs.count - 1)
+        let body = tree.child(decl, Kind.BODY)
+        if body >= 0 {
+            self.readApply(file, tree, program.annotationDefs.count - 1, decl, body)
+        }
     }
 
     internal fun addFunc(def: FuncDef): Int {
@@ -798,7 +812,9 @@ internal class Collector(internal files: List<Tree>) {
         def.recv = recv
         def.owner = selfAdt
         def.known = known
-        return addFunc(def)
+        let id = addFunc(def)
+        funcSpots[id] = Spot(file, tree, decl)
+        return id
     }
 
     // The signature of a `get`: its number.
@@ -818,7 +834,7 @@ internal class Collector(internal files: List<Tree>) {
 
     // `lazy let name = value`: the function that computes the value and
     // the one that gives it, computing it the first time.
-    fun lazyLet(file: Int, tree: Tree, decl: Int) {
+    internal fun lazyLet(file: Int, tree: Tree, decl: Int) {
         let pattern = tree.child(decl, Kind.BIND_PAT)
         let at = if pattern >= 0 then tree.child(pattern, Kind.NAME) else -1
         if at < 0 {
@@ -1070,6 +1086,7 @@ internal class Collector(internal files: List<Tree>) {
             if written.kinds[node] == Kind.FUN_DECL {
                 let id = funSignature(file, written, node, "main", FuncKind.Free, -1)
                 if id >= 0 {
+                    funcSpots.remove(id)
                     program.generated.add(written)
                     namesOf(file).items["main"] = Item(FUNC, id)
                     program.entry = entryOf(file, id)
@@ -1117,6 +1134,7 @@ internal class Collector(internal files: List<Tree>) {
         for node in written.nodes(0) {
             if written.kinds[node] == Kind.FUN_DECL {
                 let entry = funSignature(file, written, node, "__entry", FuncKind.Free, -1)
+                funcSpots.remove(entry)
                 if entry >= 0 {
                     program.generated.add(written)
                     return entry
@@ -2108,6 +2126,7 @@ internal class Collector(internal files: List<Tree>) {
             self.dynCalls()
         }
         self.wire()
+        self.generateWraps()
         wellKnown()
     }
 }

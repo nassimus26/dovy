@@ -115,7 +115,7 @@ fun opOf(tree: Tree, node: Int): String {
 }
 
 // The text of a function's name after its last `.`.
-fun lastPart(name: String): String {
+internal fun lastPart(name: String): String {
     let parts = name.split(".")
     return parts[parts.count - 1]
 }
@@ -1196,6 +1196,7 @@ extend Collector {
         if f < 0 {
             return -1
         }
+        funcSpots.remove(f)
         let adt = program.types.adtOf(ty)
         if adt >= 0 {
             program.written.add(Written(adt, text))
