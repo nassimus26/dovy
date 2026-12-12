@@ -180,7 +180,7 @@ pub class Pat(pub var kind: Int, pub var ty: Type, pub start: Int, pub end: Int)
     pub var target: Type = ERROR
 }
 
-pub class LocalDef(pub name: String, pub var ty: Type, pub mutable: Bool, pub isSelf: Bool) {
+pub class LocalDef(pub name: String, pub var ty: Type, pub var mutable: Bool, pub isSelf: Bool) {
     pub var boxed: Bool = false
     pub var isInout: Bool = false
 }

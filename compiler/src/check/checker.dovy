@@ -561,6 +561,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // A trailing lambda for the call being checked, or -1.
     internal var extraArg: Int = -1
     internal var pending: List<Stmt> = []
+    // The pattern of the `for` being checked, when it takes its elements apart, or -1.
+    internal var forPat: Int = -1
     // The first construct met that is not ported yet, or "".
     pub var unported: String = ""
     // The lambdas being checked: the first local of each, and the locals
@@ -1056,8 +1058,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             name = nameOf(pat) ?? return null
             nameAt = tree.starts[nameNode(pat)]
         } else if tree.kinds[pat] != Kind.WILDCARD_PAT {
-            notPorted("a `let` that takes a value apart")
-            return null
+            return self.destructuringLet(node, pat, mutable)
         }
         let tn = ck.cx.writtenTypeOf(tree, node)
         let declared: Type? = if tn >= 0 then resolve(tn) else null
@@ -1111,8 +1112,40 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return null
         }
         if tree.kinds[lhs] == Kind.INDEX_EXPR {
-            notPorted("an assignment to an element")
-            return null
+            // `a[i] = v` is `a.set(i, v)`.
+            if rhs < 0 {
+                return null
+            }
+            if tree.kinds[op] != Kind.EQ {
+                self.notYet(tree.starts[op], "`${tree.textOf(op)}` on an element")
+                return null
+            }
+            if tree.token(lhs, Kind.QUESTION_BRACK) >= 0 {
+                self.notYet(tree.starts[lhs], "`?[`")
+                return null
+            }
+            let kids = tree.nodes(lhs)
+            if kids.count == 0 {
+                return null
+            }
+            var args: List<Int> = []
+            var i = 1
+            while i < kids.count {
+                if tree.kinds[kids[i]] == Kind.ARG {
+                    args.add(kids[i])
+                }
+                i += 1
+            }
+            let recv = expr(kids[0], INFER)
+            let map = preludeAdt("Map")
+            if map >= 0 and types.adtOf(ty(recv)) == map and tree.kinds[kids[0]] == Kind.PATH_EXPR and args.count == 1 {
+                notPorted("an element of a map assigned")
+                return null
+            }
+            extraArg = rhs
+            let call = indexCall(recv, "set", args, tree.starts[lhs], tree.ends[lhs], DISCARD)
+            extraArg = -1
+            return exprStmt(call)
         }
         let target = expr(lhs, INFER)
         let targetTy = ty(target)
@@ -1228,6 +1261,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // ----------------------------------------------------------- loops
 
     internal fun whileLoop(node: Int): Int {
+        forPat = -1
         if tree.child(node, Kind.LABEL) >= 0 {
             return notPorted("a labelled loop")
         }
@@ -1258,6 +1292,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun forLoop(node: Int): Int {
+        forPat = -1
         if tree.child(node, Kind.LABEL) >= 0 {
             return notPorted("a labelled loop")
         }
@@ -1276,7 +1311,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if tree.kinds[pat] == Kind.BIND_PAT and tree.token(pat, Kind.IS_KW) < 0 {
             name = nameOf(pat)
         } else if tree.kinds[pat] != Kind.WILDCARD_PAT {
-            return notPorted("a `for` that takes its elements apart")
+            if tree.kinds[head] == Kind.RANGE_EXPR {
+                errorAt(pat, "a range gives integers, which cannot be taken apart")
+                return errorAtNode(node)
+            }
+            forPat = pat
         }
         if tree.kinds[head] != Kind.RANGE_EXPR {
             return forEach(node, name, head, parts)
@@ -1388,6 +1427,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if k == Kind.MATCH_EXPR {
             return self.matchExpr(node, expect)
+        }
+        if k == Kind.TUPLE_EXPR {
+            return self.tupleLit(node, expect)
         }
         if k == Kind.BREAK_EXPR or k == Kind.CONTINUE_EXPR {
             if tree.child(node, Kind.NAME_REF) >= 0 {
@@ -1607,7 +1649,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             return
         }
-        error(body.exprs[e].start, "a `${show(t)}` cannot be shown as text")
+        error(body.exprs[e].start, "${articled(show(t))} cannot be shown as text")
     }
 
     // ------------------------------------------------------------ names
@@ -2222,7 +2264,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if value >= 0 {
                 let vt = ty(value)
                 if vt.kind != TypeKind.Nullable and vt.kind != TypeKind.Null and vt.kind != TypeKind.Error and vt.kind != TypeKind.Never {
-                    errorAt(node, "a `${show(vt)}` is never null")
+                    errorAt(node, "${articled(show(vt))} is never null")
                     return errorAtNode(node)
                 }
                 let e = mk(E_IS_NULL, BOOL, node)
@@ -2578,7 +2620,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return methodOf(recv, name, start, args, start, end, expect)
         }
         if t.kind != TypeKind.Error {
-            error(start, "a `${show(t)}` cannot be ${if name == "get" then "read by index" else "changed by index"}")
+            error(start, "${articled(show(t))} cannot be ${if name == "get" then "read by index" else "changed by index"}")
         }
         return errorExpr(start, end)
     }
@@ -2961,7 +3003,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         scopes.push()
         let v = if name != null then addLocal(name, elem, false, false) else temp(elem)
         loops.add(Loop())
-        let b = forBody(parts, node)
+        let b = forBody(v, elem, parts, node)
         loops.removeLast()
         scopes.pop()
         let e = mk(E_FOR_EACH, UNIT, node)
@@ -2971,13 +3013,32 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return body.exprs.count - 1
     }
 
-    internal fun forBody(parts: List<Int>, node: Int): Int {
+    // The body of a `for`; with a pattern such as `(key, value)`, the
+    // element is taken apart first.
+    internal fun forBody(v: Int, elem: Type, parts: List<Int>, node: Int): Int {
+        var lets: List<Stmt> = []
+        if forPat >= 0 {
+            let p = forPat
+            forPat = -1
+            lets = self.letPattern(p, elem, v, false)
+        }
+        var b = -1
         for p in parts {
             if tree.kinds[p] == Kind.BLOCK {
-                return block(p, DISCARD)
+                b = block(p, DISCARD)
+                break
             }
         }
-        return errorAtNode(node)
+        if b < 0 {
+            b = errorAtNode(node)
+        }
+        if lets.count == 0 {
+            return b
+        }
+        lets.add(exprStmt(b))
+        let e = mk(E_BLOCK, UNIT, node)
+        e.stmts = lets
+        return body.exprs.count - 1
     }
 
     // `for x in source` over anything with `iterator()`: `var it =
@@ -3011,7 +3072,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         value.b = stop
         let valueId = body.exprs.count - 1
         loops.add(Loop())
-        let b = forBody(parts, node)
+        let b = forBody(v, elem, parts, node)
         loops.removeLast()
         scopes.pop()
         let step = alloc(E_BLOCK, UNIT, start, end)
@@ -3716,7 +3777,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let nameN = tree.child(node, Kind.NAME_REF)
         if nameN < 0 {
-            return notPorted("a tuple's element")
+            return self.tupleField(node, base)
         }
         let name = tree.textOf(nameN)
         let nameAt = tree.starts[nameN]
@@ -3926,7 +3987,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let t = inf.apply(types, r)
         let targs = inf.solution()
-        checkBounds(generics, targs)
+        self.checkBounds(fd.name, generics, targs, start)
         var defaults: List<Int> = []
         var i = 0
         while i < fd.params.count {
@@ -3943,18 +4004,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         e.more = defaults
         e.tys = targs
         return body.exprs.count - 1
-    }
-
-    internal fun checkBounds(generics: List<Int>, targs: List<Type>) {
-        var i = 0
-        while i < generics.count {
-            let p = program.params[generics[i]]
-            if p.name != "Self" and p.bounds.count > 0 {
-                notPorted("bounds of a generic call")
-                return
-            }
-            i += 1
-        }
     }
 
     internal fun matchArgs(fname: String, params: List<Param>, args: List<Int>, at: Int, inf: Infer): Written? {

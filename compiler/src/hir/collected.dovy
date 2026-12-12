@@ -344,6 +344,30 @@ pub class Collected(c: Collector) {
     // Whether `adt` is declared `pub(read)`.
     pub fun isReadOnly(adt: Int): Bool = c.readOnly.contains(adt)
 
+    // The fields `==` and `hash()` read: the `@Key` fields if any;
+    // otherwise every field of a value, and the header fields of a class.
+    pub fun eqFields(adt: Int): List<Int> {
+        let def = c.program.adts[adt]
+        var keys: List<Int> = []
+        var i = 0
+        while i < def.fields.count {
+            if c.hasBuiltin(ON_FIELD, adt, i, "Key") {
+                keys.add(i)
+            }
+            i += 1
+        }
+        if keys.count > 0 {
+            return keys
+        }
+        let n = if def.kind == AdtKind.Class and def.ctor >= 0 then c.program.funcs[def.ctor].params.count else def.fields.count
+        i = 0
+        while i < n and i < def.fields.count {
+            keys.add(i)
+            i += 1
+        }
+        return keys
+    }
+
     // Whether `file` is the prelude.
     pub fun isPrelude(file: Int): Bool = c.isPrelude(file)
 }

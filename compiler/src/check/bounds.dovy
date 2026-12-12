@@ -1,0 +1,298 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Whether a type implements a trait, and the bounds of a generic call
+// checked with it, as `implements` and `check_bounds` of
+// crates/dovy_hir/src/check.rs decide.
+
+import types.{Type, TypeKind, TraitRef, Bind, STR}
+import hir.{AdtKind, ITEM_TRAIT, MEMBER_METHOD, SOURCE_GENERATED}
+
+extend BodyCk {
+    // The prelude's trait `name`, or -1.
+    internal fun preludeTrait(name: String): Int {
+        let found = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return -1
+        return if found.kind == ITEM_TRAIT then found.id else -1
+    }
+
+    // `tr` and every trait it extends, with their arguments for `tr`'s;
+    // `me` stands for `Self` in them when given.
+    internal fun withSupers(tr: TraitRef, me: Type?): List<TraitRef> {
+        var out: List<TraitRef> = [tr]
+        var i = 0
+        while i < out.count {
+            let cur = out[i]
+            let def = program.traits[cur.id]
+            var subst: List<Bind> = []
+            var j = 0
+            while j < def.generics.count and j < cur.args.count {
+                subst.add(Bind(def.generics[j], cur.args[j]))
+                j += 1
+            }
+            if me != null {
+                subst.add(Bind(def.selfParam, me))
+            }
+            for s in def.supers {
+                var seen = false
+                for o in out {
+                    if o.id == s.id {
+                        seen = true
+                    }
+                }
+                if seen {
+                    continue
+                }
+                var args: List<Type> = []
+                for a in s.args {
+                    args.add(types.subst(a, subst))
+                }
+                out.add(TraitRef(s.id, args))
+            }
+            i += 1
+        }
+        return out
+    }
+
+    // The trait arguments with which `t` implements `wanted`: from the
+    // bounds of a type parameter, or from the type's declaration.
+    internal fun traitArgs(t: Type, wanted: Int): List<Type>? {
+        let d = types.dynOf(t)
+        if d != null {
+            for s in withSupers(d, null) {
+                if s.id == wanted {
+                    return s.args
+                }
+            }
+            return null
+        }
+        if t.kind == TypeKind.Param {
+            for b in program.params[t.id].bounds {
+                if b.id == wanted {
+                    return b.args
+                }
+            }
+            return null
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return null
+        }
+        for imp in program.adts[adt].impls {
+            if imp.traitRef.id == wanted {
+                let s = adtSubst(t)
+                var args: List<Type> = []
+                for a in imp.traitRef.args {
+                    args.add(types.subst(a, s))
+                }
+                return args
+            }
+        }
+        return null
+    }
+
+    internal fun sameTypes(a: List<Type>, b: List<Type>): Bool {
+        if a.count != b.count {
+            return false
+        }
+        var i = 0
+        while i < a.count {
+            if a[i] != b[i] {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    internal fun implements(t: Type, tr: TraitRef): Bool {
+        if t.kind == TypeKind.Error or tr.id == preludeTrait("Anything") {
+            return true
+        }
+        for a in tr.args {
+            if a.kind == TypeKind.Error {
+                return true
+            }
+        }
+        let found = traitArgs(t, tr.id)
+        if found != null and sameTypes(found, tr.args) {
+            return true
+        }
+        if (tr.id == preludeTrait("Eq") or tr.id == preludeTrait("Hash")) and derivesEq(t, []) {
+            return true
+        }
+        if tr.id == preludeTrait("Show") and showable(t) {
+            return true
+        }
+        if tr.id == preludeTrait("Ord") and hasOrder(t) {
+            return true
+        }
+        return primitiveOperator(t, tr)
+    }
+
+    // A method the first pass wrote for `adt` under `name`, or -1.
+    internal fun generatedMethod(adt: Int, name: String): Int {
+        let m = ck.cx.member(adt, name) ?? return -1
+        if m.kind == MEMBER_METHOD and ck.cx.source(m.id).kind == SOURCE_GENERATED {
+            return m.id
+        }
+        return -1
+    }
+
+    internal fun showable(ty: Type): Bool {
+        let t = strip(ty)
+        let k = t.kind
+        if k == TypeKind.Str or k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Error or k == TypeKind.Never or k == TypeKind.Param {
+            return true
+        }
+        if k == TypeKind.Adt or k == TypeKind.App {
+            let adt = types.adtOf(t)
+            let m = ck.cx.member(adt, "show") ?? return false
+            if m.kind != MEMBER_METHOD {
+                return false
+            }
+            let f = program.funcs[m.id]
+            return f.params.count == 0 and f.ret == STR
+        }
+        let d = types.dynOf(t) ?? return false
+        return program.traits[d.id].name == "Error"
+    }
+
+    internal fun hasOrder(t: Type): Bool {
+        let k = t.kind
+        if k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Char or k == TypeKind.Str {
+            return true
+        }
+        let adt = types.adtOf(t)
+        return adt >= 0 and generatedMethod(adt, "compare") >= 0
+    }
+
+    internal fun derivesEq(t: Type, seen: List<Type>): Bool {
+        let k = t.kind
+        if k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str or k == TypeKind.Unit or k == TypeKind.Error or k == TypeKind.Never {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            let inner = types.inner(t) ?? return false
+            return derivesEq(inner, seen)
+        }
+        if k == TypeKind.Param {
+            let eq = preludeTrait("Eq")
+            let hash = preludeTrait("Hash")
+            for b in program.params[t.id].bounds {
+                if b.id == eq or b.id == hash {
+                    return true
+                }
+            }
+            return false
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return false
+        }
+        if seen.contains(t) {
+            return true
+        }
+        let id = types.adtOf(t)
+        if id < 0 {
+            return false
+        }
+        let args = types.argsOf(t)
+        if id == preludeAdt("List") or id == preludeAdt("Array") or id == preludeAdt("Simd") {
+            return derivesEq(args[0], seen)
+        }
+        if id == preludeAdt("Mask") {
+            return true
+        }
+        if id == preludeAdt("Map") or id == preludeAdt("Set") {
+            return false
+        }
+        let def = program.adts[id]
+        if def.kind == AdtKind.Class and (generatedMethod(id, "__eq") < 0 or generatedMethod(id, "hash") < 0) {
+            return false
+        }
+        var more: List<Type> = []
+        for s in seen {
+            more.add(s)
+        }
+        more.add(t)
+        var subst: List<Bind> = []
+        var i = 0
+        while i < def.generics.count and i < args.count {
+            subst.add(Bind(def.generics[i], args[i]))
+            i += 1
+        }
+        for f in ck.cx.eqFields(id) {
+            if not derivesEq(types.subst(def.fields[f].ty, subst), more) {
+                return false
+            }
+        }
+        for v in def.variants {
+            for f in v.fields {
+                if not derivesEq(types.subst(f.ty, subst), more) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    // Whether the primitive `t` implements the operator trait `tr` built
+    // in: `Int: Add<Int, Int>`, `String: Add<String, String>`.
+    internal fun primitiveOperator(t: Type, tr: TraitRef): Bool {
+        let name = program.traits[tr.id].name
+        if preludeTrait(name) != tr.id {
+            return false
+        }
+        for a in tr.args {
+            if a != t {
+                return false
+            }
+        }
+        let numeric = t.kind == TypeKind.Int or t.kind == TypeKind.Float
+        let int = t.kind == TypeKind.Int
+        return match name {
+            "Add" -> numeric or t == STR
+            "Sub" | "Mul" | "Div" | "Rem" | "Neg" -> numeric
+            "Pow" -> int
+            "BitAnd" | "BitOr" | "BitXor" -> int or t.kind == TypeKind.Bool
+            "Shl" | "Shr" | "BitNot" -> int
+            else -> false
+        }
+    }
+
+    internal fun showTrait(tr: TraitRef): String {
+        let name = program.traits[tr.id].name
+        if tr.args.count == 0 {
+            return name
+        }
+        var parts: List<String> = []
+        for a in tr.args {
+            parts.add(show(a))
+        }
+        return "$name<${parts.join(", ")}>"
+    }
+
+    internal fun checkBounds(fname: String, generics: List<Int>, targs: List<Type>, at: Int) {
+        var s: List<Bind> = []
+        var i = 0
+        while i < generics.count and i < targs.count {
+            s.add(Bind(generics[i], targs[i]))
+            i += 1
+        }
+        for b0 in s {
+            let param = program.params[b0.param]
+            if param.name == "Self" {
+                continue
+            }
+            for b in param.bounds {
+                var args: List<Type> = []
+                for a in b.args {
+                    args.add(types.subst(a, s))
+                }
+                let tr = TraitRef(b.id, args)
+                if not implements(b0.ty, tr) {
+                    error(at, "`${show(b0.ty)}` does not implement `${showTrait(tr)}`, which `${param.name}` requires in `$fname`")
+                }
+            }
+        }
+    }
+}

@@ -624,8 +624,8 @@ fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
 }
 
 /// The share of the repository's function bodies, in percent, that the
-/// compiler written in Dovy must check (73% on 2026-12-12).
-const FLOOR_PERCENT: usize = 70;
+/// compiler written in Dovy must check (80% on 2026-12-12).
+const FLOOR_PERCENT: usize = 77;
 
 /// The blocks of a `bodies` dump, by their first line's `fun N name`, and
 /// its error lines.
