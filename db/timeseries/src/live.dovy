@@ -1,0 +1,204 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The reactive API for time series (db/docs/reactive.md): a live window
+// of one series. Its first event is the points in `from..<to` at one
+// snapshot; then each commit gives the points that came into the window,
+// changed value, or left it (retention), read by pulling as `next()` or a
+// `Seq`. A dashboard that follows the last hour, or an alert on new
+// points, is built on it. With `to` left open, the window takes every new
+// point from `from` on.
+//
+// The window is kept as the series stores it: head points, which win, and
+// the points of each chunk. Each commit's head and chunk writes are
+// decoded and the points they touch compared before and after, so a
+// commit that only seals the head into chunks gives nothing, and applying
+// the events in order to the snapshot gives exactly what `range` gives at
+// each commit token.
+
+import dovydb.*
+
+// What a live window gives; each event carries its commit token.
+pub enum SeriesEvent {
+    // The points in the window at the snapshot `token`, in time order.
+    Snapshot(List<(Int, f64)>, Int),
+    // A point (its timestamp and value) came into the window.
+    Added(Int, f64, Int),
+    // The point at a timestamp took another value.
+    Changed(Int, f64, Int),
+    // The point at a timestamp is gone (dropped by retention).
+    Removed(Int, Int)
+}
+
+pub class LiveSeries(internal store: TimeSeries, internal series: String, internal from: Int, internal to: Int, internal watch: KeyWatch, internal start: Int) : Closeable {
+    internal var head: Map<Int, f64> = Map()
+    internal var chunked: Map<Int, f64> = Map()
+    // The window's timestamps each chunk holds, by the chunk's first one.
+    internal var chunkTimes: Map<Int, List<Int>> = Map()
+    internal var current: Map<Int, f64> = Map()
+    internal var started = false
+    internal var queue = List<SeriesEvent>()
+    internal var at = 0
+
+    pub get token: Int = if started { watch.token } else { start }
+
+    internal fun inWindow(ts: Int): Bool = ts >= from and ts < to
+
+    internal fun load(kv: any Kv): Result<Unit, DbError> {
+        for (first, _, data) in store.chunks(kv, series, from, to)? {
+            addChunk(first, data)
+        }
+        let low = store.key("h/$series/")
+        for (k, v) in kv.kvScan(low.add(beKey(from)), low.add(beKey(to)))? {
+            head[k.readI64(low.count, true)] = __f64FromBits(v.readI64(0, true))
+        }
+        for (ts, v) in chunked {
+            current[ts] = v
+        }
+        for (ts, v) in head {
+            current[ts] = v
+        }
+        return Ok(Unit)
+    }
+
+    internal fun addChunk(first: Int, data: Bytes) {
+        var times = List<Int>()
+        for (ts, v) in decodeChunk(data) {
+            if inWindow(ts) {
+                chunked[ts] = v
+                times.add(ts)
+            }
+        }
+        chunkTimes[first] = times
+    }
+
+    internal fun sorted(): List<(Int, f64)> {
+        var out = List<(Int, f64)>()
+        for (ts, v) in current {
+            out.add((ts, v))
+        }
+        return out.sortedWith { a, b -> byTime(a, b) }
+    }
+
+    pub fun next(): Result<SeriesEvent, DbError>? {
+        if not started {
+            started = true
+            return Ok(SeriesEvent.Snapshot(sorted(), start))
+        }
+        while at >= queue.count {
+            let r = watch.next() ?? return null
+            let e = match r {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            queue = eventsOf(e)
+            at = 0
+        }
+        let ev = queue[at]
+        at += 1
+        return Ok(ev)
+    }
+
+    // The events of one commit, in time order.
+    internal fun eventsOf(e: ChangeEvent): List<SeriesEvent> {
+        let heads = store.key("h/$series/")
+        let chunks = store.key("c/$series/")
+        var touched = Set<Int>()
+        // A chunk's old points go before any chunk's new ones come, as
+        // sealing deletes chunks and writes their merge in one commit.
+        for c in e.writes {
+            if c.key.startsWith(chunks) and c.key.count == chunks.count + 8 {
+                let first = c.key.readI64(chunks.count, true)
+                for ts in chunkTimes[first] ?? [] {
+                    _ = chunked.remove(ts)
+                    touched.add(ts)
+                }
+                _ = chunkTimes.remove(first)
+            }
+        }
+        for c in e.writes {
+            let v = c.value
+            if c.key.startsWith(chunks) and c.key.count == chunks.count + 8 {
+                if v != null {
+                    addChunk(c.key.readI64(chunks.count, true), v)
+                    for ts in chunkTimes[c.key.readI64(chunks.count, true)] ?? [] {
+                        touched.add(ts)
+                    }
+                }
+            } else if c.key.startsWith(heads) and c.key.count == heads.count + 8 {
+                let ts = c.key.readI64(heads.count, true)
+                if not inWindow(ts) {
+                    continue
+                }
+                touched.add(ts)
+                if v == null {
+                    _ = head.remove(ts)
+                } else {
+                    head[ts] = __f64FromBits(v.readI64(0, true))
+                }
+            }
+        }
+        var times = List<Int>()
+        for ts in touched {
+            times.add(ts)
+        }
+        times = times.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+        var out = List<SeriesEvent>()
+        for ts in times {
+            let now = head[ts] ?? chunked[ts]
+            let was = current[ts]
+            if now == null {
+                if was != null {
+                    _ = current.remove(ts)
+                    out.add(SeriesEvent.Removed(ts, e.commit))
+                }
+            } else if was == null {
+                current[ts] = now
+                out.add(SeriesEvent.Added(ts, now, e.commit))
+            } else if __f64Bits(was) != __f64Bits(now) {
+                current[ts] = now
+                out.add(SeriesEvent.Changed(ts, now, e.commit))
+            }
+        }
+        return out
+    }
+
+    pub fun events(): Seq<SeriesEvent, DbError> = Seq<SeriesEvent, DbError>.pulling({ ->
+        let r = next() ?? return Ok(null)
+        match r {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(e)
+        }
+    })
+
+    pub fun close() {
+        watch.close()
+    }
+}
+
+// A live window of `series`: its points in `from..<to` now, then how they
+// change with each commit.
+pub fun TimeSeries.live(db: Database, series: String, from: Int = 0, to: Int = 9223372036854775807, capacity: Int = 1024): Result<LiveSeries, DbError> {
+    let t = db.begin(Isolation.RepeatableRead)
+    let token = t.snapshot
+    // The head and the chunks are two key ranges: the watch takes the
+    // store's keys, and the window keeps the series' own.
+    let w = match db.watchKeys(key(""), after(key("")), token, capacity) {
+        Ok(v) -> v
+        Err(e) -> {
+            t.rollback()
+            return Err(e)
+        }
+    }
+    let live = LiveSeries(self, series, from, to, w, token)
+    let loaded = live.load(t)
+    t.rollback()
+    match loaded {
+        Ok(_) -> {}
+        Err(e) -> {
+            w.close()
+            return Err(e)
+        }
+    }
+    return Ok(live)
+}
