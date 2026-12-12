@@ -296,3 +296,36 @@ extend BodyCk {
         }
     }
 }
+
+extend BodyCk {
+    // `show()`, `hash()` or `compare()` of a type that has it without
+    // declaring it: the trait's member, when the type implements the trait.
+    internal fun generatedMember(recv: Int, name: String): Int {
+        let t = ty(recv)
+        if t.kind == TypeKind.Error or t.kind == TypeKind.Nullable or t.kind == TypeKind.Null or types.dynOf(t) != null {
+            return -1
+        }
+        let adt = types.adtOf(t)
+        if adt >= 0 and ck.cx.member(adt, name) != null {
+            return -1
+        }
+        if t.kind == TypeKind.Param and boundMember(t.id, name) >= 0 {
+            return -1
+        }
+        for traitName in ["Show", "Hash", "Ord"] {
+            let tr = preludeTrait(traitName)
+            if tr < 0 {
+                continue
+            }
+            for m in program.traits[tr].members {
+                if m.name == name and not m.getter {
+                    if implements(t, TraitRef(tr, [])) {
+                        return m.func
+                    }
+                    break
+                }
+            }
+        }
+        return -1
+    }
+}

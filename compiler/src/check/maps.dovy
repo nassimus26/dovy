@@ -5,8 +5,8 @@
 // `[k: v, ...]` becomes a new `Map` filled by `set`.
 
 import syntax.{Kind}
-import types.{Type, TypeKind, UNIT, NEVER}
-import hir.{MEMBER_METHOD, MEMBER_STATIC}
+import types.{Type, TypeKind, UNIT, NEVER, BOOL}
+import hir.{MEMBER_METHOD, MEMBER_STATIC, ITEM_FUNC}
 
 extend BodyCk {
     internal fun mapLit(node: Int, expect: Expect): Int {
@@ -139,6 +139,53 @@ extend BodyCk {
         e.a = base
         e.b = body.exprs[recv].a
         e.c = access
+        return body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // `a == b` on two maps or two sets of the same type whose values
+    // compare: a call of the prelude's `__mapEquals` or `__setEquals`,
+    // which ignore the order of insertion. -1 when it is not that.
+    internal fun collectionEquality(kind: Int, l: Int, r: Int, start: Int, end: Int): Int {
+        let t = ty(l)
+        if ty(r) != t {
+            return -1
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return -1
+        }
+        let args = types.argsOf(t)
+        var name = ""
+        if adt == preludeAdt("Map") {
+            name = "__mapEquals"
+        } else if adt == preludeAdt("Set") {
+            name = "__setEquals"
+        } else {
+            return -1
+        }
+        for a in args {
+            if not derivesEq(a, []) {
+                return -1
+            }
+        }
+        let found = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return -1
+        if found.kind != ITEM_FUNC {
+            return -1
+        }
+        let call = alloc(E_CALL, BOOL, start, end)
+        call.a = found.id
+        call.items = [l, r]
+        call.places = [0, 1]
+        call.tys = args
+        let callId = body.exprs.count - 1
+        if kind != B_NE {
+            return callId
+        }
+        let neg = alloc(E_UNARY, BOOL, start, end)
+        neg.b = U_NOT
+        neg.a = callId
         return body.exprs.count - 1
     }
 }

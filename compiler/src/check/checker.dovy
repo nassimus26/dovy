@@ -2289,8 +2289,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return notPorted("an order through `compare`")
             }
         }
-        if (kind == B_EQ or kind == B_NE) and types.adtOf(lt) >= 0 {
-            return notPorted("`==` on a declared type")
+        if kind == B_EQ or kind == B_NE {
+            let c = self.collectionEquality(kind, l, r, tree.starts[node], tree.ends[node])
+            if c >= 0 {
+                return c
+            }
         }
         let t = binaryResult(kind, tree.textOf(op), l, r, tree.starts[node])
         if t.kind == TypeKind.Error {
@@ -2323,11 +2326,28 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if op == B_MAT_MUL {
             ok = false
         } else if op == B_EQ or op == B_NE {
-            if types.adtOf(t) >= 0 or k == TypeKind.Param or k == TypeKind.Nullable or k == TypeKind.Dyn or k == TypeKind.Fn {
-                notPorted("`==` on this type")
+            if self.derivesEq(t, []) {
+                return if k == TypeKind.Error then ERROR else BOOL
+            }
+            let id = types.adtOf(t)
+            if id >= 0 {
+                let def = program.adts[id]
+                var argsEq = true
+                for a in types.argsOf(t) {
+                    if not self.derivesEq(a, []) {
+                        argsEq = false
+                    }
+                }
+                if def.kind == AdtKind.Class {
+                    error(at, "`$text` on a class compares contents, and `${def.name}` does not implement `Eq`")
+                } else if (id == preludeAdt("Map") or id == preludeAdt("Set")) and argsEq {
+                    self.notYet(at, "`==` on maps and sets of different types")
+                } else {
+                    error(at, "`$text` compares contents, and `${show(t)}` holds a type without `Eq`")
+                }
                 return ERROR
             }
-            ok = k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str or k == TypeKind.Unit
+            ok = k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str
         } else if op >= B_LT and op <= B_GE {
             ok = k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Char or k == TypeKind.Str
         } else {
@@ -3679,6 +3699,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
             return finishCall(f, recv, args, start, end, expect)
+        }
+        let g = self.generatedMember(recv, name)
+        if g >= 0 {
+            return finishCall(g, recv, args, start, end, expect)
         }
         if name == "copy" {
             let adt = types.adtOf(ty(recv))
