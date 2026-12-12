@@ -3,6 +3,7 @@
 
 import syntax.{Kind}
 import types.{Type, ERROR}
+import hir.{AdtKind}
 
 // The text with no white space, as two writings of one element compare.
 internal fun squeezed(text: String): String {
@@ -120,4 +121,117 @@ extend BodyCk {
         e.c = body.locals.count
         return body.exprs.count - 1
     }
+}
+
+// `inout` arguments (chapter 3.4): the storage each names, and exclusive
+// access to it during the call (`inout_place`, `check_exclusive`).
+extend BodyCk {
+    // The storage an `inout` argument names: its local, then the field
+    // indexes from it. Empty for an expression already in error; null
+    // after reporting why it cannot be passed.
+    internal fun inoutPlace(e: Int): List<Int>? {
+        var path: List<Int> = []
+        var cur = e
+        while true {
+            let x = body.exprs[cur]
+            if x.kind == E_ERROR {
+                return []
+            }
+            if x.kind == E_LOCAL {
+                let why = self.assignable(e)
+                if why != null {
+                    let m = why.replace(", so it cannot be assigned", "").replace(", so its fields cannot change", "").replace(", and parameters cannot be assigned", "")
+                    self.error(body.exprs[e].start, "$m, so it cannot be passed `inout`")
+                    return null
+                }
+                var out: List<Int> = [x.a]
+                var i = path.count - 1
+                while i >= 0 {
+                    out.add(path[i])
+                    i -= 1
+                }
+                inoutRoots.add(x.a)
+                inoutAt.add(body.exprs[e].start)
+                return out
+            }
+            if x.kind == E_FIELD {
+                let adt = self.types.adtOf(self.ty(x.a))
+                if adt >= 0 and program.adts[adt].kind == AdtKind.Class {
+                    self.notYet(body.exprs[e].start, "a field of a class passed `inout`")
+                    return null
+                }
+                path.add(x.b)
+                cur = x.a
+                continue
+            }
+            self.error(body.exprs[e].start, "only a `var`, or a field reached through one, can be passed `inout`")
+            return null
+        }
+        return null
+    }
+
+    // The storage of an `inout` argument is passed to no other `inout`
+    // parameter of the call, and no argument evaluated after it reads it.
+    internal fun checkExclusive(starts: List<Int>, roots: List<Int>, paths: List<List<Int>>, ats: List<Int>) {
+        var i = 0
+        while i < roots.count {
+            let root = roots[i]
+            if root < 0 {
+                i += 1
+                continue
+            }
+            let name = body.locals[root].name
+            var j = i + 1
+            while j < roots.count {
+                let end = if j + 1 < starts.count then starts[j + 1] else body.exprs.count
+                var clash = false
+                if roots[j] >= 0 {
+                    clash = roots[j] == root and overlapping(paths[i], paths[j])
+                } else {
+                    var x = starts[j]
+                    while x < end {
+                        if body.exprs[x].kind == E_LOCAL and body.exprs[x].a == root {
+                            clash = true
+                        }
+                        x += 1
+                    }
+                }
+                if clash {
+                    self.error(ats[j], "`$name` is passed `inout` to this call, so no other argument of it can use `$name`")
+                    return
+                }
+                j += 1
+            }
+            i += 1
+        }
+    }
+
+    // The local a place expression (a local and its fields) starts from,
+    // or -1.
+    internal fun rootLocal(e: Int): Int {
+        var cur = e
+        while true {
+            let x = body.exprs[cur]
+            if x.kind == E_LOCAL {
+                return x.a
+            }
+            if x.kind != E_FIELD {
+                return -1
+            }
+            cur = x.a
+        }
+        return -1
+    }
+}
+
+// Two field paths from one local overlap when one starts the other.
+internal fun overlapping(a: List<Int>, b: List<Int>): Bool {
+    var i = 0
+    while i < a.count and i < b.count {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
 }

@@ -665,6 +665,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // Calling `next()` on the iterator a `for` made, which nothing else
     // holds: a trait object's `mut fun` is allowed there.
     internal var ownIterator: Bool = false
+    // The locals passed `inout`, and where: none may be captured.
+    internal var inoutRoots: List<Int> = []
+    internal var inoutAt: List<Int> = []
     // The right operand's type, picking among an operator trait's
     // implementations.
     internal var operatorRhs: Type? = null
@@ -920,6 +923,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             body.root = root
         } else if source.kind == SOURCE_CTOR {
             ctorBody(source.node)
+        }
+        var r = 0
+        while r < inoutRoots.count {
+            let local = body.locals[inoutRoots[r]]
+            if local.boxed {
+                error(inoutAt[r], "`${local.name}` is captured by a lambda, so it cannot be passed `inout`: the lambda could change it during the call")
+            }
+            r += 1
         }
         return body
     }
@@ -4456,6 +4467,21 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         let written = matchArgs(fd.name, fd.params, args, start, inf) ?? return errorExpr(start, end)
+        if fd.kind == FuncKind.MutMethod and receiver >= 0 {
+            let root = self.rootLocal(receiver)
+            if root >= 0 {
+                var i = 0
+                while i < written.items.count {
+                    let e = written.items[i]
+                    if fd.params[written.places[i]].isInout and self.rootLocal(e) == root {
+                        let name = body.locals[root].name
+                        error(body.exprs[e].start, "`${fd.name}` changes `$name` in place, so `$name` cannot also be passed `inout` to it")
+                        break
+                    }
+                    i += 1
+                }
+            }
+        }
         while true {
             let p = inf.unsolved()
             if p < 0 {
@@ -4509,18 +4535,22 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var names: List<Int> = []
         var exprs: List<Int> = []
         var nodes: List<Int> = []
+        var amps: List<Bool> = []
         for a in args {
             let e = argExpr(a)
             if e < 0 {
                 continue
             }
-            if tree.token(a, Kind.DOT3) >= 0 or tree.token(a, Kind.AMP) >= 0 {
-                notPorted("a spread or `&` argument")
-                return null
+            if tree.token(a, Kind.DOT3) >= 0 {
+                error(tree.starts[a], "a list can be spread only into a variadic parameter")
+                expr(e, INFER)
+                ok = false
+                continue
             }
             names.add(tree.child(a, Kind.NAME))
             exprs.add(e)
             nodes.add(a)
+            amps.add(tree.token(a, Kind.AMP) >= 0)
         }
         // A trailing lambda is the last parameter's argument when that
         // parameter is a function and the lambda would otherwise land on a
@@ -4552,7 +4582,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             names.add(-1)
             exprs.add(extra)
             nodes.add(extra)
+            amps.add(false)
         }
+        // For each written argument: the first expression it allocated,
+        // and the local and field path it passes `inout`, if any.
+        var placeStart: List<Int> = []
+        var placeRoot: List<Int> = []
+        var placePath: List<List<Int>> = []
+        var placeAt: List<Int> = []
         var deferredIndex: List<Int> = []
         var deferredExpr: List<Int> = []
         var deferredNode: List<Int> = []
@@ -4600,9 +4637,48 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 index = positional - 1
             }
             let pt = inf.apply(types, params[index].ty)
-            if params[index].isInout {
-                notPorted("an `inout` argument")
-                return null
+            let amp = amps[here]
+            let firstExpr = body.exprs.count
+            if params[index].isInout or amp {
+                let pname = params[index].name
+                if not params[index].isInout {
+                    error(tree.starts[a], "`$pname` is not an `inout` parameter, so its argument takes no `&`")
+                    expr(e, INFER)
+                    ok = false
+                    continue
+                }
+                let v = expr(e, INFER)
+                if not amp {
+                    error(tree.starts[a], "`$pname` is `inout`: the call shows that it changes the variable")
+                    ok = false
+                    continue
+                }
+                let got = ty(v)
+                inf.unify(types, pt, got)
+                let pt2 = inf.apply(types, pt)
+                if pt2 != got and pt2.kind != TypeKind.Error and got.kind != TypeKind.Error {
+                    error(tree.starts[a], "the `inout` parameter `$pname` has the type `${show(pt2)}`, and this has the type `${show(got)}`: they must be the same")
+                    ok = false
+                    continue
+                }
+                let place = self.inoutPlace(v)
+                if place == null {
+                    ok = false
+                    continue
+                }
+                placeStart.add(firstExpr)
+                placeRoot.add(if place.count > 0 then place[0] else -1)
+                placePath.add(if place.count > 0 then place.drop(1) else [])
+                placeAt.add(tree.starts[a])
+                if given[index] >= 0 {
+                    error(tree.starts[a], "`$pname` is given twice")
+                    ok = false
+                    continue
+                }
+                given[index] = v
+                items.add(v)
+                places.add(index)
+                continue
             }
             let ek = tree.kinds[e]
             if (ek == Kind.LAMBDA or ek == Kind.BLOCK) and inf.open(types, pt) and isFn(pt) {
@@ -4627,9 +4703,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 ok = false
                 continue
             }
+            placeStart.add(firstExpr)
+            placeRoot.add(-1)
+            placePath.add([])
+            placeAt.add(tree.starts[a])
             given[index] = v
             items.add(v)
             places.add(index)
+        }
+        if ok {
+            self.checkExclusive(placeStart, placeRoot, placePath, placeAt)
         }
         var d = 0
         while d < deferredIndex.count {
