@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The compiler written in Dovy (`compiler/`, roadmap Phase 4) is checked
+//! The compiler written in Dovy (`compiler/`, roadmap Phase 3) is checked
 //! stage by stage against this one. Its lexer and parser must give the
 //! syntax tree and the errors of `dovy_syntax` on every Dovy file of the
 //! repository, and on damaged copies of them, where recovery decides the

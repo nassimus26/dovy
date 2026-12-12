@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The Dovy compiler written in Dovy (roadmap, Phase 4).
+// The Dovy compiler written in Dovy (roadmap, Phase 3).
 //
 // It grows stage by stage beside the compiler written in Rust, which
 // builds it; each stage is checked against the same stage of the Rust
