@@ -138,7 +138,6 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <h2 id="building-for-each-device">Building for each device</h2>
 <div class="table"><table>
 <tr><th>Device</th><th>Target</th><th>How it draws</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>macOS, Windows, Linux</td><td>the native targets (<code>dovy build</code>)</td><td>Metal, Direct3D 12, Vulkan</td></tr>
 <tr><td>The web</td><td><code>dovy build --target wasm32-web</code></td><td>WebGPU in a canvas, with a hidden HTML layer for screen readers, find and text input; <code>--prerender</code> writes the first frame as HTML for search engines</td></tr>
 <tr><td>iOS</td><td>the iOS application target</td><td>Metal</td></tr>

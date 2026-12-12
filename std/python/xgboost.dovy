@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed XGBoost (chapter 15.3): gradient-boosted trees on a `Matrix` of
+// features, with the common training parameters typed in `Params` and the
+// rest passed by name. Features and labels cross as NumPy arrays over
+// Dovy's own memory, without a copy, and predictions come back as an
+// `NdArray`. A pandas or Polars frame can be the features, with its
+// column names kept for the feature importances.
+//
+// XGBoost comes from the project's `[python-dependencies]`. Training on
+// bad input (labels of the wrong length, an unknown objective) returns a
+// `Result` with XGBoost's error.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+import python.pandas
+
+pub fun module(): PyObject = python.module("xgboost").orFail("XGBoost is not installed: add `xgboost` to [python-dependencies]")
+
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("xgboost")?
+    return Ok(())
+}
+
+// Features, rows by columns, with labels for training (`xgboost.DMatrix`).
+pub class Matrix(pub obj: PyObject) {
+    pub get rows: Int = obj.invoke("num_row").orFail("num_row").toInt().orFail("num_row")
+    pub get columns: Int = obj.invoke("num_col").orFail("num_col").toInt().orFail("num_col")
+}
+
+// A matrix of `features` (2-D), with `labels` (one per row) when it trains.
+pub fun matrix(features: NdArray, labels: NdArray? = null): Matrix {
+    let kw: Map<String, dyn> = if labels == null { [:] } else { ["label": labels.obj] }
+    return Matrix(named(module(), "DMatrix", [features.obj], kw).orFail("xgboost.DMatrix"))
+}
+
+// A matrix of a pandas frame's columns, its names kept.
+pub fun fromFrame(features: pandas.DataFrame, labels: pandas.Series? = null): Matrix {
+    let kw: Map<String, dyn> = if labels == null { [:] } else { ["label": labels.obj] }
+    return Matrix(named(module(), "DMatrix", [features.obj], kw).orFail("xgboost.DMatrix"))
+}
+
+// The common training parameters; `extra` holds any other by its XGBoost name.
+pub value Params(
+    // `reg:squarederror`, `binary:logistic`, `multi:softprob`, `rank:ndcg`, ...
+    pub objective: String = "reg:squarederror",
+    pub maxDepth: Int = 6,
+    // The learning rate.
+    pub eta: f64 = 0.3,
+    pub subsample: f64 = 1.0,
+    pub colsampleByTree: f64 = 1.0,
+    pub minChildWeight: f64 = 1.0,
+    // L2 and L1 regularization.
+    pub lambda: f64 = 1.0,
+    pub alpha: f64 = 0.0,
+    // For `multi:` objectives.
+    pub numClass: Int = 0,
+    // `hist` (the default), `approx` or `exact`.
+    pub treeMethod: String = "hist",
+    pub seed: Int = 0,
+    pub evalMetric: String = "",
+    pub extra: Map<String, String> = [:],
+) {
+    pub fun toMap(): Map<String, dyn> {
+        var m: Map<String, dyn> = [
+            "objective": objective, "max_depth": maxDepth, "eta": eta, "subsample": subsample,
+            "colsample_bytree": colsampleByTree, "min_child_weight": minChildWeight, "lambda": lambda,
+            "alpha": alpha, "tree_method": treeMethod, "seed": seed,
+        ]
+        if numClass > 0 {
+            m["num_class"] = numClass
+        }
+        if not evalMetric.isEmpty {
+            m["eval_metric"] = evalMetric
+        }
+        for (k, v) in extra.entries {
+            m[k] = v
+        }
+        return m
+    }
+}
+
+// A model trained for `rounds` boosting rounds. With `validation`, training
+// stops once its metric has not improved for `earlyStopping` rounds (when
+// that is above 0).
+pub fun train(params: Params, data: Matrix, rounds: Int, validation: Matrix? = null, earlyStopping: Int = 0): Result<Booster, PyError> {
+    var kw: Map<String, dyn> = ["num_boost_round": rounds, "verbose_eval": false]
+    if validation != null {
+        let pair: List<dyn> = [validation.obj, "validation"]
+        let evals: List<dyn> = [python.eval("tuple").orFail("tuple").call(pair).orFail("tuple")]
+        kw["evals"] = evals
+        if earlyStopping > 0 {
+            kw["early_stopping_rounds"] = earlyStopping
+        }
+    }
+    return Ok(Booster(named(module(), "train", [params.toMap(), data.obj], kw)?))
+}
+
+// A model loaded from a file `save` wrote (`.json` or `.ubj`).
+pub fun load(path: String): Result<Booster, PyError> {
+    let b = module().invoke("Booster")?
+    _ = b.invoke("load_model", path)?
+    return Ok(Booster(b))
+}
+
+// A trained model (`xgboost.Booster`).
+pub class Booster(pub obj: PyObject) {
+    pub get py: dyn = obj.toDyn()
+    // The number of boosting rounds in the model.
+    pub get rounds: Int = obj.invoke("num_boosted_rounds").orFail("num_boosted_rounds").toInt().orFail("rounds")
+    // The best round on the validation set, when training stopped early.
+    pub get bestIteration: Int? = if obj.has("best_iteration") { obj.attr("best_iteration").orFail("best_iteration").toInt().ok() } else { null }
+
+    // One prediction per row (one row of class probabilities each for `multi:softprob`).
+    pub fun predict(data: Matrix): NdArray = NdArray(obj.invoke("predict", data.obj).orFail("predict"))
+
+    // Each feature's importance: `gain`, `weight`, `cover`, `total_gain` or `total_cover`.
+    pub fun importance(kind: String = "gain"): Map<String, f64> {
+        let scores = named(obj, "get_score", [], ["importance_type": kind]).orFail("get_score")
+        var out: Map<String, f64> = [:]
+        for k in scores.invoke("keys").orFail("keys").toList().orFail("keys") {
+            out[k.show()] = scores.get(k).orFail("get_score").toFloat().orFail("get_score")
+        }
+        return out
+    }
+
+    // The model saved to `path`, in JSON (`.json`) or binary JSON (`.ubj`).
+    pub fun save(path: String): Result<Unit, PyError> {
+        _ = obj.invoke("save_model", path)?
+        return Ok(())
+    }
+}
+
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)

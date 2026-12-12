@@ -16,6 +16,7 @@ mod deps;
 mod diag;
 mod doc;
 mod fmt;
+mod jupyter;
 mod link;
 mod lsp;
 mod migrate;
@@ -182,6 +183,11 @@ enum Command {
         #[command(subcommand)]
         action: ClusterAction,
     },
+    /// The Jupyter kernel: `dovy jupyter install` registers it (chapter 18.7).
+    Jupyter {
+        #[command(subcommand)]
+        action: jupyter::JupyterAction,
+    },
     /// Manage database migrations and see repositories' SQL (chapter 24.6).
     Db {
         #[command(subcommand)]
@@ -217,6 +223,15 @@ enum Command {
     /// into it before checking.
     #[command(hide = true)]
     Expanded { file: PathBuf },
+    /// Write the files of a project with its dependencies into `out`, with
+    /// the package and project of each (`layout.txt`) and what the first
+    /// pass collects from them (`signatures.txt`), for the compiler
+    /// written in Dovy to compare.
+    #[command(hide = true)]
+    Unit { path: PathBuf, out: PathBuf },
+    /// Print the problems the first pass records in a file.
+    #[command(hide = true)]
+    Problems { file: PathBuf },
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
@@ -387,6 +402,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Cluster { action } => cluster(&action),
         Command::Db { action } => done(db::run(&action)),
+        Command::Jupyter { action } => jupyter::run(&action).map_err(Failure::from),
         Command::Migrate { action: Some(action), .. } => done(migrate::run(&action)),
         Command::Migrate { action: None, args } => done(migrate::migrate(&args)),
         Command::Sign { output, key, key_command, new_key } => {
@@ -439,6 +455,15 @@ fn command(cli: Cli) -> ExitCode {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {
                 print!("{}", dovy_hir::expanded(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
+        Command::Unit { path, out } => write_unit(&path, &out).map(|()| ExitCode::SUCCESS).map_err(Failure::from),
+        Command::Problems { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::problems(&[dovy_syntax::parse(&text)]));
                 ExitCode::SUCCESS
             })
             .map_err(Failure::from)
@@ -603,6 +628,46 @@ fn native_avx512() -> bool {
 #[cfg(not(target_arch = "x86_64"))]
 fn native_avx512() -> bool {
     false
+}
+
+/// The files of a project's unit laid out for the compiler written in
+/// Dovy (`dovy unit`): `files/N.dovy`, `layout.txt` with a `library` line,
+/// a `scope` line per project (prefix, name, migrated, Python module and
+/// its dependencies as `key=prefix`, separated by tabs) and a `file` line
+/// per file (its project and package), and `signatures.txt`.
+fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
+    // With the dev-dependencies, as `dovy test` resolves them, so that the
+    // lockfile stays as it is.
+    let deps = project::DepOptions { dev: true, ..deps_options() };
+    let unit = project::load(Some(path), targets::current(), &std::env::temp_dir(), &deps)?;
+    let files = out.join("files");
+    std::fs::create_dir_all(&files).map_err(|e| format!("cannot create {}: {e}", files.display()))?;
+    let library = unit.library || unit.package_only;
+    let mut layout = format!("library {}\n", u8::from(library));
+    for s in &unit.scopes {
+        let deps: Vec<String> = s.deps.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        layout.push_str(&format!(
+            "scope {}\t{}\t{}\t{}\t{}\n",
+            s.prefix,
+            s.name,
+            u8::from(s.migrated),
+            u8::from(s.python_module),
+            deps.join(",")
+        ));
+    }
+    for (i, f) in unit.files.iter().enumerate() {
+        let scope = unit.file_scope.get(i).copied().unwrap_or(0);
+        layout.push_str(&format!("file {scope}\t{}\n", f.package));
+        let at = files.join(format!("{i}.dovy"));
+        std::fs::write(&at, &f.text).map_err(|e| format!("cannot write {}: {e}", at.display()))?;
+    }
+    let write = |name: &str, text: &str| {
+        std::fs::write(out.join(name), text).map_err(|e| format!("cannot write {}: {e}", out.join(name).display()))
+    };
+    write("layout.txt", &layout)?;
+    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
+    write("signatures.txt", &dovy_hir::project_signatures(&parses, &packages, &unit.file_scope, &unit.scopes, library))
 }
 
 /// Parse and lower: everything before code generation.

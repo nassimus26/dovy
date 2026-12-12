@@ -1,0 +1,285 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Finding what to build (chapter 12): a project described by `dovy.toml`
+// with its dependencies, or a single `.dovy` file, laid out as one unit
+// of files, each with its package and its project. It follows
+// crates/dovy_cli/src/project.rs, `load`.
+
+import fs
+
+// A source file of the unit.
+pub class SourceFile(pub path: String, pub text: String, pub package: String) {
+    // Written by the compiler, like the standard library's files.
+    pub var generated: Bool = false
+    // A file outside any project, which may be a script (chapter 18.7).
+    pub var script: Bool = false
+}
+
+// A project of the unit (`ProjectScope`): the prefix of its packages,
+// its dependencies as `key` and the prefix they import, its name, and
+// whether it was migrated or is a Python module.
+pub class Scope(pub prefix: String, pub name: String) {
+    pub var deps: List<(String, String)> = []
+    pub var migrated: Bool = false
+    pub var pythonModule: Bool = false
+}
+
+pub class BuildUnit(pub name: String) {
+    pub var files: List<SourceFile> = []
+    // The project of each file, in `scopes`: the root, then each
+    // dependency, then the standard library.
+    pub var fileScope: List<Int> = []
+    pub var scopes: List<Scope> = []
+    // The project's directory; empty for a single file.
+    pub var root: String = ""
+    // A C library or Python module, built from `src/lib.dovy`.
+    pub var library: Bool = false
+    pub var pythonModule: Bool = false
+    // A package without `src/main.dovy`, checked and not linked (12.5).
+    pub var packageOnly: Bool = false
+    pub var graph: Graph? = null
+}
+
+// A package name from a file or directory name: `hello-world` is
+// `hello_world` (`package_name`).
+internal fun packageName(raw: String): String {
+    var out = StringBuilder()
+    for c in raw.chars() {
+        let n = Int(c)
+        // Letters and digits stay; outside ASCII, letters are assumed.
+        let keep = (n >= 48 and n <= 57) or (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or n >= 128
+        out.append(if keep then "$c" else "_")
+    }
+    let name = out.build()
+    if name == "" or (name.__byte(0) >= 48 and name.__byte(0) <= 57) {
+        return "_$name"
+    }
+    return name
+}
+
+// A directory name that can be a package: a lowercase identifier that
+// does not start with `__` (`is_package_name`).
+internal fun isPackageName(name: String): Bool {
+    if name.startsWith("__") or name.byteCount == 0 {
+        return false
+    }
+    var i = 0
+    while i < name.byteCount {
+        let b = name.__byte(i)
+        let ok = (b >= 97 and b <= 122) or b == 95 or (i > 0 and b >= 48 and b <= 57)
+        if not ok {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// The project root above `path`: the nearest directory with `dovy.toml`
+// that describes a package, not only a workspace (`find_root`).
+internal fun findRoot(path: String): Result<String, String> {
+    if not fs.exists(path) {
+        return Err("cannot open $path: No such file or directory (os error 2)")
+    }
+    let start = absolute(path)
+    var at = start
+    while true {
+        if isFile(joinPath(at, "dovy.toml")) and not isVirtual(at) {
+            return Ok(at)
+        }
+        at = parentOf(at) ?? break
+    }
+    at = start
+    while true {
+        if isVirtual(at) {
+            return Err("$path is in the workspace $at, outside its members; build them with `dovy build`, `--group <name>` or `-p <member>` (chapter 12.6)")
+        }
+        at = parentOf(at) ?? break
+    }
+    return Err("no dovy.toml in $path or above it; create a project with `dovy new <name>`, or pass a .dovy file")
+}
+
+// Whether `dir` holds a `.dovy` file, at any depth.
+fun hasSources(dir: String): Bool {
+    for name in fs.list(dir).ok() ?? [] {
+        let p = joinPath(dir, name)
+        if fs.isDirectory(p) {
+            if hasSources(p) {
+                return true
+            }
+        } else if extensionOf(p) == "dovy" {
+            return true
+        }
+    }
+    return false
+}
+
+// A file found under `src/`: its package and path.
+value Found(package: String, path: String)
+
+fun walkSources(dir: String, package: String, tests: Bool, out: inout List<Found>): Result<Unit, String> {
+    let names = match fs.list(dir) {
+        Ok(n) -> n
+        Err(e) -> return Err("cannot read $dir: ${e.message}")
+    }
+    for name in names {
+        let path = joinPath(dir, name)
+        if fs.isDirectory(path) {
+            if name.startsWith(".") {
+                continue
+            }
+            if not isPackageName(name) {
+                return Err("$path cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`)")
+            }
+            let sub = if package == "" then name else "$package.$name"
+            walkSources(path, sub, tests, &out)?
+        } else if extensionOf(path) == "dovy" {
+            // `*_test.dovy` files are compiled only by `dovy test`.
+            if not tests and fileStem(path).endsWith("_test") {
+                continue
+            }
+            out.add(Found(package, path))
+        }
+    }
+    return Ok(Unit)
+}
+
+fun mainRank(f: Found, prefix: String): Int = if f.package == prefix and fileName(f.path) == "main.dovy" then 0 else 1
+
+// Every `.dovy` file under `src`, with its package: `src/main.dovy`
+// first, then the root package's other files, then each sub-package in
+// order of its path (`sources_in`).
+internal fun sourcesIn(src: String, prefix: String, tests: Bool): Result<List<SourceFile>, String> {
+    if not fs.isDirectory(src) {
+        return Ok([])
+    }
+    var found: List<Found> = []
+    walkSources(src, prefix, tests, &found)?
+    let sorted = found.sortedWith { a, b ->
+        var c = mainRank(a, prefix) - mainRank(b, prefix)
+        if c == 0 {
+            c = compareBytes(a.package, b.package)
+        }
+        if c == 0 {
+            c = comparePaths(a.path, b.path)
+        }
+        c
+    }
+    var files: List<SourceFile> = []
+    for f in sorted {
+        let text = match fs.readText(f.path) {
+            Ok(t) -> t
+            Err(e) -> return Err("cannot read ${f.path}: ${e.message}")
+        }
+        files.add(SourceFile(f.path, text, f.package))
+    }
+    return Ok(files)
+}
+
+// The foreign language an `import LANG "..."` line of `text` names
+// (`c`, `openapi`, `proto` or `py`), or null when there is none.
+internal fun foreignImport(text: String): String? {
+    for raw in text.split("\n") {
+        var l = raw.trimStart()
+        if l.startsWith("pub ") {
+            l = l.__slice(4, l.byteCount).trimStart()
+        }
+        if not l.startsWith("import ") {
+            continue
+        }
+        let rest = l.__slice(7, l.byteCount).trimStart()
+        for lang in ["c", "openapi", "proto", "py"] {
+            if rest.startsWith(lang) and rest.__slice(lang.byteCount, rest.byteCount).trimStart().startsWith("\"") {
+                return lang
+            }
+        }
+    }
+    return null
+}
+
+// Find the project or file to build: a `.dovy` file, or a directory in a
+// project (`load`). `std` is the directory of the standard library's
+// sources; `dev` adds `[dev-dependencies]` and `tests/`, for tests.
+pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String> {
+    if extensionOf(path) == "dovy" {
+        let text = match fs.readText(path) {
+            Ok(t) -> t
+            Err(e) -> return Err("cannot read $path: ${e.message}")
+        }
+        let unit = BuildUnit(packageName(fileStem(path)))
+        let file = SourceFile(absolute(path), text, "")
+        file.script = true
+        unit.files.add(file)
+        foreignBindings(unit)?
+        addStd(unit, std)?
+        return Ok(unit)
+    }
+    let root = findRoot(path)?
+    let graph = resolveGraph(root, dev)?
+    let top = graph.packages[0].manifest
+    let unit = BuildUnit(packageName(top.name))
+    unit.root = root
+    unit.graph = graph
+    let src = joinPath(root, "src")
+    let libType = top.libType
+    if libType != null {
+        if libType != "c" and libType != "python" {
+            return Err("[lib] type = \"$libType\" is not supported yet; this compiler builds applications, C libraries (`type = \"c\"`) and Python modules (`type = \"python\"`)")
+        }
+        unit.library = true
+    }
+    unit.pythonModule = (libType ?? "") == "python"
+    if unit.library and not isFile(joinPath(src, "lib.dovy")) {
+        let kind = if unit.pythonModule then "a Python module (`[lib] type = \"python\"`)" else "a C library (`[lib] type = \"c\"`)"
+        return Err("$root has no src/lib.dovy; $kind is built from it")
+    }
+    unit.packageOnly = not unit.library and not isFile(joinPath(src, "main.dovy"))
+    if unit.packageOnly and not hasSources(src) {
+        return Err("$root has no src/main.dovy, where an application starts at `fun main`, and no other source to check as a package")
+    }
+    var i = 0
+    for p in graph.packages {
+        var found = sourcesIn(joinPath(p.root, "src"), p.name, i == 0 and dev)?
+        // Integration tests: every file under `tests/`, in the root
+        // package (chapter 19.1).
+        if i == 0 and dev {
+            for f in sourcesIn(joinPath(p.root, "tests"), p.name, true)? {
+                found.add(SourceFile(f.path, f.text, p.name))
+            }
+        }
+        for f in found {
+            unit.files.add(f)
+            unit.fileScope.add(i)
+        }
+        let scope = Scope(p.name, packageName(p.manifest.name))
+        for d in p.deps {
+            scope.deps.add((d.0, graph.packages[d.1].name))
+        }
+        scope.migrated = p.manifest.migrated
+        scope.pythonModule = i == 0 and (p.manifest.libType ?? "") == "python"
+        unit.scopes.add(scope)
+        i += 1
+    }
+    if unit.pythonModule {
+        return Err("$root is a Python module (`[lib] type = \"python\"`), whose bindings this compiler does not write yet; build it with the compiler written in Rust")
+    }
+    foreignBindings(unit)?
+    addStd(unit, std)?
+    return Ok(unit)
+}
+
+// The bindings of `import c`, `import openapi`, `import proto` and
+// `import py`, which the compiler written in Rust generates; refused
+// until they are ported.
+fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
+    var i = 0
+    while i < unit.files.count {
+        let lang = foreignImport(unit.files[i].text)
+        if lang != null {
+            return Err("${unit.files[i].path}: `import $lang` bindings are not written by this compiler yet; build the project with the compiler written in Rust")
+        }
+        i += 1
+    }
+    return Ok(Unit)
+}

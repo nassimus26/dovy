@@ -1,0 +1,245 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Paths as text, as the driver needs them: made absolute, joined, split
+// into their directory and name. They follow
+// what crates/dovy_cli/src/project.rs does with `Path`.
+
+import fs
+import os
+
+// On Windows paths take `\` as well as `/`, start with a drive or a
+// server, and are joined with `\`, as Rust's `Path` does there.
+internal const WINDOWS: Bool = Target.os() == "windows"
+
+const SEP: String = if WINDOWS then "\\" else "/"
+
+// The directory `dovyc` runs in: `PWD`, which every shell sets.
+fun workingDir(): String = os.env("PWD") ?? "."
+
+internal fun isSep(b: Int): Bool = b == 47 or (WINDOWS and b == 92)
+
+fun isLetterByte(b: Int): Bool = (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+// How many bytes the prefix of a Windows path takes: `C:`, `\\?\C:`,
+// `\\server\share`; none elsewhere.
+internal fun prefixLength(path: String): Int {
+    if not WINDOWS {
+        return 0
+    }
+    let n = path.byteCount
+    if path.startsWith("\\\\?\\") {
+        if n >= 6 and isLetterByte(path.__byte(4)) and path.__byte(5) == 58 {
+            return 6
+        }
+        return 4
+    }
+    if n >= 2 and isLetterByte(path.__byte(0)) and path.__byte(1) == 58 {
+        return 2
+    }
+    if n >= 2 and isSep(path.__byte(0)) and isSep(path.__byte(1)) {
+        // `\\server\share`
+        var at = 2
+        var parts = 0
+        while at < n {
+            if isSep(path.__byte(at)) {
+                parts += 1
+                if parts == 2 {
+                    return at
+                }
+            }
+            at += 1
+        }
+        return n
+    }
+    return 0
+}
+
+// Whether `path` stands alone: from the root, with a drive on Windows.
+internal fun isAbsolute(path: String): Bool {
+    let p = prefixLength(path)
+    if WINDOWS {
+        return p > 0 and (p == 4 or (p < path.byteCount and isSep(path.__byte(p))) or (path.startsWith("\\\\") and not path.startsWith("\\\\?")))
+    }
+    return path.startsWith("/")
+}
+
+// The parts of `path` between its separators, after its prefix and root.
+internal fun partsOf(path: String): List<String> {
+    var out: List<String> = []
+    var start = prefixLength(path)
+    var at = start
+    while at <= path.byteCount {
+        if at == path.byteCount or isSep(path.__byte(at)) {
+            if at > start {
+                out.add(path.__slice(start, at))
+            }
+            start = at + 1
+        }
+        at += 1
+    }
+    return out
+}
+
+// The prefix and root of `path`: `/`, `C:\\`, or nothing.
+fun headOf(path: String): String {
+    let p = prefixLength(path)
+    let prefix = path.__slice(0, p)
+    if p < path.byteCount and isSep(path.__byte(p)) {
+        return "$prefix$SEP"
+    }
+    return prefix
+}
+
+// `path` absolute, with `.` and `..` removed but symbolic links kept,
+// so it matches the path editors and debuggers were given (`absolute` of
+// project.rs).
+internal fun absolute(path: String): String {
+    let full = if isAbsolute(path) then path else joinPath(workingDir(), path)
+    return normalize(full)
+}
+
+// `path` as `fs::canonicalize` gives it for a directory without symbolic
+// links: absolute, and on Windows with the `\\?\` of verbatim paths.
+internal fun canonical(path: String): String {
+    let full = absolute(path)
+    if WINDOWS and not full.startsWith("\\\\?\\") and prefixLength(full) == 2 {
+        return "\\\\?\\$full"
+    }
+    return full
+}
+
+// `.` and `..` removed and separators not repeated, without reading the
+// disk.
+internal fun normalize(path: String): String {
+    var parts: List<String> = []
+    for part in partsOf(path) {
+        if part == "." {
+            continue
+        }
+        if part == ".." {
+            if parts.count > 0 {
+                parts.removeLast()
+            }
+            continue
+        }
+        parts.add(part)
+    }
+    let head = headOf(path)
+    let joined = parts.join(SEP)
+    if head == "" and joined == "" {
+        return "."
+    }
+    return "$head$joined"
+}
+
+// `second` under `first`, as `Path::join` does: an absolute `second`
+// stands alone.
+internal fun joinPath(first: String, second: String): String {
+    if isAbsolute(second) or first == "" {
+        return second
+    }
+    if second == "" {
+        return first
+    }
+    let last = first.__byte(first.byteCount - 1)
+    return if isSep(last) or (WINDOWS and prefixLength(first) == first.byteCount and first.byteCount == 2) then "$first$second" else "$first$SEP$second"
+}
+
+// Where the last part of `path` starts and ends, its separators at the
+// end left out.
+fun lastPart(path: String): (Int, Int) {
+    let floor = prefixLength(path)
+    var end = path.byteCount
+    while end > floor + 1 and isSep(path.__byte(end - 1)) {
+        end -= 1
+    }
+    var at = end - 1
+    while at >= floor and not isSep(path.__byte(at)) {
+        at -= 1
+    }
+    return (at + 1, end)
+}
+
+// The directory holding `path`, or null at the top (`Path::parent`).
+internal fun parentOf(path: String): String? {
+    let floor = prefixLength(path)
+    let part = lastPart(path)
+    if part.0 >= part.1 {
+        return null
+    }
+    var end = part.0
+    while end > floor and isSep(path.__byte(end - 1)) {
+        end -= 1
+    }
+    if end > floor {
+        return path.__slice(0, end)
+    }
+    if floor < path.byteCount and isSep(path.__byte(floor)) {
+        return path.__slice(0, floor + 1)
+    }
+    return path.__slice(0, floor)
+}
+
+// The last part of `path`.
+internal fun fileName(path: String): String {
+    let part = lastPart(path)
+    return path.__slice(part.0, part.1)
+}
+
+// The name without its last extension: `main` for `main.dovy`.
+internal fun fileStem(path: String): String {
+    let name = fileName(path)
+    var at = name.byteCount - 1
+    while at > 0 and name.__byte(at) != 46 {
+        at -= 1
+    }
+    return if at > 0 then name.__slice(0, at) else name
+}
+
+// The extension, without its dot; empty when there is none.
+internal fun extensionOf(path: String): String {
+    let name = fileName(path)
+    var at = name.byteCount - 1
+    while at > 0 and name.__byte(at) != 46 {
+        at -= 1
+    }
+    return if at > 0 then name.__slice(at + 1, name.byteCount) else ""
+}
+
+internal fun isFile(path: String): Bool = fs.exists(path) and not fs.isDirectory(path)
+
+// The order of two strings by their bytes, as Rust compares `String`s:
+// negative, zero or positive.
+internal fun compareBytes(a: String, b: String): Int {
+    let n = if a.byteCount < b.byteCount then a.byteCount else b.byteCount
+    var i = 0
+    while i < n {
+        let d = a.__byte(i) - b.__byte(i)
+        if d != 0 {
+            return d
+        }
+        i += 1
+    }
+    return a.byteCount - b.byteCount
+}
+
+// The order of two paths part by part, as Rust compares `PathBuf`s.
+internal fun comparePaths(a: String, b: String): Int {
+    let ha = headOf(a)
+    let hb = headOf(b)
+    if ha != hb {
+        return compareBytes(ha, hb)
+    }
+    let pa = partsOf(a)
+    let pb = partsOf(b)
+    var i = 0
+    while i < pa.count and i < pb.count {
+        let d = compareBytes(pa[i], pb[i])
+        if d != 0 {
+            return d
+        }
+        i += 1
+    }
+    return pa.count - pb.count
+}

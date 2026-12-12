@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html" aria-current="page">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -82,6 +83,7 @@
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
 <li><a href="18-performance.html">Performance</a></li>
@@ -89,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -105,7 +106,6 @@
 <h2 id="build-and-run">Build and run</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>dovy new &lt;name&gt;</code></td><td>Creates a project in a new directory</td></tr>
 <tr><td><code>dovy run [file] [-- args]</code></td><td>Builds and runs; arguments after <code>--</code> go to the program</td></tr>
 <tr><td><code>dovy build [file]</code></td><td>Builds an executable: <code>target/dev/&lt;name&gt;</code>, or <code>target/release/&lt;name&gt;</code> with <code>--release</code></td></tr>
@@ -115,7 +115,6 @@
 <p>Useful build options:</p>
 <div class="table"><table>
 <tr><th>Option</th><th>Effect</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>--release</code></td><td>Optimized build through LLVM</td></tr>
 <tr><td><code>--target &lt;name&gt;</code></td><td>Builds for another target, such as <code>linux-arm64</code> or <code>wasm32-wasi</code></td></tr>
 <tr><td><code>-o &lt;path&gt;</code></td><td>Writes the executable somewhere else</td></tr>
@@ -130,7 +129,6 @@
 <h2 id="test-format-and-document">Test, format and document</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>dovy test</code></td><td>Runs <code>test</code> blocks, <code>*_test.dovy</code> files and <code>tests/</code>, in parallel</td></tr>
 <tr><td><code>dovy test --coverage</code></td><td>Also writes <code>target/test/lcov.info</code>; <code>--coverage-min 80</code> fails below 80%</td></tr>
 <tr><td><code>dovy test --format teamcity</code></td><td>Output that editors read to build their test tree</td></tr>
@@ -141,7 +139,6 @@
 <p>Dependencies are Git repositories with semver tags, or local paths. <code>dovy.toml</code> says what you want and <code>dovy.lock</code> pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>dovy add github.com/acme/orm@0.9</code></td><td>Adds a dependency (<code>--path ../lib</code> for a local one, <code>--dev</code> for tests only)</td></tr>
 <tr><td><code>dovy remove orm</code></td><td>Removes a dependency</td></tr>
 <tr><td><code>dovy update [names]</code></td><td>Moves to the newest versions the requirements allow</td></tr>
@@ -156,7 +153,6 @@
 <h2 id="release-and-operations">Release and operations</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>dovy sbom &lt;program&gt;</code></td><td>Prints the bill of materials of a built program</td></tr>
 <tr><td><code>dovy sign</code> / <code>dovy verify</code></td><td>Signs a build with ML-DSA-65 and Ed25519, and checks the signature</td></tr>
 <tr><td><code>dovy db</code></td><td>Database migrations, and the SQL of repositories</td></tr>
@@ -166,7 +162,6 @@
 <h2 id="editors">Editors</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>dovy lsp</code></td><td>The language server: errors, completion, navigation, rename</td></tr>
 <tr><td><code>dovy dap</code></td><td>The debug adapter, on top of LLVM's <code>lldb-dap</code></td></tr>
 </table></div>
@@ -196,7 +191,6 @@ json = []
 lto = true</code></pre></div>
 <div class="table"><table>
 <tr><th>Section</th><th>What it holds</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>[package]</code></td><td>Name, version, edition, description, licence</td></tr>
 <tr><td><code>[dependencies]</code></td><td>Dovy packages: short form <code>repo@version</code>, or a table with <code>git</code> and one of <code>version</code>, <code>tag</code>, <code>branch</code>, <code>rev</code>; or <code>path</code></td></tr>
 <tr><td><code>[dev-dependencies]</code></td><td>Packages that only tests use</td></tr>

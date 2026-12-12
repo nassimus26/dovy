@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -82,6 +83,7 @@
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html" aria-current="page">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
 <li><a href="18-performance.html">Performance</a></li>
@@ -89,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -106,7 +107,6 @@
 <h2 id="choosing-a-bridge">Choosing a bridge</h2>
 <div class="table"><table>
 <tr><th>You have</th><th>Use</th><th>Cost per call</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>A Python library (NumPy, pandas, scikit-learn, an SDK)</td><td><code>import py "module"</code></td><td>A Python call: microseconds; data converted or lent</td></tr>
 <tr><td>Python code you own and want faster or typed</td><td><code>dovy migrate --from python</code>, function by function</td><td>None once moved</td></tr>
 <tr><td>A C library, or a system API</td><td><code>import c "header.h"</code>, or <code>@Foreign</code> declarations</td><td>A direct call, as from C</td></tr>
@@ -171,7 +171,6 @@ ValueError: 7 is odd</code></pre></div>
 <p>How values cross:</p>
 <div class="table"><table>
 <tr><th>Dovy</th><th>Python</th><th>Back with</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>Int</code>, <code>f64</code>, <code>Bool</code>, <code>String</code></td><td><code>int</code>, <code>float</code>, <code>bool</code>, <code>str</code></td><td><code>as Int</code>, <code>as f64</code>, ...</td></tr>
 <tr><td><code>List&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code>, tuples</td><td><code>list</code>, <code>dict</code>, <code>set</code>, <code>tuple</code></td><td><code>as List&lt;Int&gt;</code>, <code>as Map&lt;String, f64&gt;</code></td></tr>
 <tr><td><code>List</code> of numbers, <code>Bytes</code></td><td>Lent without a copy, through the buffer protocol</td><td></td></tr>
@@ -185,7 +184,7 @@ ValueError: 7 is odd</code></pre></div>
 <li>Fibers take turns on the interpreter (it has one lock), so Python calls from many fibers are safe; with a free-threaded Python build, they run in parallel.</li>
 </ul>
 <h3 id="typed-numpy">Typed NumPy</h3>
-<p><code>import py "numpy" as np</code> works as it does for any module, with every value a <code>dyn</code>. The <code>python.numpy</code> package types NumPy instead, so the compiler checks each call and editors complete them:</p>
+<p><code>import py "numpy" as np</code> works as it does for any module, with every value a <code>dyn</code>. The <code>python.numpy</code> package types NumPy instead, so the compiler checks each call and editors complete them (pandas, Polars, matplotlib, SciPy, XGBoost, LightGBM, ONNX, Hugging Face and OpenCV are typed the same way: see <a href="23-data-science-libraries.html">Data science libraries</a>):</p>
 <ul>
 <li><code>NdArray</code> wraps a <code>numpy.ndarray</code>. It has <code>shape</code>, <code>dtype</code>, <code>reshaped</code>, <code>t</code>, <code>astype</code>, <code>rows</code>, <code>at</code>, <code>item</code>, the reductions <code>sum</code>, <code>mean</code>, <code>max</code>, <code>min</code>, <code>std</code> and <code>argmax</code> (whole array or along an <code>axis</code>), the element-wise <code>sqrt</code>, <code>exp</code>, <code>log</code>, <code>abs</code>, <code>tanh</code> and <code>clip</code>, and the operators <code>+ - * /</code> (with arrays or numbers), unary <code>-</code> and <code>@</code>.</li>
 <li><code>numpy.array(values, shape)</code> and <code>numpy.fromTensor(t)</code> lend Dovy's own buffer to NumPy without a copy. The array is read-only, and a later change on the Dovy side copies first, so NumPy never sees it change (<code>copy()</code> gives a writable array). <code>numpy.toTensor&lt;T&gt;(a)</code> brings an array back as a <code>Tensor</code> of <code>f64</code>, <code>f32</code> or <code>Int</code>, with one copy.</li>
@@ -466,7 +465,7 @@ png     = { system = "libpng", install = { brew = "libpng", apt = "libpng-dev", 
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="14-testing.html"><small>Previous</small>Testing</a><a class="next" href="16-distributed-systems.html"><small>Next</small>Distributed systems</a></nav>
+<nav class="pager"><a class="prev" href="14-testing.html"><small>Previous</small>Testing</a><a class="next" href="23-data-science-libraries.html"><small>Next</small>Data science libraries</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
