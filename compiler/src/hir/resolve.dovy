@@ -567,9 +567,14 @@ extend Collector {
         var number = -1
         if inside.count == 1 and tree.kinds[inside[0]] == Kind.LITERAL {
             number = tree.token(inside[0], Kind.INT_NUMBER)
+        } else if inside.count == 1 and tree.kinds[inside[0]] == Kind.PREFIX_EXPR and tree.token(inside[0], Kind.MINUS) >= 0 {
+            problem(file, tree, node, "a size is never negative")
+            return ERROR
         }
         if number < 0 {
-            problem(file, tree, node, "a computed size as a type argument is not compiled yet")
+            let first = if inside.count > 0 then tree.kinds[inside[0]] else Kind.ERROR
+            let what = if first == Kind.LIST_EXPR then "a shape as a type argument" else if first == Kind.STRING_LIT then "a string as a type argument" else "a computed size as a type argument"
+            problem(file, tree, node, "$what is not compiled yet")
             return ERROR
         }
         let text = tree.textOf(number)
@@ -630,7 +635,9 @@ extend Collector {
             let param = program.params[generics[i]]
             if param.size != isSize(args[i]) {
                 let what = if param.size then "a compile-time integer" else "a type"
-                problem(file, tree, nodes[i], "`${param.name}` of `$owner` is $what")
+                let other = if param.size then "a type" else "a compile-time integer"
+                let shown = program.types.show(args[i], program.names())
+                problem(file, tree, nodes[i], "`${param.name}` of `$owner` is $what, and `$shown` is $other")
                 ok = false
             }
             i += 1

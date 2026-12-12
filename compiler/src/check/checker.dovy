@@ -656,6 +656,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var body: Body = Body()
     internal var scopes: Scopes = Scopes()
     internal var narrow: List<Fact> = []
+    // The `lazy` parameters of the function: a read runs `Lazy.get`.
+    internal var lazyLocals: List<Int> = []
     internal var loops: List<Loop> = []
     // Type arguments written on the call being checked, with where.
     internal var explicitTargs: List<Type>? = null
@@ -991,7 +993,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             body.locals[l].isInout = p.isInout
             body.params.add(l)
             if p.isLazy {
-                notPorted("a lazy parameter")
+                lazyLocals.add(l)
             }
         }
         let fb = tree.child(decl, Kind.FUN_BODY)
@@ -2133,6 +2135,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if l >= 0 {
             let lt = body.locals[l].ty
             let e = localExpr(l, start, end)
+            if lazyLocals.contains(l) {
+                return lazyRead(e, start, end)
+            }
             var i = narrow.count - 1
             while i >= 0 {
                 if narrow[i].local == l {
@@ -2154,10 +2159,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if recv >= 0 {
             return memberOf(recv, name, start, start, end)
         }
-        for p in def.generics {
-            if program.params[p].name == name and program.params[p].size {
-                return notPorted("a size parameter read as a value")
+        var g = def.generics.count - 1
+        while g >= 0 {
+            let p = def.generics[g]
+            if program.params[p].name == name {
+                if program.params[p].size {
+                    let e = alloc(E_SIZE_PARAM, INT, start, end)
+                    e.a = p
+                    return body.exprs.count - 1
+                }
+                break
             }
+            g -= 1
         }
         if expect.hint != null {
             let adt = types.adtOf(strip(expect.hint ?? ERROR))
@@ -3054,7 +3067,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             params.add(Param(f.name, f.ty, -1, false, false, false))
         }
         let inf = enumInfer(adt, expect)
-        let written = matchArgs(variant.name, params, args, start, inf) ?? return errorExpr(start, end)
+        let written = matchArgs(variant.name, params, args, start, end, inf) ?? return errorExpr(start, end)
         let t = enumType(adt, v, inf, start) ?? return errorExpr(start, end)
         let e = alloc(E_VARIANT, t, start, end)
         e.a = adt
@@ -3119,6 +3132,33 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return if found.kind == ITEM_ADT then found.id else -1
     }
 
+    // `[a, b, c]` where an `Array<T, N>` is expected: exactly `N`
+    // elements, stored inline (chapter 2.8).
+    internal fun arrayLit(node: Int, elems: List<Int>, h: Type): Int {
+        let args = types.argsOf(h)
+        let elem = args[0]
+        let size = args[1]
+        var ids: List<Int> = []
+        for e in elems {
+            ids.add(expr(e, want(elem)))
+        }
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        if size.kind == TypeKind.Size and size.id != elems.count {
+            let n = size.id
+            let s = if n == 1 then "" else "s"
+            error(start, "an `${show(h)}` holds $n element$s, and this literal has ${elems.count}")
+            return errorExpr(start, end)
+        }
+        if size.kind != TypeKind.Size {
+            error(start, "the length of `${show(h)}` is not known here, so a literal cannot be checked against it")
+            return errorExpr(start, end)
+        }
+        let e = alloc(E_LIST_LIT, h, start, end)
+        e.items = ids
+        return body.exprs.count - 1
+    }
+
     internal fun listLit(node: Int, expect: Expect): Int {
         let list = preludeAdt("List")
         let elems = tree.nodes(node)
@@ -3128,7 +3168,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let h = types.inner(h0) ?? h0
             let a = types.adtOf(h)
             if a >= 0 and a == preludeAdt("Array") {
-                return notPorted("an array literal")
+                return arrayLit(node, elems, h)
             }
             if a >= 0 and a != list and a != preludeAdt("Map") {
                 let of = ck.cx.member(a, "of")
@@ -4064,6 +4104,32 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             b.items = [e]
             return body.exprs.count - 1
         }
+        // `__compare(a, b)`: `Ord.compare`, resolved to the type's
+        // implementation when the type is known.
+        if name == "__compare" and (inPrelude or ck.cx.inStd(file)) {
+            if exprs.count != 2 {
+                error(start, "`__compare` takes 2 arguments")
+                for x in exprs {
+                    expr(x, INFER)
+                }
+                return errorExpr(start, end)
+            }
+            let ord = self.preludeTrait("Ord")
+            if ord < 0 {
+                return errorExpr(start, end)
+            }
+            let a = expr(exprs[0], INFER)
+            let t = ty(a)
+            let b = expr(exprs[1], want(t))
+            coerce(b, t)
+            let c = alloc(E_CALL, INT, start, end)
+            c.a = program.traits[ord].members[0].func
+            c.b = a
+            c.items = [b]
+            c.places = [0]
+            c.tys = [t]
+            return body.exprs.count - 1
+        }
         if name == "intrinsic" and (inPrelude or generated) {
             if exprs.count != 0 {
                 return notPorted("a wrong number of arguments to a built-in function")
@@ -4842,12 +4908,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             inf.unify(types, r, h)
         }
-        for p in fd.params {
-            if p.isLazy or p.variadic {
-                return notPorted("a lazy or variadic parameter")
-            }
-        }
-        let written = matchArgs(fd.name, fd.params, args, start, inf) ?? return errorExpr(start, end)
+        let written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
         if fd.kind == FuncKind.MutMethod and receiver >= 0 {
             let root = self.rootLocal(receiver)
             if root >= 0 {
@@ -4901,7 +4962,137 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return body.exprs.count - 1
     }
 
-    internal fun matchArgs(fname: String, params: List<Param>, args: List<Int>, at: Int, inf: Infer): Written? {
+    // The argument of a `lazy` parameter of type `pt`, `Lazy<T>`: the
+    // argument's code as a lambda, given to `Lazy`'s constructor.
+    internal fun lazyArg(node: Int, pt: Type, inf: Infer): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let lazy = types.adtOf(pt)
+        let targs = types.argsOf(pt)
+        if lazy < 0 or targs.count == 0 {
+            expr(node, INFER)
+            return errorExpr(start, end)
+        }
+        var inner = targs[0]
+        let open = inf.open(types, inner)
+        let first = body.locals.count
+        scopes.push()
+        let outerRet = ret
+        ret = ERROR
+        let outerLoops = loops
+        loops = []
+        lambdaStarts.add(first)
+        lambdaCaptures.add([])
+        var b = -1
+        if open {
+            b = expr(node, INFER)
+            inf.unify(types, inner, ty(b))
+        } else {
+            b = expr(node, want(inner))
+        }
+        lambdaStarts.removeLast()
+        let captures = lambdaCaptures.removeLast() ?? []
+        loops = outerLoops
+        ret = outerRet
+        scopes.pop()
+        inner = inf.apply(types, inner)
+        if inf.open(types, inner) {
+            inner = ty(b)
+        }
+        if open and not inf.open(types, inner) {
+            coerce(b, inner)
+        }
+        let thunk = alloc(E_LAMBDA, types.function([], inner, false), start, end)
+        thunk.items = []
+        thunk.a = b
+        thunk.places = captures
+        thunk.b = first
+        thunk.c = body.locals.count
+        let thunkId = body.exprs.count - 1
+        let c = alloc(E_CALL, types.app(lazy, [inner]), start, end)
+        c.a = program.adts[lazy].ctor
+        c.b = -1
+        c.items = [thunkId]
+        c.places = [0]
+        c.tys = [inner]
+        return body.exprs.count - 1
+    }
+
+    // A read of a `lazy` parameter: `Lazy.get`, which computes the
+    // argument the first time.
+    internal fun lazyRead(e: Int, start: Int, end: Int): Int {
+        let t = ty(e)
+        let lazy = types.adtOf(t)
+        let targs = types.argsOf(t)
+        if lazy < 0 or targs.count == 0 {
+            return e
+        }
+        let m = ck.cx.member(lazy, "get") ?? return e
+        if m.kind != MEMBER_METHOD {
+            return e
+        }
+        let c = alloc(E_CALL, targs[0], start, end)
+        c.a = m.id
+        c.b = e
+        c.tys = [targs[0]]
+        return body.exprs.count - 1
+    }
+
+    // The list a variadic parameter of type `pt`, `List<T>`, receives: the
+    // single values written in a list literal, a spread list as it is, and
+    // a mix of the two joined by `concatLists`.
+    internal fun variadicList(pt0: Type, parts: List<Int>, spread: List<Bool>, inf: Infer, start: Int, end: Int): Int {
+        let pt = inf.apply(types, pt0)
+        if parts.count == 1 and spread[0] {
+            return parts[0]
+        }
+        let pargs = types.argsOf(pt)
+        let elem = if types.adtOf(pt) >= 0 and pargs.count > 0 then pargs[0] else ERROR
+        if not spread.contains(true) {
+            let l = alloc(E_LIST_LIT, pt, start, end)
+            l.items = parts
+            return body.exprs.count - 1
+        }
+        var lists: List<Int> = []
+        var run: List<Int> = []
+        var i = 0
+        while i < parts.count {
+            if spread[i] {
+                if run.count > 0 {
+                    let l = alloc(E_LIST_LIT, pt, start, end)
+                    l.items = run
+                    lists.add(body.exprs.count - 1)
+                    run = []
+                }
+                lists.add(parts[i])
+            } else {
+                run.add(parts[i])
+            }
+            i += 1
+        }
+        if run.count > 0 {
+            let l = alloc(E_LIST_LIT, pt, start, end)
+            l.items = run
+            lists.add(body.exprs.count - 1)
+        }
+        let concat = ck.cx.lookup(ck.cx.files.count - 1, "concatLists") ?? return errorExpr(start, end)
+        let list = preludeAdt("List")
+        if concat.kind != ITEM_FUNC or list < 0 {
+            return errorExpr(start, end)
+        }
+        let all = alloc(E_LIST_LIT, types.app(list, [pt]), start, end)
+        all.items = lists
+        let allId = body.exprs.count - 1
+        let c = alloc(E_CALL, pt, start, end)
+        c.a = concat.id
+        c.b = -1
+        c.items = [allId]
+        c.places = [0]
+        c.tys = [elem]
+        return body.exprs.count - 1
+    }
+
+    internal fun matchArgs(fname: String, params: List<Param>, args: List<Int>, at: Int, atEnd: Int, inf: Infer): Written? {
         var given: List<Int> = []
         for _ in params {
             given.add(-1)
@@ -4913,6 +5104,20 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var ok = true
         let extra = extraArg
         extraArg = -1
+        var variadic = -1
+        var vi = 0
+        while vi < params.count {
+            if params[vi].variadic {
+                variadic = vi
+                break
+            }
+            vi += 1
+        }
+        // The variadic parameter's arguments: single values and spread
+        // lists, and where among the written ones the list goes.
+        var spreadItems: List<Int> = []
+        var spreadFlags: List<Bool> = []
+        var spreadAt = -1
         // Each argument: its name node or -1, its expression, its node.
         var names: List<Int> = []
         var exprs: List<Int> = []
@@ -4923,7 +5128,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if e < 0 {
                 continue
             }
-            if tree.token(a, Kind.DOT3) >= 0 {
+            if tree.token(a, Kind.DOT3) >= 0 and (variadic < 0 or tree.child(a, Kind.NAME) >= 0) {
                 error(tree.starts[a], "a list can be spread only into a variadic parameter")
                 expr(e, INFER)
                 ok = false
@@ -4938,7 +5143,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         // parameter is a function and the lambda would otherwise land on a
         // parameter left to its default, or follow named arguments.
         var trailingAt = -1
-        if extra >= 0 and params.count > 1 {
+        if extra >= 0 and variadic < 0 and params.count > 1 {
             let last = params.count - 1
             var writtenPositional = 0
             var namedSeen = false
@@ -5010,6 +5215,32 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     continue
                 }
                 positional += 1
+                if variadic >= 0 and positional > variadic and not amps[here] {
+                    let isSpread = tree.token(a, Kind.DOT3) >= 0
+                    let vt = inf.apply(types, params[variadic].ty)
+                    var wantT = vt
+                    if not isSpread {
+                        let vargs = types.argsOf(vt)
+                        wantT = if types.adtOf(vt) >= 0 and vargs.count > 0 then vargs[0] else ERROR
+                    }
+                    var v = -1
+                    if inf.open(types, wantT) {
+                        v = expr(e, INFER)
+                        inf.unify(types, wantT, ty(v))
+                        let w2 = inf.apply(types, wantT)
+                        if not inf.open(types, w2) {
+                            coerce(v, w2)
+                        }
+                    } else {
+                        v = expr(e, want(wantT))
+                    }
+                    if spreadAt < 0 {
+                        spreadAt = items.count
+                    }
+                    spreadItems.add(v)
+                    spreadFlags.add(isSpread)
+                    continue
+                }
                 if positional > params.count {
                     error(tree.starts[a], "too many arguments: `$fname` takes ${params.count} argument${if params.count == 1 then "" else "s"}")
                     expr(e, INFER)
@@ -5057,6 +5288,22 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     ok = false
                     continue
                 }
+                given[index] = v
+                items.add(v)
+                places.add(index)
+                continue
+            }
+            if params[index].isLazy {
+                let v = lazyArg(e, pt, inf)
+                if given[index] >= 0 {
+                    error(tree.starts[a], "`${params[index].name}` is given twice")
+                    ok = false
+                    continue
+                }
+                placeStart.add(firstExpr)
+                placeRoot.add(-1)
+                placePath.add([])
+                placeAt.add(tree.starts[a])
                 given[index] = v
                 items.add(v)
                 places.add(index)
@@ -5118,6 +5365,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             items.add(v)
             places.add(index)
             d += 1
+        }
+        if variadic >= 0 {
+            if given[variadic] >= 0 and spreadItems.count > 0 {
+                error(at, "`${params[variadic].name}` is given both by name and by position")
+                ok = false
+            } else if given[variadic] < 0 {
+                let v = variadicList(params[variadic].ty, spreadItems, spreadFlags, inf, at, atEnd)
+                given[variadic] = v
+                let pos = if spreadAt >= 0 then spreadAt else items.count
+                items.insert(pos, v)
+                places.insert(pos, variadic)
+            }
         }
         if ok {
             var missing: List<String> = []
