@@ -1089,3 +1089,384 @@ fn a_pinned_interpreter_is_downloaded_locked_and_shipped() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(std::fs::read_to_string(project.join("dovy.lock")).unwrap(), lock);
 }
+
+/// Whether every one of these Python modules can be imported.
+fn has_modules(modules: &[&str]) -> bool {
+    let code = format!("import {}", modules.join(", "));
+    let ok = Command::new(interpreter()).args(["-c", &code]).status().is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("skipped: no {}", modules.join(" or "));
+    }
+    ok
+}
+
+/// `python.pandas`: frames built from typed columns, filters with `&`, group-by, new columns, sorting, queries, CSV both ways.
+#[test]
+fn pandas_frames_are_typed() {
+    if !python() || !has_modules(&["pandas"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "pd.dovy",
+        r#"import python.pandas
+
+fun main() {
+    let df = pandas.columns().add("city", ["Paris", "Lyon", "Paris", "Nice"]).add("temp", [12.5, 9.0, 14.0, 18.5]).add("sold", [3, 5, 2, 7]).frame()
+    print("${df.shape} ${df.columns} ${df.dtypes["temp"]}")
+    let warm = df.filter(df.col("temp").gt(10.0) & df.col("city").ne("Nice"))
+    print(warm.rows)
+    let g = df.groupBy(["city"]).agg(["temp": "mean", "sold": "sum"])
+    print(g.show())
+    let d = df.withColumn("revenue", df.col("sold") * 2.5 + 1.0)
+    print(d.col("revenue").toFloats())
+    print(d.col("revenue").sum())
+    print(df.sortBy(["temp"], ascending = false).col("city").toStrings())
+    print(df.select(["temp", "sold"]).toNumpy().shape)
+    print(df.query("sold > 2").rows)
+    _ = df.writeCsv("x.csv")
+    let back = pandas.readCsv("x.csv").ok() ?? pandas.frame([:])
+    print(back.rows)
+    print(pandas.readCsv("/nope.csv").ok() == null)
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "[4, 3] [city, temp, sold] float64\n2\n city  temp  sold\n Lyon  9.00     5\n Nice 18.50     7\nParis 13.25     5\n[8.5, 13.5, 6, 18.5]\n46.5\n[Nice, Paris, Paris, Lyon]\n[4, 2]\n3\n4\ntrue\n"
+    );
+}
+
+/// `python.polars`: typed expressions with Dovy's operators, group-by, lazy queries, series over Polars' memory.
+#[test]
+fn polars_expressions_and_lazy_queries_are_typed() {
+    if !python() || !has_modules(&["polars", "pandas"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "pl.dovy",
+        r#"import python.polars
+import python.polars.{col, lit}
+
+fun main() {
+    let df = polars.columns().add("city", ["Paris", "Lyon", "Paris", "Nice"]).add("price", [10.0, 8.0, 12.0, 20.0]).add("qty", [3, 5, 2, 7]).frame()
+    print("${df.shape} ${df.columns} ${df.schema["qty"]}")
+    let r = df.withColumns([(col("price") * col("qty")).alias("revenue")])
+        .filter(col("qty").gt(2) & col("city").ne("Nice"))
+    print(r.col("revenue").toFloats())
+    let g = df.groupBy(["city"]).agg([col("price").mean().alias("avg"), col("qty").sum().alias("n")])
+    print(g.records())
+    let q = df.lazy().filter(col("price").ge(10.0)).select([col("city"), polars.ifElse(col("qty").gt(4), lit("big"), lit("small")).alias("size")]).collect().ok()
+    if q != null { print(q.col("size").toStrings()) }
+    let s = polars.series([1.0, 2.0, 3.0], name = "x")
+    print("${s.values.writable} ${s.sum()} ${(s * 2.0).toFloats()}")
+    print(df.toPandas().rows)
+    print(polars.readCsv("/nope.csv").ok() == null)
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "[4, 3] [city, price, qty] Int64\n[30, 40]\n[[city: Paris, avg: 11, n: 5], [city: Lyon, avg: 8, n: 5], [city: Nice, avg: 20, n: 7]]\n[small, small, big]\nfalse 6 [2, 4, 6]\n4\ntrue\n"
+    );
+}
+
+/// `python.matplotlib`: a grid of axes, lines, scatter, bars, saved and rendered as SVG and PNG.
+#[test]
+fn matplotlib_figures_are_drawn_and_saved() {
+    if !python() || !has_modules(&["matplotlib"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "mp.dovy",
+        r#"import python.matplotlib
+
+fun main() {
+    let fig = matplotlib.grid(1, 2, width = 8.0, height = 3.0)
+    let xs = [0.0, 1.0, 2.0, 3.0]
+    fig.axes[0].line(xs, [0.0, 1.0, 4.0, 9.0], label = "x²").scatter(xs, [1.0, 2.0, 3.0, 4.0], label = "x + 1").legend().title("Lines").grid()
+    fig.axes[1].bar(["a", "b", "c"], [3, 5, 2]).ylabel("count")
+    fig.title("Demo").tight()
+    print(fig.save("demo.png").ok() != null)
+    print("${fig.axes[0].artists} ${fig.axes[1].artists}")
+    let svg = fig.svg()
+    print(svg.contains("<svg"))
+    print(fig.png().count > 1000)
+    fig.close()
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "true\n2 3\ntrue\ntrue\n");
+}
+
+/// `python.scipy`: Dovy closures as objectives, models and integrands; statistics, sparse matrices and signals.
+#[test]
+fn scipy_calls_dovy_closures_and_types_its_results() {
+    if !python() || !has_modules(&["scipy"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "sp.dovy",
+        r#"import python.scipy
+import python.numpy
+
+fun main() {
+    let target = [3.0, -1.0]
+    let m = scipy.minimize({ x -> (x[0] - target[0]) * (x[0] - target[0]) + (x[1] - target[1]) * (x[1] - target[1]) }, [0.0, 0.0]).ok()
+    if m != null { print("${m.x[0] > 2.999 and m.x[0] < 3.001} ${m.x[1] > -1.001 and m.x[1] < -0.999} ${m.success}") }
+    print(scipy.minimizeScalar({ x -> (x - 2.0) * (x - 2.0) }, 0.0, 5.0).ok()?.x)
+    print(scipy.root({ x -> x * x - 2.0 }, 0.0, 2.0).ok())
+    let p = scipy.curveFit({ x, p -> p[0] * x + p[1] }, [0.0, 1.0, 2.0, 3.0], [1.0, 3.0, 5.0, 7.0], [1.0, 0.0]).ok() ?? []
+    print(p[0] > 1.999 and p[0] < 2.001 and p[1] > 0.999 and p[1] < 1.001)
+    print(scipy.integrate({ x -> x * x }, 0.0, 3.0).ok())
+    let lp = scipy.linprog([-1.0, -2.0], [[1.0, 1.0], [1.0, -1.0]], [4.0, 2.0]).ok()
+    print(lp?.x)
+    let s = scipy.describe([1.0, 2.0, 3.0, 4.0])
+    print("${s.count} ${s.mean} ${s.min} ${s.max}")
+    let t = scipy.ttest([1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0])
+    print(t.pValue < 0.01)
+    let n = scipy.distribution("norm", loc = 0.0, scale = 1.0)
+    print("${n.cdf(0.0)} ${n.sample(3, seed = 1).shape}")
+    let a = scipy.sparse([0, 1, 2], [0, 1, 2], [2.0, 4.0, 8.0], [3, 3])
+    print("${a.nnz} ${(a @ scipy.speye(3)).nnz} ${scipy.spsolve(a, numpy.array([2.0, 4.0, 8.0])).ok()?.toFloats()} ${a.indptr.toInts()}")
+    let sig = numpy.array([0.0, 1.0, 0.0, 3.0, 0.0, 2.0, 0.0])
+    print(scipy.findPeaks(sig))
+    let f = scipy.butter(2, [0.2])
+    print(scipy.filtfilt(f, numpy.linspace(0.0, 1.0, 20)).shape)
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "true true true\n[2]\n1.4142135623731364\ntrue\n(9.000000000000002, 0.00000000000009992007221626411)\n[0, 4]\n4 2.5 1 4\ntrue\n0.5 [3]\n3 3 [1, 1, 1] [0, 1, 2, 3]\n[1, 3, 5]\n[20]\n"
+    );
+}
+
+/// `python.xgboost` and `python.lightgbm`: typed parameters, training, saving, loading and predictions.
+#[test]
+fn gradient_boosting_trains_and_predicts() {
+    if !python() || !has_modules(&["xgboost", "lightgbm"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "gb.dovy",
+        r#"import python.numpy
+import python.xgboost
+import python.lightgbm
+
+fun main() {
+    // y = 3 x0 - 2 x1, on a grid.
+    var xs: List<f64> = []
+    var ys: List<f64> = []
+    for i in 0..<200 {
+        let a = f64(i % 20) / 20.0
+        let b = f64(i / 20) / 10.0
+        xs.add(a)
+        xs.add(b)
+        ys.add(3.0 * a - 2.0 * b)
+    }
+    let x = numpy.array(xs, [200, 2])
+    let y = numpy.array(ys)
+    let m = xgboost.train(xgboost.Params(maxDepth = 4, eta = 0.3, seed = 1), xgboost.matrix(x, y), 50).ok()
+    if m != null {
+        let p = m.predict(xgboost.matrix(x))
+        let err = ((p - y) * (p - y)).mean().item()
+        print("xgb ${m.rounds} ${p.shape} ${err < 0.01} ${m.importance().count}")
+        print(m.save("m.json").ok() != null)
+        print(xgboost.load("m.json").ok()?.rounds)
+    }
+    print(xgboost.train(xgboost.Params(objective = "nope"), xgboost.matrix(x, y), 5).ok() == null)
+    let l = lightgbm.train(lightgbm.Params(numLeaves = 8, minDataInLeaf = 5), lightgbm.dataset(x, y), 100).ok()
+    if l != null {
+        let p = l.predict(x)
+        print("lgb ${l.rounds} ${((p - y) * (p - y)).mean().item() < 0.01} ${l.importance()}")
+    }
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "xgb 50 [200] true 2\ntrue\n50\ntrue\nlgb 100 true [Column_0: 399, Column_1: 301]\n");
+}
+
+/// `python.onnx`: Dovy `ml` layers exported to ONNX, run by ONNX Runtime with the same outputs, and imported back.
+#[test]
+fn ml_layers_round_trip_through_onnx() {
+    if !python() || !has_modules(&["onnx", "onnxruntime"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "ox.dovy",
+        r#"import python.numpy
+import python.onnx
+import ml
+import ml.{Layer, Linear, ReLU, Tanh, Sequential}
+import tensor.{Tensor, tensor}
+
+fun main() {
+    let layers: List<any Layer> = [Linear(3, 4, seed = 1), ReLU(), Linear(4, 2, seed = 2), Tanh()]
+    let x: Tensor<f32> = tensor([f32(0.5), f32(-1), f32(2), f32(1), f32(0), f32(-0.5)], [2, 3])
+    let want = Sequential(layers).forward(x)
+    let r = onnx.export(layers, 3)
+    match r {
+        Err(e) -> print(e.report())
+        Ok(m) -> {}
+    }
+    let model = r.ok() ?? fail("export")
+    print("${model.ops} ${model.opset} ${model.check().ok() != null}")
+    print(model.save("net.onnx").ok() != null)
+    let s = onnx.session("net.onnx").ok() ?? fail("session")
+    print("${s.inputs[0].name} ${s.inputs[0].shape} ${s.outputs[0].name}")
+    let got: Tensor<f32> = numpy.toTensor(s.run1(numpy.fromTensor(x)).ok() ?? fail("run"))
+    print(got.shape)
+    var diff = f32(0)
+    for i in 0..<4 {
+        let d = got.toList()[i] - want.toList()[i]
+        diff = diff + d * d
+    }
+    print(diff < f32(0.000001))
+    let back = onnx.importLayers("net.onnx").ok() ?? []
+    print(back.count)
+    print(Sequential(back).forward(x).toList() == want.toList())
+    print(onnx.session("/nope.onnx").ok() == null)
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "[Gemm, Relu, Gemm, Tanh] 20 true\ntrue\nx [-1, 3] y\n[2, 2]\ntrue\n4\ntrue\ntrue\n");
+}
+
+/// `python.huggingface`: a BPE tokenizer trained, saved, loaded and used with typed encodings.
+#[test]
+fn tokenizers_are_trained_saved_and_typed() {
+    if !python() || !has_modules(&["tokenizers"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "hf.dovy",
+        r#"import python.huggingface
+
+fun main() {
+    let texts = ["the cat sat on the mat", "the dog sat on the log", "a cat and a dog"]
+    let tok = huggingface.trainBpe(texts, vocabSize = 60).ok() ?? fail("train")
+    let e = tok.encode("the cat sat")
+    print("${e.tokens} ${e.ids.count} ${e.attentionMask} ${e.offsets}")
+    print(tok.decode(e.ids))
+    print(tok.save("tok.json").ok() != null)
+    let again = huggingface.tokenizerFile("tok.json").ok() ?? fail("load")
+    print(again.encode("the cat sat").ids == e.ids)
+    let batch = again.encodeBatch(["the cat", "a dog sat on the mat"], pad = true)
+    print("${batch[0].ids.count == batch[1].ids.count} ${tok.vocabSize <= 60}")
+    print(huggingface.tokenizerFile("/nope.json").ok() == null)
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "\n\n\n[the, cat, sat] 3 [1, 1, 1] [(0, 3), (4, 7), (8, 11)]\nthe cat sat\ntrue\ntrue\ntrue true\ntrue\n"
+    );
+}
+
+/// `python.opencv`: drawing, files, thresholds, contours, crops, resizing, encoding and a video written and read back.
+#[test]
+fn opencv_images_and_video_are_typed() {
+    if !python() || !has_modules(&["cv2"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "cv.dovy",
+        r#"import python.opencv
+import python.opencv.{Rect, rgb}
+
+fun main() {
+    let img = opencv.blank(120, 80)
+    img.rectangle(Rect(20, 10, 40, 30), rgb(255, 255, 255), thickness = -1).circle(90, 50, 15, rgb(0, 255, 0), thickness = -1)
+    print("${img.width}x${img.height}x${img.channels} ${img.dtype}")
+    print(img.write("shapes.png").ok() != null)
+    let back = opencv.read("shapes.png").ok() ?? fail("read")
+    let shapes = back.threshold(10.0).contours()
+    print(shapes.count)
+    let boxes = shapes.map { back.boundingRect(it) }
+    print(boxes.count)
+    print(back.crop(Rect(20, 10, 40, 30)).mean())
+    print("${back.resize(60, 40).width} ${back.rotate(90).width} ${back.gray().channels} ${back.canny(50.0, 150.0).channels}")
+    let png = back.encode(".png")
+    print((opencv.decode(png).ok() ?? fail("decode")).width)
+    print(opencv.read("/nope.png").ok() == null)
+    print(back.faces().ok()?.count)
+    let w = opencv.videoWriter("v.mp4", 10.0, 120, 80).ok() ?? fail("writer")
+    for i in 0..<5 {
+        w.write(back.copy().circle(10 + i * 20, 40, 5, rgb(255, 0, 0), thickness = -1))
+    }
+    w.close()
+    let v = opencv.video("v.mp4").ok() ?? fail("video")
+    print("${v.frameCount} ${v.width} ${v.fps}")
+    var n = 0
+    v.each { f -> n += 1 }
+    v.close()
+    print(n)
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "120x80x3 uint8\ntrue\n2\n2\n[255.00000000000003, 255.00000000000003, 255.00000000000003]\n60 80 1 1\n120\ntrue\nnull\n5 120 10\n5\n"
+    );
+}
+
+/// `dovy jupyter cell`: a notebook's cells compiled together, declarations
+/// and values kept, only the new cell's output shown, its last expression
+/// displayed, and a failing cell not kept.
+#[test]
+fn jupyter_cells_keep_their_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("nb");
+    let cell = |code: &str| {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["jupyter", "cell", "--state"])
+            .arg(&state)
+            .env("NO_COLOR", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(code.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let a = cell("let x = 20\nfun twice(n: Int): Int = n * 2\nprint(\"hello\")\n");
+    assert!(a.status.success(), "{}", text(&a.stderr));
+    assert_eq!(text(&a.stdout), "hello\n");
+    let b = cell("let x = twice(x) + 2\nx\n");
+    assert!(b.status.success(), "{}", text(&b.stderr));
+    assert_eq!(text(&b.stdout), "42\n");
+    let bad = cell("let y = missing\n");
+    assert!(!bad.status.success());
+    assert!(text(&bad.stderr).contains("cannot find `missing`"), "{}", text(&bad.stderr));
+    // A declaration made again replaces the earlier one, in the cells run
+    // again too: x is now 20 * 3 + 2.
+    let c = cell("fun twice(n: Int): Int = n * 3\n\"${twice(x)}\"\n");
+    assert!(c.status.success(), "{}", text(&c.stderr));
+    assert_eq!(text(&c.stdout), "186\n");
+}

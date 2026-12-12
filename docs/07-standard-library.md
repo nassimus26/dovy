@@ -12,7 +12,7 @@ import collections.{Deque, SortedMap}
 
 | Package | What it gives |
 |---|---|
-| `collections` | Deque, sorted maps and sets, priority queues, tries, bit sets, multimaps, persistent collections, LRU caches, sketches |
+| `collections` | Deque, sorted maps and sets, priority queues, tries, bit sets, multimaps, persistent collections, LRU caches, sketches. How they fit together, the trait tree and which to choose: the [collections guide](04-collections.md) |
 | `json`, `yaml`, `toml`, `xml`, `csv` | Reading and writing, and decoding into your own types |
 | `encoding` | Binary readers and writers, DER |
 | `math` | Big integers, decimals, automatic differentiation (`math.diff`) |
@@ -24,7 +24,7 @@ import collections.{Deque, SortedMap}
 
 | Package | What it gives |
 |---|---|
-| `sync` | Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques |
+| `sync` | Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques ([thread-safe collections](22-thread-safe-collections.md)) |
 | `fs` | Files and directories |
 | `memory` | Memory budgets |
 | `schedule` | Cron expressions and scheduled jobs |

@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed LightGBM (chapter 15.3): gradient-boosted trees grown leaf-wise,
+// on a `Dataset` of features, with the common parameters typed in
+// `Params` and the rest passed by name. Features and labels cross as
+// NumPy arrays over Dovy's own memory, without a copy; predictions come
+// back as an `NdArray`.
+//
+// LightGBM comes from the project's `[python-dependencies]`. Training on
+// bad input returns a `Result` with LightGBM's error.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+import python.pandas
+
+pub fun module(): PyObject = python.module("lightgbm").orFail("LightGBM is not installed: add `lightgbm` to [python-dependencies]")
+
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("lightgbm")?
+    return Ok(())
+}
+
+// Features, rows by columns, with labels (`lightgbm.Dataset`). `categorical`
+// names the columns (by index) that hold categories.
+pub fun dataset(features: NdArray, labels: NdArray, categorical: List<Int> = []): Dataset {
+    var kw: Map<String, dyn> = ["label": labels.obj, "free_raw_data": false]
+    if not categorical.isEmpty {
+        kw["categorical_feature"] = categorical
+    }
+    return Dataset(named(module(), "Dataset", [features.obj], kw).orFail("lightgbm.Dataset"))
+}
+
+// A dataset of a pandas frame's columns, its names kept; columns of
+// pandas' `category` type are taken as categories.
+pub fun fromFrame(features: pandas.DataFrame, labels: pandas.Series): Dataset =
+    Dataset(named(module(), "Dataset", [features.obj], ["label": labels.obj, "free_raw_data": false]).orFail("lightgbm.Dataset"))
+
+pub class Dataset(pub obj: PyObject) {
+    // A validation set that shares this one's bins.
+    pub fun validation(features: NdArray, labels: NdArray): Dataset =
+        Dataset(named(obj, "create_valid", [features.obj], ["label": labels.obj]).orFail("create_valid"))
+}
+
+// The common training parameters; `extra` holds any other by its LightGBM name.
+pub value Params(
+    // `regression`, `binary`, `multiclass`, `lambdarank`, ...
+    pub objective: String = "regression",
+    pub numLeaves: Int = 31,
+    pub learningRate: f64 = 0.1,
+    // -1 for no limit.
+    pub maxDepth: Int = -1,
+    pub minDataInLeaf: Int = 20,
+    pub featureFraction: f64 = 1.0,
+    pub baggingFraction: f64 = 1.0,
+    pub baggingFreq: Int = 0,
+    pub lambdaL1: f64 = 0.0,
+    pub lambdaL2: f64 = 0.0,
+    // For `multiclass`.
+    pub numClass: Int = 1,
+    pub seed: Int = 0,
+    pub metric: String = "",
+    pub extra: Map<String, String> = [:],
+) {
+    pub fun toMap(): Map<String, dyn> {
+        var m: Map<String, dyn> = [
+            "objective": objective, "num_leaves": numLeaves, "learning_rate": learningRate, "max_depth": maxDepth,
+            "min_data_in_leaf": minDataInLeaf, "feature_fraction": featureFraction, "bagging_fraction": baggingFraction,
+            "bagging_freq": baggingFreq, "lambda_l1": lambdaL1, "lambda_l2": lambdaL2, "num_class": numClass,
+            "seed": seed, "verbosity": -1, "deterministic": true,
+        ]
+        if not metric.isEmpty {
+            m["metric"] = metric
+        }
+        for (k, v) in extra.entries {
+            m[k] = v
+        }
+        return m
+    }
+}
+
+// A model trained for `rounds` boosting rounds; with `validation`, it stops
+// once the metric has not improved for `earlyStopping` rounds (above 0).
+pub fun train(params: Params, data: Dataset, rounds: Int, validation: Dataset? = null, earlyStopping: Int = 0): Result<Booster, PyError> {
+    var kw: Map<String, dyn> = ["num_boost_round": rounds]
+    if validation != null {
+        let sets: List<dyn> = [validation.obj]
+        kw["valid_sets"] = sets
+        if earlyStopping > 0 {
+            let stop = named(module(), "early_stopping", [earlyStopping], ["verbose": false])?
+            let callbacks: List<dyn> = [stop]
+            kw["callbacks"] = callbacks
+        }
+    }
+    return Ok(Booster(named(module(), "train", [params.toMap(), data.obj], kw)?))
+}
+
+// A model loaded from a file `save` wrote.
+pub fun load(path: String): Result<Booster, PyError> = Ok(Booster(named(module(), "Booster", [], ["model_file": path])?))
+
+// A trained model (`lightgbm.Booster`).
+pub class Booster(pub obj: PyObject) {
+    pub get py: dyn = obj.toDyn()
+    pub get rounds: Int = obj.invoke("current_iteration").orFail("current_iteration").toInt().orFail("rounds")
+    pub get bestIteration: Int = obj.attr("best_iteration").orFail("best_iteration").toInt().orFail("best_iteration")
+    pub get featureNames: List<String> = obj.invoke("feature_name").orFail("feature_name").toDyn() as List<String>
+
+    // One prediction per row of `features` (class probabilities for `multiclass`).
+    pub fun predict(features: NdArray): NdArray = NdArray(obj.invoke("predict", features.obj).orFail("predict"))
+
+    // Each feature's importance, by `split` count or total `gain`.
+    pub fun importance(kind: String = "split"): Map<String, f64> {
+        let values = NdArray(named(obj, "feature_importance", [], ["importance_type": kind]).orFail("feature_importance")).toFloats()
+        var out: Map<String, f64> = [:]
+        let names = featureNames
+        for i in 0..<names.count {
+            out[names[i]] = values[i]
+        }
+        return out
+    }
+
+    pub fun save(path: String): Result<Unit, PyError> {
+        _ = obj.invoke("save_model", path)?
+        return Ok(())
+    }
+}
+
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)

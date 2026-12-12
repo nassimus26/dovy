@@ -1,0 +1,360 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed pandas (chapter 15.3): `DataFrame` and `Series` wrap pandas'
+// own, with the core of their API typed, so calls are checked when the
+// program compiles and editors complete them. Numeric columns made from
+// Dovy lists reach pandas through NumPy's view of Dovy's own buffer
+// (`python.numpy`), so the only copy is the one pandas makes into its own
+// memory; a numeric column comes back as an `NdArray` that shares pandas'
+// memory (`values`) or as Dovy numbers with one copy (`toFloats`).
+// Anything not typed here is reached through `df.py` (a `dyn`) or
+// `pandas.module()`.
+//
+// pandas comes from the project's `[python-dependencies]`. A pandas error
+// on a call that cannot fail on correct input (a column that does not
+// exist, shapes that do not line up) fails the program with pandas' own
+// message; reading files returns a `Result`.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+import jupyter
+
+// The `pandas` module, imported once.
+pub fun module(): PyObject = python.module("pandas").orFail("pandas is not installed: add `pandas` to [python-dependencies]")
+
+// Whether pandas can be imported, with Python's error if not.
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("pandas")?
+    return Ok(())
+}
+
+// --- Making frames ---
+
+// A frame of named columns, in the order given. A column is a list of
+// numbers, strings or booleans, an `NdArray` or a `Series`. Each value of
+// the map is a `dyn`; `columns()` gives every column its static type.
+pub fun frame(columns: Map<String, dyn>, order: List<String> = []): DataFrame {
+    var data: Map<String, dyn> = [:]
+    for (name, values) in columns.entries {
+        data[name] = column(values)
+    }
+    let names = if order.isEmpty { columns.keys } else { order }
+    return DataFrame(named(module(), "DataFrame", [data], ["columns": names]).orFail("pandas.DataFrame"))
+}
+
+// Columns added one at a time, each with its own static type, then made
+// into a frame: `pandas.columns().add("city", cities).add("temp", temps).frame()`.
+pub fun columns(): Columns = Columns([], [])
+
+pub value Columns(names: List<String>, values: List<dyn>) {
+    // These columns and one more, named `name`.
+    pub fun add<T>(name: String, values: List<T>): Columns {
+        var n = names
+        n.add(name)
+        var v = self.values
+        v.add(columnOf(values))
+        return Columns(n, v)
+    }
+
+    pub fun frame(): DataFrame {
+        var data: Map<String, dyn> = [:]
+        for i in 0..<names.count {
+            data[names[i]] = values[i]
+        }
+        return DataFrame(named(module(), "DataFrame", [data], ["columns": names]).orFail("pandas.DataFrame"))
+    }
+}
+
+// A series of `values`, named `name`.
+pub fun series<T>(values: List<T>, name: String = ""): Series = seriesOf(columnOf(values), name)
+
+// A typed list as a column: numbers lent without a copy, strings and
+// booleans converted.
+fun columnOf<T>(values: List<T>): dyn {
+    comptime if T.name == "String" {
+        let strings: List<String> = values
+        return python.toPython(strings).orFail("column")
+    } else if T.name == "Bool" {
+        let flags: List<Bool> = values
+        var out: List<dyn> = []
+        for b in flags {
+            out.add(b)
+        }
+        return python.toPython(out).orFail("column")
+    } else {
+        return numpy.array(values).obj
+    }
+}
+
+fun seriesOf(values: dyn, name: String): Series {
+    let kw: Map<String, dyn> = if name.isEmpty { [:] } else { ["name": name] }
+    return Series(named(module(), "Series", [column(values)], kw).orFail("pandas.Series"))
+}
+
+// `pandas.read_csv`, with `sep` between fields.
+pub fun readCsv(path: String, sep: String = ","): Result<DataFrame, PyError> =
+    Ok(DataFrame(named(module(), "read_csv", [path], ["sep": sep])?))
+
+// `pandas.read_parquet` (needs `pyarrow`).
+pub fun readParquet(path: String): Result<DataFrame, PyError> = Ok(DataFrame(module().invoke("read_parquet", path)?))
+
+// `pandas.read_json`, one record per line when `lines`.
+pub fun readJson(path: String, lines: Bool = false): Result<DataFrame, PyError> =
+    Ok(DataFrame(named(module(), "read_json", [path], ["lines": lines])?))
+
+// The frames one after the other (`axis = 0`) or side by side (`axis = 1`).
+pub fun concat(frames: List<DataFrame>, axis: Int = 0): DataFrame {
+    var objs: List<dyn> = []
+    for f in frames {
+        objs.add(f.obj)
+    }
+    return DataFrame(named(module(), "concat", [objs], ["axis": axis, "ignore_index": axis == 0]).orFail("pandas.concat"))
+}
+
+// --- The frame ---
+
+// A `pandas.DataFrame`. `py` gives it as a `dyn` for what is not typed here.
+pub class DataFrame(pub obj: PyObject) : jupyter.Rich {
+    pub get py: dyn = obj.toDyn()
+
+    pub get rows: Int = obj.len().orFail("len")
+    pub get shape: List<Int> = obj.attr("shape").orFail("shape").toDyn() as List<Int>
+    pub get columns: List<String> = obj.attr("columns").orFail("columns").invoke("tolist").orFail("columns").toDyn() as List<String>
+    // Each column's dtype, by name (`int64`, `float64`, `object`, ...).
+    pub get dtypes: Map<String, String> {
+        var out: Map<String, String> = [:]
+        let d = obj.attr("dtypes").orFail("dtypes")
+        for name in columns {
+            out[name] = d.get(name).orFail("dtypes").show()
+        }
+        return out
+    }
+
+    // The column `name`.
+    pub fun col(name: String): Series = Series(obj.get(name).orFail("column $name"))
+    // Only these columns, in this order.
+    pub fun select(names: List<String>): DataFrame = DataFrame(obj.get(names).orFail("select"))
+    // The rows where `mask` is true.
+    pub fun filter(mask: Series): DataFrame = DataFrame(obj.get(mask.obj).orFail("filter"))
+    // The rows a pandas query expression keeps, as `"age > 30 and city == 'Paris'"`.
+    // (Called from a Python lambda: pandas reads the caller's frame for
+    // `@name` references, and an embedded call has none.)
+    pub fun query(expr: String): DataFrame =
+        DataFrame(python.eval("lambda df, e: df.query(e)").orFail("query").call(obj, expr).orFail("query"))
+    pub fun head(n: Int = 5): DataFrame = DataFrame(obj.invoke("head", n).orFail("head"))
+    pub fun tail(n: Int = 5): DataFrame = DataFrame(obj.invoke("tail", n).orFail("tail"))
+    // Rows `from` up to `until`, by position.
+    pub fun slice(from: Int, until: Int): DataFrame {
+        let s = python.eval("slice").orFail("slice").call(from, until).orFail("slice")
+        return DataFrame(obj.attr("iloc").orFail("iloc").get(s).orFail("slice"))
+    }
+
+    // The frame sorted by the columns `by`.
+    pub fun sortBy(by: List<String>, ascending: Bool = true): DataFrame =
+        DataFrame(named(obj, "sort_values", [by], ["ascending": ascending]).orFail("sort_values"))
+
+    // A copy with the column `name` set to `values` (a `Series`, a list or a number).
+    // (`DataFrame.assign`: setting an item on a frame needs a Python
+    // caller's frame, which an embedded call does not have.)
+    pub fun withColumn(name: String, values: dyn): DataFrame =
+        DataFrame(named(obj, "assign", [], [name: column(values)]).orFail("withColumn"))
+
+    pub fun drop(names: List<String>): DataFrame = DataFrame(named(obj, "drop", [], ["columns": names]).orFail("drop"))
+    pub fun rename(names: Map<String, String>): DataFrame =
+        DataFrame(named(obj, "rename", [], ["columns": names]).orFail("rename"))
+    // Without the rows that have a missing value.
+    pub fun dropNulls(): DataFrame = DataFrame(obj.invoke("dropna").orFail("dropna"))
+    // Missing values replaced by `value`.
+    pub fun fillNulls(value: dyn): DataFrame = DataFrame(obj.invoke("fillna", value).orFail("fillna"))
+
+    // Rows grouped by the columns `keys`.
+    pub fun groupBy(keys: List<String>): GroupBy = GroupBy(named(obj, "groupby", [keys], ["as_index": false]).orFail("groupby"))
+
+    // The two frames joined on the columns `on`; `how` is `inner`, `left`, `right` or `outer`.
+    pub fun join(other: DataFrame, on: List<String>, how: String = "inner"): DataFrame =
+        DataFrame(named(obj, "merge", [other.obj], ["on": on, "how": how]).orFail("merge"))
+
+    // Count, mean, deviation, minimum, quartiles and maximum of each numeric column.
+    pub fun describe(): DataFrame = DataFrame(obj.invoke("describe").orFail("describe"))
+
+    // The numeric columns as one 2-D array, rows by columns.
+    pub fun toNumpy(dtype: String = "float64"): NdArray = NdArray(named(obj, "to_numpy", [], ["dtype": dtype]).orFail("to_numpy"))
+
+    // Each row as a map from column name to value.
+    pub fun records(): List<Map<String, dyn>> {
+        var out: List<Map<String, dyn>> = []
+        let rs = named(obj, "to_dict", [], ["orient": "records"]).orFail("to_dict").toList().orFail("records")
+        for r in rs {
+            var m: Map<String, dyn> = [:]
+            for name in columns {
+                m[name] = python.fromPython(r.get(name).orFail("records"))
+            }
+            out.add(m)
+        }
+        return out
+    }
+
+    pub fun writeCsv(path: String): Result<Unit, PyError> {
+        _ = named(obj, "to_csv", [path], ["index": false])?
+        return Ok(())
+    }
+
+    pub fun writeParquet(path: String): Result<Unit, PyError> {
+        _ = named(obj, "to_parquet", [path], ["index": false])?
+        return Ok(())
+    }
+
+    // Shown under a notebook cell, as an HTML table.
+    pub fun richDisplay(): Unit = jupyter.html(named(obj, "to_html", [], ["index": false]).orFail("to_html").show())
+
+    pub fun show(): String = named(obj, "to_string", [], ["index": false]).orFail("to_string").show()
+}
+
+// Rows grouped by key columns (`DataFrame.groupBy`).
+pub class GroupBy(pub obj: PyObject) {
+    // One row per group, each column of `aggs` reduced by its function
+    // (`sum`, `mean`, `min`, `max`, `count`, `std`, `first`, `last`, ...).
+    pub fun agg(aggs: Map<String, String>): DataFrame = DataFrame(obj.invoke("agg", aggs).orFail("agg"))
+    pub fun sum(): DataFrame = DataFrame(obj.invoke("sum").orFail("sum"))
+    pub fun mean(): DataFrame = DataFrame(obj.invoke("mean").orFail("mean"))
+    pub fun count(): DataFrame = DataFrame(obj.invoke("count").orFail("count"))
+    // The number of rows in each group, in a column `size`.
+    pub fun size(): DataFrame = DataFrame(obj.invoke("size").orFail("size"))
+}
+
+// --- The series ---
+
+// A `pandas.Series`: one column. Comparisons give a boolean `Series` to
+// filter with, combined by `&`, `|` and `~`.
+pub class Series(pub obj: PyObject) : Add, Sub, Mul, Div, Neg, BitAnd, BitOr, BitNot, Add<f64, Series>, Sub<f64, Series>, Mul<f64, Series>, Div<f64, Series> {
+    pub get py: dyn = obj.toDyn()
+
+    pub get name: String = obj.attr("name").orFail("name").show()
+    pub get count: Int = obj.len().orFail("len")
+    pub get dtype: String = obj.attr("dtype").orFail("dtype").show()
+
+    // The values as an array sharing pandas' memory where it can (numeric
+    // columns without missing values).
+    pub get values: NdArray = NdArray(obj.invoke("to_numpy").orFail("to_numpy"))
+    pub fun toFloats(): List<f64> = values.toFloats()
+    pub fun toInts(): List<Int> = values.toInts()
+    pub fun toStrings(): List<String> {
+        var out: List<String> = []
+        for v in obj.invoke("tolist").orFail("tolist").toList().orFail("tolist") {
+            out.add(v.show())
+        }
+        return out
+    }
+
+    pub fun sum(): f64 = scalar("sum")
+    pub fun mean(): f64 = scalar("mean")
+    pub fun min(): f64 = scalar("min")
+    pub fun max(): f64 = scalar("max")
+    pub fun std(): f64 = scalar("std")
+    pub fun median(): f64 = scalar("median")
+    // The number of values that are not missing.
+    pub fun valid(): Int = obj.invoke("count").orFail("count").toInt().orFail("count")
+
+    pub fun gt(x: dyn): Series = cmp("gt", x)
+    pub fun ge(x: dyn): Series = cmp("ge", x)
+    pub fun lt(x: dyn): Series = cmp("lt", x)
+    pub fun le(x: dyn): Series = cmp("le", x)
+    pub fun eq(x: dyn): Series = cmp("eq", x)
+    pub fun ne(x: dyn): Series = cmp("ne", x)
+    // Whether each value is one of `values`.
+    pub fun isIn(values: List<dyn>): Series = Series(obj.invoke("isin", values).orFail("isin"))
+    pub fun isNull(): Series = Series(obj.invoke("isna").orFail("isna"))
+
+    // The distinct values, in order of appearance.
+    pub fun unique(): Series = seriesOf(obj.invoke("unique").orFail("unique"), name)
+    // How often each value appears, most frequent first.
+    pub fun valueCounts(): Series = Series(obj.invoke("value_counts").orFail("value_counts"))
+    pub fun sorted(ascending: Bool = true): Series = Series(named(obj, "sort_values", [], ["ascending": ascending]).orFail("sort_values"))
+    pub fun astype(dtype: String): Series = Series(obj.invoke("astype", dtype).orFail("astype"))
+    pub fun rename(name: String): Series = Series(obj.invoke("rename", name).orFail("rename"))
+
+    pub fun show(): String = obj.invoke("to_string").orFail("to_string").show()
+
+    pub fun add(other: Series): Series = binary("__add__", other.obj)
+    pub fun sub(other: Series): Series = binary("__sub__", other.obj)
+    pub fun mul(other: Series): Series = binary("__mul__", other.obj)
+    pub fun div(other: Series): Series = binary("__truediv__", other.obj)
+    pub fun add(other: f64): Series = binary("__add__", other)
+    pub fun sub(other: f64): Series = binary("__sub__", other)
+    pub fun mul(other: f64): Series = binary("__mul__", other)
+    pub fun div(other: f64): Series = binary("__truediv__", other)
+    pub fun neg(): Series = Series(obj.invoke("__neg__").orFail("neg"))
+    pub fun bitAnd(other: Series): Series = binary("__and__", other.obj)
+    pub fun bitOr(other: Series): Series = binary("__or__", other.obj)
+    pub fun bitNot(): Series = Series(obj.invoke("__invert__").orFail("invert"))
+
+    fun scalar(name: String): f64 = obj.invoke(name).orFail(name).toFloat().orFail(name)
+    fun cmp(name: String, x: dyn): Series = Series(obj.invoke(name, column(x)).orFail(name))
+    fun binary(name: String, other: dyn): Series = Series(obj.invoke(name, other).orFail(name))
+}
+
+// --- Helpers ---
+
+// A column for pandas: numbers lent without a copy, the rest as they are.
+fun column(values: dyn): dyn {
+    let s = values as? Series
+    if s != null {
+        return s.obj
+    }
+    let a = values as? NdArray
+    if a != null {
+        return a.obj
+    }
+    let floats = values as? List<f64>
+    if floats != null {
+        return numpy.array(floats).obj
+    }
+    let ints = values as? List<Int>
+    if ints != null {
+        return numpy.array(ints).obj
+    }
+    return values
+}
+
+// `o.name(*args, **kw)`.
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)
+
+// What failed, with pandas' own error.
+extend Result<Unit, PyError> {
+    pub fun orFail(what: String): Unit = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
+
+extend Result<List<PyObject>, PyError> {
+    pub fun orFail(what: String): List<PyObject> = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
+
+extend Result<PyObject, PyError> {
+    pub fun orFail(what: String): PyObject = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
+
+extend Result<f64, PyError> {
+    pub fun orFail(what: String): f64 = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}
+
+extend Result<Int, PyError> {
+    pub fun orFail(what: String): Int = match self {
+        Ok(v) -> v
+        Err(e) -> fail("$what: ${e.message}")
+    }
+}

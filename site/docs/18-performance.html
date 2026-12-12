@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -82,6 +83,7 @@
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
 <li><a href="18-performance.html" aria-current="page">Performance</a></li>
@@ -89,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -106,7 +107,6 @@
 <h2 id="measure-first-and-measure-release-builds">Measure first, and measure release builds</h2>
 <div class="table"><table>
 <tr><th>Build</th><th>Command</th><th>Backend</th><th>For</th></tr>
-<tr><td>---|---|---|---</td></tr>
 <tr><td>Dev</td><td><code>dovy build</code>, <code>dovy run</code></td><td>Cranelift</td><td>Fast compiles, full debug information, extra checks</td></tr>
 <tr><td>Release</td><td><code>dovy build --release</code></td><td>LLVM</td><td>Speed: inlining, vectorization, link-time optimization</td></tr>
 </table></div>
@@ -181,7 +181,6 @@ f2.dovy:25  in main
 <h2 id="the-other-build-options">The other build options</h2>
 <div class="table"><table>
 <tr><th>Option</th><th>What it does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>--cpu native</code></td><td>Uses every instruction of this machine; <code>x86-64-v3</code>, <code>armv9</code>, <code>apple-m1</code> and others name a baseline for the machines you ship to</td></tr>
 <tr><td><code>--pgo record</code>, then <code>--pgo &lt;dir&gt;</code></td><td>Profile-guided optimization: build a program that records a profile as it runs, then build with that profile</td></tr>
 <tr><td><code>--size-report</code></td><td>Lists what the binary contains, by package and function, and what made each part reachable</td></tr>
@@ -194,7 +193,6 @@ dovy build --release --pgo app.pgo app.dovy</code></pre></div>
 <h2 id="costs-to-know">Costs to know</h2>
 <div class="table"><table>
 <tr><th>Operation</th><th>Cost</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td>A <code>value</code> (struct)</td><td>Inline: no allocation, copied by value. Building a list of 10,000 small values and summing a field took 1 to 2 ms here, against 8 to 13 ms for the same with <code>class</code> instances, which are each allocated and counted</td></tr>
 <tr><td><code>List</code>, <code>Map</code>, <code>Set</code> passed or assigned</td><td>Free until one side changes it (copy on write); then one copy</td></tr>
 <tr><td>A class instance</td><td>One allocation and a reference count; counts are removed where ownership does not change</td></tr>

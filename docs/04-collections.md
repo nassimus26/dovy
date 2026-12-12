@@ -15,28 +15,69 @@ print(saved)              // [write, test]
 
 **One trait tree describes what a collection can do.** Functions say what they need with a trait, and accept every collection that has it, plain or thread-safe.
 
-## 2. The trait tree
+## 2. Where the collections live
 
-```text
-Iterable<T>                       for x in c
-└─ Collection<T>                  count, isEmpty
-   │  └─ MutableCollection<T>     clear()
-   ├─ Indexed<T>                  c[i], first, last                           lists
-   │  └─ MutableIndexed<T>        c[i] = x, add, removeLast
-   ├─ Distinct<T>                 contains                                    sets
-   │  ├─ MutableDistinct<T>       add, remove
-   │  └─ SortedDistinct<T>        first, last, floor, ceiling, lower, higher
-   │     └─ MutableSortedDistinct<T>   pollFirst, pollLast
-   ├─ Keyed<K, V>                 m[k], containsKey, keys, values             maps
-   │  ├─ MutableKeyed<K, V>       m[k] = v, remove
-   │  │  └─ ConcurrentKeyed<K, V> putIfAbsent, getOrPut (atomic)
-   │  └─ SortedKeyed<K, V>        first, last, firstKey, lastKey, floor, ceiling, lower, higher
-   │     └─ MutableSortedKeyed<K, V>   pollFirst, pollLast
-   └─ Queue<T>                    peek, offer, pop                            queues
-      └─ DoubleEnded<T>           first, last, addFirst, addLast, removeFirst, removeLast
+Every collection is in one of three places. The names are the same in all of them; only the `import` differs.
+
+| Place | What is there | How to use it |
+|---|---|---|
+| The prelude | `List`, `Map`, `Set`, `Array`, and the collection traits of section 3 | Nothing to import |
+| The `collections` package (`std/collections/`) | Every other plain collection: `Deque`, `PriorityQueue`, `SortedMap`, `SortedSet`, `BitSet`, `EnumMap`, `EnumSet`, `IdentityMap`, `IdentitySet`, `WeakMap`, `BiMap`, `MultiMap`, `MultiSet`, `Table`, `RangeMap`, `RangeSet`, `RecencyMap`, `Cache`, `Trie`, `SmallList`, the persistent collections and the sketches | `import collections.{Deque, SortedMap}` |
+| The `sync` package (`std/sync/`) | The thread-safe collections: `ConcurrentMap`, `ConcurrentSet`, `ConcurrentSortedMap`, `ConcurrentSortedSet`, `CopyOnWriteList`, `CopyOnWriteSet`, `ConcurrentQueue`, `SpscQueue`, `ConcurrentDeque`, `WorkStealingDeque`, `ConcurrentPriorityQueue`, and the atomics | `import sync.{ConcurrentMap}` |
+
+```kotlin dovy
+import collections.{Deque, SortedMap}
+import sync.{ConcurrentMap}
+
+var jobs = Deque<String>()            // plain: a value, changed through `var`
+var prices = SortedMap<String, Int>()
+let sessions = ConcurrentMap<String, Int>()   // thread-safe: shared, changed through `let`
 ```
 
-Each mutable trait extends its read-only one and `MutableCollection`, so a `MutableIndexed<T>` is also an `Indexed<T>`, a `Collection<T>` and an `Iterable<T>`. A queue is always mutable, since taking elements out is what it is for.
+In the source, each thread-safe collection has its own file (`std/sync/concurrent_map.dovy`, `std/sync/spsc_queue.dovy`, ...), and the plain ones are grouped by family (`std/collections/sorted.dovy` holds `SortedMap`, `SortedSet`, `SortedMultiMap` and `SortedMultiSet`). Only the package name appears in an `import`, so the files can move without changing a program.
+
+## 3. The trait tree
+
+Each kind of collection (lists, sets, maps, queues) has a **read-only** trait and a **mutable** trait under it. The thread-safe collections implement the same traits, and thread-safe maps add one more:
+
+```text
+Iterable<T>                          for x in c
+└── Collection<T>                    count, isEmpty
+    │
+    │   READ-ONLY                    MUTABLE (adds)                          THREAD-SAFE (adds)
+    │   ─────────                    ──────────────                          ──────────────────
+    ├── Indexed<T>              ──▶  MutableIndexed<T>                                         lists
+    │   c[i], first, last            c[i] = x, add, removeLast
+    │
+    ├── Distinct<T>             ──▶  MutableDistinct<T>                                        sets
+    │   contains                     add, remove
+    │   └── SortedDistinct<T>   ──▶  MutableSortedDistinct<T>
+    │       first, last, floor,      pollFirst, pollLast
+    │       ceiling, lower, higher
+    │
+    ├── Keyed<K, V>             ──▶  MutableKeyed<K, V>                ──▶  ConcurrentKeyed<K, V>   maps
+    │   m[k], containsKey,           m[k] = v, remove                       putIfAbsent, getOrPut
+    │   keys, values                                                         (each one atomic step)
+    │   └── SortedKeyed<K, V>   ──▶  MutableSortedKeyed<K, V>
+    │       first, last, firstKey,   pollFirst, pollLast
+    │       lastKey, floor, ceiling,
+    │       lower, higher
+    │
+    └── (no read-only queue)         Queue<T>                                                  queues
+                                     peek, offer, pop
+                                     └── DoubleEnded<T>
+                                         first, last, addFirst, addLast,
+                                         removeFirst, removeLast
+
+    Every MUTABLE trait also extends MutableCollection<T> (clear).
+```
+
+How to read it:
+
+- **An arrow `──▶` means "extends".** `MutableIndexed<T>` has every member of `Indexed<T>` plus its own, so a function that asks for `Indexed<T>` accepts a mutable list too. Going down the tree also extends: a `SortedKeyed` is a `Keyed`, a `Collection` and an `Iterable`.
+- **Read-only, mutable and thread-safe are traits, not separate types.** There is one `List`; a `let` list is used through `Indexed`, a `var` list through `MutableIndexed`. There is no `ImmutableList` or `MutableList` type to convert between.
+- **Thread-safe collections are not a separate tree.** `ConcurrentMap` is a `MutableKeyed` like `Map`, so code written for maps takes it as is. Only the atomic steps that just a thread-safe map can promise live in their own trait, `ConcurrentKeyed`.
+- **A queue is always mutable**, since taking elements out is what it is for.
 
 Who implements what:
 
@@ -91,7 +132,7 @@ A type parameter costs nothing: the function is compiled for each collection typ
 fun summary(c: any Collection<Int>): String = "${c.count} elements"   // fine: reads
 ```
 
-## 3. Choosing a collection
+## 4. Choosing a collection
 
 Start from what you need to do most often:
 
@@ -105,17 +146,17 @@ Start from what you need to do most often:
 | Membership tests | `Set<T>` | O(1) average, keeps insertion order |
 | Small integers or enum values as a set | `BitSet`, `EnumSet<E>` | One bit per element, set operations with SIMD |
 | Lookup by key | `Map<K, V>` | O(1) average, keeps insertion order |
-| Keys in order, ranges, nearest key | `SortedMap<K, V>`, `SortedSet<T>` | B-tree: O(log n), range views in O(1) |
+| Keys in order, ranges, nearest key | `SortedMap<K, V>`, `SortedSet<T>` | Balanced tree: O(log n), range views in O(1) |
 | Lookup by object identity | `IdentityMap`, `IdentitySet` | Compares by `===`, not `==` |
 | An LRU cache | `RecencyMap(capacity = n)` or `Cache(maxBytes = ...)` | Evicts the least recently used |
 | Many versions that each change a little | `PersistentList`, `PersistentMap`, `PersistentSet` | Each version shares almost all of its structure |
 | Several values per key | `MultiMap<K, V>` | Empty lists removed for you |
 | Strings by prefix | `Trie<V>` | `withPrefix(p)` in O(p + k) |
-| Many fibers changing one collection | See section 5 | |
+| Many fibers changing one collection | See section 6 | |
 
 When unsure, use `List`, `Map` or `Set`. They are the fastest general-purpose choices, and their insertion order makes output and tests reproducible.
 
-## 4. Costs
+## 5. Costs
 
 The main costs, on a collection with one holder (*n* elements). The full table, with every type, is in [28.3](../spec/28-collections-and-streams.md#283-the-collections).
 
@@ -136,7 +177,7 @@ Two costs come from value semantics:
 
 A `for` loop over a concrete collection uses no iterator object. Iterating through a trait (`Iterable<T>` or `any Iterable<T>`) makes one cursor per loop.
 
-## 5. Thread safety
+## 6. Thread safety
 
 Plain collections are values. Several fibers may each hold one, and each sees its own snapshot: sending a list to another fiber is O(1) and safe, and a change on one side is never seen on the other. Only one fiber changes a given variable at a time, so plain collections need no locks.
 
@@ -154,7 +195,7 @@ When many fibers must change **the same** collection, use a thread-safe collecti
 | Priorities | `ConcurrentPriorityQueue<T>` | Lock-free |
 | A queue whose consumer waits for elements | `Channel<T>` ([11.7](../spec/11-concurrency.md#117-channels)) | Parks the fiber, not the thread |
 
-They implement the same traits as the plain collections, so `total(concurrentSet)` works with the `total` above. What they add:
+They implement the same traits as the plain collections, so `total(concurrentSet)` works with the `total` of section 3. What they add:
 
 - **Atomic read-and-change steps.** `ConcurrentKeyed` has `putIfAbsent` and `getOrPut`, and `ConcurrentMap` also has `compute`, `merge` and `replace`. Use them instead of a `get` followed by a `set`, which another fiber can interleave.
 - **Weakly consistent iteration.** A loop sees every element present for the whole loop exactly once, and may or may not see changes made during it. Call `snapshot()` for an exact copy as a plain collection.
@@ -163,21 +204,74 @@ They implement the same traits as the plain collections, so `total(concurrentSet
 
 Rule of thumb: keep data in plain collections owned by one fiber, and pass snapshots around. Reach for `sync` only where many fibers really change one collection at once, such as a shared cache, a registry or a work queue.
 
-## 6. Coming from Java
+## 7. What changed in the reorganization
+
+The collections were reorganized in December 2026 around the trait tree above. What it means for existing code:
+
+- **No collection type was renamed or moved between packages.** `List`, `Map` and `Set` are still in the prelude, the others still come from `collections` and `sync`, and every `import` keeps working.
+- **The traits are new.** Before, a function that wanted "any list" had to take a `List<T>`. It still can, but it can now take `Indexed<T>` (or `Iterable<T>`) and accept every list-like collection, plain or thread-safe. Change parameters to the weakest trait as you touch the code; nothing forces it.
+- **`std/sync/collections.dovy` was split** into one file per thread-safe collection. Programs import `sync.{...}` and are not affected; only links into the source change.
+- **The documents annotation `@Collection` is now `@Document`**, since `Collection` is the trait. Rename it on document types used with Dovy-DB or the MongoDB driver.
+- **Operations a type could not really do are gone, not hidden.** A call that compiled through an `any` and could only fail is now a compile error that names the trait the type lacks.
+
+## 8. Coming from Java
+
+Java uses the same names for some interfaces and classes as Dovy, but not always for the same thing. In particular, Java's `SortedMap` is an **interface**, while Dovy's `SortedMap` is a **concrete type**, the one that plays the role of Java's `TreeMap`. In Dovy, the interfaces are traits and all trait names differ from type names (`SortedKeyed`, not `SortedMap`), so the two tables below never mix them.
+
+**Java interfaces become Dovy traits** (what a function asks for):
+
+| Java interface | Dovy trait |
+|---|---|
+| `Iterable<T>`, `Collection<T>` | `Iterable<T>`, `Collection<T>` |
+| `List<T>` (read, or unmodifiable) | `Indexed<T>` |
+| `List<T>` (changed) | `MutableIndexed<T>` |
+| `Set<T>` | `Distinct<T>`, `MutableDistinct<T>` |
+| `SortedSet<T>`, `NavigableSet<T>` | `SortedDistinct<T>`, `MutableSortedDistinct<T>` (sorted and navigable are one trait) |
+| `Map<K, V>` | `Keyed<K, V>`, `MutableKeyed<K, V>` |
+| `SortedMap<K, V>`, `NavigableMap<K, V>` | `SortedKeyed<K, V>`, `MutableSortedKeyed<K, V>` |
+| `ConcurrentMap<K, V>` | `ConcurrentKeyed<K, V>` |
+| `Queue<T>`, `Deque<T>` | `Queue<T>`, `DoubleEnded<T>` |
+
+**Java classes become Dovy types** (what you create):
+
+| Java class | Dovy type |
+|---|---|
+| `ArrayList` | `List` (prelude) |
+| `HashMap`, `LinkedHashMap` | `Map` (prelude; keeps insertion order) |
+| `HashSet`, `LinkedHashSet` | `Set` (prelude; keeps insertion order) |
+| `TreeMap` | `SortedMap` (`collections`) |
+| `TreeSet` | `SortedSet` (`collections`) |
+| `ArrayDeque`, `Stack`, `LinkedList` used as a queue | `Deque` (`collections`) |
+| `PriorityQueue` | `PriorityQueue` (`collections`) |
+| `EnumMap`, `EnumSet`, `BitSet`, `IdentityHashMap`, `WeakHashMap` | `EnumMap`, `EnumSet`, `BitSet`, `IdentityMap`, `WeakMap` (`collections`) |
+| `ConcurrentHashMap` | `ConcurrentMap` (`sync`) |
+| `ConcurrentSkipListMap`, `ConcurrentSkipListSet` | `ConcurrentSortedMap`, `ConcurrentSortedSet` (`sync`) |
+| `CopyOnWriteArrayList`, `CopyOnWriteArraySet` | `CopyOnWriteList`, `CopyOnWriteSet` (`sync`) |
+| `ConcurrentLinkedQueue`, `ConcurrentLinkedDeque` | `ConcurrentQueue`, `ConcurrentDeque` (`sync`) |
+| `PriorityBlockingQueue`, `BlockingQueue` | `ConcurrentPriorityQueue` (`sync`), `Channel` (prelude) |
+
+And the habits:
 
 | Java | Dovy |
 |---|---|
-| `Iterable`, `Collection` | `Iterable`, `Collection` |
-| `List` | `Indexed` (read) and `MutableIndexed` (write) |
-| `Set`, `SortedSet`, `NavigableSet` | `Distinct`, `SortedDistinct` (sorted and navigable are one trait) |
-| `Map`, `SortedMap`, `NavigableMap` | `Keyed`, `SortedKeyed` |
-| `ConcurrentMap` | `ConcurrentKeyed` |
-| `Queue`, `Deque` | `Queue`, `DoubleEnded` |
-| `ArrayList`, `HashMap`, `HashSet`, `LinkedHashMap` | `List`, `Map`, `Set` |
-| `TreeMap`, `TreeSet` | `SortedMap`, `SortedSet` |
-| `ArrayDeque`, `Stack` | `Deque` |
 | `Collections.unmodifiableList(xs)` | `let`, or a function taking `Indexed<T>` |
 | `UnsupportedOperationException` | A compile error: the type lacks the trait |
+| `list.stream().collect(...)` | `list.map { ... }.filter { ... }`, fused into one loop |
+
+## 9. Coming from Python, Kotlin or Rust
+
+| Python | Kotlin | Rust | Dovy |
+|---|---|---|---|
+| `list` | `MutableList` / `ArrayList` | `Vec` | `List` |
+| `tuple` (read-only list) | `List` | `&[T]` | a `let` `List`, or `Indexed<T>` |
+| `dict` | `MutableMap` / `LinkedHashMap` | `HashMap` / `IndexMap` | `Map` |
+| `set` | `MutableSet` / `LinkedHashSet` | `HashSet` / `IndexSet` | `Set` |
+| `collections.deque` | `ArrayDeque` | `VecDeque` | `Deque` |
+| `heapq` | `PriorityQueue` (Java) | `BinaryHeap` | `PriorityQueue` |
+| `sortedcontainers.SortedDict` | `TreeMap` (Java) | `BTreeMap` | `SortedMap` |
+| `collections.Counter` | | | `MultiSet` |
+| `functools.lru_cache` storage | `LinkedHashMap` with eviction | `lru::LruCache` | `RecencyMap`, `Cache` |
+| `typing.Iterable[T]` | `Iterable<T>` | `impl IntoIterator<Item = T>` | `Iterable<T>` |
 
 ---
 

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy packages</title>
+<meta name="description" content="Search the packages of the Dovy registry.">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1c21; --muted: #5d6270; --line: #e3e5ea; --card: #f7f8fa;
+    --accent: #3b5bdb; --tag: #eef1fb; --warn: #b54708;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121317; --fg: #e8e9ed; --muted: #9a9fac; --line: #2a2d35; --card: #1a1c22;
+            --accent: #8ea4ff; --tag: #22273a; --warn: #f2a65a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 820px; margin: 0 auto; padding: 48px 20px 80px; }
+  h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .lede { color: var(--muted); margin: 0 0 24px; }
+  input[type=search] { width: 100%; padding: 12px 14px; font: inherit; color: var(--fg);
+         background: var(--card); border: 1px solid var(--line); border-radius: 10px; outline: none; }
+  input[type=search]:focus { border-color: var(--accent); }
+  .count { color: var(--muted); font-size: 14px; margin: 14px 2px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li.pkg { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 10px; }
+  .head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .name { font-weight: 600; font-size: 17px; }
+  .ver { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 14px; }
+  .desc { margin: 4px 0 8px; }
+  .meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 13px; color: var(--muted); }
+  .kw { background: var(--tag); border-radius: 999px; padding: 1px 9px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, button.add { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  button.add { background: var(--card); color: var(--fg); border: 1px solid var(--line);
+         border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+  button.add:hover { border-color: var(--accent); }
+  details { margin-top: 8px; font-size: 14px; }
+  summary { cursor: pointer; color: var(--muted); }
+  .versions { margin: 6px 0 0; font-variant-numeric: tabular-nums; }
+  .versions span { display: inline-block; margin-right: 12px; }
+  .yanked { color: var(--warn); text-decoration: line-through; }
+  footer { margin-top: 40px; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dovy packages</h1>
+  <p class="lede">Libraries published to the Dovy registry. Each one is a Git repository; its versions are its tags.</p>
+  <input id="q" type="search" placeholder="Search by name, keyword or description" autofocus aria-label="Search packages">
+  <p class="count" id="count">Loading…</p>
+  <ul id="list"></ul>
+  <footer>
+    Publish yours with <code>dovy release 1.0.0 --push</code> then <code>dovy publish</code>.
+    <a href="packages.json">packages.json</a>
+  </footer>
+</main>
+<script>
+const list = document.getElementById("list");
+const count = document.getElementById("count");
+const q = document.getElementById("q");
+let all = [];
+
+function repoLink(p) {
+  const r = p.repository;
+  if (r.startsWith("file://")) return null;
+  const url = r.includes("://") ? r : "https://" + r;
+  return p.dir ? url.replace(/\/$/, "") + "/tree/HEAD/" + p.dir : url;
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function render() {
+  const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+  const hits = all.filter(p => {
+    const text = (p.name + " " + p.keywords.join(" ") + " " + p.description).toLowerCase();
+    return words.every(w => text.includes(w));
+  }).sort((a, b) => {
+    const rank = p => (words.length === 1 && p.name === words[0]) ? 0 : words.some(w => p.name.includes(w)) ? 1 : 2;
+    return rank(a) - rank(b) || a.name.localeCompare(b.name);
+  });
+  count.textContent = hits.length + (hits.length === 1 ? " package" : " packages");
+  list.replaceChildren(...hits.slice(0, 200).map(p => {
+    const li = el("li", "pkg");
+    const head = el("div", "head");
+    head.append(el("span", "name", p.name), el("span", "ver", p.version));
+    li.append(head);
+    if (p.description) li.append(el("p", "desc", p.description));
+    const meta = el("div", "meta");
+    const add = el("button", "add", "dovy add " + p.name);
+    add.title = "Copy";
+    add.onclick = () => navigator.clipboard && navigator.clipboard.writeText("dovy add " + p.name)
+      .then(() => { add.textContent = "copied"; setTimeout(() => add.textContent = "dovy add " + p.name, 1200); });
+    meta.append(add);
+    const link = repoLink(p);
+    if (link) { const a = el("a", "", p.repository); a.href = link; a.rel = "noopener"; meta.append(a); }
+    if (p.license) meta.append(el("span", "", p.license));
+    for (const k of p.keywords) meta.append(el("span", "kw", k));
+    li.append(meta);
+    if (p.versions.length > 1) {
+      const d = el("details");
+      d.append(el("summary", "", p.versions.length + " versions"));
+      const v = el("div", "versions");
+      for (const x of p.versions) v.append(el("span", x.yanked ? "yanked" : "", x.version));
+      d.append(v);
+      li.append(d);
+    }
+    return li;
+  }));
+}
+
+q.addEventListener("input", () => {
+  const u = new URL(location);
+  if (q.value) u.searchParams.set("q", q.value); else u.searchParams.delete("q");
+  history.replaceState(null, "", u);
+  render();
+});
+
+q.value = new URLSearchParams(location.search).get("q") || "";
+fetch("packages.json").then(r => r.json()).then(d => { all = d.packages; render(); })
+  .catch(() => { count.textContent = "Could not load packages.json."; });
+</script>
+</body>
+</html>
