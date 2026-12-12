@@ -1,0 +1,660 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Written types resolved to types of the table: `List<Int>`, `T?`,
+// `any Show`, `(Int, String)`, `(Int) -> Bool`. It follows `resolve_type`
+// of the compiler written in Rust (crates/dovy_hir/src/collect.rs). What
+// cannot be resolved is the error type, on which nothing more is said.
+
+import syntax.{Tree, Kind}
+import types.{Type, TraitRef, Bind, TypeKind, primitive, paramType, sizeType, adtType, intBits}
+import types.{ERROR, UNIT, BOOL, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64}
+
+// A tuple has at most this many elements.
+internal const MAX_TUPLE: Int = 8
+
+// The bytes of the widest vector `Simd<T, auto>` counts on, and whether
+// C's `long` has 32 bits: those of the target, here the defaults of the
+// compiler written in Rust.
+const VECTOR_BYTES: Int = 16
+const LONG_IS_32: Bool = false
+
+// The type written after `:` among the children of `node`, or -1; none
+// once `=` is met.
+internal fun writtenType(tree: Tree, node: Int): Int {
+    var afterColon = false
+    var at = tree.first(node)
+    while at >= 0 {
+        if tree.isToken(at) {
+            if tree.kinds[at] == Kind.COLON {
+                afterColon = true
+            } else if tree.kinds[at] == Kind.EQ {
+                return -1
+            }
+        } else if afterColon and isTypeNode(tree.kinds[at]) {
+            return at
+        }
+        at = tree.next(at)
+    }
+    return -1
+}
+
+// The type arguments written on a path type, `<A, B>`; `written` tells
+// whether there are any brackets.
+value TypeArgs(written: Bool, nodes: List<Int>)
+
+fun typeArgs(tree: Tree, node: Int): TypeArgs {
+    let list = tree.child(node, Kind.TYPE_ARGS)
+    if list < 0 {
+        return TypeArgs(false, [])
+    }
+    var out: List<Int> = []
+    for t in tree.nodes(list) {
+        if isTypeNode(tree.kinds[t]) or tree.kinds[t] == Kind.CONST_ARG {
+            out.add(t)
+        } else {
+            for c in tree.nodes(t) {
+                if isTypeNode(tree.kinds[c]) {
+                    out.add(c)
+                }
+            }
+        }
+    }
+    return TypeArgs(true, out)
+}
+
+// The Dovy type of the C type `c.name`.
+fun cType(c: Collector, name: String): Type {
+    let long = if LONG_IS_32 then I32 else I64
+    let ulong = if LONG_IS_32 then U32 else U64
+    return match name {
+        "Char" -> Type(TypeKind.Int, I8)
+        "SChar" -> Type(TypeKind.Int, I8)
+        "UChar" -> Type(TypeKind.Int, U8)
+        "Short" -> Type(TypeKind.Int, I16)
+        "UShort" -> Type(TypeKind.Int, U16)
+        "Int" -> Type(TypeKind.Int, I32)
+        "UInt" -> Type(TypeKind.Int, U32)
+        "Long" -> Type(TypeKind.Int, long)
+        "ULong" -> Type(TypeKind.Int, ulong)
+        "LongLong" -> Type(TypeKind.Int, I64)
+        "ULongLong" -> Type(TypeKind.Int, U64)
+        "Size" -> Type(TypeKind.Int, U64)
+        "UIntPtr" -> Type(TypeKind.Int, U64)
+        "SSize" -> Type(TypeKind.Int, I64)
+        "IntPtr" -> Type(TypeKind.Int, I64)
+        "PtrDiff" -> Type(TypeKind.Int, I64)
+        "Float" -> Type(TypeKind.Float, F32)
+        "Double" -> Type(TypeKind.Float, F64)
+        "Bool" -> BOOL
+        "Str" -> {
+            let str = c.preludeAdt("CStr")
+            if str >= 0 then adtType(str) else ERROR
+        }
+        _ -> ERROR
+    }
+}
+
+extend Collector {
+    // The type parameter in scope named `name`, the innermost, or -1.
+    internal fun scoped(name: String): Int {
+        var i = scope.count - 1
+        while i >= 0 {
+            if program.params[scope[i]].name == name {
+                return scope[i]
+            }
+            i -= 1
+        }
+        return -1
+    }
+
+    // The type written at `node`. `selfAdt` is what `Self` means, or -1.
+    internal fun resolveType(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
+        let kind = tree.kinds[node]
+        if kind == Kind.PATH_TYPE {
+            return pathType(file, tree, node, selfAdt)
+        }
+        if kind == Kind.SELF_TYPE {
+            return selfType(selfAdt)
+        }
+        if kind == Kind.DYN_TYPE {
+            let dynamic = preludeAdt("Dynamic")
+            return if dynamic >= 0 then adtType(dynamic) else ERROR
+        }
+        if kind == Kind.ANY_TYPE {
+            let inner = tree.child(node, Kind.PATH_TYPE)
+            if inner < 0 {
+                return ERROR
+            }
+            afterAny = true
+            let t = resolveType(file, tree, inner, selfAdt)
+            afterAny = false
+            if t.kind != TypeKind.Error and program.types.dynOf(t) == null {
+                problem(file, tree, node, "`any` is written before a trait")
+                return ERROR
+            }
+            return t
+        }
+        if kind == Kind.SOME_TYPE {
+            // `some Trait` belongs to a function's parameters, which come
+            // with a later stage.
+            problem(file, tree, node, "`some` is written in the type of a function's parameter")
+            return ERROR
+        }
+        if kind == Kind.NULLABLE_TYPE {
+            let inner = typeNode(tree, node)
+            if inner < 0 {
+                return ERROR
+            }
+            return program.types.nullable(resolveType(file, tree, inner, selfAdt))
+        }
+        if kind == Kind.TUPLE_TYPE {
+            let inside = tree.nodes(node)
+            if inside.count == 0 {
+                return UNIT
+            }
+            // `((Int) -> Int)?`: parentheses around one type group it.
+            if inside.count == 1 and tree.token(node, Kind.COMMA) < 0 {
+                return resolveType(file, tree, inside[0], selfAdt)
+            }
+            var types: List<Type> = []
+            var failed = false
+            for t in inside {
+                if isTypeNode(tree.kinds[t]) {
+                    let ty = resolveType(file, tree, t, selfAdt)
+                    failed = failed or ty.kind == TypeKind.Error
+                    types.add(ty)
+                }
+            }
+            if types.count > MAX_TUPLE {
+                problem(file, tree, node, "a tuple has at most $MAX_TUPLE elements, and this one has ${types.count}")
+                return ERROR
+            }
+            let tuple = preludeAdt("Tuple${types.count}")
+            return if tuple >= 0 and not failed then program.types.app(tuple, types) else ERROR
+        }
+        if kind == Kind.FUN_TYPE {
+            var written: List<Int> = []
+            for t in tree.nodes(node) {
+                if isTypeNode(tree.kinds[t]) {
+                    written.add(t)
+                }
+            }
+            if written.count == 0 {
+                return ERROR
+            }
+            var params: List<Type> = []
+            var failed = false
+            var i = 0
+            while i + 1 < written.count {
+                let ty = resolveType(file, tree, written[i], selfAdt)
+                failed = failed or ty.kind == TypeKind.Error
+                params.add(ty)
+                i += 1
+            }
+            let result = resolveType(file, tree, written[written.count - 1], selfAdt)
+            if failed or result.kind == TypeKind.Error {
+                return ERROR
+            }
+            let f = program.types.function(params, result, tree.token(node, Kind.SHARED_KW) >= 0)
+            let annotation = tree.child(node, Kind.ANNOTATION)
+            return if annotation >= 0 then convention(file, tree, annotation, f) else f
+        }
+        problem(file, tree, node, "this kind of type is not compiled yet")
+        return ERROR
+    }
+
+    // `Name`, `Name<A, B>`, `c.Int`.
+    fun pathType(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
+        var names: List<Int> = []
+        let path = tree.child(node, Kind.PATH)
+        if path >= 0 {
+            for n in tree.nodes(path) {
+                if tree.kinds[n] == Kind.NAME_REF {
+                    names.add(n)
+                }
+            }
+        }
+        let given = typeArgs(tree, node)
+        if names.count == 2 {
+            // `c.Int` and the other C types. (A package's name before a
+            // type comes with packages.)
+            if tree.textOf(names[0]) == "c" {
+                let found = cType(self, tree.textOf(names[1]))
+                if found.kind == TypeKind.Error {
+                    problem(file, tree, names[1], "there is no C type `c.${tree.textOf(names[1])}`")
+                }
+                return found
+            }
+            problem(file, tree, node, "a type nested in another is not compiled yet")
+            return ERROR
+        }
+        if names.count != 1 {
+            problem(file, tree, node, "a type nested in another is not compiled yet")
+            return ERROR
+        }
+        let name = tree.textOf(names[0])
+        let p = scoped(name)
+        if p >= 0 {
+            if program.params[p].size {
+                problem(file, tree, node, "`$name` is a compile-time integer, not a type")
+                return ERROR
+            }
+            return plain(file, tree, node, given, paramType(p))
+        }
+        if name == "Self" {
+            return plain(file, tree, node, given, selfType(selfAdt))
+        }
+        let simple = primitive(name)
+        if simple != null {
+            return plain(file, tree, node, given, simple)
+        }
+        let found = lookup(file, name)
+        if found == null {
+            problem(file, tree, node, "unknown type `$name`")
+            return ERROR
+        }
+        if found.kind == TRAIT {
+            if not afterAny {
+                problem(file, tree, node, "`$name` is a trait; a value of any type implementing it is `any $name`")
+            }
+            afterAny = false
+            let tr = traitRef(file, tree, node, selfAdt) ?? return ERROR
+            return program.types.dynamic(tr)
+        }
+        if found.kind != ADT {
+            problem(file, tree, node, "`$name` is not a type")
+            return ERROR
+        }
+        let id = found.id
+        let generics = program.adts[id].generics
+        let want = generics.count
+        let required = requiredCount(generics)
+        if given.nodes.count < required or given.nodes.count > want {
+            problem(file, tree, node, "`$name` takes $want type arguments, and ${given.nodes.count} are given")
+            return ERROR
+        }
+        var args = autoLanes(file, tree, id, given.nodes, selfAdt)
+        if args.count == 0 {
+            for t in given.nodes {
+                args.add(resolveTarg(file, tree, t, selfAdt))
+            }
+        }
+        for a in args {
+            if a.kind == TypeKind.Error {
+                return ERROR
+            }
+        }
+        if not kindsMatch(file, tree, name, generics, given.nodes, args) or not lanesFit(file, tree, id, given.nodes, args) {
+            return ERROR
+        }
+        // The defaults of the parameters left out, with the arguments
+        // before them put in.
+        var i = args.count
+        while i < want {
+            let d = paramDefault(generics[i]) ?? ERROR
+            var binds: List<Bind> = []
+            var k = 0
+            while k < args.count {
+                binds.add(Bind(generics[k], args[k]))
+                k += 1
+            }
+            args.add(program.types.subst(d, binds))
+            i += 1
+        }
+        return program.types.app(id, args)
+    }
+
+    // A type that takes no type arguments.
+    fun plain(file: Int, tree: Tree, node: Int, given: TypeArgs, ty: Type): Type {
+        if given.written {
+            problem(file, tree, node, "`${tree.textOf(node)}` takes no type arguments")
+        }
+        return ty
+    }
+
+    fun selfType(selfAdt: Int): Type {
+        // Inside a trait, `Self` is a type parameter of that name.
+        let p = scoped("Self")
+        if p >= 0 {
+            return paramType(p)
+        }
+        if selfAdt < 0 {
+            return ERROR
+        }
+        var args: List<Type> = []
+        for g in program.adts[selfAdt].generics {
+            args.add(paramType(g))
+        }
+        return program.types.app(selfAdt, args)
+    }
+
+    fun hasDefault(p: Int): Bool = program.params[p].fallback != null or pendingDefaults.containsKey(p)
+
+    // How many of the type parameters `generics` must be given: up to
+    // the last one without a default.
+    fun requiredCount(generics: List<Int>): Int {
+        var i = generics.count - 1
+        while i >= 0 {
+            if not hasDefault(generics[i]) {
+                return i + 1
+            }
+            i -= 1
+        }
+        return 0
+    }
+
+    // The default of the type parameter `p`, resolved the first time.
+    internal fun paramDefault(p: Int): Type? {
+        if resolving.contains(p) {
+            program.params[p].fallback = ERROR
+        }
+        let pending = pendingDefaults.remove(p)
+        if pending != null {
+            resolving.add(p)
+            let saved = scope
+            scope = pending.scope
+            let ty = resolveType(pending.file, pending.tree, pending.node, -1)
+            scope = saved
+            resolving.removeWhere { q -> q == p }
+            program.params[p].fallback = ty
+        }
+        return program.params[p].fallback
+    }
+
+    // A trait named with its type arguments: `Shape`, `Into<String>`.
+    fun traitRef(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? {
+        var names: List<Int> = []
+        if tree.kinds[node] == Kind.PATH_TYPE {
+            let path = tree.child(node, Kind.PATH)
+            if path >= 0 {
+                for n in tree.nodes(path) {
+                    if tree.kinds[n] == Kind.NAME_REF {
+                        names.add(n)
+                    }
+                }
+            }
+        }
+        if names.count != 1 {
+            problem(file, tree, node, "expected the name of a trait")
+            return null
+        }
+        let name = tree.textOf(names[0])
+        let found = lookup(file, name)
+        if found == null or found.kind != TRAIT {
+            problem(file, tree, node, "`$name` is not a trait")
+            return null
+        }
+        let id = found.id
+        let generics = program.traits[id].generics
+        let want = generics.count
+        let required = requiredCount(generics)
+        let given = typeArgs(tree, node).nodes
+        if given.count < required or given.count > want {
+            problem(file, tree, node, "`$name` takes $want type arguments, and ${given.count} are given")
+            return null
+        }
+        var args: List<Type> = []
+        for t in given {
+            let ty = resolveTarg(file, tree, t, selfAdt)
+            if ty.kind == TypeKind.Error {
+                return null
+            }
+            args.add(ty)
+        }
+        if not kindsMatch(file, tree, name, generics, given, args) {
+            return null
+        }
+        if args.count < want {
+            // The defaults, with the arguments before them and `Self`
+            // put in: the implementing type.
+            let selfParam = program.traits[id].selfParam
+            var me = ERROR
+            let known = selfAdt >= 0
+            if known {
+                me = selfType(selfAdt)
+            }
+            var i = args.count
+            while i < want {
+                let d = paramDefault(generics[i]) ?? ERROR
+                if mentions(d, selfParam) and not known {
+                    problem(file, tree, node, "`$name`'s defaults mention `Self`, which means nothing here")
+                    return null
+                }
+                var binds: List<Bind> = []
+                var k = 0
+                while k < args.count {
+                    binds.add(Bind(generics[k], args[k]))
+                    k += 1
+                }
+                if known {
+                    binds.add(Bind(selfParam, me))
+                }
+                args.add(program.types.subst(d, binds))
+                i += 1
+            }
+        }
+        return TraitRef(id, args)
+    }
+
+    // Whether the type parameter `p` is named in `ty`.
+    fun mentions(ty: Type, p: Int): Bool {
+        if ty.kind == TypeKind.Param {
+            return ty.id == p
+        }
+        if ty.kind == TypeKind.Nullable {
+            return mentions(program.types.inner(ty) ?? ERROR, p)
+        }
+        if ty.kind == TypeKind.App {
+            for a in program.types.argsOf(ty) {
+                if mentions(a, p) {
+                    return true
+                }
+            }
+        }
+        if ty.kind == TypeKind.Dyn {
+            let tr = program.types.dynOf(ty) ?? return false
+            for a in tr.args {
+                if mentions(a, p) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // A type argument: a type, a compile-time integer such as the `4` of
+    // `Array<Int, 4>`, or a size parameter in scope.
+    fun resolveTarg(file: Int, tree: Tree, node: Int, selfAdt: Int): Type {
+        if tree.kinds[node] == Kind.CONST_ARG {
+            return constSize(file, tree, node)
+        }
+        if tree.kinds[node] == Kind.PATH_TYPE and tree.child(node, Kind.TYPE_ARGS) < 0 {
+            let p = scoped(tree.textOf(node).trim())
+            if p >= 0 and program.params[p].size {
+                return paramType(p)
+            }
+        }
+        return resolveType(file, tree, node, selfAdt)
+    }
+
+    // The compile-time integer written as a type argument.
+    fun constSize(file: Int, tree: Tree, node: Int): Type {
+        let inside = tree.nodes(node)
+        var number = -1
+        if inside.count == 1 and tree.kinds[inside[0]] == Kind.LITERAL {
+            number = tree.token(inside[0], Kind.INT_NUMBER)
+        }
+        if number < 0 {
+            problem(file, tree, node, "a computed size as a type argument is not compiled yet")
+            return ERROR
+        }
+        let text = tree.textOf(number)
+        var base = 10
+        var i = 0
+        if text.startsWith("0x") {
+            base = 16
+            i = 2
+        } else if text.startsWith("0b") {
+            base = 2
+            i = 2
+        }
+        var value = 0
+        var digits = 0
+        let n = text.byteCount
+        while i < n {
+            let b = text.__byte(i)
+            i += 1
+            if b == 95 {
+                continue
+            }
+            var digit = -1
+            if b >= 48 and b <= 57 {
+                digit = Int(b) - 48
+            } else if b >= 97 and b <= 102 {
+                digit = Int(b) - 87
+            } else if b >= 65 and b <= 70 {
+                digit = Int(b) - 55
+            }
+            if digit < 0 or digit >= base {
+                digits = 0
+                break
+            }
+            value = value * base + digit
+            digits += 1
+            if value > 0xFFFF_FFFF {
+                digits = 0
+                break
+            }
+        }
+        if digits == 0 {
+            problem(file, tree, node, "`$text` is too large for a size")
+            return ERROR
+        }
+        return sizeType(value)
+    }
+
+    // A compile-time integer, or a size parameter standing for one.
+    fun isSize(t: Type): Bool =
+        t.kind == TypeKind.Size or (t.kind == TypeKind.Param and program.params[t.id].size)
+
+    // Whether each argument is of the kind its parameter takes: a type,
+    // or a compile-time integer for a size parameter (`N: Int`).
+    fun kindsMatch(file: Int, tree: Tree, owner: String, generics: List<Int>, nodes: List<Int>, args: List<Type>): Bool {
+        var ok = true
+        var i = 0
+        while i < generics.count and i < nodes.count and i < args.count {
+            let param = program.params[generics[i]]
+            if param.size != isSize(args[i]) {
+                let what = if param.size then "a compile-time integer" else "a type"
+                problem(file, tree, nodes[i], "`${param.name}` of `$owner` is $what")
+                ok = false
+            }
+            i += 1
+        }
+        return ok
+    }
+
+    // `Simd<T, auto>`: as many lanes of `T` as the target's widest
+    // efficient vector holds. Empty when the type is not written so.
+    fun autoLanes(file: Int, tree: Tree, id: Int, given: List<Int>, selfAdt: Int): List<Type> {
+        if given.count != 2 or preludeAdt("Simd") != id {
+            return []
+        }
+        let n = given[1]
+        if tree.kinds[n] != Kind.PATH_TYPE or tree.textOf(n).trim() != "auto" or scoped("auto") >= 0 {
+            return []
+        }
+        let t = resolveTarg(file, tree, given[0], selfAdt)
+        var bytes = 0
+        if t.kind == TypeKind.Int {
+            bytes = intBits(t.id) / 8
+        } else if t.kind == TypeKind.Float {
+            bytes = if t.id == F64 then 8 else if t.id == F32 then 4 else 2
+        } else if t.kind == TypeKind.Error {
+            return [ERROR, ERROR]
+        } else if t.kind == TypeKind.Param {
+            problem(file, tree, n, "`auto` needs the lane type, and it is a type parameter here")
+            return [t, ERROR]
+        } else {
+            return [t, sizeType(1)]
+        }
+        let lanes = VECTOR_BYTES / bytes
+        return [t, sizeType(if lanes < 1 then 1 else lanes)]
+    }
+
+    // The lanes of a `Simd<T, N>` or `Mask<N>`: `T` a number and `N` a
+    // power of two up to 64.
+    fun lanesFit(file: Int, tree: Tree, id: Int, nodes: List<Int>, args: List<Type>): Bool {
+        let simd = preludeAdt("Simd") == id
+        let mask = preludeAdt("Mask") == id
+        if not simd and not mask {
+            return true
+        }
+        var ok = true
+        if simd and args.count > 0 and nodes.count > 0 {
+            let t = args[0]
+            if t.kind != TypeKind.Int and t.kind != TypeKind.Float and t.kind != TypeKind.Param {
+                problem(file, tree, nodes[0], "the lanes of a `Simd` are numbers")
+                ok = false
+            }
+        }
+        let at = if simd then 1 else 0
+        if at < args.count and at < nodes.count and args[at].kind == TypeKind.Size {
+            let n = args[at].id
+            let power = n > 0 and (n & (n - 1)) == 0
+            if not (power and n <= 64) {
+                problem(file, tree, nodes[at], "a `Simd` or a `Mask` has a power of two lanes, up to 64, and $n is not one")
+                ok = false
+            }
+        }
+        return ok
+    }
+
+    // `@Convention(C) (A) -> R`: a C function pointer.
+    fun convention(file: Int, tree: Tree, annotation: Int, f: Type): Type {
+        if squeezed(tree.textOf(annotation)) != "@Convention(C)" {
+            problem(file, tree, annotation, "the annotation of a function type is `@Convention(C)`")
+            return ERROR
+        }
+        let cfn = preludeAdt("CFunction")
+        if cfn < 0 {
+            return ERROR
+        }
+        for t in program.types.paramsOf(f) {
+            if not crosses(t) {
+                problem(file, tree, annotation, "a C function cannot take or give this type")
+                return ERROR
+            }
+        }
+        let result = program.types.resultOf(f) ?? UNIT
+        if result.kind != TypeKind.Unit and not crosses(result) {
+            problem(file, tree, annotation, "a C function cannot take or give this type")
+            return ERROR
+        }
+        return program.types.app(cfn, [f])
+    }
+
+    fun isPointer(t: Type): Bool {
+        let adt = program.types.adtOf(t)
+        return adt >= 0 and (adt == preludeAdt("Ptr") or adt == preludeAdt("CStr") or adt == preludeAdt("CFunction"))
+    }
+
+    // Whether a value of the type crosses to C as it is.
+    fun crosses(t: Type): Bool {
+        if t.kind == TypeKind.Bool or t.kind == TypeKind.Char or t.kind == TypeKind.Int or t.kind == TypeKind.Float or t.kind == TypeKind.Error {
+            return true
+        }
+        if t.kind == TypeKind.Nullable {
+            return isPointer(program.types.inner(t) ?? ERROR)
+        }
+        if isPointer(t) {
+            return true
+        }
+        let adt = program.types.adtOf(t)
+        if adt < 0 or not layoutC.containsKey(adt) {
+            return false
+        }
+        return program.adts[adt].kind != AdtKind.Class
+    }
+}

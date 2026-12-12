@@ -9,7 +9,7 @@ It grows stage by stage. The Rust compiler builds it until it can build itself, 
 | Stage | Where | State |
 |---|---|---|
 | Lexer, parser and syntax tree | `src/syntax` | Done: the same trees and errors as `dovy_syntax` |
-| Names, types and compile-time evaluation | `src/types`, `src/hir` | Started: the table of types, and the traits and types a program declares, numbered as `dovy_hir` numbers them |
+| Names, types and compile-time evaluation | `src/types`, `src/hir` | Started: the table of types; the traits and types a program declares, numbered as `dovy_hir` numbers them, with their superclasses, fields and variants |
 | MIR, ownership passes and the verifier | | |
 | Code generation | | |
 | Driver and tools | | |
@@ -19,7 +19,7 @@ It grows stage by stage. The Rust compiler builds it until it can build itself, 
 
 `src/types` holds the types (`types.dovy`): a type is a kind and a number, and the types built from others (`T?`, `List<Int>`, `any Show`, function types) are made once in a table.
 
-`src/hir` holds the checked program (`program.dovy`) and the first pass over the declarations (`collect.dovy`), which follows `collect_with` of `crates/dovy_hir/src/collect.rs` phase by phase, with the declarations the compiler writes itself (`derive.dovy`: the builder of a `@Builder` type). Ported so far: the built-in `Result`, the traits and the types with their type parameters, builders, and the naming of `dyn`. Not yet: the checks on a type parameter's name, bounds and defaults, fields, signatures, implementations, inheritance (the `Name.parts` types), and the classes generated for `@HttpClient` and `@Repository` traits.
+`src/hir` holds the checked program (`program.dovy`), the first pass over the declarations (`collect.dovy`), which follows `collect_with` of `crates/dovy_hir/src/collect.rs` phase by phase, the resolution of written types (`resolve.dovy`), and the declarations the compiler writes itself (`derive.dovy`: the builder of a `@Builder` type). Ported so far: the built-in `Result`; the traits and the types with their type parameters and the defaults of these; builders; written types (type arguments, `any Trait`, tuples, function types, `@Convention(C)`, sizes and `Simd<T, auto>`, C types); superclasses, the order that puts them before their subclasses and the `Name.parts` types; the fields of every type and the variants of every enum; the naming of `dyn`. Not yet: bounds and `where`, `some Trait`, packages and imports, function signatures, members and implementations, the classes generated for `@HttpClient` and `@Repository` traits, and most of the messages (a problem is recorded where the Rust compiler reports one, but only some of the texts are the same).
 
 ## Building and running
 
@@ -29,7 +29,7 @@ dovy build compiler -o dovyc
 ./dovyc declarations crates/dovy_hir/src file.dovy
 ```
 
-`dovyc parse` prints the syntax tree and the syntax errors of a file, in the form `dovy parse` prints them. `dovyc declarations` prints the traits and types a file declares after the prelude's, in the form `dovy declarations` prints them; it reads the prelude from the directory given first, until this compiler carries its own.
+`dovyc parse` prints the syntax tree and the syntax errors of a file, in the form `dovy parse` prints them. `dovyc declarations` prints the traits and types a file declares after the prelude's, each type with its superclass, fields and variants, in the form `dovy declarations` prints them; it reads the prelude from the directory given first, until this compiler carries its own.
 
 ## How it is checked
 

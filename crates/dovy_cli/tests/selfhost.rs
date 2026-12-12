@@ -6,7 +6,8 @@
 //! syntax tree and the errors of `dovy_syntax` on every Dovy file of the
 //! repository, and on damaged copies of them, where recovery decides the
 //! tree. Its first pass must declare the traits and types `dovy_hir`
-//! declares for each of them.
+//! declares for each of them, with the same superclasses, fields and
+//! variants.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -351,14 +352,6 @@ fn declared_by_dovy(exe: &Path, files: &[PathBuf]) -> Vec<String> {
     all
 }
 
-/// What this compiler declares for a file, as far as the compiler written
-/// in Dovy goes: the types made for inheritance (`Name.parts`) come with a
-/// later stage.
-fn declared_by_rust(text: &str) -> String {
-    let all = dovy_hir::declarations(&[dovy_syntax::parse(text)]);
-    all.lines().filter(|l| !l.ends_with(".parts") && !l.contains(".parts<")).map(|l| format!("{l}\n")).collect()
-}
-
 #[test]
 fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
     let dir = tempfile::tempdir().unwrap();
@@ -394,7 +387,11 @@ fn the_dovy_compiler_declares_what_the_rust_compiler_declares() {
     let expected: Vec<String> = std::thread::scope(|scope| {
         let lots: Vec<_> = texts
             .chunks(texts.len().div_ceil(4))
-            .map(|lot| scope.spawn(move || lot.iter().map(|t| declared_by_rust(t)).collect::<Vec<_>>()))
+            .map(|lot| {
+                scope.spawn(move || {
+                    lot.iter().map(|t| dovy_hir::declarations(&[dovy_syntax::parse(t)])).collect::<Vec<_>>()
+                })
+            })
             .collect();
         lots.into_iter().flat_map(|l| l.join().unwrap()).collect()
     });
