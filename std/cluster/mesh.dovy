@@ -43,6 +43,15 @@ pub value MeshError(pub kind: MeshErrorKind, pub detail: String) : Error {
 // A tensor's shape and values as they cross machines.
 internal value Piece(shape: List<Int>, values: List<f32>)
 
+/// The tensor split over `mesh` along `axis`, written on the tensor:
+/// `t.shard(mesh, axis = 0)` is `mesh.shard(t, axis)` (29.10). Imported by
+/// name: `import cluster.{shard}`.
+pub fun Tensor<f32>.shard(mesh: Mesh, axis: Int = 0): Result<ShardedTensor, MeshError> = mesh.shard(self, axis)
+
+/// Each of the tensors on its device of `mesh`, in device order:
+/// `ts.perDevice(mesh)` is `mesh.perDevice(ts)`.
+pub fun List<Tensor<f32>>.perDevice(mesh: Mesh): Result<PerDevice, MeshError> = mesh.perDevice(self)
+
 /// Devices across the nodes of a cluster, `perNode` on each, numbered in
 /// the order of the nodes. Tensors made on the mesh live until they are
 /// freed, or until the mesh is closed.
