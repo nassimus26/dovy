@@ -21,6 +21,11 @@ pub class Tree(pub text: String) {
     // Which elements are tokens. The kind does not say: `ERROR` is the
     // kind of a bad token and of a node that wraps what could not be parsed.
     pub var tokens: List<Bool> = []
+    // For each element, the element that holds it (-1 for the root) and
+    // the index just past its last descendant, where its next sibling is
+    // when it has one.
+    pub var parents: List<Int> = []
+    pub var afters: List<Int> = []
     pub var errors: List<SyntaxError> = []
 
     // How many nodes and tokens the tree holds.
@@ -31,6 +36,79 @@ pub class Tree(pub text: String) {
 
     // The text the element at `index` covers.
     pub fun textOf(index: Int): String = text.__slice(starts[index], ends[index])
+
+    // The first element inside the node at `index`, or -1 when it is empty.
+    pub fun first(index: Int): Int = if index + 1 < afters[index] then index + 1 else -1
+
+    // The element after `index` inside the same node, or -1 for the last.
+    pub fun next(index: Int): Int {
+        let after = afters[index]
+        let parent = parents[index]
+        if parent < 0 or after >= afters[parent] {
+            return -1
+        }
+        return after
+    }
+
+    // The nodes directly inside the node at `index`, in order.
+    pub fun nodes(index: Int): List<Int> {
+        var out: List<Int> = []
+        var at = first(index)
+        while at >= 0 {
+            if not tokens[at] {
+                out.add(at)
+            }
+            at = next(at)
+        }
+        return out
+    }
+
+    // The first node of `kind` directly inside the node at `index`, or -1.
+    pub fun child(index: Int, kind: Kind): Int {
+        var at = first(index)
+        while at >= 0 {
+            if not tokens[at] and kinds[at] == kind {
+                return at
+            }
+            at = next(at)
+        }
+        return -1
+    }
+
+    // The first node directly inside the node at `index`, or -1.
+    pub fun firstNode(index: Int): Int {
+        var at = first(index)
+        while at >= 0 {
+            if not tokens[at] {
+                return at
+            }
+            at = next(at)
+        }
+        return -1
+    }
+
+    // The first token of `kind` directly inside the node at `index`, or -1.
+    pub fun token(index: Int, kind: Kind): Int {
+        var at = first(index)
+        while at >= 0 {
+            if tokens[at] and kinds[at] == kind {
+                return at
+            }
+            at = next(at)
+        }
+        return -1
+    }
+
+    // Add a token, inside the node at `parent`.
+    internal fun addToken(kind: Kind, start: Int, end: Int, depth: Int, parent: Int) {
+        kinds.add(kind)
+        starts.add(start)
+        ends.add(end)
+        depths.add(depth)
+        tokens.add(true)
+        parents.add(parent)
+        afters.add(kinds.count)
+    }
 
     // The tree as indented text, one element per line, then the errors:
     // the form both compilers print, so that their trees can be compared.
@@ -165,20 +243,18 @@ fun buildTree(p: Parser): Tree {
                 if depth > 0 {
                     let upto = if sig < p.count then p.raw[sig] else rawCount
                     while raw < upto {
-                        tree.kinds.add(lexed.kinds[raw])
-                        tree.starts.add(offsets[raw])
-                        tree.ends.add(offsets[raw + 1])
-                        tree.depths.add(depth)
-                        tree.tokens.add(true)
+                        tree.addToken(lexed.kinds[raw], offsets[raw], offsets[raw + 1], depth, open[open.count - 1])
                         raw += 1
                     }
                 }
+                tree.parents.add(if open.count > 0 then open[open.count - 1] else -1)
                 open.add(tree.kinds.count)
                 tree.kinds.add(forward[f])
                 tree.starts.add(offsets[raw])
                 tree.ends.add(offsets[raw])
                 tree.depths.add(depth)
                 tree.tokens.add(false)
+                tree.afters.add(0)
                 depth += 1
                 f -= 1
             }
@@ -186,33 +262,23 @@ fun buildTree(p: Parser): Tree {
             depth -= 1
             if depth == 0 {
                 while raw < rawCount {
-                    tree.kinds.add(lexed.kinds[raw])
-                    tree.starts.add(offsets[raw])
-                    tree.ends.add(offsets[raw + 1])
-                    tree.depths.add(1)
-                    tree.tokens.add(true)
+                    tree.addToken(lexed.kinds[raw], offsets[raw], offsets[raw + 1], 1, 0)
                     raw += 1
                 }
             }
             let node = open.removeLast() ?? 0
             tree.ends[node] = offsets[raw]
+            tree.afters[node] = tree.kinds.count
         } else if what == TOKEN {
             let first = p.raw[sig]
+            let holder = open[open.count - 1]
             while raw < first {
-                tree.kinds.add(lexed.kinds[raw])
-                tree.starts.add(offsets[raw])
-                tree.ends.add(offsets[raw + 1])
-                tree.depths.add(depth)
-                tree.tokens.add(true)
+                tree.addToken(lexed.kinds[raw], offsets[raw], offsets[raw + 1], depth, holder)
                 raw += 1
             }
             let glued = p.eventArgs[i]
             let last = p.raw[sig + glued - 1]
-            tree.kinds.add(p.eventKinds[i])
-            tree.starts.add(offsets[first])
-            tree.ends.add(offsets[last + 1])
-            tree.depths.add(depth)
-            tree.tokens.add(true)
+            tree.addToken(p.eventKinds[i], offsets[first], offsets[last + 1], depth, holder)
             raw = last + 1
             sig += glued
         } else if what == ERROR_AT {

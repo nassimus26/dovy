@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The tree read by walking from node to node gives what its flat lists
+// hold, and its text is the source.
+
+const SOURCE: String = r"""
+import fs.{File, IoError}
+
+/// A point.
+pub value Point(x: f64, y: f64) : Show {
+    fun norm(): f64 = (x * x + y * y) ** 0.5
+}
+
+fun main(args: List<String>): Int {
+    let points = [Point(1.0, 2.0), Point(3.0, 4.0)]
+    for p in points {
+        print("${p.norm():.2} of $p")
+    }
+    return if points.count > 1 then 0 else 1
+}
+"""
+
+// The elements under `index`, depth first, as the flat lists number them.
+fun walk(tree: Tree, index: Int, out: inout List<Int>) {
+    out.add(index)
+    var at = tree.first(index)
+    while at >= 0 {
+        if tree.isToken(at) {
+            out.add(at)
+        } else {
+            walk(tree, at, &out)
+        }
+        at = tree.next(at)
+    }
+}
+
+test "walking the tree visits every element in order" {
+    let tree = parse(SOURCE)
+    assert tree.errors.count == 0
+    var seen: List<Int> = []
+    walk(tree, 0, &seen)
+    assert seen.count == tree.count
+    var i = 0
+    while i < seen.count {
+        assert seen[i] == i
+        i += 1
+    }
+}
+
+test "the tokens put together give the source" {
+    let tree = parse(SOURCE)
+    var out = StringBuilder()
+    var i = 0
+    while i < tree.count {
+        if tree.isToken(i) {
+            out.append(tree.textOf(i))
+        }
+        i += 1
+    }
+    assert out.build() == SOURCE
+}
+
+test "children are found by kind" {
+    let tree = parse("fun add(a: Int, b: Int): Int = a + b\n")
+    let decl = tree.firstNode(0)
+    assert tree.kinds[decl] == Kind.FUN_DECL
+    let name = tree.child(decl, Kind.NAME)
+    assert tree.textOf(name) == "add"
+    let params = tree.child(decl, Kind.PARAM_LIST)
+    assert tree.nodes(params).count == 2
+    assert tree.token(decl, Kind.FUN_KW) >= 0
+    assert tree.child(decl, Kind.BLOCK) == -1
+    assert tree.parents[name] == decl
+    assert tree.next(name) >= 0
+    assert tree.next(tree.child(decl, Kind.FUN_BODY)) == -1
+}
+
+test "a damaged file still gives a whole tree" {
+    let source = "fun f( {\n    let = 1 +\n}\nclass"
+    let tree = parse(source)
+    assert tree.errors.count > 0
+    assert tree.ends[0] == source.byteCount
+}
