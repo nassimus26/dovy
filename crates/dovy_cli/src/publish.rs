@@ -265,8 +265,33 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// The `.dovy` files under `src` (relative to the repository) in `tag`,
+/// relative to `src`.
+fn tagged_sources(work: &Path, tag: &str, src: &str) -> Result<Vec<(String, String)>, String> {
+    let list = git(work, &["ls-tree", "-r", "--name-only", tag, "--", src])?;
+    let mut out = Vec::new();
+    for path in list.lines().filter(|p| p.ends_with(".dovy")) {
+        let text = git(work, &["show", &format!("{tag}:{path}")])?;
+        out.push((path[src.len() + 1..].to_string(), text));
+    }
+    Ok(out)
+}
+
+/// The `.dovy` files under `src`, relative to it.
+fn local_sources(src: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for (path, bytes) in dovy_pkg::resolve::read_tree(src).unwrap_or_default() {
+        if path.extension().is_some_and(|x| x == "dovy") {
+            out.push((path.to_string_lossy().replace('\\', "/"), String::from_utf8_lossy(&bytes).to_string()));
+        }
+    }
+    Ok(out)
+}
+
 /// `dovy release <version>`: set the version in `dovy.toml`, commit it and
-/// tag it, refusing a version that is not newer than the last one.
+/// tag it, refusing a version that is not newer than the last one, or that
+/// breaks the last one's public API without a new major version (a new
+/// minor one before 1.0).
 pub fn release(args: &ReleaseArgs) -> Result<(), String> {
     let root = project::find_root(Path::new("."))?;
     let version = Version::parse(args.version.trim_start_matches('v'))
@@ -279,11 +304,32 @@ pub fn release(args: &ReleaseArgs) -> Result<(), String> {
             return Err("the working tree has uncommitted changes; commit them first, or pass --allow-dirty".into());
         }
     }
-    let newest = git(&work, &["tag", "--list"])?.lines().filter_map(|t| Version::from_tag(t, &dir)).max();
-    if let Some(n) = &newest
+    let newest = git(&work, &["tag", "--list"])?
+        .lines()
+        .filter_map(|t| Some((Version::from_tag(t, &dir)?, t.to_string())))
+        .filter(|(v, _)| !v.is_pre())
+        .max_by(|a, b| a.0.cmp(&b.0));
+    if let Some((n, _)) = &newest
         && *n >= version
     {
         return Err(format!("{version} is not newer than the last release, {n}"));
+    }
+    // The public API against the last release's.
+    if let Some((last, last_tag)) = &newest
+        && !crate::api::may_break(last, &version)
+    {
+        let src = if dir.is_empty() { "src".to_string() } else { format!("{dir}/src") };
+        let old = tagged_sources(&work, last_tag, &src)?;
+        let new = local_sources(&root.join("src"))?;
+        let broken = crate::api::breaking(&crate::api::surface(&old), &crate::api::surface(&new));
+        if !broken.is_empty() {
+            let next =
+                if last.major == 0 { format!("0.{}.0", last.minor + 1) } else { format!("{}.0.0", last.major + 1) };
+            return Err(format!(
+                "{version} would break the public API of {last}, which needs version {next} or later:\n  {}",
+                broken.join("\n  ")
+            ));
+        }
     }
     let tag = tag_of(&version, &dir);
     let manifest = root.join("dovy.toml");

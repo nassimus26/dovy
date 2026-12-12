@@ -3,6 +3,7 @@
 
 //! The `dovy` command (chapter 18).
 
+mod api;
 mod bench;
 mod cbom;
 mod cbuild;
