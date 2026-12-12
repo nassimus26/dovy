@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rebalancing on membership (29.5): what a service that keeps data on the
+// nodes of a cluster does when a node joins or is lost. Dovy-DB moves its
+// ranges with it; a cache or a broker moves its shards or partitions the
+// same way.
+//
+// `cluster.rebalancing(on, label, grace) { change, coordinating -> ... }` watches
+// the members that carry `label` (every member when null) and calls its
+// block, on a fiber of its own, with:
+//
+// - `MemberChange.Joined(node)` for each such node that comes alive after
+//   the watch starts, or comes back after it was reported lost;
+// - `MemberChange.Lost(node)` for each one gone (lost to SWIM, or left)
+//   for `grace` without coming back, so a node that restarts or is cut off
+//   briefly moves nothing.
+//
+// `coordinating` is true on one node: the live member with the label whose
+// id is smallest, as this node sees the members. Work every node needs,
+// such as learning a new node's address, runs on each; work that must run
+// once, such as moving data, runs where `coordinating` is true. Views of
+// the members agree once SWIM settles; until then two nodes may both
+// coordinate, so that work must be safe to run twice (a move of a range
+// already moved does nothing). The block runs one change at a time, in the
+// order the changes were seen.
+
+// A change of the members a service places data on.
+pub enum MemberChange {
+    Joined(Node),
+    Lost(Node)
+}
+
+// What the watch has seen: the members it knows, and since when each one
+// it knew is missing.
+internal shared class MemberView() {
+    var known: Map<String, Node> = Map()
+    var missing: Map<String, Int> = Map()
+    var stopped = false
+
+    internal fun start(nodes: List<Node>) {
+        for n in nodes {
+            known[n.id] = n
+        }
+    }
+
+    // The changes since the last look, given the live members `live` at
+    // monotonic time `now`.
+    internal fun changes(live: List<Node>, now: Int, grace: Int): List<MemberChange> {
+        var out = List<MemberChange>()
+        var here = Set<String>()
+        for n in live {
+            here.add(n.id)
+            _ = missing.remove(n.id)
+            if not known.containsKey(n.id) {
+                known[n.id] = n
+                out.add(MemberChange.Joined(n))
+            }
+        }
+        var gone = List<String>()
+        for (id, n) in known.entries {
+            if here.contains(id) {
+                continue
+            }
+            let since = missing[id]
+            if since == null {
+                missing[id] = now
+            } else if now - since >= grace {
+                gone.add(id)
+                out.add(MemberChange.Lost(n))
+            }
+        }
+        for id in gone {
+            _ = known.remove(id)
+            _ = missing.remove(id)
+        }
+        return out
+    }
+
+    internal fun stop() {
+        stopped = true
+    }
+
+    internal fun isStopped(): Bool = stopped
+}
+
+// A running watch of the members; closing it stops the watch.
+pub class Rebalancer(internal view: MemberView, internal scope: TaskScope) : Closeable {
+    pub fun close() {
+        view.stop()
+        scope.close()
+    }
+}
+
+// Whether this node coordinates the members with `label`: it is the live
+// one whose id is smallest.
+pub fun coordinates(on: Cluster, label: String? = null): Bool {
+    let first = on.nodes(label).first ?? return false
+    return first.id == on.node.id
+}
+
+// Watch the members with `label`, looking every `every`, and call `react`
+// for each node that joins or stays lost for `grace`.
+pub fun rebalancing(
+    on: Cluster,
+    label: String? = null,
+    grace: Duration = Duration(10000000000),
+    every: Duration = Duration(500000000),
+    react: shared (MemberChange, Bool) -> Unit,
+): Rebalancer {
+    let view = MemberView()
+    view.start(on.nodes(label))
+    let scope = TaskScope()
+    scope.spawn {
+        while not view.isStopped() {
+            sleep(every)
+            if view.isStopped() {
+                break
+            }
+            for change in view.changes(on.nodes(label), __monotonicNanos(), grace.nanos) {
+                react(change, coordinates(on, label))
+            }
+        }
+    }
+    return Rebalancer(view, scope)
+}
