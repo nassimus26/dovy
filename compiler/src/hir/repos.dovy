@@ -303,7 +303,7 @@ internal fun unescape(raw: String): String {
 // Text put inside a Dovy string literal.
 internal fun literal(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")
 
-fun stripEnds(text: String, before: String, after: String): String? {
+internal fun stripEnds(text: String, before: String, after: String): String? {
     if text.startsWith(before) and text.endsWith(after) and text.byteCount >= before.byteCount + after.byteCount {
         return text.__slice(before.byteCount, text.byteCount - after.byteCount)
     }
@@ -393,7 +393,7 @@ internal fun paramsOf(tree: Tree, member: Int): List<MethodParam> {
 }
 
 fun isUpperByte(b: Int): Bool = b >= 0x41 and b <= 0x5A
-fun isDigitByte(b: Int): Bool = b >= 0x30 and b <= 0x39
+internal fun isDigitByte(b: Int): Bool = b >= 0x30 and b <= 0x39
 
 
 // Read `name` as a query over fields named by `words` (in camel case,

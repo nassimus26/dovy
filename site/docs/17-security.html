@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -82,6 +83,7 @@
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html" aria-current="page">Security and cryptography</a></li>
 <li><a href="18-performance.html">Performance</a></li>
@@ -89,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -106,7 +107,6 @@
 <h2 id="threats-and-what-stops-them">Threats and what stops them</h2>
 <div class="table"><table>
 <tr><th>Threat</th><th>In C, C++ or unchecked code</th><th>In Dovy</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>Buffer overflow, use after free, double free</td><td>Memory corruption, remote code execution</td><td>Cannot happen in safe code: bounds are checked, memory is reference counted, <code>unsafe</code> blocks are explicit and searchable</td></tr>
 <tr><td>Integer overflow</td><td>Wraps silently, often into a too-small allocation</td><td>Stops the computation with a failure; <code>wrappingAdd</code>, <code>checkedAdd</code> and <code>saturatingAdd</code> say so when another behaviour is wanted</td></tr>
 <tr><td>Data race</td><td>Corrupted state, broken invariants</td><td>Does not compile (<a href="09-concurrency.html">concurrency</a>)</td></tr>
@@ -210,7 +210,6 @@ invalid: the ciphertext does not authenticate
 AeadKey(algorithm=Aes256Gcm)</div></div>
 <div class="table"><table>
 <tr><th>Choice</th><th>Use</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>Aead.Aes256Gcm</code></td><td>The default on servers: hardware AES on x86-64 and Arm</td></tr>
 <tr><td><code>Aead.ChaCha20Poly1305</code></td><td>Devices without AES instructions; same security</td></tr>
 <tr><td><code>Aead.Aes128Gcm</code></td><td>Interoperability with systems that require it</td></tr>
@@ -311,7 +310,6 @@ sent 1120 bytes of key material</div></div>
 <h2 id="the-crypto-api">The <code>crypto</code> API</h2>
 <div class="table"><table>
 <tr><th>Need</th><th>What to use</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td>Hashes</td><td><code>crypto.sha256</code>, <code>sha384</code>, <code>sha512</code>, <code>digest(data, Hash.Sha3_256)</code></td></tr>
 <tr><td>Message authentication and key derivation</td><td><code>crypto.hmac</code>, <code>hkdfExtract</code> and <code>hkdfExpand</code>, <code>pbkdf2</code></td></tr>
 <tr><td>Encryption</td><td><code>AeadKey</code> with AES-GCM or ChaCha20-Poly1305: <code>seal</code>, <code>openSealed</code>, <code>sealWith</code> and <code>open</code> for a nonce you manage</td></tr>
@@ -384,7 +382,6 @@ Err(b: length must be at most 1)
 true false true false</div></div>
 <div class="table"><table>
 <tr><th>Annotation</th><th>Checks</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>@NotBlank</code>, <code>@Length(min, max)</code></td><td>Text and collection sizes</td></tr>
 <tr><td><code>@Range(min, max)</code></td><td>Numbers</td></tr>
 <tr><td><code>@Pattern("regex")</code></td><td>The whole text matches</td></tr>
@@ -459,7 +456,6 @@ let server = TlsServerConfig(chain, key, alpn = ["h2", "http/1.1"])</code></pre>
 <h2 id="signed-builds-and-bills-of-materials">Signed builds and bills of materials</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td><code>dovy build --release</code></td><td>Writes a CycloneDX bill of materials beside the output, listing only what is in the binary</td></tr>
 <tr><td><code>dovy build --provenance</code></td><td>Writes SLSA provenance: hashes of the output, sources and lock file, and the compiler and command</td></tr>
 <tr><td><code>dovy sign &lt;output&gt;</code></td><td>Signs the output, its bill of materials and its provenance together, with ML-DSA-65 and Ed25519</td></tr>

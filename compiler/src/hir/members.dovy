@@ -8,7 +8,7 @@
 // follows crates/dovy_hir/src/derive.rs of the compiler written in Rust.
 
 import syntax.{Tree, Kind, parse}
-import types.{Type, TypeKind, TraitRef, intBits, intSigned}
+import types.{Type, TypeKind, TraitRef, Bind, ERROR, intBits, intSigned}
 
 // The backing type of an enum and the value of each variant, as written
 // in a program: `1`, `"low"`.
@@ -731,6 +731,208 @@ extend Collector {
             let func = addMember(id, a.file, "__dynCall", "pub fun __dynCall(name: String, args: List<dyn>): dyn? = match name {\n${arms.build()}        else -> null\n    }\n", false)
             if func >= 0 {
                 def.impls.add(Impl(TraitRef(tr, []), [func]))
+            }
+        }
+    }
+
+    // Whether a value of `ty` can cross machines: numbers, text, and
+    // values, enums, lists, sets and maps made of them.
+    fun transferable(ty: Type, seen: List<Type>): Bool {
+        let k = ty.kind
+        if k == TypeKind.Unit or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str or k == TypeKind.Int or k == TypeKind.Float {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            return transferable(program.types.inner(ty) ?? ERROR, seen)
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return false
+        }
+        if seen.contains(ty) {
+            return true
+        }
+        var more = seen
+        more.add(ty)
+        let id = program.types.adtOf(ty)
+        if id < 0 {
+            return false
+        }
+        let args = program.types.argsOf(ty)
+        let list = preludeAdt("List")
+        let listOk = list >= 0 and program.adts[list].kind == AdtKind.Value and program.adts[list].fields.count == 0 and program.adts[list].generics.count == 1
+        if (listOk and id == list) or id == preludeAdt("Set") or id == preludeAdt("Map") {
+            for a in args {
+                if not transferable(a, more) {
+                    return false
+                }
+            }
+            return true
+        }
+        let def = program.adts[id]
+        if def.kind == AdtKind.Class {
+            return false
+        }
+        var binds: List<Bind> = []
+        var i = 0
+        while i < def.generics.count and i < args.count {
+            binds.add(Bind(def.generics[i], args[i]))
+            i += 1
+        }
+        var fields: List<Type> = []
+        for f in def.fields {
+            fields.add(f.ty)
+        }
+        for v in def.variants {
+            for f in v.fields {
+                fields.add(f.ty)
+            }
+        }
+        for f in fields {
+            if not transferable(program.types.subst(f, binds), more) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // The method of a published object that a remote call reaches, or -1.
+    fun remoteMethod(id: Int, name: String): Int {
+        let m = members[id][name] ?? return -1
+        if m.kind != METHOD {
+            return -1
+        }
+        let v = (memberVis[id] ?? [:])[name]
+        if (v != null and v != Vis.Pub) or name.startsWith("__") {
+            return -1
+        }
+        let def = program.funcs[m.id]
+        if def.generics.count > program.adts[id].generics.count {
+            return -1
+        }
+        for p in def.params {
+            if p.isInout or p.isLazy or p.variadic or not transferable(p.ty, []) {
+                return -1
+            }
+        }
+        return if transferable(def.ret, []) then m.id else -1
+    }
+
+    // The name `file` imports the package `package` (or `std.package`)
+    // under, or "".
+    internal fun packageBind(file: Int, package: String): String {
+        var pkg = -1
+        var i = 0
+        while i < pkgs.names.count {
+            let n = pkgs.names[i]
+            if pkg < 0 and (n == package or n == "std.$package") {
+                pkg = i
+            }
+            i += 1
+        }
+        if pkg < 0 {
+            return ""
+        }
+        for imp in pkgs.imports {
+            if imp.file == file and imp.kind == IMPORT_PACKAGE and imp.pkg == pkg {
+                return imp.bind
+            }
+        }
+        return ""
+    }
+
+    // `__remoteCall` for each `shared class` of a program that uses the
+    // cluster (chapter 29.5), declared in a file that imports `cluster`:
+    // its remote methods, reached by name with their arguments in the
+    // binary format.
+    internal fun remoteCalls() {
+        let pkg = pkgs.find("std.cluster")
+        if pkg < 0 {
+            return
+        }
+        let published = pkgs.exported(pkg, "Published") ?? return
+        if published.kind != TRAIT {
+            return
+        }
+        for a in syntax {
+            let def = program.adts[a.id]
+            if def.kind != AdtKind.Class or not def.shared or def.generics.count > 0 {
+                continue
+            }
+            let pkgName = pkgs.names[pkgs.pkgOf(a.file)]
+            if pkgName == "std" or pkgName.startsWith("std.") or isPrelude(a.file) {
+                continue
+            }
+            if members[a.id].containsKey("__remoteCall") {
+                continue
+            }
+            let bind = packageBind(a.file, "std.cluster")
+            if bind == "" {
+                continue
+            }
+            let tree = a.tree
+            if tree.child(a.node, Kind.NAME) < 0 {
+                continue
+            }
+            let body = tree.child(a.node, Kind.BODY)
+            var arms = StringBuilder()
+            if body >= 0 {
+                for fun0 in tree.nodes(body) {
+                    if tree.kinds[fun0] != Kind.FUN_DECL {
+                        continue
+                    }
+                    let nameAt = tree.child(fun0, Kind.NAME)
+                    if nameAt < 0 {
+                        continue
+                    }
+                    let name = tree.textOf(nameAt)
+                    let f = remoteMethod(a.id, name)
+                    if f < 0 {
+                        continue
+                    }
+                    var types: List<String> = []
+                    let list = tree.child(fun0, Kind.PARAM_LIST)
+                    if list >= 0 {
+                        for p in tree.nodes(list) {
+                            if tree.kinds[p] != Kind.PARAM {
+                                continue
+                            }
+                            let text = tree.textOf(p)
+                            let eq = text.__find("=", 0)
+                            let before = if eq >= 0 then text.__slice(0, eq) else text
+                            let colon = before.__find(":", 0)
+                            if colon < 0 {
+                                continue
+                            }
+                            types.add(before.__slice(colon + 1, before.byteCount).trim())
+                        }
+                    }
+                    let n = program.funcs[f].params.count
+                    if types.count != n {
+                        continue
+                    }
+                    var lines = StringBuilder()
+                    lines.append("            if args.count != $n {\n                return Err(\"incompatible: `$name` takes $n arguments\")\n            }\n")
+                    var callArgs: List<String> = []
+                    var i = 0
+                    while i < n {
+                        let t = types[i]
+                        lines.append("            let a$i: $t = $bind.decodeArg<$t>(args[$i])?\n")
+                        callArgs.add("a$i")
+                        i += 1
+                    }
+                    let call = "self.$name(${callArgs.join(", ")})"
+                    if program.funcs[f].ret.kind == TypeKind.Unit {
+                        lines.append("            $call\n            Ok(Bytes.empty())\n")
+                    } else {
+                        lines.append("            Ok($bind.encodeArg($call))\n")
+                    }
+                    arms.append("        \"$name\" -> {\n${lines.build()}        }\n")
+                }
+            }
+            let text = "pub fun __remoteCall(name: String, args: List<Bytes>): Result<Bytes, String> = match name {\n${arms.build()}        else -> Err(\"gone:\$name\")\n    }\n"
+            let func = addMember(a.id, a.file, "__remoteCall", text, false)
+            if func >= 0 {
+                def.impls.add(Impl(TraitRef(published.id, []), [func]))
             }
         }
     }

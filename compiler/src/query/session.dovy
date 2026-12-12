@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A compilation that lives across edits, as `dovy lsp` and watch builds
+// keep one: the unit the driver loads, its files as inputs of the query
+// engine, and the queries computed from them.
+//
+// - `file:PATH`, an input: the file's text.
+// - `layout`, an input: the unit's projects and the package and project
+//   of each file, in order.
+// - `parse:PATH` reads `file:PATH`: the syntax tree.
+// - `items:PATH` reads `parse:PATH`: what the first pass reads of it.
+// - `signatures` reads `layout` and every `items:PATH`: what the first
+//   pass collects from the whole unit. An edit inside a function body
+//   changes the file and its tree, but not its items, so it stops there.
+
+import driver.{BuildUnit, SourceFile, loadUnit, layoutOf, unitLayout}
+import hir.{collectProject}
+import syntax.{parse, parseSnippet, Tree}
+
+pub class Session(pub std: String, pub prelude: Tree) {
+    pub let engine: Engine = Engine()
+    var unit: BuildUnit? = null
+    var paths: List<String> = []
+    var texts: Map<String, String> = [:]
+    var scripts: Map<String, Bool> = [:]
+    var trees: Map<String, Tree> = [:]
+    var items: Map<String, String> = [:]
+    var signatureText: String = ""
+    var defined: Bool = false
+
+    fun define() {
+        if defined {
+            return
+        }
+        defined = true
+        engine.define("parse") { key ->
+            let path = key.__slice(6, key.byteCount)
+            let text = engine.get("file:$path")
+            let tree = if scripts[path] ?? false then parseSnippet(text) else parse(text)
+            trees[path] = tree
+            // A tree is new whenever its text is.
+            text
+        }
+        engine.define("items") { key ->
+            let path = key.__slice(6, key.byteCount)
+            engine.get("parse:$path")
+            let tree = trees[path] ?? fail("no tree for $path")
+            let text = itemsText(tree)
+            items[path] = text
+            text
+        }
+        engine.define("signatures") { key ->
+            let layoutText = engine.get("layout")
+            var files: List<Tree> = []
+            for p in paths {
+                engine.get("items:$p")
+                files.add(trees[p] ?? fail("no tree for $p"))
+            }
+            files.add(prelude)
+            let current = unit ?? fail("no unit is loaded")
+            signatureText = collectProject(files, layoutOf(current)).signatures()
+            "$layoutText\u{0}$signatureText"
+        }
+    }
+
+    // Take `next` as the unit: its files become the inputs, those that
+    // changed starting a new revision, those gone removed.
+    pub fun use(next: BuildUnit) {
+        define()
+        var seen: Map<String, Bool> = [:]
+        var order: List<String> = []
+        var i = 0
+        while i < next.files.count {
+            let f = next.files[i]
+            // The same path may come twice in a unit only for generated
+            // files; their index keeps them apart.
+            let path = if seen.containsKey(f.path) then "${f.path}#$i" else f.path
+            seen[path] = true
+            order.add(path)
+            texts[path] = f.text
+            scripts[path] = f.script
+            engine.set("file:$path", f.text)
+            i += 1
+        }
+        for old in paths {
+            if not seen.containsKey(old) {
+                engine.remove("file:$old")
+                texts.remove(old)
+                trees.remove(old)
+                items.remove(old)
+            }
+        }
+        paths = order
+        unit = next
+        engine.set("layout", "${unitLayout(next)}${order.join("\n")}")
+    }
+
+    // Load the unit of the project at `path` from the disk, with its
+    // dev-dependencies and tests.
+    pub fun load(path: String): Result<Unit, String> {
+        use(loadUnit(path, std, true)?)
+        return Ok(Unit)
+    }
+
+    // A file's new text, as an editor sends it; the unit keeps its shape.
+    pub fun edit(path: String, text: String): Result<Unit, String> {
+        let current = unit ?? return Err("no unit is loaded")
+        if not texts.containsKey(path) {
+            return Err("$path is not a file of the unit")
+        }
+        texts[path] = text
+        var i = 0
+        while i < current.files.count {
+            if current.files[i].path == path {
+                let f = current.files[i]
+                let changed = SourceFile(f.path, text, f.package)
+                changed.generated = f.generated
+                changed.script = f.script
+                current.files[i] = changed
+            }
+            i += 1
+        }
+        engine.set("file:$path", text)
+        return Ok(Unit)
+    }
+
+    // What the first pass collects from the unit, computed again only when
+    // the items of a file or the layout changed.
+    pub fun signatures(): String {
+        define()
+        engine.get("signatures")
+        return signatureText
+    }
+
+    // The syntax tree of a file of the unit, parsed again only when its
+    // text changed.
+    pub fun tree(path: String): Tree? {
+        if not texts.containsKey(path) {
+            return null
+        }
+        engine.get("parse:$path")
+        return trees[path]
+    }
+}

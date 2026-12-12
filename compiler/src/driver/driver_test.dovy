@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import json.{JsonValue}
+
+test "paths are normalized, joined and split as Rust's Path does" {
+    if WINDOWS {
+        return Ok(Unit)
+    }
+    assert normalize("/a/./b/../c//d/") == "/a/c/d"
+    assert normalize("a/..") == "."
+    assert normalize("/..") == "/"
+    assert joinPath("/a", "b") == "/a/b"
+    assert joinPath("/a/", "b") == "/a/b"
+    assert joinPath("/a", "/b") == "/b"
+    assert joinPath("/root/db/bench", "../core") == "/root/db/bench/../core"
+    assert (parentOf("/a/b") ?? "?") == "/a"
+    assert (parentOf("/a") ?? "?") == "/"
+    assert parentOf("/") == null
+    assert (parentOf("a") ?? "?") == ""
+    assert fileName("/x/main.dovy") == "main.dovy"
+    assert fileStem("/x/main_test.dovy") == "main_test"
+    assert extensionOf("/x/.hidden") == ""
+    assert extensionOf("tool.dovy") == "dovy"
+    assert comparePaths("/a/b", "/a/b/c") < 0
+    // Part by part, not byte by byte, where `-` comes before `/`.
+    assert comparePaths("/a/b-c", "/a/b/c") > 0
+}
+
+test "versions and requirements match as in dovy_pkg" {
+    let v = parseVersion("1.4.2") ?? fail("a version")
+    assert v.text() == "1.4.2"
+    assert parseVersion("1.4") == null
+    assert parseVersion("01.4.2") == null
+    let pre = parseVersion("2.0.0-rc.1") ?? fail("a pre-release")
+    assert pre.compare(parseVersion("2.0.0") ?? fail("")) < 0
+    assert pre.compare(parseVersion("2.0.0-rc.2") ?? fail("")) < 0
+    let caret = parseReq("1.4").orFail("a requirement")
+    assert caret.matches(v)
+    assert not caret.matches(parseVersion("2.0.0") ?? fail(""))
+    let zero = parseReq("0.3").orFail("")
+    assert zero.matches(parseVersion("0.3.9") ?? fail(""))
+    assert not zero.matches(parseVersion("0.4.0") ?? fail(""))
+    let range = parseReq(">=1.2, <1.6").orFail("")
+    assert range.isRange()
+    assert not range.matches(parseVersion("1.6.0") ?? fail(""))
+    assert not range.matches(pre)
+    assert parseReq("=1.4").ok() == null
+    assert parseReq("one").ok() == null
+}
+
+test "dependencies are read as manifest.rs reads them" {
+    let git = parseDep("http", JsonValue.Str("github.com/Owner/Http.git@1.4"), "/p").orFail("a dependency")
+    match git.source {
+        Source.Git(url, id, dir, pick) -> {
+            assert url == "https://github.com/Owner/Http"
+            assert id == "github.com/owner/http"
+            assert dir == ""
+            assert selectText(pick) == "1.4"
+        }
+        else -> fail("a Git dependency")
+    }
+    let reg = parseDep("json5", JsonValue.Str("2.1"), "/p").orFail("a dependency")
+    match reg.source {
+        Source.Registry(package, _, _, req) -> {
+            assert package == "json5"
+            assert req.text == "2.1"
+        }
+        else -> fail("a registry dependency")
+    }
+    let bad = parseDep("Http", JsonValue.Str("1.0"), "/p")
+    assert bad.ok() == null
+    assert (normalizeUrl("http://example.com/x").ok()) == null
+    let ssh = normalizeUrl("git@gitlab.com:acme/internal.git").orFail("an SSH URL")
+    assert ssh.1 == "gitlab.com/acme/internal"
+}
+
+test "the lock file is written as lock.rs writes it" {
+    let a = Locked("http", "git+https://github.com/dovy-lang/http")
+    a.version = "1.4.3"
+    a.tag = "v1.4.3"
+    let b = Locked("core", "path+../core")
+    let text = writeLock([a, b], "")
+    assert text.startsWith(LOCK_HEADER)
+    assert text.__find("name     = \"core\"", 0) < text.__find("name     = \"http\"", 0)
+    assert text.contains("tag      = \"v1.4.3\"\n")
+    let back = parseLock(text).orFail("the lock file reads back")
+    assert back.count == 2
+    assert (back[1].version ?? "") == "1.4.3"
+    assert quoteToml("a\"b") == "'a\"b'"
+    assert quoteToml("tab\there") == "\"tab\\there\""
+}
+
+test "names and imports are read as project.rs and stdlib.rs read them" {
+    assert packageName("hello-world") == "hello_world"
+    assert packageName("9lives") == "_9lives"
+    assert isPackageName("order_items")
+    assert not isPackageName("Orders")
+    assert not isPackageName("__x")
+    let paths = importedPaths("import time.{Date}\npub import net.tls.{TlsConfig}\nimport py \"numpy\"\n  import json\n")
+    assert paths == ["time", "net.tls", "python", "json"]
+    assert (stdPackageOf("net.tls.TlsConfig") ?? "") == "net.tls"
+    assert stdPackageOf("orders") == null
+    assert (foreignImport("import c \"zlib.h\"") ?? "") == "c"
+    assert foreignImport("import collections") == null
+}

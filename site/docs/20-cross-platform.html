@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -82,6 +83,7 @@
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
 <li><a href="18-performance.html">Performance</a></li>
@@ -89,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -107,7 +108,6 @@
 <p><code>dovy targets</code> lists the targets and what each still needs on your machine.</p>
 <div class="table"><table>
 <tr><th>Target</th><th>Platform</th><th>Status</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>macos-arm64</code>, <code>macos-x64</code></td><td>macOS on Apple silicon and Intel</td><td>✅ Built and tested on every change</td></tr>
 <tr><td><code>linux-x64</code>, <code>linux-arm64</code></td><td>Linux, linked against glibc</td><td>✅ Built and tested on every change</td></tr>
 <tr><td><code>linux-x64-musl</code>, <code>linux-arm64-musl</code></td><td>Linux, fully static</td><td>✅</td></tr>
@@ -171,7 +171,6 @@ true
 2026-07-01T09:00:00-03:00[America/Sao_Paulo]</div></div>
 <div class="table"><table>
 <tr><th>Area</th><th>What Dovy keeps the same</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td>Integers</td><td>Fixed sizes (<code>Int</code> is 64 bits, <code>i32</code> is 32, everywhere); overflow fails on every target, in every build</td></tr>
 <tr><td>Floats</td><td>IEEE 754, with the same rounding; printing gives the shortest text that reads back to the same number</td></tr>
 <tr><td>Text</td><td>UTF-8 everywhere; <code>byteCount</code> and <code>charCount()</code> mean the same thing on every system</td></tr>

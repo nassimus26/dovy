@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html" aria-current="page">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -82,6 +83,7 @@
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
 <li><a href="18-performance.html">Performance</a></li>
@@ -89,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html" aria-current="page">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -109,28 +110,62 @@ let saved = todo          // O(1): shares the storage
 todo.add("ship")          // copies once, because `saved` still shares it
 print(saved)              // [write, test]</code></pre></div>
 <p><strong>One trait tree describes what a collection can do.</strong> Functions say what they need with a trait, and accept every collection that has it, plain or thread-safe.</p>
-<h2 id="2-the-trait-tree">2. The trait tree</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Iterable&lt;T&gt;                       for x in c
-└─ Collection&lt;T&gt;                  count, isEmpty
-   │  └─ MutableCollection&lt;T&gt;     clear()
-   ├─ Indexed&lt;T&gt;                  c[i], first, last                           lists
-   │  └─ MutableIndexed&lt;T&gt;        c[i] = x, add, removeLast
-   ├─ Distinct&lt;T&gt;                 contains                                    sets
-   │  ├─ MutableDistinct&lt;T&gt;       add, remove
-   │  └─ SortedDistinct&lt;T&gt;        first, last, floor, ceiling, lower, higher
-   │     └─ MutableSortedDistinct&lt;T&gt;   pollFirst, pollLast
-   ├─ Keyed&lt;K, V&gt;                 m[k], containsKey, keys, values             maps
-   │  ├─ MutableKeyed&lt;K, V&gt;       m[k] = v, remove
-   │  │  └─ ConcurrentKeyed&lt;K, V&gt; putIfAbsent, getOrPut (atomic)
-   │  └─ SortedKeyed&lt;K, V&gt;        first, last, firstKey, lastKey, floor, ceiling, lower, higher
-   │     └─ MutableSortedKeyed&lt;K, V&gt;   pollFirst, pollLast
-   └─ Queue&lt;T&gt;                    peek, offer, pop                            queues
-      └─ DoubleEnded&lt;T&gt;           first, last, addFirst, addLast, removeFirst, removeLast</code></pre></div>
-<p>Each mutable trait extends its read-only one and <code>MutableCollection</code>, so a <code>MutableIndexed&lt;T&gt;</code> is also an <code>Indexed&lt;T&gt;</code>, a <code>Collection&lt;T&gt;</code> and an <code>Iterable&lt;T&gt;</code>. A queue is always mutable, since taking elements out is what it is for.</p>
+<h2 id="2-where-the-collections-live">2. Where the collections live</h2>
+<p>Every collection is in one of three places. The names are the same in all of them; only the <code>import</code> differs.</p>
+<div class="table"><table>
+<tr><th>Place</th><th>What is there</th><th>How to use it</th></tr>
+<tr><td>The prelude</td><td><code>List</code>, <code>Map</code>, <code>Set</code>, <code>Array</code>, and the collection traits of section 3</td><td>Nothing to import</td></tr>
+<tr><td>The <code>collections</code> package (<code>std/collections/</code>)</td><td>Every other plain collection: <code>Deque</code>, <code>PriorityQueue</code>, <code>SortedMap</code>, <code>SortedSet</code>, <code>BitSet</code>, <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityMap</code>, <code>IdentitySet</code>, <code>WeakMap</code>, <code>BiMap</code>, <code>MultiMap</code>, <code>MultiSet</code>, <code>Table</code>, <code>RangeMap</code>, <code>RangeSet</code>, <code>RecencyMap</code>, <code>Cache</code>, <code>Trie</code>, <code>SmallList</code>, the persistent collections and the sketches</td><td><code>import collections.{Deque, SortedMap}</code></td></tr>
+<tr><td>The <code>sync</code> package (<code>std/sync/</code>)</td><td>The thread-safe collections: <code>ConcurrentMap</code>, <code>ConcurrentSet</code>, <code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code>, <code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code>, <code>ConcurrentQueue</code>, <code>SpscQueue</code>, <code>ConcurrentDeque</code>, <code>WorkStealingDeque</code>, <code>ConcurrentPriorityQueue</code>, and the atomics</td><td><code>import sync.{ConcurrentMap}</code></td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import collections.{Deque, SortedMap}
+import sync.{ConcurrentMap}
+
+var jobs = Deque&lt;String&gt;()            // plain: a value, changed through `var`
+var prices = SortedMap&lt;String, Int&gt;()
+let sessions = ConcurrentMap&lt;String, Int&gt;()   // thread-safe: shared, changed through `let`</code></pre></div>
+<p>In the source, each thread-safe collection has its own file (<code>std/sync/concurrent_map.dovy</code>, <code>std/sync/spsc_queue.dovy</code>, ...), and the plain ones are grouped by family (<code>std/collections/sorted.dovy</code> holds <code>SortedMap</code>, <code>SortedSet</code>, <code>SortedMultiMap</code> and <code>SortedMultiSet</code>). Only the package name appears in an <code>import</code>, so the files can move without changing a program.</p>
+<h2 id="3-the-trait-tree">3. The trait tree</h2>
+<p>Each kind of collection (lists, sets, maps, queues) has a <strong>read-only</strong> trait and a <strong>mutable</strong> trait under it. The thread-safe collections implement the same traits, and thread-safe maps add one more:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Iterable&lt;T&gt;                          for x in c
+└── Collection&lt;T&gt;                    count, isEmpty
+    │
+    │   READ-ONLY                    MUTABLE (adds)                          THREAD-SAFE (adds)
+    │   ─────────                    ──────────────                          ──────────────────
+    ├── Indexed&lt;T&gt;              ──▶  MutableIndexed&lt;T&gt;                                         lists
+    │   c[i], first, last            c[i] = x, add, removeLast
+    │
+    ├── Distinct&lt;T&gt;             ──▶  MutableDistinct&lt;T&gt;                                        sets
+    │   contains                     add, remove
+    │   └── SortedDistinct&lt;T&gt;   ──▶  MutableSortedDistinct&lt;T&gt;
+    │       first, last, floor,      pollFirst, pollLast
+    │       ceiling, lower, higher
+    │
+    ├── Keyed&lt;K, V&gt;             ──▶  MutableKeyed&lt;K, V&gt;                ──▶  ConcurrentKeyed&lt;K, V&gt;   maps
+    │   m[k], containsKey,           m[k] = v, remove                       putIfAbsent, getOrPut
+    │   keys, values                                                         (each one atomic step)
+    │   └── SortedKeyed&lt;K, V&gt;   ──▶  MutableSortedKeyed&lt;K, V&gt;
+    │       first, last, firstKey,   pollFirst, pollLast
+    │       lastKey, floor, ceiling,
+    │       lower, higher
+    │
+    └── (no read-only queue)         Queue&lt;T&gt;                                                  queues
+                                     peek, offer, pop
+                                     └── DoubleEnded&lt;T&gt;
+                                         first, last, addFirst, addLast,
+                                         removeFirst, removeLast
+
+    Every MUTABLE trait also extends MutableCollection&lt;T&gt; (clear).</code></pre></div>
+<p>How to read it:</p>
+<ul>
+<li><strong>An arrow <code>──▶</code> means "extends".</strong> <code>MutableIndexed&lt;T&gt;</code> has every member of <code>Indexed&lt;T&gt;</code> plus its own, so a function that asks for <code>Indexed&lt;T&gt;</code> accepts a mutable list too. Going down the tree also extends: a <code>SortedKeyed</code> is a <code>Keyed</code>, a <code>Collection</code> and an <code>Iterable</code>.</li>
+<li><strong>Read-only, mutable and thread-safe are traits, not separate types.</strong> There is one <code>List</code>; a <code>let</code> list is used through <code>Indexed</code>, a <code>var</code> list through <code>MutableIndexed</code>. There is no <code>ImmutableList</code> or <code>MutableList</code> type to convert between.</li>
+<li><strong>Thread-safe collections are not a separate tree.</strong> <code>ConcurrentMap</code> is a <code>MutableKeyed</code> like <code>Map</code>, so code written for maps takes it as is. Only the atomic steps that just a thread-safe map can promise live in their own trait, <code>ConcurrentKeyed</code>.</li>
+<li><strong>A queue is always mutable</strong>, since taking elements out is what it is for.</li>
+</ul>
 <p>Who implements what:</p>
 <div class="table"><table>
 <tr><th>Trait</th><th>Plain collections</th><th>Thread-safe collections (<code>sync</code>)</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>MutableIndexed</code></td><td><code>List</code>, <code>Deque</code>, <code>SmallList</code>, <code>PersistentList</code></td><td><code>CopyOnWriteList</code></td></tr>
 <tr><td><code>Indexed</code> only</td><td><code>Array</code> (fixed size)</td><td></td></tr>
 <tr><td><code>MutableDistinct</code></td><td><code>Set</code>, <code>BitSet</code>, <code>EnumSet</code>, <code>IdentitySet</code>, <code>PersistentSet</code></td><td><code>ConcurrentSet</code>, <code>CopyOnWriteSet</code></td></tr>
@@ -169,11 +204,10 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <p>A type parameter costs nothing: the function is compiled for each collection type it is used with, and calls go straight to that type's methods.</p>
 <p><code>any Collection&lt;T&gt;</code> and the other trait types are for storing different collection types together. A trait object is boxed and dispatches through a table, and it is <strong>read-only</strong>: its copies share one box, so changing a value through one would change the others. The compiler rejects a <code>mut</code> call through an <code>any</code> and suggests a type parameter instead.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun summary(c: any Collection&lt;Int&gt;): String = "${c.count} elements"   // fine: reads</code></pre></div>
-<h2 id="3-choosing-a-collection">3. Choosing a collection</h2>
+<h2 id="4-choosing-a-collection">4. Choosing a collection</h2>
 <p>Start from what you need to do most often:</p>
 <div class="table"><table>
 <tr><th>You need</th><th>Use</th><th>Why</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>A sequence you append to and read by index</td><td><code>List&lt;T&gt;</code></td><td>Contiguous, cache-friendly, O(1) index and append</td></tr>
 <tr><td>A fixed, small number of elements inline</td><td><code>Array&lt;T, N&gt;</code></td><td>No heap allocation at all</td></tr>
 <tr><td>A list that is usually small</td><td><code>SmallList&lt;T, N&gt;</code></td><td>Inline up to <code>N</code>, then a heap list</td></tr>
@@ -182,20 +216,19 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td>Membership tests</td><td><code>Set&lt;T&gt;</code></td><td>O(1) average, keeps insertion order</td></tr>
 <tr><td>Small integers or enum values as a set</td><td><code>BitSet</code>, <code>EnumSet&lt;E&gt;</code></td><td>One bit per element, set operations with SIMD</td></tr>
 <tr><td>Lookup by key</td><td><code>Map&lt;K, V&gt;</code></td><td>O(1) average, keeps insertion order</td></tr>
-<tr><td>Keys in order, ranges, nearest key</td><td><code>SortedMap&lt;K, V&gt;</code>, <code>SortedSet&lt;T&gt;</code></td><td>B-tree: O(log n), range views in O(1)</td></tr>
+<tr><td>Keys in order, ranges, nearest key</td><td><code>SortedMap&lt;K, V&gt;</code>, <code>SortedSet&lt;T&gt;</code></td><td>Balanced tree: O(log n), range views in O(1)</td></tr>
 <tr><td>Lookup by object identity</td><td><code>IdentityMap</code>, <code>IdentitySet</code></td><td>Compares by <code>===</code>, not <code>==</code></td></tr>
 <tr><td>An LRU cache</td><td><code>RecencyMap(capacity = n)</code> or <code>Cache(maxBytes = ...)</code></td><td>Evicts the least recently used</td></tr>
 <tr><td>Many versions that each change a little</td><td><code>PersistentList</code>, <code>PersistentMap</code>, <code>PersistentSet</code></td><td>Each version shares almost all of its structure</td></tr>
 <tr><td>Several values per key</td><td><code>MultiMap&lt;K, V&gt;</code></td><td>Empty lists removed for you</td></tr>
 <tr><td>Strings by prefix</td><td><code>Trie&lt;V&gt;</code></td><td><code>withPrefix(p)</code> in O(p + k)</td></tr>
-<tr><td>Many fibers changing one collection</td><td>See section 5</td><td></td></tr>
+<tr><td>Many fibers changing one collection</td><td>See section 6</td><td></td></tr>
 </table></div>
 <p>When unsure, use <code>List</code>, <code>Map</code> or <code>Set</code>. They are the fastest general-purpose choices, and their insertion order makes output and tests reproducible.</p>
-<h2 id="4-costs">4. Costs</h2>
+<h2 id="5-costs">5. Costs</h2>
 <p>The main costs, on a collection with one holder (*n* elements). The full table, with every type, is in <a href="https://github.com/nassimus26/dovy/blob/main/spec/28-collections-and-streams.md#283-the-collections">28.3</a>.</p>
 <div class="table"><table>
 <tr><th>Type</th><th>Read</th><th>Add or remove</th><th>Order</th></tr>
-<tr><td>---|---|---|---</td></tr>
 <tr><td><code>List&lt;T&gt;</code></td><td>O(1) by index</td><td>End: O(1) amortized; elsewhere O(n)</td><td>Index</td></tr>
 <tr><td><code>Deque&lt;T&gt;</code></td><td>O(1) by index</td><td>Both ends: O(1) amortized</td><td>Index</td></tr>
 <tr><td><code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code></td><td>O(1) average</td><td>O(1) average</td><td>Insertion</td></tr>
@@ -210,12 +243,11 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <li><strong>Views are snapshots.</strong> <code>keys</code>, <code>values</code>, <code>entries</code>, <code>range</code>, <code>headMap</code> and the like share storage and cost O(1) to make; they never write through to the collection.</li>
 </ul>
 <p>A <code>for</code> loop over a concrete collection uses no iterator object. Iterating through a trait (<code>Iterable&lt;T&gt;</code> or <code>any Iterable&lt;T&gt;</code>) makes one cursor per loop.</p>
-<h2 id="5-thread-safety">5. Thread safety</h2>
+<h2 id="6-thread-safety">6. Thread safety</h2>
 <p>Plain collections are values. Several fibers may each hold one, and each sees its own snapshot: sending a list to another fiber is O(1) and safe, and a change on one side is never seen on the other. Only one fiber changes a given variable at a time, so plain collections need no locks.</p>
 <p>When many fibers must change <strong>the same</strong> collection, use a thread-safe collection from <code>sync</code>. They are <code>shared class</code> objects, changed in place by any fiber or thread, with no lock around them:</p>
 <div class="table"><table>
 <tr><th>Need</th><th>Thread-safe collection</th><th>Progress guarantee</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>A map</td><td><code>ConcurrentMap&lt;K, V&gt;</code></td><td>Reads lock-free; writes lock-free into an empty bin, otherwise a short per-bin lock</td></tr>
 <tr><td>A sorted map or set</td><td><code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code></td><td>Lock-free skip list</td></tr>
 <tr><td>A set</td><td><code>ConcurrentSet&lt;T&gt;</code></td><td>As <code>ConcurrentMap</code></td></tr>
@@ -226,7 +258,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td>Priorities</td><td><code>ConcurrentPriorityQueue&lt;T&gt;</code></td><td>Lock-free</td></tr>
 <tr><td>A queue whose consumer waits for elements</td><td><code>Channel&lt;T&gt;</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#117-channels">11.7</a>)</td><td>Parks the fiber, not the thread</td></tr>
 </table></div>
-<p>They implement the same traits as the plain collections, so <code>total(concurrentSet)</code> works with the <code>total</code> above. What they add:</p>
+<p>They implement the same traits as the plain collections, so <code>total(concurrentSet)</code> works with the <code>total</code> of section 3. What they add:</p>
 <ul>
 <li><strong>Atomic read-and-change steps.</strong> <code>ConcurrentKeyed</code> has <code>putIfAbsent</code> and <code>getOrPut</code>, and <code>ConcurrentMap</code> also has <code>compute</code>, <code>merge</code> and <code>replace</code>. Use them instead of a <code>get</code> followed by a <code>set</code>, which another fiber can interleave.</li>
 <li><strong>Weakly consistent iteration.</strong> A loop sees every element present for the whole loop exactly once, and may or may not see changes made during it. Call <code>snapshot()</code> for an exact copy as a plain collection.</li>
@@ -234,36 +266,85 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <li><strong>No <code>var</code> needed.</strong> Their mutating methods are plain methods, so <code>let sessions = ConcurrentMap&lt;Token, Session&gt;()</code> can be changed by every fiber that holds it.</li>
 </ul>
 <p>Rule of thumb: keep data in plain collections owned by one fiber, and pass snapshots around. Reach for <code>sync</code> only where many fibers really change one collection at once, such as a shared cache, a registry or a work queue.</p>
-<h2 id="6-coming-from-java">6. Coming from Java</h2>
+<h2 id="7-what-changed-in-the-reorganization">7. What changed in the reorganization</h2>
+<p>The collections were reorganized in December 2026 around the trait tree above. What it means for existing code:</p>
+<ul>
+<li><strong>No collection type was renamed or moved between packages.</strong> <code>List</code>, <code>Map</code> and <code>Set</code> are still in the prelude, the others still come from <code>collections</code> and <code>sync</code>, and every <code>import</code> keeps working.</li>
+<li><strong>The traits are new.</strong> Before, a function that wanted "any list" had to take a <code>List&lt;T&gt;</code>. It still can, but it can now take <code>Indexed&lt;T&gt;</code> (or <code>Iterable&lt;T&gt;</code>) and accept every list-like collection, plain or thread-safe. Change parameters to the weakest trait as you touch the code; nothing forces it.</li>
+<li><strong><code>std/sync/collections.dovy</code> was split</strong> into one file per thread-safe collection. Programs import <code>sync.{...}</code> and are not affected; only links into the source change.</li>
+<li><strong>The documents annotation <code>@Collection</code> is now <code>@Document</code></strong>, since <code>Collection</code> is the trait. Rename it on document types used with Dovy-DB or the MongoDB driver.</li>
+<li><strong>Operations a type could not really do are gone, not hidden.</strong> A call that compiled through an <code>any</code> and could only fail is now a compile error that names the trait the type lacks.</li>
+</ul>
+<h2 id="8-coming-from-java">8. Coming from Java</h2>
+<p>Java uses the same names for some interfaces and classes as Dovy, but not always for the same thing. In particular, Java's <code>SortedMap</code> is an <strong>interface</strong>, while Dovy's <code>SortedMap</code> is a <strong>concrete type</strong>, the one that plays the role of Java's <code>TreeMap</code>. In Dovy, the interfaces are traits and all trait names differ from type names (<code>SortedKeyed</code>, not <code>SortedMap</code>), so the two tables below never mix them.</p>
+<p><strong>Java interfaces become Dovy traits</strong> (what a function asks for):</p>
+<div class="table"><table>
+<tr><th>Java interface</th><th>Dovy trait</th></tr>
+<tr><td><code>Iterable&lt;T&gt;</code>, <code>Collection&lt;T&gt;</code></td><td><code>Iterable&lt;T&gt;</code>, <code>Collection&lt;T&gt;</code></td></tr>
+<tr><td><code>List&lt;T&gt;</code> (read, or unmodifiable)</td><td><code>Indexed&lt;T&gt;</code></td></tr>
+<tr><td><code>List&lt;T&gt;</code> (changed)</td><td><code>MutableIndexed&lt;T&gt;</code></td></tr>
+<tr><td><code>Set&lt;T&gt;</code></td><td><code>Distinct&lt;T&gt;</code>, <code>MutableDistinct&lt;T&gt;</code></td></tr>
+<tr><td><code>SortedSet&lt;T&gt;</code>, <code>NavigableSet&lt;T&gt;</code></td><td><code>SortedDistinct&lt;T&gt;</code>, <code>MutableSortedDistinct&lt;T&gt;</code> (sorted and navigable are one trait)</td></tr>
+<tr><td><code>Map&lt;K, V&gt;</code></td><td><code>Keyed&lt;K, V&gt;</code>, <code>MutableKeyed&lt;K, V&gt;</code></td></tr>
+<tr><td><code>SortedMap&lt;K, V&gt;</code>, <code>NavigableMap&lt;K, V&gt;</code></td><td><code>SortedKeyed&lt;K, V&gt;</code>, <code>MutableSortedKeyed&lt;K, V&gt;</code></td></tr>
+<tr><td><code>ConcurrentMap&lt;K, V&gt;</code></td><td><code>ConcurrentKeyed&lt;K, V&gt;</code></td></tr>
+<tr><td><code>Queue&lt;T&gt;</code>, <code>Deque&lt;T&gt;</code></td><td><code>Queue&lt;T&gt;</code>, <code>DoubleEnded&lt;T&gt;</code></td></tr>
+</table></div>
+<p><strong>Java classes become Dovy types</strong> (what you create):</p>
+<div class="table"><table>
+<tr><th>Java class</th><th>Dovy type</th></tr>
+<tr><td><code>ArrayList</code></td><td><code>List</code> (prelude)</td></tr>
+<tr><td><code>HashMap</code>, <code>LinkedHashMap</code></td><td><code>Map</code> (prelude; keeps insertion order)</td></tr>
+<tr><td><code>HashSet</code>, <code>LinkedHashSet</code></td><td><code>Set</code> (prelude; keeps insertion order)</td></tr>
+<tr><td><code>TreeMap</code></td><td><code>SortedMap</code> (<code>collections</code>)</td></tr>
+<tr><td><code>TreeSet</code></td><td><code>SortedSet</code> (<code>collections</code>)</td></tr>
+<tr><td><code>ArrayDeque</code>, <code>Stack</code>, <code>LinkedList</code> used as a queue</td><td><code>Deque</code> (<code>collections</code>)</td></tr>
+<tr><td><code>PriorityQueue</code></td><td><code>PriorityQueue</code> (<code>collections</code>)</td></tr>
+<tr><td><code>EnumMap</code>, <code>EnumSet</code>, <code>BitSet</code>, <code>IdentityHashMap</code>, <code>WeakHashMap</code></td><td><code>EnumMap</code>, <code>EnumSet</code>, <code>BitSet</code>, <code>IdentityMap</code>, <code>WeakMap</code> (<code>collections</code>)</td></tr>
+<tr><td><code>ConcurrentHashMap</code></td><td><code>ConcurrentMap</code> (<code>sync</code>)</td></tr>
+<tr><td><code>ConcurrentSkipListMap</code>, <code>ConcurrentSkipListSet</code></td><td><code>ConcurrentSortedMap</code>, <code>ConcurrentSortedSet</code> (<code>sync</code>)</td></tr>
+<tr><td><code>CopyOnWriteArrayList</code>, <code>CopyOnWriteArraySet</code></td><td><code>CopyOnWriteList</code>, <code>CopyOnWriteSet</code> (<code>sync</code>)</td></tr>
+<tr><td><code>ConcurrentLinkedQueue</code>, <code>ConcurrentLinkedDeque</code></td><td><code>ConcurrentQueue</code>, <code>ConcurrentDeque</code> (<code>sync</code>)</td></tr>
+<tr><td><code>PriorityBlockingQueue</code>, <code>BlockingQueue</code></td><td><code>ConcurrentPriorityQueue</code> (<code>sync</code>), <code>Channel</code> (prelude)</td></tr>
+</table></div>
+<p>And the habits:</p>
 <div class="table"><table>
 <tr><th>Java</th><th>Dovy</th></tr>
-<tr><td>---|---</td></tr>
-<tr><td><code>Iterable</code>, <code>Collection</code></td><td><code>Iterable</code>, <code>Collection</code></td></tr>
-<tr><td><code>List</code></td><td><code>Indexed</code> (read) and <code>MutableIndexed</code> (write)</td></tr>
-<tr><td><code>Set</code>, <code>SortedSet</code>, <code>NavigableSet</code></td><td><code>Distinct</code>, <code>SortedDistinct</code> (sorted and navigable are one trait)</td></tr>
-<tr><td><code>Map</code>, <code>SortedMap</code>, <code>NavigableMap</code></td><td><code>Keyed</code>, <code>SortedKeyed</code></td></tr>
-<tr><td><code>ConcurrentMap</code></td><td><code>ConcurrentKeyed</code></td></tr>
-<tr><td><code>Queue</code>, <code>Deque</code></td><td><code>Queue</code>, <code>DoubleEnded</code></td></tr>
-<tr><td><code>ArrayList</code>, <code>HashMap</code>, <code>HashSet</code>, <code>LinkedHashMap</code></td><td><code>List</code>, <code>Map</code>, <code>Set</code></td></tr>
-<tr><td><code>TreeMap</code>, <code>TreeSet</code></td><td><code>SortedMap</code>, <code>SortedSet</code></td></tr>
-<tr><td><code>ArrayDeque</code>, <code>Stack</code></td><td><code>Deque</code></td></tr>
 <tr><td><code>Collections.unmodifiableList(xs)</code></td><td><code>let</code>, or a function taking <code>Indexed&lt;T&gt;</code></td></tr>
 <tr><td><code>UnsupportedOperationException</code></td><td>A compile error: the type lacks the trait</td></tr>
+<tr><td><code>list.stream().collect(...)</code></td><td><code>list.map { ... }.filter { ... }</code>, fused into one loop</td></tr>
+</table></div>
+<h2 id="9-coming-from-python-kotlin-or-rust">9. Coming from Python, Kotlin or Rust</h2>
+<div class="table"><table>
+<tr><th>Python</th><th>Kotlin</th><th>Rust</th><th>Dovy</th></tr>
+<tr><td><code>list</code></td><td><code>MutableList</code> / <code>ArrayList</code></td><td><code>Vec</code></td><td><code>List</code></td></tr>
+<tr><td><code>tuple</code> (read-only list)</td><td><code>List</code></td><td><code>&amp;[T]</code></td><td>a <code>let</code> <code>List</code>, or <code>Indexed&lt;T&gt;</code></td></tr>
+<tr><td><code>dict</code></td><td><code>MutableMap</code> / <code>LinkedHashMap</code></td><td><code>HashMap</code> / <code>IndexMap</code></td><td><code>Map</code></td></tr>
+<tr><td><code>set</code></td><td><code>MutableSet</code> / <code>LinkedHashSet</code></td><td><code>HashSet</code> / <code>IndexSet</code></td><td><code>Set</code></td></tr>
+<tr><td><code>collections.deque</code></td><td><code>ArrayDeque</code></td><td><code>VecDeque</code></td><td><code>Deque</code></td></tr>
+<tr><td><code>heapq</code></td><td><code>PriorityQueue</code> (Java)</td><td><code>BinaryHeap</code></td><td><code>PriorityQueue</code></td></tr>
+<tr><td><code>sortedcontainers.SortedDict</code></td><td><code>TreeMap</code> (Java)</td><td><code>BTreeMap</code></td><td><code>SortedMap</code></td></tr>
+<tr><td><code>collections.Counter</code></td><td></td><td><code>MultiSet</code></td></tr>
+<tr><td><code>functools.lru_cache</code> storage</td><td><code>LinkedHashMap</code> with eviction</td><td><code>lru::LruCache</code></td><td><code>RecencyMap</code>, <code>Cache</code></td></tr>
+<tr><td><code>typing.Iterable[T]</code></td><td><code>Iterable&lt;T&gt;</code></td><td><code>impl IntoIterator&lt;Item = T&gt;</code></td><td><code>Iterable&lt;T&gt;</code></td></tr>
 </table></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="19-user-interfaces.html"><small>Previous</small>User interfaces: Dovy-UI</a><a class="next" href="02-memory-model.html"><small>Next</small>Memory without a garbage collector</a></nav>
+<nav class="pager"><a class="prev" href="07-standard-library.html"><small>Previous</small>The standard library</a><a class="next" href="09-concurrency.html"><small>Next</small>Concurrency: fibers, threads and shared state</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
 <li><a href="#1-two-ideas-first">1. Two ideas first</a></li>
-<li><a href="#2-the-trait-tree">2. The trait tree</a></li>
-<li><a href="#3-choosing-a-collection">3. Choosing a collection</a></li>
-<li><a href="#4-costs">4. Costs</a></li>
-<li><a href="#5-thread-safety">5. Thread safety</a></li>
-<li><a href="#6-coming-from-java">6. Coming from Java</a></li>
+<li><a href="#2-where-the-collections-live">2. Where the collections live</a></li>
+<li><a href="#3-the-trait-tree">3. The trait tree</a></li>
+<li><a href="#4-choosing-a-collection">4. Choosing a collection</a></li>
+<li><a href="#5-costs">5. Costs</a></li>
+<li><a href="#6-thread-safety">6. Thread safety</a></li>
+<li><a href="#7-what-changed-in-the-reorganization">7. What changed in the reorganization</a></li>
+<li><a href="#8-coming-from-java">8. Coming from Java</a></li>
+<li><a href="#9-coming-from-python-kotlin-or-rust">9. Coming from Python, Kotlin or Rust</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

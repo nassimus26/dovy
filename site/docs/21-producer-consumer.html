@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -82,6 +83,7 @@
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
 <li><a href="18-performance.html">Performance</a></li>
@@ -89,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -115,7 +116,6 @@
 <h2 id="choosing-a-queue">Choosing a queue</h2>
 <div class="table"><table>
 <tr><th>You need</th><th>Use</th><th>Waits?</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>Producers and consumers that wait for each other, with backpressure</td><td><code>Channel&lt;T&gt;(capacity = n)</code></td><td>Yes: <code>send</code> parks when full, <code>receive</code> parks when empty</td></tr>
 <tr><td>A hand-over where the producer knows the item was taken</td><td><code>Channel&lt;T&gt;()</code> (capacity 0)</td><td>Yes: each <code>send</code> waits for a <code>receive</code></td></tr>
 <tr><td>Producers that must never wait, many producers and consumers</td><td><code>ConcurrentQueue&lt;T&gt;()</code> (unbounded) or <code>ConcurrentQueue&lt;T&gt;(capacity = n)</code> (drops when full)</td><td>No</td></tr>
@@ -130,7 +130,6 @@
 <h2 id="javas-types-in-dovy">Java's types in Dovy</h2>
 <div class="table"><table>
 <tr><th>Java</th><th>Dovy</th><th>Notes</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>ArrayBlockingQueue&lt;E&gt;(n)</code></td><td><code>Channel&lt;T&gt;(capacity = n)</code></td><td>Bounded, FIFO, blocking</td></tr>
 <tr><td><code>LinkedBlockingQueue&lt;E&gt;(n)</code></td><td><code>Channel&lt;T&gt;(capacity = n)</code></td><td>Same thing in Dovy; the storage is a ring</td></tr>
 <tr><td><code>LinkedBlockingQueue&lt;E&gt;()</code> (unbounded)</td><td><code>Channel&lt;T&gt;(capacity = n)</code> with a large <code>n</code>, or a <code>ConcurrentQueue&lt;T&gt;</code> with a consumer that polls</td><td>A channel always has a bound: choose it, since unbounded queues are how services run out of memory</td></tr>
@@ -155,7 +154,6 @@
 <p><code>Channel&lt;T&gt;</code> is in the prelude: no import. <code>T</code> must be shareable (values, strings, numbers, collections of them, or <code>shared class</code> instances), because items cross fibers.</p>
 <div class="table"><table>
 <tr><th>Operation</th><th>Gives</th><th>Behaviour</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>Channel&lt;T&gt;(capacity = n)</code></td><td>A bounded channel of <code>n</code> slots; <code>Channel&lt;T&gt;()</code> is a rendezvous</td></tr>
 <tr><td><code>send(x)</code></td><td>Parks while the channel is full; fails with "send on a closed channel" after <code>close()</code></td></tr>
 <tr><td><code>receive()</code></td><td><code>T?</code></td><td>Parks while the channel is empty; <code>null</code> once it is closed and drained</td></tr>
@@ -455,7 +453,6 @@ flushed 1024 in 3 batches, dropped 576
 <p>The total is always 1,600: every event was either flushed or counted as dropped. How many are dropped depends on timing, so the program prints the sum, not the split, as tests should.</p>
 <div class="table"><table>
 <tr><th>Queue</th><th>Producers and consumers</th><th>Bound</th><th>When full</th><th>When empty</th><th>Progress</th></tr>
-<tr><td>---|---|---|---|---|---</td></tr>
 <tr><td><code>ConcurrentQueue&lt;T&gt;()</code></td><td>Many and many</td><td>None</td><td>Never full</td><td><code>pop</code> gives <code>null</code></td><td>Lock-free</td></tr>
 <tr><td><code>ConcurrentQueue&lt;T&gt;(capacity = n)</code></td><td>Many and many</td><td><code>n</code></td><td><code>push</code> gives <code>false</code></td><td><code>pop</code> gives <code>null</code></td><td>Lock-free</td></tr>
 <tr><td><code>SpscQueue&lt;T&gt;(capacity = n)</code></td><td>One and one</td><td><code>n</code></td><td><code>push</code> gives <code>false</code></td><td><code>pop</code> gives <code>null</code></td><td>Wait-free</td></tr>

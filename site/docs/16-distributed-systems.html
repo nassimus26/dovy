@@ -70,6 +70,7 @@
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
 <li><a href="07-standard-library.html">The standard library</a></li>
+<li><a href="04-collections.html">Collections</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
@@ -82,6 +83,7 @@
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
 <li><a href="15-interoperability.html">Interoperability: Python and C</a></li>
+<li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html" aria-current="page">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
 <li><a href="18-performance.html">Performance</a></li>
@@ -89,7 +91,6 @@
 </ul>
 <p class="side-group">In depth</p>
 <ul>
-<li><a href="04-collections.html">Collections</a></li>
 <li><a href="02-memory-model.html">Memory without a garbage collector</a></li>
 <li><a href="05-dovy-for-python-developers.html">Dovy for Python developers</a></li>
 <li><a href="03-building-by-module.html">Building by module</a></li>
@@ -106,7 +107,6 @@
 <h2 id="the-concepts">The concepts</h2>
 <div class="table"><table>
 <tr><th>Concept</th><th>What it is</th><th>Single-machine equivalent</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td>Node</td><td>One running copy of the program, with its own memory and disk</td><td>A process</td></tr>
 <tr><td>Cluster</td><td>The nodes that know each other, kept by gossip with failure detection</td><td></td></tr>
 <tr><td>Entry point</td><td>A named handler a node serves: <code>node.handle(name) { }</code>, or a typed <code>Endpoint&lt;In, Out&gt;</code></td><td>A function</td></tr>
@@ -124,7 +124,6 @@
 <p>Every remote call returns <code>Result&lt;T, RemoteError&gt;</code>, and the error says what happened:</p>
 <div class="table"><table>
 <tr><th><code>RemoteErrorKind</code></th><th>Meaning</th><th>Retry?</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>NodeLost</code></td><td>The node was declared lost by failure detection</td><td>Elsewhere, if the work is idempotent</td></tr>
 <tr><td><code>Unreachable</code></td><td>No route to the node now</td><td>Yes (<code>isTransient</code>)</td></tr>
 <tr><td><code>TimedOut</code></td><td>No answer within <code>callTimeout</code></td><td>Only if idempotent: it may have run</td></tr>
@@ -219,7 +218,6 @@ true
 true true</div></div>
 <div class="table"><table>
 <tr><th><code>ClusterConfig</code> field</th><th>Default</th><th>Meaning</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>name</code>, <code>host</code>, <code>port</code></td><td><code>"dovy"</code>, <code>127.0.0.1</code>, any free port</td><td>The node's name and address</td></tr>
 <tr><td><code>seeds</code></td><td>none</td><td>Addresses of nodes to join through</td></tr>
 <tr><td><code>labels</code></td><td>none</td><td>What this node offers, for placements</td></tr>
@@ -418,7 +416,6 @@ true all down</div></div>
 <h3 id="placements">Placements</h3>
 <div class="table"><table>
 <tr><th>Placement</th><th>Picks</th><th>Use for</th></tr>
-<tr><td>---|---|---</td></tr>
 <tr><td><code>cluster.any()</code></td><td>The live members in turn</td><td>Spreading stateless work</td></tr>
 <tr><td><code>cluster.least(Load.Tasks)</code>, <code>Load.Memory</code></td><td>The least loaded by what each node reports</td><td>Uneven work</td></tr>
 <tr><td><code>cluster.owner(key)</code></td><td>The node that owns the key, by rendezvous hashing; the same answer from every node</td><td>Work on data kept by key</td></tr>
@@ -1016,7 +1013,6 @@ another seed, another run: true</div></div>
 <h2 id="akka-erlang-and-kubernetes-in-dovy">Akka, Erlang and Kubernetes in Dovy</h2>
 <div class="table"><table>
 <tr><th>Elsewhere</th><th>Dovy</th></tr>
-<tr><td>---|---</td></tr>
 <tr><td>Erlang process, Akka actor</td><td>A fiber with a mailbox channel (<a href="09-concurrency.html#actors-a-fiber-that-owns-its-state">actors</a>); across nodes, a remote or sharded object</td></tr>
 <tr><td>Akka Cluster membership, Erlang <code>net_kernel</code></td><td><code>cluster.join</code>, gossip with failure detection</td></tr>
 <tr><td>Akka Cluster Sharding</td><td><code>cluster.sharded</code>, <code>consensus.sharded</code></td></tr>
@@ -1028,7 +1024,7 @@ another seed, another run: true</div></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="15-interoperability.html"><small>Previous</small>Interoperability: Python and C</a><a class="next" href="17-security.html"><small>Next</small>Security and cryptography</a></nav>
+<nav class="pager"><a class="prev" href="23-data-science-libraries.html"><small>Previous</small>Data science libraries</a><a class="next" href="17-security.html"><small>Next</small>Security and cryptography</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

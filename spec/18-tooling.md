@@ -153,6 +153,7 @@ pub fun price(order: Order, taxRate: f64): Money
   - Dependencies are declared in a leading comment block, one per line in the form of the manifest: `//! dep: http = "2.1"`. They are locked next to the script in `file.dovy.lock` on first run.
   - A script is compiled and cached like a dev build, so the second run starts at once.
   - Status: implemented for `dovy run`, `build` and `check` on a single file, with the `#!` line read as a comment. Not yet: the dependency block, `dovy fmt` on a script, and reuse of the previous build.
+- **Notebooks.** `dovy jupyter install` registers a Jupyter kernel. Each cell is compiled with Cranelift together with the cells before it: imports gathered once, declarations kept by name (a later one replaces an earlier one), each cell's statements inside the scope of the one before so a name may be bound again, and the value of a cell's last expression shown through `jupyter.show` (a type implementing `jupyter.Rich` shows itself as HTML, SVG or an image). A cell that fails is not kept. Status: implemented, with the cells before the new one run again with their output hidden; not yet: one process kept between cells through the REPL's JIT, so each cell runs once.
 - `dovy run --watch` rebuilds and restarts on change. Where possible it replaces changed functions in the running process without restarting.
 
 ## 18.8 Code from schemas
