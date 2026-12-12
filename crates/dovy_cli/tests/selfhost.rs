@@ -655,8 +655,8 @@ fn the_dovy_compiler_records_the_problems_of_the_rust_compiler() {
 }
 
 /// The share of the repository's function bodies, in percent, that the
-/// compiler written in Dovy must check (91% on 2026-12-12).
-const FLOOR_PERCENT: usize = 88;
+/// compiler written in Dovy must check (97% on 2026-12-12).
+const FLOOR_PERCENT: usize = 94;
 
 /// The blocks of a `bodies` dump, by their first line's `fun N name`, and
 /// its error lines.
