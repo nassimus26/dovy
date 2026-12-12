@@ -1,0 +1,253 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// GraphQL (chapter 24.5): a `shared class` marked `@GraphQL` gets a
+// generated `__gql_<name>` member for each `@Query` and `@Mutation`
+// method, `execute`, `graphqlSchema()` and `graphqlRouter(path)`, through
+// the `graphql` package. It follows crates/dovy_hir/src/graphql.rs of the
+// compiler written in Rust, and writes the same text.
+
+import syntax.Kind
+import types.UNIT
+
+// The code of a computed field: what fills it, the test that a pending
+// field is it, and its line of the schema; or why it has none.
+internal value Computed(text: String, test: String, ext: String, error: String)
+
+extend Collector {
+    internal fun graphqlSchemas() {
+        var a = 0
+        while a < program.adts.count {
+            let id = a
+            a += 1
+            if not hasBuiltin(ON_ADT, id, 0, "GraphQL") {
+                continue
+            }
+            let spot = adtSpot(id) ?? continue
+            let at = spot.tree.child(spot.node, Kind.NAME)
+            let error = graphqlSchema(id, spot.file)
+            if error != "" {
+                problem(spot.file, spot.tree, if at >= 0 then at else spot.node, "the GraphQL class `${program.adts[id].name}`: $error")
+            }
+        }
+    }
+
+    fun graphqlSchema(id: Int, file: Int): String {
+        let need = "import `graphql`, `json` and `http`, whose functions its generated code calls"
+        let gql = packageBind(file, "graphql")
+        if gql == "" {
+            return need
+        }
+        let json = packageBind(file, "json")
+        if json == "" {
+            return need
+        }
+        let http = packageBind(file, "http")
+        if http == "" {
+            return need
+        }
+        if not program.adts[id].shared {
+            return "a GraphQL class is a `shared class`, since every request's fiber uses it"
+        }
+        var methods: List<Int> = []
+        var methodNames: List<String> = []
+        for name in members[id].keys {
+            let m = members[id][name] ?? continue
+            if m.kind == METHOD {
+                var i = 0
+                while i < methods.count and methods[i] < m.id {
+                    i += 1
+                }
+                methods.insert(i, m.id)
+                methodNames.insert(i, name)
+            }
+        }
+        var dispatch = StringBuilder()
+        var computed = StringBuilder()
+        var matches: List<String> = []
+        var extensions = StringBuilder()
+        var queries: List<String> = []
+        var mutations: List<String> = []
+        var k = 0
+        while k < methods.count {
+            let f = methods[k]
+            let name = methodNames[k]
+            k += 1
+            if hasBuiltin(ON_FUNC, f, 0, "Field") {
+                let c = computedField(gql, json, name, f)
+                if c.error != "" {
+                    return c.error
+                }
+                computed.append(c.text)
+                matches.add(c.test)
+                extensions.append(c.ext)
+                continue
+            }
+            var kind = ""
+            if hasBuiltin(ON_FUNC, f, 0, "Mutation") {
+                kind = "mutation"
+            } else if hasBuiltin(ON_FUNC, f, 0, "Query") {
+                kind = "query"
+            } else {
+                continue
+            }
+            let def = program.funcs[f]
+            var lines: List<String> = []
+            var args: List<String> = []
+            var sdlArgs: List<String> = []
+            for p in def.params {
+                let ty = shownType(p.ty)
+                let local = "a_${p.name}"
+                let read = "$gql.argument<$ty>(args, \"${p.name}\", path)?"
+                let fallback = defaultWritten(p.fallback)
+                if fallback != null {
+                    lines.add("    let $local: $ty = if $gql.has(args, \"${p.name}\") { $read } else { $fallback }")
+                } else {
+                    lines.add("    let $local: $ty = $read")
+                }
+                let shownDefault = if fallback != null then " = ${fallback.replace("\"", "\\\"")}" else ""
+                sdlArgs.add("${p.name}: \${$gql.inputRef<$ty>(b)}$shownDefault")
+                args.add(local)
+            }
+            let call = "$name(${args.join(", ")})"
+            let okType = resultOk(def.ret)
+            var value = "    let v = $call"
+            var ret = def.ret
+            if okType != null {
+                value = "    let v = match $call {\n        Ok(v) -> v\n        Err(e) -> return Err($gql.failureOf(e, path))\n    }"
+                ret = okType
+            }
+            if ret == UNIT {
+                return "`$name` gives no value; a GraphQL field gives one"
+            }
+            lines.add(value)
+            lines.add("    return $gql.select(v, fields, path, pending)")
+            let text = "pub fun __gql_$name(args: List<$json.JsonMember>, fields: List<$gql.GField>, path: String, pending: $gql.Pending): Result<$json.JsonValue, $gql.GraphQLFailure> {\n${lines.join("\n")}\n}\n"
+            self.addMember(id, file, "__gql_$name", text, false)
+            dispatch.append("    if kind == \"$kind\" and s.name == \"$name\" {\n        return __gql_$name(s.args, s.fields, path, pending)\n    }\n")
+            let params = if sdlArgs.count == 0 then "" else "(${sdlArgs.join(", ")})"
+            let field = "\"$name$params: \${$gql.typeRef<${shownType(ret)}>(b)}\""
+            if kind == "query" {
+                queries.add(field)
+            } else {
+                mutations.add(field)
+            }
+        }
+        if queries.count == 0 {
+            return "it has no `@Query` method; a schema has at least one query field"
+        }
+        self.addMember(id, file, "__gql_field", "pub fun __gql_field(kind: String, s: $gql.GField, path: String, pending: $gql.Pending): Result<$json.JsonValue, $gql.GraphQLFailure> {\n${dispatch.build()}    if kind == \"query\" and (s.name == \"__schema\" or s.name == \"__type\") {\n        return $gql.introspect(graphqlSchema(), s, path)\n    }\n    if s.name == \"__typename\" {\n        return Ok($json.JsonValue.Str(if kind == \"mutation\" { \"Mutation\" } else { \"Query\" }))\n    }\n    return Err($gql.GraphQLFailure(\"`\${kind}` has no field `\${s.name}`\", path))\n}\n", false)
+        let unknown = if matches.count == 0 then "true" else "not (${matches.join(" or ")})"
+        self.addMember(id, file, "__gql_computed", "pub fun __gql_computed(level: List<$gql.PendingField>, pending: $gql.Pending, start: List<$json.JsonMember>): List<$json.JsonMember> {\n    var data = start\n${computed.build()}    for p in level {\n        if $unknown {\n            pending.errors.add($gql.GraphQLFailure(\"`\${p.on}` has no field `\${p.field.name}`\", p.path))\n        }\n    }\n    return data\n}\n", false)
+        self.addMember(id, file, "execute", "/// Runs a GraphQL request against this class's fields (24.5).\npub fun execute(query: String, variables: $json.JsonValue = $json.JsonValue.Null, operationName: String? = null, maxDepth: Int = 15, maxCost: Int = 1000): $json.JsonValue {\n    let op = match $gql.prepare(query, variables, operationName, maxDepth, maxCost) {\n        Ok(o) -> o\n        Err(e) -> return $gql.result(null, [e])\n    }\n    match $gql.validate(op, graphqlSchema()) {\n        Ok(_) -> {}\n        Err(e) -> return $gql.result(null, [e])\n    }\n    var data = List<$json.JsonMember>()\n    let pending = $gql.Pending()\n    for s in op.fields {\n        match __gql_field(op.kind, s, s.alias, pending) {\n            Ok(v) -> data.add($json.JsonMember(s.alias, v))\n            Err(e) -> {\n                data.add($json.JsonMember(s.alias, $json.JsonValue.Null))\n                pending.errors.add(e)\n            }\n        }\n    }\n    var rounds = 0\n    while not pending.items.isEmpty and rounds < 32 {\n        let level = pending.items\n        pending.items = List<$gql.PendingField>()\n        data = __gql_computed(level, pending, data)\n        rounds += 1\n    }\n    return $gql.result(data, pending.errors)\n}\n", false)
+        self.addMember(id, file, "graphqlSchema", "/// The schema of this class's fields, in SDL (24.5).\npub fun graphqlSchema(): String {\n    let b = $gql.SchemaBuilder()\n${extensions.build()}    b.root(\"Query\", [${queries.join(", ")}])\n    b.root(\"Mutation\", [${mutations.join(", ")}])\n    return b.text()\n}\n", true)
+        self.addMember(id, file, "graphqlRouter", "/// Serves GraphQL requests at `path`, by POST and GET (24.5).\npub fun graphqlRouter(path: String = \"/graphql\", maxDepth: Int = 15, maxCost: Int = 1000): $http.Router {\n    return $http.Router()\n        .route(\"POST\", path) { request -> __gql_serve(request, maxDepth, maxCost) }\n        .route(\"GET\", path) { request -> __gql_serve(request, maxDepth, maxCost) }\n}\n", false)
+        self.addMember(id, file, "__gql_serve", "pub fun __gql_serve(request: $http.Request, maxDepth: Int, maxCost: Int): $http.Response {\n    return match $gql.requestOf(request) {\n        Ok(q) -> $gql.respond(execute(q.query, q.variables, q.operationName, maxDepth, maxCost))\n        Err(r) -> r\n    }\n}\n", false)
+        return ""
+    }
+
+    fun computedFail(message: String): Computed = Computed("", "", "", message)
+
+    // The code that fills the computed field `name` (`@Field`).
+    fun computedField(gql: String, json: String, name: String, f: Int): Computed {
+        let def = program.funcs[f]
+        let batch = hasBuiltin(ON_FUNC, f, 0, "Batch")
+        if def.params.count == 0 {
+            return computedFail("the computed field `$name` needs its parent as first parameter")
+        }
+        let first = def.params[0]
+        var parentTy = first.ty
+        if batch {
+            let list = program.types.adtOf(first.ty)
+            let largs = program.types.argsOf(first.ty)
+            if list < 0 or program.adts[list].name != "List" or largs.count != 1 {
+                return computedFail("the batched field `$name` takes a `List` of its parents first")
+            }
+            parentTy = largs[0]
+        }
+        let parentAdt = program.types.adtOf(parentTy)
+        if parentAdt < 0 {
+            return computedFail("`$name` is a field of a value or class, its first parameter")
+        }
+        let parent = program.adts[parentAdt]
+        if parent.kind != AdtKind.Value and parent.kind != AdtKind.Class {
+            return computedFail("`$name` is a field of a value or class, its first parameter")
+        }
+        let on = parent.name
+        let pty = shownType(parentTy)
+        var reads = StringBuilder()
+        var args: List<String> = []
+        var sdlArgs: List<String> = []
+        var i = 1
+        while i < def.params.count {
+            let p = def.params[i]
+            i += 1
+            let ty = shownType(p.ty)
+            let local = "a_${p.name}"
+            let read = "$gql.argument<$ty>(level0.field.args, \"${p.name}\", level0.path)"
+            let fallback = defaultWritten(p.fallback)
+            let value = if fallback != null then "if $gql.has(level0.field.args, \"${p.name}\") { $read } else { Ok($fallback) }" else read
+            reads.append("        let $local: $ty = match $value {\n            Ok(v) -> v\n            Err(e) -> {\n                pending.errors.add(e)\n                return data\n            }\n        }\n")
+            let shown = if fallback != null then " = ${fallback.replace("\"", "\\\"")}" else ""
+            sdlArgs.add("${p.name}: \${$gql.inputRef<$ty>(b)}$shown")
+            args.add(local)
+        }
+        let extra = if args.count == 0 then "" else ", ${args.join(", ")}"
+        let okType = resultOk(def.ret)
+        let ok = okType ?? def.ret
+        let fallible = okType != null
+        var valueTy = ok
+        if batch {
+            let map = program.types.adtOf(ok)
+            let margs = program.types.argsOf(ok)
+            if map < 0 or program.adts[map].name != "Map" or margs.count != 2 {
+                return computedFail("the batched field `$name` returns a `Map` from its parents' keys")
+            }
+            valueTy = margs[1]
+        }
+        var key = ""
+        if batch {
+            var fi = 0
+            while fi < parent.fields.count and key == "" {
+                if hasBuiltin(ON_FIELD, parentAdt, fi, "Key") {
+                    key = parent.fields[fi].name
+                }
+                fi += 1
+            }
+            if key == "" {
+                for fd in parent.fields {
+                    if key == "" and fd.name == "id" {
+                        key = fd.name
+                    }
+                }
+            }
+            if key == "" {
+                return computedFail("`$on` has no `@Key` field nor `id`, by which `$name` gives its values")
+            }
+        }
+        let test = "(p.on == \"$on\" and p.field.name == \"$name\")"
+        let place = "match $gql.select(v, at[i].field.fields, at[i].path, pending) {\n                Ok(j) -> {\n                    data = $gql.place(data, at[i].path, j)\n                }\n                Err(e) -> {\n                    pending.errors.add(e)\n                }\n            }"
+        var body = ""
+        if batch {
+            var got = "$name(parents$extra)"
+            if fallible {
+                got = "match $got {\n            Ok(v) -> v\n            Err(e) -> {\n                for p in at {\n                    pending.errors.add($gql.failureOf(e, p.path))\n                }\n                return data\n            }\n        }"
+            }
+            body = "        let found = $got\n        for i in 0..<at.count {\n            let v = found.get(parents[i].$key)\n            $place\n        }\n"
+        } else {
+            var got = "$name(parents[i]$extra)"
+            if fallible {
+                got = "match $name(parents[i]$extra) {\n                Ok(v) -> v\n                Err(e) -> {\n                    pending.errors.add($gql.failureOf(e, at[i].path))\n                    continue\n                }\n            }"
+            }
+            body = "        for i in 0..<at.count {\n            let v = $got\n            $place\n        }\n"
+        }
+        let text = "    var parents_$name = List<$pty>()\n    var at_$name = List<$gql.PendingField>()\n    for p in level {\n        if $test {\n            match $json.fromJson<$pty>(p.parent) {\n                Ok(x) -> {\n                    parents_$name.add(x)\n                    at_$name.add(p)\n                }\n                Err(e) -> {\n                    pending.errors.add($gql.GraphQLFailure(\"internal error\", p.path))\n                }\n            }\n        }\n    }\n    if not at_$name.isEmpty {\n        let parents = parents_$name\n        let at = at_$name\n        let level0 = at[0]\n${reads.build()}$body    }\n"
+        let params = if sdlArgs.count == 0 then "" else "(${sdlArgs.join(", ")})"
+        var vshow = shownType(valueTy)
+        if batch and not vshow.endsWith("?") {
+            vshow = "$vshow?"
+        }
+        let ext = "    b.computed(\"$on\", \"$name$params: \${$gql.typeRef<$vshow>(b)}\")\n"
+        return Computed(text, test, ext, "")
+    }
+}

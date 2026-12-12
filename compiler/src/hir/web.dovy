@@ -1,0 +1,266 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Controller` classes (chapter 24.5): each method marked `@Get`,
+// `@Post`... gets a function that reads its parameters from a request and
+// writes its result as a response, and the class gets `router()` and its
+// OpenAPI document, `openApi()`. It follows `controllers` of
+// crates/dovy_hir/src/web.rs of the compiler written in Rust, and writes
+// the same text.
+
+import syntax.Kind
+import types.{Type, UNIT}
+
+const ROUTE_VERBS: List<String> = ["Get", "Post", "Put", "Patch", "Delete"]
+const ROUTE_METHODS: List<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+// What a controller's generation gives: its text, or why it has none.
+internal value Routed(text: String, error: String)
+
+fun stripQuotes(t: String): String {
+    var s = t
+    while s.startsWith("\"") {
+        s = s.drop(1)
+    }
+    while s.endsWith("\"") {
+        s = s.take(s.byteCount - 1)
+    }
+    return s
+}
+
+extend Collector {
+    // The string argument of the prelude's annotation `name` on a
+    // declaration, as written, without its quotes.
+    fun stringArg(on: Int, id: Int, index: Int, name: String): String? {
+        let u = builtinOn(on, id, index, name) ?? return null
+        if u.args.count == 0 {
+            return null
+        }
+        let at = argExprs[u.args[0]] ?? return null
+        return stripQuotes(at.tree.textOf(at.node).trim())
+    }
+
+    // The text of a parameter's default value, or null.
+    internal fun defaultWritten(f: Int): String? {
+        if f < 0 {
+            return null
+        }
+        let at = argExprs[f] ?? return null
+        return at.tree.textOf(at.node).trim()
+    }
+
+    internal fun shownType(ty: Type): String = program.types.show(ty, program.names())
+
+    internal fun controllers() {
+        var a = 0
+        while a < program.adts.count {
+            let id = a
+            a += 1
+            if not hasBuiltin(ON_ADT, id, 0, "Controller") {
+                continue
+            }
+            let spot = adtSpot(id) ?? continue
+            let at = spot.tree.child(spot.node, Kind.NAME)
+            let error = controller(id, spot.file)
+            if error != "" {
+                problem(spot.file, spot.tree, if at >= 0 then at else spot.node, "the controller `${program.adts[id].name}`: $error")
+            }
+        }
+    }
+
+    // The members of one controller, or why it has none.
+    fun controller(id: Int, file: Int): String {
+        let web = packageBind(file, "web")
+        if web == "" {
+            return "import `web`, whose functions its generated code calls"
+        }
+        let def = program.adts[id]
+        if not def.shared {
+            return "a controller is a `shared class`, since every request's fiber uses it"
+        }
+        let prefix = stringArg(ON_ADT, id, 0, "Controller") ?? ""
+        var methods: List<Int> = []
+        var methodNames: List<String> = []
+        for name in members[id].keys {
+            let m = members[id][name] ?? continue
+            if m.kind == METHOD {
+                // In the order the functions were made.
+                var i = 0
+                while i < methods.count and methods[i] < m.id {
+                    i += 1
+                }
+                methods.insert(i, m.id)
+                methodNames.insert(i, name)
+            }
+        }
+        var routeMethods: List<String> = []
+        var routePatterns: List<String> = []
+        var routeNames: List<String> = []
+        var operations = StringBuilder()
+        var k = 0
+        while k < methods.count {
+            let f = methods[k]
+            let name = methodNames[k]
+            k += 1
+            var verb = ""
+            var method = ""
+            var v = 0
+            while v < ROUTE_VERBS.count {
+                if verb == "" and hasBuiltin(ON_FUNC, f, 0, ROUTE_VERBS[v]) {
+                    verb = ROUTE_VERBS[v]
+                    method = ROUTE_METHODS[v]
+                }
+                v += 1
+            }
+            if verb == "" {
+                continue
+            }
+            let path = stringArg(ON_FUNC, f, 0, verb) ?? ""
+            var base = prefix
+            while base.endsWith("/") {
+                base = base.take(base.byteCount - 1)
+            }
+            var pattern = "$base$path"
+            if pattern == "" {
+                pattern = "/"
+            }
+            var r = 0
+            while r < routeMethods.count {
+                if routeMethods[r] == method and routePatterns[r] == pattern {
+                    return "`$name` and `${routeNames[r]}` both answer `$method $pattern`"
+                }
+                r += 1
+            }
+            let routed = route(web, name, f, pattern)
+            if routed.error != "" {
+                return routed.error
+            }
+            self.addMember(id, file, "__route_$name", routed.text, false)
+            operations.append(operation(web, name, f, pattern, method))
+            routeMethods.add(method)
+            routePatterns.add(pattern)
+            routeNames.add(name)
+        }
+        let ops = operations.build()
+        let doc = "/// The OpenAPI 3.1 document of this controller's routes (24.5).\npub fun openApi(): $web.OpenApi {\n    let doc = $web.OpenApi(\"${def.name}\")\n${ops}    return doc\n}\n"
+        self.addMember(id, file, "openApi", doc, false)
+        if def.generics.count == 0 {
+            self.addMember(id, file, "__openApi", "pub fun __openApi(doc: $web.OpenApi) {\n$ops}\n", true)
+        }
+        var body = StringBuilder()
+        body.append("pub fun router(): $web.Router {\n    return $web.Router()")
+        var served = false
+        var r = 0
+        while r < routeMethods.count {
+            body.append("\n        .route(\"${routeMethods[r]}\", \"${routePatterns[r]}\") { request -> __route_${routeNames[r]}(request) }")
+            served = served or (routeMethods[r] == "GET" and routePatterns[r] == "/openapi.json")
+            r += 1
+        }
+        if not served {
+            body.append("\n        .route(\"GET\", \"/openapi.json\") { request -> $web.openApiResponse(openApi()) }")
+        }
+        body.append("\n}\n")
+        self.addMember(id, file, "router", body.build(), false)
+        return ""
+    }
+
+    // The statement adding route `name` to an OpenAPI document `doc`.
+    fun operation(web: String, name: String, f: Int, pattern: String, method: String): String {
+        let def = program.funcs[f]
+        var params: List<String> = []
+        var body = "null"
+        var i = 0
+        while i < def.params.count {
+            let p = def.params[i]
+            let ty = shownType(p.ty)
+            let nullable = program.types.inner(p.ty) != null
+            if hasBuiltin(ON_PARAM, f, i, "Body") {
+                body = "$web.openApiBody<$ty>(doc)"
+            } else if hasBuiltin(ON_PARAM, f, i, "Query") or hasBuiltin(ON_PARAM, f, i, "RequestHeader") {
+                let query = hasBuiltin(ON_PARAM, f, i, "Query")
+                let ann = if query then "Query" else "RequestHeader"
+                let place = if query then "query" else "header"
+                let given = stringArg(ON_PARAM, f, i, ann) ?? ""
+                let key = if given == "" then p.name else given
+                let required = p.fallback < 0 and not nullable
+                params.add("$web.openApiParameter<$ty>(doc, \"$key\", \"$place\", $required)")
+            } else {
+                params.add("$web.openApiParameter<$ty>(doc, \"${p.name}\", \"path\", true)")
+            }
+            i += 1
+        }
+        let okType = resultOk(def.ret)
+        let ok = okType ?? def.ret
+        let fallible = okType != null
+        var responses: List<String> = []
+        let adt = program.types.adtOf(ok)
+        let args = program.types.argsOf(ok)
+        let inner = program.types.inner(ok)
+        if adt >= 0 and program.adts[adt].name == "Created" and args.count == 1 {
+            responses.add("$web.openApiResponseOf<${shownType(args[0])}>(doc, \"201\", \"Created\")")
+        } else if ok == UNIT {
+            responses.add("$web.openApiEmpty(\"204\", \"No content\")")
+        } else if inner != null {
+            responses.add("$web.openApiResponseOf<${shownType(inner)}>(doc, \"200\", \"OK\")")
+            responses.add("$web.openApiEmpty(\"404\", \"Not found\")")
+        } else if shownType(ok) == "Response" {
+            responses.add("$web.openApiEmpty(\"200\", \"A response the route writes itself\")")
+        } else {
+            responses.add("$web.openApiResponseOf<${shownType(ok)}>(doc, \"200\", \"OK\")")
+        }
+        if def.params.count > 0 {
+            responses.add("$web.openApiEmpty(\"400\", \"A parameter or the body cannot be read, or breaks a constraint\")")
+        }
+        if fallible {
+            responses.add("$web.openApiEmpty(\"default\", \"An error, with its status and message\")")
+        }
+        return "    doc.operation(\"$method\", \"$pattern\", \"$name\", [${params.join(", ")}], $body, [${responses.join(", ")}])\n"
+    }
+
+    // The function that answers a request with the method `name`.
+    fun route(web: String, name: String, f: Int, pattern: String): Routed {
+        let def = program.funcs[f]
+        var lines: List<String> = []
+        var args: List<String> = []
+        var i = 0
+        while i < def.params.count {
+            let p = def.params[i]
+            let ty = shownType(p.ty)
+            let local = "a_${p.name}"
+            let readFrom = { source: String -> "    let $local: $ty = match $web.param<$ty>($source, \"${p.name}\") {\n        Ok(v) -> v\n        Err(r) -> return r\n    }" }
+            if hasBuiltin(ON_PARAM, f, i, "Body") {
+                lines.add("    let $local: $ty = match $web.body<$ty>(request) {\n        Ok(v) -> v\n        Err(r) -> return r\n    }")
+            } else if hasBuiltin(ON_PARAM, f, i, "Query") or hasBuiltin(ON_PARAM, f, i, "RequestHeader") {
+                let query = hasBuiltin(ON_PARAM, f, i, "Query")
+                let ann = if query then "Query" else "RequestHeader"
+                let getter = if query then "queryParam" else "header"
+                let given = stringArg(ON_PARAM, f, i, ann) ?? ""
+                let key = if given == "" then p.name else given
+                let d = defaultWritten(p.fallback)
+                if d != null {
+                    lines.add("    let t_${p.name} = request.$getter(\"$key\")")
+                    lines.add("    let $local: $ty = if t_${p.name} == null { $d } else { match $web.param<$ty>(t_${p.name}, \"$key\") {\n        Ok(v) -> v\n        Err(r) -> return r\n    } }")
+                } else {
+                    lines.add(readFrom("request.$getter(\"$key\")"))
+                }
+            } else if pattern.contains("{${p.name}}") {
+                lines.add(readFrom("request.param(\"${p.name}\")"))
+            } else {
+                return Routed("", "the parameter `${p.name}` of `$name` is not in the path `$pattern`; mark it `@Query`, `@RequestHeader` or `@Body`")
+            }
+            args.add(local)
+            i += 1
+        }
+        let call = "$name(${args.join(", ")})"
+        let okType = resultOk(def.ret)
+        if okType != null {
+            let okArm = if okType == UNIT then "Ok(_) -> $web.Response.empty()" else "Ok(v) -> $web.respond(v)"
+            lines.add("    return match $call {\n        $okArm\n        Err(e) -> $web.failure(e)\n    }")
+        } else if def.ret == UNIT {
+            lines.add("    $call\n    return $web.Response.empty()")
+        } else {
+            lines.add("    return $web.respond($call)")
+        }
+        return Routed("pub fun __route_$name(request: $web.Request): $web.Response {\n${lines.join("\n")}\n}\n", "")
+    }
+}

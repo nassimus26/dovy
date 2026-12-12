@@ -52,6 +52,7 @@
       <a href="../docs/index.html" aria-current="page">Documentation</a>
       <a href="../tutorials/index.html">Tutorials</a>
       <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
     </div>
@@ -66,6 +67,7 @@
 <p class="side-group">Start here</p>
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
+<li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -249,7 +251,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><td><code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code></td><td>O(1) average</td><td>O(1) average</td><td>Insertion</td></tr>
 <tr><td><code>SortedMap&lt;K, V&gt;</code>, <code>SortedSet&lt;T&gt;</code></td><td>O(log n)</td><td>O(log n)</td><td>Key order</td></tr>
 <tr><td><code>PriorityQueue&lt;T&gt;</code></td><td>Top: O(1)</td><td>O(log n)</td><td>Priority</td></tr>
-<tr><td><code>PersistentList&lt;T&gt;</code></td><td>O(log₃₂ n)</td><td>O(log₃₂ n)</td><td>Index</td></tr>
+<tr><td><code>PersistentList&lt;T&gt;</code></td><td>O(log₃₂ n)</td><td>O(log₃₂ n); <code>concat</code>, <code>take</code>, <code>drop</code>, <code>slice</code> too</td><td>Index</td></tr>
 <tr><td><code>PersistentMap&lt;K, V&gt;</code></td><td>O(log₃₂ n)</td><td>O(log₃₂ n)</td><td>Unspecified</td></tr>
 </table></div>
 <p>Two costs come from value semantics:</p>

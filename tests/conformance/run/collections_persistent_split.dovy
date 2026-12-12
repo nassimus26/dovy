@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `PersistentList` as a relaxed radix-balanced tree (chapter 28.3):
+// `concat`, `take`, `drop` and `slice` in O(log n), checked against a
+// plain list through thousands of random steps of every operation on
+// lists of every depth, with the versions before each step unchanged.
+
+import collections.PersistentList
+
+// A fixed sequence of pseudo-random numbers, the same on every run.
+fun next(seed: inout Int, bound: Int): Int {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed % bound
+}
+
+fun same(p: PersistentList<Int>, l: List<Int>): Bool {
+    if p.count != l.count {
+        return false
+    }
+    for i in 0..<l.count {
+        if p[i] != l[i] {
+            return false
+        }
+    }
+    var i = 0
+    for x in p {
+        if x != l[i] {
+            return false
+        }
+        i += 1
+    }
+    return p.toList() == l
+}
+
+fun numbers(from: Int, n: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 0..<n {
+        out.add(from + i)
+    }
+    return out
+}
+
+fun main() {
+    // Small cases by hand.
+    let a = PersistentList.of([1, 2, 3])
+    let b = PersistentList.of([4, 5])
+    print("${a.concat(b)} ${a.take(2)} ${a.drop(1)} ${a.concat(b).slice(1, 4)} $a $b")
+    print("${a.take(0)} ${a.take(9)} ${a.drop(0)} ${a.drop(9)} ${PersistentList<Int>().concat(a)}")
+
+    // Big lists joined and cut at every kind of place.
+    let big = PersistentList.of(numbers(0, 40000))
+    let joined = big.concat(PersistentList.of(numbers(40000, 33000)))
+    print("${joined.count} ${joined[39999]} ${joined[40000]} ${joined[72999]} ${same(joined, numbers(0, 73000))}")
+    let middle = joined.slice(1234, 70001)
+    print("${middle.count} ${middle.first} ${middle.last} ${same(middle, numbers(1234, 68767))}")
+
+    // Many small lists joined one by one stay shallow and correct.
+    var many = PersistentList<Int>()
+    var model: List<Int> = []
+    for i in 0..<3000 {
+        let piece = numbers(i * 3, 1 + i % 3)
+        many = many.concat(PersistentList.of(piece))
+        model.addAll(piece)
+    }
+    print("${many.count} ${same(many, model)}")
+
+    // Random steps of every operation, each checked against a plain list.
+    var seed = 12345
+    var p = PersistentList<Int>()
+    var l: List<Int> = []
+    var ok = true
+    var steps = 0
+    for step in 0..<1500 {
+        let before = p
+        let beforeList = l
+        let op = next(&seed, 8)
+        if op == 0 {
+            let n = next(&seed, 200)
+            let extra = numbers(step * 1000, n)
+            p = p.concat(PersistentList.of(extra))
+            l.addAll(extra)
+        } else if op == 1 {
+            let n = next(&seed, l.count + 1)
+            p = p.take(n)
+            l = l.take(n)
+        } else if op == 2 {
+            let n = next(&seed, l.count + 1)
+            p = p.drop(n)
+            l = l.drop(n)
+        } else if op == 3 and l.count > 0 {
+            let i = next(&seed, l.count)
+            p[i] = -step
+            l[i] = -step
+        } else if op == 4 {
+            for k in 0..<next(&seed, 70) {
+                p.add(step * 7 + k)
+                l.add(step * 7 + k)
+            }
+        } else if op == 5 {
+            for _ in 0..<next(&seed, 70) {
+                _ = p.removeLast()
+                _ = l.removeLast()
+            }
+        } else if op == 6 {
+            let other = p.drop(next(&seed, l.count + 1))
+            let otherList = l.drop(l.count - other.count)
+            p = other.concat(p)
+            var joinedList = otherList
+            joinedList.addAll(l)
+            l = joinedList
+        } else if l.count > 0 {
+            let from = next(&seed, l.count)
+            let to = from + next(&seed, l.count - from + 1)
+            p = p.slice(from, to)
+            l = l.drop(from).take(to - from)
+        }
+        if not same(p, l) or not same(before, beforeList) {
+            ok = false
+            print("step $step, operation $op: different")
+            break
+        }
+        if l.count > 50000 {
+            p = p.take(1000)
+            l = l.take(1000)
+        }
+        steps += 1
+    }
+    print("$steps steps $ok")
+}
