@@ -1159,6 +1159,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.ASSIGN_STMT {
             return assign(node)
         }
+        if k == Kind.USE_STMT {
+            return useStmt(node)
+        }
         if k == Kind.WHILE_STMT {
             return exprStmt(whileLoop(node))
         }
@@ -1225,6 +1228,53 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let local = addLocal(n, t, mutable, false)
         return Stmt(S_LET, local, init, -1)
+    }
+
+    // `use x = value`: `x` is closed when the block ends.
+    internal fun useStmt(node: Int): Stmt? {
+        let nn = tree.child(node, Kind.NAME)
+        if nn < 0 {
+            return null
+        }
+        let name = tree.textOf(nn)
+        let nameAt = tree.starts[nn]
+        let nameEnd = tree.ends[nn]
+        let tn = ck.cx.writtenTypeOf(tree, node)
+        let declared: Type? = if tn >= 0 then resolve(tn) else null
+        let i = initializer(tree, node)
+        if i < 0 {
+            return null
+        }
+        let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
+        let t = declared ?? ty(init)
+        let closeable = self.preludeTrait("Closeable")
+        if closeable < 0 {
+            return null
+        }
+        if t.kind == TypeKind.Error or t == NEVER {
+            return exprStmt(init)
+        }
+        if isDyn(t) and not ck.cx.isPrelude(file) {
+            notPorted("`use` on a `dyn`")
+            return null
+        }
+        if self.traitArgs(t, closeable) == null {
+            error(body.exprs[init].start, "`${show(t)}` is not `Closeable`")
+            return exprStmt(init)
+        }
+        if scopes.inLast(name) {
+            error(nameAt, "`$name` is already declared in this block")
+        }
+        let local = addLocal(name, t, false, false)
+        let recv = alloc(E_LOCAL, t, nameAt, nameEnd)
+        recv.a = local
+        let recvId = body.exprs.count - 1
+        let c = alloc(E_CALL, UNIT, nameAt, nameEnd)
+        c.a = program.traits[closeable].members[0].func
+        c.b = recvId
+        c.tys = [t]
+        let close = body.exprs.count - 1
+        return Stmt(S_USE, local, init, close)
     }
 
     internal fun assign(node: Int): Stmt? {
