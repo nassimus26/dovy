@@ -665,6 +665,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // Calling `next()` on the iterator a `for` made, which nothing else
     // holds: a trait object's `mut fun` is allowed there.
     internal var ownIterator: Bool = false
+    // The type arguments of `Type<Args>.name(...)`, for its static call.
+    internal var typeTargs: List<Type>? = null
     // The locals passed `inout`, and where: none may be captured.
     internal var inoutRoots: List<Int> = []
     internal var inoutAt: List<Int> = []
@@ -3661,7 +3663,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var exprs: List<Int> = []
         for a in args {
             if tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0 {
-                return notPorted("named or spread arguments to `$name`")
+                if name == "wire" or name == "wireClosing" {
+                    return notPorted("`wire` with replacements")
+                }
+                self.notYet(start, "named or spread arguments to `$name`")
+                return errorExpr(start, end)
             }
             let e = argExpr(a)
             if e >= 0 {
@@ -3822,7 +3828,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return notPorted("`super`")
         }
         if bk == Kind.GENERIC_EXPR {
-            return notPorted("a static call on a generic type")
+            let inner = tree.firstNode(base)
+            let gadt = if inner >= 0 then staticBase(inner) else -1
+            if gadt >= 0 {
+                return genericStaticCall(gadt, base, name, nameAt, args, start, end, expect)
+            }
         }
         if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
             return notPorted("`String.fromC`")
@@ -3859,6 +3869,44 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.safeFinish(recv, r, access, start, end)
         }
         return methodOf(recv, name, nameAt, args, start, end, expect)
+    }
+
+    // `Type<Args>.name(...)`: a static function with the type's
+    // arguments given.
+    internal fun genericStaticCall(adt: Int, base: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let adtName = program.adts[adt].name
+        let given = ck.cx.typeArgNodes(tree, base)
+        if adt == preludeAdt("Simd") and given.count == 2 and tree.kinds[given[1]] == Kind.PATH_TYPE and tree.textOf(given[1]).trim() == "auto" {
+            return notPorted("`Simd<T, auto>`")
+        }
+        var targs: List<Type> = []
+        for t in given {
+            targs.add(ck.cx.resolveTarg(file, tree, t, def.generics, selfAdt))
+        }
+        let generics = program.adts[adt].generics
+        let wanted = generics.count
+        // Parameters left out take their defaults: `Seq<Int>.empty()`.
+        while targs.count < wanted {
+            let d = program.params[generics[targs.count]].fallback ?? break
+            targs.add(d)
+        }
+        let ta = tree.child(base, Kind.TYPE_ARGS)
+        let tat = if ta >= 0 then tree.starts[ta] else tree.starts[base]
+        if targs.count != wanted {
+            error(tat, "`$adtName` takes $wanted type argument${if wanted == 1 then "" else "s"}, and ${targs.count} ${if targs.count == 1 then "is" else "are"} given")
+            return errorExpr(start, end)
+        }
+        let m = ck.cx.member(adt, name) ?? {
+            error(nameAt, "`$adtName` has no member `$name`")
+            return errorExpr(start, end)
+        }
+        if m.kind == MEMBER_STATIC {
+            checkVis(adt, name, nameAt)
+            typeTargs = targs
+            return finishCall(m.id, -1, args, start, end, expect)
+        }
+        error(nameAt, "`$name` belongs to each `$adtName`, not to the type")
+        return errorExpr(start, end)
     }
 
     // Whether `t` has a member `name` of its own, which wins over any
@@ -4448,6 +4496,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 } else {
                     inf.set(p, t)
                 }
+                i += 1
+            }
+        }
+        let tt = typeTargs
+        typeTargs = null
+        if tt != null and fd.kind == FuncKind.Static {
+            let outer = program.adts[fd.owner].generics
+            var i = 0
+            while i < outer.count and i < tt.count {
+                inf.set(outer[i], tt[i])
                 i += 1
             }
         }
