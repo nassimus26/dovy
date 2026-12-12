@@ -347,9 +347,13 @@ fn collected_by_dovy(exe: &Path, command: &str, files: &[PathBuf]) -> Vec<String
             .expect("runs dovyc");
         assert!(out.status.success(), "dovyc failed:\n{}", String::from_utf8_lossy(&out.stderr));
         let text = String::from_utf8(out.stdout).expect("the declarations are text");
+        // A header names the next file, so a line of a file's text that
+        // starts with `== ` (a damaged file's, say) is not taken for one.
+        let headers: Vec<String> =
+            lot.iter().chain(std::iter::once(&lot[0])).map(|f| format!("== {}", f.display())).collect();
         let mut found: Vec<String> = Vec::new();
         for line in text.lines() {
-            match line.strip_prefix("== ") {
+            match headers.get(found.len()).filter(|h| line == h.as_str()) {
                 Some(_) => found.push(String::new()),
                 None => {
                     let last = found.last_mut().expect("a header comes first");
