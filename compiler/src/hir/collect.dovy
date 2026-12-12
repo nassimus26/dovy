@@ -1565,6 +1565,12 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             problem(adt.file, adt.tree, written, "`${pdef.name}` is not open, so `${def.name}` cannot extend it")
             return false
         }
+        if adt.tree.child(entry, Kind.ARG_LIST) < 0 {
+            problem(adt.file, adt.tree, written, "`${def.name}` must call the constructor of `${pdef.name}`")
+        }
+        if def.shared and not pdef.shared {
+            problem(adt.file, adt.tree, written, "a `shared class` cannot extend `${pdef.name}`, which is not shared")
+        }
         // A subclass of a shared class is shared.
         def.shared = def.shared or pdef.shared
         let ty = self.resolveType(adt.file, adt.tree, written, id)
@@ -1650,6 +1656,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         var overloadNames: List<String> = []
         // The members marked `open`.
         var opened: List<String> = []
+        var openedAt: List<Int> = []
         let header = tree.child(node, Kind.HEADER)
         if header >= 0 {
             for f in tree.nodes(header) {
@@ -1744,6 +1751,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     var isStatic = false
                     var mutates = false
                     var isOpen = false
+                    var openTok = -1
                     var ok = true
                     let mods = tree.child(m, Kind.MODIFIERS)
                     var t = if mods >= 0 then tree.first(mods) else -1
@@ -1757,6 +1765,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                             } else if k == Kind.OPEN_KW {
                                 if kind == AdtKind.Class and not isStatic {
                                     isOpen = true
+                                    openTok = t
                                 } else {
                                     ok = false
                                 }
@@ -1773,6 +1782,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     if isOpen {
                         opened.add(name)
+                        openedAt.add(openTok)
                     }
                     // A second `mul` (or other operator method) may
                     // implement another `Mul<Rhs>` of the type.
@@ -1812,6 +1822,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     let mods = tree.child(m, Kind.MODIFIERS)
                     if mods >= 0 and tree.token(mods, Kind.OPEN_KW) >= 0 {
                         opened.add(name)
+                        openedAt.add(tree.token(mods, Kind.OPEN_KW))
                     }
                     let marked = if mods >= 0 then tree.token(mods, Kind.OVERRIDE_KW) else -1
                     if marked >= 0 and not overrideNames.contains(name) {
@@ -1869,9 +1880,20 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         // An `open` member can be replaced when the class is open and
         // the member has no type parameters of its own.
-        for name in opened {
+        var o = 0
+        while o < opened.count {
+            let name = opened[o]
+            let at = openedAt[o]
+            o += 1
             let m = names[name] ?? continue
-            if (m.kind == METHOD or m.kind == GETTER) and def.open and program.funcs[m.id].generics.count <= def.generics.count {
+            if m.kind != METHOD and m.kind != GETTER {
+                continue
+            }
+            if not def.open {
+                problem(file, tree, at, "`$name` is `open`, and `${def.name}` is not, so nothing can replace it")
+            } else if program.funcs[m.id].generics.count > def.generics.count {
+                problem(file, tree, at, "`$name` has type parameters of its own, so it cannot be `open`")
+            } else {
                 program.virtuals[m.id] = true
             }
         }
@@ -1961,7 +1983,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             if not marked {
                 memberProblem(id, own, name, "`$name` replaces `$pname.$name`")
             }
-            sameSignature(own.id, m.id, def.parent ?? ERROR)
+            if not sameSignature(own.id, m.id, def.parent ?? ERROR) {
+                memberProblem(id, own, name, "`$name` does not have the signature of `$pname.$name`")
+            }
             program.overrides[own.id] = m.id
             if def.open {
                 program.virtuals[own.id] = true
@@ -1998,6 +2022,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
         }
         let a = adtSpot(id) ?? return
+        if m.kind == FIELD {
+            let node = fieldNode(a.tree, a.node, name)
+            let at = if node >= 0 then a.tree.child(node, Kind.NAME) else -1
+            if at >= 0 {
+                problem(a.file, a.tree, at, message)
+                return
+            }
+        }
         problem(a.file, a.tree, a.node, message)
     }
 
@@ -2026,10 +2058,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // An override without a written result takes the result of what it
     // replaces, with the superclass's type arguments put in.
-    fun sameSignature(f: Int, g: Int, parent: Type) {
+    fun sameSignature(f: Int, g: Int, parent: Type): Bool {
         let padt = program.types.adtOf(parent)
         if padt < 0 {
-            return
+            return true
         }
         let pargs = program.types.argsOf(parent)
         let pdef = program.adts[padt]
@@ -2058,10 +2090,18 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
             }
         }
+        let wantRet = program.types.subst(gdef.ret, binds)
         if not fdef.known and gdef.known {
-            fdef.ret = program.types.subst(gdef.ret, binds)
+            fdef.ret = wantRet
             fdef.known = true
         }
+        var same = fdef.params.count == gdef.params.count
+        var k = 0
+        while same and k < fdef.params.count {
+            same = fdef.params[k].ty == program.types.subst(gdef.params[k].ty, binds)
+            k += 1
+        }
+        return same and (not fdef.known or not gdef.known or fdef.ret == wantRet)
     }
 
     // The first parent of an enum when it names a backing type, an
