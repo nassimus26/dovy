@@ -47,7 +47,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **How the percentages are weighted.** Each phase counts in proportion to its share of the work, in the units of the first estimates (Phase 0: 1, Phase 1: 12, Phase 2: 8.7, Phase 3: 0.8, Phase 4: 16.5, Phase 5: 12, Phase 6: 15.3, Phase 7: 5, Phase 8: 11.7, Phase 9: 12, Phase 10: 10; 105 in all; Phase 3 was split out of Phase 2 with the weight of its steps, Phase 6 out of the two phases that then followed it with the weight of its items, and Phase 5, the compiler written in Dovy, was added on 2026-12-12, which moved the later phases up by one). Inside a phase, each step carries the weight shown, which is its share of the phase's effort. The Done column gives the share of each step that is on `main` with its conformance tests passing, so the figures never run ahead of the code, and a phase's percentage is the average of its steps' Done, weighted by their Weight.
 
-**Overall: about 42%** (43.7 of 105 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 30% (31.4 of 105).
+**Overall: about 42%** (43.8 of 105 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 30% (31.4 of 105).
 
 ### Phase 0. Foundation: 100%
 
@@ -127,7 +127,7 @@ It lives in [`compiler/`](../compiler/README.md) and grows stage by stage beside
 | ⬜ | The incremental query engine, the driver and the tools that share them (`dovy lsp`, `dovy fmt`, `dovy test`) | 0% | 10% |
 | ⬜ | The compiler compiles itself to a fixed point, passes the conformance suite and the benchmark gates, and its build times are measured against the Rust-written compiler and published | 0% | 10% |
 
-### Phase 6. AI proof of concept: Dovy-AI: 24%
+### Phase 6. AI proof of concept: Dovy-AI: 25%
 
 Dovy-AI is the second proof of concept, for the AI half as the database is for the systems half: a deep-learning stack written in Dovy, not a binding to PyTorch. It can be built alongside Phase 4, since neither needs the other.
 
