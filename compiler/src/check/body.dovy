@@ -229,7 +229,7 @@ fun hex(n: Int): String {
 }
 
 fun showLit(l: Lit): String = match l.kind {
-    0 -> "${l.int}"
+    0 -> if l.text != "" then l.text else "${l.int}"
     1 -> "float"
     2 -> if l.int != 0 then "true" else "false"
     3 -> "char ${l.int}"

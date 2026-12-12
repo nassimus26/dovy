@@ -1214,8 +1214,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return null
             }
             if parts.count < 2 {
-                notPorted("`assert` without a message")
-                return null
+                let text = tree.textOf(parts[0])
+                let cond = expr(parts[0], want(BOOL))
+                return exprStmt(explainedAssert(cond, text, node))
             }
             let cond = expr(parts[0], want(BOOL))
             let m = expr(parts[1], want(STR))
@@ -1779,13 +1780,39 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let start = tree.starts[node]
         let end = tree.ends[node]
         if tk == Kind.INT_NUMBER {
-            var v = text.toInt() ?? {
-                return notPorted("an integer literal past the range of `Int`")
-            }
-            if negate {
-                v = -v
+            var v = 0
+            var big = ""
+            let parsed = text.toInt()
+            if parsed != null {
+                v = parsed
+                if negate {
+                    v = -v
+                }
+            } else {
+                // Past `Int` but within 64 bits: kept as its bits, shown
+                // unsigned.
+                v = past64(text) ?? {
+                    return notPorted("an integer literal past 64 bits")
+                }
+                big = unsignedText(v)
+                if negate and v != -9223372036854775807 - 1 {
+                    return notPorted("an integer literal past the range of `Int`")
+                }
+                if negate {
+                    big = ""
+                }
             }
             let h = expect.hint
+            if big != "" and not (h != null and h.kind == TypeKind.Float) {
+                let t = if h != null and h.kind == TypeKind.Int then h else INT
+                if intSigned(t.id) or intBitsOf(t.id) < 64 {
+                    ck.error(file, start, "`$big` does not fit in `${show(t)}`")
+                    return errorExpr(start, end)
+                }
+                let e = alloc(E_LIT, t, start, end)
+                e.lit = Lit(L_INT, v, big)
+                return body.exprs.count - 1
+            }
             if h != null and h.kind == TypeKind.Float {
                 let e = alloc(E_LIT, h, start, end)
                 e.lit = FLOAT_LIT
@@ -1862,6 +1889,50 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return body.exprs.count - 1
     }
 
+    // The bits of an integer literal past `Int` that fits in 64 bits,
+    // decimal or hexadecimal, or null.
+    internal fun past64(text: String): Int? {
+        if text.startsWith("0x") or text.startsWith("0X") {
+            var digits = text.drop(2)
+            while digits.byteCount > 1 and digits.startsWith("0") {
+                digits = digits.drop(1)
+            }
+            if digits.byteCount != 16 {
+                return null
+            }
+            let hi = "0x${digits.take(15)}".toInt() ?? return null
+            let d = "0x${digits.drop(15)}".toInt() ?? return null
+            return (hi - (1 << 60)) * 16 + d
+        }
+        var digits = text
+        while digits.byteCount > 1 and digits.startsWith("0") {
+            digits = digits.drop(1)
+        }
+        if digits.byteCount < 19 or digits.byteCount > 20 or (digits.byteCount == 20 and digits > "18446744073709551615") {
+            return null
+        }
+        for i in 0..<digits.byteCount {
+            let b = digits.__byte(i)
+            if b < 48 or b > 57 {
+                return null
+            }
+        }
+        let n = digits.byteCount
+        let hi = digits.take(n - 1).toInt() ?? return null
+        let d = digits.drop(n - 1).toInt() ?? return null
+        // 2^64 = 1844674407370955161 * 10 + 6
+        return (hi - 1844674407370955161 + 1) * 10 + (d - 16)
+    }
+
+    // `v` read as an unsigned 64-bit number, in decimal.
+    internal fun unsignedText(v: Int): String {
+        if v >= 0 {
+            return "$v"
+        }
+        let h = (v >> 1) & 9223372036854775807
+        return "${h / 5}${2 * (h % 5) + (v & 1)}"
+    }
+
     internal fun intBitsOf(int: Int): Int = if int == 0 or int == 4 then 8 else if int == 1 or int == 5 then 16 else if int == 2 or int == 6 then 32 else 64
 
     internal fun stringLit(node: Int): Int {
@@ -1930,6 +2001,86 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return body.exprs.count - 1
     }
 
+    // `assert cond` without a message: the message is the condition's
+    // text, and for a comparison of shown values, both sides.
+    internal fun explainedAssert(cond: Int, written: String, node: Int): Int {
+        var words = StringBuilder()
+        var i = 0
+        var inWord = false
+        var any = false
+        while i < written.byteCount {
+            let b = written.__byte(i)
+            if b == 32 or b == 9 or b == 10 or b == 13 {
+                inWord = false
+            } else {
+                if not inWord and any {
+                    words.append(" ")
+                }
+                words.append(written.__slice(i, i + 1))
+                inWord = true
+                any = true
+            }
+            i += 1
+        }
+        let text = words.build()
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let c = body.exprs[cond]
+        if c.kind == E_BINARY and isComparison(c.c) and shownPlain(c.a) and shownPlain(c.b) {
+            let l = c.a
+            let r = c.b
+            let lt = ty(l)
+            let rt = ty(r)
+            let tl = temp(lt)
+            let tr = temp(rt)
+            let le = body.exprs[l]
+            let re = body.exprs[r]
+            let readL = alloc(E_LOCAL, lt, le.start, le.end)
+            readL.a = tl
+            let rl = body.exprs.count - 1
+            let readR = alloc(E_LOCAL, rt, re.start, re.end)
+            readR.a = tr
+            let rr = body.exprs.count - 1
+            let test = alloc(E_BINARY, BOOL, c.start, c.end)
+            test.c = c.c
+            test.a = rl
+            test.b = rr
+            let testId = body.exprs.count - 1
+            let showL = alloc(E_LOCAL, lt, le.start, le.end)
+            showL.a = tl
+            let sl = body.exprs.count - 1
+            let showR = alloc(E_LOCAL, rt, re.start, re.end)
+            showR.a = tr
+            let sr = body.exprs.count - 1
+            let ql = if strip(lt).kind == TypeKind.Str then "\"" else ""
+            let qr = if strip(rt).kind == TypeKind.Str then "\"" else ""
+            let m = alloc(E_INTERP, STR, start, end)
+            m.items = [-1, sl, -1, sr, -1]
+            m.texts = ["assertion failed: $text\n  left:  $ql", "", "$ql\n  right: $qr", "", qr]
+            let mId = body.exprs.count - 1
+            let check = alloc(E_BUILTIN, UNIT, start, end)
+            check.a = BI_ASSERT
+            check.items = [testId, mId]
+            let checkId = body.exprs.count - 1
+            let blk = alloc(E_BLOCK, UNIT, start, end)
+            blk.stmts = [Stmt(S_LET, tl, l, -1), Stmt(S_LET, tr, r, -1), Stmt(S_EXPR, checkId, -1, -1)]
+            blk.a = -1
+            return body.exprs.count - 1
+        }
+        let m = alloc(E_LIT, STR, start, end)
+        m.lit = strLit("assertion failed: $text")
+        let mId = body.exprs.count - 1
+        let e = alloc(E_BUILTIN, UNIT, start, end)
+        e.a = BI_ASSERT
+        e.items = [cond, mId]
+        return body.exprs.count - 1
+    }
+
+    internal fun shownPlain(e: Int): Bool {
+        let k = strip(ty(e)).kind
+        return k == TypeKind.Str or k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Bool or k == TypeKind.Char
+    }
+
     internal fun checkShowable(e: Int) {
         let t = strip(ty(e))
         let k = t.kind
@@ -1956,7 +2107,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun member(name: String): MemberRef? {
         if selfTrait >= 0 {
-            notPorted("a member of a trait named without `self.`")
+            // Its own members, then those of the traits it extends, which
+            // are bounds of its `Self`.
+            let p = program.traits[selfTrait].selfParam
+            for b in program.params[p].bounds {
+                for m in program.traits[b.id].members {
+                    if m.name == name {
+                        return MemberRef(if m.getter then MEMBER_GETTER else MEMBER_METHOD, m.func)
+                    }
+                }
+            }
             return null
         }
         if selfAdt < 0 {
@@ -2088,7 +2248,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if m.kind == MEMBER_GETTER {
             if selfLocal < 0 {
-                error(start, "`$name` is a property, and a static function has no instance")
+                error(start, if inCtor then "the property `$name` reads the instance, which is not complete yet" else "`$name` is a property, and a static function has no instance")
                 return errorExpr(start, end)
             }
             let base = localExpr(selfLocal, start, end)
