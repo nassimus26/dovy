@@ -1,0 +1,712 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lowering a whole program: `lower` and `FnLower::lower` of
+// crates/dovy_mir/src/lower.rs, with what they ask of other functions
+// (whether a callee is closed, which function a trait member is for a
+// type).
+
+import check.{Checker, Body, Expr}
+import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
+import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
+import check.children
+import hir.{Collected, AdtKind, FuncKind, collected}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT}
+import syntax.Tree
+import types.{Type, TypeKind, Bind, UNIT, adtType, intBits, intSigned}
+import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
+import mir.{writeMir, hexOf}
+
+// A function and the type arguments it is called with.
+internal value Target(pub func: Int, pub targs: List<Type>)
+
+// What a counter's uses look like (`Seen` in lower/counter.rs).
+class Seen {
+    internal var hasStart: Bool = false
+    internal var start: Int = 0
+    internal var startLoops: List<Int> = []
+    internal var adds: List<List<Int>> = []
+    internal var other: Bool = false
+}
+
+class SeenMap {
+    internal var map: Map<Int, Seen> = [:]
+}
+
+extend Lower {
+    // A call to a trait member, sent to the function that implements it
+    // for the concrete `Self` (static dispatch); null when this compiler
+    // does not know how to find it yet.
+    internal fun resolve(f: Int, targs: List<Type>): Target? {
+        let def = hir.funcs[f]
+        if def.kind != FuncKind.Member {
+            return Target(f, targs)
+        }
+        let tr = def.owner
+        let g = hir.traits[tr].generics.count
+        if g >= targs.count {
+            return null
+        }
+        let adt = adtOf(targs[g])
+        if adt < 0 {
+            return Target(f, targs)
+        }
+        if tr == showTrait or tr == ordTrait {
+            // `show()` and a derived `compare`, generated or written.
+            return null
+        }
+        for imp in hir.adts[adt].impls {
+            if imp.traitRef.id == tr {
+                let target = imp.funcs[def.index]
+                if target == f {
+                    // The trait's default, made for this `Self`.
+                    return Target(f, targs)
+                }
+                let owner = hir.funcs[target].owner
+                let method = hir.funcs[target].kind == FuncKind.Method or hir.funcs[target].kind == FuncKind.MutMethod
+                if method and owner != adt {
+                    // A method inherited from a superclass takes the
+                    // superclass's type arguments.
+                    return null
+                }
+                var t: List<Type> = []
+                for a in tys.argsOf(targs[g]) {
+                    t.add(a)
+                }
+                var i = g + 1
+                while i < targs.count {
+                    t.add(targs[i])
+                    i += 1
+                }
+                return Target(target, t)
+            }
+        }
+        return Target(f, targs)
+    }
+
+    // The checked body of `f`, or null: a function without one, or one
+    // this compiler cannot check yet.
+    internal fun bodyOf(f: Int): Body? {
+        if cx.source(f).kind == SOURCE_NONE {
+            return null
+        }
+        ck.ensure(f)
+        if ck.unported[f] != null {
+            return null
+        }
+        return ck.bodies[f]
+    }
+
+    // Whether calling `f` changes nothing but its own variables: no field
+    // of anything it was given or can reach.
+    internal fun closed(f: Int, targs: List<Type>): Bool = closedIn(f, targs, 0)
+
+    fun closedIn(f0: Int, targs0: List<Type>, depth: Int): Bool {
+        let r = resolve(f0, targs0) ?? return false
+        let f = r.func
+        let targs = r.targs
+        let key = fkey(f, targs)
+        let known = closedFns[key]
+        if known != null {
+            return known
+        }
+        // Until known, and for calls nested too deep: not closed.
+        closedFns[key] = false
+        if depth > 8 {
+            closedFns.remove(key)
+            return false
+        }
+        let def = hir.funcs[f]
+        let body = bodyOf(f)
+        if body == null {
+            // A trait member on a primitive `Self` with no body of its own
+            // is a built-in operator.
+            var primitive = false
+            if def.kind == FuncKind.Member {
+                let g = hir.traits[def.owner].generics.count
+                if g < targs.count {
+                    let k = targs[g].kind
+                    primitive = adtOf(targs[g]) < 0 and k != TypeKind.Dyn and k != TypeKind.Fn and k != TypeKind.Param
+                }
+            }
+            closedFns[key] = primitive
+            return primitive
+        }
+        if (hir.virtuals[f] ?? false) or hir.overrides.containsKey(f) {
+            return false
+        }
+        var takesFn = false
+        for p in def.params {
+            if p.ty.kind == TypeKind.Fn or p.ty.kind == TypeKind.Dyn {
+                takesFn = true
+            }
+        }
+        var ok = true
+        if body.root >= 0 and isIntrinsic(body, body.root) {
+            ok = not takesFn
+        } else {
+            var subst: List<Bind> = []
+            var i = 0
+            while i < def.generics.count and i < targs.count {
+                subst.add(Bind(def.generics[i], targs[i]))
+                i += 1
+            }
+            // It changes only its own variables.
+            for e in body.exprs {
+                if e.kind == E_BLOCK {
+                    for st in e.stmts {
+                        if (st.kind == S_ASSIGN or st.kind == S_COMPOUND) and body.exprs[st.a].kind != E_LOCAL {
+                            ok = false
+                        }
+                    }
+                } else if e.kind == E_CALL and e.b >= 0 {
+                    let callee = hir.funcs[e.a]
+                    var mutates = callee.kind == FuncKind.MutMethod
+                    if callee.kind == FuncKind.Member {
+                        let t = hir.traits[callee.owner]
+                        mutates = callee.index < t.members.count and t.members[callee.index].mutates
+                    }
+                    if mutates and body.exprs[e.b].kind != E_LOCAL {
+                        ok = false
+                    }
+                }
+            }
+            for e in body.exprs {
+                if not ok {
+                    break
+                }
+                if e.kind == E_CALL_VALUE {
+                    ok = false
+                } else if e.kind == E_CALL {
+                    if e.b >= 0 and body.exprs[e.b].ty.kind == TypeKind.Dyn {
+                        ok = false
+                    } else {
+                        var ct: List<Type> = []
+                        for t in e.tys {
+                            ct.add(tys.subst(t, subst))
+                        }
+                        ok = closedIn(e.a, ct, depth + 1)
+                    }
+                }
+            }
+        }
+        closedFns[key] = ok
+        return ok
+    }
+
+    // Whether `f` is a method of a class whose body is statements and
+    // whose every `return` gives `self`, with no lambda that could hold a
+    // `return` of its own.
+    internal fun returnsSelf(f: Int): Bool {
+        let known = selfReturning[f]
+        if known != null {
+            return known
+        }
+        let def = hir.funcs[f]
+        var yes = false
+        let body = bodyOf(f)
+        if body != null and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and body.params.count > 0 and body.locals[body.params[0]].isSelf and body.root >= 0 {
+            let own = body.params[0]
+            let root = body.exprs[body.root]
+            let statements = root.kind == E_BLOCK and (root.a < 0 or body.exprs[root.a].kind == E_RETURN)
+            var returns = 0
+            var all = true
+            for e in body.exprs {
+                if e.kind == E_RETURN {
+                    if e.a >= 0 and body.exprs[e.a].kind == E_LOCAL and body.exprs[e.a].a == own {
+                        returns += 1
+                    } else {
+                        all = false
+                    }
+                } else if e.kind == E_LAMBDA {
+                    all = false
+                }
+            }
+            yes = statements and all and returns > 0
+        }
+        selfReturning[f] = yes
+        return yes
+    }
+
+    // Whether something in the program calls or names its `main`.
+    internal fun entryIsCalled(): Bool {
+        if entryCalled >= 0 {
+            return entryCalled == 1
+        }
+        entryCalled = 0
+        var f = 0
+        while f < hir.funcs.count {
+            if cx.source(f).file != preludeFile {
+                let body = bodyOf(f)
+                if body != null {
+                    for e in body.exprs {
+                        if (e.kind == E_CALL or e.kind == E_CCALLBACK) and e.a == hir.entry {
+                            entryCalled = 1
+                        }
+                    }
+                }
+            }
+            f += 1
+        }
+        return entryCalled == 1
+    }
+
+    // The inlining hint of `@Inline`, `@NoInline` or `@Cold` on `f`.
+    fun inlineHint(f: Int): Inline {
+        if cx.funcHas(f, "Cold") {
+            return Inline.Cold
+        }
+        if cx.funcHas(f, "NoInline") {
+            return Inline.Never
+        }
+        if cx.funcHas(f, "Inline") {
+            return Inline.Always
+        }
+        for p in hir.funcs[f].params {
+            // A function that takes a lambda is inlined where it is
+            // called, so the lambda is too (chapter 27.3).
+            if p.ty.kind == TypeKind.Fn {
+                return Inline.Always
+            }
+        }
+        return Inline.Default
+    }
+
+    // A function this compiler does not make yet, with the name and the
+    // symbol the compiler written in Rust gives it when they are known.
+    fun stub(name: String, symbol: String, why: String): Function = Function(hexOf("!unported $name: $why"), hexOf(symbol))
+
+    // The name and the symbol of `f` made for `targs`.
+    internal fun naming(f: Int, targs: List<Type>): Target2 {
+        let def = hir.funcs[f]
+        let path = packagePath(funcFile(f))
+        var base = def.name
+        if cx.source(f).kind == SOURCE_PARENT_INIT {
+            // A parent-construction function shares its class's name in
+            // messages, not its symbol.
+            base = "${def.name}\$parts"
+        }
+        var name = def.name
+        var symbol = mangle(path, base)
+        if targs.count > 0 {
+            var shown = StringBuilder()
+            var plain = StringBuilder()
+            var i = 0
+            while i < targs.count {
+                if i > 0 {
+                    shown.append(", ")
+                    plain.append("_")
+                }
+                let s = show(targs[i])
+                shown.append(s)
+                var k = 0
+                while k < s.byteCount {
+                    let b = s.__byte(k)
+                    let alnum = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b >= 128
+                    plain.append(if alnum then s.__slice(k, k + 1) else "_")
+                    k += 1
+                }
+                i += 1
+            }
+            name = "${def.name}<${shown.build()}>"
+            symbol = mangle(path, "$base\$\$${plain.build()}")
+        }
+        var users = symbols[symbol] ?? []
+        let key = fkey(f, targs)
+        var k = -1
+        var u = 0
+        while u < users.count {
+            if users[u] == key {
+                k = u
+            }
+            u += 1
+        }
+        if k < 0 {
+            users.add(key)
+            symbols[symbol] = users
+            k = users.count - 1
+        }
+        if k > 0 {
+            symbol = "$symbol\$$k"
+        }
+        return Target2(name, symbol)
+    }
+
+    // `FnLower::lower`: the function `f` made for `targs`.
+    internal fun lowerFn(f: Int, targs: List<Type>): Function {
+        let def = hir.funcs[f]
+        let named = naming(f, targs)
+        let body = bodyOf(f)
+        if body == null {
+            return stub(named.name, named.symbol, ck.unported[f] ?? "no body")
+        }
+        let file = funcFile(f)
+        let fl = FnLower(self, f, targs, body)
+        fl.file = file
+        fl.selfByRef = selfByRef(f, targs)
+        var i = 0
+        while i < def.generics.count and i < targs.count {
+            fl.subst.add(Bind(def.generics[i], targs[i]))
+            i += 1
+        }
+        for e in body.exprs {
+            fl.exprTys.add(tys.subst(e.ty, fl.subst))
+        }
+        for x in body.locals {
+            fl.localTys.add(tys.subst(x.ty, fl.subst))
+            fl.cells.add(x.boxed)
+        }
+        fl.retTy = tys.subst(def.ret, fl.subst)
+        let func = Function(hexOf(named.name), hexOf(named.symbol))
+        func.ret = mty(fl.retTy)
+        func.blocks.add(Block(null, Loc(0, 0, 0)))
+        func.loc = loc(file, funcStart(f))
+        func.optimize = cx.funcHas(f, "Optimize")
+        func.inline = inlineHint(f)
+        func.hot = cx.funcHas(f, "Hot")
+        fl.func = func
+        fl.loc = func.loc
+        fl.makeLocals()
+        for p in body.params {
+            if fl.locals[p] >= 0 {
+                func.params.add(fl.locals[p])
+            }
+        }
+        let rt = func.ret
+        if rt != null {
+            let r = fl.newLocal(rt)
+            func.retLocal = r
+            for slot in refsOf(fl.retTy) {
+                func.retRefs.add(slot)
+            }
+            fl.noteRefs(r, fl.retTy)
+        }
+        if cx.source(f).kind == SOURCE_LAZY_GETTER {
+            fl.unported("a lazy `let`")
+        } else if body.root >= 0 and isIntrinsic(body, body.root) {
+            fl.unported("the intrinsic `${def.name}`")
+        } else if def.kind == FuncKind.Member {
+            fl.unported("a trait's default")
+        } else if body.root >= 0 {
+            fl.lowerBody()
+            if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and hir.adts[def.owner].shared {
+                fl.unported("a method of a shared class")
+            }
+        }
+        if fl.why != "" {
+            return stub(named.name, named.symbol, fl.why)
+        }
+        fl.finish()
+        return func
+    }
+}
+
+internal value Target2(pub name: String, pub symbol: String)
+
+extend FnLower {
+    // Which lambda each local belongs to: those are not this function's.
+    fun inLambda(): List<Bool> {
+        var out: List<Bool> = []
+        for x in body.locals {
+            out.add(false)
+        }
+        for e in body.exprs {
+            if e.kind == E_LAMBDA {
+                var i = e.b
+                while i < e.c and i < out.count {
+                    out[i] = true
+                    i += 1
+                }
+            }
+        }
+        return out
+    }
+
+    internal fun makeLocals() {
+        let skip = inLambda()
+        var i = 0
+        while i < body.locals.count {
+            let local = body.locals[i]
+            if skip[i] {
+                locals.add(-1)
+                i += 1
+                continue
+            }
+            let lty = localTys[i]
+            let ref = byRef(i)
+            let t: MTy? = if ref or cells[i] then MTy.Ptr else l.mty(lty)
+            if t == null {
+                locals.add(-1)
+                i += 1
+                continue
+            }
+            let id = newLocal(t)
+            locals.add(id)
+            if cells[i] {
+                func.localRefs.add(LocalKind(id, RcKind.Strong))
+            } else if ref {
+                let slots = ByRef(id)
+                slots.slots = l.refsOf(lty)
+                func.byRef.add(slots)
+            } else {
+                noteRefs(id, lty)
+            }
+            // Compiler temporaries have names such as `<temp>`.
+            if not local.name.startsWith("<") and not cells[i] {
+                let dty = l.dbgTy(lty)
+                if dty != null {
+                    func.vars.add(Var(hexOf(local.name), id, dty, isParam(i), ref))
+                }
+            }
+            i += 1
+        }
+    }
+
+    internal fun lowerBody() {
+        poll()
+        self.startOwnership()
+        countLists()
+        counters = boundedCounters()
+        closeOnce()
+        let v = expr(body.root)
+        // The implicit return stops at the end of the body.
+        let root = body.exprs[body.root]
+        var end = root.end - 1
+        if end < root.start {
+            end = root.start
+        }
+        loc = l.loc(file, end)
+        storeRet(v)
+        unwind(0, 0)
+        term(Terminator.Return)
+    }
+
+    // Read the count of each list parameter that is never reassigned.
+    fun countLists() {
+        for p in body.params {
+            let d = body.locals[p]
+            if d.mutable or d.boxed or d.isInout or d.isSelf or cells[p] {
+                continue
+            }
+            if l.isList(localTys[p]) and locals[p] >= 0 {
+                unported("a list parameter")
+            }
+        }
+    }
+
+    // In the `close()` of a `Closeable` class: return at once if the
+    // instance is closed already, and mark it closed otherwise.
+    fun closeOnce() {
+        var i = 0
+        while i < body.locals.count {
+            if body.locals[i].isSelf {
+                if l.closeMethod(localTys[i]) == owner {
+                    unported("`close()` of a Closeable class")
+                }
+                return
+            }
+            i += 1
+        }
+    }
+
+    fun plainLocal(x: Int): Bool {
+        let d = body.locals[x]
+        return not d.boxed and not d.isInout and not d.isSelf and not cells[x]
+    }
+
+    // The counters of this function: `Int` variables that start at a
+    // small literal and only ever grow by `+= 1`, once a turn of a loop
+    // that bounds them (lower/counter.rs).
+    fun boundedCounters(): Map<Int, Bool> {
+        var out: Map<Int, Bool> = [:]
+        if body.root < 0 {
+            return out
+        }
+        let seen = SeenMap()
+        var loops: List<Int> = []
+        counterWalk(body.root, &loops, seen)
+        for x in seen.map.keys {
+            let s = seen.map[x] ?? continue
+            let d = body.locals[x]
+            if s.other or s.adds.count != 1 or not d.mutable or not plainLocal(x) {
+                continue
+            }
+            if not (d.ty.kind == TypeKind.Int and intBits(d.ty.id) == 64 and intSigned(d.ty.id)) or not s.hasStart {
+                continue
+            }
+            let around = s.adds[0]
+            if around.count == 0 {
+                continue
+            }
+            let lp = around[around.count - 1]
+            var same = around.count - 1 == s.startLoops.count
+            var k = 0
+            while same and k < s.startLoops.count {
+                same = around[k] == s.startLoops[k]
+                k += 1
+            }
+            if same and counterLoopBound(lp, s.start) {
+                out[x] = true
+            }
+        }
+        return out
+    }
+
+    fun counterLoopBound(lp: Int, c: Int): Bool {
+        let x = body.exprs[lp]
+        if x.kind == E_FOR_RANGE {
+            let start = body.exprs[x.a]
+            return start.kind == E_LIT and start.lit.kind == L_INT and start.lit.text == "" and start.lit.int >= c + (if x.flag then 1 else 0)
+        }
+        if x.kind == E_FOR_EACH {
+            return l.isList(ty(x.a))
+        }
+        return false
+    }
+
+    fun seenOf(seen: SeenMap, x: Int): Seen {
+        let known = seen.map[x]
+        if known != null {
+            return known
+        }
+        let s = Seen()
+        seen.map[x] = s
+        return s
+    }
+
+    fun counterWalk(e: Int, loops: inout List<Int>, seen: SeenMap) {
+        let x = body.exprs[e]
+        if x.kind == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_LET {
+                    let entry = seenOf(seen, s.a)
+                    var isLit = false
+                    if s.b >= 0 {
+                        let init = body.exprs[s.b]
+                        isLit = init.kind == E_LIT and init.lit.kind == L_INT and init.lit.text == "" and init.lit.int >= 0
+                    }
+                    if isLit and not entry.hasStart {
+                        entry.hasStart = true
+                        entry.start = body.exprs[s.b].lit.int
+                        entry.startLoops = loops
+                    } else {
+                        entry.other = true
+                    }
+                } else if s.kind == S_COMPOUND and s.c == B_ADD and body.exprs[s.a].kind == E_LOCAL and body.exprs[s.b].kind == E_LIT and body.exprs[s.b].lit.kind == L_INT and body.exprs[s.b].lit.int == 1 and body.exprs[s.b].lit.text == "" {
+                    seenOf(seen, body.exprs[s.a].a).adds.add(loops)
+                } else if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                    if body.exprs[s.a].kind == E_LOCAL {
+                        seenOf(seen, body.exprs[s.a].a).other = true
+                    }
+                } else if s.kind == S_USE {
+                    seenOf(seen, s.a).other = true
+                }
+            }
+        } else if x.kind == E_CALL {
+            let params = l.hir.funcs[x.a].params
+            var i = 0
+            while i < x.items.count {
+                let pi = x.places[i]
+                if pi < params.count and params[pi].isInout and body.exprs[x.items[i]].kind == E_LOCAL {
+                    seenOf(seen, body.exprs[x.items[i]].a).other = true
+                }
+                i += 1
+            }
+        }
+        let isLoop = x.kind == E_WHILE or x.kind == E_FOR_EACH or x.kind == E_FOR_RANGE
+        for child in children(body, e) {
+            // A loop's own list or range is evaluated outside its turns;
+            // only its body, and a `while`'s condition, are inside it.
+            let loopBody = if x.kind == E_FOR_RANGE then x.d else x.b
+            let inside = isLoop and child == loopBody
+            let inCond = x.kind == E_WHILE and child == x.a
+            if inside or inCond {
+                loops.add(e)
+                counterWalk(child, &loops, seen)
+                loops.removeLast()
+            } else {
+                counterWalk(child, &loops, seen)
+            }
+        }
+    }
+
+    // What the text of a function lists by local is in the order of the
+    // locals.
+    internal fun finish() {
+        func.localRefs = func.localRefs.sortedBy({ a -> a.local })
+        func.fields = func.fields.sortedBy({ a -> a.local })
+        func.fieldAt = func.fieldAt.sortedBy({ a -> a.local })
+        func.byRef = func.byRef.sortedBy({ a -> a.local })
+    }
+}
+
+// The program the first of `files` (the prelude being the last) lowers
+// to, as text; `display` is the file's name in messages and `name` the
+// program's.
+pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
+    let cx = collected(files)
+    let ck = Checker(cx)
+    ck.start()
+    // Every body, in the order the compiler written in Rust checks them:
+    // the expansions they ask for are numbered in that order.
+    let declared = cx.program.funcs.count
+    var f = 0
+    while f < declared {
+        if cx.source(f).kind != SOURCE_NONE {
+            ck.ensure(f)
+        }
+        f += 1
+    }
+    let l = Lower(cx, ck, [name])
+    l.program.files.add(SourceFile(hexOf(display), hexOf(display)))
+    l.program.files.add(SourceFile(hexOf("<prelude>"), hexOf("<prelude>")))
+    l.displays = [display, "<prelude>"]
+    l.start()
+    var id = 0
+    while id < l.hir.adts.count {
+        if l.hir.adts[id].generics.count == 0 {
+            l.layout(adtType(id))
+        }
+        id += 1
+    }
+    f = 0
+    while f < l.hir.funcs.count {
+        let def = l.hir.funcs[f]
+        // `Ptr` and `c.Str` are never constructed: C gives them.
+        let rawCtor = def.kind == FuncKind.Ctor and (def.owner == l.ptr or def.owner == l.cstr or def.owner == l.cfn)
+        // The prelude's functions are lowered when something reaches them.
+        let src = cx.source(f)
+        if def.generics.count == 0 and src.file != l.preludeFile and not cx.isForeign(f) and not rawCtor {
+            l.funcId(f, [])
+        }
+        f += 1
+    }
+    while l.nextWork < l.queue.count {
+        let work = l.queue[l.nextWork]
+        l.nextWork += 1
+        if work.kind == WORK_HIR {
+            // A failure in what is ported so far names its function and
+            // leaves the others to be compared.
+            var made: List<Function> = []
+            let failed = catchFailure { made.add(l.lowerFn(work.func, work.targs)) }
+            match failed {
+                Ok(_) -> l.program.functions.add(made[0])
+                Err(failure) -> {
+                    let named = l.naming(work.func, work.targs)
+                    l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol)))
+                }
+            }
+        } else {
+            l.program.functions.add(Function(hexOf("!unported: ${work.why}"), hexOf("")))
+        }
+    }
+    // Classes named only in debug information get their layouts now.
+    while l.pendingClasses.count > 0 {
+        let ty = l.pendingClasses.removeLast() ?? break
+        l.layout(ty)
+    }
+    if l.hir.entry >= 0 {
+        l.program.entry = l.funcs[fkey(l.hir.entry, [])]
+    }
+    return writeMir(l.program)
+}

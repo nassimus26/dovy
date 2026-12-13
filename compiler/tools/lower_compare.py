@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Compare `dovyc mir-lower` with `DOVY_MIR_RAW=1 dovy mir-text`, function by function."""
+import os, re, subprocess, sys, hashlib, collections
+ROOT = '/home/user/dovy'
+DOVY = ROOT + '/target/release/dovy'
+DOVYC = ROOT + '/compiler/target/dev/dovyc'
+
+def rust(path):
+    key = hashlib.sha1((os.path.abspath(path) + path + str(os.path.getmtime(path))).encode()).hexdigest()
+    c = '/tmp/lw/cache/' + key
+    if os.path.exists(c):
+        return open(c).read()
+    env = dict(os.environ, DOVY_MIR_RAW='1', DOVY_VERIFY_MIR='0')
+    r = subprocess.run([DOVY, 'mir-text', path], capture_output=True, text=True, env=env, cwd=ROOT)
+    out = r.stdout if r.returncode == 0 else ''
+    open(c, 'w').write(out)
+    return out
+
+def dovyc(path):
+    name = os.path.basename(path)[:-5]
+    if name == 'main':
+        name = os.path.basename(os.path.dirname(path))
+    try:
+        r = subprocess.run([DOVYC, 'mir-lower', 'crates/dovy_hir/src', path, name], capture_output=True, text=True, timeout=120, cwd=ROOT)
+    except subprocess.TimeoutExpired:
+        return '', 'timeout'
+    return r.stdout, (r.stderr.strip().splitlines() or [''])[-1] if r.returncode else ''
+
+def dec(w):
+    try:
+        return bytes.fromhex(w[1:]).decode(errors='replace')
+    except ValueError:
+        return w
+
+class Prog:
+    def __init__(self, text):
+        self.data, self.layouts, self.funcs, self.syms = [], [], [], []
+        cur = None
+        for line in text.splitlines():
+            w = line.split(' ')
+            if w[0] == 'data':
+                self.data.append(w[1])
+            elif w[0] == 'layout':
+                self.layouts.append('/'.join(w[1:5]))
+            elif w[0] == 'fn':
+                cur = [line]
+                self.syms.append(w[2])
+            elif cur is not None:
+                cur.append(line)
+                if w[0] == 'end':
+                    self.funcs.append(cur)
+                    cur = None
+
+    def norm_word(self, w):
+        def agg(m):
+            i = int(m.group(2))
+            return m.group(1) + '<' + (self.layouts[i] if i < len(self.layouts) else '?') + '>'
+        w = re.sub(r'\b(agg|value|class)(\d+)\b', agg, w)
+        m = re.fullmatch(r'data\.(\d+)', w)
+        if m:
+            return 'data<' + self.data[int(m.group(1))] + '>'
+        m = re.fullmatch(r'dataat\.(\d+)\.(\d+)', w)
+        if m:
+            return 'dataat<' + self.data[int(m.group(1))] + '>.' + m.group(2)
+        m = re.fullmatch(r'func\.(\d+)', w)
+        if m:
+            return 'func<' + self.sym(int(m.group(1))) + '>'
+        return w
+
+    def sym(self, i):
+        return self.syms[i] if i < len(self.syms) else '?'
+
+    def site(self, w):
+        return 'site<' + (self.data[int(w)] if w.isdigit() and int(w) < len(self.data) else w) + '>'
+
+    def norm(self, lines):
+        out = []
+        for line in lines:
+            w = line.split(' ')
+            if w[0] == 's':
+                k = w[5]
+                if k == 'assign' and w[7] in ('bin', 'un', 'cast'):
+                    w[-1] = self.site(w[-1])
+                if k == 'call' and w[7] == 'func':
+                    w[8] = '<' + self.sym(int(w[8])) + '>'
+            elif w[0] == 'term' and w[1] in ('fail', 'trap'):
+                w[-1] = self.site(w[-1])
+            out.append(' '.join(self.norm_word(x) for x in w))
+        return out
+
+def compare(path, verbose=False):
+    want = rust(path)
+    if not want:
+        return None
+    got, err = dovyc(path)
+    a, b = Prog(want), Prog(got)
+    mine = {}
+    for f in b.funcs:
+        mine[f[0].split(' ')[2]] = f
+    res = dict(total=len(a.funcs), same=0, whole=want == got, err=err, why=collections.Counter(), diff=[])
+    for f in a.funcs:
+        w = f[0].split(' ')
+        g = mine.get(w[2])
+        if g is None:
+            res['why']['(not made)' if not err else '(crashed)'] += 1
+            continue
+        name = dec(g[0].split(' ')[1])
+        if name.startswith('!unported'):
+            res['why'][re.sub(r'`[^`]*`', '`…`', name.split(': ', 1)[-1])[:60]] += 1
+            continue
+        na, nb = a.norm(f), b.norm(g)
+        if na == nb:
+            res['same'] += 1
+        else:
+            i = next((i for i, (x, y) in enumerate(zip(na, nb)) if x != y), min(len(na), len(nb)))
+            res['diff'].append((dec(w[1]), i, na[i] if i < len(na) else '<end>', nb[i] if i < len(nb) else '<end>'))
+    return res
+
+def main():
+    os.chdir(ROOT)
+    args = sys.argv[1:]
+    verbose = '-v' in args
+    args = [a for a in args if a != '-v']
+    if not args:
+        import glob
+        args = sorted(glob.glob('tests/conformance/run/*.dovy'))
+        args = [a for a in args if not re.search(r'^import ', open(a).read(), re.M)]
+        step = int(os.environ.get('STEP', '8'))
+        args = args[::step]
+    total = same = whole = progs = 0
+    why = collections.Counter()
+    for p in args:
+        r = compare(p, verbose)
+        if r is None:
+            continue
+        progs += 1
+        total += r['total']; same += r['same']; whole += r['whole']
+        why.update(r['why'])
+        if r['err']:
+            print('ERR', os.path.basename(p), r['err'][:200])
+        for d in r['diff'][: (20 if verbose else 2)]:
+            print('DIFF', os.path.basename(p), d[0], 'line', d[1]); print('   rust:', d[2][:230]); print('   dovy:', d[3][:230])
+    print(f'{progs} programs, {whole} identical; functions {same}/{total}')
+    for k, n in why.most_common(40):
+        print(f'  {n:5} {k}')
+main()

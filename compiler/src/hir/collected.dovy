@@ -843,6 +843,20 @@ pub class Collected(c: Collector) {
     }
     pub fun annotationParamType(ann: Int, k: Int): Type = c.program.annotationDefs[ann].params[k].ty
 
+    // For lowering (compiler/src/lower): the prelude's type or trait of
+    // that name, or -1; whether a function carries a built-in annotation;
+    // whether it is a C function.
+    pub fun preludeAdt(name: String): Int = c.preludeAdt(name)
+
+    pub fun preludeTrait(name: String): Int = c.preludeTrait(name)
+
+    pub fun funcHas(f: Int, name: String): Bool = c.hasBuiltin(ON_FUNC, f, 0, name)
+
+    pub fun isForeign(f: Int): Bool {
+        let src = source(f)
+        return src.kind == SOURCE_FUN and src.node >= 0 and isForeignDecl(src.tree, src.node)
+    }
+
     // Whether the built-in annotation `name` is written on the type `adt`.
     pub fun adtHas(adt: Int, name: String): Bool = c.hasBuiltin(ON_ADT, adt, 0, name)
 
