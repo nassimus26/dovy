@@ -11,13 +11,10 @@
 // prelude declares `List`; the members whose body is `intrinsic()` are
 // made here, and the runtime grows and copies blocks.
 
-import check.{Body, Expr}
 import check.{E_LIT, E_LOCAL, E_SIZE_PARAM, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_NEW, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_DOWNCAST, E_TRY, E_CAST, E_ELVIS}
-import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND}
-import check.{B_ADD}
-import check.Stmt as HStmt
+import check.{S_LET, S_EXPR, S_USE}
 import hir.{AdtKind, FuncKind, FuncDef}
-import types.{Type, TypeKind, Bind, INT}
+import types.{Type, TypeKind}
 import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
 import mir.{localPlace, runtimeSymbol, hexOf, LIST_LEN, LIST_ELEMS}
 
@@ -530,56 +527,7 @@ extend FnLower {
         return true
     }
 
-    // Whether `e` ends or continues a chain of stages on a list (`map`,
-    // `filter`, `fold`, `sum`...), which the compiler written in Rust
-    // may write as one loop (lower/fuse.rs).
-    internal fun stagesOfList(e: Int): Bool {
-        let x = body.exprs[e]
-        if x.kind != E_CALL or x.b < 0 or x.more.count > 0 {
-            return false
-        }
-        let def = l.hir.funcs[x.a]
-        var onList = false
-        if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod {
-            onList = def.owner == l.list
-        } else if def.kind == FuncKind.Extension {
-            onList = l.isList(ty(x.b))
-        }
-        if not onList {
-            return false
-        }
-        let name = lastName(def.name)
-        if name == "count" {
-            // Only what the stages leave: `xs.map(f).count`.
-            let r = body.exprs[x.b]
-            if r.kind != E_CALL or r.b < 0 {
-                return false
-            }
-            let inner = lastName(l.hir.funcs[r.a].name)
-            return inner == "map" or inner == "filter"
-        }
-        return name == "map" or name == "filter" or name == "fold" or name == "sum" or name == "sumOf" or name == "countWhere" or name == "forEach"
-    }
-
     // --------------------------------------------------------------- loops
-
-    // Whether a loop's body is `acc += term` alone, which the compiler
-    // written in Rust may compute by blocks (lower/reduce.rs).
-    internal fun sumStep(e: Int): Bool {
-        let x = body.exprs[e]
-        if x.kind != E_BLOCK or x.a >= 0 or x.stmts.count != 1 {
-            return false
-        }
-        let s = x.stmts[0]
-        if s.kind == S_COMPOUND {
-            return s.c == B_ADD and body.exprs[s.a].kind == E_LOCAL
-        }
-        if s.kind == S_ASSIGN {
-            let v = body.exprs[s.b]
-            return body.exprs[s.a].kind == E_LOCAL and v.kind == E_BINARY and v.c == B_ADD and body.exprs[v.a].kind == E_LOCAL and body.exprs[v.a].a == body.exprs[s.a].a
-        }
-        return false
-    }
 
     // `for x in list`: the elements of the list as it was when the loop
     // started. The loop holds a reference to the block, so a change to

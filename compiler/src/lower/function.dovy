@@ -290,6 +290,17 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // The ranges of the elements of the local lists of integers, once
     // asked for.
     pub var rangesMade: Bool = false
+    // While the stage-by-stage form of a chain whose fused loop failed
+    // is written: no chain is fused, and these expressions, computed
+    // before the loop, are not computed again.
+    pub var stageExprs: List<Int> = []
+    pub var stageVals: List<Val> = []
+    pub var fusedValue: Val = Val.None
+    // For a sum of a chain of lambdas by blocks: the lambdas, where
+    // each leaves its value, and the site of the checked sum.
+    pub var chainLambdas: List<Int> = []
+    pub var chainPlaces: List<Place> = []
+    pub var chainSite: Int = 0
     pub var elemRanges: List<Rg?> = []
     pub var counters: Map<Int, Bool> = [:]
     pub var quiet: Bool = false
@@ -975,6 +986,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 return expr(live.written)
             }
         }
+        var staged = 0
+        while staged < stageExprs.count {
+            if stageExprs[staged] == e {
+                return stageVals[staged]
+            }
+            staged += 1
+        }
         let outer = loc
         loc = locOf(e)
         let v = exprInner(e)
@@ -987,7 +1005,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         return v
     }
 
-    fun exprInner(e: Int): Val {
+    internal fun exprInner(e: Int): Val {
         let x = body.exprs[e]
         let t = ty(e)
         let k = x.kind
@@ -1488,8 +1506,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if rowOf >= 0 {
             return self.countInRow(rowOf)
         }
-        if self.stagesOfList(e) {
-            return unported("stages of a list as one loop")
+        if self.fused(e) {
+            return fusedValue
         }
         let direct = body.direct.contains(e)
         return callWith(x.a, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
