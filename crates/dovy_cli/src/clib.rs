@@ -169,6 +169,7 @@ pub(crate) const MSVC_SYSTEM_LIBS: &[&str] = &[
     "msvcrt.lib",
     "ucrt.lib",
     "vcruntime.lib",
+    "legacy_stdio_definitions.lib",
     "ws2_32.lib",
     "userenv.lib",
     "ntdll.lib",

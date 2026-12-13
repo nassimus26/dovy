@@ -2158,7 +2158,7 @@ mod trace {
             frames.callers(t, f, inline);
             skip = t.is_cold(f);
         }
-        write(site, frames, skip, fp, MAX_FRAMES, out)
+        write(site, frames, skip, pc, fp, MAX_FRAMES, out)
     }
 
     /// The trace of code stopped at `pc`, in the middle of a function,
@@ -2175,20 +2175,124 @@ mod trace {
             frames.callers(t, f, inline);
             skip = t.is_cold(f);
         }
-        write(b"", frames, skip, fp, OVERFLOW_FRAMES, out)
+        write(b"", frames, skip, pc, fp, OVERFLOW_FRAMES, out)
+    }
+
+    /// The frame pointer and return address of the caller of the Dovy
+    /// function at `pc` (0 when unknown) whose frame pointer is `fp`.
+    /// Compiled Dovy code keeps frame pointers: the caller's frame pointer
+    /// is saved at `fp`, the return address just above it.
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    fn caller(_pc: usize, fp: usize) -> Option<(usize, usize)> {
+        // SAFETY: `fp` is the frame pointer of a Dovy function, which the
+        // compiler laid out as described.
+        Some(unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) })
+    }
+
+    /// On x64 Windows, a function's frame pointer register points where
+    /// its unwind information says, `FrameOffset` 16-byte units above the
+    /// stack pointer after its prologue: the address compiled code passes
+    /// as its frame pointer is that stack pointer (`llvm.frameaddress`),
+    /// with the saved frame pointer somewhere above. The system unwinds
+    /// the frame from there. Code without unwind information (or an
+    /// unknown `pc`) is read as a plain frame record.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn caller(pc: usize, fp: usize) -> Option<(usize, usize)> {
+        use core::ffi::c_void;
+        unsafe extern "system" {
+            fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut c_void) -> *mut u32;
+            fn RtlVirtualUnwind(
+                kind: u32,
+                base: u64,
+                pc: u64,
+                entry: *mut u32,
+                context: *mut u8,
+                handler_data: *mut *mut c_void,
+                establisher: *mut u64,
+                pointers: *mut c_void,
+            ) -> *mut c_void;
+        }
+        // `CONTEXT`: 1232 bytes, 16-aligned; Rsp at 0x98, Rbp at 0xA0,
+        // Rip at 0xF8.
+        #[repr(C, align(16))]
+        struct Context([u8; 1232]);
+        /// The function holding `pc`, its image, and the distance from the
+        /// stack pointer after its prologue to its frame register (`rbp`),
+        /// when it keeps one.
+        fn function(pc: usize) -> Option<(*mut u32, u64, Option<usize>)> {
+            let mut base = 0u64;
+            // SAFETY: a lookup in the loaded images' tables.
+            let entry = unsafe { RtlLookupFunctionEntry(pc as u64, &mut base, core::ptr::null_mut()) };
+            if entry.is_null() {
+                return None;
+            }
+            // SAFETY: `RUNTIME_FUNCTION` is begin, end and the unwind
+            // information's address, image-relative; that information's
+            // fourth byte is the frame register (low half, 5 for `rbp`)
+            // and its offset in 16-byte units (high half).
+            let frame = unsafe {
+                let info = (base as usize + entry.add(2).read() as usize) as *const u8;
+                info.add(3).read()
+            };
+            let offset = (frame & 15 == 5).then_some(usize::from(frame >> 4) * 16);
+            Some((entry, base, offset))
+        }
+        let plain = || {
+            // SAFETY: as on the other systems.
+            Some(unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) })
+        };
+        if pc == 0 {
+            return plain();
+        }
+        let Some((entry, base, offset)) = function(pc) else { return plain() };
+        let mut ctx = Context([0; 1232]);
+        let put = |ctx: &mut Context, at: usize, v: usize| ctx.0[at..at + 8].copy_from_slice(&(v as u64).to_le_bytes());
+        put(&mut ctx, 0xF8, pc);
+        put(&mut ctx, 0x98, fp);
+        put(&mut ctx, 0xA0, fp + offset.unwrap_or(0));
+        let (mut data, mut establisher) = (core::ptr::null_mut(), 0u64);
+        // SAFETY: `entry` is the function's; the context holds its stack
+        // and frame pointers past its prologue.
+        unsafe {
+            RtlVirtualUnwind(
+                0,
+                base,
+                pc as u64,
+                entry,
+                ctx.0.as_mut_ptr(),
+                &mut data,
+                &mut establisher,
+                core::ptr::null_mut(),
+            )
+        };
+        let get = |at: usize| u64::from_le_bytes(ctx.0[at..at + 8].try_into().unwrap()) as usize;
+        let (ret, sp, bp) = (get(0xF8), get(0x98), get(0xA0));
+        // The caller's frame pointer in the same terms: its frame register
+        // less its offset, or its stack pointer.
+        let next = match function(ret) {
+            Some((_, _, Some(off))) => bp.wrapping_sub(off),
+            _ => sp,
+        };
+        Some((next, ret))
     }
 
     /// Add the frames from `fp` up to `frames`, and write the first
     /// `limit` of them.
-    fn write(site: &[u8], mut frames: Frames, mut skip: bool, fp: usize, limit: usize, out: &mut dyn FnMut(&[u8])) {
+    fn write(
+        site: &[u8],
+        mut frames: Frames,
+        mut skip: bool,
+        pc: usize,
+        fp: usize,
+        limit: usize,
+        out: &mut dyn FnMut(&[u8]),
+    ) {
         let blank = Frame { table: first(), function: 0, at: None };
         let mut fp = fp;
-        // Compiled Dovy code keeps frame pointers: the caller's frame
-        // pointer is saved at `fp`, the return address just above it.
+        let mut pc = pc;
         while fp != 0 && fp % core::mem::align_of::<usize>() == 0 {
-            // SAFETY: `fp` is the frame pointer of a Dovy function, which
-            // the compiler laid out as described.
-            let (next, ret) = unsafe { (*(fp as *const usize), *(fp as *const usize).add(1)) };
+            let Some((next, ret)) = caller(pc, fp) else { break };
+            pc = ret;
             let Some((t, f, file, line, inline)) = lookup(ret) else { break };
             if !skip {
                 let innermost = if inline == 0 { f } else { t.inlined(inline).0 };
@@ -2283,6 +2387,47 @@ fn stack_overflow(pc: usize, fp: usize) -> ! {
     trace::print_interrupted(pc, fp, &mut out);
     sys::write_stderr(&text[..len]);
     sys::exit_now(FAILURE_STATUS)
+}
+
+/// A crash nothing handled on Windows, the exception `code` at `pc`: what
+/// it was and the trace, before the system ends the program. Called from
+/// the exception filter: it allocates nothing and takes no lock.
+#[cfg(windows)]
+pub(crate) fn crashed(code: u32, pc: usize, fp: usize) {
+    let what: &[u8] = match code {
+        0xC000_0005 => b"an access violation",
+        0xC000_001D => b"an illegal instruction",
+        0xC000_0094 => b"an integer division by zero",
+        0xC000_0409 => b"a stack buffer overrun",
+        0xC000_00FD => b"a stack overflow",
+        0x8000_0003 => b"a breakpoint",
+        _ => b"an exception",
+    };
+    let mut text = [0u8; 4096];
+    let mut len = 0;
+    let mut out = |b: &[u8]| {
+        for chunk in b.chunks(text.len()) {
+            if len + chunk.len() > text.len() {
+                sys::write_stderr(&text[..len]);
+                len = 0;
+            }
+            text[len..len + chunk.len()].copy_from_slice(chunk);
+            len += chunk.len();
+        }
+    };
+    out(b"failure: the program crashed: ");
+    out(what);
+    let mut hex = [0u8; 10];
+    hex[0] = b'0';
+    hex[1] = b'x';
+    for i in 0..8 {
+        hex[2 + i] = b"0123456789ABCDEF"[((code >> (28 - 4 * i)) & 0xF) as usize];
+    }
+    out(b" (exception ");
+    out(&hex);
+    out(b")\n");
+    trace::print_interrupted(pc, fp, &mut out);
+    sys::write_stderr(&text[..len]);
 }
 
 /// A failure of the runtime itself, with no source position.

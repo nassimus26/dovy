@@ -298,6 +298,13 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
         .map_err(|e| format!("cannot write {}: {e}", source.display()))?;
     let base = |cmd: &mut Command| {
         cmd.args(["-x", "c"]).args(flags).arg(&source);
+        // The Universal CRT defines `printf` and the rest of its stdio
+        // family as variadic inline functions, which no shim can forward;
+        // without them inline it declares them, and
+        // `legacy_stdio_definitions.lib` (linked with every program) has them.
+        if cfg!(windows) {
+            cmd.arg("-D_NO_CRT_STDIO_INLINE");
+        }
     };
     let mut ast = Command::new(clang());
     ast.args(["-fsyntax-only", "-Xclang", "-ast-dump=json", "-MD", "-MF"]).arg(&depfile);
@@ -318,6 +325,9 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
         std::fs::write(&c, shims).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
         let mut cc = Command::new(clang());
         cc.args(["-c", "-O2", "-w", "-x", "c"]).args(flags).arg(&c).arg("-o").arg(&shim_obj);
+        if cfg!(windows) {
+            cc.arg("-D_NO_CRT_STDIO_INLINE");
+        }
         // Windows code is position-independent without it, and clang
         // refuses it for MSVC targets.
         if !cfg!(windows) {
@@ -459,11 +469,11 @@ fn builtin(words: &str) -> Option<Base> {
         "float" => Base::Num("c.Float"),
         "double" => Base::Num("c.Double"),
         "_Bool" | "bool" => Base::Num("c.Bool"),
-        "size_t" => Base::Num("c.Size"),
-        "ssize_t" => Base::Num("c.SSize"),
+        "size_t" | "__size_t" => Base::Num("c.Size"),
+        "ssize_t" | "__signed_size_t" => Base::Num("c.SSize"),
         "intptr_t" => Base::Num("c.IntPtr"),
         "uintptr_t" => Base::Num("c.UIntPtr"),
-        "ptrdiff_t" => Base::Num("c.PtrDiff"),
+        "ptrdiff_t" | "__ptrdiff_t" => Base::Num("c.PtrDiff"),
         "int8_t" => Base::Num("i8"),
         "int16_t" => Base::Num("i16"),
         "int32_t" => Base::Num("i32"),

@@ -92,7 +92,11 @@ fun prelude(): Tree {
 }
 
 fun scratch(): String {
-    let dir = "${os.env("TMPDIR") ?? "/tmp"}/dovyc-session-${os.env("USER") ?? "test"}"
+    // macOS's `TMPDIR` ends with `/`: without it, the paths are the ones
+    // the project's walk gives.
+    let tmp = os.env("TMPDIR") ?? "/tmp"
+    let base = if tmp.endsWith("/") { tmp.dropLast(1) } else { tmp }
+    let dir = "$base/dovyc-session-${os.env("USER") ?? "test"}"
     _ = fs.createDir("$dir/src/shop", parents = true)
     fs.writeText("$dir/dovy.toml", "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").orFail("write")
     fs.writeText("$dir/src/main.dovy", "import shop.total\nfun main() {\n    print(total([1, 2]))\n}\n").orFail("write")

@@ -7,6 +7,7 @@
 // database file opened again.
 
 import fs
+import os
 import sql
 import sql.{Crud, Migration, SqlValue, DbError, DbErrorKind}
 import sqlite
@@ -64,7 +65,7 @@ fun main(): Result<Unit> {
     print(r)
     print(repo.count()?)
 
-    let path = fs.join("/tmp", "dovy-sqlite-${__wallNanos()}.db")
+    let path = fs.join(os.tempDir(), "dovy-sqlite-${__wallNanos()}.db")
     let file = sqlite.Connection.open(path)?
     let fdb = sql.Database(sqlite.SqliteDriver(file))
     fdb.execute("create table kv (k text primary key, v integer)", [])?

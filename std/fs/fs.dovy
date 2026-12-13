@@ -426,6 +426,10 @@ pub fun createDir(path: String, parents: Bool = false): Result<Unit, IoError> {
     if not parents {
         return done(CREATE_DIR, path)
     }
+    // The working directory, or the root, is there.
+    if path == "" or path == "." or path == "/" {
+        return Ok(Unit)
+    }
     // The runtime makes the directories on the way, at the system's
     // separators (`\\` too on Windows).
     return match done(CREATE_DIR, path, "p") {

@@ -58,7 +58,7 @@ pub fn link(
     }
     let shown = format!("{cmd:?}");
     let mut result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
-    if let Some(signal) = crashed(&result.status)
+    if let Some(signal) = crashed(&result)
         && !crate::targets::cross()
         && !triple.contains("apple")
     {
@@ -89,16 +89,20 @@ pub fn link(
     Ok(())
 }
 
-/// The signal that ended the linker, when one did.
-#[cfg(unix)]
-fn crashed(status: &std::process::ExitStatus) -> Option<i32> {
-    use std::os::unix::process::ExitStatusExt;
-    status.signal()
-}
-
-#[cfg(not(unix))]
-fn crashed(_: &std::process::ExitStatus) -> Option<i32> {
-    None
+/// The signal that ended the linker, when one did: the program run, or
+/// the `ld` that GCC's driver ran (`collect2: fatal error: ld terminated
+/// with signal 11`, the driver itself exiting with 1).
+fn crashed(out: &std::process::Output) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(s) = out.status.signal() {
+            return Some(s);
+        }
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let (_, rest) = err.split_once("terminated with signal ")?;
+    rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 /// LLVM's `ld.lld`: on PATH, or beside the clang that builds release
@@ -253,6 +257,9 @@ fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) ->
             "msvcrt.lib",
             "ucrt.lib",
             "vcruntime.lib",
+            // `printf` and the rest of stdio as functions, for C headers
+            // read without the CRT's inline definitions.
+            "legacy_stdio_definitions.lib",
         ]);
     Ok(cmd)
 }
