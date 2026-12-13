@@ -1,0 +1,399 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The prelude's functions whose body is `intrinsic()`, written by the
+// compiler: as the `*_intrinsic` functions of crates/dovy_mir/src/lower.rs,
+// lower/unwind.rs, lower/string.rs and lower/foreign.rs.
+
+import hir.{FuncKind, FuncDef}
+import types.{Type, TypeKind, intBits}
+import mir.{BinOp, Callee, Const, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TrapKind, UnOp}
+import mir.{localPlace, runtimeSymbol, hexOf, numTy, OBJECT_HEADER}
+
+// Where a task's block keeps its fiber.
+const TASK_FIBER: Int = OBJECT_HEADER + 16
+
+// The runtime function a prelude function made of one call to it is.
+fun runtimeIntrinsic(name: String): RuntimeFn? {
+    if name == "checkCancelled" {
+        return RuntimeFn.CheckCancelled
+    }
+    if name == "armTimeout" {
+        return RuntimeFn.TimeoutArm
+    }
+    if name == "disarmTimeout" {
+        return RuntimeFn.TimeoutDisarm
+    }
+    if name == "fireTimeout" {
+        return RuntimeFn.TimeoutFire
+    }
+    if name == "isTimeout" {
+        return RuntimeFn.IsTimeout
+    }
+    if name == "nowNanos" {
+        return RuntimeFn.Now
+    }
+    if name == "__wallNanos" {
+        return RuntimeFn.WallNow
+    }
+    if name == "__cpuNanos" {
+        return RuntimeFn.CpuNow
+    }
+    if name == "lockBoth" {
+        return RuntimeFn.MonitorEnterPair
+    }
+    if name == "unlockBoth" {
+        return RuntimeFn.MonitorExitPair
+    }
+    if name == "__cMark" {
+        return RuntimeFn.CMark
+    }
+    if name == "__bufferHold" {
+        return RuntimeFn.BufferHold
+    }
+    if name == "__pinEnter" {
+        return RuntimeFn.CallbackEnter
+    }
+    if name == "__dedicatedEnter" {
+        return RuntimeFn.DedicatedEnter
+    }
+    if name == "__dedicatedLeave" {
+        return RuntimeFn.DedicatedLeave
+    }
+    if name == "__simEnter" {
+        return RuntimeFn.SimEnter
+    }
+    if name == "__simLeave" {
+        return RuntimeFn.SimLeave
+    }
+    if name == "__pinLeave" {
+        return RuntimeFn.CallbackLeave
+    }
+    if name == "__bufferRelease" {
+        return RuntimeFn.BufferRelease
+    }
+    if name == "__cRelease" {
+        return RuntimeFn.CRelease
+    }
+    if name == "__argCount" {
+        return RuntimeFn.ArgCount
+    }
+    if name == "__setExitStatus" {
+        return RuntimeFn.SetExitStatus
+    }
+    if name == "__fsStatus" {
+        return RuntimeFn.FsStatus
+    }
+    if name == "__contextGet" {
+        return RuntimeFn.ContextGet
+    }
+    if name == "__contextSwap" {
+        return RuntimeFn.ContextSwap
+    }
+    if name == "__fiberScopeGet" {
+        return RuntimeFn.FiberScopeGet
+    }
+    if name == "__fiberScopeSwap" {
+        return RuntimeFn.FiberScopeSwap
+    }
+    if name == "__cancelTask" {
+        return RuntimeFn.TaskCancel
+    }
+    if name == "__atomicLoad" {
+        return RuntimeFn.AtomicLoad
+    }
+    if name == "__atomicStore" {
+        return RuntimeFn.AtomicStore
+    }
+    if name == "__atomicSwap" {
+        return RuntimeFn.AtomicSwap
+    }
+    if name == "__atomicCas" {
+        return RuntimeFn.AtomicCas
+    }
+    if name == "__atomicAdd" {
+        return RuntimeFn.AtomicAdd
+    }
+    if name == "__wordOf" {
+        return RuntimeFn.WordOf
+    }
+    if name == "__wordRef" {
+        return RuntimeFn.WordRef
+    }
+    if name == "__wordRelease" {
+        return RuntimeFn.WordRelease
+    }
+    if name == "__wordRetire" {
+        return RuntimeFn.WordRetire
+    }
+    if name == "__epochEnter" {
+        return RuntimeFn.EpochEnter
+    }
+    if name == "__epochLeave" {
+        return RuntimeFn.EpochLeave
+    }
+    if name == "__stripe" {
+        return RuntimeFn.Stripe
+    }
+    return null
+}
+
+extend Lower {
+    // Eight bytes to store a number in as one type and read as another.
+    internal fun bitsLayoutId(): Int {
+        if bitsLayout >= 0 {
+            return bitsLayout
+        }
+        let id = program.layouts.count
+        let layout = Layout(hexOf("bits"), 8, 8, false)
+        layout.fields.add(LayoutField(hexOf("bits"), 0, DbgTy.Int(64, false)))
+        program.layouts.add(layout)
+        bitsLayout = id
+        return id
+    }
+}
+
+extend FnLower {
+    // Parameter `i`, which takes space.
+    fun paramPlace(i: Int): Place {
+        let id = locals[body.params[i]]
+        return localPlace(id, func.locals[id])
+    }
+
+    fun retPlace(): Place? {
+        let r = func.retLocal ?? return null
+        return localPlace(r, func.locals[r])
+    }
+
+    fun failUnless(ok: Operand, kind: TrapKind) {
+        let good = newBlock()
+        let bad = newBlock()
+        termTo(Terminator.Branch(ok, good, bad), bad)
+        let here = self.siteHere()
+        termTo(Terminator.Trap(kind, here), good)
+    }
+
+    fun runtimeCall(dest: Place?, f: RuntimeFn, args: List<Operand>) {
+        push(Stmt.Call(dest, Callee.Runtime(runtimeSymbol(f)), args))
+    }
+
+    // The body of the function `def`, declared `= intrinsic()`. False
+    // when it is one this file does not write.
+    internal fun intrinsic(def: FuncDef): Bool {
+        let name = def.name
+        let free = def.kind == FuncKind.Free
+        let ext = def.kind == FuncKind.Extension
+        if def.kind == FuncKind.Member {
+            return false
+        }
+        for p in body.params {
+            if locals[p] < 0 and not (free and (name == "__sameType" or name == "__as")) {
+                return false
+            }
+        }
+        if free and name == "runCaught" {
+            let ret = retPlace() ?? return false
+            let f = paramPlace(0)
+            let ptr = l.program.ptrBytes
+            let exn = exnLocal()
+            let caught = newBlock()
+            func.blocks[cur].stmts.add(Statement(Stmt.Call(null, Callee.Indirect(f.field(0, MTy.Ptr)), [Operand.Copy(f.field(ptr, MTy.Ptr))]), loc, caught))
+            assign(ret, Rvalue.Use(intOp(0, MTy.Ptr)))
+            termTo(Terminator.Return, caught)
+            assign(ret, Rvalue.Use(Operand.Copy(localPlace(exn, MTy.Ptr))))
+            term(Terminator.Return)
+            return true
+        }
+        if free and name == "raise" {
+            let f = Operand.Copy(localPlace(locals[body.params[0]], MTy.Ptr))
+            // The failure is borrowed; raising takes a reference.
+            runtimeCall(null, RuntimeFn.Retain, [f])
+            runtimeCall(null, RuntimeFn.Rethrow, [f])
+            term(Terminator.Unreachable)
+            return true
+        }
+        if free and name == "readLine" {
+            let place = retPlace() ?? return false
+            if l.niche(retTy) {
+                return false
+            }
+            let inner = l.tys.inner(retTy) ?? return false
+            let imty = l.mty(inner) ?? return false
+            let nl = l.nullableLayout(retTy)
+            runtimeCall(place.field(0, MTy.I8), RuntimeFn.ReadLine, [Operand.Addr(place.field(nl.offset, imty))])
+            term(Terminator.Return)
+            return true
+        }
+        if free and name == "__fs" {
+            let out = retPlace() ?? return false
+            runtimeCall(null, RuntimeFn.Fs, [Operand.Addr(out), Operand.Copy(paramPlace(0)), Operand.Addr(paramPlace(1)), Operand.Addr(paramPlace(2))])
+            term(Terminator.Return)
+            return true
+        }
+        if free and name == "__argAt" {
+            let out = retPlace() ?? return false
+            runtimeCall(null, RuntimeFn.ArgAt, [Operand.Addr(out), Operand.Copy(paramPlace(0))])
+            term(Terminator.Return)
+            return true
+        }
+        if free and name == "__printError" {
+            runtimeCall(null, RuntimeFn.PrintError, [Operand.Addr(paramPlace(0))])
+            term(Terminator.Return)
+            return true
+        }
+        if free {
+            let f = runtimeIntrinsic(name)
+            if f != null {
+                var args: List<Operand> = []
+                var i = 0
+                while i < body.params.count {
+                    args.add(Operand.Copy(paramPlace(i)))
+                    i += 1
+                }
+                if f == RuntimeFn.TaskCancel {
+                    // `__cancelTask(task)`: the runtime finds the fiber in
+                    // the block.
+                    args.add(intOp(TASK_FIBER, MTy.Ptr))
+                }
+                runtimeCall(retPlace(), f, args)
+                term(Terminator.Return)
+                return true
+            }
+        }
+        if def.owner == l.failure and def.owner >= 0 and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Getter) {
+            var me = -1
+            var i = 0
+            while i < body.locals.count {
+                if body.locals[i].isSelf and me < 0 {
+                    me = locals[i]
+                }
+                i += 1
+            }
+            let out = retPlace() ?? return false
+            if me < 0 {
+                return false
+            }
+            let part = intOp(if name.endsWith(".trace") then 1 else 0, MTy.I32)
+            runtimeCall(null, RuntimeFn.FailureText, [Operand.Copy(localPlace(me, MTy.Ptr)), part, Operand.Addr(out)])
+            term(Terminator.Return)
+            return true
+        }
+        if free and name == "__hex" {
+            let out = retPlace() ?? return false
+            runtimeCall(null, RuntimeFn.FmtHex, [Operand.Addr(out), Operand.Copy(localPlace(locals[body.params[0]], MTy.I64))])
+            term(Terminator.Return)
+            return true
+        }
+        if free and name == "__sameType" {
+            // Whether the two type arguments of this instance are one
+            // type, a constant of the instance.
+            let same = targs.count == 2 and targs[0] == targs[1]
+            let r = func.retLocal
+            if r != null {
+                assign(localPlace(r, MTy.I8), Rvalue.Use(intOp(if same then 1 else 0, MTy.I8)))
+            }
+            term(Terminator.Return)
+            return true
+        }
+        if free and name == "__as" {
+            // `x` as a `B`, which it is when `__sameType<A, B>()` holds;
+            // only ever reached on that path.
+            let p = body.params[0]
+            let r = func.retLocal
+            if locals[p] >= 0 and r != null {
+                let v = take(at(localPlace(locals[p], func.locals[locals[p]])), localTys[p])
+                store(localPlace(r, func.locals[r]), v)
+            }
+            term(Terminator.Return)
+            return true
+        }
+        if (free or ext) and (name == "String.__byte" or name == "String.__slice" or name == "String.__find" or name == "String.__count" or name == "String.__asciiState" or name == "String.__asciiCased" or name == "__string" or name == "__parseFloat") {
+            return textIntrinsic(name)
+        }
+        if ext and name.endsWith(".sqrt") {
+            let p = body.params[0]
+            let num = l.num(localTys[p])
+            let x = Operand.Copy(localPlace(locals[p], numTy(num)))
+            let r = compute(numTy(num), Rvalue.Un(UnOp.Sqrt, num, x, l.noSite()))
+            let ret = func.retLocal
+            if ret != null {
+                assign(localPlace(ret, numTy(num)), Rvalue.Use(r))
+            }
+            term(Terminator.Return)
+            return true
+        }
+        if free and (name == "__f64Bits" or name == "__f64FromBits" or name == "__f32Bits" or name == "__f32FromBits") {
+            // Stored through eight bytes of the stack in one type and
+            // read in the other, zeroed first so an `f32`'s bits read as
+            // a non-negative `Int` (every target is little-endian).
+            let from = if name == "__f64Bits" then MTy.F64 else if name == "__f32Bits" then MTy.F32 else MTy.I64
+            let to = if name == "__f64FromBits" then MTy.F64 else if name == "__f32FromBits" then MTy.F32 else MTy.I64
+            let t = temp(MTy.Agg(l.bitsLayoutId()))
+            assign(t.field(0, MTy.I64), Rvalue.Use(intOp(0, MTy.I64)))
+            assign(t.field(0, from), Rvalue.Use(Operand.Copy(localPlace(locals[body.params[0]], from))))
+            let r = compute(to, Rvalue.Use(Operand.Copy(t.field(0, to))))
+            let ret = func.retLocal
+            if ret != null {
+                assign(localPlace(ret, to), Rvalue.Use(r))
+            }
+            term(Terminator.Return)
+            return true
+        }
+        return false
+    }
+
+    // `String.__byte`, `String.__slice`, `String.__find`, `__string` and
+    // `__parseFloat`.
+    fun textIntrinsic(name: String): Bool {
+        let s = l.noSite()
+        let signed = Num.Int(64, true)
+        let unsigned = Num.Int(64, false)
+        let byte = Num.Int(8, false)
+        let ret = retPlace() ?? return false
+        let pb = l.program.ptrBytes
+        if name == "String.__byte" {
+            // Byte `i`, as an `Int`; fails outside the string.
+            let str = paramPlace(0)
+            let index = Operand.Copy(paramPlace(1))
+            let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, unsigned, index, Operand.Copy(str.field(pb, MTy.I64)), s))
+            failUnless(ok, TrapKind.IndexOutOfRange)
+            let addr = compute(MTy.Ptr, Rvalue.Offset(Operand.Copy(str.field(0, MTy.Ptr)), index, 1))
+            let local = self.ptrLocal(addr)
+            let v = compute(MTy.I64, Rvalue.Cast(byte, signed, Operand.Copy(Place(true, local, 0, MTy.I8)), s))
+            assign(ret, Rvalue.Use(v))
+        } else if name == "String.__slice" {
+            // Bytes `start..end`; fails unless `0 <= start <= end <=
+            // byteCount`. The callers keep both on character boundaries.
+            let str = paramPlace(0)
+            let start = Operand.Copy(paramPlace(1))
+            let end = Operand.Copy(paramPlace(2))
+            let len = Operand.Copy(str.field(pb, MTy.I64))
+            let a = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, start, intOp(0, MTy.I64), s))
+            let b = compute(MTy.I8, Rvalue.Bin(BinOp.Le, signed, start, end, s))
+            let c = compute(MTy.I8, Rvalue.Bin(BinOp.Le, signed, end, len, s))
+            let ab = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, a, b, s))
+            let ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ab, c, s))
+            failUnless(ok, TrapKind.IndexOutOfRange)
+            runtimeCall(null, RuntimeFn.StrSlice, [Operand.Addr(ret), Operand.Addr(str), start, end])
+        } else if name == "String.__find" {
+            runtimeCall(ret, RuntimeFn.StrFind, [Operand.Addr(paramPlace(0)), Operand.Addr(paramPlace(1)), Operand.Copy(paramPlace(2))])
+        } else if name == "String.__count" {
+            runtimeCall(ret, RuntimeFn.StrCuts, [Operand.Addr(paramPlace(0)), Operand.Addr(paramPlace(1))])
+        } else if name == "String.__asciiState" {
+            runtimeCall(ret, RuntimeFn.StrAsciiState, [Operand.Addr(paramPlace(0)), Operand.Copy(paramPlace(1))])
+        } else if name == "String.__asciiCased" {
+            runtimeCall(null, RuntimeFn.StrAsciiCase, [Operand.Addr(ret), Operand.Addr(paramPlace(0)), Operand.Copy(paramPlace(1))])
+        } else if name == "__parseFloat" {
+            runtimeCall(ret, RuntimeFn.StrToFloat, [Operand.Addr(paramPlace(0))])
+        } else {
+            // `__string(bytes)`: a string of the bytes of a `List<u8>`.
+            let list = Operand.Copy(paramPlace(0))
+            let n = self.listLen(list)
+            let elem = l.listElem(localTys[body.params[0]]) ?? return false
+            let first = self.elemPlace(list, intOp(0, MTy.I64), elem) ?? return false
+            runtimeCall(null, RuntimeFn.StrFromBytes, [Operand.Addr(ret), Operand.Addr(first), n])
+        }
+        term(Terminator.Return)
+        return true
+    }
+}
