@@ -274,6 +274,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var handlers: Map<String, Int> = [:]
     pub var inHandler: Bool = false
     pub var forcedUnwind: Int = -1
+    // The `use` bindings: per local, the expression that closes it.
+    pub var uses: Map<Int, Int> = [:]
     pub var listCounts: Map<Int, Operand> = [:]
     pub var wrap: Bool = false
     pub var counters: Map<Int, Bool> = [:]
@@ -622,7 +624,41 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
     }
 
+    // Call `close()` on a `use` binding. A failure of it is reported, or,
+    // in a handler, attached to the failure being unwound; then the
+    // cleanup goes on.
+    fun closeUse(close: Int) {
+        let exn = self.exnLocal()
+        let exnPlace = localPlace(exn, MTy.Ptr)
+        var saved = -1
+        if inHandler {
+            saved = newLocal(MTy.Ptr)
+            assign(localPlace(saved, MTy.Ptr), Rvalue.Use(Operand.Copy(exnPlace)))
+        }
+        let report = newBlock()
+        let after = newBlock()
+        let outer = forcedUnwind
+        forcedUnwind = report
+        let was = inHandler
+        inHandler = true
+        expr(close)
+        inHandler = was
+        forcedUnwind = outer
+        termTo(Terminator.Goto(after), report)
+        if saved >= 0 {
+            push(Stmt.Call(null, rt(RuntimeFn.Suppress), [Operand.Copy(localPlace(saved, MTy.Ptr)), Operand.Copy(exnPlace)]))
+            assign(exnPlace, Rvalue.Use(Operand.Copy(localPlace(saved, MTy.Ptr))))
+        } else {
+            push(Stmt.Call(null, rt(RuntimeFn.CloseFailed), [Operand.Copy(exnPlace)]))
+        }
+        termTo(Terminator.Goto(after), after)
+    }
+
     fun releaseVar(local: Int, t: Type) {
+        let close = uses[local]
+        if close != null {
+            closeUse(close)
+        }
         let p = localPlace(local, func.locals[local])
         if inHandler and l.isTask(t) {
             // A failing scope cancels its tasks before waiting for them
@@ -2054,7 +2090,15 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return
         }
         if s.kind == S_USE {
-            unported("`use`")
+            let v = expr(s.b)
+            let local = locals[s.a]
+            if local < 0 {
+                return
+            }
+            let lty = localTys[s.a]
+            store(localPlace(local, func.locals[local]), take(v, lty))
+            uses[local] = s.c
+            addVar(local, lty)
             return
         }
         if s.kind == S_EXPR and body.exprs[s.a].kind == E_ASYNC {
