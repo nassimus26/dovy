@@ -676,6 +676,16 @@ pub class Collected(c: Collector) {
         return ty
     }
 
+    // `Simd<T, auto>` with the type arguments `given`: `T` and as many
+    // lanes as the target's widest vector holds; empty when not so.
+    pub fun autoLanes(file: Int, tree: Tree, id: Int, given: List<Int>, scope: List<Int>, selfAdt: Int): List<Type> {
+        let outer = c.scope
+        c.scope = scope
+        let out = c.autoLanes(file, tree, id, given, selfAdt)
+        c.scope = outer
+        return out
+    }
+
     // The type arguments written on `node`: `<A, B>`.
     // A trait named with its type arguments, or null (reported).
     pub fun traitRefAt(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? = c.traitRef(file, tree, node, selfAdt)

@@ -1530,9 +1530,31 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if t.kind == TypeKind.Error or t == NEVER {
             return exprStmt(init)
         }
-        if isDyn(t) and not ck.cx.isPrelude(file) {
-            notPorted("`use` on a `dyn`")
-            return null
+        // `use x = d` on a `dyn`: a scope closes it, entered and exited
+        // the way its language does (Python's `with`, chapter 15.3), and
+        // `x` is what entering gave.
+        if self.isDynValue(init) {
+            let ie = body.exprs[init]
+            let scope = self.preludeCall("__dynUse", [init], ie.start, ie.end)
+            if scope >= 0 {
+                let scopeTy = ty(scope)
+                if scopes.inLast(name) {
+                    error(nameAt, "`$name` is already declared in this block")
+                }
+                let hidden = addLocal("<use>", scopeTy, false, false)
+                alloc(E_LOCAL, scopeTy, nameAt, nameEnd).a = hidden
+                let recv = body.exprs.count - 1
+                let entered = memberOf(recv, "entered", nameAt, nameAt, nameEnd)
+                let local = addLocal(name, t, false, false)
+                pending.add(Stmt(S_LET, local, entered, -1))
+                alloc(E_LOCAL, scopeTy, nameAt, nameEnd).a = hidden
+                let recv2 = body.exprs.count - 1
+                let c = alloc(E_CALL, UNIT, nameAt, nameEnd)
+                c.a = program.traits[closeable].members[0].func
+                c.b = recv2
+                c.tys = [scopeTy]
+                return Stmt(S_USE, hidden, scope, body.exprs.count - 1)
+            }
         }
         if self.traitArgs(t, closeable) == null {
             error(body.exprs[init].start, "`${show(t)}` is not `Closeable`")
@@ -2940,10 +2962,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if rhsFirst {
             let r = expr(rhs, hint)
             let rt = ty(r)
-            if types.adtOf(rt) >= 0 and program.adts[types.adtOf(rt)].name == "Simd" {
-                notPorted("a literal beside a `Simd`")
+            // `2.0 * lanes`: the literal takes the lane type (27.5).
+            var lane = rt
+            let ra = types.adtOf(rt)
+            if ra >= 0 and ra == preludeAdt("Simd") and types.argsOf(rt).count > 0 {
+                lane = types.argsOf(rt)[0]
             }
-            let l = expr(lhs, hintOf(rt))
+            let l = expr(lhs, hintOf(lane))
             return [l, r]
         }
         let l = expr(lhs, hint)
@@ -4832,12 +4857,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun genericStaticCall(adt: Int, base: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
         let adtName = program.adts[adt].name
         let given = ck.cx.typeArgNodes(tree, base)
-        if adt == preludeAdt("Simd") and given.count == 2 and tree.kinds[given[1]] == Kind.PATH_TYPE and tree.textOf(given[1]).trim() == "auto" {
-            return notPorted("`Simd<T, auto>`")
-        }
-        var targs: List<Type> = []
-        for t in given {
-            targs.add(self.resolveTargBound(t))
+        var targs = ck.cx.autoLanes(file, tree, adt, given, scope, selfAdt)
+        if targs.count == 0 {
+            for t in given {
+                targs.add(self.resolveTargBound(t))
+            }
         }
         let generics = program.adts[adt].generics
         let wanted = generics.count
