@@ -113,6 +113,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var boxedFuncs: Map<String, Int> = [:]
     internal var vtables: Map<String, Int> = [:]
     internal var typeIds: Map<String, Int> = [:]
+    internal var taskEntries: Map<String, Int> = [:]
     internal var queue: List<Work> = []
     internal var nextWork: Int = 0
     internal var dynLayoutId: Int = -1

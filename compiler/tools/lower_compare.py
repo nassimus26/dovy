@@ -51,6 +51,9 @@ class Prog:
             elif w[0] == 'fn':
                 w = w[:2] + [' '.join(w[2:len(w) - 11])] + w[len(w) - 11:]
                 sym = re.sub(r'\d+((?:drop|trace|retain|close|eq|hash)\$\$)\d+(\$\$)', r'\1\2', dec(w[2]))
+                # The function a task's fiber starts in is numbered: named by its task type.
+                if re.search(r'\d+task\$\$\d+$', sym):
+                    sym = re.sub(r'\d+task\$\$\d+$', 'task$$', sym) + dec(w[1])
                 w[2] = sym
                 line = ' '.join(w)
                 cur = [line]
