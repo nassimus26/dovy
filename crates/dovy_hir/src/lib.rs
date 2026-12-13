@@ -1812,13 +1812,14 @@ pub fn evaluated(files: &[Parse]) -> String {
     let pkgs = vec![""; all.len()];
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let mut cx = collect::collect_with(&all, &layout, TyTable::default());
+    let collected = cx.diags.len();
     check::check_bodies(&mut cx);
     let mut found = Vec::new();
     if cx.diags.is_empty() {
         comptime::evaluate_consts(&mut cx, &mut found);
     }
-    let mut errors: Vec<(usize, String)> = cx
-        .diags
+    // As `bodies`: the first pass is compared on its own.
+    let mut errors: Vec<(usize, String)> = cx.diags[collected..]
         .iter()
         .chain(found.iter())
         .filter(|d| d.file == 0)

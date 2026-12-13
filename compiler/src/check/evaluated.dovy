@@ -1,0 +1,423 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What compile-time evaluation runs and writes back (chapter 13.4), as
+// `evaluate_consts` of comptime.rs: every constant and annotation
+// argument, every `comptime { ... }` block, and the literals the prelude
+// checks by running its own code (regular expressions, time zones and
+// date patterns). `dovyc evaluated PRELUDE_DIR FILE` prints the bodies
+// after it, as `dovy evaluated` does.
+
+import syntax.Tree
+import types.{Type, STR}
+import hir.{Program, FuncDef, FuncKind, Collected, collected, SOURCE_CONST, ITEM_ADT}
+
+// The dump of the bodies of the first of `files` once evaluated, the
+// prelude being the last.
+pub fun evaluated(files: List<Tree>): String {
+    let cx = collected(files)
+    let collectedProblems = cx.program.problems.count
+    let ck = Checker(cx)
+    ck.start()
+    let declared = cx.program.funcs.count
+    var f = 0
+    while f < declared {
+        if cx.source(f).kind != 0 {
+            ck.ensure(f)
+        }
+        f += 1
+    }
+    var found: List<BodyError> = []
+    if cx.program.problems.count == 0 and ck.errors.count == 0 {
+        found = evaluateConsts(ck)
+    }
+    let dumper = Dumper(cx.program, ck.names)
+    var out = StringBuilder()
+    f = 0
+    while f < cx.program.funcs.count {
+        let src = cx.source(f)
+        let def = cx.program.funcs[f]
+        let why = ck.unported[f]
+        if src.file == 0 and why != null {
+            out.append("fun ${if isExpansionName(def.name) then "x" else "$f"} ${def.name}: unported ($why)\n")
+        } else if src.file == 0 {
+            let body = ck.bodies[f]
+            if body != null {
+                dumper.body(f, def.name, def.ret, body, out)
+            }
+        }
+        f += 1
+    }
+    var keyed: List<String> = []
+    var i = collectedProblems
+    while i < cx.program.problems.count {
+        let p = cx.program.problems[i]
+        if p.file == 0 {
+            keyed.add(errorKey(p.start, p.message))
+        }
+        i += 1
+    }
+    for e in ck.errors {
+        if e.file == 0 {
+            keyed.add(errorKey(e.start, e.message))
+        }
+    }
+    for e in found {
+        if e.file == 0 {
+            keyed.add(errorKey(e.start, e.message))
+        }
+    }
+    var last = ""
+    for k in keyed.sorted() {
+        if k != last {
+            let at = k.split(" ")[0].toInt() ?? 0
+            out.append("error $at: ${k.drop(11)}\n")
+            last = k
+        }
+    }
+    return out.build()
+}
+
+// Compute every constant (chapter 13.4) and replace its initializer with
+// the value; the same for each `comptime` block. A constant that fails,
+// or holds something that is not data, is an error at its declaration.
+pub fun evaluateConsts(ck: Checker): List<BodyError> {
+    let cx = ck.cx
+    let program = cx.program
+    var consts: List<Int> = []
+    var isConst: Map<Int, Bool> = [:]
+    var f = 0
+    while f < program.funcs.count {
+        if cx.source(f).kind == SOURCE_CONST and ck.bodies[f] != null {
+            consts.add(f)
+            isConst[f] = true
+        }
+        f += 1
+    }
+    // The arguments of annotations, given or default.
+    for u in program.annotations {
+        for a in u.args {
+            if a >= 0 and isConst[a] == null and ck.bodies[a] != null {
+                consts.add(a)
+                isConst[a] = true
+            }
+        }
+    }
+    var blocks: List<Int> = []
+    var blockOwners: List<Int> = []
+    f = 0
+    while f < program.funcs.count {
+        if cx.source(f).kind != SOURCE_CONST {
+            let body = ck.bodies[f]
+            if body != null {
+                for e in body.comptime {
+                    blockOwners.add(f)
+                    blocks.add(e)
+                }
+            }
+        }
+        f += 1
+    }
+    let it = Interp(ck)
+    let regexes = regexLiterals(it)
+    let times = timeLiterals(it)
+    var diags: List<BodyError> = []
+    if consts.count == 0 and blocks.count == 0 and regexes.count == 0 and times.count == 0 {
+        return diags
+    }
+    for d in checkRegexes(it, regexes) {
+        diags.add(d)
+    }
+    for d in checkTimeLiterals(it, times) {
+        diags.add(d)
+    }
+    it.isConst = isConst
+    var values: List<CV> = []
+    var fails: List<Failure?> = []
+    for c in consts {
+        let why = it.evalConst(c)
+        fails.add(why)
+        values.add(if why == null then it.returned else unitV())
+    }
+    // Blocks nested in other blocks come first, so an outer block is
+    // computed after its inner ones.
+    var blockValues: List<CV> = []
+    var blockFails: List<Failure?> = []
+    var b = 0
+    while b < blocks.count {
+        let why = it.evalIn(blockOwners[b], blocks[b])
+        blockFails.add(why)
+        blockValues.add(if why == null then it.returned else unitV())
+        b += 1
+    }
+    b = 0
+    while b < blocks.count {
+        let owner = blockOwners[b]
+        let e = blocks[b]
+        let body = ck.bodies[owner] ?? Body()
+        let why = blockFails[b]
+        let at = body.exprs[e]
+        if why != null {
+            let w = why
+            if w.message != "" {
+                diags.add(BodyError(w.at.file, w.at.start, "the `comptime` block in `${program.funcs[owner].name}` failed: ${w.message}"))
+            }
+            b += 1
+            continue
+        }
+        let exprsBefore = body.exprs.count
+        let localsBefore = body.locals.count
+        let m = Materialize(it, body, at.start, at.end)
+        let root = m.expr(blockValues[b], at.ty)
+        if root < 0 {
+            while body.exprs.count > exprsBefore {
+                body.exprs.removeLast()
+            }
+            while body.locals.count > localsBefore {
+                body.locals.removeLast()
+            }
+            diags.add(BodyError(it.fileOf(owner), at.start, "the value of a `comptime` block must be data, but ${m.why}"))
+        } else {
+            takeKind(at, body.exprs[root])
+        }
+        b += 1
+    }
+    var i = 0
+    while i < consts.count {
+        let c = consts[i]
+        let def = program.funcs[c]
+        let span = it.spanOf(c)
+        let shown = shownConst(def.name)
+        let why = fails[i]
+        if why != null {
+            let w = why
+            if w.message != "" {
+                let message = if w.at == span then "$shown cannot be computed at compile time: ${w.message}" else "computing $shown at compile time stopped here: ${w.message}"
+                diags.add(BodyError(w.at.file, w.at.start, message))
+            }
+        } else {
+            let body = Body()
+            let m = Materialize(it, body, span.start, span.end)
+            let root = m.expr(values[i], def.ret)
+            if root < 0 {
+                diags.add(BodyError(span.file, span.start, "$shown cannot be a constant: ${m.why}"))
+            } else {
+                body.root = root
+                ck.bodies[c] = body
+            }
+        }
+        i += 1
+    }
+    return diags
+}
+
+// A constant as messages name it: `@Ann.param$k` is an argument of an
+// annotation.
+fun shownConst(name: String): String {
+    if name.startsWith("@") {
+        let plain = name.drop(1).split("\$")[0]
+        let dot = plain.__find(".", 0)
+        if dot >= 0 {
+            return "the argument `${plain.__slice(dot + 1, plain.byteCount)}` of `@${plain.__slice(0, dot)}`"
+        }
+    }
+    return "`$name`"
+}
+
+// The expression `to` becomes what `from` is, keeping its type and place.
+fun takeKind(to: Expr, from: Expr) {
+    to.kind = from.kind
+    to.a = from.a
+    to.b = from.b
+    to.c = from.c
+    to.d = from.d
+    to.items = from.items
+    to.places = from.places
+    to.more = from.more
+    to.tys = from.tys
+    to.target = from.target
+    to.flag = from.flag
+    to.lit = from.lit
+    to.stmts = from.stmts
+    to.texts = from.texts
+    to.arms = from.arms
+}
+
+// A literal checked by running a function of the prelude or of `time`.
+value LiteralSite(check: Int, at: Span, args: List<String>)
+
+// `Regex(pattern)` with a literal pattern, outside the prelude (chapter
+// 17.4).
+fun regexLiterals(it: Interp): List<LiteralSite> {
+    var out: List<LiteralSite> = []
+    let cx = it.cx
+    let program = it.program
+    let regex = it.preludeAdtNamed("Regex")
+    if regex < 0 {
+        return out
+    }
+    let ctor = program.adts[regex].ctor
+    var problem = -1
+    var f = 0
+    while f < program.funcs.count {
+        if program.funcs[f].name == "Regex.problem" and cx.isPrelude(it.fileOf(f)) {
+            problem = f
+            break
+        }
+        f += 1
+    }
+    if problem < 0 {
+        return out
+    }
+    f = 0
+    while f < program.funcs.count {
+        let file = it.fileOf(f)
+        let body = it.ck.bodies[f]
+        if body == null or cx.isPrelude(file) {
+            f += 1
+            continue
+        }
+        let b = body
+        for x in b.exprs {
+            if x.kind != E_CALL or x.a != ctor {
+                continue
+            }
+            var i = 0
+            while i < x.items.count {
+                if x.places[i] == 0 {
+                    let arg = b.exprs[x.items[i]]
+                    if arg.kind == E_LIT and arg.lit.kind == L_STR {
+                        out.add(LiteralSite(problem, Span(file, arg.start, arg.end), [arg.lit.text]))
+                    }
+                    break
+                }
+                i += 1
+            }
+        }
+        f += 1
+    }
+    return out
+}
+
+// Each literal pattern checked by running the prelude's `Regex.problem`.
+fun checkRegexes(it: Interp, sites: List<LiteralSite>): List<BodyError> {
+    var out: List<BodyError> = []
+    for s in sites {
+        let failed = it.evalCall(s.check, [vStr(s.args[0])])
+        var why = ""
+        if failed != null {
+            why = "the compiler could not check it: ${failed.message}"
+        } else if it.returned.kind == V_STR {
+            why = it.returned.text
+        } else {
+            continue
+        }
+        out.add(BodyError(s.at.file, s.at.start, "this is not a valid regular expression: $why"))
+    }
+    return out
+}
+
+// The literals the `time` package checks at compile time (chapter 17.6):
+// zone names, in `TimeZone("Europe/Paris")` and every parameter named
+// `zoneId`, and patterns, in every parameter named `pattern` of a method
+// of `Date`, `Time`, `DateTime` or `ZonedDateTime`.
+fun timeLiterals(it: Interp): List<LiteralSite> {
+    var out: List<LiteralSite> = []
+    let cx = it.cx
+    let program = it.program
+    var zoneProblem = -1
+    var patternProblem = -1
+    var f = 0
+    while f < program.funcs.count {
+        if inTime(it, f) {
+            let name = program.funcs[f].name
+            if name == "TimeZone.problem" and zoneProblem < 0 {
+                zoneProblem = f
+            }
+            if name == "patternProblem" and patternProblem < 0 {
+                patternProblem = f
+            }
+        }
+        f += 1
+    }
+    if zoneProblem < 0 or patternProblem < 0 {
+        return out
+    }
+    var ctor = -1
+    var a = 0
+    while a < program.adts.count {
+        if program.adts[a].name == "TimeZone" and cx.pkgName(cx.adtPkg(a)) == "std.time" {
+            ctor = program.adts[a].ctor
+            break
+        }
+        a += 1
+    }
+    f = 0
+    while f < program.funcs.count {
+        let file = it.fileOf(f)
+        let body = it.ck.bodies[f]
+        if body == null or cx.isPrelude(file) or cx.inStd(file) {
+            f += 1
+            continue
+        }
+        let b = body
+        for x in b.exprs {
+            if x.kind != E_CALL {
+                continue
+            }
+            let callee = program.funcs[x.a]
+            let isCtor = x.a == ctor and ctor >= 0
+            if not isCtor and not inTime(it, x.a) {
+                continue
+            }
+            let owner = callee.name.split(".")[0]
+            var i = 0
+            while i < x.items.count {
+                let arg = b.exprs[x.items[i]]
+                let p = x.places[i]
+                if arg.kind == E_LIT and arg.lit.kind == L_STR {
+                    let param = if p < callee.params.count then callee.params[p].name else ""
+                    let at = Span(file, arg.start, arg.end)
+                    if (isCtor and p == 0) or param == "zoneId" {
+                        out.add(LiteralSite(zoneProblem, at, [arg.lit.text]))
+                    } else if param == "pattern" and (owner == "Date" or owner == "Time" or owner == "DateTime" or owner == "ZonedDateTime") and arg.lit.text != "" {
+                        out.add(LiteralSite(patternProblem, at, [arg.lit.text, owner]))
+                    }
+                }
+                i += 1
+            }
+        }
+        f += 1
+    }
+    return out
+}
+
+fun inTime(it: Interp, f: Int): Bool {
+    let file = it.fileOf(f)
+    return file >= 0 and it.cx.pkgName(it.cx.pkgOf(file)) == "std.time"
+}
+
+// Each literal checked by running its function, which gives why it is
+// not valid or null.
+fun checkTimeLiterals(it: Interp, sites: List<LiteralSite>): List<BodyError> {
+    var out: List<BodyError> = []
+    for s in sites {
+        let zone = it.program.funcs[s.check].name == "TimeZone.problem"
+        var args: List<CV> = []
+        for a in s.args {
+            args.add(vStr(a))
+        }
+        let failed = it.evalCall(s.check, args)
+        var why = ""
+        if failed != null {
+            why = "the compiler could not check it: ${failed.message}"
+        } else if it.returned.kind == V_STR {
+            why = it.returned.text
+        } else {
+            continue
+        }
+        let message = if zone then "this is not a time zone: $why" else "this is not a valid pattern: $why"
+        out.add(BodyError(s.at.file, s.at.start, message))
+    }
+    return out
+}
