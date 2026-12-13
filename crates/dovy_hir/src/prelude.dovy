@@ -247,7 +247,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     pub fun lanes<N: Int>(like: Simd<T, N>): Lanes<T, N> = Lanes(self)
 
     /// Inserts `element` at `index`, moving the later elements up: O(n).
-    pub mut fun insert(index: Int, element: T) {
+    pub override mut fun insert(index: Int, element: T) {
         require(index >= 0 and index <= count, "index $index is out of range for a list of $count")
         add(element)
         var i = count - 1
@@ -259,7 +259,7 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     }
 
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
-    pub mut fun removeAt(index: Int): T {
+    pub override mut fun removeAt(index: Int): T {
         let removed = get(index)
         var i = index
         while i < count - 1 {
@@ -1388,6 +1388,32 @@ pub trait Growable<T> : MutableIndexed<T>, MutableCollection<T> {
 
     /// Removes and returns the last element, or `null` when empty.
     mut fun removeLast(): T?
+
+    /// Inserts `element` at `index`, from 0 to `count`, moving the later
+    /// elements up: O(n) unless the collection says less.
+    mut fun insert(index: Int, element: T) {
+        require(index >= 0 and index <= count, "index $index is out of range for an insertion among $count elements")
+        add(element)
+        var i = count - 1
+        while i > index {
+            set(i, get(i - 1))
+            i -= 1
+        }
+        set(index, element)
+    }
+
+    /// Removes and returns the element at `index`, moving the later
+    /// elements down: O(n) unless the collection says less.
+    mut fun removeAt(index: Int): T {
+        let removed = get(index)
+        var i = index
+        while i < count - 1 {
+            set(i, get(i + 1))
+            i += 1
+        }
+        _ = removeLast()
+        return removed
+    }
 }
 
 /// Elements without duplicates, by `==`: a set.

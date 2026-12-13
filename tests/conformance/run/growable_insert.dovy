@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Insertion and removal by index are members of `Growable` (28.2), so
+// generic code can do either on any list-like collection. A collection
+// that has no faster way moves the later elements one place.
+
+import collections.{Deque, SmallList, PersistentList}
+import sync.{CopyOnWriteList}
+
+fun middle<C: Growable<Int>>(xs: inout C) {
+    xs.insert(1, 99)
+    let gone = xs.removeAt(0)
+    print("removed $gone, now ${xs.count}: ${xs[0]} ${xs[1]}")
+}
+
+fun main() {
+    var a = [1, 2, 3]
+    middle(&a)
+    print(a)
+    var d = Deque.of([1, 2, 3])
+    d.addFirst(0)
+    middle(&d)
+    d.insert(d.count, 7)
+    print("${d[0]} ${d[1]} ${d[2]} ${d[3]} ${d[4]}")
+    var p = PersistentList.of([1, 2, 3])
+    middle(&p)
+    print(p.toList())
+    var s = SmallList<Int, 4>()
+    s.add(1)
+    s.add(2)
+    middle(&s)
+    var c = CopyOnWriteList.of([1, 2, 3])
+    c.insert(3, 4)
+    print(c.snapshot())
+    print(catchFailure({
+        var b = [1, 2]
+        b.insert(9, 1)
+    }) is Err)
+    print(catchFailure({
+        var e = Deque.of([1, 2])
+        e.insert(-1, 1)
+    }) is Err)
+    print(catchFailure({
+        var e = Deque.of([1, 2])
+        _ = e.removeAt(2)
+    }) is Err)
+}

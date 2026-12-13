@@ -1,0 +1,11 @@
+removed 1, now 3: 99 2
+[99, 2, 3]
+removed 0, now 4: 99 1
+99 1 2 3 7
+removed 1, now 3: 99 2
+[99, 2, 3]
+removed 1, now 2: 99 2
+[1, 2, 3, 4]
+true
+true
+true

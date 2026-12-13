@@ -82,8 +82,16 @@ pub shared class CopyOnWriteList<T>() : Closeable, Growable<T>, Buildable<T> {
         return removed
     }
 
+    /// Inserts `element` at `index`, moving the later elements up, as one change.
+    pub override fun insert(index: Int, element: T) {
+        turns += 1
+        var copy = list()
+        copy.insert(index, element)
+        publish(copy)
+    }
+
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
-    pub fun removeAt(index: Int): T {
+    pub override fun removeAt(index: Int): T {
         turns += 1
         var copy = list()
         let removed = copy.removeAt(index)
