@@ -314,6 +314,46 @@ fn a_task_left_in_a_loop_body_is_warned_about() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n1\n2\n1\n2\n");
 }
 
+/// A release build in parts whose objects go to the linker one by one,
+/// as on Windows, where objects cannot be combined into one (21.8): the
+/// program is the same, and a whole build after it forgets the list.
+#[test]
+fn a_release_build_in_parts_links_its_objects_one_by_one() {
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let program = "fun square(x: Int): Int = x * x\n\nfun total(xs: List<Int>): Int {\n    var sum = 0\n    \
+                   for x in xs {\n        sum += square(x)\n    }\n    return sum\n}\n\n\
+                   fun main() {\n    let words = \"a b c\".split(\" \")\n    print(total([1, 2, 3]) + words.count)\n}\n";
+    write_tree(root, &[("parts.dovy", program)]);
+    let name = if cfg!(windows) { "parts.exe" } else { "parts" };
+    let build = |parts: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        c.current_dir(root).args(["build", "--release", "parts.dovy", "-o", name]);
+        if parts {
+            c.env("DOVY_LINK_PARTS", "1").env("DOVY_UNIT_MIN", "2").env("DOVY_UNITS", "3");
+        } else {
+            c.env("DOVY_UNITS", "1");
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        let run = Command::new(root.join(name)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "17\n", "{}", stderr(&run));
+    };
+    let listed = || {
+        std::fs::read_dir(root.join(".dovy-build").join("release"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().extension().is_some_and(|x| x == "parts"))
+    };
+    build(true);
+    assert!(listed(), "the parts were combined, not listed");
+    build(false);
+    assert!(!listed(), "a whole build kept the list of an earlier one");
+}
+
 fn dovy_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dovy"))
         .args(args)
