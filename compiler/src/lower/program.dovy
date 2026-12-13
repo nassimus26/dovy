@@ -528,7 +528,7 @@ extend FnLower {
         }
     }
 
-    fun plainLocal(x: Int): Bool {
+    internal fun plainLocal(x: Int): Bool {
         let d = body.locals[x]
         return not d.boxed and not d.isInout and not d.isSelf and not cells[x]
     }

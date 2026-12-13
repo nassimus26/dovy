@@ -1820,17 +1820,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     fun whileLoop(x: Expr): Val {
-        // `while j < end { ..; j += 1 }` on an integer variable is
-        // lowered another way by the compiler written in Rust when its
-        // integers stay small or its accesses are proven in range
-        // (lower/small.rs, lower/affine.rs): left to it until ported.
-        let cx = body.exprs[x.a]
-        let b = body.exprs[x.b]
-        if cx.kind == E_BINARY and cx.c == B_LT and body.exprs[cx.a].kind == E_LOCAL and ty(cx.a) == INT and b.kind == E_BLOCK and b.a < 0 and b.stmts.count > 0 {
-            let last = b.stmts[b.stmts.count - 1]
-            if last.kind == S_COMPOUND and last.c == B_ADD and body.exprs[last.a].kind == E_LOCAL and body.exprs[last.a].a == body.exprs[cx.a].a {
-                return unported("a counting `while`")
-            }
+        // Some counting loops are written another way by the compiler
+        // written in Rust (lower/small.rs, lower/affine.rs): left to it
+        // until ported.
+        if self.countingWhile(x.a, x.b) {
+            return unported("a counting `while`")
         }
         let restore = self.beginInPlace([x.a, x.b], [])
         let head = newBlock()

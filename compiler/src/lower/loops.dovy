@@ -12,10 +12,10 @@
 
 import check.{Body, Expr}
 import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
-import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND}
+import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, B_LT, L_INT}
 import hir.{FuncKind, FuncDef}
 import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_POW, B_BIT_AND, B_BIT_OR, B_BIT_XOR, B_SHL, B_SHR}
-import types.{Type, TypeKind, INT, STR}
+import types.{Type, TypeKind, INT, STR, intBits, intSigned}
 import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator, UnOp}
 import mir.{localPlace, numTy}
 
@@ -136,6 +136,12 @@ extend FnLower {
         if not plainBody(loopBody0, &calls) {
             return false
         }
+        return accesses(calls)
+    }
+
+    // Whether one of these calls of the function may be an access that a
+    // test before a loop proves in range.
+    fun accesses(calls: List<Int>): Bool {
         for c in calls {
             if listAccess(body, c) {
                 return true
@@ -278,5 +284,91 @@ extend FnLower {
         }
         let b = expr(args[0])
         return binary(s, code, selfTy, a, b)
+    }
+}
+
+extend FnLower {
+    // Whether `while cond { body }` may be a loop the compiler written
+    // in Rust writes another way: one whose integers stay small
+    // (lower/small.rs) or whose indices a test before it proves in range
+    // (`counted_while` of lower/affine.rs). Exact when it says no; a yes
+    // may be a loop they leave as written.
+    internal fun countingWhile(cond: Int, loopBody0: Int): Bool {
+        if wrap {
+            return false
+        }
+        let cx = body.exprs[cond]
+        if cx.kind != E_BINARY or cx.c != B_LT or body.exprs[cx.a].kind != E_LOCAL {
+            return false
+        }
+        let j = body.exprs[cx.a].a
+        let jt = ty(cx.a)
+        if jt.kind != TypeKind.Int or intBits(jt.id) != 64 or not intSigned(jt.id) or not plainLocal(j) {
+            return false
+        }
+        let b = body.exprs[loopBody0]
+        if b.kind != E_BLOCK or b.a >= 0 or b.stmts.isEmpty {
+            return false
+        }
+        // `j += 1` ends each turn.
+        let last = b.stmts[b.stmts.count - 1]
+        if last.kind != S_COMPOUND or last.c != B_ADD or body.exprs[last.a].kind != E_LOCAL or body.exprs[last.a].a != j {
+            return false
+        }
+        let one = body.exprs[last.b]
+        if one.kind != E_LIT or one.lit.kind != L_INT or one.lit.int != 1 or one.lit.text != "" {
+            return false
+        }
+        // Small integers: only `let`s and assignments to `Float`
+        // variables before the step.
+        var small = true
+        var i = 0
+        while i < b.stmts.count - 1 {
+            let s = b.stmts[i]
+            if s.kind == S_LET {
+                small = small and s.b >= 0
+            } else if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                small = small and body.exprs[s.a].kind == E_LOCAL and ty(s.a).kind == TypeKind.Float
+            } else {
+                small = false
+            }
+            i += 1
+        }
+        if small and b.stmts.count > 1 {
+            return true
+        }
+        // Proven indices: the loop ends at a literal or at another
+        // variable, and its body, less the step, is plain code that
+        // reads or writes an element of a list.
+        let end = body.exprs[cx.b]
+        let literal = end.kind == E_LIT and end.lit.kind == L_INT
+        let variable = end.kind == E_LOCAL and end.a != j and ty(cx.b) == INT and plainLocal(end.a)
+        if jt != INT or not (literal or variable) {
+            return false
+        }
+        let def = body.locals[j]
+        if def.boxed or cells[j] or locals[j] < 0 {
+            return false
+        }
+        var calls: List<Int> = []
+        i = 0
+        while i < b.stmts.count - 1 {
+            let s = b.stmts[i]
+            var plain = true
+            if s.kind == S_LET {
+                plain = s.b < 0 or plainBody(s.b, &calls)
+            } else if s.kind == S_EXPR {
+                plain = plainBody(s.a, &calls)
+            } else if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                plain = plainBody(s.a, &calls) and plainBody(s.b, &calls)
+            } else {
+                plain = false
+            }
+            if not plain {
+                return false
+            }
+            i += 1
+        }
+        return accesses(calls)
     }
 }
