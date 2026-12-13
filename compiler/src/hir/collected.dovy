@@ -69,6 +69,7 @@ pub class Collected(c: Collector) {
     var parentInitOf: Map<Int, Int> = [:]
     // The level of a wrapped function: where its annotation is written.
     var wrapAts: Map<Int, Int> = [:]
+    var wrapEnds: Map<Int, Int> = [:]
     var partsOf: Map<Int, Int> = [:]
 
     // Where the body of `f` is written, and what it is.
@@ -284,6 +285,8 @@ pub class Collected(c: Collector) {
             for w in c.program.wires {
                 if w.func >= 0 and w.func < sources.count and sources[w.func].kind == SOURCE_NONE {
                     sources[w.func] = FuncSource(SOURCE_GENERATED, w.file, g, decl)
+                    wrapAts[w.func] = w.at
+                    wrapEnds[w.func] = w.end
                     return true
                 }
             }
@@ -493,16 +496,27 @@ pub class Collected(c: Collector) {
         let funcs = c.program.funcs
         var f = 0
         var file = -1
+        var at = -1
+        var end = -1
         while f < funcs.count {
             let def = funcs[f]
             if def.name == "main" and def.kind == FuncKind.Free {
                 let spot = c.funcSpots[f]
                 if spot != null {
                     file = spot.file
+                    let n = spot.tree.child(spot.node, Kind.NAME)
+                    if n >= 0 {
+                        at = spot.tree.starts[n]
+                        end = spot.tree.ends[n]
+                    }
                 }
             }
             if def.name == "__entry" and def.kind == FuncKind.Free and sources[f].kind == SOURCE_NONE and file >= 0 {
                 sources[f] = FuncSource(SOURCE_GENERATED, file, g, decl)
+                if at >= 0 {
+                    wrapAts[f] = at
+                    wrapEnds[f] = end
+                }
                 return
             }
             f += 1
@@ -521,6 +535,95 @@ pub class Collected(c: Collector) {
         // `Result` has no declaration to point at: the start of the
         // prelude.
         return if adt == c.program.result then 0 else -1
+    }
+
+    // Where what asked for the type `adt` is written: its own name, or
+    // for a `@Builder` type the name of the type it builds (where that
+    // name ends, with `end`); -1 when unknown.
+    pub fun askedAt(adt: Int, end: Bool): Int {
+        var of = adt
+        for b in c.builders {
+            if b.builder == adt {
+                of = b.target
+            }
+        }
+        let at = adtStart(of)
+        if at < 0 or not end {
+            return at
+        }
+        return at + c.program.adts[of].name.byteCount
+    }
+
+    // Whether two trees are of the same text.
+    fun sameText(a: Tree, b: Tree): Bool = a.text.byteCount == b.text.byteCount and a.text == b.text
+
+    // For a function whose code the compiler wrote, where what asked for
+    // it is written (where that ends, with `end`); -1 for a function
+    // written in its file, or when unknown.
+    pub fun generatedAt(f: Int, end: Bool): Int {
+        let w = wrapAts[f]
+        if w != null {
+            return if end then (wrapEnds[f] ?? (w + 1)) else w
+        }
+        let src = source(f)
+        if src.file < 0 or src.node < 0 or src.kind == SOURCE_FIELD_GETTER {
+            return -1
+        }
+        if sameText(src.tree, c.files[src.file]) {
+            return -1
+        }
+        for s in c.syntax {
+            if s.file == src.file and sameText(s.tree, src.tree) {
+                return askedAt(s.id, end)
+            }
+        }
+        return -1
+    }
+
+    // Where the header of the type `adt` names the trait whose property
+    // the function `f` implements by reading a field (where it ends, with
+    // `end`); -1 when unknown.
+    pub fun getterAt(adt: Int, f: Int, end: Bool): Int {
+        var name = ""
+        for i in c.program.adts[adt].impls {
+            if i.funcs.contains(f) {
+                name = c.program.traits[i.traitRef.id].name
+            }
+        }
+        for s in c.syntax {
+            if s.id == adt {
+                let parents = s.tree.child(s.node, Kind.PARENTS)
+                if parents < 0 {
+                    return -1
+                }
+                for parent in s.tree.nodes(parents) {
+                    let named = typeNode(s.tree, parent)
+                    if s.tree.kinds[parent] != Kind.PARENT or named < 0 {
+                        continue
+                    }
+                    // The name written, without a package or arguments.
+                    let text = s.tree.textOf(named)
+                    var from = 0
+                    var until = text.byteCount
+                    var k = 0
+                    while k < text.byteCount {
+                        let b = text.__byte(k)
+                        if b == 60 {
+                            until = k
+                            break
+                        }
+                        if b == 46 {
+                            from = k + 1
+                        }
+                        k += 1
+                    }
+                    if text.__slice(from, until).trim() == name {
+                        return if end then s.tree.ends[named] else s.tree.starts[named]
+                    }
+                }
+            }
+        }
+        return -1
     }
 
     fun fileOfAdt(adt: Int): Int {

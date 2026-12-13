@@ -45,6 +45,7 @@ class Prog:
             elif w[0] == 'typeinfo':
                 self.infos.append(w[1])
             elif w[0] == 'fn':
+                w = w[:2] + [' '.join(w[2:len(w) - 11])] + w[len(w) - 11:]
                 sym = re.sub(r'\d+((?:drop|trace|retain|close)\$\$)\d+(\$\$)', r'\1\2', dec(w[2]))
                 w[2] = sym
                 line = ' '.join(w)
@@ -103,18 +104,21 @@ def compare(path, verbose=False):
     got, err = dovyc(path)
     a, b = Prog(want), Prog(got)
     mine = {}
+    def symbol(line):
+        w = line.split(' ')
+        return ' '.join(w[2:len(w) - 11])
     for f in b.funcs:
-        mine[f[0].split(' ')[2]] = f
+        mine[symbol(f[0])] = f
     res = dict(total=len(a.funcs), same=0, whole=want == got, err=err, why=collections.Counter(), diff=[])
     for f in a.funcs:
         w = f[0].split(' ')
-        g = mine.get(w[2])
+        g = mine.get(symbol(f[0]))
         if g is None:
             res['why']['(not made)' if not err else '(crashed)'] += 1
             continue
         name = dec(g[0].split(' ')[1])
         if name.startswith('!unported'):
-            res['why'][re.sub(r'`[^`]*`', '`…`', name.split(': ', 1)[-1])[:60]] += 1
+            res['why'][(name.split(': ', 1)[-1] if os.environ.get('FULL') else re.sub(r'`[^`]*`', '`…`', name.split(': ', 1)[-1]))[:60]] += 1
             continue
         na, nb = a.norm(f), b.norm(g)
         if na == nb:
@@ -146,7 +150,7 @@ def main():
         why.update(r['why'])
         if r['err']:
             print('ERR', os.path.basename(p), r['err'][:200])
-        for d in r['diff'][: (20 if verbose else 2)]:
+        for d in r['diff'][: (20 if verbose else 4)]:
             print('DIFF', os.path.basename(p), d[0], 'line', d[1]); print('   rust:', d[2][:230]); print('   dovy:', d[3][:230])
     print(f'{progs} programs, {whole} identical; functions {same}/{total}')
     for k, n in why.most_common(40):

@@ -17,7 +17,7 @@
 import check.{Checker, Body}
 import hir.{Collected, AdtKind, FuncKind, AdtDef, FuncDef}
 import hir.Program as Hir
-import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT}
+import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT, SOURCE_FIELD_GETTER, SOURCE_LAZY}
 import syntax.Kind
 import types.{Type, TypeKind, TypeTable, TypeNames, Bind, UNIT, STR, BOOL, adtType, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{DbgTy, Function, Guard, GuardTest, Layout, LayoutField, LayoutVariant, Loc, MTy, Num, Program, RcKind, RefSlot, SourceFile, TagNames, hexOf}
@@ -133,6 +133,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var cfn: Int = -1
     internal var task: Int = -1
     internal var digitsLayout: Int = -1
+    // Whether the constants and `comptime` blocks were computed.
+    internal var constsComputed: Bool = false
     internal var bitsLayout: Int = -1
     internal var failure: Int = -1
     internal var closeable: Int = -1
@@ -236,14 +238,67 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         if src.kind == SOURCE_GENERATED {
             // Generated code has the position of what asked for it.
             let owner = hir.funcs[f].owner
-            let at = if owner >= 0 then cx.adtStart(owner) else cx.wrapAt(f)
+            let at = if owner >= 0 and cx.wrapAt(f) < 0 then cx.askedAt(owner, false) else cx.wrapAt(f)
             return if at >= 0 then at else 0
+        }
+        if src.kind == SOURCE_FIELD_GETTER {
+            let at = cx.getterAt(hir.funcs[f].owner, f, false)
+            return if at >= 0 then at else 0
+        }
+        let asked = cx.generatedAt(f, false)
+        if asked >= 0 {
+            return asked
         }
         if src.kind == SOURCE_FUN or src.kind == SOURCE_CTOR or src.kind == SOURCE_PARENT_INIT {
             let n = src.tree.child(src.node, Kind.NAME)
             return if n >= 0 then src.tree.starts[n] else src.tree.starts[src.node]
         }
+        if src.kind == SOURCE_LAZY {
+            // `lazy let NAME = ...`: at the name, wherever it is written.
+            var n = src.node + 1
+            while n < src.tree.afters[src.node] {
+                if not src.tree.tokens[n] and src.tree.kinds[n] == Kind.NAME {
+                    return src.tree.starts[n]
+                }
+                n += 1
+            }
+            return src.tree.starts[src.node]
+        }
+        if src.kind == SOURCE_CONST {
+            // A constant is at its name: the declaration around its value.
+            var p = src.node - 1
+            while p >= 0 and src.tree.afters[p] <= src.node {
+                p -= 1
+            }
+            if p >= 0 {
+                let n = src.tree.child(p, Kind.NAME)
+                if n >= 0 {
+                    return src.tree.starts[n]
+                }
+            }
+        }
         return src.tree.starts[src.node]
+    }
+
+    // Where the code of `f` ends when the compiler wrote it: the end of
+    // what asked for it. -1 for a function written in its file.
+    internal fun funcFixedEnd(f: Int): Int {
+        let src = cx.source(f)
+        if src.node < 0 {
+            return -1
+        }
+        if src.kind == SOURCE_GENERATED {
+            let owner = hir.funcs[f].owner
+            if owner >= 0 and cx.wrapAt(f) < 0 {
+                return cx.askedAt(owner, true)
+            }
+            let e = cx.generatedAt(f, true)
+            return if e >= 0 then e else funcStart(f) + 1
+        }
+        if src.kind == SOURCE_FIELD_GETTER {
+            return cx.getterAt(hir.funcs[f].owner, f, true)
+        }
+        return cx.generatedAt(f, true)
     }
 
     // ----------------------------------------------------------------- data
