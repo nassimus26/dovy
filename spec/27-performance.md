@@ -243,7 +243,7 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 | stencil (grid as a list of rows) | general | 1.02x | met |
 | format (text records) | general | 0.95x | met |
 | append (a text grown with `+=`) | general | 0.99x | met |
-| sort | general | 0.29x | met |
+| sort | general | 0.38x | met |
 | dynamic dispatch | general | 0.93x | met |
 | stream pipeline | general | 1.02x | met |
 | channels | general | 0.16x | met |
