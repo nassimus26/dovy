@@ -50,6 +50,9 @@ fun evaluatedDump(cx: Collected, packages: List<String>, project: Bool): String 
             let locks = LockPass(ck)
             locks.run()
             found = locks.errors
+            if found.count == 0 {
+                locks.markPureStages()
+            }
         }
     }
     let dumper = Dumper(cx.program, ck.names)

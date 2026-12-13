@@ -840,7 +840,7 @@ extend BodyCk {
         }
         // Written in once the effects pass knows whether the stage parks
         // outside `@Idempotent` code.
-        ck.distributedStages.add(DistributedStage(func, pureId, entry))
+        ck.distributedStages.add(DistributedStage(self.func, pureId, entry))
         if fusing {
             fusable[made] = Fusable(recv, elem, ops, sentAll)
         }

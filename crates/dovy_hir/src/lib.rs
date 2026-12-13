@@ -1820,7 +1820,8 @@ pub fn evaluated(files: &[Parse]) -> String {
     }
     // The proofs about object locks (chapter 11.6), as `check_view` runs them.
     if cx.diags.is_empty() && found.is_empty() {
-        effects::check(&cx.hir, &mut cx.incr, &mut found);
+        let parking = effects::check(&cx.hir, &mut cx.incr, &mut found);
+        mark_pure_stages(&mut cx, &parking);
     }
     // As `bodies`: the first pass is compared on its own.
     let mut errors: Vec<(usize, String)> = cx.diags[collected..]
@@ -1860,7 +1861,8 @@ pub fn project_bodies(
         comptime::evaluate_consts(&mut cx, &mut found);
     }
     if cx.diags.is_empty() && found.is_empty() {
-        effects::check(&cx.hir, &mut cx.incr, &mut found);
+        let parking = effects::check(&cx.hir, &mut cx.incr, &mut found);
+        mark_pure_stages(&mut cx, &parking);
     }
     let shown = |file: usize| file < packages.len() && !packages[file].starts_with("std.") && packages[file] != "std";
     let mut errors: Vec<(usize, usize, String)> = cx.diags[collected..]
@@ -2065,33 +2067,7 @@ pub(crate) fn check_parses(
     // The proofs about object locks need every body checked (chapter 11.6).
     if diags.is_empty() {
         let parking = effects::check(&cx.hir, &mut cx.incr, &mut diags);
-        // A distributed stage whose entry point may not park, other than in
-        // functions marked `@Idempotent`, has no effect outside its result
-        // that running it twice would repeat, so a lost partition may run
-        // again (chapter 29.10).
-        let idempotent: std::collections::HashSet<FuncId> = cx
-            .hir
-            .annotations
-            .iter()
-            .filter(|u| {
-                let def = &cx.hir.annotation_defs[u.ann.0 as usize];
-                def.name == "Idempotent"
-                    && cx.pkgs.file_pkg.get(def.span.file).is_some_and(|p| cx.pkgs.names[*p] == "std.cluster")
-            })
-            .filter_map(|u| match u.owner {
-                Annotated::Func(f) => Some(f),
-                _ => None,
-            })
-            .collect();
-        for (f, lit, entry) in cx.hir.distributed_stages.clone() {
-            let parks = parking.parks_outside(entry, &idempotent);
-            if let Some(body) = cx.hir.funcs[f.0 as usize].body.as_mut()
-                && let Some(e) = body.exprs.get_mut(lit.0 as usize)
-                && let ExprKind::Lit(Lit::Bool(b)) = &mut e.kind
-            {
-                *b = !parks;
-            }
-        }
+        mark_pure_stages(&mut cx, &parking);
     }
     diags.sort_by_key(|d| (d.file, d.range.start()));
     let unused = packages::unused_imports(&cx);
@@ -2105,6 +2081,36 @@ pub(crate) fn check_parses(
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)
+}
+
+/// A distributed stage whose entry point may not park, other than in
+/// functions marked `@Idempotent`, has no effect outside its result that
+/// running it twice would repeat, so a lost partition may run again
+/// (chapter 29.10): its `pure` literal becomes `true`.
+fn mark_pure_stages(cx: &mut collect::Cx, parking: &effects::Parking) {
+    let idempotent: std::collections::HashSet<FuncId> = cx
+        .hir
+        .annotations
+        .iter()
+        .filter(|u| {
+            let def = &cx.hir.annotation_defs[u.ann.0 as usize];
+            def.name == "Idempotent"
+                && cx.pkgs.file_pkg.get(def.span.file).is_some_and(|p| cx.pkgs.names[*p] == "std.cluster")
+        })
+        .filter_map(|u| match u.owner {
+            Annotated::Func(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    for (f, lit, entry) in cx.hir.distributed_stages.clone() {
+        let parks = parking.parks_outside(entry, &idempotent);
+        if let Some(body) = cx.hir.funcs[f.0 as usize].body.as_mut()
+            && let Some(e) = body.exprs.get_mut(lit.0 as usize)
+            && let ExprKind::Lit(Lit::Bool(b)) = &mut e.kind
+        {
+            *b = !parks;
+        }
+    }
 }
 
 /// A checker that gives up on an expression reports why. If one gave up
