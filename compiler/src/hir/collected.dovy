@@ -35,6 +35,8 @@ pub const SOURCE_FIELD_GETTER: Int = 8
 // The function that runs a class's constructor body for a subclass and
 // gives its fields (node = the class declaration).
 pub const SOURCE_PARENT_INIT: Int = 9
+// A `test` block (node = the declaration), checked by `dovy test`.
+pub const SOURCE_TEST: Int = 10
 
 pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
 
@@ -95,7 +97,10 @@ pub class Collected(c: Collector) {
             let spot = c.funcSpots[i]
             let value = c.constExprs[i]
             let arg = c.argExprs[i]
-            if spot != null {
+            let test = c.testExprs[i]
+            if test != null {
+                sources[i] = FuncSource(SOURCE_TEST, test.file, test.tree, test.node)
+            } else if spot != null {
                 sources[i] = FuncSource(SOURCE_FUN, spot.file, spot.tree, spot.node)
             } else if value != null {
                 sources[i] = FuncSource(SOURCE_CONST, value.file, value.tree, value.node)
@@ -648,7 +653,7 @@ pub class Collected(c: Collector) {
         let owner = if found.kind == OTHER then "Result" else name
         let own = c.namesOf(file)
         let how = own.declared[owner]
-        if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file {
+        if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file and not self.testAccess(file) {
             return "`$owner` is private to the file that declares it"
         }
         return ""
@@ -656,6 +661,25 @@ pub class Collected(c: Collector) {
 
     // Whether the body being checked is one the compiler wrote.
     pub var inGenerated = false
+
+    // Whether the body being checked is a `test` block.
+    pub var inTestBody = false
+
+    // Whether code in `file` is test code, which sees every declaration
+    // of its project whatever its visibility (chapter 19.2).
+    pub fun testAccess(file: Int): Bool = inTestBody or (c.layout.tests and file >= 0 and file < c.layout.testFiles.count and c.layout.testFiles[file])
+
+    // Whether test code in `file` sees every member of `adt`.
+    pub fun testsSee(file: Int, adt: Int): Bool = self.testAccess(file) and c.pkgs.sameProject(file, self.adtPkg(adt))
+
+    // Whether `pkg` is in the project of `file`.
+    pub fun sameProject(file: Int, pkg: Int): Bool = c.pkgs.sameProject(file, pkg)
+
+    // How messages name the package `pkg`.
+    pub fun pkgShown(pkg: Int): String = c.pkgs.shown(pkg)
+
+    // The `test` blocks: their functions and names, in order.
+    pub fun tests(): List<TestFn> = c.tests
 
     // The member `name` of the type `adt`.
     pub fun member(adt: Int, name: String): MemberRef? {
@@ -949,6 +973,12 @@ pub class Collected(c: Collector) {
         let found = c.pkgs.exported(pkg, name)
         if found != null {
             return ItemRef(found.kind, found.id)
+        }
+        if self.testAccess(file) and c.pkgs.sameProject(file, pkg) {
+            let any = c.pkgs.declared[pkg].items[name]
+            if any != null {
+                return ItemRef(any.kind, any.id)
+            }
         }
         let shown = c.pkgs.shown(pkg)
         let how = c.pkgs.declared[pkg].declared[name]

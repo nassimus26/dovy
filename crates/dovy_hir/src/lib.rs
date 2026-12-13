@@ -1832,20 +1832,23 @@ pub fn evaluated(files: &[Parse]) -> String {
 /// [`project_signatures`] takes it: the bodies of the files outside the
 /// standard library, once checked, evaluated and proved about locks, with
 /// the errors of those files as `error FILE START: message` (`dovy unit`
-/// writes it to `bodies.txt`).
+/// writes it to `bodies.txt`). With `tests`, as `dovy test` checks it:
+/// test code sees every declaration of its project and each `test` block
+/// is a function (`test-bodies.txt`).
 pub fn project_bodies(
     files: &[Parse],
     packages: &[&str],
     file_scope: &[usize],
     scopes: &[ProjectScope],
     library: bool,
+    tests: Option<&testing::TestView>,
 ) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();
     all.push(dovy_syntax::parse(PRELUDE));
     let mut pkgs = packages.to_vec();
     pkgs.push("");
-    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests, library };
     let mut cx = collect::collect_with(&all, &layout, TyTable::default());
     let collected = cx.diags.len();
     check::check_bodies(&mut cx);

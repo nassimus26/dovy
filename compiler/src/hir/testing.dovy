@@ -1,0 +1,172 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `test` blocks (chapter 19), as `dovy test` checks them (testing.rs and
+// `test_decl` of collect.rs): each block is the function `__test_K`,
+// returning `Result<Unit>` so that its body may use `?`, with `K`
+// counting the blocks in file order.
+
+import syntax.{Tree, Kind}
+import types.{TraitRef, UNIT}
+
+// A `test` block's function, and the test's name.
+pub value TestFn(pub func: Int, pub name: String)
+
+// The default time limit of a test, in nanoseconds (chapter 19.12).
+pub const DEFAULT_TEST_TIMEOUT: Int = 60_000_000_000
+
+// A `test` block as written: its name, what its annotations ask, and
+// what is wrong with them.
+pub class TestDecl(pub file: Int, pub name: String, pub start: Int, pub end: Int) {
+    // `@Ignore("reason")`: null when not ignored.
+    pub var ignore: String? = null
+    // `@Serial`: runs alone.
+    pub var serial: Bool = false
+    // `@Timeout(d)`, in nanoseconds, or -1.
+    pub var timeout: Int = -1
+    // `@Tag("slow")`, in the order written.
+    pub var tags: List<String> = []
+    // `test "name" for row in rows { ... }`.
+    pub var table: Bool = false
+    pub var problems: List<Problem> = []
+}
+
+// The name a test block's function gets.
+pub fun testFnName(k: Int): String = "__test_$k"
+
+// Every `test` block of `files`, in file order, then in order of
+// declaration: the index is the `K` of `__test_K`.
+pub fun testsIn(files: List<Tree>): List<TestDecl> {
+    var out: List<TestDecl> = []
+    var file = 0
+    while file < files.count {
+        let tree = files[file]
+        for decl in tree.nodes(0) {
+            if tree.kinds[decl] == Kind.TEST_DECL {
+                out.add(readTest(file, tree, decl))
+            }
+        }
+        file += 1
+    }
+    return out
+}
+
+// What the `test` block `decl` of `file` declares.
+pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
+    let lit = tree.child(decl, Kind.STRING_LIT)
+    let name = if lit >= 0 then trimQuotes(tree.textOf(lit)) else ""
+    let kw = tree.token(decl, Kind.TEST_KW)
+    let start = if kw >= 0 then tree.starts[kw] else tree.starts[decl]
+    var end = if lit >= 0 then tree.ends[lit] else tree.ends[decl]
+    if end < start {
+        end = start
+    }
+    let t = TestDecl(file, name, start, end)
+    t.table = tree.token(decl, Kind.FOR_KW) >= 0
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        let path = tree.child(a, Kind.PATH)
+        let which = if path >= 0 then tree.textOf(path) else ""
+        var args: List<Int> = []
+        let list = tree.child(a, Kind.ARG_LIST)
+        if list >= 0 {
+            for arg in tree.nodes(list) {
+                if tree.kinds[arg] == Kind.ARG {
+                    let value = tree.firstNode(arg)
+                    if value >= 0 {
+                        args.add(value)
+                    }
+                }
+            }
+        }
+        var strings: List<String> = []
+        for v in args {
+            if tree.kinds[v] == Kind.STRING_LIT and tree.child(v, Kind.INTERP) < 0 {
+                strings.add(trimQuotes(tree.textOf(v)))
+            }
+        }
+        let allStrings = strings.count == args.count
+        if which == "Ignore" and args.count == 0 {
+            t.ignore = ""
+        } else if which == "Ignore" and args.count == 1 and allStrings {
+            t.ignore = strings[0]
+        } else if which == "Serial" and args.count == 0 {
+            t.serial = true
+        } else if which == "Tag" and args.count > 0 and allStrings {
+            for s in strings {
+                t.tags.add(s)
+            }
+        } else if which == "Timeout" and args.count == 1 {
+            let n = durationOf(tree, args[0])
+            if n > 0 {
+                t.timeout = n
+            } else {
+                t.problems.add(Problem(file, tree.starts[args[0]], tree.ends[args[0]], "`@Timeout` takes a duration, such as `@Timeout(5s)`"))
+            }
+        } else {
+            let message = if which == "Ignore" then "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`" else if which == "Serial" then "`@Serial` takes no arguments" else if which == "Tag" then "`@Tag` takes names: `@Tag(\"slow\")`" else if which == "Timeout" then "`@Timeout` takes one duration: `@Timeout(5s)`" else "`@$which` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Tag` and `@Timeout`"
+            t.problems.add(Problem(file, tree.starts[a], tree.ends[a], message))
+        }
+    }
+    return t
+}
+
+// A duration literal (`250ms`, `5s`, `2min`) in nanoseconds, or -1.
+fun durationOf(tree: Tree, node: Int): Int {
+    var at = node
+    while at < tree.afters[node] {
+        if tree.isToken(at) and tree.kinds[at] == Kind.DURATION {
+            break
+        }
+        at += 1
+    }
+    if at >= tree.afters[node] {
+        return -1
+    }
+    let text = tree.textOf(at)
+    var split = 0
+    while split < text.byteCount {
+        let b = text.__byte(split)
+        if (b >= 97 and b <= 122) or (b >= 65 and b <= 90) {
+            break
+        }
+        split += 1
+    }
+    let unit = text.__slice(split, text.byteCount)
+    let scale = if unit == "ns" then 1 else if unit == "us" then 1_000 else if unit == "ms" then 1_000_000 else if unit == "s" then 1_000_000_000 else if unit == "min" then 60_000_000_000 else if unit == "h" then 3_600_000_000_000 else -1
+    if scale < 0 {
+        return -1
+    }
+    let digits = text.__slice(0, split).replace("_", "")
+    let n = digits.toInt(10) ?? return -1
+    if n > 9_223_372_036_854_775_807 / scale {
+        return -1
+    }
+    return n * scale
+}
+
+extend Collector {
+    // A `test` block: the function `__test_K`, returning `Result<Unit>`.
+    internal fun testDecl(file: Int, tree: Tree, decl: Int, k: Int) {
+        let t = readTest(file, tree, decl)
+        for p in t.problems {
+            self.program.problems.add(p)
+        }
+        if t.table {
+            self.program.problems.add(Problem(file, t.start, t.end, "a table test (`test \"...\" for row in rows`) is not compiled yet"))
+            return
+        }
+        let error = self.prelude.items["Error"] ?? return
+        if self.program.result < 0 or error.kind != TRAIT {
+            return
+        }
+        let err = self.program.types.dynamic(TraitRef(error.id, []))
+        let ret = self.program.types.app(self.program.result, [UNIT, err])
+        let name = testFnName(k)
+        let id = self.addFunc(FuncDef(name, FuncKind.Free, [], ret, []))
+        self.testExprs[id] = Spot(file, tree, decl)
+        self.tests.add(TestFn(id, t.name))
+    }
+}

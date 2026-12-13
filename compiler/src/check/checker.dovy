@@ -11,7 +11,7 @@
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_TEST}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 
@@ -370,7 +370,9 @@ pub class Checker(pub cx: Collected) {
         }
         let ck = BodyCk(self, f)
         let outerGenerated = cx.inGenerated
+        let outerTest = cx.inTestBody
         cx.inGenerated = cx.source(f).kind == SOURCE_GENERATED
+        cx.inTestBody = cx.source(f).kind == SOURCE_TEST
         let errorsBefore = errors.count
         // This body's errors, apart from those of bodies it makes check,
         // start here: an expansion's mistakes are reported once per body.
@@ -379,6 +381,7 @@ pub class Checker(pub cx: Collected) {
         let body = ck.run()
         bodyStart = outerStart
         cx.inGenerated = outerGenerated
+        cx.inTestBody = outerTest
         // Generated code has the position of what asked for it.
         let at = self.generatedAt(f)
         if at >= 0 {
@@ -1087,6 +1090,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             ctorBody(source.node, false)
         } else if source.kind == SOURCE_PARENT_INIT {
             ctorBody(source.node, true)
+        } else if source.kind == SOURCE_TEST {
+            testBody(source.node)
         }
         var r = 0
         while r < inoutRoots.count {
@@ -1097,6 +1102,34 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             r += 1
         }
         return body
+    }
+
+    // A `test` block: its block, then `Ok(())` (`test_body` of check.rs).
+    internal fun testBody(decl: Int) {
+        let blk = tree.child(decl, Kind.BLOCK)
+        if blk < 0 {
+            return
+        }
+        let r = ret ?? ERROR
+        let start = tree.starts[blk]
+        let end = tree.ends[blk]
+        let inner = block(blk, DISCARD)
+        if program.result < 0 {
+            return
+        }
+        let unit = alloc(E_LIT, UNIT, end, end)
+        unit.lit = UNIT_LIT
+        let unitId = body.exprs.count - 1
+        let ok = alloc(E_VARIANT, r, end, end)
+        ok.a = program.result
+        ok.b = 0
+        ok.items.add(unitId)
+        ok.places.add(0)
+        let okId = body.exprs.count - 1
+        let root = alloc(E_BLOCK, r, start, end)
+        root.stmts.add(exprStmt(inner))
+        root.a = okId
+        body.root = body.exprs.count - 1
     }
 
     // The getter of `lazy let NAME = ...`: no body, the type of its
@@ -1786,7 +1819,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let adef = program.adts[adt]
             let field = adef.fields[e.b]
-            let inside = selfAdt == adt
+            let inside = selfAdt == adt or ck.cx.testsSee(file, adt)
             if not inside and (ck.cx.memberVis(adt, field.name) ?? Vis.Private) == Vis.PubRead {
                 return "`${field.name}` is `pub(read)`, so only `${adef.name}` can assign it"
             }
@@ -2716,7 +2749,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun checkVis(adt: Int, name: String, at: Int) {
         // An inherited member is judged from the class that declares it.
         let owner = self.memberOwner(adt, name)
-        if selfAdt == owner {
+        if selfAdt == owner or ck.cx.testsSee(file, owner) {
             return
         }
         let v = ck.cx.memberVis(adt, name) ?? return
@@ -2725,8 +2758,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let adtName = program.adts[owner].name
         if v == Vis.Internal {
-            if ck.cx.adtInPrelude(owner) != ck.cx.isPrelude(file) {
-                error(at, "`$name` of `$adtName` is `internal` to its package")
+            if ck.cx.adtPkg(owner) != ck.cx.pkgOf(file) {
+                error(at, "`$name` of `$adtName` is `internal` to ${ck.cx.pkgShown(ck.cx.adtPkg(owner))}")
             }
             return
         }
@@ -3460,7 +3493,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun returnExpr(node: Int): Int {
-        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED {
+        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_TEST {
             errorAt(node, "`return` is allowed only in functions")
             return errorAtNode(node)
         }
@@ -3824,7 +3857,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if vt.kind == TypeKind.Error or vt == NEVER {
             return errorAtNode(node)
         }
-        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED {
+        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_TEST {
             errorAt(node, "`?` is allowed only in functions, since it returns from one")
             return errorAtNode(node)
         }
@@ -4518,7 +4551,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 error(nameAt, "`$name` is an enum")
                 return errorExpr(start, end)
             }
-            if ck.cx.isReadOnly(item.id) and selfAdt != item.id {
+            if ck.cx.isReadOnly(item.id) and selfAdt != item.id and not ck.cx.testsSee(file, item.id) {
                 error(nameAt, "`$name` is `pub(read)`, so only `$name` itself can make one")
             }
             return finishCall(adef.ctor, -1, args, start, end, expect)

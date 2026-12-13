@@ -825,7 +825,7 @@ fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
     }
     for (i, f) in unit.files.iter().enumerate() {
         let scope = unit.file_scope.get(i).copied().unwrap_or(0);
-        layout.push_str(&format!("file {scope}\t{}\n", f.package));
+        layout.push_str(&format!("file {scope}\t{}\t{}\n", f.package, u8::from(test::is_test_file(&unit, f))));
         let at = files.join(format!("{i}.dovy"));
         std::fs::write(&at, &f.text).map_err(|e| format!("cannot write {}: {e}", at.display()))?;
     }
@@ -839,7 +839,14 @@ fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
         "signatures.txt",
         &dovy_hir::project_signatures(&parses, &packages, &unit.file_scope, &unit.scopes, library),
     )?;
-    write("bodies.txt", &dovy_hir::project_bodies(&parses, &packages, &unit.file_scope, &unit.scopes, library))
+    write("bodies.txt", &dovy_hir::project_bodies(&parses, &packages, &unit.file_scope, &unit.scopes, library, None))?;
+    // As `dovy test` checks it, without its generated runner.
+    let test_files: Vec<bool> = unit.files.iter().map(|f| test::is_test_file(&unit, f)).collect();
+    let view = dovy_hir::testing::TestView { test_files, runner: None };
+    write(
+        "test-bodies.txt",
+        &dovy_hir::project_bodies(&parses, &packages, &unit.file_scope, &unit.scopes, library, Some(&view)),
+    )
 }
 
 /// Parse and lower: everything before code generation.

@@ -590,7 +590,8 @@ fn projects(dir: &Path, out: &mut Vec<PathBuf>) {
 /// checks, evaluates and proves the bodies of the project's own files as
 /// this one does. A body it does not check yet says so (`unported`); every
 /// other must be the same, and where all of a project's bodies are
-/// checked, its errors too.
+/// checked, its errors too; the same for the project as `dovy test`
+/// checks it, with its `test` blocks.
 #[test]
 fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
     let dir = tempfile::tempdir().unwrap();
@@ -629,44 +630,48 @@ fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
                 line.and_then(|n| got.lines().nth(n)),
             );
         }
-        let got = Command::new(&exe)
-            .arg("unit-bodies")
-            .arg(root().join("crates/dovy_hir/src"))
-            .arg(&out)
-            .output()
-            .expect("runs dovyc");
-        assert!(
-            got.status.success(),
-            "dovyc unit-bodies failed on {}:\n{}",
-            project.display(),
-            String::from_utf8_lossy(&got.stderr)
-        );
-        let want = std::fs::read_to_string(out.join("bodies.txt")).unwrap();
-        let got = String::from_utf8(got.stdout).unwrap();
-        let (want_blocks, want_errors) = body_blocks(&want);
-        let (got_blocks, got_errors) = body_blocks(&got);
-        let got_by: std::collections::HashMap<&str, &str> =
-            got_blocks.iter().map(|(k, b)| (k.as_str(), b.as_str())).collect();
-        let mut whole = true;
-        for (key, block) in &want_blocks {
-            let Some(mine) = got_by.get(key.as_str()) else {
-                whole = false;
-                continue;
-            };
-            if mine.lines().next().is_some_and(|l| l.contains(": unported (")) {
-                whole = false;
-                continue;
+        // As `dovy check` sees the project, then as `dovy test` does.
+        for (mode, file) in [("unit-bodies", "bodies.txt"), ("unit-test-bodies", "test-bodies.txt")] {
+            let got = Command::new(&exe)
+                .arg(mode)
+                .arg(root().join("crates/dovy_hir/src"))
+                .arg(&out)
+                .output()
+                .expect("runs dovyc");
+            assert!(
+                got.status.success(),
+                "dovyc {mode} failed on {}:\n{}",
+                project.display(),
+                String::from_utf8_lossy(&got.stderr)
+            );
+            let want = std::fs::read_to_string(out.join(file)).unwrap();
+            let got = String::from_utf8(got.stdout).unwrap();
+            let (want_blocks, want_errors) = body_blocks(&want);
+            let (got_blocks, got_errors) = body_blocks(&got);
+            let got_by: std::collections::HashMap<&str, &str> =
+                got_blocks.iter().map(|(k, b)| (k.as_str(), b.as_str())).collect();
+            let mut whole = true;
+            for (key, block) in &want_blocks {
+                let Some(mine) = got_by.get(key.as_str()) else {
+                    whole = false;
+                    continue;
+                };
+                if mine.lines().next().is_some_and(|l| l.contains(": unported (")) {
+                    whole = false;
+                    continue;
+                }
+                assert_eq!(mine, block, "{} ({mode}): the body of `fun {key}` differs", project.display());
             }
-            assert_eq!(mine, block, "{}: the body of `fun {key}` differs", project.display());
-        }
-        bodies += want_blocks.len();
-        if whole {
-            checked += 1;
-            assert_eq!(got_errors, want_errors, "{}: the errors of the bodies differ", project.display());
+            bodies += want_blocks.len();
+            if whole {
+                checked += 1;
+                assert_eq!(got_errors, want_errors, "{} ({mode}): the errors of the bodies differ", project.display());
+            }
         }
     }
-    // Projects whose every body the Dovy compiler checks: all of them.
-    const FLOOR: usize = 23;
+    // Projects whose every body the Dovy compiler checks, without and with
+    // their tests: all of them, twice.
+    const FLOOR: usize = 46;
     assert!(checked >= FLOOR, "only {checked} of {} projects ({bodies} bodies) are checked whole", found.len());
 }
 
