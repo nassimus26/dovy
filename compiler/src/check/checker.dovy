@@ -3899,6 +3899,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // `{ params -> body }`, typed from the function type expected here.
     internal fun lambda(node: Int, expect: Expect): Int {
+        let query = self.sqlLambdaTarget(expect)
+        if query != null {
+            return self.sqlLambda(node, query)
+        }
         let start = tree.starts[node]
         let end = tree.ends[node]
         let h = expect.hint

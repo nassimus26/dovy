@@ -1,0 +1,613 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed queries (chapter 24.6), as crates/dovy_hir/src/check/sqlq.rs
+// reads them: a lambda written where `sql.Where<T>` or `sql.Column<T>` is
+// expected is not a function. It is checked like any lambda over a `T`,
+// then read here, at compile time, and becomes the SQL it stands for:
+// fields become columns, operators SQL operators, and every part that
+// does not depend on the row (a captured variable, a call, a literal) a
+// parameter evaluated where the query is built. Anything else inside is
+// an error that names it.
+
+import syntax.{Kind, Tree}
+import types.{Type, TypeKind, BOOL, STR, ERROR, adtType}
+import hir.{ITEM_FUNC, ITEM_ADT, SOURCE_CTOR, isTypeNode}
+
+// `Where<T>`: a condition, `filter { ... }`.
+internal const SQL_WHERE: Int = 0
+// `Column<T>`: an expression to order by, `orderBy { ... }`.
+internal const SQL_COLUMN: Int = 1
+
+// A typed query's lambda expected here: its kind, row type and type.
+internal value SqlTarget(internal kind: Int, internal row: Type, internal whole: Type)
+
+// The SQL written so far, the expressions its `?` stand for, and why a
+// part of the lambda has none.
+internal class SqlOut {
+    internal var text = StringBuilder()
+    internal var params: List<Int> = []
+    internal var whyAt = -1
+    internal var why = ""
+}
+
+// A row of the query: its local and its table ("" for the query's own).
+internal value SqlRow(internal local: Int, internal table: String)
+
+extend BodyCk {
+    // The package `sql` of the standard library, or -1.
+    internal fun sqlPackage(): Int = ck.cx.pkgNamed("std.sql")
+
+    // Whether `expect` asks for a typed query's lambda: `Where<T>` or
+    // `Column<T>` of the `sql` package, with the row type `T`.
+    internal fun sqlLambdaTarget(expect: Expect): SqlTarget? {
+        let t = expect.hint ?? return null
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return null
+        }
+        let args = types.argsOf(t)
+        let pkg = self.sqlPackage()
+        if pkg < 0 or ck.cx.adtPkg(adt) != pkg or args.count != 1 {
+            return null
+        }
+        let name = program.adts[adt].name
+        if name == "Where" {
+            return SqlTarget(SQL_WHERE, args[0], t)
+        }
+        if name == "Column" {
+            return SqlTarget(SQL_COLUMN, args[0], t)
+        }
+        return null
+    }
+
+    // `{ it.city == city }` where a `Where<T>` or `Column<T>` is expected:
+    // the value `Where(sql, [parameters])` the lambda stands for.
+    internal fun sqlLambda(node: Int, target: SqlTarget): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        var written: List<Int> = []
+        let lp = tree.child(node, Kind.LAMBDA_PARAMS)
+        if lp >= 0 {
+            for p in tree.nodes(lp) {
+                if tree.kinds[p] == Kind.LAMBDA_PARAM {
+                    written.add(p)
+                }
+            }
+        }
+        var name = "it"
+        if written.count == 1 {
+            let p = written[0]
+            for n in tree.nodes(p) {
+                if isTypeNode(tree.kinds[n]) {
+                    error(tree.starts[p], "the row of a typed query has the query's type")
+                    return errorExpr(start, end)
+                }
+            }
+            name = tree.textOf(p).trim()
+        } else if written.count > 1 {
+            error(start, "the lambda of a typed query takes one row")
+            return errorExpr(start, end)
+        }
+        // The row is a local no code reads: the lambda is never run, and
+        // what it captures is read here, where the query is built.
+        let first = body.locals.count
+        scopes.push()
+        let rowLocal = addLocal(name, target.row, false, false)
+        let outerRet = ret
+        ret = ERROR
+        let outerLoops = loops
+        loops = []
+        let b = if target.kind == SQL_WHERE then block(node, want(BOOL)) else block(node, INFER)
+        loops = outerLoops
+        ret = outerRet
+        scopes.pop()
+        if ty(b).kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let out = SqlOut()
+        let rowAdt = types.adtOf(target.row)
+        let table = if rowAdt >= 0 then self.sqlTable(rowAdt) ?? "" else ""
+        if not self.sqlify(b, [SqlRow(rowLocal, table)], first, out) {
+            error(out.whyAt, out.why)
+            return errorExpr(start, end)
+        }
+        return self.sqlValue(target, out, start, end)
+    }
+
+    // `Where<T>(text, [sql.toValue(p), ...])`.
+    internal fun sqlValue(target: SqlTarget, out: SqlOut, start: Int, end: Int): Int {
+        let pkg = self.sqlPackage()
+        if pkg < 0 {
+            return errorExpr(start, end)
+        }
+        let toValue = ck.cx.pkgItem("std.sql", "toValue")
+        let valueAdt = ck.cx.pkgItem("std.sql", "SqlValue")
+        let made = ck.cx.pkgItem("std.sql", if target.kind == SQL_WHERE then "Where" else "Column")
+        if toValue == null or valueAdt == null or made == null {
+            return errorExpr(start, end)
+        }
+        if toValue.kind != ITEM_FUNC or valueAdt.kind != ITEM_ADT or made.kind != ITEM_ADT {
+            return errorExpr(start, end)
+        }
+        let sqlValueTy = adtType(valueAdt.id)
+        var values: List<Int> = []
+        for p in out.params {
+            let t = ty(p)
+            let x = self.expandFor(toValue.id, [t], start, end)
+            if x == -1 {
+                return errorExpr(start, end)
+            }
+            let c = alloc(E_CALL, sqlValueTy, start, end)
+            c.items = [p]
+            c.places = [0]
+            if x >= 0 {
+                c.a = x
+            } else {
+                c.a = toValue.id
+                c.tys = [t]
+            }
+            values.add(body.exprs.count - 1)
+        }
+        let listAdt = self.preludeAdt("List")
+        if listAdt < 0 {
+            return errorExpr(start, end)
+        }
+        let list = alloc(E_LIST_LIT, types.app(listAdt, [sqlValueTy]), start, end)
+        list.items = values
+        let listId = body.exprs.count - 1
+        let text = alloc(E_LIT, STR, start, end)
+        text.lit = Lit(L_STR, 0, out.text.build())
+        let textId = body.exprs.count - 1
+        let call = alloc(E_CALL, target.whole, start, end)
+        call.a = program.adts[made.id].ctor
+        call.items = [textId, listId]
+        call.places = [0, 1]
+        call.tys = [target.row]
+        return body.exprs.count - 1
+    }
+
+    // Whether `e` reads the row or a local of the lambda's own.
+    internal fun readsRow(e: Int, first: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL and x.a >= first {
+            return true
+        }
+        for c in children(body, e) {
+            if self.readsRow(c, first) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The column a field path of the row stands for: `it.title` is
+    // `title`, and `it.address.city`, through an `@Embedded` value,
+    // `addressCity`.
+    internal fun sqlColumn(e: Int, rows: List<SqlRow>): String? {
+        let x = body.exprs[e]
+        if x.kind == E_FIELD {
+            let adt = types.adtOf(ty(x.a))
+            if adt < 0 or x.b >= program.adts[adt].fields.count {
+                return null
+            }
+            let name = program.adts[adt].fields[x.b].name
+            let base = body.exprs[x.a]
+            if base.kind == E_LOCAL {
+                for r in rows {
+                    if r.local == base.a {
+                        return if r.table == "" then name else "${r.table}.$name"
+                    }
+                }
+            }
+            let prefix = self.sqlColumn(x.a, rows) ?? return null
+            return prefix + sqlUpperFirst(name)
+        }
+        if x.kind == E_NON_NULL or x.kind == E_LIFT {
+            return self.sqlColumn(x.a, rows)
+        }
+        return null
+    }
+
+    // The table of a row type: its `@Table("name")`.
+    internal fun sqlTable(adt: Int): String? {
+        let src = ck.cx.source(program.adts[adt].ctor)
+        if src.kind != SOURCE_CTOR {
+            return null
+        }
+        let a = sqlAnnotation(src.tree, src.node, "Table")
+        if a < 0 {
+            return null
+        }
+        return sqlAnnotationString(src.tree, a)
+    }
+
+    // The field of `adt` named `name` as declared, or -1, in the tree of
+    // its declaration.
+    internal fun sqlFieldDecl(adt: Int, name: String): Int {
+        let src = ck.cx.source(program.adts[adt].ctor)
+        if src.kind != SOURCE_CTOR {
+            return -1
+        }
+        let header = src.tree.child(src.node, Kind.HEADER)
+        if header < 0 {
+            return -1
+        }
+        for f in src.tree.nodes(header) {
+            let k = src.tree.kinds[f]
+            if k == Kind.FIELD or k == Kind.PARAM {
+                let n = src.tree.child(f, Kind.NAME)
+                if n >= 0 and src.tree.textOf(n) == name {
+                    return f
+                }
+            }
+        }
+        return -1
+    }
+
+    // The key column of a row type: its `@Id` field.
+    internal fun sqlKey(adt: Int): String? {
+        let src = ck.cx.source(program.adts[adt].ctor)
+        for f in program.adts[adt].fields {
+            let d = self.sqlFieldDecl(adt, f.name)
+            if d >= 0 and sqlAnnotation(src.tree, d, "Id") >= 0 {
+                return f.name
+            }
+        }
+        return null
+    }
+
+    internal fun noSql(out: SqlOut, at: Int, why: String): Bool {
+        out.whyAt = at
+        out.why = why
+        return false
+    }
+
+    // `it.orders.value.any { o -> ... }` (or `all`): an `exists` over the
+    // related rows, joined by the relation's key.
+    internal fun sqlRelation(list: Int, lambda: Int, all: Bool, rows: List<SqlRow>, first: Int, out: SqlOut, at: Int): Bool {
+        let notRelation = "`any` and `all` in a typed query are for a relation of the row: `it.orders.value.any { ... }`"
+        // `x.value`, the related rows, with `x` a relation of a row.
+        let lx = body.exprs[list]
+        if lx.kind != E_CALL or lx.b < 0 {
+            return self.noSql(out, at, notRelation)
+        }
+        if not program.funcs[lx.a].name.endsWith("value") {
+            return self.noSql(out, at, notRelation)
+        }
+        let rel = body.exprs[lx.b]
+        if rel.kind != E_FIELD {
+            return self.noSql(out, at, notRelation)
+        }
+        let baseX = body.exprs[rel.a]
+        if baseX.kind != E_LOCAL {
+            return self.noSql(out, at, notRelation)
+        }
+        var ownerTable: String? = null
+        for r in rows {
+            if r.local == baseX.a {
+                ownerTable = r.table
+                break
+            }
+        }
+        let ot = ownerTable ?? return self.noSql(out, at, notRelation)
+        let owner = types.adtOf(ty(rel.a))
+        if owner < 0 {
+            return self.noSql(out, at, notRelation)
+        }
+        let field = program.adts[owner].fields[rel.b].name
+        let decl = self.sqlFieldDecl(owner, field)
+        if decl < 0 {
+            return self.noSql(out, at, notRelation)
+        }
+        let src = ck.cx.source(program.adts[owner].ctor)
+        var a = sqlAnnotation(src.tree, decl, "HasMany")
+        if a < 0 {
+            a = sqlAnnotation(src.tree, decl, "HasOne")
+        }
+        if a < 0 {
+            return self.noSql(out, at, "`$field` is not a `@HasMany` or `@HasOne` relation, which a typed query reads with `exists`")
+        }
+        let by = sqlArgNamed(src.tree, a, "by") ?? ""
+        // The related type: `T` of the `List<T>` or `T?` the relation holds.
+        let whole = ty(list)
+        let held = types.inner(whole) ?? whole
+        let h = types.adtOf(held)
+        var target = -1
+        if h >= 0 and h == self.preludeAdt("List") and types.argsOf(held).count == 1 {
+            target = types.adtOf(types.argsOf(held)[0])
+        } else if h >= 0 {
+            target = h
+        }
+        if target < 0 {
+            return self.noSql(out, at, notRelation)
+        }
+        let table = self.sqlTable(target)
+        let key = self.sqlKey(owner)
+        if table == null or key == null {
+            return self.noSql(out, at, "`$field` relates rows without a `@Table` or an `@Id`")
+        }
+        let lam = body.exprs[lambda]
+        if lam.kind != E_LAMBDA {
+            return self.noSql(out, at, "`any` and `all` take a lambda here")
+        }
+        if lam.items.count != 1 {
+            return self.noSql(out, at, "the lambda takes one row")
+        }
+        var inner: List<SqlRow> = []
+        for r in rows {
+            inner.add(r)
+        }
+        inner.add(SqlRow(lam.items[0], table))
+        let keyCol = if ot == "" then key else "$ot.$key"
+        out.text.append(if all then "not exists (select 1 from " else "exists (select 1 from ")
+        out.text.append("$table where $table.$by = $keyCol and ")
+        if all {
+            out.text.append("not ")
+        }
+        out.text.append("(")
+        if not self.sqlify(lam.a, inner, first, out) {
+            return false
+        }
+        out.text.append("))")
+        return true
+    }
+
+    internal fun sqlify(e: Int, rows: List<SqlRow>, first: Int, out: SqlOut): Bool {
+        let x = body.exprs[e]
+        if not self.readsRow(e, first) {
+            if x.kind == E_LIT and x.lit.kind == L_NULL {
+                out.text.append("null")
+            } else {
+                out.text.append("?")
+                out.params.add(e)
+            }
+            return true
+        }
+        let at = x.start
+        let c = self.sqlColumn(e, rows)
+        if c != null {
+            if show(ty(e)).startsWith("Rel<") {
+                return self.noSql(out, at, "`$c` is a relation, which a typed query cannot read yet")
+            }
+            out.text.append(c)
+            return true
+        }
+        let k = x.kind
+        if k == E_BLOCK and x.stmts.count == 0 and x.a >= 0 {
+            return self.sqlify(x.a, rows, first, out)
+        }
+        if k == E_NON_NULL or k == E_LIFT {
+            return self.sqlify(x.a, rows, first, out)
+        }
+        if k == E_LOCAL {
+            for r in rows {
+                if r.local == x.a {
+                    return self.noSql(out, at, "a typed query compares the row's fields, not the row")
+                }
+            }
+        }
+        if k == E_LOGIC {
+            out.text.append("(")
+            if not self.sqlify(x.a, rows, first, out) {
+                return false
+            }
+            out.text.append(if x.c == 0 then " and " else " or ")
+            if not self.sqlify(x.b, rows, first, out) {
+                return false
+            }
+            out.text.append(")")
+            return true
+        }
+        if k == E_UNARY and (x.b == U_NOT or x.b == U_NEG) {
+            out.text.append(if x.b == U_NOT then "not (" else "-(")
+            if not self.sqlify(x.a, rows, first, out) {
+                return false
+            }
+            out.text.append(")")
+            return true
+        }
+        if k == E_IS_NULL {
+            if not self.sqlify(x.a, rows, first, out) {
+                return false
+            }
+            out.text.append(if x.flag then " is not null" else " is null")
+            return true
+        }
+        if k == E_BINARY {
+            let op = x.c
+            var textOp = ""
+            if op == B_EQ {
+                textOp = "="
+            } else if op == B_NE {
+                textOp = "<>"
+            } else if op == B_LT {
+                textOp = "<"
+            } else if op == B_LE {
+                textOp = "<="
+            } else if op == B_GT {
+                textOp = ">"
+            } else if op == B_GE {
+                textOp = ">="
+            } else if op == B_ADD {
+                textOp = if ty(e) == STR then "||" else "+"
+            } else if op == B_SUB {
+                textOp = "-"
+            } else if op == B_MUL {
+                textOp = "*"
+            } else if op == B_DIV {
+                textOp = "/"
+            } else if op == B_REM {
+                textOp = "%"
+            } else {
+                return self.noSql(out, at, "this operator has no SQL in a typed query")
+            }
+            out.text.append("(")
+            if not self.sqlify(x.a, rows, first, out) {
+                return false
+            }
+            out.text.append(" $textOp ")
+            if not self.sqlify(x.b, rows, first, out) {
+                return false
+            }
+            out.text.append(")")
+            return true
+        }
+        if k == E_CALL {
+            let full = program.funcs[x.a].name
+            let pieces = full.split(".")
+            let name = pieces[pieces.count - 1]
+            let r = x.b
+            let arg = if x.items.count > 0 then x.items[0] else -1
+            // `it.title.contains(word)` and its kin: `like`, with the
+            // word's `%` and `_` escaped.
+            if r >= 0 and arg >= 0 and (name == "contains" or name == "startsWith" or name == "endsWith") and ty(r) == STR and self.readsRow(r, first) and not self.readsRow(arg, first) {
+                let before = name != "startsWith"
+                let after = name != "endsWith"
+                if not self.sqlify(r, rows, first, out) {
+                    return false
+                }
+                out.text.append(" like ? escape '\\'")
+                let p = self.sqlPattern(arg, before, after, at, x.end, out)
+                if p < 0 {
+                    return false
+                }
+                out.params.add(p)
+                return true
+            }
+            if r >= 0 and arg < 0 and (name == "lower" or name == "upper") and ty(r) == STR {
+                out.text.append("$name(")
+                if not self.sqlify(r, rows, first, out) {
+                    return false
+                }
+                out.text.append(")")
+                return true
+            }
+            // `ids.contains(it.id)`: `id in (...)`.
+            if r >= 0 and arg >= 0 and name == "contains" and not self.readsRow(r, first) {
+                if not self.sqlify(arg, rows, first, out) {
+                    return false
+                }
+                out.text.append(" in (?)")
+                out.params.add(r)
+                return true
+            }
+            // `it.orders.value.any { o -> ... }`: `exists`.
+            if r >= 0 and arg >= 0 and (name == "any" or name == "all") and self.readsRow(r, first) {
+                return self.sqlRelation(r, arg, name == "all", rows, first, out, at)
+            }
+            // `==` on values that compare by `equals`.
+            if r >= 0 and arg >= 0 and (name == "equals" or name == "eq") {
+                out.text.append("(")
+                if not self.sqlify(r, rows, first, out) {
+                    return false
+                }
+                out.text.append(" = ")
+                if not self.sqlify(arg, rows, first, out) {
+                    return false
+                }
+                out.text.append(")")
+                return true
+            }
+            return self.noSql(out, at, "`$full` cannot be called inside a typed query: the database runs the query, and has no `$name`")
+        }
+        if k == E_FIELD {
+            return self.noSql(out, at, "this field is not a column of the row: a typed query reads the row's fields and the fields of its `@Embedded` values")
+        }
+        return self.noSql(out, at, "this has no SQL in a typed query")
+    }
+
+    // `sql.pattern(a, before, after)`: the text of `a` as a `like`
+    // pattern; -1 when there is none.
+    internal fun sqlPattern(a: Int, before: Bool, after: Bool, at: Int, end: Int, out: SqlOut): Int {
+        if self.sqlPackage() < 0 {
+            self.noSql(out, at, "import `sql`")
+            return -1
+        }
+        let f = ck.cx.pkgItem("std.sql", "pattern")
+        if f == null or f.kind != ITEM_FUNC {
+            self.noSql(out, at, "the `sql` package has no `pattern`")
+            return -1
+        }
+        let b = alloc(E_LIT, BOOL, at, end)
+        b.lit = Lit(L_BOOL, if before then 1 else 0, "")
+        let bId = body.exprs.count - 1
+        let c = alloc(E_LIT, BOOL, at, end)
+        c.lit = Lit(L_BOOL, if after then 1 else 0, "")
+        let cId = body.exprs.count - 1
+        let call = alloc(E_CALL, program.funcs[f.id].ret, at, end)
+        call.a = f.id
+        call.items = [a, bId, cId]
+        call.places = [0, 1, 2]
+        return body.exprs.count - 1
+    }
+}
+
+fun sqlUpperFirst(s: String): String = if s.byteCount == 0 then "" else s.take(1).upper() + s.drop(1)
+
+// The annotation `name` written on the declaration `node`, or -1.
+fun sqlAnnotation(tree: Tree, node: Int, name: String): Int {
+    for a in tree.nodes(node) {
+        if tree.kinds[a] == Kind.ANNOTATION {
+            let p = tree.child(a, Kind.PATH)
+            if p >= 0 and tree.textOf(p) == name {
+                return a
+            }
+        }
+    }
+    return -1
+}
+
+fun sqlTrimQuotes(text: String): String {
+    var t = text
+    while t.startsWith("\"") {
+        t = t.drop(1)
+    }
+    while t.endsWith("\"") {
+        t = t.take(t.byteCount - 1)
+    }
+    return t
+}
+
+fun sqlFirstString(tree: Tree, node: Int): Int {
+    var i = node + 1
+    while i < tree.afters[node] {
+        if not tree.isToken(i) and tree.kinds[i] == Kind.STRING_LIT {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// The string argument of the annotation `a`, if it has one.
+fun sqlAnnotationString(tree: Tree, a: Int): String? {
+    let list = tree.child(a, Kind.ARG_LIST)
+    if list < 0 {
+        return null
+    }
+    let lit = sqlFirstString(tree, list)
+    return if lit >= 0 then sqlTrimQuotes(tree.textOf(lit)) else null
+}
+
+// The string given to the annotation `a` for `name`, or its first string
+// when the argument is not named.
+fun sqlArgNamed(tree: Tree, a: Int, name: String): String? {
+    let list = tree.child(a, Kind.ARG_LIST)
+    if list < 0 {
+        return null
+    }
+    for arg in tree.nodes(list) {
+        if tree.kinds[arg] != Kind.ARG {
+            continue
+        }
+        let n = tree.child(arg, Kind.NAME)
+        if n < 0 or tree.textOf(n) == name {
+            let lit = sqlFirstString(tree, arg)
+            if lit >= 0 {
+                return sqlTrimQuotes(tree.textOf(lit))
+            }
+        }
+    }
+    return null
+}
