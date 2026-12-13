@@ -1650,12 +1650,19 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 }
             }
             if def.kind == AdtKind.Class and (o == B_EQ or o == B_NE) {
-                // A class with `==` of its own compares by it.
-                return unported("`==` on a class")
+                // A class that derives `Eq` compares by its `__eq`.
+                if l.eqMethods(adt) == null {
+                    return unported("`==` on a class")
+                }
+                structural = true
             }
         }
         if structural and (o == B_EQ or o == B_NE) {
-            return unported("structural equality")
+            let eq = self.equal(a, b, t)
+            if o == B_EQ {
+                return Val.Op(eq)
+            }
+            return Val.Op(compute(MTy.I8, Rvalue.Bin(BinOp.Xor, Num.Int(8, false), eq, intOp(1, MTy.I8), s)))
         }
         if adt >= 0 and l.hir.adts[adt].kind == AdtKind.Enum {
             // Checked: `==` and `!=` on an enum without fields compare tags.

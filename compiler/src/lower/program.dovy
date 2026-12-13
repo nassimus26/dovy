@@ -282,6 +282,16 @@ extend Lower {
         return Inline.Default
     }
 
+    // Whether `f` is the generated `__eq` (1) or `hash` (2) of the class
+    // `adt` that derives `Eq`; 0 otherwise.
+    internal fun classEqMember(f: Int, adt: Int): Int {
+        if adt < 0 {
+            return 0
+        }
+        let m = eqMethods(adt) ?? return 0
+        return if m.eq == f then 1 else if m.hash == f then 2 else 0
+    }
+
     // A function this compiler does not make yet, with the name and the
     // symbol the compiler written in Rust gives it when they are known.
     internal fun stub(name: String, symbol: String, why: String): Function = Function(hexOf("!unported $name: $why"), hexOf(symbol))
@@ -414,6 +424,20 @@ extend Lower {
             fl.lazyGetter(f - 1)
         } else if body.root >= 0 and isIntrinsic(body, body.root) and def.owner == list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) {
             fl.listIntrinsic(def.name)
+        } else if body.root >= 0 and isIntrinsic(body, body.root) and def.kind == FuncKind.Member and (def.owner == hashTrait or def.owner == showTrait or def.owner == ordTrait) {
+            if def.owner == hashTrait {
+                fl.hashIntrinsic()
+            } else if def.owner == showTrait {
+                fl.showIntrinsic()
+            } else {
+                fl.compareIntrinsic()
+            }
+        } else if body.root >= 0 and isIntrinsic(body, body.root) and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and classEqMember(f, def.owner) != 0 {
+            if classEqMember(f, def.owner) == 1 {
+                fl.classEqIntrinsic()
+            } else {
+                fl.classHashIntrinsic()
+            }
         } else if body.root >= 0 and isIntrinsic(body, body.root) and fl.intrinsic(def) {
             // Written.
         } else if body.root >= 0 and isIntrinsic(body, body.root) {
@@ -754,7 +778,7 @@ pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
             let id = l.program.functions.count
             l.gap = ""
             var made: List<Function> = []
-            let failed = catchFailure { made.add(if work.kind == WORK_DROP then l.dropGlue(work.ty, id) else if work.kind == WORK_TRACE then l.traceGlue(work.ty, id) else if work.kind == WORK_CLOSE then l.closeGlue(work.ty, id) else l.retainElemsGlue(work.ty, id)) }
+            let failed = catchFailure { made.add(if work.kind == WORK_EQ then l.eqGlue(work.ty, id) else if work.kind == WORK_HASH then l.hashGlue(work.ty, id) else if work.kind == WORK_DROP then l.dropGlue(work.ty, id) else if work.kind == WORK_TRACE then l.traceGlue(work.ty, id) else if work.kind == WORK_CLOSE then l.closeGlue(work.ty, id) else l.retainElemsGlue(work.ty, id)) }
             match failed {
                 Ok(_) -> {
                     if l.gap != "" {
