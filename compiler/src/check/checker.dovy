@@ -4179,9 +4179,6 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun forIterator(node: Int, name: String?, src: Int, parts: List<Int>): Int {
         let start = tree.starts[node]
         let end = tree.ends[node]
-        if tree.textOf(parts[1]).contains("lanes(") {
-            return notPorted("a loop over lanes")
-        }
         let iter = methodOf(src, "iterator", start, [], start, end, INFER)
         let itTy = ty(iter)
         scopes.push()
@@ -4222,7 +4219,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let written = alloc(E_BLOCK, UNIT, start, end)
         written.stmts = [Stmt(S_LET, it, iter, -1)]
         written.a = loopedId
-        return body.exprs.count - 1
+        let writtenId = body.exprs.count - 1
+        let live = self.liveLanes(src, v, elem, b, start, end)
+        return if live >= 0 then live else writtenId
     }
 
     // ------------------------------------------------------------ calls
