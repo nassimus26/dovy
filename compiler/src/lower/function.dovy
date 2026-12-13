@@ -13,7 +13,7 @@
 // variables at the end of their block.
 
 import check.{Body, Expr}
-import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE}
+import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND}
 import check.{U_NEG, U_BIT_NOT, U_NOT}
@@ -23,7 +23,7 @@ import check.Stmt as HStmt
 import check.children
 import hir.{AdtKind, FuncKind, FuncDef}
 import hir.{SOURCE_LAZY_GETTER}
-import types.{Type, TypeKind, Bind, UNIT, STR, BOOL, NULL, NEVER, intBits, intSigned, F32, F64, F16, BF16}
+import types.{Type, TypeKind, Bind, INT, UNIT, STR, BOOL, NULL, NEVER, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{BinOp, Block, Callee, Const, DbgTy, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Num, Operand, Place, RcKind, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TrapKind, UnOp, Var}
 import mir.{localPlace, mayRaise, numTy, runtimeSymbol, hexOf, OBJECT_HEADER, STRING_LAYOUT}
 
@@ -282,6 +282,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var growing: Int = -1
     pub var grow: Bool = false
     pub var file: Int = 0
+    // The lists the loops around write in place.
+    pub var inPlace: List<InPlace> = []
     // For generated code: where what asked for it is written, or -1.
     pub var fixedAt: Int = -1
     pub var fixedEnd: Int = -1
@@ -853,10 +855,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         var i = 0
         while i < exprs.count {
             let e = exprs[i]
-            if call == 1 and isListGet(e) {
-                unported("an element lent to a call")
-            }
-            var v = expr(e)
+            let kept = if call == 1 then self.keptElement(e, exprs) else -1
+            var v = if kept >= 0 then self.lendElement(kept, body.exprs[e].items[0]) else expr(e)
             // A `let` or a parameter nothing can reassign keeps its value
             // whatever the later expressions do.
             var laterWrites = false
@@ -875,7 +875,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 // keep alive until this function returns: lending it on
                 // needs no reference of its own.
                 let x = body.exprs[e]
-                let isLent = unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))
+                let isLent = (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.fixedElement(e) >= 0 or kept >= 0
                 let pinned = call > 0 and not isLent and (call == 2 or (inHeap and not closed))
                 if pinned or laterWrites {
                     v = pin(v, t)
@@ -956,6 +956,16 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_WHILE {
             return whileLoop(x)
+        }
+        if k == E_LIST_LIT {
+            if l.arrayLen(t) >= 0 {
+                return unported("an array literal")
+            }
+            return self.listLit(x.items, t)
+        }
+        if k == E_FOR_EACH {
+            self.forEach(x.c, x.a, x.b)
+            return Val.None
         }
         if k == E_RETURN {
             if quiet {
@@ -1222,9 +1232,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 }
                 return Place(true, t.local, OBJECT_HEADER + f.offset, f.ty)
             }
-            if wasReading and isListGet(x.a) {
-                unported("a field of a list element read in place")
-                return null
+            if wasReading {
+                let found = Flag(false)
+                let ep = self.elementPlace(x.a, found)
+                if found.set {
+                    let bp = ep ?? return null
+                    return bp.field(f.offset, f.ty)
+                }
             }
             let bp = (if wasReading then readPlace(x.a) else place(x.a)) ?? return null
             return bp.field(f.offset, f.ty)
@@ -1284,7 +1298,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     // A `T` as the `T?` `t`.
-    fun wrapNullable(value: Val, t: Type): Val {
+    internal fun wrapNullable(value: Val, t: Type): Val {
         if l.niche(t) {
             return value
         }
@@ -1307,8 +1321,30 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if l.cx.isForeign(x.a) {
             return unported("a call to C")
         }
-        if x.b >= 0 and def0.owner == l.list and (def0.kind == FuncKind.Method or def0.kind == FuncKind.MutMethod) {
-            return unported("a list operation")
+        let count = self.knownCount(e)
+        if count != null {
+            return Val.Op(count)
+        }
+        if self.setInPlace(e) {
+            return Val.None
+        }
+        let known = self.knownGet(e)
+        if known != null {
+            return self.getKnown(e, known)
+        }
+        let fixed = self.fixedElement(e)
+        if fixed >= 0 {
+            return self.lendElement(fixed, x.items[0])
+        }
+        if self.rowElement(e) {
+            return self.getInRow(e)
+        }
+        let rowOf = self.rowCount(e)
+        if rowOf >= 0 {
+            return self.countInRow(rowOf)
+        }
+        if self.stagesOfList(e) {
+            return unported("stages of a list as one loop")
         }
         let direct = body.direct.contains(e)
         return callWith(x.a, substAll(x.tys), x.b, x.items, x.places, x.more, retTy, direct)
@@ -1337,6 +1373,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 return unported("a trait's default or operator")
             }
         }
+        if self.addInPlace(f, receiver, args, defaults) {
+            return Val.None
+        }
         let def = l.hir.funcs[f]
         if receiver >= 0 and not direct {
             let ra = l.adtOf(ty(receiver))
@@ -1353,13 +1392,21 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let recvByRef = l.selfByRef(f, targs)
         var operands: List<Operand> = []
         var exprs: List<Int> = []
+        // A list that is an element of a list: its indices now, its
+        // place once the arguments are evaluated, which may change the
+        // lists on the way to it.
+        var path: List<Step> = []
+        var indices: List<Operand> = []
         if receiver >= 0 {
             if recvByRef {
-                if isListGet(receiver) or body.exprs[receiver].kind == E_FIELD and isListGet(body.exprs[receiver].a) {
-                    return unported("a list element changed in place")
+                path = self.elementPath(receiver)
+                if path.count > 0 {
+                    indices = self.pathIndices(path)
+                    operands.add(intOp(0, MTy.Ptr))
+                } else {
+                    let p = place(receiver) ?? return unported("a value that takes no space changed")
+                    operands.add(Operand.Addr(p))
                 }
-                let p = place(receiver) ?? return unported("a value that takes no space changed")
-                operands.add(Operand.Addr(p))
             } else {
                 exprs.add(receiver)
             }
@@ -1387,6 +1434,14 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 copies.add(snapshot(v))
             }
             vals = copies
+        }
+        if path.count > 0 {
+            var copies: List<Val> = []
+            for v in vals {
+                copies.add(snapshot(v))
+            }
+            vals = copies
+            operands[0] = self.pathSlot(path, indices) ?? return unported("a list that takes no space")
         }
         var next = 0
         if receiver >= 0 and not recvByRef {
@@ -1702,7 +1757,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     // A loop's body, which `continue` leaves for `cont`.
-    fun loopBody(cont: Int, brk: Int, e: Int) {
+    internal fun loopBody(cont: Int, brk: Int, e: Int) {
         loops.add(Loop(cont, brk, owned.count, scopeStarts.count))
         poll()
         openTemps()
@@ -1712,17 +1767,19 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     fun whileLoop(x: Expr): Val {
-        // The forms the compiler written in Rust lowers another way are
-        // left to it until they are ported: loops whose integers stay
-        // small, counted loops, lists written in place.
-        var i = 0
-        while i < body.locals.count {
-            let k = localTys[i].kind
-            if k == TypeKind.Int or l.isList(localTys[i]) {
-                return unported("a `while` over integers or lists")
+        // `while j < end { ..; j += 1 }` on an integer variable is
+        // lowered another way by the compiler written in Rust when its
+        // integers stay small or its accesses are proven in range
+        // (lower/small.rs, lower/affine.rs): left to it until ported.
+        let cx = body.exprs[x.a]
+        let b = body.exprs[x.b]
+        if cx.kind == E_BINARY and cx.c == B_LT and body.exprs[cx.a].kind == E_LOCAL and ty(cx.a) == INT and b.kind == E_BLOCK and b.a < 0 and b.stmts.count > 0 {
+            let last = b.stmts[b.stmts.count - 1]
+            if last.kind == S_COMPOUND and last.c == B_ADD and body.exprs[last.a].kind == E_LOCAL and body.exprs[last.a].a == body.exprs[cx.a].a {
+                return unported("a counting `while`")
             }
-            i += 1
         }
+        let restore = self.beginInPlace([x.a, x.b], [])
         let head = newBlock()
         let bodyB = newBlock()
         let exit = newBlock()
@@ -1734,6 +1791,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         termTo(Terminator.Branch(c, bodyB, exit), bodyB)
         loopBody(head, exit, x.b)
         termTo(Terminator.Goto(head), exit)
+        self.endInPlace(restore)
         return Val.None
     }
 
@@ -1816,8 +1874,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 }
                 return
             }
-            if s.b >= 0 and isListGet(s.b) {
-                unported("a `let` of a list element")
+            if s.b >= 0 and self.borrowsElement(s.a, s.b) {
+                // An element of a list the function borrows: the list's
+                // block is shared, so nothing changes it in place while
+                // the function runs, and the element needs no count of
+                // its own.
+                self.borrowElement(s.a, s.b)
                 return
             }
             var v = Val.None
@@ -1888,7 +1950,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     // Store `v` where a value of `t` is, releasing that value.
-    fun replace(p: Place, value: Val, t: Type) {
+    internal fun replace(p: Place, value: Val, t: Type) {
         if not l.managed(t) {
             store(p, value)
             return
