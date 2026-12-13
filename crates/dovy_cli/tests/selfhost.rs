@@ -586,7 +586,11 @@ fn projects(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Whole projects, with their packages, imports and dependencies: the
-/// compiler written in Dovy collects the same signatures from each.
+/// compiler written in Dovy collects the same signatures from each, and
+/// checks, evaluates and proves the bodies of the project's own files as
+/// this one does. A body it does not check yet says so (`unported`); every
+/// other must be the same, and where all of a project's bodies are
+/// checked, its errors too.
 #[test]
 fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
     let dir = tempfile::tempdir().unwrap();
@@ -595,6 +599,7 @@ fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
     projects(&root(), &mut found);
     found.sort();
     assert!(found.len() > 10, "only {} projects found", found.len());
+    let (mut checked, mut bodies) = (0, 0);
     for (i, project) in found.iter().enumerate() {
         let out = dir.path().join(format!("unit{i}"));
         let unit =
@@ -624,7 +629,45 @@ fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
                 line.and_then(|n| got.lines().nth(n)),
             );
         }
+        let got = Command::new(&exe)
+            .arg("unit-bodies")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg(&out)
+            .output()
+            .expect("runs dovyc");
+        assert!(
+            got.status.success(),
+            "dovyc unit-bodies failed on {}:\n{}",
+            project.display(),
+            String::from_utf8_lossy(&got.stderr)
+        );
+        let want = std::fs::read_to_string(out.join("bodies.txt")).unwrap();
+        let got = String::from_utf8(got.stdout).unwrap();
+        let (want_blocks, want_errors) = body_blocks(&want);
+        let (got_blocks, got_errors) = body_blocks(&got);
+        let got_by: std::collections::HashMap<&str, &str> =
+            got_blocks.iter().map(|(k, b)| (k.as_str(), b.as_str())).collect();
+        let mut whole = true;
+        for (key, block) in &want_blocks {
+            let Some(mine) = got_by.get(key.as_str()) else {
+                whole = false;
+                continue;
+            };
+            if mine.lines().next().is_some_and(|l| l.contains(": unported (")) {
+                whole = false;
+                continue;
+            }
+            assert_eq!(mine, block, "{}: the body of `fun {key}` differs", project.display());
+        }
+        bodies += want_blocks.len();
+        if whole {
+            checked += 1;
+            assert_eq!(got_errors, want_errors, "{}: the errors of the bodies differ", project.display());
+        }
     }
+    // Projects whose every body the Dovy compiler checks: all of them.
+    const FLOOR: usize = 23;
+    assert!(checked >= FLOOR, "only {checked} of {} projects ({bodies} bodies) are checked whole", found.len());
 }
 
 /// The problems the first pass records, word for word and at the same
@@ -656,4 +699,170 @@ fn the_dovy_compiler_records_the_problems_of_the_rust_compiler() {
         "the compilers agree on the problems of {agreed} files, fewer than {AGREED}; they differ on:\n{}",
         differing.join("\n")
     );
+}
+
+/// The share of the repository's function bodies, in percent, that the
+/// compiler written in Dovy must check (100% on 2026-12-13).
+const FLOOR_PERCENT: usize = 99;
+
+/// The blocks of a `bodies` dump, by their first line's `fun N name`, and
+/// its error lines.
+fn body_blocks(text: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let mut blocks: Vec<(String, String)> = Vec::new();
+    let mut errors = Vec::new();
+    for line in text.lines() {
+        if line.starts_with("error ") {
+            errors.push(line.to_string());
+        } else if let Some(rest) = line.strip_prefix("fun ") {
+            let key = rest.split(':').next().unwrap_or(rest).to_string();
+            blocks.push((key, format!("{line}\n")));
+        } else if let Some((_, block)) = blocks.last_mut() {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    (blocks, errors)
+}
+
+/// The compiler written in Dovy checks function bodies as this one does:
+/// each expression gets the same kind, type and number, each local and
+/// pattern the same type. A body that uses something it does not check
+/// yet says so (`unported`) and is left out; where every body of a file is
+/// checked, the errors must be the same too. The share of bodies checked
+/// only grows: lower it here only with a reason.
+#[test]
+fn the_dovy_compiler_checks_bodies_as_the_rust_compiler_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut files = Vec::new();
+    for part in ["tests/conformance", "std", "db", "db-drivers", "compiler", "tutorials", "bench"] {
+        sources(&root().join(part), &mut files);
+    }
+    files.sort();
+    assert!(files.len() > 500, "only {} sources found", files.len());
+    let prelude = root().join("crates/dovy_hir/src");
+    let results: Vec<(usize, usize, Vec<String>)> = std::thread::scope(|scope| {
+        let lots: Vec<_> = files
+            .chunks(files.len().div_ceil(4))
+            .map(|lot| {
+                let (exe, prelude) = (&exe, &prelude);
+                scope.spawn(move || {
+                    let (mut total, mut checked, mut failures) = (0, 0, Vec::new());
+                    for file in lot {
+                        let text = std::fs::read_to_string(file).unwrap();
+                        let want = dovy_hir::bodies(&[dovy_syntax::parse(&text)]);
+                        let out = Command::new(exe).arg("bodies").arg(prelude).arg(file).output().expect("runs dovyc");
+                        if !out.status.success() {
+                            failures.push(format!(
+                                "{}: dovyc failed:\n{}",
+                                file.display(),
+                                String::from_utf8_lossy(&out.stderr)
+                            ));
+                            continue;
+                        }
+                        let got = String::from_utf8(out.stdout).expect("the dump is text");
+                        let (want_blocks, want_errors) = body_blocks(&want);
+                        let (got_blocks, got_errors) = body_blocks(&got);
+                        let mut whole = want_blocks.len() == got_blocks.len();
+                        for (i, (key, block)) in want_blocks.iter().enumerate() {
+                            total += 1;
+                            // Two expansions can share a name (`wire<T>()` and
+                            // `wire<T>(with = ...)`): pair them in order.
+                            let nth = want_blocks[..i].iter().filter(|(k, _)| k == key).count();
+                            let Some((_, mine)) = got_blocks.iter().filter(|(k, _)| k == key).nth(nth) else {
+                                whole = false;
+                                continue;
+                            };
+                            if mine.lines().next().is_some_and(|l| l.contains(": unported (")) {
+                                whole = false;
+                                continue;
+                            }
+                            checked += 1;
+                            if mine != block {
+                                let n = block.lines().zip(mine.lines()).position(|(a, b)| a != b);
+                                failures.push(format!(
+                                    "{} fun {key}:\n  rust: {:?}\n  dovy: {:?}",
+                                    file.display(),
+                                    n.and_then(|n| block.lines().nth(n)),
+                                    n.and_then(|n| mine.lines().nth(n))
+                                ));
+                            }
+                        }
+                        if whole && want_errors != got_errors {
+                            failures.push(format!(
+                                "{}: the errors differ:\n  rust: {want_errors:?}\n  dovy: {got_errors:?}",
+                                file.display()
+                            ));
+                        }
+                    }
+                    (total, checked, failures)
+                })
+            })
+            .collect();
+        lots.into_iter().map(|l| l.join().unwrap()).collect()
+    });
+    let total: usize = results.iter().map(|r| r.0).sum();
+    let checked: usize = results.iter().map(|r| r.1).sum();
+    let mut failures: Vec<String> = results.into_iter().flat_map(|r| r.2).collect();
+    let floor = FLOOR_PERCENT;
+    if checked * 100 < total * floor {
+        failures.push(format!("only {checked} of {total} bodies are checked, under the floor of {floor}%"));
+    }
+    if !failures.is_empty() {
+        let n = failures.len();
+        failures.truncate(20);
+        panic!("{n} differences in the bodies ({checked} of {total} checked):\n{}", failures.join("\n"));
+    }
+}
+
+/// `dovyc evaluated PRELUDE_DIR FILE` prints the bodies of a file once
+/// constants, annotation arguments and `comptime` blocks are computed
+/// (chapter 13.4), with the errors evaluation finds (literal regular
+/// expressions included), exactly as `dovy evaluated` does.
+#[test]
+fn the_dovy_compiler_evaluates_at_compile_time_as_the_rust_compiler_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut files = Vec::new();
+    for part in ["tests/conformance", "std", "db", "db-drivers", "compiler", "tutorials", "bench"] {
+        sources(&root().join(part), &mut files);
+    }
+    files.sort();
+    assert!(files.len() > 500, "only {} sources found", files.len());
+    let prelude = root().join("crates/dovy_hir/src");
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let lots: Vec<_> = files
+            .chunks(files.len().div_ceil(4))
+            .map(|lot| {
+                let (exe, prelude) = (&exe, &prelude);
+                scope.spawn(move || {
+                    let mut failures = Vec::new();
+                    for file in lot {
+                        let text = std::fs::read_to_string(file).unwrap();
+                        let want = dovy_hir::evaluated(&[dovy_syntax::parse(&text)]);
+                        let out =
+                            Command::new(exe).arg("evaluated").arg(prelude).arg(file).output().expect("runs dovyc");
+                        let got = String::from_utf8_lossy(&out.stdout);
+                        if !out.status.success() || got != want {
+                            let n = want.lines().zip(got.lines()).position(|(a, b)| a != b);
+                            failures.push(format!(
+                                "{}:\n  rust: {:?}\n  dovy: {:?}\n{}",
+                                file.display(),
+                                n.and_then(|n| want.lines().nth(n)),
+                                n.and_then(|n| got.lines().nth(n)),
+                                String::from_utf8_lossy(&out.stderr)
+                            ));
+                        }
+                    }
+                    failures
+                })
+            })
+            .collect();
+        lots.into_iter().flat_map(|l| l.join().unwrap()).collect()
+    });
+    if !failures.is_empty() {
+        let n = failures.len();
+        let shown: Vec<String> = failures.into_iter().take(20).collect();
+        panic!("{n} files evaluate differently:\n{}", shown.join("\n"));
+    }
 }

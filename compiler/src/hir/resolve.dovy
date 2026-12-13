@@ -567,9 +567,14 @@ extend Collector {
         var number = -1
         if inside.count == 1 and tree.kinds[inside[0]] == Kind.LITERAL {
             number = tree.token(inside[0], Kind.INT_NUMBER)
+        } else if inside.count == 1 and tree.kinds[inside[0]] == Kind.PREFIX_EXPR and tree.token(inside[0], Kind.MINUS) >= 0 {
+            problem(file, tree, node, "a size is never negative")
+            return ERROR
         }
         if number < 0 {
-            problem(file, tree, node, "a computed size as a type argument is not compiled yet")
+            let first = if inside.count > 0 then tree.kinds[inside[0]] else Kind.ERROR
+            let what = if first == Kind.LIST_EXPR then "a shape as a type argument" else if first == Kind.STRING_LIT then "a string as a type argument" else "a computed size as a type argument"
+            problem(file, tree, node, "$what is not compiled yet")
             return ERROR
         }
         let text = tree.textOf(number)
@@ -630,7 +635,9 @@ extend Collector {
             let param = program.params[generics[i]]
             if param.size != isSize(args[i]) {
                 let what = if param.size then "a compile-time integer" else "a type"
-                problem(file, tree, nodes[i], "`${param.name}` of `$owner` is $what")
+                let other = if param.size then "a type" else "a compile-time integer"
+                let shown = program.types.show(args[i], program.names())
+                problem(file, tree, nodes[i], "`${param.name}` of `$owner` is $what, and `$shown` is $other")
                 ok = false
             }
             i += 1
@@ -640,7 +647,7 @@ extend Collector {
 
     // `Simd<T, auto>`: as many lanes of `T` as the target's widest
     // efficient vector holds. Empty when the type is not written so.
-    fun autoLanes(file: Int, tree: Tree, id: Int, given: List<Int>, selfAdt: Int): List<Type> {
+    internal fun autoLanes(file: Int, tree: Tree, id: Int, given: List<Int>, selfAdt: Int): List<Type> {
         if given.count != 2 or preludeAdt("Simd") != id {
             return []
         }
@@ -678,7 +685,7 @@ extend Collector {
         if simd and args.count > 0 and nodes.count > 0 {
             let t = args[0]
             if t.kind != TypeKind.Int and t.kind != TypeKind.Float and t.kind != TypeKind.Param {
-                problem(file, tree, nodes[0], "the lanes of a `Simd` are numbers")
+                problem(file, tree, nodes[0], "the lanes of a `Simd` are numbers, and `${program.types.show(t, program.names())}` is not one")
                 ok = false
             }
         }
@@ -687,7 +694,7 @@ extend Collector {
             let n = args[at].id
             let power = n > 0 and (n & (n - 1)) == 0
             if not (power and n <= 64) {
-                problem(file, tree, nodes[at], "a `Simd` or a `Mask` has a power of two lanes, up to 64, and $n is not one")
+                problem(file, tree, nodes[at], "a `${if simd then "Simd" else "Mask"}` has a power of two lanes, up to 64, and $n is not one")
                 ok = false
             }
         }

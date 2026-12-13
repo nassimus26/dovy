@@ -1,0 +1,302 @@
+// `unsafe` blocks and what only they may do (chapters 10.8 and 15.2):
+// call an `unsafe fun` or a C function (unsafe_code.rs).
+
+import syntax.{Kind, Tree}
+import hir.{SOURCE_FUN, SOURCE_GENERATED, ITEM_FUNC}
+import types.{Type, TypeKind, adtType, INT, UNIT, STR, BOOL, CHAR, I8, U8, ERROR}
+import hir.{FuncKind, AdtKind}
+
+// Whether the declaration at `node` carries `@Foreign`, as a C function.
+internal fun foreignDecl(tree: Tree, node: Int): Bool {
+    for a in tree.nodes(node) {
+        if tree.kinds[a] != Kind.ANNOTATION {
+            continue
+        }
+        var text = squeezed(tree.textOf(a))
+        while text.startsWith("@") {
+            text = text.drop(1)
+        }
+        if text == "Foreign" or text.startsWith("Foreign(") {
+            return true
+        }
+    }
+    return false
+}
+
+extend BodyCk {
+    // `unsafe { ... }`.
+    internal fun unsafeExpr(node: Int, expect: Expect): Int {
+        let blk = tree.child(node, Kind.BLOCK)
+        if blk < 0 {
+            return self.errorExpr(tree.starts[node], tree.ends[node])
+        }
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        unsafeDepth += 1
+        unsafeStrings.add(false)
+        let e = self.block(blk, expect)
+        unsafeDepth -= 1
+        let made = unsafeStrings.removeLast() ?? false
+        if not made {
+            return e
+        }
+        // A block that made C strings frees them when it ends, however it
+        // ends: it is `{ use scratch = CScratch(mark); ... }`.
+        let scratch = self.preludeAdt("CScratch")
+        let markF = self.ck.cx.lookup(self.ck.cx.files.count - 1, "__cMark")
+        let closeable = self.preludeTrait("Closeable")
+        if scratch < 0 or markF == null or markF.kind != ITEM_FUNC or closeable < 0 {
+            return e
+        }
+        let t = adtType(scratch)
+        let m = self.alloc(E_CALL, INT, start, end)
+        m.a = markF.id
+        let mark = body.exprs.count - 1
+        let ini = self.alloc(E_CALL, t, start, end)
+        ini.a = program.adts[scratch].ctor
+        ini.items = [mark]
+        ini.places = [0]
+        let init = body.exprs.count - 1
+        let local = self.addLocal("<c strings>", t, false, false)
+        let recv = self.alloc(E_LOCAL, t, start, end)
+        recv.a = local
+        let recvId = body.exprs.count - 1
+        let c = self.alloc(E_CALL, UNIT, start, end)
+        c.a = program.traits[closeable].members[0].func
+        c.b = recvId
+        c.tys = [t]
+        let close = body.exprs.count - 1
+        let b = self.alloc(E_BLOCK, self.ty(e), start, end)
+        b.stmts = [Stmt(S_USE, local, init, close)]
+        b.a = e
+        return body.exprs.count - 1
+    }
+
+    // `s.toC()`.
+    internal fun textToC(recv: Int, args: List<Int>, start: Int, end: Int): Int {
+        if args.count > 0 {
+            self.error(start, "`toC` takes no arguments")
+        }
+        self.needsUnsafe("`toC()` gives memory that C reads, so it is used", start)
+        if unsafeStrings.count > 0 {
+            unsafeStrings[unsafeStrings.count - 1] = true
+        }
+        let cstr = self.preludeAdt("CStr")
+        if cstr < 0 {
+            return self.errorExpr(start, end)
+        }
+        let b = self.alloc(E_BUILTIN, adtType(cstr), start, end)
+        b.a = BI_TO_C
+        b.items = [recv]
+        return body.exprs.count - 1
+    }
+
+    // `String.fromC(p)`.
+    internal fun textFromC(args: List<Int>, start: Int, end: Int): Int {
+        let cstr = self.preludeAdt("CStr")
+        if cstr < 0 {
+            return self.errorExpr(start, end)
+        }
+        if args.count != 1 {
+            self.error(start, "`String.fromC` takes the C string")
+            return self.errorExpr(start, end)
+        }
+        let node = self.argExpr(args[0])
+        if node < 0 {
+            return self.errorExpr(start, end)
+        }
+        self.needsUnsafe("`String.fromC` reads C memory, so it is used", start)
+        let p = self.expr(node, hintOf(adtType(cstr)))
+        let t = self.ty(p)
+        var bytes = false
+        if self.types.adtOf(t) == self.preludeAdt("Ptr") {
+            let a = self.types.argsOf(t)
+            bytes = a.count == 1 and a[0].kind == TypeKind.Int and (a[0].id == I8 or a[0].id == U8)
+        }
+        if t != adtType(cstr) and not bytes and t.kind != TypeKind.Error {
+            let shown = self.show(t)
+            self.error(body.exprs[p].start, "`String.fromC` reads a `c.Str`, and this is ${articled(shown)}")
+        }
+        let b = self.alloc(E_BUILTIN, STR, start, end)
+        b.a = BI_FROM_C
+        b.items = [p]
+        return body.exprs.count - 1
+    }
+
+    internal fun needsUnsafe(what: String, at: Int) {
+        if unsafeDepth == 0 {
+            self.error(at, "$what only inside `unsafe { ... }`")
+        }
+    }
+
+    // A call of an `unsafe fun` or a C function; false when it is not
+    // ported.
+    internal fun checkUnsafeCall(f: Int, at: Int): Bool {
+        let src = self.ck.cx.source(f)
+        if src.kind != SOURCE_FUN and src.kind != SOURCE_GENERATED {
+            return true
+        }
+        let t = src.tree
+        if t.kinds[src.node] != Kind.FUN_DECL {
+            return true
+        }
+        if foreignDecl(t, src.node) {
+            // `args: c.Arg...`, C's `...`.
+            let pl = t.child(src.node, Kind.PARAM_LIST)
+            self.needsUnsafe("`${program.funcs[f].name}` is a C function, which can be called", at)
+            return true
+        }
+        let mods = t.child(src.node, Kind.MODIFIERS)
+        if mods < 0 or t.token(mods, Kind.UNSAFE_KW) < 0 {
+            return true
+        }
+        self.needsUnsafe("`${program.funcs[f].name}` is `unsafe`, so it can be called", at)
+        return true
+    }
+
+    // Whether a value of `t` crosses to C as it is.
+    internal fun crosses(t: Type): Bool {
+        if t == BOOL or t == CHAR or t.kind == TypeKind.Int or t.kind == TypeKind.Float {
+            return true
+        }
+        if t.kind == TypeKind.Nullable {
+            let inner = self.types.inner(t) ?? return false
+            return self.isPointer(inner)
+        }
+        if self.isPointer(t) {
+            return true
+        }
+        let adt = self.types.adtOf(t)
+        if adt < 0 or not self.ck.cx.layoutC(adt) {
+            return false
+        }
+        return program.adts[adt].kind == AdtKind.Value or program.adts[adt].kind == AdtKind.Enum
+    }
+
+    internal fun isPointer(t: Type): Bool {
+        let adt = self.types.adtOf(t)
+        return adt >= 0 and (adt == self.preludeAdt("Ptr") or adt == self.preludeAdt("CStr") or adt == self.preludeAdt("CFunction"))
+    }
+
+    // `Ptr<T>` reads and writes only what has the same layout in C and in
+    // Dovy (chapter 25.8).
+    internal fun checkPtrElem(f: Int, targs: List<Type>, at: Int) {
+        let def = program.funcs[f]
+        if (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) or def.owner != self.preludeAdt("Ptr") {
+            return
+        }
+        let pieces = def.name.split(".")
+        let last = pieces[pieces.count - 1]
+        if last != "read" and last != "write" and last != "offset" {
+            return
+        }
+        if targs.count == 0 {
+            return
+        }
+        let t = targs[0]
+        if t.kind == TypeKind.Error or self.crosses(t) {
+            return
+        }
+        let shown = self.show(t)
+        self.error(at, "a `Ptr<$shown>` cannot be read or written: ${articled(shown)} has no C layout")
+    }
+}
+
+extend BodyCk {
+    // A function named where a `CFunction<F>` is expected: the address C
+    // calls; -2 when nothing of the kind is expected.
+    internal fun cCallback(f: Int, expect: Expect, start: Int, end: Int): Int {
+        let w0 = expect.hint ?? return -2
+        var want = strip(w0)
+        if want.kind == TypeKind.Nullable {
+            want = types.inner(want) ?? return -2
+        }
+        let adt = types.adtOf(want)
+        if adt < 0 or adt != program.cfunction {
+            return -2
+        }
+        let fty = types.argsOf(want)[0]
+        let def = program.funcs[f]
+        let name = def.name
+        if def.kind != FuncKind.Free or def.generics.count > 0 {
+            error(start, "`$name` cannot be called by C")
+            return errorExpr(start, end)
+        }
+        if fty.kind != TypeKind.Fn {
+            return -2
+        }
+        var params: List<Type> = []
+        for p in def.params {
+            params.add(p.ty)
+        }
+        let wantParams = types.paramsOf(fty)
+        let wantRet = types.resultOf(fty) ?? ERROR
+        var same = params.count == wantParams.count and def.ret == wantRet
+        var i = 0
+        while same and i < params.count {
+            same = params[i] == wantParams[i]
+            i += 1
+        }
+        if not same {
+            let got = types.function(params, def.ret)
+            error(start, "`$name` is a `${show(got)}`, but C calls a `${show(fty)}` here")
+            return errorExpr(start, end)
+        }
+        let e = alloc(E_CCALLBACK, want, start, end)
+        e.a = f
+        return body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // Whether `f` is a `@Foreign` function whose last parameter is
+    // `args: c.Arg...`, C's `...` (chapter 15.2).
+    internal fun cVariadic(f: Int): Bool {
+        let src = self.ck.cx.source(f)
+        if src.kind != SOURCE_FUN {
+            return false
+        }
+        let t = src.tree
+        if t.kinds[src.node] != Kind.FUN_DECL or not foreignDecl(t, src.node) {
+            return false
+        }
+        let pl = t.child(src.node, Kind.PARAM_LIST)
+        if pl < 0 {
+            return false
+        }
+        var last = -1
+        for p in t.nodes(pl) {
+            if t.kinds[p] == Kind.PARAM {
+                last = p
+            }
+        }
+        if last < 0 or t.token(last, Kind.DOT3) < 0 or t.token(last, Kind.LAZY_KW) >= 0 or t.token(last, Kind.INOUT_KW) >= 0 {
+            return false
+        }
+        let tn = self.ck.cx.writtenTypeOf(t, last)
+        return tn >= 0 and squeezed(t.textOf(tn)) == "c.Arg"
+    }
+
+    // Whether the value `e` can be one of C's variable arguments: a number,
+    // a `Bool`, a pointer or a `@Layout(C)` enum.
+    internal fun cVararg(e: Int, at: Int): Bool {
+        let t = self.ty(e)
+        if t.kind == TypeKind.Error {
+            return false
+        }
+        var ok = false
+        if t.kind == TypeKind.Bool or t.kind == TypeKind.Int or t.kind == TypeKind.Float {
+            ok = true
+        } else if t.kind == TypeKind.Nullable {
+            let inner = self.types.inner(t)
+            ok = inner != null and self.isPointer(inner)
+        } else {
+            let adt = self.types.adtOf(t)
+            ok = self.isPointer(t) or (adt >= 0 and self.program.adts[adt].kind == AdtKind.Enum and self.ck.cx.layoutC(adt) and self.ck.cx.intBacked(adt))
+        }
+        if not ok {
+            self.error(at, "a value of the type `${self.show(t)}` cannot be one of C's variable arguments")
+        }
+        return ok
+    }
+}

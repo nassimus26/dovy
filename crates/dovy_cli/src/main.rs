@@ -225,6 +225,12 @@ enum Command {
     /// into it before checking.
     #[command(hide = true)]
     Expanded { file: PathBuf },
+    /// Print the bodies the checker makes for the functions of a file.
+    #[command(hide = true)]
+    Bodies { file: PathBuf },
+    /// Print the bodies of a file after compile-time evaluation.
+    #[command(hide = true)]
+    Evaluated { file: PathBuf },
     /// Write the files of a project with its dependencies into `out`, with
     /// the package and project of each (`layout.txt`) and what the first
     /// pass collects from them (`signatures.txt`), for the compiler
@@ -275,6 +281,15 @@ enum Command {
         object: Option<PathBuf>,
         #[arg(long)]
         release: bool,
+        /// With `--object`, print and build instead the half of a mixed dev
+        /// build that LLVM compiles: the `@Optimize` functions, as part 1
+        /// of 2.
+        #[arg(long)]
+        mixed: bool,
+        /// With `--object`, write what the optimizer did to this file, as
+        /// `dovy build --explain` does.
+        #[arg(long)]
+        explain: Option<PathBuf>,
     },
     /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
     #[command(hide = true)]
@@ -500,6 +515,22 @@ fn command(cli: Cli) -> ExitCode {
             })
             .map_err(Failure::from)
         }
+        Command::Bodies { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::bodies(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
+        Command::Evaluated { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::evaluated(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
         Command::Unit { path, out } => write_unit(&path, &out).map(|()| ExitCode::SUCCESS).map_err(Failure::from),
         Command::Problems { file } => {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
@@ -538,8 +569,8 @@ fn command(cli: Cli) -> ExitCode {
                 Ok(ExitCode::SUCCESS)
             })
         }
-        Command::LlvmIr { path, target, parts, object, release } => frontend(path.as_deref(), &std::env::temp_dir())
-            .and_then(|(_, program)| {
+        Command::LlvmIr { path, target, parts, object, release, mixed, explain } => {
+            frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(unit, program)| {
                 let triple = match &target {
                     Some(t) => t.parse::<dovy_codegen::Triple>().map_err(|e| Failure::from(format!("{t}: {e}")))?,
                     None => dovy_codegen::Triple::host(),
@@ -547,12 +578,26 @@ fn command(cli: Cli) -> ExitCode {
                 let dot = dovy_codegen_llvm::dot_features(None, &triple);
                 println!("; dot {} {} {}", u8::from(dot.vnni512), u8::from(dot.vnni256), u8::from(dot.sdot));
                 match parts {
+                    None if mixed => {
+                        let out = object.as_ref().ok_or_else(|| Failure::from("--mixed needs --object".to_string()))?;
+                        let mut functions = vec![false; program.functions.len()];
+                        for f in optimized_functions(&unit, &program) {
+                            functions[f] = true;
+                        }
+                        let part = dovy_codegen::Part { index: 1, count: 2, functions, all_release: false };
+                        let mut options = dovy_codegen::Options::new("module");
+                        options.part = Some(part.clone());
+                        let ir = dovy_codegen_llvm::emit_ir_with(&program, &triple, &options)
+                            .map_err(|e| Failure::from(e.to_string()))?;
+                        print!("{ir}");
+                        llvm_object(&program, &triple, Some(part), true, explain.as_deref(), out)?;
+                    }
                     None => {
                         let ir =
                             dovy_codegen_llvm::emit_ir(&program, &triple).map_err(|e| Failure::from(e.to_string()))?;
                         print!("{ir}");
                         if let Some(out) = &object {
-                            llvm_object(&program, &triple, None, release, out)?;
+                            llvm_object(&program, &triple, None, release, explain.as_deref(), out)?;
                         }
                     }
                     Some(count) => {
@@ -568,13 +613,21 @@ fn command(cli: Cli) -> ExitCode {
                             if let Some(out) = &object {
                                 let mut name = out.clone().into_os_string();
                                 name.push(format!(".{index}"));
-                                llvm_object(&program, &triple, Some(part), release, &PathBuf::from(name))?;
+                                llvm_object(
+                                    &program,
+                                    &triple,
+                                    Some(part),
+                                    release,
+                                    explain.as_deref(),
+                                    &PathBuf::from(name),
+                                )?;
                             }
                         }
                     }
                 }
                 Ok(ExitCode::SUCCESS)
-            }),
+            })
+        }
     };
     match result {
         Ok(code) => code,
@@ -593,12 +646,14 @@ fn llvm_object(
     triple: &dovy_codegen::Triple,
     part: Option<dovy_codegen::Part>,
     release: bool,
+    explain: Option<&Path>,
     out: &Path,
 ) -> Result<(), Failure> {
     use dovy_codegen::Backend as _;
     let mut options = dovy_codegen::Options::new("module");
     options.target = Some(triple.clone());
     options.part = part;
+    options.explain = explain.map(Path::to_path_buf);
     if release {
         options.opt = dovy_codegen::OptLevel::Release;
     }
@@ -780,7 +835,11 @@ fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
     write("layout.txt", &layout)?;
     let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
-    write("signatures.txt", &dovy_hir::project_signatures(&parses, &packages, &unit.file_scope, &unit.scopes, library))
+    write(
+        "signatures.txt",
+        &dovy_hir::project_signatures(&parses, &packages, &unit.file_scope, &unit.scopes, library),
+    )?;
+    write("bodies.txt", &dovy_hir::project_bodies(&parses, &packages, &unit.file_scope, &unit.scopes, library))
 }
 
 /// Parse and lower: everything before code generation.

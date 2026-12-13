@@ -1,0 +1,1055 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the body checker (compiler/src/check/) needs from the first pass,
+// beyond the checked program: where each function's body is written, the
+// names a file sees, the members of each type, and the resolution of the
+// types a body writes. The first pass keeps these to itself; this file
+// gives them out without changing it.
+
+import syntax.{Tree, Kind, parse}
+import types.{Type, TypeKind, TraitRef, Bind, sizeType, paramType, ERROR}
+
+// What a function's body is, as `Source` of the compiler written in Rust
+// (crates/dovy_hir/src/collect.rs) tells it.
+pub const SOURCE_NONE: Int = 0
+// A `fun` or a `get`: `node` is its declaration.
+pub const SOURCE_FUN: Int = 1
+// A constant: `node` is its value.
+pub const SOURCE_CONST: Int = 2
+// The default value of a parameter or an annotation's: `node` is it.
+pub const SOURCE_DEFAULT: Int = 3
+// The constructor of the type declared by `node`.
+pub const SOURCE_CTOR: Int = 4
+// A member the first pass wrote, such as a generated `show()`: `node` is
+// its declaration, parsed from the text it wrote.
+pub const SOURCE_GENERATED: Int = 5
+// The initializer `NAME.init` of `lazy let NAME = ...`: `node` is the
+// `let`.
+pub const SOURCE_LAZY: Int = 6
+// The getter `NAME` of `lazy let NAME = ...`: `node` is its name.
+pub const SOURCE_LAZY_GETTER: Int = 7
+// A property that reads a field, implementing a trait's property: `node`
+// is the field's index.
+pub const SOURCE_FIELD_GETTER: Int = 8
+// The function that runs a class's constructor body for a subclass and
+// gives its fields (node = the class declaration).
+pub const SOURCE_PARENT_INIT: Int = 9
+
+pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
+
+// What a top-level name stands for: `kind` is one of the constants below.
+pub value ItemRef(pub kind: Int, pub id: Int)
+
+pub const ITEM_TRAIT: Int = 0
+pub const ITEM_ADT: Int = 1
+pub const ITEM_OTHER: Int = 2
+pub const ITEM_FUNC: Int = 3
+pub const ITEM_CONST: Int = 4
+pub const ITEM_ANNOTATION: Int = 5
+
+// A member of a type: `kind` is one of the constants below, `id` its
+// function, or its place among the fields or the variants.
+pub value MemberRef(pub kind: Int, pub id: Int)
+
+pub const MEMBER_FIELD: Int = 0
+pub const MEMBER_METHOD: Int = 1
+pub const MEMBER_GETTER: Int = 2
+pub const MEMBER_STATIC: Int = 3
+pub const MEMBER_VARIANT: Int = 4
+pub const MEMBER_STATIC_GETTER: Int = 5
+
+pub class Collected(c: Collector) {
+    pub get program: Program = c.program
+    pub get files: List<Tree> = c.files
+
+    var sources: List<FuncSource> = []
+    // Per class with subclasses: the function computing its fields for a
+    // subclass's constructor, and the value type holding them.
+    var parentInitOf: Map<Int, Int> = [:]
+    // The level of a wrapped function: where its annotation is written.
+    var wrapAts: Map<Int, Int> = [:]
+    var partsOf: Map<Int, Int> = [:]
+
+    // Where the body of `f` is written, and what it is.
+    pub fun source(f: Int): FuncSource {
+        if sources.count == 0 {
+            findSources()
+        }
+        return if f < sources.count then sources[f] else FuncSource(SOURCE_NONE, -1, c.files[0], -1)
+    }
+
+    // The first pass keeps where it read the functions it declares; the
+    // ones it does not keep (properties, default values, the members it
+    // writes) are found again here.
+    fun findSources() {
+        let none = FuncSource(SOURCE_NONE, -1, c.files[0], -1)
+        let funcs = c.program.funcs
+        var i = 0
+        while i < funcs.count {
+            sources.add(none)
+            i += 1
+        }
+        i = 0
+        while i < funcs.count {
+            let spot = c.funcSpots[i]
+            let value = c.constExprs[i]
+            let arg = c.argExprs[i]
+            if spot != null {
+                sources[i] = FuncSource(SOURCE_FUN, spot.file, spot.tree, spot.node)
+            } else if value != null {
+                sources[i] = FuncSource(SOURCE_CONST, value.file, value.tree, value.node)
+            } else if arg != null {
+                sources[i] = FuncSource(SOURCE_DEFAULT, arg.file, arg.tree, arg.node)
+            }
+            i += 1
+        }
+        for adt in c.syntax {
+            let ctor = c.program.adts[adt.id].ctor
+            if ctor >= 0 and sources[ctor].kind == SOURCE_NONE {
+                sources[ctor] = FuncSource(SOURCE_CTOR, adt.file, adt.tree, adt.node)
+            }
+            propertiesOf(adt.id, adt.file, adt.tree, adt.node)
+        }
+        lazyLets()
+        // Trait properties, and properties at the top of a file or in
+        // `extend`, of declared types or extensions; the prelude first, as
+        // the first pass declared them.
+        var order: List<Int> = [c.files.count - 1]
+        var o = 0
+        while o < c.files.count - 1 {
+            order.add(o)
+            o += 1
+        }
+        for file in order {
+            let tree = c.files[file]
+            for decl in tree.nodes(0) {
+                let k = tree.kinds[decl]
+                if k == Kind.PROPERTY {
+                    extensionProperty(file, tree, decl)
+                } else if k == Kind.EXTEND_DECL or k == Kind.TRAIT_DECL {
+                    let body = tree.child(decl, Kind.BODY)
+                    if body < 0 {
+                        continue
+                    }
+                    for m in tree.nodes(body) {
+                        if tree.kinds[m] != Kind.PROPERTY {
+                            continue
+                        }
+                        if k == Kind.TRAIT_DECL {
+                            traitProperty(file, tree, decl, m)
+                        } else if not extensionProperty(file, tree, m) {
+                            ownProperty(file, tree, m)
+                        }
+                    }
+                }
+            }
+        }
+        // Default values, under the function or the type that has them.
+        i = 0
+        while i < funcs.count {
+            let src = sources[i]
+            if src.kind == SOURCE_FUN or src.kind == SOURCE_CTOR {
+                var list = src.tree.child(src.node, Kind.PARAM_LIST)
+                if list < 0 and src.kind == SOURCE_CTOR {
+                    list = src.tree.child(src.node, Kind.HEADER)
+                }
+                for p in funcs[i].params {
+                    if p.fallback >= 0 and sources[p.fallback].kind == SOURCE_NONE and list >= 0 {
+                        for node in src.tree.nodes(list) {
+                            if (boundName(src.tree, node) ?? "") == p.name {
+                                let value = initializer(src.tree, node)
+                                if value >= 0 {
+                                    sources[p.fallback] = FuncSource(SOURCE_DEFAULT, src.file, src.tree, value)
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        // The members the first pass wrote, in the order it wrote them.
+        var next = 0
+        for g in c.program.generated {
+            var decl = -1
+            var at = 0
+            while at < g.count {
+                if not g.isToken(at) and (g.kinds[at] == Kind.FUN_DECL or g.kinds[at] == Kind.PROPERTY) {
+                    decl = at
+                    break
+                }
+                at += 1
+            }
+            if decl < 0 {
+                generatedLazy(g)
+                continue
+            }
+            let name = boundName(g, decl) ?? continue
+            if name == "__entry" {
+                entrySource(g, decl)
+                continue
+            }
+            var f = next
+            var matched = false
+            while f < funcs.count {
+                let def = funcs[f]
+                if sources[f].kind == SOURCE_NONE and def.owner >= 0 and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) and def.name == "${c.program.adts[def.owner].name}.$name" and not wrappedFunc(def.name) {
+                    sources[f] = FuncSource(SOURCE_GENERATED, fileOfAdt(def.owner), g, decl)
+                    next = f + 1
+                    matched = true
+                    break
+                }
+                f += 1
+            }
+            if not matched and g.kinds[decl] == Kind.FUN_DECL and not boundSource(g, decl, name) {
+                wrapSource(g, decl, name)
+            }
+        }
+        fieldGetters()
+        parentInits()
+    }
+
+    // The functions `parentParts` of the first pass added: a `Ctor` of a
+    // class other than its constructor, giving `Name.parts`.
+    fun parentInits() {
+        let funcs = c.program.funcs
+        var f = 0
+        while f < funcs.count {
+            let def = funcs[f]
+            let p = def.owner
+            if def.kind == FuncKind.Ctor and p >= 0 and sources[f].kind == SOURCE_NONE and c.program.adts[p].ctor != f {
+                let state = c.program.types.adtOf(def.ret)
+                if state >= 0 and c.program.adts[state].name == "${c.program.adts[p].name}.parts" {
+                    parentInitOf[p] = f
+                    partsOf[p] = state
+                    for a in c.syntax {
+                        if a.id == p {
+                            sources[f] = FuncSource(SOURCE_PARENT_INIT, a.file, a.tree, a.node)
+                            break
+                        }
+                    }
+                }
+            }
+            f += 1
+        }
+    }
+
+    // The function computing the fields of class `adt` for a subclass;
+    // -1 when it has no subclass.
+    pub fun parentInit(adt: Int): Int = parentInitOf[adt] ?? -1
+
+    // The value type holding the fields of class `adt` for a subclass.
+    pub fun parentParts(adt: Int): Int = partsOf[adt] ?? -1
+
+    // The entry of the parent list of the class declared at `node` that
+    // names its superclass `parent`; -1 when there is none.
+    pub fun superclassEntry(tree: Tree, node: Int, parent: Int): Int {
+        let parents = tree.child(node, Kind.PARENTS)
+        if parents < 0 or parent < 0 {
+            return -1
+        }
+        let name = c.program.adts[parent].name
+        for p in tree.nodes(parents) {
+            if tree.kinds[p] != Kind.PARENT or tree.child(p, Kind.DELEGATE) >= 0 {
+                continue
+            }
+            let t = tree.firstNode(p)
+            if t < 0 {
+                continue
+            }
+            let path = tree.child(t, Kind.PATH)
+            if path < 0 {
+                continue
+            }
+            var last = ""
+            for n in tree.nodes(path) {
+                if tree.kinds[n] == Kind.NAME_REF {
+                    last = tree.textOf(n)
+                }
+            }
+            if last == name {
+                return p
+            }
+        }
+        return -1
+    }
+
+    // A generated function bound under its own name in a package, such as
+    // a registry's list (`__dovy_registry_name`) or an entry of it.
+    fun boundSource(g: Tree, decl: Int, name: String): Bool {
+        // `wire<T>()`: the functions generated in the order of the uses.
+        if name.startsWith("__wire") {
+            for w in c.program.wires {
+                if w.func >= 0 and w.func < sources.count and sources[w.func].kind == SOURCE_NONE {
+                    sources[w.func] = FuncSource(SOURCE_GENERATED, w.file, g, decl)
+                    return true
+                }
+            }
+            return false
+        }
+        if not name.startsWith("__dovy_") {
+            return false
+        }
+        var p = 0
+        while p < c.pkgs.declared.count {
+            let item = c.pkgs.declared[p].items[name]
+            if item != null and item.kind == FUNC and item.id < sources.count and sources[item.id].kind == SOURCE_NONE {
+                let file = c.generatedFile[item.id] ?? fileOfPkg(p)
+                if file >= 0 {
+                    sources[item.id] = FuncSource(SOURCE_GENERATED, file, g, decl)
+                    return true
+                }
+            }
+            p += 1
+        }
+        return false
+    }
+
+    // A generated `lazy let`, such as a registry or the state of a wrap
+    // block.
+    fun generatedLazy(g: Tree) {
+        for decl in g.nodes(0) {
+            if g.kinds[decl] != Kind.LET_DECL {
+                continue
+            }
+            let pattern = g.child(decl, Kind.BIND_PAT)
+            let at = if pattern >= 0 then g.child(pattern, Kind.NAME) else -1
+            if at < 0 {
+                continue
+            }
+            let name = g.textOf(at)
+            let funcs = c.program.funcs
+            var p = 0
+            while p < c.pkgs.declared.count {
+                let item = c.pkgs.declared[p].items[name]
+                if item != null and item.kind == CONST {
+                    let getter = item.id
+                    if getter >= 1 and getter < funcs.count and funcs[getter].name == name and funcs[getter - 1].name == "$name.init" and sources[getter].kind == SOURCE_NONE and sources[getter - 1].kind == SOURCE_NONE {
+                        let file = fileOfPkg(p)
+                        if file >= 0 {
+                            sources[getter - 1] = FuncSource(SOURCE_LAZY, file, g, decl)
+                            sources[getter] = FuncSource(SOURCE_LAZY_GETTER, file, g, at)
+                        }
+                    }
+                }
+                p += 1
+            }
+        }
+    }
+
+    // The first file of the package numbered `pkg`, or -1.
+    fun fileOfPkg(pkg: Int): Int {
+        var f = 0
+        while f < c.files.count {
+            if c.pkgs.pkgOf(f) == pkg {
+                return f
+            }
+            f += 1
+        }
+        return -1
+    }
+
+    // Whether the function named `name` is wrapped by annotations: its
+    // body moved to `name$body`.
+    fun wrappedFunc(name: String): Bool {
+        for def in c.program.funcs {
+            if def.name == "$name\$body" {
+                return true
+            }
+        }
+        return false
+    }
+
+    // A level of a function wrapped by annotations (`target.wrap`): the
+    // outermost level is the function itself, the others `name$wrapN`,
+    // written innermost last; in the file of `name$body`.
+    fun wrapSource(g: Tree, decl: Int, name: String) {
+        let funcs = c.program.funcs
+        // The wrapped function: free and named `name`, or a method `name`
+        // of a type; the first with a level not placed yet.
+        var file = -1
+        var best = -1
+        var bestLevel = -1
+        var plain = -1
+        var base = 0
+        while base < funcs.count {
+            let bd = funcs[base]
+            let isMethod = bd.owner >= 0 and (bd.kind == FuncKind.Method or bd.kind == FuncKind.MutMethod or bd.kind == FuncKind.Static)
+            let full = if isMethod then "${c.program.adts[bd.owner].name}.$name" else name
+            if bd.name != full or not (isMethod or bd.kind == FuncKind.Free) {
+                base += 1
+                continue
+            }
+            file = -1
+            best = -1
+            bestLevel = -1
+            plain = -1
+            var f = 0
+            while f < funcs.count {
+                let def = funcs[f]
+                if def.kind == bd.kind and def.owner == bd.owner {
+                    if def.name == "$full\$body" {
+                        let spot = c.funcSpots[f]
+                        if spot != null {
+                            file = spot.file
+                        }
+                    } else if sources[f].kind == SOURCE_NONE {
+                        if def.name == full and plain < 0 {
+                            plain = f
+                        } else if def.name.startsWith("$full\$wrap") {
+                            let level = def.name.drop(full.byteCount + 5).toInt() ?? -1
+                            if level > bestLevel {
+                                bestLevel = level
+                                best = f
+                            }
+                        }
+                    }
+                }
+                f += 1
+            }
+            if file >= 0 and (best >= 0 or plain >= 0) {
+                break
+            }
+            base += 1
+        }
+        if base >= funcs.count {
+            return
+        }
+        let chosen = if best >= 0 then best else plain
+        if chosen < 0 or file < 0 {
+            return
+        }
+        sources[chosen] = FuncSource(SOURCE_GENERATED, file, g, decl)
+        // Its errors are placed at the annotation that asked for the level.
+        let orig = base
+        let level = if best >= 0 then bestLevel else 0
+        var seen = 0
+        var i = 0
+        while i < c.program.annotations.count and i < c.useSpots.count {
+            let u = c.program.annotations[i]
+            if u.on == ON_FUNC and u.id == orig and not c.program.annotationDefs[u.ann].builtin {
+                if seen == level {
+                    let spot = c.useSpots[i]
+                    wrapAts[chosen] = spot.tree.starts[spot.node]
+                    return
+                }
+                seen += 1
+            }
+            i += 1
+        }
+    }
+
+    // The function generated for `wire<ty>()` (`call` -1) or for the
+    // call with `with = [...]` starting at `call`, in `file`; -1 when its
+    // graph has an error; -2 when there is none.
+    pub fun wireFunc(file: Int, ty: Type, call: Int, closing: Bool): Int {
+        for w in c.program.wires {
+            if w.file == file and w.ty == ty and w.call == call and w.closing == closing {
+                return w.func
+            }
+        }
+        return -2
+    }
+
+    // Whether the annotation `name` is written on the trait `tr`.
+    pub fun traitAnnotated(tr: Int, name: String): Bool {
+        for u in c.program.annotations {
+            if u.on == ON_TRAIT and u.id == tr and c.program.annotationDefs[u.ann].name == name {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Where the annotation that wrapped `f` is written, or -1.
+    pub fun wrapAt(f: Int): Int = wrapAts[f] ?? -1
+
+    // The properties that read a field, implementing a trait's property.
+    fun fieldGetters() {
+        let funcs = c.program.funcs
+        var f = 0
+        while f < funcs.count {
+            let def = funcs[f]
+            if sources[f].kind == SOURCE_NONE and def.kind == FuncKind.Method and def.owner >= 0 and def.params.count == 0 {
+                let adt = c.program.adts[def.owner]
+                var i = 0
+                while i < adt.fields.count {
+                    if def.name == "${adt.name}.${adt.fields[i].name}" {
+                        sources[f] = FuncSource(SOURCE_FIELD_GETTER, fileOfAdt(def.owner), c.files[fileOfAdt(def.owner)], i)
+                        break
+                    }
+                    i += 1
+                }
+            }
+            f += 1
+        }
+    }
+
+    // The generated `__entry` that calls `main`: in the file of the
+    // `main` declared before it.
+    fun entrySource(g: Tree, decl: Int) {
+        let funcs = c.program.funcs
+        var f = 0
+        var file = -1
+        while f < funcs.count {
+            let def = funcs[f]
+            if def.name == "main" and def.kind == FuncKind.Free {
+                let spot = c.funcSpots[f]
+                if spot != null {
+                    file = spot.file
+                }
+            }
+            if def.name == "__entry" and def.kind == FuncKind.Free and sources[f].kind == SOURCE_NONE and file >= 0 {
+                sources[f] = FuncSource(SOURCE_GENERATED, file, g, decl)
+                return
+            }
+            f += 1
+        }
+    }
+
+    // Where the name of the type `adt` is written, in its file; -1 when
+    // unknown.
+    pub fun adtStart(adt: Int): Int {
+        for s in c.syntax {
+            if s.id == adt {
+                let n = s.tree.child(s.node, Kind.NAME)
+                return if n >= 0 then s.tree.starts[n] else s.tree.starts[s.node]
+            }
+        }
+        // `Result` has no declaration to point at: the start of the
+        // prelude.
+        return if adt == c.program.result then 0 else -1
+    }
+
+    fun fileOfAdt(adt: Int): Int {
+        for s in c.syntax {
+            if s.id == adt {
+                return s.file
+            }
+        }
+        return c.files.count - 1
+    }
+
+    // `lazy let NAME = ...` at the top of a file: the first pass declares
+    // `NAME.init`, then the getter `NAME`.
+    fun lazyLets() {
+        var file = 0
+        while file < c.files.count {
+            let tree = c.files[file]
+            for decl in tree.nodes(0) {
+                if tree.kinds[decl] != Kind.LET_DECL or tree.token(decl, Kind.LET_KW) < 0 {
+                    continue
+                }
+                let modifiers = tree.child(decl, Kind.MODIFIERS)
+                if modifiers < 0 or tree.token(modifiers, Kind.LAZY_KW) < 0 or tree.token(modifiers, Kind.COMPTIME_KW) >= 0 {
+                    continue
+                }
+                let pattern = tree.child(decl, Kind.BIND_PAT)
+                let at = if pattern >= 0 then tree.child(pattern, Kind.NAME) else -1
+                if at < 0 {
+                    continue
+                }
+                let name = tree.textOf(at)
+                let item = c.pkgs.declared[c.pkgs.pkgOf(file)].items[name] ?? continue
+                let getter = item.id
+                let funcs = c.program.funcs
+                if item.kind != CONST or getter < 1 or getter >= funcs.count or funcs[getter].name != name or funcs[getter - 1].name != "$name.init" {
+                    continue
+                }
+                if sources[getter].kind == SOURCE_NONE and sources[getter - 1].kind == SOURCE_NONE {
+                    sources[getter - 1] = FuncSource(SOURCE_LAZY, file, tree, decl)
+                    sources[getter] = FuncSource(SOURCE_LAZY_GETTER, file, tree, at)
+                }
+            }
+            file += 1
+        }
+    }
+
+    // The properties declared in the body of `node`, members of `adt`.
+    fun propertiesOf(adt: Int, file: Int, tree: Tree, node: Int) {
+        let body = tree.child(node, Kind.BODY)
+        if body < 0 {
+            return
+        }
+        for m in tree.nodes(body) {
+            if tree.kinds[m] != Kind.PROPERTY {
+                continue
+            }
+            let name = boundName(tree, m) ?? continue
+            let found = member(adt, name) ?? continue
+            if (found.kind == MEMBER_GETTER or found.kind == MEMBER_STATIC_GETTER) and sources[found.id].kind == SOURCE_NONE {
+                sources[found.id] = FuncSource(SOURCE_FUN, file, tree, m)
+            }
+        }
+    }
+
+    // An extension property: whether it was found.
+    fun extensionProperty(file: Int, tree: Tree, decl: Int): Bool {
+        let name = boundName(tree, decl) ?? return false
+        let names = c.program.names()
+        var f = 0
+        while f < c.program.funcs.count {
+            let def = c.program.funcs[f]
+            if def.kind == FuncKind.Getter and sources[f].kind == SOURCE_NONE and def.name == "${c.program.types.show(def.recv, names)}.$name" {
+                sources[f] = FuncSource(SOURCE_FUN, file, tree, decl)
+                return true
+            }
+            f += 1
+        }
+        return false
+    }
+
+    // A property of a declared type written in `extend`.
+    fun ownProperty(file: Int, tree: Tree, decl: Int) {
+        let name = boundName(tree, decl) ?? return
+        var f = 0
+        while f < c.program.funcs.count {
+            let def = c.program.funcs[f]
+            if def.owner >= 0 and (def.kind == FuncKind.Method or def.kind == FuncKind.Static) and sources[f].kind == SOURCE_NONE and def.name == "${c.program.adts[def.owner].name}.$name" {
+                sources[f] = FuncSource(SOURCE_FUN, file, tree, decl)
+                return
+            }
+            f += 1
+        }
+    }
+
+    // A property of the trait declared by `decl`.
+    fun traitProperty(file: Int, tree: Tree, decl: Int, m: Int) {
+        let traitName = boundName(tree, decl) ?? return
+        let name = boundName(tree, m) ?? return
+        let found = c.lookup(file, traitName) ?? return
+        if found.kind != TRAIT {
+            return
+        }
+        for member in c.program.traits[found.id].members {
+            if member.name == name and member.getter and sources[member.func].kind == SOURCE_NONE {
+                sources[member.func] = FuncSource(SOURCE_FUN, file, tree, m)
+            }
+        }
+    }
+
+    // A top-level name as `file` sees it.
+    pub fun lookup(file: Int, name: String): ItemRef? {
+        var found = c.lookup(file, name)
+        if found == null and inGenerated {
+            // Code the compiler writes sees the prelude's private names.
+            found = c.prelude.items[name]
+        }
+        let item = found ?? return null
+        return ItemRef(item.kind, item.id)
+    }
+
+    // Why the top-level `name`, as `file` sees it, cannot be used there:
+    // "" when it can.
+    pub fun privateWhy(file: Int, name: String): String {
+        let found = c.lookup(file, name) ?? return ""
+        let owner = if found.kind == OTHER then "Result" else name
+        let own = c.namesOf(file)
+        let how = own.declared[owner]
+        if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file {
+            return "`$owner` is private to the file that declares it"
+        }
+        return ""
+    }
+
+    // Whether the body being checked is one the compiler wrote.
+    pub var inGenerated = false
+
+    // The member `name` of the type `adt`.
+    pub fun member(adt: Int, name: String): MemberRef? {
+        if adt < 0 or adt >= c.members.count {
+            return null
+        }
+        let found = c.members[adt][name] ?? return null
+        return MemberRef(found.kind, found.id)
+    }
+
+    // The names of the members of `adt`.
+    pub fun memberNames(adt: Int): List<String> {
+        var out: List<String> = []
+        if adt >= 0 and adt < c.members.count {
+            for name in c.members[adt].keys {
+                out.add(name)
+            }
+        }
+        return out
+    }
+
+    // The type written at `node`, with the type parameters of `scope`
+    // in reach and `selfAdt` (or -1) as `Self`.
+    pub fun resolveType(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int): Type {
+        let outer = c.scope
+        c.scope = scope
+        let ty = c.resolveType(file, tree, node, selfAdt)
+        c.scope = outer
+        return ty
+    }
+
+    // A type argument written at `node`: a type or a size.
+    pub fun resolveTarg(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int): Type {
+        if tree.kinds[node] == Kind.CONST_ARG {
+            let inside = tree.nodes(node)
+            if inside.count == 1 and tree.kinds[inside[0]] == Kind.LITERAL {
+                let number = tree.token(inside[0], Kind.INT_NUMBER)
+                if number >= 0 {
+                    let v = tree.textOf(number).replace("_", "").toInt() ?? -1
+                    if v >= 0 and v <= 0xFFFF_FFFF {
+                        return sizeType(v)
+                    }
+                }
+            }
+            return ERROR
+        }
+        let outer = c.scope
+        c.scope = scope
+        if tree.kinds[node] == Kind.PATH_TYPE and tree.child(node, Kind.TYPE_ARGS) < 0 {
+            let p = c.scoped(tree.textOf(node).trim())
+            if p >= 0 and c.program.params[p].size {
+                c.scope = outer
+                return paramType(p)
+            }
+        }
+        let ty = c.resolveType(file, tree, node, selfAdt)
+        c.scope = outer
+        return ty
+    }
+
+    // `Simd<T, auto>` with the type arguments `given`: `T` and as many
+    // lanes as the target's widest vector holds; empty when not so.
+    pub fun autoLanes(file: Int, tree: Tree, id: Int, given: List<Int>, scope: List<Int>, selfAdt: Int): List<Type> {
+        let outer = c.scope
+        c.scope = scope
+        let out = c.autoLanes(file, tree, id, given, selfAdt)
+        c.scope = outer
+        return out
+    }
+
+    // The type arguments written on `node`: `<A, B>`.
+    // A trait named with its type arguments, or null (reported).
+    pub fun traitRefAt(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? = c.traitRef(file, tree, node, selfAdt)
+
+    pub fun typeArgNodes(tree: Tree, node: Int): List<Int> = typeArgs(tree, node).nodes
+
+    // The node of the type written in a declaration, or -1.
+    pub fun writtenTypeOf(tree: Tree, node: Int): Int = writtenType(tree, node)
+
+    // How far the member `name` of `adt` is seen, when it is not public.
+    pub fun memberVis(adt: Int, name: String): Vis? {
+        let all = c.memberVis[adt] ?? return null
+        return all[name]
+    }
+
+    // Whether the member `name` of `adt` comes from its superclass.
+    pub fun inheritedMember(adt: Int, name: String): Bool {
+        let found = member(adt, name) ?? return false
+        return found.kind == MEMBER_FIELD and found.id < c.program.adts[adt].inherited or c.program.adts[adt].parent != null and found.kind != MEMBER_FIELD
+    }
+
+    // Whether the type `adt` is declared in the prelude.
+    pub fun adtInPrelude(adt: Int): Bool {
+        for s in c.syntax {
+            if s.id == adt {
+                return c.isPrelude(s.file)
+            }
+        }
+        return true
+    }
+
+    // Whether `adt` is declared `pub(read)`.
+    pub fun isReadOnly(adt: Int): Bool = c.readOnly.contains(adt)
+
+    // The fields `==` and `hash()` read: the `@Key` fields if any;
+    // otherwise every field of a value, and the header fields of a class.
+    pub fun eqFields(adt: Int): List<Int> {
+        let def = c.program.adts[adt]
+        var keys: List<Int> = []
+        var i = 0
+        while i < def.fields.count {
+            if c.hasBuiltin(ON_FIELD, adt, i, "Key") {
+                keys.add(i)
+            }
+            i += 1
+        }
+        if keys.count > 0 {
+            return keys
+        }
+        let n = if def.kind == AdtKind.Class and def.ctor >= 0 then c.program.funcs[def.ctor].params.count else def.fields.count
+        i = 0
+        while i < n and i < def.fields.count {
+            keys.add(i)
+            i += 1
+        }
+        return keys
+    }
+
+    // Whether `file` is the prelude.
+    pub fun isPrelude(file: Int): Bool = c.isPrelude(file)
+
+    // The package of `file`, by its number.
+    pub fun pkgOf(file: Int): Int = c.pkgs.pkgOf(file)
+
+    // The package `adt` is declared in.
+    pub fun adtPkg(adt: Int): Int = c.pkgs.pkgOf(fileOfAdt(adt))
+
+    // The name of the package numbered `pkg`, empty for a file alone.
+    pub fun pkgName(pkg: Int): String = c.pkgs.names[pkg]
+
+    // The prelude's package.
+    pub fun preludePkg(): Int = c.pkgs.prelude
+
+    // Whether `adt` derives a format, such as `@Json`, which reads every
+    // field.
+    pub fun derivesFormat(adt: Int): Bool {
+        for d in c.deriveFormats {
+            if d.adt == adt {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The source of a function the checker adds, such as an expansion.
+    pub fun addSource(src: FuncSource) {
+        source(0)
+        sources.add(src)
+    }
+
+    // The arguments (one function each, -1 for a default) of the
+    // annotation `ann` where it is written on the type `adt` (`field` and
+    // `variant` -1), one of its fields, or one of its variants; null when
+    // it is not written there.
+    pub fun annotationArgs(adt: Int, field: Int, variant: Int, ann: Int): List<Int>? {
+        let on = if field >= 0 then ON_FIELD else if variant >= 0 then ON_VARIANT else ON_ADT
+        let index = if field >= 0 then field else if variant >= 0 then variant else 0
+        for u in c.program.annotations {
+            if u.on == on and u.id == adt and u.ann == ann and (on == ON_ADT or u.index == index) {
+                return u.args
+            }
+        }
+        return null
+    }
+
+    // The name of the annotation `ann`, and its parameters' names and
+    // types.
+    pub fun annotationName(ann: Int): String = c.program.annotationDefs[ann].name
+    pub fun annotationParamNames(ann: Int): List<String> {
+        var out: List<String> = []
+        for p in c.program.annotationDefs[ann].params {
+            out.add(p.name)
+        }
+        return out
+    }
+    pub fun annotationParamType(ann: Int, k: Int): Type = c.program.annotationDefs[ann].params[k].ty
+
+    // Whether the built-in annotation `name` is written on the type `adt`.
+    pub fun adtHas(adt: Int, name: String): Bool = c.hasBuiltin(ON_ADT, adt, 0, name)
+
+    // Whether the type `adt` is `@Layout(C)`.
+    pub fun layoutC(adt: Int): Bool = c.layoutC[adt] ?? false
+
+    // Whether the enum `adt` has an integer backing type.
+    pub fun intBacked(adt: Int): Bool {
+        let b = c.backings[adt] ?? return false
+        return b.ty.kind == TypeKind.Int
+    }
+
+    // Whether `file` imports a declaration by the name `name`.
+    pub fun importsByName(file: Int, name: String): Bool {
+        for i in c.pkgs.imports {
+            if i.file == file and i.kind == IMPORT_NAME and i.bind == name {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The package named `pkgName`, or -1 when the program has none.
+    pub fun pkgNamed(pkgName: String): Int {
+        var p = 0
+        while p < c.pkgs.names.count {
+            if c.pkgs.names[p] == pkgName {
+                return p
+            }
+            p += 1
+        }
+        return -1
+    }
+
+    // The item `name` declared in the package named `pkgName`, such as
+    // `std.cluster`'s `Remote`; null when there is none.
+    pub fun pkgItem(pkgName: String, name: String): ItemRef? {
+        var p = 0
+        while p < c.pkgs.names.count {
+            if c.pkgs.names[p] == pkgName {
+                let item = c.pkgs.declared[p].items[name] ?? return null
+                return ItemRef(item.kind, item.id)
+            }
+            p += 1
+        }
+        return null
+    }
+
+    // The name under which `file` imports `package` (or `std.package`),
+    // or "" when it does not import it.
+    pub fun packageBind(file: Int, package: String): String = c.packageBind(file, package)
+
+    // Declares the free function written in `text`, named `name`, as code
+    // the compiler wrote for `file` at `at`, such as the entry point of a
+    // remote task (29.4); -1 when its signature does not resolve.
+    pub fun declareGenerated(file: Int, text: String, name: String, at: Int): Int {
+        let written = parse(text)
+        var node = -1
+        for d in written.nodes(0) {
+            if written.kinds[d] == Kind.FUN_DECL {
+                node = d
+                break
+            }
+        }
+        if node < 0 {
+            return -1
+        }
+        c.program.generated.add(written)
+        let outer = c.scope
+        c.scope = []
+        let f = c.funSignature(file, written, node, name, FuncKind.Free, -1)
+        c.scope = outer
+        if f < 0 {
+            return -1
+        }
+        c.funcSpots.remove(f)
+        source(0)
+        while sources.count < f {
+            sources.add(FuncSource(SOURCE_NONE, -1, c.files[0], -1))
+        }
+        sources.add(FuncSource(SOURCE_GENERATED, file, written, node))
+        wrapAts[f] = at
+        return f
+    }
+
+    // The package `file` imports under `name`, or -1.
+    pub fun alias(file: Int, name: String): Int = c.pkgs.alias(file, name)
+
+    // Why the last `qualifiedItem` found nothing, or "" when it reported
+    // nothing.
+    pub var qualifiedWhy = ""
+
+    // `pkg.name`, written in `file` with `pkg` an imported package; null,
+    // with `qualifiedWhy` set, when the package has no such public
+    // declaration.
+    pub fun qualifiedItem(file: Int, pkg: Int, name: String): ItemRef? {
+        qualifiedWhy = ""
+        let found = c.pkgs.exported(pkg, name)
+        if found != null {
+            return ItemRef(found.kind, found.id)
+        }
+        let shown = c.pkgs.shown(pkg)
+        let how = c.pkgs.declared[pkg].declared[name]
+        if how == null {
+            qualifiedWhy = "$shown has no `$name`"
+        } else if how.vis == Vis.Internal {
+            qualifiedWhy = "`$name` is `internal` to $shown"
+        } else {
+            qualifiedWhy = "`$name` is private to its file in $shown"
+        }
+        return null
+    }
+
+    // Whether a value of `ty` can cross machines (29.3).
+    pub fun transferable(ty: Type): Bool = transferableIn(ty, [])
+
+    fun transferableIn(ty: Type, seen: List<Type>): Bool {
+        let types = c.program.types
+        let k = ty.kind
+        if k == TypeKind.Unit or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str or k == TypeKind.Int or k == TypeKind.Float {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            return transferableIn(types.inner(ty) ?? ERROR, seen)
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return false
+        }
+        if seen.contains(ty) {
+            return true
+        }
+        var more = seen
+        more.add(ty)
+        let id = types.adtOf(ty)
+        if id < 0 {
+            return false
+        }
+        let args = types.argsOf(ty)
+        if id == c.preludeAdt("List") or id == c.preludeAdt("Set") or id == c.preludeAdt("Map") {
+            for a in args {
+                if not transferableIn(a, more) {
+                    return false
+                }
+            }
+            return true
+        }
+        let def = c.program.adts[id]
+        if def.kind == AdtKind.Class {
+            return false
+        }
+        var binds: List<Bind> = []
+        var i = 0
+        while i < def.generics.count and i < args.count {
+            binds.add(Bind(def.generics[i], args[i]))
+            i += 1
+        }
+        for f in def.fields {
+            if not transferableIn(types.subst(f.ty, binds), more) {
+                return false
+            }
+        }
+        for v in def.variants {
+            for f in v.fields {
+                if not transferableIn(types.subst(f.ty, binds), more) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    // Whether `file` is in a package of the standard library.
+    pub fun inStd(file: Int): Bool = file < c.pkgs.filePkg.count and c.pkgs.names[c.pkgs.pkgOf(file)].startsWith("std.")
+}
+
+// The first pass over `files`, the prelude being the last of them, with
+// what the body checker needs.
+pub fun collected(files: List<Tree>): Collected {
+    let g = withGenerated(files)
+    let c = Collector(g.files, Layout())
+    c.prelude = c.pkgs.declared[c.pkgs.prelude]
+    c.inheritedKeys = g.inheritedKeys
+    c.inheritedTrees = g.inheritedTrees
+    c.run()
+    return Collected(c)
+}
+
+// The first pass over a whole project laid out by `layout`, the prelude
+// being the last of `files`, with what the body checker needs.
+pub fun collectedProject(files: List<Tree>, layout: Layout): Collected {
+    let g = withGenerated(files)
+    let c = Collector(g.files, layout)
+    c.prelude = c.pkgs.declared[c.pkgs.prelude]
+    c.inheritedKeys = g.inheritedKeys
+    c.inheritedTrees = g.inheritedTrees
+    var i = 0
+    while i < g.errors.count {
+        let e = g.errors[i]
+        c.program.problems.add(Problem(g.errorFiles[i], e.start, e.end, e.message))
+        i += 1
+    }
+    c.run()
+    return Collected(c)
+}
+
+// The name a declaration binds, or null.
+fun boundName(tree: Tree, node: Int): String? {
+    let n = tree.child(node, Kind.NAME)
+    return if n >= 0 then tree.textOf(n) else null
+}

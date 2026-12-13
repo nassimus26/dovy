@@ -169,7 +169,7 @@ fn compare_object(
     dir: &Path,
     program: &Path,
     target: Option<&str>,
-    release: bool,
+    mode: &str,
     parts: Option<usize>,
 ) -> bool {
     let mir = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("mir-text").arg(program).output().expect("runs dovy");
@@ -182,11 +182,18 @@ fn compare_object(
     if let Some(t) = target {
         command.arg("--target").arg(t);
     }
-    if release {
-        command.arg("--release");
+    match mode {
+        "release" => drop(command.arg("--release")),
+        "mixed" => drop(command.arg("--mixed")),
+        _ => {}
     }
     if let Some(n) = parts {
         command.arg("--parts").arg(n.to_string());
+    }
+    // Optimized whole builds also write the `--explain` report.
+    let explain = mode != "dev" && parts.is_none();
+    if explain {
+        command.arg("--explain").arg(dir.join("want.txt"));
     }
     let out = command.output().expect("runs dovy");
     if !out.status.success() {
@@ -206,9 +213,12 @@ fn compare_object(
     let got = dir.join("got.o");
     let mut command = Command::new(exe);
     command.arg("object").arg(&path).arg(&triple).args(&dot).arg(&got);
-    command.arg(if release { "release" } else { "dev" });
+    command.arg(mode);
     if let Some(n) = parts {
         command.arg(n.to_string());
+    }
+    if explain {
+        command.arg(format!("--explain={}", dir.join("got.txt").display()));
     }
     let run = command.output().expect("runs dovyc");
     assert!(
@@ -222,13 +232,25 @@ fn compare_object(
         None => vec![(want, got)],
         Some(n) => (0..n.max(2)).map(|i| (dir.join(format!("want.o.{i}")), dir.join(format!("got.o.{i}")))).collect(),
     };
+    // The same warnings of code generation (`perf-hot-loop`), and the
+    // same report.
+    assert_eq!(
+        codegen_warnings(&out.stderr),
+        codegen_warnings(&run.stderr),
+        "{} for {triple} ({mode}): the warnings differ",
+        program.display()
+    );
+    if explain {
+        let (w, g) = (std::fs::read_to_string(dir.join("want.txt")), std::fs::read_to_string(dir.join("got.txt")));
+        assert_eq!(w.unwrap(), g.unwrap(), "{} for {triple} ({mode}): the reports differ", program.display());
+    }
     for (w, g) in pairs {
         let (w, g) = (std::fs::read(&w).unwrap(), std::fs::read(&g).unwrap());
         assert!(
             w == g,
             "{} for {triple} ({}): the objects differ ({} and {} bytes)",
             program.display(),
-            if release { "release" } else { "dev" },
+            mode,
             w.len(),
             g.len()
         );
@@ -236,9 +258,34 @@ fn compare_object(
     true
 }
 
+/// The warnings of code generation in `stderr`, without the front end's.
+fn codegen_warnings(stderr: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stderr)
+        .split("\n\n")
+        .filter(|w| w.contains("[perf-hot-loop]") || w.contains("the profile is out of date"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A `@Hot` function whose loop keeps its index and overflow checks.
+const HOT: &str = "@Hot
+fun pick(xs: List<Int>, at: List<Int>): Int {
+    var total = 0
+    for i in at {
+        total += xs[i]
+    }
+    return total
+}
+
+fun main() {
+    print(pick([1, 2, 3], [0, 2]))
+}
+";
+
 /// `dovyc object` runs clang and adds the trace table: the objects are
-/// the same as this compiler's, release and dev, whole and split, with
-/// ELF, Mach-O and COFF read back. Run on x86-64 Linux only, which
+/// the same as this compiler's, release and dev, whole, split and mixed, with
+/// ELF, Mach-O and COFF read back, and so are the `--explain` reports and
+/// the `perf-hot-loop` warnings. Run on x86-64 Linux only, which
 /// builds the objects of the other platforms too (to save CI minutes),
 /// and skipped without clang, as release builds are.
 #[test]
@@ -257,17 +304,24 @@ fn the_dovy_compiler_builds_the_objects_of_the_rust_compiler() {
     let benches = sorted(root().join("bench/general"), Some("main.dovy"));
     let mut compared = 0;
     for program in run.iter().step_by(60) {
-        compared += usize::from(compare_object(&exe, dir.path(), program, None, false, None));
+        compared += usize::from(compare_object(&exe, dir.path(), program, None, "dev", None));
     }
     for program in benches.iter().take(1) {
-        compared += usize::from(compare_object(&exe, dir.path(), program, None, true, None));
+        compared += usize::from(compare_object(&exe, dir.path(), program, None, "release", None));
     }
-    compared += usize::from(compare_object(&exe, dir.path(), &run[0], None, true, Some(3)));
+    compared += usize::from(compare_object(&exe, dir.path(), &run[0], None, "release", Some(3)));
+    // The half of a mixed dev build LLVM compiles: the `@Optimize` functions.
+    let optimize = root().join("tests/conformance/run/optimize.dovy");
+    compared += usize::from(compare_object(&exe, dir.path(), &optimize, None, "mixed", None));
+    // Checks left in the loops of a `@Hot` function: `perf-hot-loop`.
+    let hot = dir.path().join("hot.dovy");
+    std::fs::write(&hot, HOT).unwrap();
+    compared += usize::from(compare_object(&exe, dir.path(), &hot, None, "release", None));
     assert!(compared > 5, "only {compared} objects compared");
     // Mach-O and COFF, and Arm64 ELF, read back on any host.
     let calls = root().join("tests/conformance/run/c_calls.dovy");
     for target in ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
     {
-        assert!(compare_object(&exe, dir.path(), &calls, Some(target), false, None), "c_calls on {target}");
+        assert!(compare_object(&exe, dir.path(), &calls, Some(target), "dev", None), "c_calls on {target}");
     }
 }

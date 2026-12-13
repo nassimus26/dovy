@@ -1,0 +1,281 @@
+// Operators through their traits (chapter 2.14): `a + b` is `a.add(b)`
+// for a type that implements `Add` (`operator_impl`, `trait_operator`
+// and `operator_choices` of check.rs).
+
+import types.{Type, TypeKind, Bind, ERROR, INT, BOOL}
+import hir.{MEMBER_METHOD}
+
+// The implementation an operator reaches: the method, the type of the
+// right operand, the result, and the type arguments of the call.
+internal class OpImpl(internal func: Int, internal rhs: Type, internal out: Type, internal targs: List<Type>)
+
+internal fun operatorMethod(op: Int): String = match op {
+    0 -> "add"
+    1 -> "sub"
+    2 -> "mul"
+    3 -> "div"
+    4 -> "rem"
+    5 -> "pow"
+    6 -> "bitAnd"
+    7 -> "bitOr"
+    8 -> "bitXor"
+    9 -> "shl"
+    10 -> "shr"
+    11 -> "matmul"
+    14 -> "lt"
+    15 -> "le"
+    16 -> "gt"
+    17 -> "ge"
+    else -> ""
+}
+
+// The arithmetic operator whose trait's method is `name`, or -1.
+internal fun operatorOfMethod(name: String): Int {
+    var op = 0
+    while op <= 11 {
+        if operatorMethod(op) == name {
+            return op
+        }
+        op += 1
+    }
+    return -1
+}
+
+extend BodyCk {
+    // `2.0 * v`: an operator trait implemented for a built-in type on the
+    // left (`extend f64 : Mul<V, V>`), whose right operand is another
+    // type; -1 when none applies.
+    internal fun builtinOperator(op: Int, l: Int, r: Int, start: Int, end: Int): Int {
+        let lt = ty(l)
+        let rt = ty(r)
+        if lt == rt or program.primitiveImpls.count == 0 {
+            return -1
+        }
+        let tid = self.operatorTraitId(op)
+        if tid < 0 {
+            return -1
+        }
+        for p in program.primitiveImpls {
+            if p.traitRef.id != tid or (p.recv != lt and p.recv.kind != TypeKind.Param) {
+                continue
+            }
+            if p.traitRef.args.count == 0 {
+                continue
+            }
+            let rhs = p.traitRef.args[0]
+            let inf = Infer(p.own)
+            inf.unify(self.types, p.recv, lt)
+            inf.unify(self.types, rhs, rt)
+            if inf.unsolved() >= 0 or inf.apply(self.types, rhs) != rt or inf.apply(self.types, p.recv) != lt {
+                continue
+            }
+            let out = inf.apply(self.types, p.traitRef.args[p.traitRef.args.count - 1])
+            let c = alloc(E_CALL, out, start, end)
+            c.a = p.func
+            c.b = l
+            c.items = [r]
+            c.places = [0]
+            c.tys = inf.solution()
+            return body.exprs.count - 1
+        }
+        return -1
+    }
+
+    internal fun operatorTraitId(op: Int): Int {
+        let name = self.operatorTrait(op) ?? return -1
+        return self.preludeTrait(name)
+    }
+
+    internal fun opSubst(adt: Int, t: Type): List<Bind> {
+        var out: List<Bind> = []
+        let args = self.types.argsOf(t)
+        let gens = program.adts[adt].generics
+        var i = 0
+        while i < gens.count and i < args.count {
+            out.add(Bind(gens[i], args[i]))
+            i += 1
+        }
+        return out
+    }
+
+    // The right operands of `t`'s implementations of `op`'s trait.
+    internal fun operatorChoices(op: Int, t: Type): List<Type> {
+        var out: List<Type> = []
+        let tid = self.operatorTraitId(op)
+        let adt = self.types.adtOf(t)
+        if tid < 0 or adt < 0 {
+            return out
+        }
+        let subst = self.opSubst(adt, t)
+        for imp in program.adts[adt].impls {
+            if imp.traitRef.id == tid and imp.traitRef.args.count > 0 {
+                out.add(self.types.subst(imp.traitRef.args[0], subst))
+            }
+        }
+        return out
+    }
+
+    // `t`'s implementation of `op`'s trait, or null. With `operatorRhs`
+    // set, the one of several whose right operand it is.
+    internal fun operatorImpl(op: Int, t: Type): OpImpl? = self.traitOperator(self.operatorTraitId(op), operatorMethod(op), t)
+
+    // `t`'s implementation of the operator trait `tid`, whose one method
+    // is `method`: as `operatorImpl`.
+    internal fun traitOperator(tid: Int, method: String, t: Type): OpImpl? {
+        if tid < 0 {
+            return null
+        }
+        let tdef = program.traits[tid]
+        if t.kind == TypeKind.Param {
+            for b in program.params[t.id].bounds {
+                if b.id == tid {
+                    var func = -1
+                    for m in tdef.members {
+                        if m.name == method and func < 0 {
+                            func = m.func
+                        }
+                    }
+                    if func < 0 {
+                        return null
+                    }
+                    // A trait member takes the trait's arguments, then `Self`.
+                    var targs = b.args
+                    targs.add(t)
+                    let first = if b.args.count > 0 then b.args[0] else ERROR
+                    let last = if b.args.count > 0 then b.args[b.args.count - 1] else ERROR
+                    return OpImpl(func, first, last, targs)
+                }
+            }
+            return null
+        }
+        let adt = self.types.adtOf(t)
+        if adt < 0 {
+            return null
+        }
+        let targs = self.types.argsOf(t)
+        let tname = tdef.name
+        if program.adts[adt].name == "Simd" and adt == self.preludeAdt("Simd") and (tname == "BitAnd" or tname == "BitOr" or tname == "BitXor" or tname == "BitNot" or tname == "Shl" or tname == "Shr") and not (targs.count > 0 and targs[0].kind == TypeKind.Int) {
+            return null
+        }
+        var imp = -1
+        var i = 0
+        while i < program.adts[adt].impls.count {
+            if imp < 0 and program.adts[adt].impls[i].traitRef.id == tid {
+                imp = i
+            }
+            i += 1
+        }
+        if imp < 0 {
+            return null
+        }
+        let m = self.ck.cx.member(adt, method) ?? return null
+        if m.kind != MEMBER_METHOD {
+            return null
+        }
+        let subst = self.opSubst(adt, t)
+        let rhsWanted = operatorRhs
+        if rhsWanted != null {
+            operatorRhs = null
+            var at = -1
+            var j = 0
+            while j < tdef.members.count {
+                if at < 0 and tdef.members[j].name == method {
+                    at = j
+                }
+                j += 1
+            }
+            if at < 0 {
+                return null
+            }
+            for im in program.adts[adt].impls {
+                if im.traitRef.id != tid {
+                    continue
+                }
+                var args: List<Type> = []
+                for a in im.traitRef.args {
+                    args.add(self.types.subst(a, subst))
+                }
+                if args.count > 0 and args[0] == rhsWanted {
+                    return OpImpl(im.funcs[at], rhsWanted, args[args.count - 1], targs)
+                }
+            }
+            return null
+        }
+        var args: List<Type> = []
+        for a in program.adts[adt].impls[imp].traitRef.args {
+            args.add(self.types.subst(a, subst))
+        }
+        let first = if args.count > 0 then args[0] else ERROR
+        let last = if args.count > 0 then args[args.count - 1] else ERROR
+        return OpImpl(m.id, first, last, targs)
+    }
+
+    // `a op b` as a call of the operator's method; `op a` without `r`.
+    internal fun operatorCall(o: OpImpl, l: Int, r: Int, start: Int, end: Int): Int {
+        let e = self.alloc(E_CALL, o.out, start, end)
+        e.a = o.func
+        e.b = l
+        if r >= 0 {
+            e.items = [r]
+            e.places = [0]
+        }
+        e.tys = o.targs
+        return body.exprs.count - 1
+    }
+
+    // `a < b` on a type with `compare` (`Ord`): `a.compare(b) < 0`; -1
+    // when it has none.
+    internal fun orderedByCompare(op: Int, l: Int, r: Int, start: Int, end: Int): Int {
+        let ord = self.preludeTrait("Ord")
+        if ord < 0 {
+            return -1
+        }
+        let t = self.ty(l)
+        var func = -1
+        if t.kind == TypeKind.Param {
+            for b in program.params[t.id].bounds {
+                if b.id == ord {
+                    func = program.traits[ord].members[0].func
+                }
+            }
+        } else {
+            let adt = self.types.adtOf(t)
+            if adt < 0 {
+                return -1
+            }
+            var implemented = self.generatedMethod(adt, "compare") >= 0
+            for imp in program.adts[adt].impls {
+                if imp.traitRef.id == ord {
+                    implemented = true
+                }
+            }
+            if not implemented {
+                return -1
+            }
+            let m = self.ck.cx.member(adt, "compare") ?? return -1
+            if m.kind != MEMBER_METHOD {
+                return -1
+            }
+            func = m.id
+        }
+        if func < 0 or self.ty(r) != t {
+            return -1
+        }
+        let targs = if t.kind == TypeKind.Param then [t] else self.types.argsOf(t)
+        let c = self.alloc(E_CALL, INT, start, end)
+        c.a = func
+        c.b = l
+        c.items = [r]
+        c.places = [0]
+        c.tys = targs
+        let call = body.exprs.count - 1
+        let z = self.alloc(E_LIT, INT, start, end)
+        z.lit = Lit(L_INT, 0, "")
+        let zero = body.exprs.count - 1
+        let b = self.alloc(E_BINARY, BOOL, start, end)
+        b.c = op
+        b.a = call
+        b.b = zero
+        return body.exprs.count - 1
+    }
+}

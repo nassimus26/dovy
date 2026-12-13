@@ -1,0 +1,224 @@
+// `dyn` (chapter 2.15): the prelude's `Dynamic`, the value it holds and
+// functions that reach its fields and elements by name. Converting a
+// value to `dyn` calls the prelude's reflective `__toDyn`, expanded for
+// the value's type (check/dynamic.rs of the compiler written in Rust).
+
+import syntax.{Kind}
+import types.{Type, TypeKind, BOOL, STR, NULL, ERROR, adtType}
+import hir.{ITEM_FUNC, MEMBER_METHOD}
+
+extend BodyCk {
+    // The prelude's function `name`, or -1.
+    internal fun preludeFunc(name: String): Int {
+        let found = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return -1
+        return if found.kind == ITEM_FUNC then found.id else -1
+    }
+
+    // Replace `e`, a `got`, by its conversion to `dyn`.
+    internal fun toDyn(e: Int, got: Type, target: Type) {
+        if got == NULL {
+            // `null` itself: nothing to keep.
+            let f = self.preludeFunc("__nullDyn")
+            if f < 0 {
+                return
+            }
+            let x = body.exprs[e]
+            let c = Expr(E_CALL, target, x.start, x.end)
+            c.a = f
+            c.b = -1
+            body.exprs[e] = c
+            return
+        }
+        let f = self.preludeFunc("__toDyn")
+        if f < 0 {
+            return
+        }
+        let x = self.expandFor(f, [got], body.exprs[e].start, body.exprs[e].end)
+        if x < 0 {
+            return
+        }
+        let why = ck.leftOut(x)
+        if why != null {
+            notPorted("a value used as `dyn`, whose conversion is not ported ($why)")
+            return
+        }
+        let old = body.exprs[e]
+        let moved = body.exprs.count
+        let c = Expr(E_CALL, target, old.start, old.end)
+        c.a = x
+        c.b = -1
+        c.items = [moved]
+        c.places = [0]
+        body.exprs[e] = c
+        body.exprs.add(old)
+    }
+
+    // Whether `e` is a `dyn` outside the prelude, which works on the
+    // fields of `Dynamic` itself.
+    internal fun isDynValue(e: Int): Bool = isDyn(ty(e)) and not ck.cx.isPrelude(file)
+
+    // A call of the prelude's `name` with `args`, of its result type; -1
+    // when the prelude has none.
+    internal fun preludeCall(name: String, args: List<Int>, start: Int, end: Int): Int {
+        let f = self.preludeFunc(name)
+        if f < 0 {
+            return -1
+        }
+        let t = retOf(f, start) ?? ERROR
+        let c = alloc(E_CALL, t, start, end)
+        c.a = f
+        c.b = -1
+        c.items = args
+        var places: List<Int> = []
+        var i = 0
+        while i < args.count {
+            places.add(i)
+            i += 1
+        }
+        c.places = places
+        return body.exprs.count - 1
+    }
+
+    // `x.name` on a `dyn`: the field of that name, found when the program
+    // runs; -1 for `show` and `get`, the members of `dyn` itself.
+    internal fun dynField(base: Int, name: String, start: Int, end: Int): Int {
+        let adt = program.dynamic
+        if adt < 0 or name == "show" or name == "get" or ck.cx.isPrelude(file) {
+            return -1
+        }
+        let m = ck.cx.member(adt, "__member") ?? return -1
+        if m.kind != MEMBER_METHOD {
+            return -1
+        }
+        let key = self.strExpr(name, start, end)
+        let c = alloc(E_CALL, adtType(adt), start, end)
+        c.a = m.id
+        c.b = base
+        c.items = [key]
+        c.places = [0]
+        return body.exprs.count - 1
+    }
+
+    // `x.name(args)` on a `dyn`: the public method of that name of the
+    // value held, found when the program runs, with the arguments
+    // converted to `dyn`.
+    internal fun dynCall(recv: Int, name: String, args: List<Int>, start: Int, end: Int): Int {
+        let adt = program.dynamic
+        if adt < 0 {
+            return errorExpr(start, end)
+        }
+        let m = ck.cx.member(adt, "__invoke") ?? return errorExpr(start, end)
+        let list = self.preludeAdt("List")
+        if m.kind != MEMBER_METHOD or list < 0 {
+            return errorExpr(start, end)
+        }
+        let t = adtType(adt)
+        var ids: List<Int> = []
+        // Named arguments go last, by name, for a language that takes
+        // keyword arguments (Python, chapter 15.3).
+        var names: List<Int> = []
+        var named: List<Int> = []
+        for a in args {
+            let e = argExpr(a)
+            if e < 0 {
+                continue
+            }
+            let id = expr(e, want(t))
+            let n = tree.child(a, Kind.NAME)
+            if n >= 0 {
+                names.add(self.strExpr(tree.textOf(n), start, end))
+                named.add(id)
+            } else if named.count > 0 {
+                error(body.exprs[id].start, "an argument by position comes before the named ones")
+                ids.add(id)
+            } else {
+                ids.add(id)
+            }
+        }
+        let listTy = self.types.app(list, [t])
+        if named.count > 0 {
+            let nl = alloc(E_LIST_LIT, self.types.app(list, [STR]), start, end)
+            nl.items = names
+            let nlId = body.exprs.count - 1
+            let vl = alloc(E_LIST_LIT, listTy, start, end)
+            vl.items = named
+            let vlId = body.exprs.count - 1
+            let k = self.preludeCall("__dynKeywords", [nlId, vlId], start, end)
+            if k >= 0 {
+                ids.add(k)
+            }
+        }
+        let al = alloc(E_LIST_LIT, listTy, start, end)
+        al.items = ids
+        let alId = body.exprs.count - 1
+        let key = self.strExpr(name, start, end)
+        let c = alloc(E_CALL, t, start, end)
+        c.a = m.id
+        c.b = recv
+        c.items = [key, alId]
+        c.places = [0, 1]
+        return body.exprs.count - 1
+    }
+
+    // `l op r` where either side is a `dyn`: the other side is converted,
+    // and the operator is applied to the values held when the program
+    // runs.
+    internal fun dynBinary(op: Int, text: String, l: Int, r: Int, start: Int, end: Int): Int {
+        let adt = program.dynamic
+        if adt < 0 {
+            return errorExpr(start, end)
+        }
+        let t = adtType(adt)
+        for e in [l, r] {
+            let got = ty(e)
+            if got.kind == TypeKind.Error {
+                return errorExpr(start, end)
+            }
+            if not isDyn(got) {
+                self.toDyn(e, got, t)
+            }
+        }
+        let comparison = isComparison(op)
+        let f = self.preludeFunc(if comparison then "__dynTest" else "__dynOp")
+        if f < 0 {
+            return errorExpr(start, end)
+        }
+        let key = self.strExpr(text, start, end)
+        let c = alloc(E_CALL, if comparison then BOOL else t, start, end)
+        c.a = f
+        c.b = -1
+        c.items = [key, l, r]
+        c.places = [0, 1, 2]
+        return body.exprs.count - 1
+    }
+}
+
+
+extend BodyCk {
+    // `d as T` on a `dyn`: the value `__dynConvert<T>` makes of it (a
+    // failed call fails; a foreign list becomes a `List`), which the cast
+    // then tests.
+    internal fun dynConvert(value: Int, to: Type, start: Int, end: Int): Int {
+        if not self.isDynValue(value) or self.types.hasParams(to) or isDyn(to) {
+            return value
+        }
+        let f = self.preludeFunc("__dynConvert")
+        if f < 0 {
+            return value
+        }
+        let x = self.expandFor(f, [to], start, end)
+        if x < 0 {
+            return value
+        }
+        let why = ck.leftOut(x)
+        if why != null {
+            notPorted("a `dyn` converted with `as`, whose conversion is not ported ($why)")
+            return value
+        }
+        let c = alloc(E_CALL, ty(value), start, end)
+        c.a = x
+        c.items = [value]
+        c.places = [0]
+        return body.exprs.count - 1
+    }
+}

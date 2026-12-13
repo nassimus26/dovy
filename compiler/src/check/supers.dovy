@@ -1,0 +1,104 @@
+// `super.m()` and `super<Trait>.m()`: the implementation an override
+// replaces (chapter 5.4; check/supers.rs of the compiler written in Rust).
+
+import hir.{MEMBER_METHOD, MEMBER_GETTER}
+
+extend BodyCk {
+    // `super.name` (a property, `call` false) or `super.name(args)`.
+    internal fun superMember(base: Int, name: String, nameAt: Int, args: List<Int>, call: Bool, start: Int, end: Int, expect: Expect): Int {
+        let adt = selfAdt
+        let me = selfLocal
+        if adt < 0 or me < 0 {
+            error(tree.starts[base], "`super` is available only in methods")
+            return errorExpr(start, end)
+        }
+        let selfT = body.locals[me].ty
+        let named = ck.cx.typeArgNodes(tree, base)
+        let g = if named.count > 0 then self.superTrait(named[0], adt, name, nameAt) else self.superDefault(adt, name, nameAt)
+        if g < 0 {
+            return errorExpr(start, end)
+        }
+        let getter = program.funcs[g].params.count == 0 and not call
+        if not call and not getter {
+            error(nameAt, "`$name` is a function")
+            return errorExpr(start, end)
+        }
+        let recv = localExpr(me, tree.starts[base], tree.ends[base])
+        body.exprs[recv].ty = selfT
+        let e = finishCall(g, recv, if call then args else [], start, end, expect)
+        if body.exprs[e].kind == E_CALL {
+            body.direct.add(e)
+        }
+        return e
+    }
+
+    // What `super.name` runs: the superclass's member, or else the
+    // default of the one trait that gives one.
+    internal fun superDefault(adt: Int, name: String, at: Int): Int {
+        let def = program.adts[adt]
+        let parent = def.parent
+        if parent != null {
+            let padt = types.adtOf(parent)
+            if padt >= 0 {
+                let m = ck.cx.member(padt, name)
+                if m != null and (m.kind == MEMBER_METHOD or m.kind == MEMBER_GETTER) {
+                    return m.id
+                }
+                error(at, "`${program.adts[padt].name}` has no method or property `$name` for `super` to call")
+                return -1
+            }
+        }
+        var traits: List<Int> = []
+        var funcs: List<Int> = []
+        for imp in def.impls {
+            for m in program.traits[imp.traitRef.id].members {
+                if m.name == name and not m.required {
+                    traits.add(imp.traitRef.id)
+                    funcs.add(m.func)
+                    break
+                }
+            }
+        }
+        if funcs.count == 1 {
+            return funcs[0]
+        }
+        if funcs.count == 0 {
+            error(at, "`$name` replaces nothing in `${def.name}`, so `super.$name` has nothing to call")
+            return -1
+        }
+        var names: List<String> = []
+        for t in traits {
+            names.add("`${program.traits[t].name}`")
+        }
+        error(at, "${names.join(" and ")} each give a default `$name`")
+        return -1
+    }
+
+    // `super<Trait>.name`: that trait's default.
+    internal fun superTrait(tnode: Int, adt: Int, name: String, at: Int): Int {
+        let tr = ck.cx.traitRefAt(file, tree, tnode, adt) ?? return -1
+        let def = program.adts[adt]
+        let tname = program.traits[tr.id].name
+        var implemented = false
+        for imp in def.impls {
+            if imp.traitRef.id == tr.id {
+                implemented = true
+            }
+        }
+        if not implemented {
+            error(tree.starts[tnode], "`${def.name}` does not implement `$tname`")
+            return -1
+        }
+        for m in program.traits[tr.id].members {
+            if m.name == name {
+                if m.required {
+                    error(at, "`$tname.$name` has no default for `super` to call")
+                    return -1
+                }
+                return m.func
+            }
+        }
+        error(at, "`$tname` has no member `$name`")
+        return -1
+    }
+}

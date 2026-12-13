@@ -6,7 +6,7 @@
 // crates/dovy_cli/src/main.rs does: the largest functions first, each to
 // the part with the fewest statements so far.
 
-import mir.Program
+import mir.{Abi, Program}
 
 // The functions of each of `count` parts.
 pub fun splitFunctions(program: Program, count: Int): List<List<Bool>> {
@@ -53,4 +53,22 @@ pub fun splitFunctions(program: Program, count: Int): List<List<Bool>> {
         parts[best] = part
     }
     return parts
+}
+
+// The functions LLVM compiles in a mixed dev build, as
+// `optimized_functions` in crates/dovy_cli/src/main.rs picks them:
+// `@Optimize` ones (their lambdas carry the flag too), and with
+// `releaseDeps` (`[profile.dev] deps = "release"`) those whose code is in
+// a file `library` names, a dependency's or the standard library's. Glue
+// for C stays with the dev backend, which compiles the rest.
+pub fun mixedFunctions(program: Program, releaseDeps: Bool, library: (Int) -> Bool): List<Bool> {
+    var chosen: List<Bool> = []
+    for f in program.functions {
+        let dovy = match f.abi {
+            Abi.Dovy -> true
+            else -> false
+        }
+        chosen.add(dovy and (f.optimize or (releaseDeps and library(f.loc.file))))
+    }
+    return chosen
 }
