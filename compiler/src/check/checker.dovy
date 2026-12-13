@@ -731,6 +731,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The next lambda is the block of `seq { ... }`: its `it` is the
     // emitter that `yield` sends to.
     internal var seqBlock = false
+    // The `...rest` bindings of the arm being checked (see Binds.rests).
+    internal var armRests: List<Int> = []
     // The element indices down to the target of a destructuring assignment.
     internal var pathIndex: List<Int> = []
     internal var metaTypes: List<MetaType> = []
@@ -758,6 +760,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var annId: Int = -1
     // A trailing lambda for the call being checked, or -1.
     internal var extraArg: Int = -1
+    // The call being matched is of a C function with C's `...`.
+    internal var cVarargs = false
     // Calling `next()` on the iterator a `for` made, which nothing else
     // holds: a trait object's `mut fun` is allowed there.
     internal var ownIterator: Bool = false
@@ -3934,10 +3938,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // `f(args)` where `f` is a value of a function type.
     internal fun callValue(callee: Int, args: List<Int>, start: Int, end: Int): Int {
-        let fty = ty(callee)
+        var fty = ty(callee)
+        // A C function pointer (chapter 15.2).
         let cf = preludeAdt("CFunction")
-        if cf >= 0 and (types.adtOf(fty) == cf or types.adtOf(types.inner(fty) ?? ERROR) == cf) {
-            return notPorted("a C function pointer")
+        var c = false
+        if cf >= 0 and types.adtOf(fty) == cf {
+            self.needsUnsafe("a C function pointer is called", start)
+            fty = types.argsOf(fty)[0]
+            c = true
+        } else if cf >= 0 and types.adtOf(types.inner(fty) ?? ERROR) == cf {
+            let ce = body.exprs[callee]
+            error(ce.start, "this C function pointer may be null")
+            return errorExpr(ce.start, ce.end)
         }
         if not isFn(fty) {
             return errorExpr(start, end)
@@ -3976,7 +3988,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             ids.add(expr(exprs[i], want(params[i])))
             i += 1
         }
-        let e = alloc(E_CALL_VALUE, r, start, end)
+        let e = alloc(if c then E_CALL_C else E_CALL_VALUE, r, start, end)
         e.a = callee
         e.items = ids
         return body.exprs.count - 1
@@ -4212,7 +4224,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     let inner = types.inner(lt) ?? lt
                     let cf = preludeAdt("CFunction")
                     if cf >= 0 and types.adtOf(inner) == cf {
-                        return notPorted("a C function pointer")
+                        let cal = expr(callee, INFER)
+                        return callValue(cal, args, start, end)
                     }
                     if lt.kind != TypeKind.Error {
                         error(nameAt, "`$name` is not a function")
@@ -5414,6 +5427,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             inf.unify(types, r, h)
         }
+        cVarargs = self.cVariadic(f)
         let written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
         if fd.kind == FuncKind.MutMethod and receiver >= 0 {
             let root = self.rootLocal(receiver)
@@ -5674,7 +5688,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         // parameter is a function and the lambda would otherwise land on a
         // parameter left to its default, or follow named arguments.
         var trailingAt = -1
-        if extra >= 0 and variadic < 0 and params.count > 1 {
+        let cVar = cVarargs
+        cVarargs = false
+        if extra >= 0 and variadic < 0 and not cVar and params.count > 1 {
             let last = params.count - 1
             var writtenPositional = 0
             var namedSeen = false
@@ -5770,6 +5786,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                     spreadItems.add(v)
                     spreadFlags.add(isSpread)
+                    continue
+                }
+                if positional > params.count and cVar and not amps[here] {
+                    let v = expr(e, INFER)
+                    if not self.cVararg(v, tree.starts[a]) {
+                        ok = false
+                    }
+                    items.add(v)
+                    places.add(positional - 1)
                     continue
                 }
                 if positional > params.count {

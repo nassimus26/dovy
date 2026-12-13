@@ -5,7 +5,7 @@
 // checks them.
 
 import syntax.{Kind}
-import types.{Type, TypeKind, adtType, primitive, intBits, intSigned, ERROR, UNIT, NEVER, BOOL}
+import types.{Type, TypeKind, adtType, primitive, intBits, intSigned, ERROR, UNIT, NEVER, BOOL, INT}
 import hir.{AdtKind, isTypeNode}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_CONST, MEMBER_VARIANT}
 
@@ -17,6 +17,9 @@ internal class Binds {
     internal var locals: List<Int> = []
     internal var tys: List<Type> = []
     internal var first: Binds? = null
+    // Each `...rest` binding: its local, the local of the whole list, and
+    // the numbers of elements before and after it, four by four.
+    internal var rests: List<Int> = []
 }
 
 fun isPattern(k: Kind): Bool =
@@ -114,11 +117,22 @@ extend BodyCk {
                     narrow.add(Fact(subjectLocal, body.pats[pat].target))
                 }
                 if next < kids.count and tree.kinds[kids[next]] == Kind.MATCH_GUARD {
+                    let gstart = body.exprs.count
                     let g = tree.firstNode(kids[next])
                     if g >= 0 {
                         guard = expr(g, want(BOOL))
                     }
                     next += 1
+                    // The rest of a list is made for the arm's body.
+                    var j = gstart
+                    while j < body.exprs.count {
+                        let x = body.exprs[j]
+                        if x.kind == E_LOCAL and restLocal(x.a) {
+                            notYet(x.start, "a `...rest` binding used in a guard")
+                            break
+                        }
+                        j += 1
+                    }
                 }
                 if guard < 0 and pat >= 0 and matchesNull(pat) {
                     nullSeen = true
@@ -130,6 +144,8 @@ extend BodyCk {
                 }
                 next = 1
             }
+            let rests = armRests
+            armRests = []
             var b = -1
             if next < kids.count {
                 let bn = kids[next]
@@ -156,6 +172,15 @@ extend BodyCk {
                 }
             } else {
                 b = errorAtNode(arm)
+            }
+            if rests.count > 0 {
+                let bs = body.exprs[b].start
+                let be = body.exprs[b].end
+                let stmts = restLets(rests, bs, be)
+                let blk = alloc(E_BLOCK, ty(b), bs, be)
+                blk.stmts = stmts
+                blk.a = b
+                b = body.exprs.count - 1
             }
             while narrow.count > narrowed {
                 narrow.removeLast()
@@ -252,7 +277,48 @@ extend BodyCk {
             scopes.add(binds.names[i], binds.locals[i])
             i += 1
         }
+        armRests = binds.rests
         return p
+    }
+
+    // The statements that give each `...rest` of an arm its list.
+    internal fun restLets(rests: List<Int>, start: Int, end: Int): List<Stmt> {
+        let f = self.preludeFunc("__sublist")
+        var out: List<Stmt> = []
+        if f < 0 {
+            return out
+        }
+        var i = 0
+        while i + 3 < rests.count {
+            let r = rests[i]
+            let t = body.locals[r].ty
+            let list = localExpr(rests[i + 1], start, end)
+            let front = intLit(rests[i + 2], INT, start, end)
+            let back = intLit(rests[i + 3], INT, start, end)
+            let args = types.argsOf(t)
+            let elem = if types.adtOf(t) >= 0 and args.count > 0 then args[0] else ERROR
+            let c = alloc(E_CALL, t, start, end)
+            c.a = f
+            c.b = -1
+            c.items = [list, front, back]
+            c.places = [0, 1, 2]
+            c.tys = [elem]
+            out.add(Stmt(S_LET, r, body.exprs.count - 1, -1))
+            i += 4
+        }
+        return out
+    }
+
+    // Whether `l` is a `...rest` binding of the arm being checked.
+    internal fun restLocal(l: Int): Bool {
+        var i = 0
+        while i < armRests.count {
+            if armRests[i] == l {
+                return true
+            }
+            i += 4
+        }
+        return false
     }
 
     // `node` is a name pattern that names a variant (or looks like one).
@@ -837,6 +903,7 @@ extend BodyCk {
         var before: List<Int> = []
         var after: List<Int> = []
         var rest = false
+        var restName = -1
         for c in tree.nodes(node) {
             if tree.kinds[c] == Kind.REST_PAT {
                 if rest {
@@ -844,9 +911,7 @@ extend BodyCk {
                     continue
                 }
                 rest = true
-                if nameNode(c) >= 0 {
-                    return notPortedPat("a `...rest` binding")
-                }
+                restName = nameNode(c)
             } else if isPattern(tree.kinds[c]) {
                 let p = pattern(c, elem, binds)
                 if rest {
@@ -856,10 +921,25 @@ extend BodyCk {
                 }
             }
         }
+        var whole = -1
+        if restName >= 0 {
+            let at = tree.starts[restName]
+            if binds.first != null {
+                notYet(at, "a `...rest` binding in an alternative of `|`")
+            } else {
+                let r = bind(tree.textOf(restName), t, at, binds)
+                if r >= 0 {
+                    whole = body.locals.count
+                    body.locals.add(LocalDef("", t, false, false))
+                    binds.rests.addAll([r, whole, before.count, after.count])
+                }
+            }
+        }
         let p = allocPat(P_LIST, t, start, end)
         p.items = before
         p.more = after
         p.flag = rest
+        p.a = whole
         return patId()
     }
 

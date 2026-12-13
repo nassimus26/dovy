@@ -799,6 +799,12 @@ pub class Collected(c: Collector) {
     // Whether the type `adt` is `@Layout(C)`.
     pub fun layoutC(adt: Int): Bool = c.layoutC[adt] ?? false
 
+    // Whether the enum `adt` has an integer backing type.
+    pub fun intBacked(adt: Int): Bool {
+        let b = c.backings[adt] ?? return false
+        return b.ty.kind == TypeKind.Int
+    }
+
     // The item `name` declared in the package named `pkgName`, such as
     // `std.cluster`'s `Remote`; null when there is none.
     pub fun pkgItem(pkgName: String, name: String): ItemRef? {
