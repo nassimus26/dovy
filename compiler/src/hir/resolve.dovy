@@ -647,7 +647,7 @@ extend Collector {
 
     // `Simd<T, auto>`: as many lanes of `T` as the target's widest
     // efficient vector holds. Empty when the type is not written so.
-    fun autoLanes(file: Int, tree: Tree, id: Int, given: List<Int>, selfAdt: Int): List<Type> {
+    internal fun autoLanes(file: Int, tree: Tree, id: Int, given: List<Int>, selfAdt: Int): List<Type> {
         if given.count != 2 or preludeAdt("Simd") != id {
             return []
         }
