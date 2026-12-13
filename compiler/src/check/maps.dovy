@@ -1,0 +1,290 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Map literals, as `map_lit` of crates/dovy_hir/src/check.rs checks them:
+// `[k: v, ...]` becomes a new `Map` filled by `set`.
+
+import syntax.{Kind}
+import types.{Type, TypeKind, UNIT, NEVER, BOOL}
+import hir.{MEMBER_METHOD, MEMBER_STATIC, ITEM_FUNC}
+
+extend BodyCk {
+    internal fun mapLit(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let map = preludeAdt("Map")
+        if map < 0 {
+            notYet(start, "a map")
+            return errorExpr(start, end)
+        }
+        var keys: List<Int> = []
+        var values: List<Int> = []
+        for e in tree.nodes(node) {
+            if tree.kinds[e] != Kind.MAP_ENTRY {
+                continue
+            }
+            let parts = tree.nodes(e)
+            if parts.count == 0 {
+                continue
+            }
+            keys.add(parts[0])
+            values.add(if parts.count > 1 then parts[1] else -1)
+        }
+        var kt: Type? = null
+        var vt: Type? = null
+        let h0 = expect.hint
+        if h0 != null {
+            let h = types.inner(h0) ?? h0
+            let a = types.adtOf(h)
+            if a >= 0 and a != map and a != preludeAdt("List") and a != preludeAdt("Array") {
+                let built = self.buildableLit(node, expect, true)
+                if built >= 0 {
+                    return built
+                }
+            }
+            if a >= 0 and a == map {
+                let args = types.argsOf(h)
+                kt = args[0]
+                vt = args[1]
+            }
+        }
+        var ks: List<Int> = []
+        var vs: List<Int> = []
+        var k0 = kt
+        var v0 = vt
+        if k0 == null or v0 == null {
+            if keys.count == 0 {
+                error(start, "cannot tell what this empty map holds")
+                return errorExpr(start, end)
+            }
+            let k = expr(keys[0], INFER)
+            let v = if values[0] >= 0 then expr(values[0], INFER) else errorExpr(start, end)
+            ks.add(k)
+            vs.add(v)
+            k0 = ty(k)
+            v0 = ty(v)
+        }
+        let kty = k0 ?? return errorExpr(start, end)
+        let vty = v0 ?? return errorExpr(start, end)
+        var i = ks.count
+        while i < keys.count {
+            ks.add(expr(keys[i], want(kty)))
+            vs.add(if values[i] >= 0 then expr(values[i], want(vty)) else errorExpr(start, end))
+            i += 1
+        }
+        let t = types.app(map, [kty, vty])
+        self.checkBounds("Map", program.adts[map].generics, [kty, vty], start)
+        let ctor = program.adts[map].ctor
+        let set = ck.cx.member(map, "set")
+        if set == null or set.kind != MEMBER_METHOD {
+            return errorExpr(start, end)
+        }
+        var defaults: List<Int> = []
+        var p = 0
+        while p < program.funcs[ctor].params.count {
+            defaults.add(p)
+            p += 1
+        }
+        let make = alloc(E_CALL, t, start, end)
+        make.a = ctor
+        make.more = defaults
+        make.tys = [kty, vty]
+        let makeId = body.exprs.count - 1
+        let tmp = temp(t)
+        var stmts: List<Stmt> = [Stmt(S_LET, tmp, makeId, -1)]
+        i = 0
+        while i < ks.count {
+            let recv = localExpr(tmp, start, end)
+            let call = alloc(E_CALL, UNIT, start, end)
+            call.a = set.id
+            call.b = recv
+            call.items = [ks[i], vs[i]]
+            call.places = [0, 1]
+            call.tys = [kty, vty]
+            stmts.add(exprStmt(body.exprs.count - 1))
+            i += 1
+        }
+        let tail = localExpr(tmp, start, end)
+        let e = alloc(E_BLOCK, t, start, end)
+        e.stmts = stmts
+        e.a = tail
+        return body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // The receiver of `base?.access`: a temporary holding `base` once it
+    // is known not to be null; -1 when `base` cannot be null (reported).
+    internal fun safeRecv(base: Int): Int {
+        let bt = ty(base)
+        let inner = types.inner(bt)
+        if inner == null {
+            if bt.kind != TypeKind.Error {
+                error(body.exprs[base].start, "`?.` is for values that may be null, and ${articled(show(bt))} never is")
+            }
+            return -1
+        }
+        let tmp = temp(inner)
+        return localExpr(tmp, body.exprs[base].start, body.exprs[base].end)
+    }
+
+    // `base?.access` once `access` is checked on the receiver `recv`.
+    internal fun safeFinish(base: Int, recv: Int, access: Int, start: Int, end: Int): Int {
+        let at = ty(access)
+        if at.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let t = if at == UNIT or at == NEVER then UNIT else if at.kind == TypeKind.Nullable then at else types.nullable(at)
+        let e = alloc(E_SAFE_ACCESS, t, start, end)
+        e.a = base
+        e.b = body.exprs[recv].a
+        e.c = access
+        return body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // `a == b` on two maps or two sets of the same type whose values
+    // compare: a call of the prelude's `__mapEquals` or `__setEquals`,
+    // which ignore the order of insertion. -1 when it is not that.
+    internal fun collectionEquality(kind: Int, l: Int, r: Int, start: Int, end: Int): Int {
+        let t = ty(l)
+        if ty(r) != t {
+            return -1
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return -1
+        }
+        let args = types.argsOf(t)
+        var name = ""
+        if adt == preludeAdt("Map") {
+            name = "__mapEquals"
+        } else if adt == preludeAdt("Set") {
+            name = "__setEquals"
+        } else {
+            return -1
+        }
+        for a in args {
+            if not derivesEq(a, []) {
+                return -1
+            }
+        }
+        let found = ck.cx.lookup(ck.cx.files.count - 1, name) ?? return -1
+        if found.kind != ITEM_FUNC {
+            return -1
+        }
+        let call = alloc(E_CALL, BOOL, start, end)
+        call.a = found.id
+        call.items = [l, r]
+        call.places = [0, 1]
+        call.tys = args
+        let callId = body.exprs.count - 1
+        if kind != B_NE {
+            return callId
+        }
+        let neg = alloc(E_UNARY, BOOL, start, end)
+        neg.b = U_NOT
+        neg.a = callId
+        return body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // A list or map literal where another collection is expected (chapter
+    // 28.3): a type is built from a literal when it has a static `of` whose
+    // first parameter is a `List` (for `[a, b]`) or a `Map` (for `[k: v]`)
+    // and whose others have defaults. The literal becomes that list or
+    // map, passed to `of`. -1 when the literal is not built so.
+    internal fun buildableLit(node: Int, expect: Expect, isMap: Bool): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let h0 = expect.hint ?? return -1
+        let h = types.inner(h0) ?? h0
+        let a = types.adtOf(h)
+        if a < 0 or a == preludeAdt("List") or a == preludeAdt("Array") or a == preludeAdt("Map") {
+            return -1
+        }
+        let of = ck.cx.member(a, "of") ?? return -1
+        if of.kind != MEMBER_STATIC {
+            return -1
+        }
+        let f = of.id
+        let def = program.funcs[f]
+        if def.params.count == 0 {
+            return -1
+        }
+        var i = 1
+        while i < def.params.count {
+            if def.params[i].fallback < 0 {
+                return -1
+            }
+            i += 1
+        }
+        let adtGenerics = program.adts[a].generics
+        for g in def.generics {
+            if not adtGenerics.contains(g) {
+                return -1
+            }
+        }
+        let wanted = types.subst(def.params[0].ty, adtSubst(h))
+        var lit = -1
+        if isMap {
+            lit = self.entriesLit(node, wanted)
+        }
+        if lit < 0 {
+            let source = if isMap then preludeAdt("Map") else preludeAdt("List")
+            if source < 0 or types.adtOf(wanted) != source {
+                return -1
+            }
+            lit = if isMap then self.mapLit(node, want(wanted)) else self.listLit(node, want(wanted))
+        }
+        let c = alloc(E_CALL, h, start, end)
+        c.a = f
+        c.b = -1
+        c.items = [lit]
+        c.places = [0]
+        var defaults: List<Int> = []
+        i = 1
+        while i < def.params.count {
+            defaults.add(i)
+            i += 1
+        }
+        c.more = defaults
+        c.tys = types.argsOf(h)
+        return body.exprs.count - 1
+    }
+
+    // `[k: v, ...]` as a `List<(K, V)>` when that is what `wanted` is: the
+    // entries become pairs, in order. -1 otherwise.
+    internal fun entriesLit(node: Int, wanted: Type): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let l = types.adtOf(wanted)
+        if l < 0 or l != preludeAdt("List") {
+            return -1
+        }
+        let pair = types.argsOf(wanted)[0]
+        let tuple = types.adtOf(pair)
+        let targs = types.argsOf(pair)
+        if tuple < 0 or tuple != preludeAdt("Tuple2") or targs.count != 2 {
+            return -1
+        }
+        var ids: List<Int> = []
+        for e in tree.nodes(node) {
+            if tree.kinds[e] != Kind.MAP_ENTRY {
+                continue
+            }
+            let parts = tree.nodes(e)
+            let k = if parts.count > 0 then expr(parts[0], want(targs[0])) else errorExpr(start, end)
+            let v = if parts.count > 1 then expr(parts[1], want(targs[1])) else errorExpr(start, end)
+            let n = alloc(E_NEW, pair, tree.starts[e], tree.ends[e])
+            n.a = tuple
+            n.items = [k, v]
+            ids.add(body.exprs.count - 1)
+        }
+        let li = alloc(E_LIST_LIT, wanted, start, end)
+        li.items = ids
+        return body.exprs.count - 1
+    }
+}

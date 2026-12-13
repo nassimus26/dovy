@@ -1,0 +1,277 @@
+// `async` blocks (chapter 11): the task a block becomes, and what it may
+// capture (`async_expr` of check.rs, `shareable` of lib.rs).
+
+import syntax.{Kind}
+import types.{Type, TypeKind, Bind, BOOL, UNIT, NEVER}
+import hir.{AdtKind}
+
+extend BodyCk {
+    // Whether values of `t` can be used from two fibers at once without
+    // a data race (chapter 11.5).
+    internal fun shareable(t: Type, seen: List<Type>): Bool {
+        if t.kind == TypeKind.Nullable {
+            let inner = self.types.inner(t) ?? return true
+            return self.shareable(inner, seen)
+        }
+        if t.kind == TypeKind.Dyn {
+            return false
+        }
+        if t.kind == TypeKind.Fn {
+            return self.types.isShared(t)
+        }
+        if t.kind != TypeKind.Adt and t.kind != TypeKind.App {
+            return true
+        }
+        if seen.contains(t) {
+            return true
+        }
+        var now = seen
+        now.add(t)
+        let id = self.types.adtOf(t)
+        if id < 0 {
+            return true
+        }
+        let args = self.types.argsOf(t)
+        let def = program.adts[id]
+        if id == self.preludeAdt("Task") {
+            return false
+        }
+        if id == self.preludeAdt("Provider") {
+            return true
+        }
+        if def.kind == AdtKind.Class {
+            return def.shared
+        }
+        // A value is copied, so it is safe when what it holds is.
+        var subst: List<Bind> = []
+        var i = 0
+        while i < def.generics.count and i < args.count {
+            subst.add(Bind(def.generics[i], args[i]))
+            i += 1
+        }
+        for a in args {
+            if not self.shareable(a, now) {
+                return false
+            }
+        }
+        for f in def.fields {
+            if not self.shareable(self.types.subst(f.ty, subst), now) {
+                return false
+            }
+        }
+        for v in def.variants {
+            for f in v.fields {
+                if not self.shareable(self.types.subst(f.ty, subst), now) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    // `async { ... }`: the block as a lambda, run as a `Task`.
+    internal fun asyncExpr(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let blk = tree.child(node, Kind.BLOCK)
+        let task = self.preludeAdt("Task")
+        if blk < 0 or task < 0 {
+            return self.errorExpr(start, end)
+        }
+        var wantedTy: Type? = null
+        let h = expect.hint
+        if h != null and self.types.adtOf(h) == task {
+            let args = self.types.argsOf(h)
+            if args.count > 0 {
+                wantedTy = args[0]
+            }
+        }
+        let w = wantedTy
+        let lexp = if w != null then want(self.types.function([], w, false)) else INFER
+        let f = self.lambda(blk, lexp)
+        let fx = body.exprs[f]
+        if fx.kind == E_LAMBDA {
+            // The prelude's `deterministic` hands a thread's own fiber's
+            // block to a task it awaits at once: the block stays confined.
+            let trusted = self.ck.cx.isPrelude(file)
+            for c in fx.places {
+                let l = body.locals[c]
+                if not trusted and not l.boxed and not self.shareable(l.ty, []) {
+                    self.error(start, "an `async` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`")
+                }
+            }
+            for c in fx.places {
+                let l = body.locals[c]
+                if l.boxed {
+                    self.error(start, "an `async` block cannot capture the `var` `${l.name}`: two fibers would change it at once")
+                }
+            }
+        }
+        let ft = self.ty(f)
+        if ft.kind != TypeKind.Fn {
+            return self.errorExpr(start, end)
+        }
+        let r = self.types.resultOf(ft) ?? return self.errorExpr(start, end)
+        let e = self.alloc(E_ASYNC, self.types.app(task, [r]), start, end)
+        e.a = f
+        return body.exprs.count - 1
+    }
+
+    // `await t`: the value of the task `t`.
+    internal fun awaitExpr(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let inner = tree.firstNode(node)
+        if inner < 0 {
+            return self.errorExpr(start, end)
+        }
+        let task = self.preludeAdt("Task")
+        let h = expect.hint
+        let hint = if h != null and task >= 0 then hintOf(self.types.app(task, [h])) else INFER
+        let e = self.expr(inner, hint)
+        let t = self.ty(e)
+        if task >= 0 and self.types.adtOf(t) == task {
+            let args = self.types.argsOf(t)
+            let a = self.alloc(E_AWAIT, args[0], start, end)
+            a.a = e
+            return body.exprs.count - 1
+        }
+        if t.kind != TypeKind.Error {
+            self.error(tree.starts[inner], "`await` waits for a `Task`, not a value of type `${self.show(t)}`")
+        }
+        return self.errorExpr(start, end)
+    }
+
+    // A lambda of a `shared` function type may capture only what is safe
+    // to share between fibers, and no `var` (chapter 11.5).
+    internal fun checkSharedCaptures(captures: List<Int>, at: Int) {
+        // The prelude's concurrent stages (28.7) hand a sequence over to
+        // the task that pulls it from then on.
+        let handed = if self.ck.cx.isPrelude(file) then self.preludeAdt("Seq") else -1
+        for c in captures {
+            let l = body.locals[c]
+            if not l.boxed and self.shareable(l.ty, []) {
+                continue
+            }
+            if not l.boxed and handed >= 0 and self.types.adtOf(l.ty) == handed {
+                continue
+            }
+            if l.boxed {
+                self.error(at, "a `shared` function cannot capture the `var` `${l.name}`")
+            } else {
+                self.error(at, "a `shared` function can capture only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`")
+            }
+        }
+    }
+
+    // `waitUntil { condition }`: inside a method of a `shared class`,
+    // releases the object's lock and parks until the condition holds.
+    internal fun waitUntil(written: List<Int>, start: Int, end: Int): Int {
+        var exprs = written
+        if extraArg >= 0 {
+            exprs.add(extraArg)
+            extraArg = -1
+        }
+        let shared = selfAdt >= 0 and program.adts[selfAdt].shared
+        let me = if shared then selfLocal else -1
+        if exprs.count != 1 {
+            self.error(start, "`waitUntil` takes one argument: the condition, as a lambda")
+        }
+        let condTy = self.types.function([], BOOL, false)
+        var cond: List<Int> = []
+        for e in exprs {
+            cond.add(self.expr(e, want(condTy)))
+        }
+        if me < 0 {
+            self.error(start, "`waitUntil` waits inside a method of a `shared class`, whose methods wake it")
+            return self.errorExpr(start, end)
+        }
+        if exprs.count != 1 {
+            return self.errorExpr(start, end)
+        }
+        let recv = self.alloc(E_LOCAL, body.locals[me].ty, start, end)
+        recv.a = me
+        let recvId = body.exprs.count - 1
+        let b = self.alloc(E_BUILTIN, UNIT, start, end)
+        b.a = BI_WAIT_UNTIL
+        b.items = [recvId, cond[0]]
+        return body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // `seq { ... }` (chapter 8.6): the block, given an emitter that
+    // `yield(x)` sends to, becomes the producer of a `Seq<T>`; under an
+    // expected `Seq<T, E>` it is a `trySeq` block whose value is a
+    // `Result<Unit, E>`, so `?` in it ends the sequence with the error.
+    internal fun seqExpr(node: Int, expect: Expect): Int {
+        let start = self.tree.starts[node]
+        let end = self.tree.ends[node]
+        let blk = self.tree.child(node, Kind.BLOCK)
+        let seqAdt = self.preludeAdt("Seq")
+        let emitter = self.preludeAdt("Emitter")
+        if blk < 0 or seqAdt < 0 or emitter < 0 {
+            return self.errorExpr(start, end)
+        }
+        let h = expect.hint
+        var item = UNIT
+        var err = UNIT
+        var known = false
+        if h != null and self.types.adtOf(h) == seqAdt {
+            let args = self.types.argsOf(h)
+            if args.count == 2 {
+                item = args[0]
+                err = args[1]
+                known = true
+            }
+        }
+        if not known {
+            self.error(start, "the type of the elements of this `seq` block is not known here")
+            return self.errorExpr(start, end)
+        }
+        let fallible = err != NEVER
+        let emitterTy = self.types.app(emitter, [item, err])
+        var bodyRet = UNIT
+        if fallible {
+            if self.program.result < 0 {
+                return self.errorExpr(start, end)
+            }
+            bodyRet = self.types.app(self.program.result, [UNIT, err])
+        }
+        let fnTy = self.types.function([emitterTy], bodyRet)
+        self.seqBlock = true
+        let f = self.lambda(blk, want(fnTy))
+        self.seqBlock = false
+        let fx = self.body.exprs[f]
+        if fx.kind == E_LAMBDA {
+            for c in fx.places {
+                let l = self.body.locals[c]
+                if l.boxed {
+                    self.error(start, "a `seq` block cannot capture the `var` `${l.name}`: its producer runs beside the consumer")
+                } else if not self.shareable(l.ty, []) {
+                    self.error(start, "a `seq` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`")
+                }
+            }
+        }
+        let name = if fallible then "__trySeqBlock" else "__seqBlock"
+        let make = self.preludeFunc(name)
+        if make < 0 {
+            return self.errorExpr(start, end)
+        }
+        let targs = if fallible then [item, err] else [item]
+        let t = self.types.app(seqAdt, [item, err])
+        let x = self.expandFor(make, targs, start, end)
+        if x == -1 {
+            return self.errorExpr(start, end)
+        }
+        let c = self.alloc(E_CALL, t, start, end)
+        c.a = if x >= 0 then x else make
+        c.b = -1
+        c.items = [f]
+        c.places = [0]
+        if x < 0 {
+            c.tys = targs
+        }
+        return self.body.exprs.count - 1
+    }
+}

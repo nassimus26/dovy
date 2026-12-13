@@ -15,6 +15,7 @@
 //! re-checking (Phase 4), without changing their shape.
 
 mod annotations;
+mod bodies;
 mod check;
 mod collect;
 pub mod comptime;
@@ -1778,6 +1779,107 @@ pub fn signatures(files: &[Parse]) -> String {
     project_signatures(files, &vec![""; files.len()], &[], &[], false)
 }
 
+/// The bodies the checker makes for the functions of the first of
+/// `files`, with the errors it finds in that file, as text: for the
+/// compiler written in Dovy to print the same (`dovy bodies`).
+pub fn bodies(files: &[Parse]) -> String {
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let mut cx = collect::collect_with(&all, &layout, TyTable::default());
+    // Only what checking the bodies finds: the first pass is compared on its own.
+    let collected = cx.diags.len();
+    check::check_bodies(&mut cx);
+    let mut errors: Vec<(usize, String)> = cx.diags[collected..]
+        .iter()
+        .filter(|d| d.file == 0)
+        .map(|d| (usize::from(d.range.start()), d.message.clone()))
+        .collect();
+    errors.sort();
+    errors.dedup();
+    bodies::dump(&cx.hir, &errors)
+}
+
+/// [`bodies`] after compile-time evaluation (chapter 13.4): when checking
+/// finds no error, each constant's body is the value it computed and each
+/// `comptime` block the value it gave, with the errors evaluation finds,
+/// literal regular expressions and time patterns included (`dovy
+/// evaluated`), for the compiler written in Dovy to print the same.
+pub fn evaluated(files: &[Parse]) -> String {
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let mut cx = collect::collect_with(&all, &layout, TyTable::default());
+    let collected = cx.diags.len();
+    check::check_bodies(&mut cx);
+    let mut found = Vec::new();
+    if cx.diags.is_empty() {
+        comptime::evaluate_consts(&mut cx, &mut found);
+    }
+    // The proofs about object locks (chapter 11.6), as `check_view` runs them.
+    if cx.diags.is_empty() && found.is_empty() {
+        let parking = effects::check(&cx.hir, &mut cx.incr, &mut found);
+        mark_pure_stages(&mut cx, &parking);
+    }
+    // As `bodies`: the first pass is compared on its own.
+    let mut errors: Vec<(usize, String)> = cx.diags[collected..]
+        .iter()
+        .chain(found.iter())
+        .filter(|d| d.file == 0)
+        .map(|d| (usize::from(d.range.start()), d.message.clone()))
+        .collect();
+    errors.sort();
+    errors.dedup();
+    bodies::dump(&cx.hir, &errors)
+}
+
+/// [`evaluated`] of a project with its dependencies, laid out as
+/// [`project_signatures`] takes it: the bodies of the files outside the
+/// standard library, once checked, evaluated and proved about locks, with
+/// the errors of those files as `error FILE START: message` (`dovy unit`
+/// writes it to `bodies.txt`).
+pub fn project_bodies(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    library: bool,
+) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
+    let mut cx = collect::collect_with(&all, &layout, TyTable::default());
+    let collected = cx.diags.len();
+    check::check_bodies(&mut cx);
+    let mut found = Vec::new();
+    if cx.diags.is_empty() {
+        comptime::evaluate_consts(&mut cx, &mut found);
+    }
+    if cx.diags.is_empty() && found.is_empty() {
+        let parking = effects::check(&cx.hir, &mut cx.incr, &mut found);
+        mark_pure_stages(&mut cx, &parking);
+    }
+    let shown = |file: usize| file < packages.len() && !packages[file].starts_with("std.") && packages[file] != "std";
+    let mut errors: Vec<(usize, usize, String)> = cx.diags[collected..]
+        .iter()
+        .chain(found.iter())
+        .filter(|d| shown(d.file))
+        .map(|d| (d.file, usize::from(d.range.start()), d.message.clone()))
+        .collect();
+    errors.sort();
+    errors.dedup();
+    let mut out = bodies::dump_files(&cx.hir, shown);
+    for (file, at, message) in errors {
+        let _ = writeln!(out, "error {file} {at}: {message}");
+    }
+    out
+}
+
 /// [`signatures`] of a project with its dependencies, laid out as
 /// [`check_view`] takes it: the package of each file, its project in
 /// `scopes`, and whether it is a library.
@@ -1965,33 +2067,7 @@ pub(crate) fn check_parses(
     // The proofs about object locks need every body checked (chapter 11.6).
     if diags.is_empty() {
         let parking = effects::check(&cx.hir, &mut cx.incr, &mut diags);
-        // A distributed stage whose entry point may not park, other than in
-        // functions marked `@Idempotent`, has no effect outside its result
-        // that running it twice would repeat, so a lost partition may run
-        // again (chapter 29.10).
-        let idempotent: std::collections::HashSet<FuncId> = cx
-            .hir
-            .annotations
-            .iter()
-            .filter(|u| {
-                let def = &cx.hir.annotation_defs[u.ann.0 as usize];
-                def.name == "Idempotent"
-                    && cx.pkgs.file_pkg.get(def.span.file).is_some_and(|p| cx.pkgs.names[*p] == "std.cluster")
-            })
-            .filter_map(|u| match u.owner {
-                Annotated::Func(f) => Some(f),
-                _ => None,
-            })
-            .collect();
-        for (f, lit, entry) in cx.hir.distributed_stages.clone() {
-            let parks = parking.parks_outside(entry, &idempotent);
-            if let Some(body) = cx.hir.funcs[f.0 as usize].body.as_mut()
-                && let Some(e) = body.exprs.get_mut(lit.0 as usize)
-                && let ExprKind::Lit(Lit::Bool(b)) = &mut e.kind
-            {
-                *b = !parks;
-            }
-        }
+        mark_pure_stages(&mut cx, &parking);
     }
     diags.sort_by_key(|d| (d.file, d.range.start()));
     let unused = packages::unused_imports(&cx);
@@ -2005,6 +2081,36 @@ pub(crate) fn check_parses(
     }
     let incr = std::mem::take(&mut cx.incr);
     (cx.hir, diags, incr)
+}
+
+/// A distributed stage whose entry point may not park, other than in
+/// functions marked `@Idempotent`, has no effect outside its result that
+/// running it twice would repeat, so a lost partition may run again
+/// (chapter 29.10): its `pure` literal becomes `true`.
+fn mark_pure_stages(cx: &mut collect::Cx, parking: &effects::Parking) {
+    let idempotent: std::collections::HashSet<FuncId> = cx
+        .hir
+        .annotations
+        .iter()
+        .filter(|u| {
+            let def = &cx.hir.annotation_defs[u.ann.0 as usize];
+            def.name == "Idempotent"
+                && cx.pkgs.file_pkg.get(def.span.file).is_some_and(|p| cx.pkgs.names[*p] == "std.cluster")
+        })
+        .filter_map(|u| match u.owner {
+            Annotated::Func(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    for (f, lit, entry) in cx.hir.distributed_stages.clone() {
+        let parks = parking.parks_outside(entry, &idempotent);
+        if let Some(body) = cx.hir.funcs[f.0 as usize].body.as_mut()
+            && let Some(e) = body.exprs.get_mut(lit.0 as usize)
+            && let ExprKind::Lit(Lit::Bool(b)) = &mut e.kind
+        {
+            *b = !parks;
+        }
+    }
 }
 
 /// A checker that gives up on an expression reports why. If one gave up

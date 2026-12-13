@@ -1,0 +1,2671 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Compile-time evaluation (chapter 13.4), as comptime.rs of the compiler
+// written in Rust does it: an interpreter over checked bodies that runs
+// the initializer of every `const`, every `comptime { ... }` block and the
+// arguments of every annotation, with the semantics of compiled code
+// (checked integer arithmetic, the same failures with the same messages,
+// values copied and class instances shared). It refuses what is not
+// deterministic (printing, input, clocks, fibers, foreign calls) and
+// stops after a step limit, so a build cannot hang.
+//
+// The result replaces the initializer: a constant's body becomes the
+// literal value it computed, so the program does no work to read it.
+//
+// Integers are held in 64 bits: a `u64` above the largest `Int` is not
+// computed yet (the Rust interpreter holds 128).
+
+import types.{Type, TypeKind, TypeTable, Bind, paramType, adtType, intBits, intSigned, ERROR, UNIT, BOOL, CHAR, STR, INT, FLOAT, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, F16, BF16}
+import syntax.Kind
+import hir.{Program, FuncDef, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_GENERATED, ITEM_ADT, ITEM_TRAIT, MEMBER_METHOD}
+
+// How many expressions one evaluation may run.
+const STEP_LIMIT: Int = 100000000
+// How deeply calls may nest.
+const DEPTH_LIMIT: Int = 1000
+
+// What this compiler was built for, which it builds for too.
+const BUILD_OS: String = Target.os()
+const BUILD_ARCH: String = Target.arch()
+
+const MAX_INT: Int = 9223372036854775807
+const MIN_INT: Int = -9223372036854775807 - 1
+
+// The kinds of value.
+internal const V_UNIT: Int = 0
+internal const V_BOOL: Int = 1
+internal const V_INT: Int = 2
+internal const V_FLOAT: Int = 3
+internal const V_CHAR: Int = 4
+internal const V_STR: Int = 5
+internal const V_NULL: Int = 6
+internal const V_LIST: Int = 7
+// A value or an enum: copied.
+internal const V_VAL: Int = 8
+// A class instance: shared.
+internal const V_OBJ: Int = 9
+internal const V_FN: Int = 10
+
+// What a value or an instance holds: its concrete type, for dispatch and
+// for the result; for an enum, its variant, else -1.
+internal class Agg(internal ty: Type, internal variant: Int, internal var fields: List<CV>)
+
+internal class Cell(internal var v: CV)
+
+internal class Closure(internal func: Int, internal params: List<Int>, internal body: Int, internal captured: List<Int>, internal cells: List<Cell>, internal subst: List<Bind>)
+
+// A value at compile time. Never changed once made, but for the fields
+// of a class instance, which are shared.
+internal class CV(internal kind: Int) {
+    // A Boolean (1 or 0), an integer, a character's code.
+    internal var int: Int = 0
+    // The integer or float type, as `types` numbers them.
+    internal var num: Int = 0
+    internal var float: Float = 0.0
+    internal var text: String = ""
+    internal var items: List<CV> = []
+    internal var agg: Agg? = null
+    internal var closure: Closure? = null
+}
+
+internal fun unitV(): CV = CV(V_UNIT)
+internal fun nullV(): CV = CV(V_NULL)
+
+internal fun vBool(b: Bool): CV {
+    let v = CV(V_BOOL)
+    v.int = if b then 1 else 0
+    return v
+}
+
+internal fun vInt(i: Int, t: Int): CV {
+    let v = CV(V_INT)
+    v.int = i
+    v.num = t
+    return v
+}
+
+internal fun vFloat(f: Float, t: Int): CV {
+    let v = CV(V_FLOAT)
+    v.float = f
+    v.num = t
+    return v
+}
+
+internal fun vChar(c: Int): CV {
+    let v = CV(V_CHAR)
+    v.int = c
+    return v
+}
+
+internal fun vStr(s: String): CV {
+    let v = CV(V_STR)
+    v.text = s
+    return v
+}
+
+internal fun vList(items: List<CV>): CV {
+    let v = CV(V_LIST)
+    v.items = items
+    return v
+}
+
+internal fun vVal(ty: Type, variant: Int, fields: List<CV>): CV {
+    let v = CV(V_VAL)
+    v.agg = Agg(ty, variant, fields)
+    return v
+}
+
+internal fun vObj(a: Agg): CV {
+    let v = CV(V_OBJ)
+    v.agg = a
+    return v
+}
+
+fun aggOf(v: CV): Agg = v.agg ?? Agg(ERROR, -1, [])
+
+fun itemsOf(v: CV?): List<CV> {
+    let x = v ?? return []
+    return if x.kind == V_LIST then x.items else []
+}
+
+fun textOf(v: CV?): String {
+    let x = v ?? return ""
+    return if x.kind == V_STR then x.text else ""
+}
+
+// The characters of `text`: the bytes that start one.
+fun charsIn(text: String): Int {
+    var n = 0
+    var i = 0
+    while i < text.byteCount {
+        if (text.__byte(i) & 192) != 128 {
+            n += 1
+        }
+        i += 1
+    }
+    return n
+}
+
+fun truth(v: CV): Bool = v.kind == V_BOOL and v.int == 1
+
+// Where something is: a file and a range of bytes.
+internal value Span(internal file: Int, internal start: Int, internal end: Int)
+
+// Why evaluation stopped early. An empty message: reported elsewhere.
+internal value Failure(internal message: String, internal at: Span)
+
+// How control leaves an expression other than by its value.
+const F_NONE: Int = 0
+const F_RET: Int = 1
+const F_BREAK: Int = 2
+const F_CONTINUE: Int = 3
+const F_FAIL: Int = 4
+
+internal class Frame(internal func: Int, internal file: Int, internal body: Body, internal subst: List<Bind>) {
+    internal var locals: List<Cell?> = []
+}
+
+// The smallest and largest values of an integer type.
+fun intMin(t: Int): Int = if intSigned(t) then (if intBits(t) == 64 then MIN_INT else -(1 << (intBits(t) - 1))) else 0
+
+fun intMax(t: Int): Int = if intBits(t) == 64 then MAX_INT else if intSigned(t) then (1 << (intBits(t) - 1)) - 1 else (1 << intBits(t)) - 1
+
+fun fitsIn(v: Int, t: Int): Bool = v >= intMin(t) and v <= intMax(t)
+
+// A `u64` is held as its 64 bits: past the largest `Int`, it reads as
+// negative. These compute on it as the unsigned number it is.
+const M16: Int = 65535
+const M32: Int = 4294967295
+
+// `v` read as an unsigned 64-bit number, in decimal.
+internal fun unsignedText(v: Int): String {
+    if v >= 0 {
+        return "$v"
+    }
+    let h = (v >> 1) & MAX_INT
+    return "${h / 5}${2 * (h % 5) + (v & 1)}"
+}
+
+fun ult(x: Int, y: Int): Bool = (x ^ MIN_INT) < (y ^ MIN_INT)
+
+fun ushr(x: Int, n: Int): Int = if n == 0 then x else (x >> n) & ((1 << (64 - n)) - 1)
+
+// The sum, or null past 64 bits.
+fun uadd(x: Int, y: Int): Int? {
+    let lo = (x & M32) + (y & M32)
+    let hi = ushr(x, 32) + ushr(y, 32) + (lo >> 32)
+    if (hi >> 32) != 0 {
+        return null
+    }
+    return ((hi & M32) << 32) | (lo & M32)
+}
+
+// The difference, or null below zero.
+fun usub(x: Int, y: Int): Int? {
+    if ult(x, y) {
+        return null
+    }
+    let lo = (x & M32) - (y & M32)
+    let borrow = if lo < 0 then 1 else 0
+    let hi = ushr(x, 32) - ushr(y, 32) - borrow
+    return ((hi & M32) << 32) | (lo & M32)
+}
+
+// The product, or null past 64 bits: by 16-bit limbs, whose products
+// fit.
+fun umul(x: Int, y: Int): Int? {
+    var limbs: List<Int> = [0, 0, 0, 0, 0, 0, 0, 0]
+    var i = 0
+    while i < 4 {
+        let a = ushr(x, 16 * i) & M16
+        var j = 0
+        while j < 4 {
+            limbs[i + j] = limbs[i + j] + a * (ushr(y, 16 * j) & M16)
+            j += 1
+        }
+        i += 1
+    }
+    var carry = 0
+    var k = 0
+    while k < 8 {
+        let v = limbs[k] + carry
+        limbs[k] = v & M16
+        carry = v >> 16
+        k += 1
+    }
+    if carry != 0 or limbs[4] != 0 or limbs[5] != 0 or limbs[6] != 0 or limbs[7] != 0 {
+        return null
+    }
+    return (limbs[3] << 48) | (limbs[2] << 32) | (limbs[1] << 16) | limbs[0]
+}
+
+// The quotient of unsigned numbers, `y` not zero.
+fun udiv(x: Int, y: Int): Int {
+    if y < 0 {
+        return if ult(x, y) then 0 else 1
+    }
+    if x >= 0 {
+        return x / y
+    }
+    var q = ((ushr(x, 1)) / y) << 1
+    let r = x - q * y
+    if not ult(r, y) {
+        q += 1
+    }
+    return q
+}
+
+fun urem(x: Int, y: Int): Int {
+    let q = udiv(x, y)
+    return usub(x, umul(q, y) ?? 0) ?? 0
+}
+
+// An unsigned number as a float.
+fun ufloat(v: Int): Float = if v >= 0 then Float(v) else Float(ushr(v, 1) | (v & 1)) * 2.0
+
+// The bits of `v` in the width of `t`, read with its sign.
+fun wrapTo(v: Int, t: Int): Int {
+    let bits = intBits(t)
+    if bits == 64 {
+        return v
+    }
+    let u = v & ((1 << bits) - 1)
+    if intSigned(t) and (u >> (bits - 1)) == 1 {
+        return u - (1 << bits)
+    }
+    return u
+}
+
+fun addOverflows(x: Int, y: Int): Bool = (y > 0 and x > MAX_INT - y) or (y < 0 and x < MIN_INT - y)
+
+fun subOverflows(x: Int, y: Int): Bool = (y < 0 and x > MAX_INT + y) or (y > 0 and x < MIN_INT + y)
+
+fun mulOverflows(x: Int, y: Int): Bool {
+    if x == 0 or y == 0 {
+        return false
+    }
+    if x == -1 {
+        return y == MIN_INT
+    }
+    if y == -1 {
+        return x == MIN_INT
+    }
+    if x > 0 {
+        return if y > 0 then x > MAX_INT / y else y < MIN_INT / x
+    }
+    return if y > 0 then x < MIN_INT / y else y < MAX_INT / x
+}
+
+// `x` rounded to the float type `t`.
+fun roundTo(x: Float, t: Int): Float {
+    if x != x or t == F64 {
+        return x
+    }
+    let a = if x < 0.0 then -x else x
+    let inf = 1.0 / 0.0
+    if a > 1.7976931348623157e308 {
+        return x
+    }
+    if t == F32 {
+        if a >= 3.4028235677973366e38 {
+            return if x < 0.0 then -inf else inf
+        }
+        return Float(f32(x))
+    }
+    if t == F16 {
+        if a >= 65520.0 {
+            return if x < 0.0 then -inf else inf
+        }
+        return Float(f16(x))
+    }
+    if a >= 3.3961775292304e38 {
+        return if x < 0.0 then -inf else inf
+    }
+    return Float(bf16(x))
+}
+
+// A float as Rust's `Display` shows it: no exponent, no `.0` on a whole
+// number.
+fun showFloat(x: Float, t: Int): String {
+    if x != x {
+        return "NaN"
+    }
+    if x > 1.7976931348623157e308 {
+        return "inf"
+    }
+    if x < -1.7976931348623157e308 {
+        return "-inf"
+    }
+    let a = if x < 0.0 then -x else x
+    if a < 1.0e15 and Float(Int(x - (x % 1.0))) == x {
+        if x == 0.0 and 1.0 / x < 0.0 {
+            return "-0"
+        }
+        return "${Int(x)}"
+    }
+    let text = if t == F32 then "${f32(x)}" else "$x"
+    return text
+}
+
+// A value as string interpolation shows it.
+internal fun showV(v: CV): String {
+    let k = v.kind
+    if k == V_UNIT {
+        return "()"
+    }
+    if k == V_BOOL {
+        return if v.int == 1 then "true" else "false"
+    }
+    if k == V_INT {
+        return if v.num == U64 then unsignedText(v.int) else "${v.int}"
+    }
+    if k == V_FLOAT {
+        return showFloat(v.float, v.num)
+    }
+    if k == V_CHAR {
+        return "${Char(v.int)}"
+    }
+    if k == V_STR {
+        return v.text
+    }
+    if k == V_NULL {
+        return "null"
+    }
+    return "<value>"
+}
+
+// The type of a value, when it has one of its own.
+fun typeOfV(v: CV): Type? {
+    let k = v.kind
+    if k == V_VAL or k == V_OBJ {
+        return aggOf(v).ty
+    }
+    if k == V_INT {
+        return Type(TypeKind.Int, v.num)
+    }
+    if k == V_FLOAT {
+        return Type(TypeKind.Float, v.num)
+    }
+    if k == V_BOOL {
+        return BOOL
+    }
+    if k == V_CHAR {
+        return CHAR
+    }
+    if k == V_STR {
+        return STR
+    }
+    return null
+}
+
+// Whether `e` of `body` only calls the built-in implementation.
+fun isIntrinsic(body: Body, e: Int): Bool {
+    let x = body.exprs[e]
+    if x.kind == E_BUILTIN {
+        return x.a == BI_INTRINSIC
+    }
+    if x.kind == E_BLOCK and x.stmts.count == 0 and x.a >= 0 {
+        return isIntrinsic(body, x.a)
+    }
+    if x.kind == E_RETURN and x.a >= 0 {
+        return isIntrinsic(body, x.a)
+    }
+    return false
+}
+
+fun lastPart(name: String): String {
+    let pieces = name.split(".")
+    return pieces[pieces.count - 1]
+}
+
+// Text split as Rust's `str::split` splits it.
+fun splitText(text: String, separator: String): List<String> {
+    var out: List<String> = []
+    var at = 0
+    while true {
+        let found = text.__find(separator, at)
+        if found < 0 {
+            out.add(text.__slice(at, text.byteCount))
+            return out
+        }
+        out.add(text.__slice(at, found))
+        at = found + separator.byteCount
+    }
+    return out
+}
+
+// The prelude's declaration `name` of this kind, or -1.
+fun preludeNamed(cx: Collected, name: String, kind: Int): Int {
+    let found = cx.lookup(cx.files.count - 1, name) ?? return -1
+    return if found.kind == kind then found.id else -1
+}
+
+internal class Interp(internal ck: Checker) {
+    internal let cx: Collected = ck.cx
+    internal let program: Program = ck.program
+    internal let types: TypeTable = ck.program.types
+    var steps = 0
+    var depth = 0
+    // Constants already computed, by function; being computed; failed,
+    // each reported once, at its own evaluation.
+    var consts: Map<Int, CV> = [:]
+    var computing: List<Int> = []
+    var failures: Map<Int, Failure> = [:]
+    internal var isConst: Map<Int, Bool> = [:]
+    // How control left the last expression, with the value returned or
+    // why it failed.
+    var flow = F_NONE
+    internal var returned: CV = unitV()
+    var failure: Failure = Failure("", Span(0, 0, 0))
+    // The values of the receiver and parameters when the last call ended,
+    // and the function it ran.
+    var after: List<CV> = []
+    var resolved = -1
+    // Prelude declarations.
+    let preludeFile: Int = ck.cx.files.count - 1
+    let listAdt: Int = preludeNamed(ck.cx, "List", ITEM_ADT)
+    let arrayAdt: Int = preludeNamed(ck.cx, "Array", ITEM_ADT)
+    internal let mapAdt: Int = preludeNamed(ck.cx, "Map", ITEM_ADT)
+    let showTrait: Int = preludeNamed(ck.cx, "Show", ITEM_TRAIT)
+    let hashTrait: Int = preludeNamed(ck.cx, "Hash", ITEM_TRAIT)
+    let ordTrait: Int = preludeNamed(ck.cx, "Ord", ITEM_TRAIT)
+
+    internal fun preludeAdtNamed(name: String): Int = preludeNamed(cx, name, ITEM_ADT)
+
+    internal fun fileOf(f: Int): Int = cx.source(f).file
+
+    // Where `f` is declared: a constant's name, or what gives the value.
+    internal fun spanOf(f: Int): Span {
+        let src = cx.source(f)
+        if src.node < 0 {
+            return Span(src.file, 0, 0)
+        }
+        let tree = src.tree
+        var node = src.node
+        if src.kind == SOURCE_CONST {
+            let decl = tree.parents[node]
+            let name = if decl >= 0 then tree.child(decl, Kind.NAME) else -1
+            if name >= 0 {
+                node = name
+            }
+        }
+        return Span(src.file, tree.starts[node], tree.ends[node])
+    }
+
+    fun fail(at: Span, message: String): CV {
+        flow = F_FAIL
+        failure = Failure(message, at)
+        return unitV()
+    }
+
+    fun failed(): Bool = flow != F_NONE
+
+    fun subst(ty: Type, frame: Frame): Type = if frame.subst.count == 0 then ty else types.subst(ty, frame.subst)
+
+    // ------------------------------------------------------------ program
+
+    // The `show()` a type has, written or generated (chapter 4.8).
+    fun showMethod(adt: Int): Int {
+        let m = cx.member(adt, "show") ?? return -1
+        if m.kind != MEMBER_METHOD {
+            return -1
+        }
+        let def = program.funcs[m.id]
+        return if def.params.count == 0 and def.ret == STR then m.id else -1
+    }
+
+    // The generated `__eq` and `hash()` of a class, when it has both.
+    fun eqMethod(adt: Int): Int {
+        let eq = cx.member(adt, "__eq") ?? return -1
+        let h = cx.member(adt, "hash") ?? return -1
+        if cx.source(h.id).kind != SOURCE_GENERATED {
+            return -1
+        }
+        return eq.id
+    }
+
+    fun hashMethod(adt: Int): Int {
+        if eqMethod(adt) < 0 {
+            return -1
+        }
+        return (cx.member(adt, "hash") ?? return -1).id
+    }
+
+    // The generated `compare` of `@Derive(Ord)`.
+    fun ordMethod(adt: Int): Int {
+        let m = cx.member(adt, "compare") ?? return -1
+        return if m.kind == MEMBER_METHOD and cx.source(m.id).kind == SOURCE_GENERATED then m.id else -1
+    }
+
+    internal fun adtSubst(ty: Type): List<Bind> {
+        var out: List<Bind> = []
+        let adt = types.adtOf(ty)
+        if adt < 0 {
+            return out
+        }
+        let args = types.argsOf(ty)
+        let gens = program.adts[adt].generics
+        var i = 0
+        while i < gens.count and i < args.count {
+            out.add(Bind(gens[i], args[i]))
+            i += 1
+        }
+        return out
+    }
+
+    fun ancestor(ty: Type, owner: Int): Type? {
+        var t = ty
+        while true {
+            let adt = types.adtOf(t)
+            if adt < 0 {
+                return null
+            }
+            if adt == owner {
+                return t
+            }
+            let parent = program.adts[adt].parent ?? return null
+            t = types.subst(parent, adtSubst(t))
+        }
+        return null
+    }
+
+    fun isDyn(t: Type): Bool = program.dynamic >= 0 and t == adtType(program.dynamic)
+
+    fun isResult(a: Agg): Bool = program.result >= 0 and types.adtOf(a.ty) == program.result
+
+    fun bodyOf(f: Int): Body? = ck.bodies[f]
+
+    // ------------------------------------------------------------ entry points
+
+    // Run a function without arguments: a constant.
+    internal fun evalConst(f: Int): Failure? {
+        steps = 0
+        flow = F_NONE
+        let v = call(f, [], [], spanOf(f))
+        if flow == F_FAIL {
+            flow = F_NONE
+            // A failure with no message was reported at another constant.
+            return failures[f] ?? failure
+        }
+        if flow != F_NONE {
+            flow = F_NONE
+            return Failure("control left the evaluation", spanOf(f))
+        }
+        returned = v
+        return null
+    }
+
+    // The result of calling `f` with `args`, in `returned`.
+    internal fun evalCall(f: Int, args: List<CV>): Failure? {
+        steps = 0
+        flow = F_NONE
+        let at = spanOf(f)
+        let v = call(f, args, [], at)
+        if flow == F_FAIL {
+            flow = F_NONE
+            return failure
+        }
+        if flow != F_NONE {
+            flow = F_NONE
+            return Failure("control left the evaluation", at)
+        }
+        returned = v
+        return null
+    }
+
+    // The value of the expression `e` of `f`, run in a fresh frame of `f`:
+    // a `comptime` block, which reads no local of its function.
+    internal fun evalIn(f: Int, e: Int): Failure? {
+        steps = 0
+        flow = F_NONE
+        let body = bodyOf(f) ?? return Failure("control left the `comptime` block", spanOf(f))
+        let frame = Frame(f, fileOf(f), body, [])
+        for l in body.locals {
+            frame.locals.add(null)
+        }
+        let v = eval(frame, e)
+        if flow == F_FAIL {
+            flow = F_NONE
+            return failure
+        }
+        if flow != F_NONE {
+            flow = F_NONE
+            return Failure("control left the `comptime` block", spanOf(f))
+        }
+        returned = v
+        return null
+    }
+
+    // ------------------------------------------------------------ calls
+
+    // Call `f` with its arguments by parameter (receiver first for a
+    // method). Leaves the final values of the receiver and of each
+    // parameter in `after`, for `mut fun` and `inout`, and the function
+    // run in `resolved`.
+    fun call(f0: Int, args: List<CV>, targs0: List<Type>, at: Span): CV {
+        after = []
+        var f = f0
+        var targs = targs0
+        // A trait member, called on a type that implements it: the member
+        // of that type.
+        let def0 = program.funcs[f]
+        if def0.kind == FuncKind.Member {
+            let tr = def0.owner
+            let g = program.traits[tr].generics.count
+            var selfTy: Type? = null
+            if g < targs.count and targs[g].kind != TypeKind.Param and targs[g].kind != TypeKind.Dyn {
+                selfTy = targs[g]
+            } else if args.count > 0 {
+                selfTy = typeOfV(args[0])
+            }
+            if selfTy != null {
+                let st = selfTy ?? UNIT
+                let adt = types.adtOf(st)
+                if adt >= 0 {
+                    let adtArgs = types.argsOf(st)
+                    var target = -1
+                    if tr == showTrait and showMethod(adt) >= 0 {
+                        target = showMethod(adt)
+                    } else if tr == ordTrait and ordMethod(adt) >= 0 {
+                        target = ordMethod(adt)
+                    } else {
+                        for imp in program.adts[adt].impls {
+                            if imp.traitRef.id == tr {
+                                target = imp.funcs[def0.index]
+                                break
+                            }
+                        }
+                        if target >= 0 and target != f {
+                            var t = adtArgs
+                            var i = g + 1
+                            while i < targs.count {
+                                t.add(targs[i])
+                                i += 1
+                            }
+                            f = target
+                            targs = t
+                            target = -1
+                        }
+                    }
+                    if target >= 0 {
+                        f = target
+                        targs = adtArgs
+                    }
+                }
+            }
+        }
+        resolved = f
+        let constant = isConst[f] ?? false
+        if constant {
+            let known = consts[f]
+            if known != null {
+                return known
+            }
+            if failures[f] != null {
+                return fail(at, "")
+            }
+            if computing.contains(f) {
+                return fail(at, "`${program.funcs[f].name}` needs its own value to be computed")
+            }
+            computing.add(f)
+        }
+        if depth >= DEPTH_LIMIT {
+            return fail(at, "calls nest more than $DEPTH_LIMIT deep at compile time")
+        }
+        let def = program.funcs[f]
+        // `List()`: a list is held as one at compile time, like `[]`.
+        if def.kind == FuncKind.Ctor and def.owner == listAdt and listAdt >= 0 {
+            return vList([])
+        }
+        let body = bodyOf(f) ?? return fail(at, "`${def.name}` has no body to run at compile time")
+        var binds: List<Bind> = []
+        var i = 0
+        while i < def.generics.count and i < targs.count {
+            binds.add(Bind(def.generics[i], targs[i]))
+            i += 1
+        }
+        if body.root >= 0 and isIntrinsic(body, body.root) {
+            if def.kind == FuncKind.Static and def.owner == arrayAdt and def.name.endsWith("filled") {
+                // `Array.filled(x)`: the length is the instance's `N`.
+                if targs.count < 2 or targs[1].kind != TypeKind.Size {
+                    return fail(at, "the length of the array is not known here")
+                }
+                let x = if args.count > 0 then args[0] else unitV()
+                var out: List<CV> = []
+                var k = 0
+                while k < targs[1].id {
+                    out.add(x)
+                    k += 1
+                }
+                resolved = f
+                return vList(out)
+            }
+            let v = intrinsic(f, def, args, at)
+            resolved = f
+            return v
+        }
+        let frame = Frame(f, fileOf(f), body, binds)
+        for l in body.locals {
+            frame.locals.add(null)
+        }
+        i = 0
+        while i < body.params.count and i < args.count {
+            frame.locals[body.params[i]] = Cell(args[i])
+            i += 1
+        }
+        depth += 1
+        var result = unitV()
+        if body.root >= 0 {
+            result = eval(frame, body.root)
+            if flow == F_RET {
+                flow = F_NONE
+                result = returned
+            }
+        }
+        depth -= 1
+        if constant {
+            computing = computing.filter { it != f }
+            if flow == F_NONE {
+                consts[f] = result
+            } else if flow == F_FAIL and failure.message != "" {
+                failures[f] = failure
+                failure = Failure("", failure.at)
+            }
+        }
+        var finals: List<CV> = []
+        for p in body.params {
+            let c = frame.locals[p]
+            finals.add(if c != null then c.v else unitV())
+        }
+        after = finals
+        resolved = f
+        return result
+    }
+
+    fun callExpr(frame: Frame, x: Expr, at: Span): CV {
+        var targs: List<Type> = []
+        for t in x.tys {
+            targs.add(subst(t, frame))
+        }
+        let def = program.funcs[x.a]
+        var vals: List<CV> = []
+        if x.b >= 0 {
+            vals.add(eval(frame, x.b))
+            if failed() {
+                return unitV()
+            }
+        }
+        var byParam: List<CV?> = []
+        for p in def.params {
+            byParam.add(null)
+        }
+        var i = 0
+        while i < x.items.count {
+            let v = eval(frame, x.items[i])
+            if failed() {
+                return unitV()
+            }
+            byParam[x.places[i]] = v
+            i += 1
+        }
+        for d in x.more {
+            let thunk = def.params[d].fallback
+            let n = program.funcs[thunk].generics.count
+            var ts: List<Type> = []
+            var k = 0
+            while k < n and k < targs.count {
+                ts.add(targs[k])
+                k += 1
+            }
+            let v = call(thunk, [], ts, at)
+            if failed() {
+                return unitV()
+            }
+            byParam[d] = v
+        }
+        for v in byParam {
+            vals.add(v ?? unitV())
+        }
+        let result = call(x.a, vals, targs, at)
+        if failed() {
+            return unitV()
+        }
+        let finals = after
+        let ran = resolved
+        // A `mut fun` on a value, and `inout` parameters, change the
+        // caller's storage.
+        let off = if x.b >= 0 then 1 else 0
+        if x.b >= 0 and program.funcs[ran].kind == FuncKind.MutMethod and finals.count > 0 and finals[0].kind != V_OBJ {
+            assign(frame, x.b, finals[0])
+            if failed() {
+                return unitV()
+            }
+        }
+        i = 0
+        while i < x.items.count {
+            let p = x.places[i]
+            if p < def.params.count and def.params[p].isInout and off + p < finals.count {
+                assign(frame, x.items[i], finals[off + p])
+                if failed() {
+                    return unitV()
+                }
+            }
+            i += 1
+        }
+        return result
+    }
+
+    fun callValue(f: CV, args: List<CV>, at: Span): CV {
+        let c = f.closure ?? return fail(at, "a call of something that is not a function")
+        if depth >= DEPTH_LIMIT {
+            return fail(at, "calls nest more than $DEPTH_LIMIT deep at compile time")
+        }
+        let body = bodyOf(c.func) ?? return fail(at, "a call of something that is not a function")
+        let frame = Frame(c.func, fileOf(c.func), body, c.subst)
+        for l in body.locals {
+            frame.locals.add(null)
+        }
+        var i = 0
+        while i < c.captured.count {
+            frame.locals[c.captured[i]] = c.cells[i]
+            i += 1
+        }
+        i = 0
+        while i < c.params.count and i < args.count {
+            frame.locals[c.params[i]] = Cell(args[i])
+            i += 1
+        }
+        depth += 1
+        var r = eval(frame, c.body)
+        if flow == F_RET {
+            flow = F_NONE
+            r = returned
+        }
+        depth -= 1
+        return r
+    }
+
+    // ------------------------------------------------------------ intrinsics
+
+    fun index(v: CV?): Int {
+        let x = v ?? return -1
+        return if x.kind == V_INT then x.int else -1
+    }
+
+    fun intrinsic(f: Int, def: FuncDef, args0: List<CV>, at: Span): CV {
+        var args = args0
+        let name = def.name
+        let short = lastPart(name)
+        let kind = def.kind
+        after = args
+        if kind == FuncKind.Member and def.owner == hashTrait and hashTrait >= 0 {
+            return vInt(hashV(args[0]), I64)
+        }
+        // The generated `__eq` and `hash()` of a class (chapter 4.8).
+        if (kind == FuncKind.Method or kind == FuncKind.MutMethod) and def.owner >= 0 and eqMethod(def.owner) >= 0 {
+            if f == eqMethod(def.owner) {
+                return vBool(equalV(args[0], args[1]))
+            }
+            if f == hashMethod(def.owner) {
+                return vInt(hashV(args[0]), I64)
+            }
+        }
+        // `compare` on a primitive.
+        if kind == FuncKind.Member and def.owner == ordTrait and ordTrait >= 0 {
+            let x = args[0]
+            let y = args[1]
+            var order = 0
+            if x.kind == V_INT and y.kind == V_INT {
+                order = if x.int < y.int then -1 else if x.int > y.int then 1 else 0
+            } else if x.kind == V_FLOAT and y.kind == V_FLOAT {
+                order = if x.float < y.float then -1 else if x.float > y.float then 1 else 0
+            } else if x.kind == V_STR and y.kind == V_STR {
+                let c = x.text.compare(y.text)
+                order = if c < 0 then -1 else if c > 0 then 1 else 0
+            } else if x.kind == V_CHAR and y.kind == V_CHAR {
+                order = if x.int < y.int then -1 else if x.int > y.int then 1 else 0
+            } else {
+                return fail(at, "`compare` on something without an order")
+            }
+            return vInt(order, I64)
+        }
+        if kind == FuncKind.Member and def.owner == showTrait and showTrait >= 0 {
+            let ty = typeOfV(args[0]) ?? ERROR
+            let text = showValue(args[0], ty, at)
+            if failed() {
+                return unitV()
+            }
+            after = args
+            return vStr(text)
+        }
+        // An array is held as a list at compile time; its length is fixed
+        // by its type, so only `get` and `set` reach here.
+        let isList = (kind == FuncKind.Method or kind == FuncKind.MutMethod) and def.owner >= 0 and (def.owner == listAdt or def.owner == arrayAdt)
+        if isList {
+            return listIntrinsic(short, args, at)
+        }
+        let text = textIntrinsic(name, args, at)
+        if text != null or failed() {
+            return text ?? unitV()
+        }
+        // What the build is for (chapter 13.4).
+        if kind == FuncKind.Static and def.owner >= 0 and cx.isPrelude(fileOf(f)) {
+            let owner = program.adts[def.owner].name
+            if owner == "Feature" and short == "enabled" and args.count > 0 and args[0].kind == V_STR {
+                // No feature is enabled yet in a build of this compiler.
+                return vBool(false)
+            }
+            if owner == "Target" and short == "os" {
+                return vStr(BUILD_OS)
+            }
+            if owner == "Target" and short == "arch" {
+                return vStr(BUILD_ARCH)
+            }
+        }
+        var why = "it is built into the runtime"
+        if short == "sleep" or short == "__sleepFor" or short == "nowNanos" or short == "__wallNanos" or short == "__cpuNanos" or short == "armTimeout" or short == "disarmTimeout" or short == "fireTimeout" or short == "isTimeout" or short == "checkCancelled" {
+            why = "it depends on the clock or on fibers"
+        } else if short == "readLine" {
+            why = "it reads input"
+        } else if short == "__fs" or short == "__fsStatus" {
+            why = "it uses files"
+        } else if short == "runCaught" or short == "raise" or short == "message" or short == "trace" {
+            why = "failures cannot be caught at compile time yet"
+        } else if short == "lockBoth" or short == "unlockBoth" {
+            why = "it takes locks"
+        }
+        return fail(at, "`$name` cannot run at compile time: $why")
+    }
+
+    fun byteOf(v: CV): Int = if v.kind == V_INT then v.int & 255 else 0
+
+    fun listIntrinsic(short: String, args0: List<CV>, at: Span): CV {
+        var args = args0
+        if args[0].kind != V_LIST {
+            return fail(at, "a list method on something else")
+        }
+        var list = args[0].items
+        let arg1: CV? = if args.count > 1 then args[1] else null
+        let arg2: CV? = if args.count > 2 then args[2] else null
+        var changed = false
+        var result = unitV()
+        if short == "count" {
+            result = vInt(list.count, I64)
+        } else if short == "get" {
+            let i = index(arg1)
+            if i < 0 or i >= list.count {
+                return fail(at, "index out of range")
+            }
+            result = list[i]
+        } else if short == "set" {
+            let i = index(arg1)
+            if i < 0 or i >= list.count {
+                return fail(at, "index out of range")
+            }
+            list[i] = arg2 ?? unitV()
+            changed = true
+        } else if short == "__masked" or short == "__setMasked" {
+            if list.count == 0 {
+                return fail(at, "index out of range")
+            }
+            let i = (if arg1 != null then index(arg1) else 0) & (list.count - 1)
+            if short == "__masked" {
+                result = list[i]
+            } else {
+                list[i] = arg2 ?? unitV()
+                changed = true
+            }
+        } else if short == "__rehashFrom" {
+            let old = arg1 ?? return fail(at, "a list of slots")
+            if old.kind != V_LIST {
+                return fail(at, "a list of slots")
+            }
+            let size = list.count
+            for s in old.items {
+                if s.kind != V_INT or s.int >= 0 or size == 0 {
+                    continue
+                }
+                let bits = (s.int >> 32) & 2147483647
+                var i = ((bits >> 11) | (bits << 20)) & 2147483647 & (size - 1)
+                var k = 0
+                while k < size {
+                    if list[i].kind == V_INT and list[i].int == 0 {
+                        list[i] = s
+                        break
+                    }
+                    i = (i + 1) & (size - 1)
+                    k += 1
+                }
+            }
+            changed = true
+        } else if short == "__crc32c" {
+            var c = (index(arg1) & 4294967295) ^ 4294967295
+            for b in list {
+                c = c ^ byteOf(b)
+                var k = 0
+                while k < 8 {
+                    c = if (c & 1) != 0 then (c >> 1) ^ 2197175160 else c >> 1
+                    k += 1
+                }
+            }
+            result = vInt(c ^ 4294967295, I64)
+        } else if short == "__readBytes" {
+            let from = if arg1 != null then index(arg1) else 0
+            let size = if arg2 != null then index(arg2) else 0
+            let n = if size < 0 then -size else size
+            var v = 0
+            var k = 0
+            while k < n {
+                let i = if size > 0 then n - 1 - k else k
+                let p = from + i
+                let b = if p >= 0 and p < list.count then byteOf(list[p]) else 0
+                v = (v << 8) | b
+                k += 1
+            }
+            result = vInt(v, I64)
+        } else if short == "__appendWords" {
+            let from = if args.count > 2 then index(args[2]) else 0
+            let count = if args.count > 3 then index(args[3]) else 0
+            let src = itemsOf(arg1)
+            var k = 0
+            while k < count {
+                var v = 0
+                var i = 7
+                while i >= 0 {
+                    let p = from + 8 * k + i
+                    let b = if p >= 0 and p < src.count then byteOf(src[p]) else 0
+                    v = (v << 8) | b
+                    i -= 1
+                }
+                list.add(vInt(v, I64))
+                k += 1
+            }
+            changed = true
+        } else if short == "__appendBytes" {
+            let from = if args.count > 2 then index(args[2]) else 0
+            let until = if args.count > 3 then index(args[3]) else 0
+            let src = itemsOf(arg1)
+            var k = from
+            while k < until {
+                if k >= 0 and k < src.count {
+                    list.add(src[k])
+                }
+                k += 1
+            }
+            changed = true
+        } else if short == "__compareBytes" {
+            let other = itemsOf(arg1)
+            var order = 0
+            var i = 0
+            while order == 0 {
+                if i >= list.count or i >= other.count {
+                    order = if list.count < other.count then -1 else if list.count > other.count then 1 else 0
+                    break
+                }
+                let x = if list[i].kind == V_INT then list[i].int else 0
+                let y = if other[i].kind == V_INT then other[i].int else 0
+                order = if x < y then -1 else if x > y then 1 else 0
+                i += 1
+            }
+            result = vInt(order, I64)
+        } else if short == "__splitInto" {
+            let t = arg1 ?? unitV()
+            let s = arg2 ?? unitV()
+            if t.kind == V_STR and s.kind == V_STR and s.text != "" {
+                for piece in splitText(t.text, s.text) {
+                    list.add(vStr(piece))
+                }
+            }
+            changed = true
+        } else if short == "__sortStrings" {
+            var texts: List<String> = []
+            var all = true
+            for x in list {
+                if x.kind != V_STR {
+                    all = false
+                }
+                texts.add(x.text)
+            }
+            if all {
+                var sorted: List<CV> = []
+                for t in texts.sorted() {
+                    sorted.add(vStr(t))
+                }
+                list = sorted
+            }
+            changed = true
+        } else if short == "__setSecond" {
+            let i = index(arg1)
+            if i < 0 or i >= list.count or list[i].kind != V_VAL or aggOf(list[i]).fields.count != 2 {
+                return fail(at, "index out of range")
+            }
+            let pair = aggOf(list[i])
+            var fields = pair.fields
+            fields[1] = arg2 ?? unitV()
+            list[i] = vVal(pair.ty, pair.variant, fields)
+            changed = true
+        } else if short == "add" {
+            list.add(arg1 ?? unitV())
+            changed = true
+        } else if short == "reserveExtra" {
+            result = unitV()
+        } else if short == "appendCopies" {
+            var n = if arg2 != null then index(arg2) else 0
+            let v = arg1 ?? unitV()
+            while n > 0 {
+                list.add(v)
+                n -= 1
+            }
+            changed = true
+        } else if short == "removeLast" {
+            result = list.removeLast() ?? nullV()
+            changed = true
+        } else if short == "__appendString" {
+            let s = arg1 ?? return fail(at, "appending something else than text")
+            if s.kind != V_STR {
+                return fail(at, "appending something else than text")
+            }
+            var i = 0
+            while i < s.text.byteCount {
+                list.add(vInt(s.text.__byte(i), U8))
+                i += 1
+            }
+            changed = true
+        } else if short == "clear" {
+            list = []
+            changed = true
+        } else {
+            return fail(at, "`List.$short` cannot run at compile time yet")
+        }
+        if changed {
+            args[0] = vList(list)
+        }
+        after = args
+        return result
+    }
+
+    // The byte operations on strings the prelude's text functions are
+    // written over.
+    fun textIntrinsic(name: String, args: List<CV>, at: Span): CV? {
+        let s = if args.count > 0 and args[0].kind == V_STR then args[0].text else ""
+        let a1: CV? = if args.count > 1 then args[1] else null
+        let a2: CV? = if args.count > 2 then args[2] else null
+        if name == "String.__byte" {
+            let i = index(a1)
+            if i < 0 or i >= s.byteCount {
+                return fail(at, "index out of range")
+            }
+            return vInt(s.__byte(i), I64)
+        }
+        if name == "String.__slice" {
+            let a = index(a1)
+            let b = index(a2)
+            if a < 0 or a > b or b > s.byteCount {
+                return fail(at, "index out of range")
+            }
+            return vStr(s.__slice(a, b))
+        }
+        if name == "String.__find" {
+            let needle = textOf(a1)
+            var from = index(a2)
+            if from < 0 {
+                from = 0
+            }
+            if from > s.byteCount {
+                return vInt(-1, I64)
+            }
+            return vInt(s.__find(needle, from), I64)
+        }
+        if name == "String.__count" {
+            let needle = textOf(a1)
+            return vInt(if needle == "" then 0 else s.__count(needle), I64)
+        }
+        if name == "String.__asciiState" {
+            return vInt(s.__asciiState(index(a1)), I64)
+        }
+        if name == "String.__asciiCased" {
+            return vStr(s.__asciiCased(index(a1)))
+        }
+        if name == "__string" {
+            if args.count == 0 or args[0].kind != V_LIST {
+                return fail(at, "text from something else than bytes")
+            }
+            var bytes: List<u8> = []
+            for b in args[0].items {
+                bytes.add(u8(byteOf(b)))
+            }
+            return vStr(__string(bytes))
+        }
+        if name == "__parseFloat" {
+            return vFloat(s.toFloat() ?? (0.0 / 0.0), F64)
+        }
+        return null
+    }
+
+    // ------------------------------------------------------------ bodies
+
+    fun local(frame: Frame, l: Int, at: Span): CV {
+        let c = frame.locals[l] ?? return fail(at, "a variable was read before it was set")
+        return c.v
+    }
+
+    fun setLocal(frame: Frame, l: Int, v: CV) {
+        frame.locals[l] = Cell(v)
+    }
+
+    internal fun eval(frame: Frame, e: Int): CV {
+        steps += 1
+        let x = frame.body.exprs[e]
+        let at = Span(frame.file, x.start, x.end)
+        if steps > STEP_LIMIT {
+            return fail(at, "the evaluation took more than $STEP_LIMIT steps")
+        }
+        let k = x.kind
+        if k == E_LIT {
+            return litV(x.lit, subst(x.ty, frame))
+        }
+        if k == E_LOCAL {
+            return local(frame, x.a, at)
+        }
+        if k == E_SIZE_PARAM {
+            let t = subst(paramType(x.a), frame)
+            if t.kind == TypeKind.Size {
+                return vInt(t.id, I64)
+            }
+            return fail(at, "the size is not known here")
+        }
+        if k == E_LAMBDA {
+            var cells: List<Cell> = []
+            for c in x.places {
+                cells.add(frame.locals[c] ?? Cell(unitV()))
+            }
+            let v = CV(V_FN)
+            v.closure = Closure(frame.func, x.items, x.a, x.places, cells, frame.subst)
+            return v
+        }
+        if k == E_ASYNC or k == E_AWAIT {
+            return fail(at, "fibers cannot run at compile time")
+        }
+        if k == E_CCALLBACK or k == E_CALL_C {
+            return fail(at, "C code cannot run at compile time")
+        }
+        if k == E_CALL_VALUE {
+            let f = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            var vals: List<CV> = []
+            for a in x.items {
+                vals.add(eval(frame, a))
+                if failed() {
+                    return unitV()
+                }
+            }
+            return callValue(f, vals, at)
+        }
+        if k == E_FIELD {
+            let b = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            if b.kind != V_VAL and b.kind != V_OBJ {
+                return fail(at, "a field of something without fields")
+            }
+            return aggOf(b).fields[x.b]
+        }
+        if k == E_CALL {
+            return callExpr(frame, x, at)
+        }
+        if k == E_NEW {
+            var vals: List<CV> = []
+            for f in x.items {
+                vals.add(eval(frame, f))
+                if failed() {
+                    return unitV()
+                }
+            }
+            let ty = subst(x.ty, frame)
+            if program.adts[x.a].kind == AdtKind.Class {
+                return vObj(Agg(ty, -1, vals))
+            }
+            return vVal(ty, -1, vals)
+        }
+        if k == E_VARIANT {
+            var vals: List<CV> = []
+            for f in program.adts[x.a].variants[x.b].fields {
+                vals.add(unitV())
+            }
+            var i = 0
+            while i < x.items.count {
+                vals[x.places[i]] = eval(frame, x.items[i])
+                if failed() {
+                    return unitV()
+                }
+                i += 1
+            }
+            return vVal(subst(x.ty, frame), x.b, vals)
+        }
+        if k == E_MATCH {
+            var v: CV? = null
+            if x.a >= 0 {
+                v = eval(frame, x.a)
+                if failed() {
+                    return unitV()
+                }
+            }
+            for arm in x.arms {
+                if arm.pat >= 0 and v != null and not matches(frame, arm.pat, v ?? unitV()) {
+                    continue
+                }
+                if arm.guard >= 0 {
+                    let g = eval(frame, arm.guard)
+                    if failed() {
+                        return unitV()
+                    }
+                    if not truth(g) {
+                        continue
+                    }
+                }
+                return eval(frame, arm.body)
+            }
+            return fail(at, "no arm of this `match` matched")
+        }
+        if k == E_BUILTIN {
+            return builtin(frame, x, at)
+        }
+        if k == E_LIFT or k == E_TO_DYN or k == E_NON_NULL or k == E_UPCAST {
+            return eval(frame, x.a)
+        }
+        if k == E_DOWNCAST {
+            let v = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            return unheld(v, x.ty)
+        }
+        if k == E_TYPE_TEST {
+            let v = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            return vBool(isA(v, subst(x.target, frame)) != x.flag)
+        }
+        if k == E_CAST {
+            let v = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            let target = subst(x.target, frame)
+            if isA(v, target) {
+                return unheld(v, target)
+            }
+            if x.flag {
+                return nullV()
+            }
+            return fail(at, "the value is not a `${types.show(target, ck.names)}`")
+        }
+        if k == E_MATCHES {
+            let v = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            return vBool(matches(frame, x.b, v))
+        }
+        if k == E_IS_NULL {
+            let v = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            return vBool((v.kind == V_NULL) != x.flag)
+        }
+        if k == E_TRY or k == E_ELVIS {
+            let v = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            var good = true
+            var inside = v
+            if v.kind == V_NULL {
+                good = false
+            } else if v.kind == V_VAL and isResult(aggOf(v)) {
+                good = aggOf(v).variant == 0
+                if good {
+                    inside = aggOf(v).fields[0]
+                }
+            }
+            if good {
+                return inside
+            }
+            if k == E_ELVIS {
+                return eval(frame, x.b)
+            }
+            flow = F_RET
+            returned = v
+            return unitV()
+        }
+        if k == E_SAFE_ACCESS {
+            let b = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            if b.kind == V_NULL {
+                return nullV()
+            }
+            setLocal(frame, x.b, b)
+            return eval(frame, x.c)
+        }
+        if k == E_UNARY {
+            let v = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            return unary(x.b, v, at)
+        }
+        if k == E_BINARY {
+            let a = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            let b = eval(frame, x.b)
+            if failed() {
+                return unitV()
+            }
+            return binary(x.c, a, b, at)
+        }
+        if k == E_LOGIC {
+            let a = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            if x.c == 0 and not truth(a) {
+                return vBool(false)
+            }
+            if x.c == 1 and truth(a) {
+                return vBool(true)
+            }
+            return eval(frame, x.b)
+        }
+        if k == E_BLOCK {
+            var closes: List<Int> = []
+            var result = unitV()
+            for s in x.stmts {
+                stmt(frame, s, closes)
+                if failed() {
+                    break
+                }
+                if s.kind == S_USE {
+                    closes.add(s.c)
+                }
+            }
+            if not failed() and x.a >= 0 {
+                result = eval(frame, x.a)
+            }
+            if closes.count > 0 {
+                // The closes run however the block is left.
+                let savedFlow = flow
+                let savedReturned = returned
+                let savedFailure = failure
+                flow = F_NONE
+                var i = closes.count - 1
+                while i >= 0 {
+                    eval(frame, closes[i])
+                    if failed() {
+                        return unitV()
+                    }
+                    i -= 1
+                }
+                flow = savedFlow
+                returned = savedReturned
+                failure = savedFailure
+            }
+            return result
+        }
+        if k == E_IF {
+            let c = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            if truth(c) {
+                return eval(frame, x.b)
+            }
+            if x.c >= 0 {
+                return eval(frame, x.c)
+            }
+            return unitV()
+        }
+        if k == E_WHILE {
+            while true {
+                let c = eval(frame, x.a)
+                if failed() {
+                    return unitV()
+                }
+                if not truth(c) {
+                    break
+                }
+                eval(frame, x.b)
+                if flow == F_CONTINUE {
+                    flow = F_NONE
+                } else if flow == F_BREAK {
+                    flow = F_NONE
+                    break
+                } else if failed() {
+                    return unitV()
+                }
+            }
+            return unitV()
+        }
+        if k == E_FOR_EACH {
+            let list = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            if list.kind != V_LIST {
+                return fail(at, "`for` over something else")
+            }
+            for item in list.items {
+                setLocal(frame, x.c, item)
+                eval(frame, x.b)
+                if flow == F_CONTINUE {
+                    flow = F_NONE
+                } else if flow == F_BREAK {
+                    flow = F_NONE
+                    break
+                } else if failed() {
+                    return unitV()
+                }
+            }
+            return unitV()
+        }
+        if k == E_LIST_LIT {
+            var out: List<CV> = []
+            for item in x.items {
+                out.add(eval(frame, item))
+                if failed() {
+                    return unitV()
+                }
+            }
+            return vList(out)
+        }
+        if k == E_FOR_RANGE {
+            let s = eval(frame, x.a)
+            if failed() {
+                return unitV()
+            }
+            let en = eval(frame, x.b)
+            if failed() {
+                return unitV()
+            }
+            if s.kind != V_INT or en.kind != V_INT {
+                return fail(at, "a range of something else")
+            }
+            if not x.flag and en.int == MIN_INT {
+                return unitV()
+            }
+            let last = if x.flag then en.int else en.int - 1
+            var i = s.int
+            while i <= last {
+                setLocal(frame, x.c, vInt(i, s.num))
+                eval(frame, x.d)
+                if flow == F_CONTINUE {
+                    flow = F_NONE
+                } else if flow == F_BREAK {
+                    flow = F_NONE
+                    break
+                } else if failed() {
+                    return unitV()
+                }
+                if i == MAX_INT {
+                    break
+                }
+                i += 1
+            }
+            return unitV()
+        }
+        if k == E_RETURN {
+            var v = unitV()
+            if x.a >= 0 {
+                v = eval(frame, x.a)
+                if failed() {
+                    return unitV()
+                }
+            }
+            flow = F_RET
+            returned = v
+            return unitV()
+        }
+        if k == E_BREAK {
+            flow = F_BREAK
+            return unitV()
+        }
+        if k == E_CONTINUE {
+            flow = F_CONTINUE
+            return unitV()
+        }
+        if k == E_INTERP {
+            var out = StringBuilder()
+            var i = 0
+            while i < x.items.count {
+                let part = x.items[i]
+                if part < 0 {
+                    out.append(x.texts[i])
+                } else {
+                    let v = eval(frame, part)
+                    if failed() {
+                        return unitV()
+                    }
+                    let text = showValue(v, subst(frame.body.exprs[part].ty, frame), at)
+                    if failed() {
+                        return unitV()
+                    }
+                    out.append(text)
+                }
+                i += 1
+            }
+            return vStr(out.build())
+        }
+        return fail(at, "an expression with an error")
+    }
+
+    // `v`, of type `ty`, as text: by the type's `show()` for a type that
+    // has one.
+    fun showValue(v: CV, ty0: Type, at: Span): String {
+        if v.kind == V_NULL {
+            return "null"
+        }
+        let ty = types.inner(ty0) ?? ty0
+        let adt = types.adtOf(ty)
+        if adt >= 0 {
+            let f = showMethod(adt)
+            if f >= 0 {
+                let r = call(f, [v], types.argsOf(ty), at)
+                if failed() {
+                    return ""
+                }
+                if r.kind != V_STR {
+                    fail(at, "`show()` gave something other than text")
+                    return ""
+                }
+                return r.text
+            }
+        }
+        return showV(v)
+    }
+
+    fun litV(l: Lit, ty0: Type): CV {
+        let ty = types.inner(ty0) ?? ty0
+        if l.kind == L_INT {
+            if ty.kind == TypeKind.Float {
+                return vFloat(Float(l.int), ty.id)
+            }
+            if ty.kind == TypeKind.Int {
+                return vInt(l.int, ty.id)
+            }
+            return vInt(l.int, I64)
+        }
+        if l.kind == L_FLOAT {
+            let x = l.text.toFloat() ?? 0.0
+            if ty.kind == TypeKind.Float {
+                return vFloat(roundTo(x, ty.id), ty.id)
+            }
+            return vFloat(x, F64)
+        }
+        if l.kind == L_BOOL {
+            return vBool(l.int != 0)
+        }
+        if l.kind == L_CHAR {
+            return vChar(l.int)
+        }
+        if l.kind == L_STR {
+            return vStr(l.text)
+        }
+        if l.kind == L_UNIT {
+            return unitV()
+        }
+        return nullV()
+    }
+
+    fun stmt(frame: Frame, s: Stmt, closes: List<Int>) {
+        let k = s.kind
+        if k == S_LET {
+            var v = unitV()
+            if s.b >= 0 {
+                v = eval(frame, s.b)
+                if failed() {
+                    return
+                }
+            }
+            setLocal(frame, s.a, v)
+        } else if k == S_EXPR {
+            eval(frame, s.a)
+        } else if k == S_USE {
+            let v = eval(frame, s.b)
+            if failed() {
+                return
+            }
+            setLocal(frame, s.a, v)
+        } else if k == S_ASSIGN {
+            let v = eval(frame, s.b)
+            if failed() {
+                return
+            }
+            assign(frame, s.a, v)
+        } else {
+            let target = frame.body.exprs[s.a]
+            let old = eval(frame, s.a)
+            if failed() {
+                return
+            }
+            let v = eval(frame, s.b)
+            if failed() {
+                return
+            }
+            let changed = binary(s.c, old, v, Span(frame.file, target.start, target.end))
+            if failed() {
+                return
+            }
+            assign(frame, s.a, changed)
+        }
+    }
+
+    // Store `v` where `target` reads from; a field of a value is changed by
+    // storing the changed value where it came from.
+    fun assign(frame: Frame, target: Int, v: CV) {
+        let x = frame.body.exprs[target]
+        let k = x.kind
+        if k == E_LOCAL {
+            let c = frame.locals[x.a]
+            if c != null {
+                c.v = v
+            } else {
+                frame.locals[x.a] = Cell(v)
+            }
+            return
+        }
+        if k == E_NON_NULL or k == E_LIFT {
+            assign(frame, x.a, v)
+            return
+        }
+        if k == E_FIELD {
+            let b = eval(frame, x.a)
+            if failed() {
+                return
+            }
+            if b.kind == V_OBJ {
+                aggOf(b).fields[x.b] = v
+                return
+            }
+            if b.kind == V_VAL {
+                let a = aggOf(b)
+                var fields = a.fields
+                fields[x.b] = v
+                assign(frame, x.a, vVal(a.ty, a.variant, fields))
+                return
+            }
+            fail(Span(frame.file, x.start, x.end), "a field of something without fields")
+            return
+        }
+        // A list that is an element of a list (4.3): the changed element is
+        // stored where it came from.
+        if k == E_CALL and x.b >= 0 and x.items.count == 1 and v.kind == V_LIST {
+            let def = program.funcs[x.a]
+            if lastPart(def.name) == "get" and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner == listAdt and listAdt >= 0 {
+                let list = eval(frame, x.b)
+                if failed() or list.kind != V_LIST {
+                    return
+                }
+                let i = eval(frame, x.items[0])
+                if failed() or i.kind != V_INT {
+                    return
+                }
+                if i.int < 0 or i.int >= list.items.count {
+                    fail(Span(frame.file, x.start, x.end), "index out of range")
+                    return
+                }
+                var items = list.items
+                items[i.int] = v
+                assign(frame, x.b, vList(items))
+            }
+        }
+        // A temporary: nothing outlives the change.
+    }
+
+    fun builtin(frame: Frame, x: Expr, at: Span): CV {
+        let b = x.a
+        if b == BI_PRINT {
+            return fail(at, "`print` cannot run at compile time: it writes output")
+        }
+        if b == BI_FAIL {
+            let m = eval(frame, x.items[0])
+            if failed() {
+                return unitV()
+            }
+            return fail(at, showV(m))
+        }
+        if b == BI_REQUIRE or b == BI_ASSERT {
+            let c = eval(frame, x.items[0])
+            if failed() {
+                return unitV()
+            }
+            if truth(c) {
+                return unitV()
+            }
+            if x.items.count > 1 {
+                let m = eval(frame, x.items[1])
+                if failed() {
+                    return unitV()
+                }
+                return fail(at, showV(m))
+            }
+            return fail(at, if b == BI_REQUIRE then "requirement failed" else "assertion failed")
+        }
+        if b == BI_CONVERT {
+            let v = eval(frame, x.items[0])
+            if failed() {
+                return unitV()
+            }
+            return convert(v, subst(x.ty, frame)) ?? fail(at, "the number does not fit in the type it is converted to")
+        }
+        if b == BI_BYTE_COUNT or b == BI_CHAR_COUNT {
+            let s = eval(frame, x.items[0])
+            if failed() {
+                return unitV()
+            }
+            if s.kind != V_STR {
+                return fail(at, "a count of something else")
+            }
+            return vInt(if b == BI_BYTE_COUNT then s.text.byteCount else charsIn(s.text), I64)
+        }
+        if b == BI_INTRINSIC {
+            return fail(at, "a built-in function cannot run at compile time")
+        }
+        if b == BI_WAIT_UNTIL {
+            return fail(at, "waiting cannot happen at compile time")
+        }
+        if b == BI_IDENTITY or b == BI_ADDRESS {
+            return fail(at, "an object has no identity at compile time")
+        }
+        if b == BI_TO_C or b == BI_FROM_C {
+            return fail(at, "C memory does not exist at compile time")
+        }
+        // `__tag`.
+        let v = eval(frame, x.items[0])
+        if failed() {
+            return unitV()
+        }
+        if v.kind != V_VAL {
+            return fail(at, "the variant of something that is not an enum")
+        }
+        let variant = aggOf(v).variant
+        return vInt(if variant < 0 then 0 else variant, I64)
+    }
+
+    fun unary(op: Int, v: CV, at: Span): CV {
+        if op == U_NOT and v.kind == V_BOOL {
+            return vBool(v.int == 0)
+        }
+        if op == U_NEG and v.kind == V_INT and v.num == U64 {
+            if v.int != 0 {
+                return fail(at, "integer overflow")
+            }
+            return v
+        }
+        if op == U_NEG and v.kind == V_INT {
+            if v.int == MIN_INT or not fitsIn(-v.int, v.num) {
+                return fail(at, "integer overflow")
+            }
+            return vInt(-v.int, v.num)
+        }
+        if op == U_NEG and v.kind == V_FLOAT {
+            return vFloat(-v.float, v.num)
+        }
+        if op == U_BIT_NOT and v.kind == V_INT {
+            return vInt(wrapTo(v.int ^ -1, v.num), v.num)
+        }
+        return fail(at, "an operator on something else")
+    }
+
+    fun binary(op: Int, a: CV, b: CV, at: Span): CV {
+        if op == B_EQ or op == B_NE {
+            return vBool(equalV(a, b) == (op == B_EQ))
+        }
+        if op == B_IDENTICAL or op == B_NOT_IDENTICAL {
+            let same = if a.kind == V_OBJ and b.kind == V_OBJ then aggOf(a) === aggOf(b) else equalV(a, b)
+            return vBool(same == (op == B_IDENTICAL))
+        }
+        if a.kind == V_INT and b.kind == V_INT and a.num == U64 {
+            return unsignedBinary(op, a.int, b.int, at)
+        }
+        if a.kind == V_INT and b.kind == V_INT {
+            let x = a.int
+            let y = b.int
+            let t = a.num
+            var r = 0
+            if op == B_ADD {
+                if addOverflows(x, y) {
+                    return fail(at, "integer overflow")
+                }
+                r = x + y
+            } else if op == B_SUB {
+                if subOverflows(x, y) {
+                    return fail(at, "integer overflow")
+                }
+                r = x - y
+            } else if op == B_MUL {
+                if mulOverflows(x, y) {
+                    return fail(at, "integer overflow")
+                }
+                r = x * y
+            } else if op == B_DIV or op == B_REM {
+                if y == 0 {
+                    return fail(at, "division by zero")
+                }
+                if x == MIN_INT and y == -1 {
+                    if op == B_REM {
+                        return vInt(0, t)
+                    }
+                    return fail(at, "integer overflow")
+                }
+                r = if op == B_DIV then x / y else x % y
+            } else if op == B_POW {
+                if y < 0 {
+                    return fail(at, "negative exponent in an integer power")
+                }
+                r = 1
+                var n = 0
+                while n < y and n < 200 {
+                    if mulOverflows(r, x) or not fitsIn(r * x, t) {
+                        return fail(at, "integer overflow")
+                    }
+                    r = r * x
+                    if r == 0 or (r == 1 and x == 1) {
+                        break
+                    }
+                    n += 1
+                }
+                if y > 200 and (x > 1 or x < -1) {
+                    return fail(at, "integer overflow")
+                }
+                if x == -1 {
+                    r = if y % 2 == 0 then 1 else -1
+                }
+            } else if op == B_BIT_AND {
+                r = wrapTo(x & y, t)
+            } else if op == B_BIT_OR {
+                r = wrapTo(x | y, t)
+            } else if op == B_BIT_XOR {
+                r = wrapTo(x ^ y, t)
+            } else if op == B_SHL or op == B_SHR {
+                if y < 0 or y >= intBits(t) {
+                    return fail(at, "shift amount out of range")
+                }
+                r = if op == B_SHL then wrapTo(x << y, t) else x >> y
+            } else if op == B_LT {
+                return vBool(x < y)
+            } else if op == B_LE {
+                return vBool(x <= y)
+            } else if op == B_GT {
+                return vBool(x > y)
+            } else if op == B_GE {
+                return vBool(x >= y)
+            } else {
+                return fail(at, "an operator on values it does not take")
+            }
+            if not fitsIn(r, t) {
+                return fail(at, "integer overflow")
+            }
+            return vInt(r, t)
+        }
+        if a.kind == V_FLOAT and b.kind == V_FLOAT {
+            let x = a.float
+            let y = b.float
+            var r = 0.0
+            if op == B_ADD {
+                r = x + y
+            } else if op == B_SUB {
+                r = x - y
+            } else if op == B_MUL {
+                r = x * y
+            } else if op == B_DIV {
+                r = x / y
+            } else if op == B_REM {
+                r = x % y
+            } else if op == B_LT {
+                return vBool(x < y)
+            } else if op == B_LE {
+                return vBool(x <= y)
+            } else if op == B_GT {
+                return vBool(x > y)
+            } else if op == B_GE {
+                return vBool(x >= y)
+            } else {
+                return fail(at, "this operator on floats")
+            }
+            return vFloat(roundTo(r, a.num), a.num)
+        }
+        if a.kind == V_STR and b.kind == V_STR {
+            if op == B_ADD {
+                return vStr(a.text + b.text)
+            }
+            let c = a.text.compare(b.text)
+            if op == B_LT {
+                return vBool(c < 0)
+            }
+            if op == B_LE {
+                return vBool(c <= 0)
+            }
+            if op == B_GT {
+                return vBool(c > 0)
+            }
+            if op == B_GE {
+                return vBool(c >= 0)
+            }
+            return fail(at, "this operator on strings")
+        }
+        if a.kind == V_CHAR and b.kind == V_CHAR {
+            if op == B_LT {
+                return vBool(a.int < b.int)
+            }
+            if op == B_LE {
+                return vBool(a.int <= b.int)
+            }
+            if op == B_GT {
+                return vBool(a.int > b.int)
+            }
+            if op == B_GE {
+                return vBool(a.int >= b.int)
+            }
+            return fail(at, "this operator on characters")
+        }
+        if a.kind == V_BOOL and b.kind == V_BOOL {
+            if op == B_BIT_AND {
+                return vBool(a.int == 1 and b.int == 1)
+            }
+            if op == B_BIT_OR {
+                return vBool(a.int == 1 or b.int == 1)
+            }
+            if op == B_BIT_XOR {
+                return vBool(a.int != b.int)
+            }
+            return fail(at, "this operator on booleans")
+        }
+        return fail(at, "an operator on values it does not take")
+    }
+
+    // `binary` on `u64`, whose numbers are held as their bits.
+    fun unsignedBinary(op: Int, x: Int, y: Int, at: Span): CV {
+        var r: Int? = null
+        if op == B_ADD {
+            r = uadd(x, y)
+        } else if op == B_SUB {
+            r = usub(x, y)
+        } else if op == B_MUL {
+            r = umul(x, y)
+        } else if op == B_DIV or op == B_REM {
+            if y == 0 {
+                return fail(at, "division by zero")
+            }
+            r = if op == B_DIV then udiv(x, y) else urem(x, y)
+        } else if op == B_POW {
+            if y < 0 {
+                return fail(at, "integer overflow")
+            }
+            var p: Int? = 1
+            var n = 0
+            while n < y and p != null {
+                let q = umul(p ?? 0, x)
+                p = q
+                let got = q ?? -1
+                if got == 0 or (got == 1 and x == 1) {
+                    break
+                }
+                n += 1
+            }
+            r = p
+        } else if op == B_BIT_AND {
+            r = x & y
+        } else if op == B_BIT_OR {
+            r = x | y
+        } else if op == B_BIT_XOR {
+            r = x ^ y
+        } else if op == B_SHL or op == B_SHR {
+            if y < 0 or y >= 64 {
+                return fail(at, "shift amount out of range")
+            }
+            r = if op == B_SHL then x << y else ushr(x, y)
+        } else if op == B_LT {
+            return vBool(ult(x, y))
+        } else if op == B_LE {
+            return vBool(not ult(y, x))
+        } else if op == B_GT {
+            return vBool(ult(y, x))
+        } else if op == B_GE {
+            return vBool(not ult(x, y))
+        } else {
+            return fail(at, "an operator on values it does not take")
+        }
+        let v = r ?? return fail(at, "integer overflow")
+        return vInt(v, U64)
+    }
+
+    fun keyOf(v: CV): Int? = if v.kind == V_INT or v.kind == V_CHAR then v.int else null
+
+    fun matches(frame: Frame, p: Int, v: CV): Bool {
+        let pat = frame.body.pats[p]
+        let k = pat.kind
+        if k == P_WILD {
+            return true
+        }
+        if k == P_BIND {
+            setLocal(frame, pat.a, v)
+            return true
+        }
+        if k == P_LIST {
+            if v.kind != V_LIST {
+                return false
+            }
+            let n = v.items.count
+            let before = pat.items.count
+            let after = pat.more.count
+            if (pat.flag and n < before + after) or (not pat.flag and n != before + after) {
+                return false
+            }
+            var i = 0
+            while i < before {
+                if not matches(frame, pat.items[i], v.items[i]) {
+                    return false
+                }
+                i += 1
+            }
+            i = 0
+            while i < after {
+                if not matches(frame, pat.more[i], v.items[n - after + i]) {
+                    return false
+                }
+                i += 1
+            }
+            if pat.a >= 0 {
+                setLocal(frame, pat.a, v)
+            }
+            return true
+        }
+        if k == P_LIT {
+            return equalV(litV(pat.lit, pat.ty), v)
+        }
+        if k == P_RANGE {
+            let lo = keyOf(litV(pat.lit, pat.ty)) ?? return false
+            let hi = keyOf(litV(pat.hi, pat.ty)) ?? return false
+            let x = keyOf(v) ?? return false
+            return lo <= x and (if pat.flag then x <= hi else x < hi)
+        }
+        if k == P_VARIANT {
+            if v.kind != V_VAL or aggOf(v).variant != pat.b {
+                return false
+            }
+            var i = 0
+            while i < pat.items.count {
+                if not matches(frame, pat.items[i], aggOf(v).fields[pat.places[i]]) {
+                    return false
+                }
+                i += 1
+            }
+            return true
+        }
+        if k == P_FIELDS {
+            if v.kind != V_VAL and v.kind != V_OBJ {
+                return false
+            }
+            let fields = aggOf(v).fields
+            var i = 0
+            while i < pat.items.count {
+                if not matches(frame, pat.items[i], fields[pat.places[i]]) {
+                    return false
+                }
+                i += 1
+            }
+            return true
+        }
+        if k == P_OR {
+            for q in pat.items {
+                if matches(frame, q, v) {
+                    return true
+                }
+            }
+            return false
+        }
+        if k == P_NULL {
+            return v.kind == V_NULL
+        }
+        if k == P_SOME {
+            return v.kind != V_NULL and matches(frame, pat.a, v)
+        }
+        let target = subst(pat.target, frame)
+        if not isA(v, target) {
+            return false
+        }
+        if pat.a >= 0 {
+            setLocal(frame, pat.a, v)
+        }
+        return true
+    }
+
+    // The value a `dyn` holds, when the program reads it as a `target`.
+    fun unheld(v: CV, target: Type): CV {
+        if v.kind == V_OBJ and isDyn(aggOf(v).ty) and not isDyn(target) {
+            return aggOf(v).fields[0]
+        }
+        return v
+    }
+
+    // Whether `v` is a `target` (chapter 2.16): its own type, or for an
+    // instance, a superclass of it.
+    fun isA(v: CV, target: Type): Bool {
+        let k = v.kind
+        if k == V_OBJ {
+            let a = aggOf(v)
+            if isDyn(a.ty) and not isDyn(target) {
+                return isA(a.fields[0], target)
+            }
+            let adt = types.adtOf(target)
+            if adt < 0 {
+                return false
+            }
+            let up = ancestor(a.ty, adt) ?? return false
+            return up == target
+        }
+        if k == V_VAL {
+            return aggOf(v).ty == target
+        }
+        if k == V_STR {
+            return target == STR
+        }
+        if k == V_BOOL {
+            return target == BOOL
+        }
+        if k == V_CHAR {
+            return target == CHAR
+        }
+        if k == V_INT {
+            return target.kind == TypeKind.Int and target.id == v.num
+        }
+        if k == V_FLOAT {
+            return target.kind == TypeKind.Float and target.id == v.num
+        }
+        return false
+    }
+
+    fun convert(v: CV, to: Type): CV? {
+        if v.kind == V_INT and to.kind == TypeKind.Int {
+            // A `u64` past the largest `Int` fits only in a `u64`.
+            if v.num == U64 and v.int < 0 {
+                return if to.id == U64 then vInt(v.int, U64) else null
+            }
+            if to.id == U64 {
+                return if v.int >= 0 then vInt(v.int, U64) else null
+            }
+            return if fitsIn(v.int, to.id) then vInt(v.int, to.id) else null
+        }
+        if v.kind == V_INT and to.kind == TypeKind.Float {
+            let x = if v.num == U64 then ufloat(v.int) else Float(v.int)
+            return vFloat(roundTo(x, to.id), to.id)
+        }
+        if v.kind == V_FLOAT and to.kind == TypeKind.Int {
+            let x = v.float
+            if to.id == U64 and x >= 9223372036854775808.0 and x < 18446744073709551616.0 and x % 1.0 == 0.0 {
+                return vInt(Int(x - 9223372036854775808.0) ^ MIN_INT, U64)
+            }
+            if x != x or x % 1.0 != 0.0 or x < -9223372036854775808.0 or x >= 9223372036854775808.0 {
+                return null
+            }
+            let i = Int(x)
+            return if fitsIn(i, to.id) then vInt(i, to.id) else null
+        }
+        if v.kind == V_FLOAT and to.kind == TypeKind.Float {
+            let r = roundTo(v.float, to.id)
+            let a = if v.float < 0.0 then -v.float else v.float
+            let ra = if r < 0.0 then -r else r
+            if a <= 1.7976931348623157e308 and ra > 1.7976931348623157e308 {
+                return null
+            }
+            return vFloat(r, to.id)
+        }
+        // A `Char` is a Unicode scalar value (chapter 2.2).
+        if v.kind == V_INT and to == CHAR {
+            if v.int < 0 or v.int > 1114111 or (v.int >= 55296 and v.int <= 57343) {
+                return null
+            }
+            return vChar(v.int)
+        }
+        if v.kind == V_CHAR and to.kind == TypeKind.Int {
+            return if fitsIn(v.int, to.id) then vInt(v.int, to.id) else null
+        }
+        return null
+    }
+
+    // The fields `==` reads of a value or an object: its `@Key` fields, or
+    // all of them (chapter 4.8); null for an object compared by identity.
+    fun compared(a: Agg, object: Bool): List<CV>? {
+        if a.variant >= 0 {
+            return a.fields
+        }
+        let adt = types.adtOf(a.ty)
+        if adt < 0 {
+            return null
+        }
+        if object and eqMethod(adt) < 0 {
+            return null
+        }
+        var out: List<CV> = []
+        for i in cx.eqFields(adt) {
+            if i < a.fields.count {
+                out.add(a.fields[i])
+            }
+        }
+        return out
+    }
+
+    fun allEqual(p: List<CV>, q: List<CV>): Bool {
+        var i = 0
+        while i < p.count and i < q.count {
+            if not equalV(p[i], q[i]) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    // Structural equality, as the generated `Eq` compares.
+    internal fun equalV(a: CV, b: CV): Bool {
+        if a.kind != b.kind {
+            return false
+        }
+        let k = a.kind
+        if k == V_UNIT or k == V_NULL {
+            return true
+        }
+        if k == V_BOOL or k == V_INT or k == V_CHAR {
+            return a.int == b.int
+        }
+        if k == V_FLOAT {
+            return a.float == b.float
+        }
+        if k == V_STR {
+            return a.text == b.text
+        }
+        if k == V_LIST {
+            return a.items.count == b.items.count and allEqual(a.items, b.items)
+        }
+        if k == V_VAL {
+            if aggOf(a).variant != aggOf(b).variant {
+                return false
+            }
+            let p = compared(aggOf(a), false) ?? return false
+            let q = compared(aggOf(b), false) ?? return false
+            return allEqual(p, q)
+        }
+        if k == V_OBJ {
+            if aggOf(a) === aggOf(b) {
+                return true
+            }
+            let p = compared(aggOf(a), true) ?? return false
+            let q = compared(aggOf(b), true) ?? return false
+            return allEqual(p, q)
+        }
+        return false
+    }
+
+    // A hash consistent with `equalV`; only compile-time maps use it.
+    fun hashV(v: CV): Int {
+        var h = 1469598103
+        let k = v.kind
+        if k == V_BOOL or k == V_INT or k == V_CHAR {
+            h = mix(h, v.int)
+        } else if k == V_FLOAT {
+            let text = showFloat(v.float, F64)
+            var i = 0
+            while i < text.byteCount {
+                h = mix(h, text.__byte(i))
+                i += 1
+            }
+        } else if k == V_STR {
+            var i = 0
+            while i < v.text.byteCount {
+                h = mix(h, v.text.__byte(i))
+                i += 1
+            }
+        } else if k == V_LIST {
+            for x in v.items {
+                h = mix(h, hashV(x))
+            }
+        } else if k == V_VAL or k == V_OBJ {
+            h = mix(h, aggOf(v).variant + 1)
+            let fields = compared(aggOf(v), k == V_OBJ)
+            if fields != null {
+                for x in fields {
+                    h = mix(h, hashV(x))
+                }
+            }
+        }
+        return h
+    }
+
+    fun mix(h: Int, x: Int): Int = ((((h ^ (x & 4294967295) ^ (x >> 32)) % 4294967291) * 16777619) % 1152921504606846883) & MAX_INT
+}
+
+// ------------------------------------------------------------ writing values back
+
+// A computed value written back as an expression that builds it, into
+// `body`, every expression at `at`.
+internal class Materialize(internal it: Interp, internal body: Body, internal start: Int, internal end: Int) {
+    internal var why = ""
+
+    fun alloc(kind: Int, ty: Type): Expr {
+        let e = Expr(kind, ty, start, end)
+        body.exprs.add(e)
+        return e
+    }
+
+    fun last(): Int = body.exprs.count - 1
+
+    fun litExpr(l: Lit, ty: Type): Int {
+        alloc(E_LIT, ty).lit = l
+        return last()
+    }
+
+    // The expression, or -1 with `why`.
+    internal fun expr(v: CV, ty: Type): Int {
+        let types = it.types
+        let inner = types.inner(ty)
+        if inner != null {
+            if v.kind == V_NULL {
+                return litExpr(NULL_LIT, ty)
+            }
+            let x = expr(v, inner)
+            if x < 0 {
+                return -1
+            }
+            alloc(E_LIFT, ty).a = x
+            return last()
+        }
+        if ty.kind == TypeKind.Dyn {
+            why = "a trait type cannot be a constant yet"
+            return -1
+        }
+        let k = v.kind
+        if k == V_UNIT {
+            return litExpr(UNIT_LIT, ty)
+        }
+        if k == V_BOOL {
+            return litExpr(boolLit(v.int == 1), ty)
+        }
+        if k == V_INT {
+            return litExpr(if v.num == U64 and v.int < 0 then Lit(L_INT, v.int, unsignedText(v.int)) else intLit(v.int), ty)
+        }
+        if k == V_FLOAT {
+            return litExpr(Lit(L_FLOAT, 0, "${v.float}"), ty)
+        }
+        if k == V_CHAR {
+            return litExpr(Lit(L_CHAR, v.int, ""), ty)
+        }
+        if k == V_STR {
+            return litExpr(strLit(v.text), ty)
+        }
+        if k == V_NULL {
+            return litExpr(NULL_LIT, ty)
+        }
+        if k == V_LIST {
+            let args = types.argsOf(ty)
+            let elem = if args.count > 0 then args[0] else ERROR
+            var out: List<Int> = []
+            for x in v.items {
+                let e = expr(x, elem)
+                if e < 0 {
+                    return -1
+                }
+                out.add(e)
+            }
+            alloc(E_LIST_LIT, ty).items = out
+            return last()
+        }
+        if k == V_VAL {
+            let adt = types.adtOf(ty)
+            if adt < 0 {
+                why = "a value of an unknown type"
+                return -1
+            }
+            let a = aggOf(v)
+            if adt == it.mapAdt {
+                return map(a, ty)
+            }
+            let s = it.adtSubst(ty)
+            let def = it.program.adts[adt]
+            if a.variant >= 0 {
+                var items: List<Int> = []
+                var places: List<Int> = []
+                var i = 0
+                for f in def.variants[a.variant].fields {
+                    let e = expr(a.fields[i], types.subst(f.ty, s))
+                    if e < 0 {
+                        return -1
+                    }
+                    items.add(e)
+                    places.add(i)
+                    i += 1
+                }
+                let x = alloc(E_VARIANT, ty)
+                x.a = adt
+                x.b = a.variant
+                x.items = items
+                x.places = places
+                return last()
+            }
+            var items: List<Int> = []
+            var i = 0
+            for f in def.fields {
+                let e = expr(a.fields[i], types.subst(f.ty, s))
+                if e < 0 {
+                    return -1
+                }
+                items.add(e)
+                i += 1
+            }
+            let x = alloc(E_NEW, ty)
+            x.a = adt
+            x.items = items
+            return last()
+        }
+        if k == V_OBJ {
+            why = "it holds a class instance, which has an identity"
+            return -1
+        }
+        why = "it holds a function"
+        return -1
+    }
+
+    // A map is rebuilt entry by entry, as a map literal is: its index
+    // depends on the hashes of the compiled program.
+    fun map(a: Agg, ty: Type): Int {
+        let types = it.types
+        let program = it.program
+        let args = types.argsOf(ty)
+        if args.count != 2 {
+            why = "a map of an unknown type"
+            return -1
+        }
+        let mapAdt = it.mapAdt
+        let ctor = program.adts[mapAdt].ctor
+        var set = -1
+        var f = 0
+        while f < program.funcs.count {
+            let d = program.funcs[f]
+            if d.name == "Map.set" and (d.kind == FuncKind.Method or d.kind == FuncKind.MutMethod) and d.owner == mapAdt {
+                set = f
+                break
+            }
+            f += 1
+        }
+        if set < 0 {
+            why = "the prelude has no `Map.set`"
+            return -1
+        }
+        var defaults: List<Int> = []
+        var p = 0
+        while p < program.funcs[ctor].params.count {
+            defaults.add(p)
+            p += 1
+        }
+        let make = alloc(E_CALL, ty)
+        make.a = ctor
+        make.more = defaults
+        make.tys = args
+        let makeId = last()
+        let tmp = body.locals.count
+        body.locals.add(LocalDef("<map>", ty, true, false))
+        var stmts: List<Stmt> = [Stmt(S_LET, tmp, makeId, -1)]
+        // The entries as `(key, value)` pairs, and their live flags, which
+        // are empty while no entry was removed.
+        if a.fields.count < 2 or a.fields[0].kind != V_LIST or a.fields[1].kind != V_LIST {
+            why = "a map with an unexpected layout"
+            return -1
+        }
+        let pairs = a.fields[0].items
+        let live = a.fields[1].items
+        var i = 0
+        while i < pairs.count {
+            if i < live.count and not truth(live[i]) {
+                i += 1
+                continue
+            }
+            let pair = pairs[i]
+            if pair.kind != V_VAL {
+                why = "a map with an unexpected layout"
+                return -1
+            }
+            let key = expr(aggOf(pair).fields[0], args[0])
+            if key < 0 {
+                return -1
+            }
+            let value = expr(aggOf(pair).fields[1], args[1])
+            if value < 0 {
+                return -1
+            }
+            alloc(E_LOCAL, ty).a = tmp
+            let recv = last()
+            let call = alloc(E_CALL, UNIT)
+            call.a = set
+            call.b = recv
+            call.items = [key, value]
+            call.places = [0, 1]
+            call.tys = args
+            stmts.add(exprStmt(last()))
+            i += 1
+        }
+        alloc(E_LOCAL, ty).a = tmp
+        let tail = last()
+        let block = alloc(E_BLOCK, ty)
+        block.stmts = stmts
+        block.a = tail
+        return last()
+    }
+}

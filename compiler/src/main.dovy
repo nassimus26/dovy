@@ -16,7 +16,9 @@ import driver.{writeUnit, projectSignatures}
 import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
-import codegen.{buildObject, objectTraceTable, emitIr, emitPart, splitFunctions, BuildOptions, DotFeatures, SplitPart}
+import check.bodies
+import check.{evaluated, unitBodies}
+import codegen.{buildObject, objectTraceTable, emitIr, emitPart, mixedFunctions, splitFunctions, BuildOptions, DotFeatures, SplitPart}
 import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
 import syntax.{parse, Tree}
 
@@ -45,6 +47,15 @@ fun show(text: String) {
 // What the first pass collects from a project written out by `dovy
 // unit`: its files in `files/N.dovy` and their layout in `layout.txt`.
 fun unitSignatures(preludeDir: String, dir: String): String {
+    let unit = readUnit(preludeDir, dir)
+    return collectProject(unit.files, unit.layout).signatures()
+}
+
+// A project as `dovy unit` writes it out: its layout and files, the
+// prelude last.
+class SavedUnit(internal files: List<Tree>, internal layout: Layout)
+
+fun readUnit(preludeDir: String, dir: String): SavedUnit {
     let layout = Layout()
     var files: List<Tree> = []
     let text = fs.readText("$dir/layout.txt").ok() ?? fail("no layout.txt in $dir")
@@ -71,7 +82,7 @@ fun unitSignatures(preludeDir: String, dir: String): String {
         }
     }
     files.add(parse(preludeText(preludeDir)))
-    return collectProject(files, layout).signatures()
+    return SavedUnit(files, layout)
 }
 
 fun main(args: List<String>): Int {
@@ -79,6 +90,16 @@ fun main(args: List<String>): Int {
         let tree = parse(fs.readText(args[1]).ok() ?? "")
         show(tree.dump())
         return if tree.errors.count == 0 then 0 else 1
+    }
+    if args.count == 3 and args[0] == "bodies" {
+        let file = parse(fs.readText(args[2]).ok() ?? "")
+        show(bodies([file, parse(preludeText(args[1]))]))
+        return 0
+    }
+    if args.count == 3 and args[0] == "evaluated" {
+        let file = parse(fs.readText(args[2]).ok() ?? "")
+        show(evaluated([file, parse(preludeText(args[1]))]))
+        return 0
     }
     if args.count >= 3 and (args[0] == "declarations" or args[0] == "signatures" or args[0] == "generated" or args[0] == "expanded" or args[0] == "problems") {
         // The prelude is parsed once; each file is a program of its own.
@@ -110,6 +131,11 @@ fun main(args: List<String>): Int {
             show(if args[0] == "declarations" then program.declarations() else if args[0] == "signatures" then program.signatures() else program.writings())
             i += 1
         }
+        return 0
+    }
+    if args.count == 3 and args[0] == "unit-bodies" {
+        let unit = readUnit(args[1], args[2])
+        show(unitBodies(unit.files, unit.layout))
         return 0
     }
     if args.count == 3 and args[0] == "unit-signatures" {
@@ -180,33 +206,54 @@ fun main(args: List<String>): Int {
         }
         return 0
     }
-    if (args.count == 8 or args.count == 9) and args[0] == "object" {
+    if args.count >= 8 and args.count <= 10 and args[0] == "object" {
         // The object clang makes of the IR, trace table included, written
-        // to OUT; with PARTS, part I to OUT.I.
+        // to OUT; with PARTS, part I to OUT.I; with `--explain=FILE`, the
+        // report of what the optimizer did written to FILE.
+        var explain: String? = null
+        var partsArg: String? = null
+        var a = 8
+        while a < args.count {
+            if args[a].startsWith("--explain=") {
+                explain = args[a].drop(10)
+            } else {
+                partsArg = args[a]
+            }
+            a += 1
+        }
         let program = readMir(fs.readText(args[1]).ok() ?? "")
         let dot = DotFeatures(args[3] == "1", args[4] == "1", args[5] == "1")
         let out = args[6]
-        let release = args[7] == "release"
+        // `mixed`: the half of a mixed dev build LLVM compiles, the
+        // `@Optimize` functions, as part 1 of 2.
+        let mixed = args[7] == "mixed"
+        let release = args[7] == "release" or mixed
         var parts: List<List<Bool>?> = [null]
-        let count = if args.count == 9 then (args[8].toInt(10) ?? 2) else 1
-        if args.count == 9 {
+        let pa = partsArg
+        let count = if pa != null then (pa.toInt(10) ?? 2) else 1
+        var first = 0
+        if mixed {
+            parts = [mixedFunctions(program, false, { file -> file < 0 })]
+            first = 1
+        } else if pa != null {
             parts = []
             for p in splitFunctions(program, if count < 2 then 2 else count) {
                 parts.add(p)
             }
         }
-        var index = 0
+        var index = first
         for functions in parts {
             var options = BuildOptions("module")
             options.release = release
+            options.explain = explain
             var path = out
             var ir = ""
             if functions != null {
                 options.split = true
                 options.partIndex = index
-                options.partCount = parts.count
-                path = "$out.$index"
-                ir = match emitPart(program, args[2], dot, SplitPart(index, functions, true)) {
+                options.partCount = if mixed then 2 else parts.count
+                path = if mixed then out else "$out.$index"
+                ir = match emitPart(program, args[2], dot, SplitPart(index, functions, not mixed)) {
                     Ok(text) -> text
                     Err(e) -> {
                         print("error: $e")
@@ -267,10 +314,13 @@ fun main(args: List<String>): Int {
     print("       dovyc generated PRELUDE_DIR FILE...")
     print("       dovyc unit STD_DIR PROJECT_DIR OUT")
     print("       dovyc project-signatures STD_DIR PRELUDE_DIR PROJECT_DIR")
+    print("       dovyc bodies PRELUDE_DIR FILE")
+    print("       dovyc evaluated PRELUDE_DIR FILE")
+    print("       dovyc unit-bodies PRELUDE_DIR UNIT_DIR")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
     print("       dovyc mir-verify MIR_TEXT [FUNCTION]")
     print("       dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT [PARTS]")
-    print("       dovyc object MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT OUT release|dev [PARTS]")
+    print("       dovyc object MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT OUT release|dev|mixed [PARTS] [--explain=FILE]")
     return 2
 }

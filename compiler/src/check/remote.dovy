@@ -1,0 +1,849 @@
+// Calls on a `Remote<T>` (chapter 29.5): `remote.m(a, b)` is checked
+// against `T.m` and becomes `cluster.invokeRemote<T, R>(remote, "m",
+// [cluster.encodeArg(a), cluster.encodeArg(b)])`, a
+// `Result<R, RemoteError>` (check/remote.rs of the compiler written in
+// Rust).
+
+import types.{Type, TypeKind, UNIT, ERROR, STR, BOOL, adtType}
+import hir.{ITEM_FUNC, ITEM_ADT, MEMBER_METHOD, Vis, Param}
+
+extend BodyCk {
+    // The type `name` of the `cluster` package, or -1.
+    internal fun clusterAdt(name: String): Int {
+        let item = ck.cx.pkgItem("std.cluster", name) ?? return -1
+        return if item.kind == ITEM_ADT then item.id else -1
+    }
+
+    // The function `name` of the `cluster` package, or -1.
+    internal fun clusterFunc(name: String): Int {
+        let item = ck.cx.pkgItem("std.cluster", name) ?? return -1
+        return if item.kind == ITEM_FUNC then item.id else -1
+    }
+
+    // Whether `t` is the type `name` of the `cluster` package.
+    internal fun isClusterAdt(t: Type, name: String): Bool {
+        let c = self.clusterAdt(name)
+        return c >= 0 and types.adtOf(t) == c
+    }
+
+    // The object type `T` of `t` when it is the cluster's `Remote<T>`.
+    internal fun remoteTarget(t: Type): Type? {
+        let remote = self.clusterAdt("Remote")
+        if remote < 0 or types.adtOf(t) != remote {
+            return null
+        }
+        let args = types.argsOf(t)
+        return if args.count == 1 then args[0] else null
+    }
+
+    // Why the method `name` of the published `adt` cannot be called
+    // remotely, or "" with `remoteFunc` set when it can.
+    internal fun remoteMethodWhy(adt: Int, name: String): String {
+        let m = ck.cx.member(adt, name)
+        if m == null or m.kind != MEMBER_METHOD {
+            return "no such method"
+        }
+        let v = ck.cx.memberVis(adt, name)
+        if (v != null and v != Vis.Pub) or name.startsWith("__") {
+            return "it is not public"
+        }
+        let def = program.funcs[m.id]
+        if def.generics.count > program.adts[adt].generics.count {
+            return "it has type parameters of its own"
+        }
+        for p in def.params {
+            if p.isInout or p.isLazy or p.variadic {
+                return "it takes an `inout`, `lazy` or variadic parameter"
+            }
+        }
+        for p in def.params {
+            if not ck.cx.transferable(p.ty) {
+                return "its parameter `${p.name}` cannot cross machines"
+            }
+        }
+        if not ck.cx.transferable(def.ret) {
+            return "its result cannot cross machines"
+        }
+        remoteFunc = m.id
+        return ""
+    }
+
+    // A call of `f`, the expansion of reflective `template` for `targs`
+    // when it is one, or of `template` with `targs`; -1 after an error.
+    internal fun clusterCall(template: Int, targs: List<Type>, args: List<Int>, t: Type, start: Int, end: Int): Int {
+        let x = self.expandFor(template, targs, start, end)
+        if x == -1 {
+            return -1
+        }
+        if x >= 0 {
+            let why = ck.leftOut(x)
+            if why != null {
+                notPorted("a remote call whose expansion is not ported ($why)")
+                return -1
+            }
+        }
+        let c = alloc(E_CALL, t, start, end)
+        c.a = if x >= 0 then x else template
+        c.items = args
+        var places: List<Int> = []
+        var i = 0
+        while i < args.count {
+            places.add(i)
+            i += 1
+        }
+        c.places = places
+        if x < 0 {
+            c.tys = targs
+        }
+        return body.exprs.count - 1
+    }
+
+    // `recv.name(args)` where `recv` is a `Remote<T>` and `name` is not a
+    // member of `Remote` itself.
+    internal fun remoteCall(recv: Int, target: Type, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int): Int {
+        if target.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let invoke = self.clusterFunc("invokeRemote")
+        let invokeUnit = self.clusterFunc("invokeRemoteUnit")
+        let encode = self.clusterFunc("encodeArg")
+        let remoteError = self.clusterAdt("RemoteError")
+        if invoke < 0 or invokeUnit < 0 or encode < 0 or remoteError < 0 {
+            return errorExpr(start, end)
+        }
+        let shown = show(target)
+        let adt = types.adtOf(target)
+        if adt < 0 {
+            error(nameAt, "`$shown` cannot be published, so it has no remote methods")
+            return errorExpr(start, end)
+        }
+        if ck.cx.member(adt, "__remoteCall") == null {
+            error(nameAt, "`$shown` is not published, so `$name` cannot be called on it remotely")
+            return errorExpr(start, end)
+        }
+        if ck.cx.member(adt, name) == null {
+            error(nameAt, "`$shown` has no method `$name`")
+            return errorExpr(start, end)
+        }
+        let why = self.remoteMethodWhy(adt, name)
+        if why != "" {
+            error(nameAt, "`$name` of `$shown` cannot be called remotely: $why")
+            return errorExpr(start, end)
+        }
+        let f = remoteFunc
+        let fd = program.funcs[f]
+        var params: List<Param> = []
+        for p in fd.params {
+            params.add(Param(p.name, p.ty, p.fallback, false, false, false))
+        }
+        let written = matchArgs(name, params, args, start, end, Infer([])) ?? return errorExpr(start, end)
+        let bytes = program.funcs[encode].ret
+        var encoded: List<Int> = []
+        var k = 0
+        while k < params.count {
+            var j = 0
+            while j < written.places.count {
+                if written.places[j] == k {
+                    let e = self.clusterCall(encode, [params[k].ty], [written.items[j]], bytes, start, end)
+                    if e < 0 {
+                        return errorExpr(start, end)
+                    }
+                    encoded.add(e)
+                }
+                j += 1
+            }
+            k += 1
+        }
+        let list = preludeAdt("List")
+        if list < 0 or program.result < 0 {
+            return errorExpr(start, end)
+        }
+        let l = alloc(E_LIST_LIT, self.types.app(list, [bytes]), start, end)
+        l.items = encoded
+        let listId = body.exprs.count - 1
+        let method = self.strExpr(name, start, end)
+        let ret = fd.ret
+        let t = self.types.app(program.result, [ret, adtType(remoteError)])
+        // Nothing to decode from a method that returns nothing.
+        let callee = if ret == UNIT then invokeUnit else invoke
+        let targs = if ret == UNIT then [target] else [target, ret]
+        let c = self.clusterCall(callee, targs, [recv, method, listId], t, start, end)
+        return if c >= 0 then c else errorExpr(start, end)
+    }
+}
+
+extend BodyCk {
+    // `scope.spawn(on = placement) { body }` (chapter 29.4): the remote
+    // task of `Cluster.spawnIn`, sent by the node the caller runs on
+    // (`cluster.here()`, or the node the program joined) and owned by
+    // `scope`.
+    internal fun spawnPlaced(scope: Int, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let node = self.clusterFunc("placingNode")
+        let cluster = self.clusterAdt("Cluster")
+        if node < 0 or cluster < 0 {
+            error(nameAt, "`spawn(on = ...)` starts a remote task, which needs the `cluster` package")
+            return errorExpr(start, end)
+        }
+        let m = ck.cx.member(cluster, "spawnIn")
+        if m == null or m.kind != MEMBER_METHOD {
+            return errorExpr(start, end)
+        }
+        let c = alloc(E_CALL, program.funcs[node].ret, start, end)
+        c.a = node
+        c.b = -1
+        let recv = body.exprs.count - 1
+        placedScope = scope
+        let out = self.remoteTask(recv, m.id, nameAt, args, start, end, expect)
+        placedScope = -1
+        return out
+    }
+
+    // `on.run(node) { body }` and the other remote tasks of a `Cluster`
+    // (chapter 29.4): the block becomes an entry point of its own, the
+    // same on every node of the build, that decodes what the block
+    // captures, runs it and encodes its value; the call sends the entry
+    // point's key and the captured values.
+    internal fun remoteTask(recv: Int, f: Int, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let placed = placedScope
+        placedScope = -1
+        let written = extraArg
+        let reported = ck.errors.count + program.problems.count
+        let call = finishCall(f, recv, args, start, end, expect)
+        if ck.errors.count + program.problems.count > reported {
+            return errorExpr(start, end)
+        }
+        let cx = body.exprs[call]
+        if cx.kind != E_CALL {
+            return call
+        }
+        // `run` and `spawn` take the node, `race` the nodes, `parMap` the
+        // items and the placement; the block comes last.
+        let pieces = program.funcs[f].name.split(".")
+        let method = pieces[pieces.count - 1]
+        let mapped = method == "parMap"
+        let last = if mapped then 2 else 1
+        var given: List<Int> = []
+        var k = 0
+        while k < last {
+            var i = 0
+            while i < cx.places.count {
+                if cx.places[i] == k {
+                    given.add(cx.items[i])
+                    break
+                }
+                i += 1
+            }
+            k += 1
+        }
+        var block = -1
+        var i = 0
+        while i < cx.places.count {
+            if cx.places[i] == last {
+                block = cx.items[i]
+                break
+            }
+            i += 1
+        }
+        if given.count != last or block < 0 {
+            return call
+        }
+        while body.exprs[block].kind == E_LIFT or body.exprs[block].kind == E_UPCAST {
+            block = body.exprs[block].a
+        }
+        let bx = body.exprs[block]
+        if written < 0 or bx.kind != E_LAMBDA {
+            error(nameAt, "the work of a remote task is written at the call")
+            return errorExpr(start, end)
+        }
+        let textAt = tree.starts[written]
+        let wanted = if mapped then 1 else 0
+        if bx.items.count != wanted {
+            error(textAt, if mapped then "a `parMap` block takes one parameter, the item" else "a remote task's block takes no parameters")
+            return errorExpr(start, end)
+        }
+        // `spawn` starts the task and lets its value go.
+        let detached = method == "spawn" or method == "spawnIn"
+        let bt = ty(block)
+        if not isFn(bt) {
+            return errorExpr(start, end)
+        }
+        let blockParams = types.paramsOf(bt)
+        let blockRet = types.resultOf(bt) ?? ERROR
+        let item: Type? = if blockParams.count > 0 then blockParams[0] else null
+        let ret = if detached then UNIT else blockRet
+        if ret.kind == TypeKind.Error or blockRet.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let run = self.clusterFunc("runRemote")
+        let runUnit = self.clusterFunc("runRemoteUnit")
+        let spawn = self.clusterFunc("spawnRemote")
+        let encode = self.clusterFunc("encodeArg")
+        let parMap = self.clusterFunc("parMapRemote")
+        let race = self.clusterFunc("raceRemote")
+        if run < 0 or runUnit < 0 or spawn < 0 or encode < 0 or parMap < 0 or race < 0 {
+            return errorExpr(start, end)
+        }
+        let spawnPlacedF = self.clusterFunc("spawnPlaced")
+        if spawnPlacedF < 0 {
+            return errorExpr(start, end)
+        }
+        let bind = ck.cx.packageBind(file, "std.cluster")
+        if bind == "" {
+            error(start, "a remote task needs the `cluster` package itself")
+            return errorExpr(start, end)
+        }
+        var ok = true
+        let sent = self.taskCaptures(textAt, bx.places)
+        if taskFailed {
+            ok = false
+        }
+        let decls = taskDecls(sent, bind)
+        if item != null and not ck.cx.transferable(item) {
+            error(textAt, "a `parMap` across machines cannot send `${show(item)}` items: they cannot cross machines")
+            ok = false
+        }
+        if not ck.cx.transferable(ret) {
+            error(textAt, "a remote task cannot return `${show(ret)}`: it cannot cross machines")
+            ok = false
+        }
+        if not ok {
+            return errorExpr(start, end)
+        }
+        let key = "t${ck.remoteTasks}"
+        let r = if detached then show(blockRet) else show(ret)
+        let n = sent.count
+        var sig = "() -> $r"
+        var callBody = "__body()"
+        var takes = n
+        if item != null {
+            let t = show(item)
+            sig = "($t) -> $r"
+            callBody = "__body($bind.decodeArg<$t>(__args[$n])?)"
+            takes = n + 1
+        }
+        let finish = if ret == UNIT then "    _ = $callBody\n    return Ok(Bytes.empty())\n" else "    return Ok($bind.encodeArg($callBody))\n"
+        let source = "fun __remoteTask_$key(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count != $takes {\n        return Err(\"incompatible: the task takes $takes values\")\n    }\n$decls    let __body: $sig = ${tree.textOf(written)}\n$finish}\n"
+        if not self.taskEntry(key, source, start) {
+            return errorExpr(start, end)
+        }
+        let list = self.encodedCaptures(encode, sent, start, end)
+        if list < 0 {
+            return errorExpr(start, end)
+        }
+        let keyLit = alloc(E_LIT, STR, start, end)
+        keyLit.lit = strLit(key)
+        let keyId = body.exprs.count - 1
+        let t = ty(call)
+        var items = [recv]
+        for g in given {
+            items.add(g)
+        }
+        items.add(keyId)
+        items.add(list)
+        if placed >= 0 {
+            items.add(placed)
+        }
+        var places: List<Int> = []
+        i = 0
+        while i < items.count {
+            places.add(i)
+            i += 1
+        }
+        var func = run
+        var targs: List<Type> = [ret]
+        if placed >= 0 {
+            func = spawnPlacedF
+            targs = []
+        } else if item != null {
+            func = parMap
+            targs = [item, ret]
+        } else if method == "race" {
+            func = race
+            targs = [ret]
+        } else if detached {
+            func = spawn
+            targs = []
+        } else if ret == UNIT {
+            func = runUnit
+            targs = []
+        }
+        let x = self.expandFor(func, targs, start, end)
+        if x == -1 {
+            return errorExpr(start, end)
+        }
+        let c = alloc(E_CALL, t, start, end)
+        c.a = if x >= 0 then x else func
+        c.b = -1
+        c.items = items
+        c.places = places
+        if x < 0 {
+            c.tys = targs
+        }
+        return body.exprs.count - 1
+    }
+
+    // The values a remote block captures that can be sent: each local
+    // once. Reports, setting `taskFailed`, captures that cannot cross
+    // machines or are `var`s.
+    internal fun taskCaptures(textAt: Int, captures: List<Int>): List<Int> {
+        taskFailed = false
+        var sent: List<Int> = []
+        for c in captures {
+            let local = body.locals[c]
+            if local.isSelf or not ck.cx.transferable(local.ty) {
+                let what = if local.isSelf then "`self`" else "`${local.name}`"
+                error(textAt, "a remote task cannot capture $what: its type cannot cross machines")
+                taskFailed = true
+                continue
+            }
+            if local.mutable {
+                error(textAt, "a remote task cannot capture `${local.name}`, a `var`")
+                taskFailed = true
+                continue
+            }
+            sent.add(c)
+        }
+        return sent
+    }
+
+    // The lines of a task's entry point that decode the values `sent`.
+    internal fun taskDecls(sent: List<Int>, bind: String): String {
+        var out = StringBuilder()
+        var i = 0
+        while i < sent.count {
+            let local = body.locals[sent[i]]
+            let t = show(local.ty)
+            out.append("    let ${local.name}: $t = $bind.decodeArg<$t>(__args[$i])?\n")
+            i += 1
+        }
+        return out.build()
+    }
+
+    // Declares and checks the entry point `__remoteTask_{key}` written in
+    // `source`, the same on every node of the build; false when it has
+    // errors.
+    internal fun taskEntry(key: String, source: String, at: Int): Bool {
+        let before = ck.errors.count + program.problems.count
+        let entry = ck.cx.declareGenerated(file, source, "__remoteTask_$key", at)
+        lastEntry = entry
+        ck.remoteTasks += 1
+        if entry < 0 {
+            return false
+        }
+        ck.adopt()
+        ck.ensure(entry)
+        return ck.errors.count + program.problems.count == before
+    }
+
+    // The caller's side of a remote block: its captured values, encoded,
+    // as a `List<Bytes>`; -1 after an error.
+    internal fun encodedCaptures(encode: Int, sent: List<Int>, start: Int, end: Int): Int {
+        let bytes = program.funcs[encode].ret
+        var encoded: List<Int> = []
+        for c in sent {
+            let t = body.locals[c].ty
+            let e = localExpr(c, start, end)
+            let x = self.expandFor(encode, [t], start, end)
+            if x == -1 {
+                return -1
+            }
+            let call = alloc(E_CALL, bytes, start, end)
+            call.a = if x >= 0 then x else encode
+            call.b = -1
+            call.items = [e]
+            call.places = [0]
+            if x < 0 {
+                call.tys = [t]
+            }
+            encoded.add(body.exprs.count - 1)
+        }
+        let list = preludeAdt("List")
+        if list < 0 {
+            return -1
+        }
+        let l = alloc(E_LIST_LIT, types.app(list, [bytes]), start, end)
+        l.items = encoded
+        return body.exprs.count - 1
+    }
+}
+
+// A distributed `map`, `filter` or `flatMap` call as the checker made it:
+// the collection it works on (before any stage fused into it), that
+// collection's element type, the steps applied to a partition in order,
+// and the values they capture.
+internal class Fusable(internal recv: Int, internal elem: Type, internal ops: List<String>, internal sent: List<Int>)
+
+// A stage of a distributed collection in the body of `func`: the literal
+// that says whether it is free of effects, and its entry point.
+pub value DistributedStage(pub func: Int, pub pure: Int, pub entry: Int)
+
+// `text` with each type named `name` written `bind.name`.
+fun qualify(text: String, name: String, bind: String): String {
+    var out = StringBuilder()
+    var rest = text
+    while true {
+        let at = rest.__find(name, 0)
+        if at < 0 {
+            break
+        }
+        let before = if at > 0 then rest.__byte(at - 1) else -1
+        let afterAt = at + name.byteCount
+        let after = if afterAt < rest.byteCount then rest.__byte(afterAt) else -1
+        out.append(rest.__slice(0, at))
+        let wordBefore = before >= 0 and (isWordByte(before) or before == 0x2E)
+        let wordAfter = after >= 0 and isWordByte(after)
+        if not wordBefore and not wordAfter {
+            out.append(bind)
+            out.append(".")
+        }
+        out.append(name)
+        rest = rest.__slice(afterAt, rest.byteCount)
+    }
+    out.append(rest)
+    return out.build()
+}
+
+extend BodyCk {
+    // Whether `t` is the cluster's `Distributed<T>`.
+    internal fun isDistributed(t: Type): Bool = self.isClusterAdt(t, "Distributed")
+
+    // The argument of the call `call` given for parameter `p`, or -1.
+    internal fun argFor(call: Int, p: Int): Int {
+        let cx = body.exprs[call]
+        var i = 0
+        while i < cx.places.count {
+            if cx.places[i] == p {
+                return cx.items[i]
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // A call of the cluster's reflective `func` for `targs`, with `items`
+    // for its first parameters; -1 after an error.
+    internal fun clusterCallOf(func: Int, targs: List<Type>, items: List<Int>, t: Type, start: Int, end: Int): Int {
+        let x = self.expandFor(func, targs, start, end)
+        if x == -1 {
+            return -1
+        }
+        var places: List<Int> = []
+        var i = 0
+        while i < items.count {
+            places.add(i)
+            i += 1
+        }
+        let c = alloc(E_CALL, t, start, end)
+        c.a = if x >= 0 then x else func
+        c.b = -1
+        c.items = items
+        c.places = places
+        if x < 0 {
+            c.tys = targs
+        }
+        return body.exprs.count - 1
+    }
+
+    // `t` shown, with the values the stages make (`Group`, `Keyed`,
+    // `Joined`) written through the package `bind`.
+    internal fun shownQualified(t: Type, bind: String, unlessImported: Bool): String {
+        var s = show(t)
+        for name in ["Group", "Keyed", "Joined"] {
+            if not unlessImported or not ck.cx.importsByName(file, name) {
+                s = qualify(s, name, bind)
+            }
+        }
+        return s
+    }
+
+    // `d.collect()` and `d.count()` of a distributed collection, and the
+    // joins of keyed ones: calls of `collectRemote`, `countRemote` and
+    // `joinRemote` and its kin, free functions, which may decode the
+    // elements of a type parameter where a method cannot.
+    internal fun distributedTerminal(recv: Int, f: Int, method: String, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let reported = ck.errors.count + program.problems.count
+        let call = finishCall(f, recv, args, start, end, expect)
+        if ck.errors.count + program.problems.count > reported {
+            return errorExpr(start, end)
+        }
+        let recvArgs = types.argsOf(ty(recv))
+        if recvArgs.count == 0 {
+            return errorExpr(start, end)
+        }
+        let elem = recvArgs[0]
+        let name = match method {
+            "count" -> "countRemote"
+            "join" -> "joinRemote"
+            "leftJoin" -> "leftJoinRemote"
+            "fullJoin" -> "fullJoinRemote"
+            else -> "collectRemote"
+        }
+        let func = self.clusterFunc(name)
+        if func < 0 {
+            return errorExpr(start, end)
+        }
+        let t = ty(call)
+        var items = [recv]
+        var targs = [elem]
+        // `left.join(right)` on `KeyedDistributed<K, A>` and `<K, B>`.
+        if method == "join" or method == "leftJoin" or method == "fullJoin" {
+            if body.exprs[call].kind != E_CALL {
+                return call
+            }
+            let right = self.argFor(call, 0)
+            if right < 0 {
+                return call
+            }
+            let rightArgs = types.argsOf(ty(right))
+            if recvArgs.count != 2 or rightArgs.count != 2 {
+                return errorExpr(start, end)
+            }
+            let k = recvArgs[0]
+            let a = recvArgs[1]
+            let b = rightArgs[1]
+            targs = [k, a, b]
+            items.add(right)
+            // One entry point buckets both sides and pairs the buckets,
+            // told apart by a mode (`joinStep`).
+            let bind = ck.cx.packageBind(file, "std.cluster")
+            if bind == "" {
+                error(start, "a distributed join needs the `cluster` package itself")
+                return errorExpr(start, end)
+            }
+            var shown: List<String> = []
+            for x in [k, a, b] {
+                shown.add(self.shownQualified(x, bind, false))
+            }
+            let key = "t${ck.remoteTasks}"
+            let source = "fun __remoteTask_$key(__args: List<Bytes>): Result<Bytes, String> = $bind.${method}Step<${shown[0]}, ${shown[1]}, ${shown[2]}>(__args)\n"
+            if self.clusterFunc("encodeArg") < 0 {
+                return errorExpr(start, end)
+            }
+            if not self.taskEntry(key, source, start) {
+                return errorExpr(start, end)
+            }
+            let lit = alloc(E_LIT, STR, start, end)
+            lit.lit = strLit(key)
+            items.add(body.exprs.count - 1)
+        }
+        let made = self.clusterCallOf(func, targs, items, t, start, end)
+        return if made < 0 then errorExpr(start, end) else made
+    }
+
+    // A stage of a distributed collection (chapter 29.10), such as
+    // `d.map { ... }`: the block becomes an entry point of the build that
+    // decodes a partition and the captured values, runs the stage over
+    // the partition as on a list and encodes the result; the call adds
+    // the entry point and the captured values to the job. Whether the
+    // stage is free of effects, so that a lost partition may run again,
+    // is written in after the effects pass.
+    internal fun distributedStage(recv0: Int, f: Int, method: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let written = extraArg
+        let reported = ck.errors.count + program.problems.count
+        let call = finishCall(f, recv0, args, start, end, expect)
+        if ck.errors.count + program.problems.count > reported {
+            return errorExpr(start, end)
+        }
+        if body.exprs[call].kind != E_CALL {
+            return call
+        }
+        var block = self.argFor(call, 0)
+        if block < 0 {
+            return call
+        }
+        let given = block
+        while body.exprs[block].kind == E_LIFT or body.exprs[block].kind == E_UPCAST {
+            block = body.exprs[block].a
+        }
+        let bx = body.exprs[block]
+        if written < 0 or bx.kind != E_LAMBDA {
+            error(nameAt, "the work of a distributed `$method` is written at the call")
+            return errorExpr(start, end)
+        }
+        let recvArgs = types.argsOf(ty(recv0))
+        if recvArgs.count == 0 {
+            return errorExpr(start, end)
+        }
+        let elemHere = recvArgs[0]
+        let bt = ty(block)
+        if not isFn(bt) {
+            return errorExpr(start, end)
+        }
+        let blockRet = types.resultOf(bt) ?? ERROR
+        if blockRet.kind == TypeKind.Error or elemHere.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let encode = self.clusterFunc("encodeArg")
+        let stage = self.clusterFunc("stageRemote")
+        let group = self.clusterFunc("groupRemote")
+        let reduce = self.clusterFunc("reduceRemote")
+        let sort = self.clusterFunc("sortRemote")
+        let keyed = self.clusterFunc("keyRemote")
+        if encode < 0 or stage < 0 or group < 0 or reduce < 0 or sort < 0 or keyed < 0 {
+            return errorExpr(start, end)
+        }
+        let bind = ck.cx.packageBind(file, "std.cluster")
+        if bind == "" {
+            error(start, "a distributed stage needs the `cluster` package itself")
+            return errorExpr(start, end)
+        }
+        let textAt = tree.starts[written]
+        var sent = self.taskCaptures(textAt, bx.places)
+        var ok = not taskFailed
+        var decls = taskDecls(sent, bind)
+        // What crosses machines: the elements, and what the block gives.
+        var out = elemHere
+        if method == "map" or method == "groupBy" or method == "keyBy" {
+            out = blockRet
+        } else if method == "flatMap" {
+            let ra = types.argsOf(blockRet)
+            if ra.count == 0 {
+                return errorExpr(start, end)
+            }
+            out = ra[0]
+        }
+        for t in [elemHere, out] {
+            if not ck.cx.transferable(t) {
+                error(textAt, "a distributed collection cannot send `${show(t)}` values: they cannot cross machines")
+                ok = false
+                break
+            }
+        }
+        if not ok {
+            return errorExpr(start, end)
+        }
+        let key = "t${ck.remoteTasks}"
+        // A `map`, `filter` or `flatMap` on another one runs with it in
+        // one pass over the partition: one entry point for both, taking
+        // the captured values of each, so the partition is not encoded and
+        // decoded between them.
+        var recv = recv0
+        var elem = elemHere
+        var chain = ""
+        var ops: List<String> = []
+        let fusing = method == "map" or method == "filter" or method == "flatMap"
+        if fusing {
+            var inner = recv0
+            while body.exprs[inner].kind == E_LIFT or body.exprs[inner].kind == E_UPCAST {
+                inner = body.exprs[inner].a
+            }
+            let fu = fusable[inner]
+            if fu != null {
+                var clash = false
+                for c in sent {
+                    for d in fu.sent {
+                        if d != c and body.locals[d].name == body.locals[c].name {
+                            clash = true
+                        }
+                    }
+                }
+                if not clash {
+                    var all: List<Int> = []
+                    for d in fu.sent {
+                        all.add(d)
+                    }
+                    for c in sent {
+                        if not all.contains(c) {
+                            all.add(c)
+                        }
+                    }
+                    decls = taskDecls(all, bind)
+                    sent = all
+                    recv = fu.recv
+                    elem = fu.elem
+                    for op in fu.ops {
+                        ops.add(op)
+                        chain = chain + op
+                    }
+                }
+            }
+        }
+        let n = sent.count
+        let text = tree.textOf(written)
+        let step = match method {
+            "map" -> ".map($text)"
+            "filter" -> ".filter($text)"
+            "flatMap" -> ".flatMap($text)"
+            else -> ""
+        }
+        if fusing {
+            ops.add(step)
+        }
+        let t = self.shownQualified(elem, bind, true)
+        let op = match method {
+            "map" -> "__part$chain$step"
+            "filter" -> "__part$chain$step"
+            "flatMap" -> "__part$chain$step"
+            "groupBy" -> "$bind.bucketGroups(__part, $text, __count)"
+            "keyBy" -> "$bind.keyPart(__part, $text)"
+            else -> "$bind.oneOrNone(__part.reduce($text))"
+        }
+        // `groupBy` buckets: it takes the number of buckets after the
+        // partition.
+        let takes = if method == "groupBy" then n + 2 else n + 1
+        let count = if method == "groupBy" then "    let __count = $bind.decodeArg<Int>(__args[${n + 1}])?\n" else ""
+        let kShown = self.shownQualified(blockRet, bind, false)
+        // `sortBy` has one entry point for each of its works, told apart
+        // by a mode after the captured values (`sortStep`).
+        let source = if method == "sortBy" then "fun __remoteTask_$key(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count <= $n {\n        return Err(\"incompatible: the sort takes a mode\")\n    }\n$decls    return $bind.sortStep<$t, $kShown>(__args.drop($n), $text)\n}\n" else "fun __remoteTask_$key(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count != $takes {\n        return Err(\"incompatible: the stage takes $takes values\")\n    }\n$decls    let __part = $bind.decodeArg<List<$t>>(__args[$n])?\n$count    let __out = $op\n    return Ok($bind.encodeArg(__out))\n}\n"
+        if not self.taskEntry(key, source, start) {
+            return errorExpr(start, end)
+        }
+        let entry = lastEntry
+        // `groupBy` has a second entry point that merges the buckets of one
+        // partition.
+        var merge = -1
+        if method == "groupBy" {
+            let mergeKey = "t${ck.remoteTasks}"
+            let mergeSource = "fun __remoteTask_$mergeKey(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count != 1 {\n        return Err(\"incompatible: the merge takes 1 value\")\n    }\n    let __parts = $bind.decodeArg<List<Bytes>>(__args[0])?\n    let __out = $bind.mergeGroups<$kShown, $t>(__parts)?\n    return Ok($bind.encodeArg(__out))\n}\n"
+            if not self.taskEntry(mergeKey, mergeSource, start) {
+                return errorExpr(start, end)
+            }
+            let m = alloc(E_LIT, STR, start, end)
+            m.lit = strLit(mergeKey)
+            merge = body.exprs.count - 1
+        }
+        let sentAll = sent
+        let list = self.encodedCaptures(encode, sent, start, end)
+        if list < 0 {
+            return errorExpr(start, end)
+        }
+        let keyLit = alloc(E_LIT, STR, start, end)
+        keyLit.lit = strLit(key)
+        let keyId = body.exprs.count - 1
+        let pure = alloc(E_LIT, BOOL, start, end)
+        pure.lit = Lit(L_BOOL, 0, "")
+        let pureId = body.exprs.count - 1
+        let ct = ty(call)
+        var items = [recv, keyId, list, pureId]
+        var func = stage
+        var targs = [elem, out]
+        if method == "groupBy" {
+            if merge >= 0 {
+                items.add(merge)
+            }
+            func = group
+        } else if method == "keyBy" {
+            func = keyed
+            targs = [elem, blockRet]
+        } else if method == "sortBy" {
+            func = sort
+            targs = [elem]
+        } else if method == "reduce" {
+            items.add(given)
+            func = reduce
+            targs = [elem]
+        }
+        let made = self.clusterCallOf(func, targs, items, ct, start, end)
+        if made < 0 {
+            return errorExpr(start, end)
+        }
+        // Written in once the effects pass knows whether the stage parks
+        // outside `@Idempotent` code.
+        ck.distributedStages.add(DistributedStage(self.func, pureId, entry))
+        if fusing {
+            fusable[made] = Fusable(recv, elem, ops, sentAll)
+        }
+        return made
+    }
+}

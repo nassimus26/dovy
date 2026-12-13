@@ -87,6 +87,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // written, by the function that computes it; where each constant's
     // value is, by its function.
     internal var argExprs: Map<Int, Spot> = [:]
+    // The file each function generated for an annotation is written for.
+    internal var generatedFile: Map<Int, Int> = [:]
     // Where each annotation use is written, by its place in
     // `program.annotations`.
     internal var useSpots: List<Spot> = []
@@ -924,6 +926,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             var fallback = -1
             if not isInout and not isLazy and not variadic and initializer(tree, p) >= 0 {
                 fallback = addFunc(FuncDef("$name.$pname\$default", FuncKind.Free, [], ty, scope))
+                argExprs[fallback] = Spot(file, tree, initializer(tree, p))
             }
             params.add(Param(pname, ty, fallback, isInout, isLazy, variadic))
         }
@@ -1252,6 +1255,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     if func >= 0 {
                         self.note(file, tree, m, ON_FUNC, func, 0, "Function")
                         program.funcs[func].recv = written.recv
+                        program.primitiveImpls.add(PrimitiveImpl(written.recv, tr, func, written.own))
                     }
                     break
                 }
@@ -1707,6 +1711,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 var fallback = -1
                 if initializer(tree, f) >= 0 {
                     fallback = addFunc(FuncDef("${def.name}.$name\$default", FuncKind.Free, [], ty, scope))
+                    argExprs[fallback] = Spot(file, tree, initializer(tree, f))
                 }
                 params.add(Param(name, ty, fallback, false, false, false))
                 // Named like an inherited field: passed on to the

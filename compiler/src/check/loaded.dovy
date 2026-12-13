@@ -1,0 +1,225 @@
+// Loading is in the type (chapter 24.6): which relations of a row are
+// loaded is a compile-time fact on the value. A repository method with
+// `@Load("orders.lines")` gives rows whose `orders` are loaded, and their
+// orders' `lines`; `repo.load(x, "orders")` gives `x`'s facts and
+// `orders`; a parameter marked `@Loaded("orders")` has them. The facts
+// flow through `let`, `?` and `for` over the rows. Reading a loaded
+// relation gives the rows themselves, and reading the rows of one that is
+// not loaded is an error (check/loaded.rs of the compiler written in
+// Rust).
+
+import syntax.{Tree, Kind}
+import types.{Type}
+import hir.{FuncKind, SOURCE_FUN}
+
+// Whether `paths` load the relation `field`.
+fun covers(paths: List<String>, field: String): Bool {
+    for p in paths {
+        if p == field or p.startsWith("$field.") {
+            return true
+        }
+    }
+    return false
+}
+
+// The paths loaded on the rows of `field`, from those of its owner.
+fun below(paths: List<String>, field: String): List<String> {
+    var out: List<String> = []
+    let prefix = "$field."
+    for p in paths {
+        if p.startsWith(prefix) {
+            out.add(p.drop(prefix.byteCount))
+        }
+    }
+    return out
+}
+
+// The annotation `name` written on the declaration `node`, or -1.
+fun annotationNamed(tree: Tree, node: Int, name: String): Int {
+    for a in tree.nodes(node) {
+        if tree.kinds[a] == Kind.ANNOTATION {
+            let p = tree.child(a, Kind.PATH)
+            if p >= 0 and tree.textOf(p) == name {
+                return a
+            }
+        }
+    }
+    return -1
+}
+
+// Every string given to the annotation `a`, in order.
+fun annotationStrings(tree: Tree, a: Int): List<String> {
+    var out: List<String> = []
+    var i = a + 1
+    while i < tree.afters[a] {
+        if not tree.isToken(i) and tree.kinds[i] == Kind.STRING_LIT {
+            var t = tree.textOf(i)
+            while t.startsWith("\"") {
+                t = t.drop(1)
+            }
+            while t.endsWith("\"") {
+                t = t.take(t.byteCount - 1)
+            }
+            out.add(t)
+        }
+        i += 1
+    }
+    return out
+}
+
+extend BodyCk {
+    // The paths loaded on the value of `e`, when the compiler follows it.
+    internal fun loadedOf(e: Int): List<String>? {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            var i = loadedLocals.count - 1
+            while i >= 0 {
+                if loadedLocals[i] == x.a {
+                    return loadedPaths[i]
+                }
+                i -= 1
+            }
+            return null
+        }
+        if x.kind == E_TRY {
+            return self.loadedOf(x.a)
+        }
+        return exprLoaded[e]
+    }
+
+    internal fun noteLoaded(local: Int, paths: List<String>) {
+        loadedLocals.add(local)
+        loadedPaths.add(paths)
+    }
+
+    // Whether `t` is the `sql` package's `Rel<T>`.
+    internal fun isRelation(t: Type): Bool {
+        let adt = types.adtOf(t)
+        if adt < 0 or program.adts[adt].name != "Rel" {
+            return false
+        }
+        return ck.cx.pkgName(ck.cx.adtPkg(adt)) == "std.sql"
+    }
+
+    // `base.name` read as `field`: when it is a relation loaded on `base`,
+    // its rows, which carry the paths loaded below it.
+    internal fun relationRead(base: Int, field: Int, name: String, start: Int, end: Int): Int {
+        if not self.isRelation(ty(field)) {
+            return field
+        }
+        let paths = self.loadedOf(base) ?? return field
+        if not covers(paths, name) {
+            return field
+        }
+        let rows = memberOf(field, "value", start, start, end)
+        exprLoaded[rows] = below(paths, name)
+        unwrapped[rows] = name
+        return rows
+    }
+
+    // `x.rel.value` where the compiler knows `rel` is not loaded on `x`,
+    // or knows it is, so that `x.rel` already is the rows: reported.
+    internal fun unloadedRelation(base: Int): Bool {
+        let name = unwrapped[base]
+        if name != null {
+            error(body.exprs[base].start, "`$name` is loaded here, so this already is its rows")
+            return true
+        }
+        let x = body.exprs[base]
+        if x.kind != E_FIELD or not self.isRelation(ty(base)) {
+            return false
+        }
+        let paths = self.loadedOf(x.a) ?? return false
+        let adt = types.adtOf(ty(x.a))
+        if adt < 0 {
+            return false
+        }
+        let field = program.adts[adt].fields[x.b].name
+        if covers(paths, field) {
+            return false
+        }
+        error(x.start, "`$field` is not loaded here")
+        return true
+    }
+
+    // What a call of a `@Repository` trait's method loads on its result:
+    // the paths of its `@Load`, or for `load(x, path)`, those of `x` and
+    // `path`; null for any other call.
+    internal fun repositoryLoads(f: Int, items: List<Int>, places: List<Int>): List<String>? {
+        let def = program.funcs[f]
+        if def.kind != FuncKind.Member or def.owner < 0 or not ck.cx.traitAnnotated(def.owner, "Repository") {
+            return null
+        }
+        let pieces = def.name.split(".")
+        if pieces[pieces.count - 1] == "load" {
+            var x = -1
+            var p = -1
+            var i = 0
+            while i < places.count {
+                if places[i] == 0 {
+                    x = items[i]
+                } else if places[i] == 1 {
+                    p = items[i]
+                }
+                i += 1
+            }
+            var paths: List<String> = []
+            if x >= 0 {
+                for s in self.loadedOf(x) ?? [] {
+                    paths.add(s)
+                }
+            }
+            if p >= 0 and body.exprs[p].kind == E_LIT and body.exprs[p].lit.kind == L_STR {
+                paths.add(body.exprs[p].lit.text)
+                return paths
+            }
+            return null
+        }
+        let src = ck.cx.source(f)
+        if src.kind != SOURCE_FUN {
+            return []
+        }
+        let a = annotationNamed(src.tree, src.node, "Load")
+        return if a >= 0 then annotationStrings(src.tree, a) else []
+    }
+
+    // The parameters marked `@Loaded("orders")` start with those paths.
+    internal fun loadedParams(decl: Int) {
+        let list = tree.child(decl, Kind.PARAM_LIST)
+        if list < 0 {
+            return
+        }
+        for p in tree.nodes(list) {
+            if tree.kinds[p] != Kind.PARAM {
+                continue
+            }
+            let a = annotationNamed(tree, p, "Loaded")
+            if a < 0 {
+                continue
+            }
+            let n = tree.child(p, Kind.NAME)
+            if n < 0 {
+                continue
+            }
+            let name = tree.textOf(n)
+            for l in body.params {
+                if body.locals[l].name == name {
+                    self.noteLoaded(l, annotationStrings(tree, a))
+                    break
+                }
+            }
+        }
+    }
+
+    // The variable a `for` loop binds, with the paths loaded on the rows
+    // it goes over.
+    internal fun loopVar(name: String, t: Type): Int {
+        let l = addLocal(name, t, false, false)
+        let paths = forLoaded
+        forLoaded = null
+        if paths != null {
+            self.noteLoaded(l, paths)
+        }
+        return l
+    }
+}

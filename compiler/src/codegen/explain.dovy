@@ -1,0 +1,491 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `--explain` (chapter 27.3), as crates/dovy_codegen_llvm/src/explain.rs
+// writes it: what the release build did to the program, by source line.
+// LLVM writes an optimization record (YAML) as it optimizes: each remark
+// names its pass, where in the source it applies, and a message made of
+// arguments, some of them functions. The record is read, what a reader
+// can act on is kept (calls inlined or not, loops vectorized or unrolled
+// or not, and why), functions are named as the source names them, and
+// the report is grouped by file and line. Also the lint `perf-hot-loop`
+// (chapter 27.4), from what `residue.dovy` finds left in loops.
+
+import mir.{Program, textOf}
+
+// One remark of the record; its message's parts in order, (key, value).
+class Remark {
+    pub var kind = ""
+    pub var pass = ""
+    pub var name = ""
+    pub var file = ""
+    pub var line = 0
+    pub var function = ""
+    pub var args: List<(String, String)> = []
+}
+
+fun reported(pass: String): Bool =
+    pass == "inline" or pass == "loop-vectorize" or pass == "slp-vectorizer" or pass == "loop-unroll"
+
+fun unquote(value: String): String {
+    let v = value.trim()
+    if v.byteCount >= 2 and v.startsWith("'") and v.endsWith("'") {
+        return v.__slice(1, v.byteCount - 1).replace("''", "'")
+    }
+    if v.byteCount >= 2 and v.startsWith("\"") and v.endsWith("\"") {
+        return v.__slice(1, v.byteCount - 1).replace("\\\"", "\"")
+    }
+    return v
+}
+
+// `{ File: 'x', Line: 3, Column: 7 }`: the file and line.
+fun debugLoc(value: String): (String, Int)? {
+    let v = value.trim()
+    if not v.startsWith("{") or not v.endsWith("}") or v.byteCount < 2 {
+        return null
+    }
+    let inner = v.__slice(1, v.byteCount - 1).trimStart()
+    // The file is quoted and may hold commas: take it first.
+    if not inner.startsWith("File:") {
+        return null
+    }
+    let rest = inner.__slice(5, inner.byteCount).trimStart()
+    if rest.byteCount == 0 {
+        return null
+    }
+    let q = rest.__slice(0, 1)
+    let end = rest.__find(q, 1)
+    if end < 0 {
+        return null
+    }
+    let file = rest.__slice(1, end)
+    var line: Int? = null
+    for part in rest.__slice(end + 1, rest.byteCount).split(",") {
+        let p = part.trim()
+        if p.startsWith("Line:") {
+            line = parseNumber(p.__slice(5, p.byteCount).trim(), false)
+        }
+    }
+    let l = line
+    if l == null {
+        return null
+    }
+    return (file, l)
+}
+
+// Whether `text` leaves a flow mapping or a quoted scalar open.
+fun leftOpen(text: String): Bool {
+    var braces = 0
+    var single = false
+    var double = false
+    var prev = 32
+    var i = 0
+    while i < text.byteCount {
+        let c = text.__byte(i)
+        if c == 39 and not double {
+            single = not single
+        } else if c == 34 and not single and prev != 92 {
+            double = not double
+        } else if c == 123 and not single and not double {
+            braces += 1
+        } else if c == 125 and not single and not double {
+            braces -= 1
+        }
+        prev = c
+        i += 1
+    }
+    return braces > 0 or single or double
+}
+
+// The record's lines with LLVM's folding undone: the writer wraps long
+// values (a `DebugLoc` with a long path, a long message) onto indented
+// lines, which belong to the line before.
+fun unfold(record: String): List<String> {
+    var out: List<String> = []
+    for line in record.lines() {
+        let trimmed = line.trimStart()
+        var continues = false
+        if out.count > 0 {
+            let indented = line.byteCount > trimmed.byteCount
+            var newItem = trimmed.startsWith("- ")
+            if not newItem {
+                let colon = trimmed.__find(":", 0)
+                if colon > 0 {
+                    var all = true
+                    var i = 0
+                    while i < colon {
+                        if not alnum(trimmed.__byte(i)) {
+                            all = false
+                        }
+                        i += 1
+                    }
+                    newItem = all
+                }
+            }
+            continues = leftOpen(out[out.count - 1]) or (indented and not newItem)
+        }
+        if continues {
+            out[out.count - 1] = out[out.count - 1] + " " + trimmed.trimEnd()
+        } else {
+            out.add(line.trimEnd())
+        }
+    }
+    return out
+}
+
+fun parseRecord(record: String): List<Remark> {
+    var out: List<Remark> = []
+    var cur: Remark? = null
+    var inArgs = false
+    for line in unfold(record) {
+        if line.startsWith("--- !") {
+            let done = cur
+            if done != null {
+                out.add(done)
+            }
+            var r = Remark()
+            r.kind = line.__slice(5, line.byteCount).trim()
+            cur = r
+            inArgs = false
+            continue
+        }
+        let r = cur
+        if r == null {
+            continue
+        }
+        if line == "..." {
+            out.add(r)
+            cur = null
+            continue
+        }
+        if inArgs {
+            // `  - Key: value`; nested lines (a DebugLoc of an argument)
+            // are indented further.
+            if line.startsWith("  - ") {
+                let kv = splitOnce(line.__slice(4, line.byteCount), ":")
+                if kv != null {
+                    r.args.add((kv.0.trim(), unquote(kv.1)))
+                }
+                continue
+            }
+            if line.startsWith("    ") {
+                continue
+            }
+            inArgs = false
+        }
+        let kv = splitOnce(line, ":")
+        if kv == null {
+            continue
+        }
+        let key = kv.0
+        if key == "Pass" {
+            r.pass = unquote(kv.1)
+        } else if key == "Name" {
+            r.name = unquote(kv.1)
+        } else if key == "Function" {
+            r.function = unquote(kv.1)
+        } else if key == "DebugLoc" {
+            let loc = debugLoc(kv.1)
+            if loc != null {
+                r.file = loc.0
+                r.line = loc.1
+            }
+        } else if key == "Args" {
+            inArgs = true
+        }
+    }
+    let last = cur
+    if last != null {
+        out.add(last)
+    }
+    return out
+}
+
+// The messages of one source line, and the function they are in.
+class LineNotes(pub file: String, pub line: Int, pub function: String) {
+    pub var messages: List<String> = []
+
+    pub fun add(message: String): Bool {
+        if messages.contains(message) {
+            return false
+        }
+        messages.add(message)
+        return true
+    }
+}
+
+// The functions of the program by symbol, as the source names them.
+class Names(pub bySymbol: Map<String, String>) {
+    pub fun has(symbol: String): Bool = bySymbol[symbol] != null
+
+    // A symbol's name; a clone LLVM made, `f.constprop.0`, is `f`.
+    pub fun of(symbol: String): String {
+        var s = symbol
+        if s.startsWith("_") and has(s.__slice(1, s.byteCount)) {
+            s = s.__slice(1, s.byteCount)
+        }
+        let n = bySymbol[s]
+        if n != null {
+            return n
+        }
+        return bySymbol[s.split(".")[0]] ?? s
+    }
+
+    // Whether a remark's function is one of the program's.
+    pub fun ours(function: String): Bool = has(trimStartMatches(function, "_")) or has(function)
+}
+
+// A message of `args`, functions named as the source names them.
+fun message(args: List<(String, String)>, names: Names): String {
+    var m = StringBuilder()
+    for (k, v) in args {
+        if k == "Callee" or k == "Caller" {
+            m.append("`${names.of(v)}`")
+        } else {
+            m.append(v)
+        }
+    }
+    return m.build()
+}
+
+fun plural(n: Int, one: String, many: String): String = if n == 1 then "$n $one" else "$n $many"
+
+// The report for `record`, an LLVM optimization record of `program`.
+internal fun explainReport(program: Program, record: String, residues: List<Residue>, module: String): String {
+    var bySymbol: Map<String, String> = [:]
+    for f in program.functions {
+        bySymbol[textOf(f.symbol)] = textOf(f.name)
+    }
+    let names = Names(bySymbol)
+    var display: Map<String, String> = [:]
+    var displays: List<String> = []
+    for f in program.files {
+        display[textOf(f.path)] = textOf(f.display)
+        displays.add(textOf(f.display))
+    }
+    // By file and line: the function, then each message once.
+    var byLine: Map<String, LineNotes> = [:]
+    var lineKeys: List<String> = []
+    var inlined = 0
+    var vectorized = 0
+    // Loops LLVM vectorized and gave no source line, by function: a loop
+    // the compiler wrote itself, such as a checked sum's, has none. They
+    // count as the others do.
+    var unplaced: Map<String, List<String>> = [:]
+    var unplacedKeys: List<String> = []
+    for r in parseRecord(record) {
+        let known = display[r.file] != null or displays.contains(r.file)
+        if r.kind == "Passed" and (r.pass == "loop-vectorize" or r.pass == "slp-vectorizer") and (r.line == 0 or not known) {
+            // `main` inlined into the generated `dovy_entry` takes its
+            // loops there.
+            let entry = r.function == "dovy_entry"
+            if entry or names.ours(r.function) {
+                vectorized += 1
+                let m = "vectorized: " + message(r.args, names)
+                let function = if entry then "main" else names.of(r.function)
+                if unplaced[function] == null {
+                    unplacedKeys.add(function)
+                }
+                var l = unplaced[function] ?? []
+                if not l.contains(m) {
+                    l.add(m)
+                }
+                unplaced[function] = l
+            }
+            continue
+        }
+        // Analysis remarks are the vectorizer's reasons; the others' are noise.
+        if (r.kind == "Analysis" and r.pass != "loop-vectorize") or not reported(r.pass) or r.line == 0 {
+            continue
+        }
+        var file = display[r.file]
+        if file == null and displays.contains(r.file) {
+            file = r.file
+        }
+        let f = file
+        if f == null or f == "<prelude>" {
+            continue
+        }
+        // The runtime's and C's functions have no body to inline: saying
+        // so on every call is noise.
+        if r.name == "NoDefinition" {
+            continue
+        }
+        // `dovy_entry` is generated: what LLVM did to it is not the program's.
+        if not names.ours(r.function) {
+            continue
+        }
+        var m = ""
+        if r.pass == "inline" {
+            var callee: String? = null
+            var caller: String? = null
+            var cost: String? = null
+            var limit: String? = null
+            var text = StringBuilder()
+            for (k, v) in r.args {
+                if k == "Callee" and callee == null {
+                    callee = v
+                } else if k == "Caller" and caller == null {
+                    caller = v
+                } else if k == "Cost" and cost == null {
+                    cost = v
+                } else if k == "Threshold" and limit == null {
+                    limit = v
+                }
+                if k == "String" {
+                    text.append(v)
+                }
+            }
+            let ce = callee
+            let cr = caller
+            if ce == null or cr == null {
+                continue
+            }
+            // The backend's own fast paths (`dovy.rc.retain` and the like)
+            // are always inlined, and are not the program's calls.
+            if ce.startsWith("dovy.") {
+                continue
+            }
+            if r.kind == "Passed" {
+                inlined += 1
+                m = "inlined `${names.of(ce)}` into `${names.of(cr)}`"
+            } else {
+                // The reason is the text after "because", up to the cost.
+                var reason = ""
+                let because = splitOnce(text.build(), "because ")
+                if because != null {
+                    let upTo = splitOnce(because.1, "(cost=")
+                    let r0 = if upTo != null then upTo.0 else because.1
+                    reason = trimEndMatches(trimStartMatches(r0.trim(), "'"), "'").trim()
+                }
+                m = "did not inline `${names.of(ce)}` into `${names.of(cr)}`"
+                if reason != "" {
+                    m = "$m: $reason"
+                }
+                let c = cost
+                let t = limit
+                if c != null and t != null {
+                    m = "$m (cost $c, limit $t)"
+                }
+            }
+        } else {
+            let text = message(r.args, names)
+            if r.kind == "Passed" and (r.pass == "loop-vectorize" or r.pass == "slp-vectorizer") {
+                vectorized += 1
+                m = "vectorized: $text"
+            } else if r.kind == "Passed" {
+                m = text
+            } else {
+                m = "missed: $text"
+            }
+        }
+        let key = "${r.line} $f"
+        var notes = byLine[key]
+        if notes == null {
+            lineKeys.add(key)
+            let n = LineNotes(f, r.line, names.of(r.function))
+            byLine[key] = n
+            notes = n
+        }
+        let _ = (notes ?? LineNotes(f, r.line, "")).add(m)
+    }
+    // What is left in loops (chapter 27.4), each once per line.
+    var left = [0, 0, 0]
+    for r in residues {
+        let f = display[r.file]
+        if f == null {
+            continue
+        }
+        var m = "left in a loop: ${r.what}"
+        let via = r.via
+        if via != null {
+            m = "$m (in `$via`)"
+        }
+        let key = "${r.line} $f"
+        var notes = byLine[key]
+        if notes == null {
+            lineKeys.add(key)
+            let n = LineNotes(f, r.line, names.of(r.function))
+            byLine[key] = n
+            notes = n
+        }
+        if (notes ?? LineNotes(f, r.line, "")).add(m) {
+            let k = kindIndex(r.kind)
+            left[k] = left[k] + 1
+        }
+    }
+    var out = StringBuilder()
+    out.append("What the optimizer did to `$module`, by source line (chapter 27.3).\n")
+    out.append("${plural(inlined, "call", "calls")} inlined, ${plural(vectorized, "loop or block", "loops or blocks")} vectorized.\n")
+    out.append("Left in loops: ${plural(left[0], "check", "checks")}, ${plural(left[1], "reference-count operation", "reference-count operations")}, ${plural(left[2], "allocation", "allocations")}.\n\n")
+    var notes: List<LineNotes> = []
+    for key in lineKeys {
+        let n = byLine[key]
+        if n != null {
+            notes.add(n)
+        }
+    }
+    let sortedNotes = notes.sortedWith { a, b -> if a.file != b.file then a.file.compare(b.file) else a.line - b.line }
+    for n in sortedNotes {
+        out.append("${n.file}:${n.line}  in ${n.function}\n")
+        for m in n.messages {
+            out.append("    $m\n")
+        }
+    }
+    for function in unplacedKeys.sorted() {
+        out.append("(no source line)  in $function\n")
+        for m in unplaced[function] ?? [] {
+            out.append("    $m\n")
+        }
+    }
+    return out.build()
+}
+
+// The lint `perf-hot-loop` (chapter 27.4): each check, count and
+// allocation left in a loop of a `@Hot` function, or of a loop the
+// profile says is hot, is a warning, once per line and kind; the
+// warnings' text, each followed by an empty line.
+internal fun hotLoopWarnings(program: Program, residues: List<Residue>): List<String> {
+    var hotName: Map<String, String> = [:]
+    for f in program.functions {
+        let symbol = textOf(f.symbol)
+        // The last function of a symbol is the one Rust's map keeps.
+        if f.hot {
+            hotName[symbol] = textOf(f.name)
+        } else {
+            hotName.remove(symbol)
+        }
+    }
+    var display: Map<String, String> = [:]
+    for f in program.files {
+        display[textOf(f.path)] = textOf(f.display)
+    }
+    var seen: Set<String> = []
+    var out: List<String> = []
+    for r in residues {
+        var why: String? = null
+        for s in r.chain {
+            let name = hotName[s]
+            if why == null and name != null {
+                why = "`$name` is `@Hot`"
+            }
+        }
+        if why == null and r.hotInProfile {
+            why = "the profile says this loop is hot"
+        }
+        let w = why
+        if w == null {
+            continue
+        }
+        let file = display[r.file] ?? r.file
+        let key = "$file\n${r.line}\n${r.what}"
+        if seen.contains(key) {
+            continue
+        }
+        seen.add(key)
+        let via = r.via
+        let inVia = if via != null then " (in `$via`)" else ""
+        out.add("warning: ${r.what}$inVia left in a loop, and $w [perf-hot-loop]\n  --> $file:${r.line}\n   = help: `--explain` lists what the optimizer left in every loop\n")
+    }
+    return out
+}
