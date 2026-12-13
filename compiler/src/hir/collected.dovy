@@ -7,7 +7,7 @@
 // types a body writes. The first pass keeps these to itself; this file
 // gives them out without changing it.
 
-import syntax.{Tree, Kind}
+import syntax.{Tree, Kind, parse}
 import types.{Type, TypeKind, TraitRef, Bind, sizeType, paramType, ERROR}
 
 // What a function's body is, as `Source` of the compiler written in Rust
@@ -827,6 +827,43 @@ pub class Collected(c: Collector) {
             p += 1
         }
         return null
+    }
+
+    // The name under which `file` imports `package` (or `std.package`),
+    // or "" when it does not import it.
+    pub fun packageBind(file: Int, package: String): String = c.packageBind(file, package)
+
+    // Declares the free function written in `text`, named `name`, as code
+    // the compiler wrote for `file` at `at`, such as the entry point of a
+    // remote task (29.4); -1 when its signature does not resolve.
+    pub fun declareGenerated(file: Int, text: String, name: String, at: Int): Int {
+        let written = parse(text)
+        var node = -1
+        for d in written.nodes(0) {
+            if written.kinds[d] == Kind.FUN_DECL {
+                node = d
+                break
+            }
+        }
+        if node < 0 {
+            return -1
+        }
+        c.program.generated.add(written)
+        let outer = c.scope
+        c.scope = []
+        let f = c.funSignature(file, written, node, name, FuncKind.Free, -1)
+        c.scope = outer
+        if f < 0 {
+            return -1
+        }
+        c.funcSpots.remove(f)
+        source(0)
+        while sources.count < f {
+            sources.add(FuncSource(SOURCE_NONE, -1, c.files[0], -1))
+        }
+        sources.add(FuncSource(SOURCE_GENERATED, file, written, node))
+        wrapAts[f] = at
+        return f
     }
 
     // The package `file` imports under `name`, or -1.

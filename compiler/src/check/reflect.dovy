@@ -45,6 +45,15 @@ extend Checker {
     }
 
     // Declare a function the checker makes, such as an expansion.
+    // Makes room for the functions the first pass declared while the
+    // bodies are checked, such as the entry point of a remote task.
+    internal fun adopt() {
+        while checked.count < program.funcs.count {
+            checked.add(NOT_STARTED)
+            retState.add(RET_KNOWN)
+        }
+    }
+
     internal fun addFunc(def: FuncDef, src: FuncSource): Int {
         let id = program.funcs.count
         program.funcs.add(def)

@@ -82,6 +82,8 @@ pub class Checker(pub cx: Collected) {
     // Errors of the expansions a generated body asked for, which keep
     // their places when the body's own errors move to what asked for it.
     internal var held: List<BodyError> = []
+    // The entry points of remote tasks made so far, which number the next.
+    internal var remoteTasks = 0
     // Where the errors of the body being checked start in `errors`.
     internal var bodyStart = 0
     internal var nesting: Int = 0
@@ -731,6 +733,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The next lambda is the block of `seq { ... }`: its `it` is the
     // emitter that `yield` sends to.
     internal var seqBlock = false
+    // The `TaskScope` of `scope.spawn(on = ...)` while its task is made.
+    internal var placedScope = -1
+    // Whether the captures of the remote task being made were refused.
+    internal var taskFailed = false
     // The `...rest` bindings of the arm being checked (see Binds.rests).
     internal var armRests: List<Int> = []
     // The element indices down to the target of a destructuring assignment.
@@ -5133,12 +5139,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             for a in args {
                 let n = tree.child(a, Kind.NAME)
                 if n >= 0 and tree.textOf(n) == "on" {
-                    return notPorted("a remote task placed with `on`")
+                    return self.spawnPlaced(recv, nameAt, args, start, end, expect)
                 }
             }
         }
         if (name == "run" or name == "spawn" or name == "parMap" or name == "race") and self.isClusterAdt(rt, "Cluster") and rtHas {
-            return notPorted("a remote task")
+            let m = ck.cx.member(rtAdt, name)
+            if m != null and m.kind == MEMBER_METHOD {
+                return self.remoteTask(recv, m.id, nameAt, args, start, end, expect)
+            }
         }
         if (name == "map" or name == "filter" or name == "flatMap" or name == "groupBy" or name == "reduce" or name == "sortBy" or name == "keyBy") and self.isClusterAdt(rt, "Distributed") and rtHas {
             return notPorted("a stage of a distributed collection")
