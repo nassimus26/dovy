@@ -1,0 +1,23 @@
+[7, 12, 1, 3]
+[7, 112, 1, 3] after 1 call
+[a, bc]
+[3, 5]
+[5, 16]
+[[1, 2], [8, 4]]
+[Point(x=9, y=2), Point(x=100, y=9)] after 2 calls
+[Line(from=Point(x=-2, y=0), to=Point(x=1, y=8))]
+[3, 1] [Point(x=7, y=0), Point(x=1, y=0)]
+[1, 2, 1, 1]
+[20, 30]
+[20, 30, 40]
+[40, 50]
+[10, 20]
+[10, 20, 30]
+true
+[]
+[20, 30, 40]
+ world
+cd
+ef
+true
+true

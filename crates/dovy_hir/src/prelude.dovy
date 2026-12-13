@@ -403,6 +403,27 @@ pub value List<T>() : MutableIndexed<T>, Buildable<T> {
     /// Whether `predicate` accepts no element.
     pub fun none(predicate: (T) -> Bool): Bool = not any(predicate)
 
+    /// The elements `from..<until`, to the end without `until`, as a
+    /// list of their own: `xs[from..<until]` (7.10). Fails unless
+    /// `0 <= from <= until <= count`.
+    pub fun slice(from: Int, until: Int? = null): List<T> {
+        let end = until ?? count
+        if from < 0 or from > end or end > count {
+            fail("slice $from..<$end of a list of $count")
+        }
+        if from == 0 and end == count {
+            return self
+        }
+        var out: List<T> = []
+        out.reserve(end - from)
+        var i = from
+        while i < end {
+            out.add(get(i))
+            i += 1
+        }
+        return out
+    }
+
     /// The first `n` elements, or all of them when there are fewer.
     pub fun take(n: Int): List<T> {
         var out: List<T> = []
@@ -5338,20 +5359,23 @@ pub value Bytes(internal data: List<u8>) : Add, Ord {
     /// Byte `index`; fails outside the bytes.
     pub fun get(index: Int): u8 = data[index]
 
-    /// Bytes `from..<until`; fails unless `0 <= from <= until <= count`.
-    pub fun slice(from: Int, until: Int): Bytes {
-        if from < 0 or from > until or until > data.count {
-            fail("slice $from..<$until of $count bytes")
+    /// Bytes `from..<until`, to the last without `until`:
+    /// `bytes[from..<until]` (7.10). Fails unless
+    /// `0 <= from <= until <= count`.
+    pub fun slice(from: Int, until: Int? = null): Bytes {
+        let end = until ?? data.count
+        if from < 0 or from > end or end > data.count {
+            fail("slice $from..<$end of $count bytes")
         }
-        if from == 0 and until == data.count {
+        if from == 0 and end == data.count {
             return self
         }
-        if from == until {
+        if from == end {
             return Bytes(List<u8>())
         }
         var out = List<u8>()
-        out.reserve(until - from)
-        out.__appendBytes(data, from, until)
+        out.reserve(end - from)
+        out.__appendBytes(data, from, end)
         return Bytes(out)
     }
 

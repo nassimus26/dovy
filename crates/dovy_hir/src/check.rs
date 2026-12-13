@@ -550,6 +550,13 @@ struct BodyCk<'a> {
     update_rhs: Option<(SyntaxNode, String)>,
     /// Inside that lambda: the text of `m[k]` and the parameter it reads.
     update_subst: Option<(String, LocalId)>,
+    /// A node checked ahead of its turn: where the checker reaches it, the
+    /// expression made for it is used, once. `xs[i] += v` passes its sum
+    /// to `set` so.
+    given: Option<(TextRange, ExprId)>,
+    /// Index expressions computed once into temporaries, for an element
+    /// read and then written: each read of the node is a read of its local.
+    given_locals: Vec<(TextRange, LocalId)>,
     /// Statements a statement adds after itself: the bindings of a
     /// destructuring `let` and the assignments of `(a, b) = ...`.
     pending: Vec<Stmt>,
@@ -657,6 +664,8 @@ impl<'a> BodyCk<'a> {
             seq_block: false,
             update_rhs: None,
             update_subst: None,
+            given: None,
+            given_locals: Vec::new(),
             pending: Vec::new(),
             for_pat: None,
             for_name: None,
@@ -2376,8 +2385,7 @@ impl<'a> BodyCk<'a> {
             // `a[i] = v` is `a.set(i, v)`.
             let rhs = rhs?;
             if op.kind() != EQ {
-                self.not_yet(op.text_range(), &format!("`{}` on an element", op.text()));
-                return None;
+                return self.index_compound(node, &lhs, &rhs, &op);
             }
             if token(&lhs, QUESTION_BRACK).is_some() {
                 self.not_yet(lhs.text_range(), "`?[`");
@@ -2401,28 +2409,169 @@ impl<'a> BodyCk<'a> {
             self.extra_arg = None;
             return Some(Stmt::Expr(call));
         }
+        // `ps[i].x = v` on an element that is a value: the element is
+        // taken out, changed and stored again. Its index is computed once.
+        let element = element_of(&lhs);
+        let start = self.cx.diags.len();
+        let mark = self.given_locals.len();
+        let mut stmts = match &element {
+            Some(e) => self.index_temps(e, rhs.as_ref().is_none_or(quiet)),
+            None => Vec::new(),
+        };
         let target = self.expr(&lhs, Expect::Infer);
+        let taken = match &element {
+            Some(e) if self.assignable(target).is_err() => self.take_element(target, e),
+            _ => None,
+        };
+        let stmt = self.assign_to(target, &op, rhs);
+        let Some((element, local, taking)) = taken else {
+            self.given_locals.truncate(mark);
+            if stmts.is_empty() {
+                return stmt;
+            }
+            stmts.extend(stmt);
+            return Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, node.text_range())));
+        };
+        stmts.push(taking);
+        stmts.extend(stmt);
+        let ty = self.body.locals[local.0 as usize].ty;
+        let changed = self.alloc(ExprKind::Local(local), ty, element.text_range());
+        let store = self.store_element(&element, changed, start);
+        self.given_locals.truncate(mark);
+        stmts.push(Stmt::Expr(store));
+        Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, node.text_range())))
+    }
+
+    /// For `xs[i].a.b` whose element `xs[i]` is a value read by `get`:
+    /// a `var` temporary that takes the element, on which the fields are
+    /// then changed, with the statement that fills it.
+    fn take_element(&mut self, target: ExprId, element: &SyntaxNode) -> Option<(SyntaxNode, LocalId, Stmt)> {
+        let (mut at, mut inner) = (target, None);
+        while let ExprKind::Field { base, .. } = *self.kind(at) {
+            inner = Some(at);
+            at = base;
+        }
+        let inner = inner?;
+        let ty = self.ty(at);
+        let (adt, _) = self.cx.hir.adt_of(ty)?;
+        if !matches!(self.kind(at), ExprKind::Call { .. })
+            || !matches!(self.cx.hir.adts[adt.0 as usize].kind, AdtKind::Value | AdtKind::Enum)
+        {
+            return None;
+        }
+        let base = element.children().next()?;
+        if !quiet(&base) {
+            self.not_yet(base.text_range(), "changing a field of an element of a computed collection");
+            return None;
+        }
+        let local = self.temp(ty);
+        self.body.locals[local.0 as usize].mutable = true;
+        let read = self.alloc(ExprKind::Local(local), ty, self.range(at));
+        if let ExprKind::Field { base, .. } = &mut self.body.exprs[inner.0 as usize].kind {
+            *base = read;
+        }
+        Some((element.clone(), local, Stmt::Let { local, init: Some(at) }))
+    }
+
+    /// The index expressions of `element` (`xs[f()]`) that cannot be
+    /// computed twice, each computed into a temporary that the reads of
+    /// its node then give. `quiet`: what runs between the two uses of the
+    /// index calls nothing, so an index made of names still has its value.
+    fn index_temps(&mut self, element: &SyntaxNode, quiet: bool) -> Vec<Stmt> {
+        let mut stmts = Vec::new();
+        for arg in element.children().skip(1).filter_map(ast::Arg::cast) {
+            for n in arg.syntax().children() {
+                if n.kind() != LITERAL && !(quiet && replayable(&n)) {
+                    let e = self.expr(&n, Expect::Infer);
+                    let local = self.temp(self.ty(e));
+                    stmts.push(Stmt::Let { local, init: Some(e) });
+                    self.given_locals.push((n.text_range(), local));
+                }
+            }
+        }
+        stmts
+    }
+
+    /// `xs[i] = value` for the element `xs[i]`, with `value` already
+    /// checked.
+    fn store_element(&mut self, element: &SyntaxNode, value: ExprId, start: usize) -> ExprId {
+        let range = element.text_range();
+        let before = self.cx.diags.len();
+        let mut kids = element.children();
+        let Some(base) = kids.next() else { return self.error_expr(range) };
+        let args: Vec<ast::Arg> = kids.filter_map(ast::Arg::cast).collect();
+        let recv = self.expr(&base, Expect::Infer);
+        // The value stands where `set` takes its last argument: `element`
+        // names it, and is never checked itself.
+        self.given = Some((range, value));
+        self.extra_arg = Some(element.clone());
+        let call = self.index_call(recv, "set", &args, range, Expect::Discard);
+        self.extra_arg = None;
+        self.given = None;
+        // The collection and its index are checked here a second time:
+        // what was reported about them since `start` is not said twice.
+        let mut at = before;
+        while at < self.cx.diags.len() {
+            let (again, first) = (&self.cx.diags[at], &self.cx.diags[start..before]);
+            if first.iter().any(|d| d.file == again.file && d.range == again.range && d.message == again.message) {
+                self.cx.diags.remove(at);
+            } else {
+                at += 1;
+            }
+        }
+        call
+    }
+
+    /// `xs[i] op= v`: `xs[i] = xs[i] op v`, with an index that is more
+    /// than names, literals and operators computed once.
+    fn index_compound(
+        &mut self,
+        node: &SyntaxNode,
+        lhs: &SyntaxNode,
+        rhs: &SyntaxNode,
+        op: &SyntaxToken,
+    ) -> Option<Stmt> {
+        let Some(kind) = compound_op(op.kind()) else {
+            self.not_yet(op.text_range(), &format!("`{}`", op.text()));
+            return None;
+        };
+        if token(lhs, QUESTION_BRACK).is_some() {
+            self.not_yet(lhs.text_range(), "`?[`");
+            return None;
+        }
+        let base = lhs.children().next()?;
+        if !quiet(&base) {
+            self.not_yet(base.text_range(), &format!("`{}` on an element of a computed collection", op.text()));
+            return None;
+        }
+        let start = self.cx.diags.len();
+        let mark = self.given_locals.len();
+        let mut stmts = self.index_temps(lhs, quiet(rhs));
+        let text = op.text().trim_end_matches('=');
+        let sum = self.binary_of(kind, text, lhs, rhs, Expect::Infer, node.text_range());
+        let store = self.store_element(lhs, sum, start);
+        self.given_locals.truncate(mark);
+        if stmts.is_empty() {
+            return Some(Stmt::Expr(store));
+        }
+        stmts.push(Stmt::Expr(store));
+        Some(Stmt::Expr(self.alloc(ExprKind::Block { stmts, tail: None }, Ty::Unit, node.text_range())))
+    }
+
+    /// `target op rhs` for an assignment operator, `target` checked.
+    fn assign_to(&mut self, target: ExprId, op: &SyntaxToken, rhs: Option<SyntaxNode>) -> Option<Stmt> {
         let target_ty = self.ty(target);
         let ok = self.check_assignable(target);
         let rhs = rhs?;
         let bin = match op.kind() {
             EQ => None,
-            PLUS_EQ => Some(BinOp::Add),
-            MINUS_EQ => Some(BinOp::Sub),
-            STAR_EQ => Some(BinOp::Mul),
-            SLASH_EQ => Some(BinOp::Div),
-            PERCENT_EQ => Some(BinOp::Rem),
-            AT_EQ => Some(BinOp::MatMul),
-            STAR2_EQ => Some(BinOp::Pow),
-            AMP_EQ => Some(BinOp::BitAnd),
-            PIPE_EQ => Some(BinOp::BitOr),
-            CARET_EQ => Some(BinOp::BitXor),
-            SHL_EQ => Some(BinOp::Shl),
-            SHR_EQ => Some(BinOp::Shr),
-            _ => {
-                self.not_yet(op.text_range(), &format!("`{}`", op.text()));
-                return None;
-            }
+            k => match compound_op(k) {
+                Some(b) => Some(b),
+                None => {
+                    self.not_yet(op.text_range(), &format!("`{}`", op.text()));
+                    return None;
+                }
+            },
         };
         // `a += b` with an operator trait is `a = a.add(b)`, the target
         // read once more: a local, so reading it again is free of effects.
@@ -3138,7 +3287,108 @@ impl<'a> BodyCk<'a> {
         let Some(base) = kids.next() else { return self.error_expr(range) };
         let args: Vec<ast::Arg> = kids.filter_map(ast::Arg::cast).collect();
         let recv = self.expr(&base, Expect::Infer);
+        if let [arg] = args.as_slice()
+            && let Some(bounds) = arg.expr().filter(|e| e.kind() == RANGE_EXPR)
+        {
+            return self.slice(recv, &bounds, range);
+        }
         self.index_call(recv, "get", &args, range, expect)
+    }
+
+    /// `x[a..<b]`, `x[a..b]`, `x[a..]`, `x[..<b]`, `x[..b]` and `x[..]`
+    /// (7.10): `x.slice(from, until)`, for a type whose `slice` takes two
+    /// arguments. A missing start is 0 and a missing end is `null`, where
+    /// `slice` takes them; `a..b` counts `b` in, on integers.
+    fn slice(&mut self, recv: ExprId, bounds: &SyntaxNode, range: TextRange) -> ExprId {
+        let rt = self.ty(recv);
+        let method = self.cx.hir.adt_of(rt).and_then(|(adt, _)| match self.cx.members[adt.0 as usize].get("slice") {
+            Some(Member::Method(f)) if self.cx.hir.funcs[f.0 as usize].params.len() == 2 => Some((adt, *f)),
+            _ => None,
+        });
+        // A method of the type, or an extension that is not generic (the
+        // prelude's `String.slice`).
+        let (func, targs, subst) = match method {
+            Some((adt, func)) => {
+                self.check_vis(adt, "slice", range);
+                let targs: Vec<Ty> = self.cx.hir.adt_of(rt).map(|(_, t)| t.to_vec()).unwrap_or_default();
+                (func, targs, self.cx.hir.adt_subst(rt))
+            }
+            None => {
+                let extension = if rt != Ty::Error && !self.extensions_for(rt, "slice").is_empty() {
+                    self.extension_for(recv, "slice", range)
+                } else {
+                    None
+                };
+                let fits = |f: &FuncId| {
+                    let def = &self.cx.hir.funcs[f.0 as usize];
+                    def.params.len() == 2 && def.generics.is_empty()
+                };
+                let Some(func) = extension.filter(fits) else {
+                    if rt != Ty::Error {
+                        let shown = self.show(rt);
+                        self.error_help(
+                            range,
+                            format!("{} cannot be sliced by a range", a(&shown)),
+                            "a type is sliced by its `slice(from, until)`",
+                        );
+                    }
+                    return self.error_expr(range);
+                };
+                (func, Vec::new(), Vec::new())
+            }
+        };
+        let def = &self.cx.hir.funcs[func.0 as usize];
+        let (from_ty, until_ty, ret) = (def.params[0].ty, def.params[1].ty, def.ret);
+        let from_ty = self.cx.hir.subst(from_ty, &subst);
+        let until_ty = self.cx.hir.subst(until_ty, &subst);
+        let ret = self.cx.hir.subst(ret, &subst);
+        let ends: Vec<SyntaxNode> = bounds.children().collect();
+        let inclusive = token(bounds, DOT2).is_some();
+        let starts = ends.first().is_some_and(|e| e.text_range().start() == bounds.text_range().start());
+        let (start, end) = match (ends.len(), starts) {
+            (2, _) => (Some(&ends[0]), Some(&ends[1])),
+            (1, true) => (Some(&ends[0]), None),
+            (1, false) => (None, Some(&ends[0])),
+            _ => (None, None),
+        };
+        let from = match start {
+            Some(n) => self.expr(n, Expect::Ty(from_ty)),
+            None if from_ty == Ty::INT => self.alloc(ExprKind::Lit(Lit::Int(0)), Ty::INT, bounds.text_range()),
+            None => {
+                let shown = self.show(rt);
+                self.error(bounds.text_range(), format!("a slice of {} says where it starts", a(&shown)));
+                return self.error_expr(range);
+            }
+        };
+        let until = match end {
+            Some(n) if inclusive => {
+                if self.cx.hir.inner(until_ty).unwrap_or(until_ty) != Ty::INT {
+                    self.error_help(
+                        bounds.text_range(),
+                        "`..` counts its end in, which only integer positions can",
+                        "write `..<` with the position after the last",
+                    );
+                    return self.error_expr(range);
+                }
+                let last = self.expr(n, Expect::Ty(Ty::INT));
+                let one = self.alloc(ExprKind::Lit(Lit::Int(1)), Ty::INT, n.text_range());
+                let after = self.alloc(ExprKind::Binary(BinOp::Add, last, one), Ty::INT, n.text_range());
+                self.coerce(after, until_ty);
+                after
+            }
+            Some(n) => self.expr(n, Expect::Ty(until_ty)),
+            None if self.cx.hir.inner(until_ty).is_some() => {
+                self.alloc(ExprKind::Lit(Lit::Null), until_ty, bounds.text_range())
+            }
+            None => {
+                let shown = self.show(rt);
+                self.error(bounds.text_range(), format!("a slice of {} says where it ends", a(&shown)));
+                return self.error_expr(range);
+            }
+        };
+        let receiver = Some(self.receiver_for(func, recv));
+        let call = ExprKind::Call { func, receiver, args: vec![(0, from), (1, until)], defaults: Vec::new(), targs };
+        self.alloc(call, ret, range)
     }
 
     /// `get` or `set` for an index expression on `recv`.
@@ -3258,7 +3508,15 @@ impl<'a> BodyCk<'a> {
             }
             return id;
         }
-        let id = self.expr_inner(node, expect);
+        let range = node.text_range();
+        let id = if self.given.is_some_and(|(r, _)| r == range) {
+            self.given.take().unwrap().1
+        } else if let Some(&(_, local)) = self.given_locals.iter().find(|(r, _)| *r == range) {
+            let ty = self.body.locals[local.0 as usize].ty;
+            self.alloc(ExprKind::Local(local), ty, range)
+        } else {
+            self.expr_inner(node, expect)
+        };
         if let Expect::Ty(want) = expect {
             self.coerce(id, want);
         }
@@ -4098,6 +4356,20 @@ impl<'a> BodyCk<'a> {
                 return self.error_expr(range);
             }
         };
+        self.binary_of(kind, &op_text, &lhs, &rhs, expect, range)
+    }
+
+    /// `lhs op rhs` for the operator `kind`, written `op_text`.
+    fn binary_of(
+        &mut self,
+        kind: BinOp,
+        op_text: &str,
+        lhs: &SyntaxNode,
+        rhs: &SyntaxNode,
+        expect: Expect,
+        range: TextRange,
+    ) -> ExprId {
+        let (lhs, rhs) = (lhs.clone(), rhs.clone());
         let expect = if kind.is_comparison() { Expect::Infer } else { expect };
         // A type with an operator trait (2.14): `a + b` is `a.add(b)`.
         let (l, r) = if operator_trait(kind).is_some() && !is_number_literal(&lhs) {
@@ -4165,7 +4437,7 @@ impl<'a> BodyCk<'a> {
             && !matches!(kind, BinOp::Identical | BinOp::NotIdentical)
             && self.cx.pkgs.pkg_of(self.file) != self.cx.pkgs.prelude
         {
-            return self.dyn_binary(kind, &op_text, l, r, range);
+            return self.dyn_binary(kind, op_text, l, r, range);
         }
         if let Some(e) = self.builtin_operator(kind, l, r, range) {
             return e;
@@ -4180,7 +4452,7 @@ impl<'a> BodyCk<'a> {
         {
             return e;
         }
-        let ty = self.binary_result(kind, &op_text, l, r, range);
+        let ty = self.binary_result(kind, op_text, l, r, range);
         if ty == Ty::Error {
             return self.error_expr(range);
         }
@@ -6919,4 +7191,52 @@ fn describe_expr(kind: SyntaxKind) -> &'static str {
         GENERIC_EXPR => "type arguments",
         _ => "this expression",
     }
+}
+
+/// The operator of a compound assignment: `+` for `+=`.
+fn compound_op(kind: SyntaxKind) -> Option<BinOp> {
+    Some(match kind {
+        PLUS_EQ => BinOp::Add,
+        MINUS_EQ => BinOp::Sub,
+        STAR_EQ => BinOp::Mul,
+        SLASH_EQ => BinOp::Div,
+        PERCENT_EQ => BinOp::Rem,
+        AT_EQ => BinOp::MatMul,
+        STAR2_EQ => BinOp::Pow,
+        AMP_EQ => BinOp::BitAnd,
+        PIPE_EQ => BinOp::BitOr,
+        CARET_EQ => BinOp::BitXor,
+        SHL_EQ => BinOp::Shl,
+        SHR_EQ => BinOp::Shr,
+        _ => return None,
+    })
+}
+
+/// Whether evaluating `node` twice does what evaluating it once does and
+/// costs little: names, fields, literals and operators on them. An index
+/// or a receiver written so is checked again where it is used again.
+fn replayable(node: &SyntaxNode) -> bool {
+    node.descendants().all(|n| replayable_kind(n.kind()))
+}
+
+/// Whether `node` calls nothing: names, literals, operators, fields and
+/// elements read by index.
+fn quiet(node: &SyntaxNode) -> bool {
+    node.descendants().all(|n| n.kind() == INDEX_EXPR || n.kind() == ARG || replayable_kind(n.kind()))
+}
+
+fn replayable_kind(kind: SyntaxKind) -> bool {
+    matches!(kind, LITERAL | PATH_EXPR | NAME_REF | PAREN_EXPR | BIN_EXPR | PREFIX_EXPR | FIELD_EXPR | SELF_EXPR)
+}
+
+/// For the target `xs[i].a.b` of an assignment: `xs[i]`.
+fn element_of(target: &SyntaxNode) -> Option<SyntaxNode> {
+    let mut at = target.clone();
+    if at.kind() != FIELD_EXPR {
+        return None;
+    }
+    while matches!(at.kind(), FIELD_EXPR | PAREN_EXPR) {
+        at = at.children().next()?;
+    }
+    (at.kind() == INDEX_EXPR && token(&at, QUESTION_BRACK).is_none()).then_some(at)
 }
