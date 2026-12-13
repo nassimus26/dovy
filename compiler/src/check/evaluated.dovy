@@ -30,6 +30,12 @@ pub fun evaluated(files: List<Tree>): String {
     var found: List<BodyError> = []
     if cx.program.problems.count == 0 and ck.errors.count == 0 {
         found = evaluateConsts(ck)
+        // The proofs about object locks (chapter 11.6).
+        if found.count == 0 {
+            let locks = LockPass(ck)
+            locks.run()
+            found = locks.errors
+        }
     }
     let dumper = Dumper(cx.program, ck.names)
     var out = StringBuilder()

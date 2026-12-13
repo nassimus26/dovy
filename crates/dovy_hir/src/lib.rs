@@ -1818,6 +1818,10 @@ pub fn evaluated(files: &[Parse]) -> String {
     if cx.diags.is_empty() {
         comptime::evaluate_consts(&mut cx, &mut found);
     }
+    // The proofs about object locks (chapter 11.6), as `check_view` runs them.
+    if cx.diags.is_empty() && found.is_empty() {
+        effects::check(&cx.hir, &mut cx.incr, &mut found);
+    }
     // As `bodies`: the first pass is compared on its own.
     let mut errors: Vec<(usize, String)> = cx.diags[collected..]
         .iter()
