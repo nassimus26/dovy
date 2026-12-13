@@ -140,6 +140,11 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // The functions made for lambdas, and what is known of environments.
     internal var lambdas: Map<String, Int> = [:]
     internal var envs: Map<String, Int> = [:]
+    // Equality and hashing: the types that reach themselves, and the
+    // functions made for them.
+    internal var recursiveTys: Map<String, Bool> = [:]
+    internal var eqFns: Map<String, Int> = [:]
+    internal var hashFns: Map<String, Int> = [:]
     // Whether the constants and `comptime` blocks were computed.
     internal var constsComputed: Bool = false
     internal var bitsLayout: Int = -1

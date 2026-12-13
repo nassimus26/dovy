@@ -46,7 +46,7 @@ class Prog:
                 self.infos.append(w[1])
             elif w[0] == 'fn':
                 w = w[:2] + [' '.join(w[2:len(w) - 11])] + w[len(w) - 11:]
-                sym = re.sub(r'\d+((?:drop|trace|retain|close)\$\$)\d+(\$\$)', r'\1\2', dec(w[2]))
+                sym = re.sub(r'\d+((?:drop|trace|retain|close|eq|hash)\$\$)\d+(\$\$)', r'\1\2', dec(w[2]))
                 w[2] = sym
                 line = ' '.join(w)
                 cur = [line]

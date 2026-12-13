@@ -188,7 +188,7 @@ extend FnLower {
     }
 
     // The place of the `T` inside the `T?` at `place`.
-    fun payloadPlace(place: Place, t: Type): Place? {
+    internal fun payloadPlace(place: Place, t: Type): Place? {
         if l.niche(t) {
             return place
         }
@@ -394,7 +394,7 @@ extend FnLower {
     }
 
     // Continue in a new block if `cond` holds; otherwise go to `fail`.
-    fun guardOr(cond: Operand, failB: Int) {
+    internal fun guardOr(cond: Operand, failB: Int) {
         let ok = newBlock()
         termTo(Terminator.Branch(cond, ok, failB), ok)
     }

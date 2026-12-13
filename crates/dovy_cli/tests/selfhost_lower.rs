@@ -80,7 +80,7 @@ fn decoded(word: &str) -> String {
 /// The symbol of a function, without what numbers the glue of a type:
 /// `4drop$$17$$Point` and `4drop$$23$$Point` are the same function.
 fn plain_symbol(symbol: &str) -> String {
-    for glue in ["drop$$", "trace$$", "retain$$", "close$$"] {
+    for glue in ["drop$$", "trace$$", "retain$$", "close$$", "eq$$", "hash$$"] {
         let Some(at) = symbol.find(glue) else { continue };
         let before = symbol[..at].trim_end_matches(|c: char| c.is_ascii_digit());
         let rest = &symbol[at + glue.len()..];

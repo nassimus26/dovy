@@ -1,0 +1,730 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Equality and hashing written by the compiler (chapters 4.8 and 28.3;
+// crates/dovy_mir/src/lower/eq.rs): `==` on values, enums with fields,
+// lists and nullable types compares contents, and the generated `hash()`
+// mixes the same parts. A type whose fields reach it again is compared
+// and hashed by a function of its own.
+
+import check.{Body, B_LT, B_GT}
+import hir.{AdtKind, MEMBER_METHOD, SOURCE_GENERATED}
+import types.{Type, TypeKind, STR}
+import mir.{BinOp, Block, Callee, Function, Loc, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator}
+import mir.{localPlace, runtimeSymbol, hexOf, numTy, STRING_LAYOUT, OBJECT_HEADER}
+
+internal const WORK_EQ: Int = 9
+internal const WORK_HASH: Int = 10
+
+// The generated `__eq` and `hash` of a class that derives `Eq`.
+internal value ClassEq(pub eq: Int, pub hash: Int)
+
+fun isAggTy(m: MTy): Bool = match m {
+    MTy.Agg(_) -> true
+    else -> false
+}
+
+extend Lower {
+    // For a class that derives `Eq` (chapter 4.8): its generated members.
+    internal fun eqMethods(adt: Int): ClassEq? {
+        let eq = cx.member(adt, "__eq") ?? return null
+        let h = cx.member(adt, "hash") ?? return null
+        if cx.source(h.id).kind != SOURCE_GENERATED or cx.source(eq.id).kind != SOURCE_GENERATED {
+            return null
+        }
+        return ClassEq(eq.id, h.id)
+    }
+
+    internal fun classEquality(ty: Type): ClassEq? {
+        if not isClass(ty) {
+            return null
+        }
+        return eqMethods(adtOf(ty))
+    }
+
+    // The fields `==` and `hash()` read on a value of `ty`.
+    internal fun eqFieldsOf(ty: Type): List<Int> {
+        let n = arrayLen(ty)
+        if n >= 0 {
+            var out: List<Int> = []
+            var i = 0
+            while i < n {
+                out.add(i)
+                i += 1
+            }
+            return out
+        }
+        return cx.eqFields(adtOf(ty))
+    }
+
+    // The types `eqInto` compares inside a value of type `ty`.
+    fun eqParts(ty: Type): List<Type> {
+        let e = listElem(ty)
+        if e != null {
+            return [e]
+        }
+        if ty.kind == TypeKind.Nullable {
+            let inner = tys.inner(ty)
+            return if inner != null then [inner] else []
+        }
+        let id = adtOf(ty)
+        if id < 0 or isClass(ty) {
+            return []
+        }
+        var out: List<Type> = []
+        if hir.adts[id].kind == AdtKind.Value {
+            for i in eqFieldsOf(ty) {
+                out.add(fieldTy(ty, i))
+            }
+            return out
+        }
+        var vi = 0
+        while vi < hir.adts[id].variants.count {
+            var i = 0
+            while i < hir.adts[id].variants[vi].fields.count {
+                out.add(variantFieldTy(ty, vi, i))
+                i += 1
+            }
+            vi += 1
+        }
+        return out
+    }
+
+    // Whether the fields of the value or enum type `ty` reach `ty` again,
+    // through other values, enums, lists and nullable types.
+    internal fun recursive(ty: Type): Bool {
+        let key = tkey(ty)
+        let known = recursiveTys[key]
+        if known != null {
+            return known
+        }
+        var seen: List<Type> = []
+        var stack = eqParts(ty)
+        var found = false
+        while not stack.isEmpty {
+            let t = stack.removeLast() ?? break
+            if t == ty {
+                found = true
+                break
+            }
+            if seen.contains(t) {
+                continue
+            }
+            seen.add(t)
+            for p in eqParts(t) {
+                stack.add(p)
+            }
+        }
+        recursiveTys[key] = found
+        return found
+    }
+
+    internal fun eqFn(ty: Type): Int {
+        let key = tkey(ty)
+        let known = eqFns[key]
+        if known != null {
+            return known
+        }
+        let w = Work(WORK_EQ, -1, [])
+        w.ty = ty
+        let id = newFunc(w)
+        eqFns[key] = id
+        return id
+    }
+
+    internal fun hashFn(ty: Type): Int {
+        let key = tkey(ty)
+        let known = hashFns[key]
+        if known != null {
+            return known
+        }
+        let w = Work(WORK_HASH, -1, [])
+        w.ty = ty
+        let id = newFunc(w)
+        hashFns[key] = id
+        return id
+    }
+
+    // A function with no body of its own in the program.
+    fun glueLower(what: String, ty: Type, id: Int, ret: MTy): FnLower {
+        let shown = show(ty)
+        let func = Function(hexOf("$what $shown"), hexOf(mangle(package, "$what\$\$$id\$\$${plainName(shown)}")))
+        func.ret = ret
+        func.blocks.add(Block(null, Loc(0, 0, 0)))
+        let fl = FnLower(self, 0, [], Body())
+        fl.func = func
+        func.retLocal = fl.newLocal(ret)
+        return fl
+    }
+
+    // The function of `WORK_EQ`: two addresses in, 1 when the values
+    // there are equal.
+    internal fun eqGlue(ty: Type, id: Int): Function {
+        let m = mty(ty) ?? fail("lowering: a value or enum type takes space")
+        let f = glueLower("eq", ty, id, MTy.I8)
+        let r = f.func.retLocal ?? 0
+        let pa = f.newLocal(MTy.Ptr)
+        let pb = f.newLocal(MTy.Ptr)
+        f.func.params = [pa, pb]
+        let failB = f.newBlock()
+        f.eqAdt(at(Place(true, pa, 0, m)), at(Place(true, pb, 0, m)), ty, failB)
+        f.assign(localPlace(r, MTy.I8), Rvalue.Use(intOp(1, MTy.I8)))
+        f.termTo(Terminator.Return, failB)
+        f.assign(localPlace(r, MTy.I8), Rvalue.Use(intOp(0, MTy.I8)))
+        f.term(Terminator.Return)
+        if f.why != "" {
+            gap = f.why
+        }
+        f.finish()
+        return f.func
+    }
+
+    // The function of `WORK_HASH`: an address in, the hash of the value
+    // there out.
+    internal fun hashGlue(ty: Type, id: Int): Function {
+        let m = mty(ty) ?? fail("lowering: a value or enum type takes space")
+        let f = glueLower("hash", ty, id, MTy.I64)
+        let r = f.func.retLocal ?? 0
+        let p = f.newLocal(MTy.Ptr)
+        f.func.params = [p]
+        let acc = localPlace(r, MTy.I64)
+        f.hashStart(acc)
+        f.hashAdt(acc, at(Place(true, p, 0, m)), ty)
+        f.hashFinish(acc)
+        f.term(Terminator.Return)
+        if f.why != "" {
+            gap = f.why
+        }
+        f.finish()
+        return f.func
+    }
+}
+
+extend FnLower {
+    // 1 when `a` and `b`, of type `t`, have equal contents; 0 otherwise.
+    internal fun equal(a: Val, b: Val, t: Type): Operand {
+        let out = temp(MTy.I8)
+        assign(out, Rvalue.Use(intOp(1, MTy.I8)))
+        let failB = newBlock()
+        let join = newBlock()
+        eqInto(a, b, t, failB)
+        termTo(Terminator.Goto(join), failB)
+        assign(out, Rvalue.Use(intOp(0, MTy.I8)))
+        termTo(Terminator.Goto(join), join)
+        return Operand.Copy(out)
+    }
+
+    // Continue when `a` equals `b`; otherwise go to `failB`.
+    internal fun eqInto(a: Val, b: Val, t: Type, failB: Int) {
+        let m = l.mty(t) ?? return
+        let s = l.noSite()
+        let strM = MTy.Agg(STRING_LAYOUT)
+        if t.kind == TypeKind.Str {
+            let pa = mem(a, strM)
+            let pb = mem(b, strM)
+            let eq = temp(MTy.I8)
+            push(Stmt.Call(eq, Callee.Runtime(runtimeSymbol(RuntimeFn.StrEq)), [Operand.Addr(pa), Operand.Addr(pb)]))
+            self.guardOr(Operand.Copy(eq), failB)
+            return
+        }
+        if t.kind == TypeKind.Nullable and not l.niche(t) {
+            let inner = l.tys.inner(t) ?? return
+            let pa = mem(a, m)
+            let pb = mem(b, m)
+            let fa = Operand.Copy(pa.field(0, MTy.I8))
+            let fb = Operand.Copy(pb.field(0, MTy.I8))
+            let same = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, Num.Int(8, false), fa, fb, s))
+            self.guardOr(same, failB)
+            let some = newBlock()
+            let join = newBlock()
+            termTo(Terminator.Branch(fa, some, join), some)
+            let ia = self.payloadPlace(pa, t)
+            let ib = self.payloadPlace(pb, t)
+            if ia != null and ib != null {
+                eqInto(at(ia), at(ib), inner, failB)
+            }
+            termTo(Terminator.Goto(join), join)
+            return
+        }
+        let elem = l.listElem(t)
+        if elem != null {
+            let pa = op(a, MTy.Ptr)
+            let pb = op(b, MTy.Ptr)
+            let la = listLen(pa)
+            let lb = listLen(pb)
+            let same = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, Num.Int(64, false), la, lb, s))
+            self.guardOr(same, failB)
+            let loop = eachIndex(la)
+            let ea = elemPlace(pa, Operand.Copy(loop.i), elem)
+            let eb = elemPlace(pb, Operand.Copy(loop.i), elem)
+            if ea != null and eb != null {
+                eqInto(at(ea), at(eb), elem, failB)
+            }
+            eachIndexEnd(loop)
+            return
+        }
+        if l.adtOf(t) >= 0 and not l.isClass(t) {
+            if l.recursive(t) {
+                let callee = Callee.Func(l.eqFn(t))
+                let pa = mem(a, m)
+                let pb = mem(b, m)
+                let same = temp(MTy.I8)
+                push(Stmt.Call(same, callee, [Operand.Addr(pa), Operand.Addr(pb)]))
+                self.guardOr(Operand.Copy(same), failB)
+            } else {
+                eqAdt(a, b, t, failB)
+            }
+            return
+        }
+        // `T?` of a class that derives `Eq`: both null, or equal objects.
+        if t.kind == TypeKind.Nullable {
+            let inner = l.tys.inner(t)
+            let ce = if inner != null then l.classEquality(inner) else null
+            if inner != null and ce != null {
+                let oa = op(a, MTy.Ptr)
+                let ob = op(b, MTy.Ptr)
+                let ptr = l.ptrNum()
+                let join = newBlock()
+                let same = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, ptr, oa, ob, s))
+                let differ = newBlock()
+                termTo(Terminator.Branch(same, join, differ), differ)
+                for o in [oa, ob] {
+                    let set = compute(MTy.I8, Rvalue.Bin(BinOp.Ne, ptr, o, intOp(0, MTy.Ptr), s))
+                    self.guardOr(set, failB)
+                }
+                let callee = Callee.Func(l.funcId(ce.eq, l.tys.argsOf(inner)))
+                let eq = temp(MTy.I8)
+                push(Stmt.Call(eq, callee, [oa, ob]))
+                self.guardOr(Operand.Copy(eq), failB)
+                termTo(Terminator.Goto(join), join)
+                return
+            }
+        }
+        let own = l.classEquality(t)
+        if own != null {
+            let oa = op(a, MTy.Ptr)
+            let ob = op(b, MTy.Ptr)
+            let callee = Callee.Func(l.funcId(own.eq, l.tys.argsOf(t)))
+            let same = temp(MTy.I8)
+            push(Stmt.Call(same, callee, [oa, ob]))
+            self.guardOr(Operand.Copy(same), failB)
+            return
+        }
+        // Numbers, `Bool`, `Char`; class references and trait values by
+        // identity.
+        var oa = intOp(0, MTy.Ptr)
+        var ob = intOp(0, MTy.Ptr)
+        if isAggTy(m) {
+            let pa = mem(a, m)
+            let pb = mem(b, m)
+            oa = Operand.Copy(pa.field(0, MTy.Ptr))
+            ob = Operand.Copy(pb.field(0, MTy.Ptr))
+        } else {
+            oa = op(a, m)
+            ob = op(b, m)
+        }
+        let num = if m == MTy.Ptr or isAggTy(m) then l.ptrNum() else l.num(t)
+        let same = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, oa, ob, s))
+        self.guardOr(same, failB)
+    }
+
+    // Continue when the values or enums `a` and `b` are equal, field by
+    // field; otherwise go to `failB`.
+    internal fun eqAdt(a: Val, b: Val, t: Type, failB: Int) {
+        let m = l.mty(t) ?? return
+        let s = l.noSite()
+        let id = l.adtOf(t)
+        let pa = mem(a, m)
+        let pb = mem(b, m)
+        if l.hir.adts[id].kind == AdtKind.Value {
+            for i in l.eqFieldsOf(t) {
+                let fty = l.fieldTy(t, i)
+                let f = l.field(t, i)
+                if f != null {
+                    eqInto(at(pa.field(f.offset, f.ty)), at(pb.field(f.offset, f.ty)), fty, failB)
+                }
+            }
+            return
+        }
+        let tag = l.tagMty(id)
+        let num = Num.Int(l.program.sizeOf(tag) * 8, false)
+        let same = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, Operand.Copy(pa.field(0, tag)), Operand.Copy(pb.field(0, tag)), s))
+        self.guardOr(same, failB)
+        // For the variant held, if it has fields.
+        let s2 = l.noSite()
+        let join = newBlock()
+        var vi = 0
+        let count = l.hir.adts[id].variants.count
+        while vi < count {
+            let n = l.hir.adts[id].variants[vi].fields.count
+            if n > 0 {
+                var fields: List<Type> = []
+                var i = 0
+                while i < n {
+                    fields.add(l.variantFieldTy(t, vi, i))
+                    i += 1
+                }
+                let isIt = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, Operand.Copy(pa.field(0, tag)), intOp(vi, tag), s2))
+                let yes = newBlock()
+                let next = newBlock()
+                termTo(Terminator.Branch(isIt, yes, next), yes)
+                i = 0
+                while i < n {
+                    let f = l.variantField(t, vi, i)
+                    if f != null {
+                        eqInto(at(pa.field(f.offset, f.ty)), at(pb.field(f.offset, f.ty)), fields[i], failB)
+                    }
+                    i += 1
+                }
+                termTo(Terminator.Goto(join), next)
+            }
+            vi += 1
+        }
+        termTo(Terminator.Goto(join), join)
+    }
+
+    // Mix the hash of the value or enum `v` into `acc`, field by field.
+    internal fun hashAdt(acc: Place, v: Val, t: Type) {
+        let m = l.mty(t) ?? return
+        let id = l.adtOf(t)
+        let p = mem(v, m)
+        if l.hir.adts[id].kind == AdtKind.Value {
+            for i in l.eqFieldsOf(t) {
+                let fty = l.fieldTy(t, i)
+                let f = l.field(t, i)
+                if f != null {
+                    hashInto(acc, at(p.field(f.offset, f.ty)), fty)
+                }
+            }
+            return
+        }
+        let tag = l.tagMty(id)
+        let num = Num.Int(l.program.sizeOf(tag) * 8, false)
+        let wide = widen(Operand.Copy(p.field(0, tag)), num)
+        mix(acc, wide)
+        let s2 = l.noSite()
+        let join = newBlock()
+        var vi = 0
+        let count = l.hir.adts[id].variants.count
+        while vi < count {
+            let n = l.hir.adts[id].variants[vi].fields.count
+            if n > 0 {
+                var fields: List<Type> = []
+                var i = 0
+                while i < n {
+                    fields.add(l.variantFieldTy(t, vi, i))
+                    i += 1
+                }
+                let isIt = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, Operand.Copy(p.field(0, tag)), intOp(vi, tag), s2))
+                let yes = newBlock()
+                let next = newBlock()
+                termTo(Terminator.Branch(isIt, yes, next), yes)
+                i = 0
+                while i < n {
+                    let f = l.variantField(t, vi, i)
+                    if f != null {
+                        hashInto(acc, at(p.field(f.offset, f.ty)), fields[i])
+                    }
+                    i += 1
+                }
+                termTo(Terminator.Goto(join), next)
+            }
+            vi += 1
+        }
+        termTo(Terminator.Goto(join), join)
+    }
+
+    fun selfLocal(): Int {
+        var i = 0
+        while i < body.locals.count {
+            if body.locals[i].isSelf {
+                return i
+            }
+            i += 1
+        }
+        return fail("lowering: a method has `self`")
+    }
+
+    fun localVal(i: Int): Val = if locals[i] >= 0 then at(localPlace(locals[i], func.locals[locals[i]])) else Val.None
+
+    // The body of the generated `hash()` of the type of `self`.
+    internal fun hashIntrinsic() {
+        let i = selfLocal()
+        let t = localTys[i]
+        let value = localVal(i)
+        let acc = temp(MTy.I64)
+        let m = l.mty(t)
+        if m != null and (t.kind == TypeKind.Int or t.kind == TypeKind.Bool or t.kind == TypeKind.Char) {
+            // An integer is its own hash before the last step, a multiply
+            // and add with random keys: keys that are close together then
+            // spread evenly over a table, and which keys collide is as
+            // unpredictable as with any other type.
+            let x = widen(op(value, m), l.num(t))
+            assign(acc, Rvalue.Use(x))
+        } else {
+            hashStart(acc)
+            hashInto(acc, value, t)
+        }
+        hashFinish(acc)
+        let r = func.retLocal
+        if r != null {
+            assign(localPlace(r, MTy.I64), Rvalue.Use(Operand.Copy(acc)))
+        }
+        term(Terminator.Return)
+    }
+
+    // The body of `show()` on a type without one of its own: a
+    // primitive, shown by the runtime.
+    internal fun showIntrinsic() {
+        let i = selfLocal()
+        let s = show(localVal(i), localTys[i])
+        let r = func.retLocal
+        if r != null {
+            let v = take(Val.Mem(s), STR)
+            store(localPlace(r, MTy.Agg(STRING_LAYOUT)), v)
+        }
+        term(Terminator.Return)
+    }
+
+    // `self` and, for `__eq`, `other`: the parameters of a generated
+    // member of a class, as pointers.
+    fun classParams(): List<Int> {
+        var out: List<Int> = []
+        for p in body.params {
+            if locals[p] >= 0 {
+                out.add(locals[p])
+            }
+        }
+        return out
+    }
+
+    // The body of the generated `__eq(other)` of a class: the same
+    // object, or equal compared fields.
+    internal fun classEqIntrinsic() {
+        let t = localTys[selfLocal()]
+        let ptrs = classParams()
+        let adt = l.adtOf(t)
+        let me = ptrs[0]
+        let other = ptrs[1]
+        let out = temp(MTy.I8)
+        assign(out, Rvalue.Use(intOp(1, MTy.I8)))
+        let failB = newBlock()
+        let done = newBlock()
+        let s = l.noSite()
+        let same = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, l.ptrNum(), Operand.Copy(localPlace(me, MTy.Ptr)), Operand.Copy(localPlace(other, MTy.Ptr)), s))
+        let fields = newBlock()
+        termTo(Terminator.Branch(same, done, fields), fields)
+        for i in l.cx.eqFields(adt) {
+            let f = l.field(t, i)
+            if f != null {
+                let fa = Place(true, me, OBJECT_HEADER + f.offset, f.ty)
+                let fb = Place(true, other, OBJECT_HEADER + f.offset, f.ty)
+                eqInto(at(fa), at(fb), l.fieldTy(t, i), failB)
+            }
+        }
+        termTo(Terminator.Goto(done), failB)
+        assign(out, Rvalue.Use(intOp(0, MTy.I8)))
+        termTo(Terminator.Goto(done), done)
+        let r = func.retLocal
+        if r != null {
+            assign(localPlace(r, MTy.I8), Rvalue.Use(Operand.Copy(out)))
+        }
+        term(Terminator.Return)
+    }
+
+    // The body of the generated `hash()` of a class: its compared fields.
+    internal fun classHashIntrinsic() {
+        let t = localTys[selfLocal()]
+        let ptrs = classParams()
+        let adt = l.adtOf(t)
+        let acc = temp(MTy.I64)
+        hashStart(acc)
+        for i in l.cx.eqFields(adt) {
+            let f = l.field(t, i)
+            if f != null {
+                hashInto(acc, at(Place(true, ptrs[0], OBJECT_HEADER + f.offset, f.ty)), l.fieldTy(t, i))
+            }
+        }
+        hashFinish(acc)
+        let r = func.retLocal
+        if r != null {
+            assign(localPlace(r, MTy.I64), Rvalue.Use(Operand.Copy(acc)))
+        }
+        term(Terminator.Return)
+    }
+
+    // The body of `compare(other)` on a primitive: -1, 0 or 1.
+    internal fun compareIntrinsic() {
+        let t = localTys[selfLocal()]
+        let k = t.kind
+        // A type with no order, reached through the standard library's
+        // ordered collections, which compare any type they are given
+        // without an `order` of their own.
+        if not (k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Char or k == TypeKind.Str or k == TypeKind.Bool) {
+            let s = strLit("`${l.show(t)}` has no order: derive `Ord` for it, or give the collection an `order`")
+            term(Terminator.Fail(Operand.Addr(s), l.noSite()))
+            return
+        }
+        let a = localVal(body.params[0])
+        let b = localVal(body.params[1])
+        let s = l.noSite()
+        let out = temp(MTy.I64)
+        assign(out, Rvalue.Use(intOp(0, MTy.I64)))
+        let done = newBlock()
+        var turn = 0
+        while turn < 2 {
+            let test = binary(s, if turn == 0 then B_LT else B_GT, t, a, b)
+            let cond = op(test, MTy.I8)
+            let yes = newBlock()
+            let next = newBlock()
+            termTo(Terminator.Branch(cond, yes, next), yes)
+            assign(out, Rvalue.Use(intOp(if turn == 0 then -1 else 1, MTy.I64)))
+            termTo(Terminator.Goto(done), next)
+            turn += 1
+        }
+        termTo(Terminator.Goto(done), done)
+        let r = func.retLocal
+        if r != null {
+            assign(localPlace(r, MTy.I64), Rvalue.Use(Operand.Copy(out)))
+        }
+        term(Terminator.Return)
+    }
+
+    // Start a hash at the process's random key (chapter 28.3).
+    internal fun hashStart(acc: Place) {
+        push(Stmt.Call(acc, Callee.Runtime(runtimeSymbol(RuntimeFn.HashSeed)), []))
+    }
+
+    // End a hash with the process's other keys.
+    internal fun hashFinish(acc: Place) {
+        push(Stmt.Call(acc, Callee.Runtime(runtimeSymbol(RuntimeFn.HashFinish)), [Operand.Copy(acc)]))
+    }
+
+    fun mix(acc: Place, x: Operand) {
+        push(Stmt.Call(acc, Callee.Runtime(runtimeSymbol(RuntimeFn.HashMix)), [Operand.Copy(acc), x]))
+    }
+
+    // Mix the hash of `v`, of type `t`, into `acc`.
+    internal fun hashInto(acc: Place, v: Val, t: Type) {
+        let m = l.mty(t) ?? return
+        let s = l.noSite()
+        let k = t.kind
+        if k == TypeKind.Str {
+            let p = mem(v, MTy.Agg(STRING_LAYOUT))
+            let h = temp(MTy.I64)
+            push(Stmt.Call(h, Callee.Runtime(runtimeSymbol(RuntimeFn.HashStr)), [Operand.Addr(p)]))
+            mix(acc, Operand.Copy(h))
+            return
+        }
+        if k == TypeKind.Float {
+            var x = op(v, m)
+            if m != MTy.F64 {
+                x = compute(MTy.F64, Rvalue.Cast(l.num(t), Num.Float(64), x, s))
+            }
+            let h = temp(MTy.I64)
+            push(Stmt.Call(h, Callee.Runtime(runtimeSymbol(RuntimeFn.HashF64)), [x]))
+            mix(acc, Operand.Copy(h))
+            return
+        }
+        if k == TypeKind.Int or k == TypeKind.Bool or k == TypeKind.Char {
+            mix(acc, widen(op(v, m), l.num(t)))
+            return
+        }
+        if k == TypeKind.Nullable and not l.niche(t) {
+            let inner = l.tys.inner(t) ?? return
+            let p = mem(v, m)
+            let flag = Operand.Copy(p.field(0, MTy.I8))
+            mix(acc, widen(flag, Num.Int(8, false)))
+            let some = newBlock()
+            let join = newBlock()
+            termTo(Terminator.Branch(flag, some, join), some)
+            let ip = self.payloadPlace(p, t)
+            if ip != null {
+                hashInto(acc, at(ip), inner)
+            }
+            termTo(Terminator.Goto(join), join)
+            return
+        }
+        let elem = l.listElem(t)
+        if elem != null {
+            let p = op(v, MTy.Ptr)
+            let n = listLen(p)
+            mix(acc, n)
+            let loop = eachIndex(n)
+            let e = elemPlace(p, Operand.Copy(loop.i), elem)
+            if e != null {
+                hashInto(acc, at(e), elem)
+            }
+            eachIndexEnd(loop)
+            return
+        }
+        if l.adtOf(t) >= 0 and not l.isClass(t) {
+            if l.recursive(t) {
+                let callee = Callee.Func(l.hashFn(t))
+                let p = mem(v, m)
+                let h = temp(MTy.I64)
+                push(Stmt.Call(h, callee, [Operand.Addr(p)]))
+                mix(acc, Operand.Copy(h))
+            } else {
+                hashAdt(acc, v, t)
+            }
+            return
+        }
+        if k == TypeKind.Nullable {
+            let inner = l.tys.inner(t)
+            let ce = if inner != null then l.classEquality(inner) else null
+            if inner != null and ce != null {
+                let o = op(v, MTy.Ptr)
+                let set = compute(MTy.I8, Rvalue.Bin(BinOp.Ne, l.ptrNum(), o, intOp(0, MTy.Ptr), s))
+                mix(acc, widen(set, Num.Int(8, false)))
+                let some = newBlock()
+                let join = newBlock()
+                termTo(Terminator.Branch(set, some, join), some)
+                let h = temp(MTy.I64)
+                push(Stmt.Call(h, Callee.Func(l.funcId(ce.hash, l.tys.argsOf(inner))), [o]))
+                mix(acc, Operand.Copy(h))
+                termTo(Terminator.Goto(join), join)
+                return
+            }
+        }
+        let own = l.classEquality(t)
+        if own != null {
+            let o = op(v, MTy.Ptr)
+            let h = temp(MTy.I64)
+            push(Stmt.Call(h, Callee.Func(l.funcId(own.hash, l.tys.argsOf(t))), [o]))
+            mix(acc, Operand.Copy(h))
+            return
+        }
+        // Class references and trait values: by identity.
+        let x = if isAggTy(m) then Operand.Copy(mem(v, m).field(0, MTy.Ptr)) else op(v, m)
+        mix(acc, compute(MTy.I64, Rvalue.Use(x)))
+    }
+
+    // An integer as 64 bits, for hashing.
+    fun widen(x: Operand, from: Num): Operand = match from {
+        Num.Int(bits, signed) -> if bits == 64 then x else compute(MTy.I64, Rvalue.Cast(from, Num.Int(64, signed), x, l.noSite()))
+        else -> x
+    }
+
+    // The start of a loop over each index below `n`: what runs next is
+    // its body, until `eachIndexEnd`.
+    fun eachIndex(n: Operand): IndexLoop {
+        let i = temp(MTy.I64)
+        assign(i, Rvalue.Use(intOp(0, MTy.I64)))
+        let head = newBlock()
+        let step = newBlock()
+        let exit = newBlock()
+        termTo(Terminator.Goto(head), head)
+        let s = l.noSite()
+        let more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), Operand.Copy(i), n, s))
+        termTo(Terminator.Branch(more, step, exit), step)
+        return IndexLoop(i, head, exit, s)
+    }
+
+    fun eachIndexEnd(loop: IndexLoop) {
+        assign(loop.i, Rvalue.Bin(BinOp.Add, Num.Int(64, false), Operand.Copy(loop.i), intOp(1, MTy.I64), loop.site))
+        termTo(Terminator.Goto(loop.head), loop.exit)
+    }
+}
+
+value IndexLoop(i: Place, head: Int, exit: Int, site: Int)

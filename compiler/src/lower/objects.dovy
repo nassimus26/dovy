@@ -33,7 +33,7 @@ value Part(ty: Type, mutable: Bool)
 // A class released by a call that knows its drop function and its size.
 internal value ExactClass(pub drop: Int?, pub sizeClass: Int)
 
-fun plainName(shown: String): String {
+internal fun plainName(shown: String): String {
     var out = StringBuilder()
     var k = 0
     while k < shown.byteCount {
