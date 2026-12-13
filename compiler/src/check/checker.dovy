@@ -3566,9 +3566,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return arrayLit(node, elems, h)
             }
             if a >= 0 and a != list and a != preludeAdt("Map") {
-                let of = ck.cx.member(a, "of")
-                if of != null and of.kind == MEMBER_STATIC {
-                    return notPorted("a collection built from a literal")
+                let built = self.buildableLit(node, expect, false)
+                if built >= 0 {
+                    return built
                 }
             }
             if a >= 0 and a == list {

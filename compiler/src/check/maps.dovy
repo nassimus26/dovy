@@ -37,9 +37,9 @@ extend BodyCk {
             let h = types.inner(h0) ?? h0
             let a = types.adtOf(h)
             if a >= 0 and a != map and a != preludeAdt("List") and a != preludeAdt("Array") {
-                let of = ck.cx.member(a, "of")
-                if of != null and of.kind == MEMBER_STATIC {
-                    return notPorted("a collection built from a literal")
+                let built = self.buildableLit(node, expect, true)
+                if built >= 0 {
+                    return built
                 }
             }
             if a >= 0 and a == map {
@@ -186,6 +186,105 @@ extend BodyCk {
         let neg = alloc(E_UNARY, BOOL, start, end)
         neg.b = U_NOT
         neg.a = callId
+        return body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // A list or map literal where another collection is expected (chapter
+    // 28.3): a type is built from a literal when it has a static `of` whose
+    // first parameter is a `List` (for `[a, b]`) or a `Map` (for `[k: v]`)
+    // and whose others have defaults. The literal becomes that list or
+    // map, passed to `of`. -1 when the literal is not built so.
+    internal fun buildableLit(node: Int, expect: Expect, isMap: Bool): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let h0 = expect.hint ?? return -1
+        let h = types.inner(h0) ?? h0
+        let a = types.adtOf(h)
+        if a < 0 or a == preludeAdt("List") or a == preludeAdt("Array") or a == preludeAdt("Map") {
+            return -1
+        }
+        let of = ck.cx.member(a, "of") ?? return -1
+        if of.kind != MEMBER_STATIC {
+            return -1
+        }
+        let f = of.id
+        let def = program.funcs[f]
+        if def.params.count == 0 {
+            return -1
+        }
+        var i = 1
+        while i < def.params.count {
+            if def.params[i].fallback < 0 {
+                return -1
+            }
+            i += 1
+        }
+        let adtGenerics = program.adts[a].generics
+        for g in def.generics {
+            if not adtGenerics.contains(g) {
+                return -1
+            }
+        }
+        let wanted = types.subst(def.params[0].ty, adtSubst(h))
+        var lit = -1
+        if isMap {
+            lit = self.entriesLit(node, wanted)
+        }
+        if lit < 0 {
+            let source = if isMap then preludeAdt("Map") else preludeAdt("List")
+            if source < 0 or types.adtOf(wanted) != source {
+                return -1
+            }
+            lit = if isMap then self.mapLit(node, want(wanted)) else self.listLit(node, want(wanted))
+        }
+        let c = alloc(E_CALL, h, start, end)
+        c.a = f
+        c.b = -1
+        c.items = [lit]
+        c.places = [0]
+        var defaults: List<Int> = []
+        i = 1
+        while i < def.params.count {
+            defaults.add(i)
+            i += 1
+        }
+        c.more = defaults
+        c.tys = types.argsOf(h)
+        return body.exprs.count - 1
+    }
+
+    // `[k: v, ...]` as a `List<(K, V)>` when that is what `wanted` is: the
+    // entries become pairs, in order. -1 otherwise.
+    internal fun entriesLit(node: Int, wanted: Type): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let l = types.adtOf(wanted)
+        if l < 0 or l != preludeAdt("List") {
+            return -1
+        }
+        let pair = types.argsOf(wanted)[0]
+        let tuple = types.adtOf(pair)
+        let targs = types.argsOf(pair)
+        if tuple < 0 or tuple != preludeAdt("Tuple2") or targs.count != 2 {
+            return -1
+        }
+        var ids: List<Int> = []
+        for e in tree.nodes(node) {
+            if tree.kinds[e] != Kind.MAP_ENTRY {
+                continue
+            }
+            let parts = tree.nodes(e)
+            let k = if parts.count > 0 then expr(parts[0], want(targs[0])) else errorExpr(start, end)
+            let v = if parts.count > 1 then expr(parts[1], want(targs[1])) else errorExpr(start, end)
+            let n = alloc(E_NEW, pair, tree.starts[e], tree.ends[e])
+            n.a = tuple
+            n.items = [k, v]
+            ids.add(body.exprs.count - 1)
+        }
+        let li = alloc(E_LIST_LIT, wanted, start, end)
+        li.items = ids
         return body.exprs.count - 1
     }
 }
