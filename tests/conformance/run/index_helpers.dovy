@@ -1,0 +1,174 @@
+// Indices computed by a helper or read through a value's fields are
+// proven in range before the loop like those written in place (27.4):
+// the results and the failures are those of the loop as written.
+
+fun at(n: Int, i: Int, j: Int): Int { return i * n + j }
+
+fun back(n: Int, j: Int): Int { return n - 1 - j }
+
+fun noisy(j: Int): Int {
+    print("noisy ${j}")
+    return j
+}
+
+fun cell(xs: List<Int>, n: Int, i: Int, j: Int): Int { return xs[at(n, i, j)] }
+
+value Grid(n: Int, cells: List<Int>) {
+    pub fun get(i: Int, j: Int): Int { return cells[i * n + j] }
+
+    pub fun index(i: Int, j: Int): Int { return i * n + j }
+
+    pub fun viaIndex(i: Int, j: Int): Int { return cells[index(i, j)] }
+
+    pub fun rowSum(i: Int): Int {
+        var s = 0
+        for j in 0..<n {
+            s += cells[i * n + j]
+        }
+        return s
+    }
+
+    pub mut fun grow() {
+        cells.add(0)
+    }
+}
+
+value Pair(left: Grid, right: Grid)
+
+fun numbers(n: Int): List<Int> {
+    var xs = List<Int>()
+    for i in 0..<n { xs.add(i * 3 + 1) }
+    return xs
+}
+
+fun sumHelper(xs: List<Int>, n: Int, i: Int): Int {
+    var s = 0
+    for j in 0..<n {
+        s += xs[at(n, i, j)]
+    }
+    return s
+}
+
+fun sumBack(xs: List<Int>, n: Int): Int {
+    var s = 0
+    for j in 0..<n {
+        s = s * 2 + xs[back(n, j)]
+    }
+    return s
+}
+
+fun sumCell(xs: List<Int>, n: Int, i: Int, upTo: Int): Int {
+    var s = 0
+    for j in 0..<upTo {
+        s += cell(xs, n, i, j)
+    }
+    return s
+}
+
+fun sumGrid(g: Grid, i: Int, upTo: Int): Int {
+    var s = 0
+    for j in 0..<upTo {
+        s += g.get(i, j) + g.cells[i * g.n + j] + g.viaIndex(i, j)
+    }
+    return s
+}
+
+fun sumPair(p: Pair, i: Int): Int {
+    var s = 0
+    for j in 0..<p.left.n {
+        s += p.left.get(i, j) * p.right.cells[p.right.index(i, j)]
+    }
+    return s
+}
+
+fun copyRow(g: Grid, i: Int): List<Int> {
+    var out = numbers(g.n)
+    for j in 0..<g.n {
+        out[j] = g.get(i, j) + out[j]
+    }
+    return out
+}
+
+// The list is written in place and also given to a helper: as written.
+fun shiftLeft(n: Int): List<Int> {
+    var xs = numbers(n)
+    for j in 0..<n - 1 {
+        xs[j] = cell(xs, n, 0, j + 1)
+    }
+    return xs
+}
+
+// The value changes in the loop: every turn reads the one it has then.
+fun growing(start: Grid): Int {
+    var g = start
+    var s = 0
+    for j in 0..<3 {
+        s += g.get(0, j) + g.cells.count
+        g.grow()
+    }
+    var h = start
+    for j in 0..<3 {
+        s += h.get(1, j)
+        h = Grid(h.n, numbers(9 + j))
+    }
+    return s
+}
+
+fun effects(xs: List<Int>): Int {
+    var s = 0
+    for j in 0..<3 {
+        s += xs[noisy(j)]
+    }
+    return s
+}
+
+fun whileHelper(xs: List<Int>, n: Int, i: Int): Int {
+    var s = 0
+    var j = 0
+    while j < n {
+        s += xs[at(n, i, j)]
+        j += 1
+    }
+    return s
+}
+
+class Turns(pub var n: Int)
+
+fun collect(xs: List<Int>, n: Int, i: Int, upTo: Int, turns: Turns): Int {
+    var s = 0
+    for j in 0..<upTo {
+        s += cell(xs, n, i, j)
+        turns.n += 1
+    }
+    return s
+}
+
+fun main() {
+    let n = 4
+    let xs = numbers(n * n)
+    let g = Grid(n, xs)
+    print(sumHelper(xs, n, 0))
+    print(sumHelper(xs, n, 3))
+    print(sumBack(xs, n))
+    print(sumCell(xs, n, 2, n))
+    print(sumGrid(g, 1, n))
+    print(g.rowSum(2))
+    print(sumPair(Pair(g, Grid(n, numbers(n * n))), 3))
+    print(copyRow(g, 2))
+    print(shiftLeft(5))
+    print(growing(Grid(3, numbers(9))))
+    print(effects(xs))
+    print(whileHelper(xs, n, 1))
+    // No turn, no test.
+    print(sumCell(xs, n, 100, 0))
+    print(sumHelper(List<Int>(), 0, 5))
+    // Out of range: the failure of the loop as written, after its turns.
+    print(catchFailure({ sumHelper(xs, n, 4) }) is Err)
+    print(catchFailure({ sumHelper(xs, n, -1) }) is Err)
+    print(catchFailure({ sumGrid(g, 3, n + 1) }) is Err)
+    print(catchFailure({ sumHelper(xs, 4611686018427387904, 2) }) is Err)
+    print(catchFailure({ sumCell(xs, n, 3, 6) }) is Err)
+    let turns = Turns(0)
+    print(catchFailure({ collect(xs, n, 3, 6, turns) }) is Err)
+    print(turns.n)
+}

@@ -11,7 +11,7 @@
 //! made here, and the runtime grows and copies blocks.
 
 use dovy_hir as hir;
-use dovy_hir::{ExprId, Ty};
+use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
 
 use super::rc::at;
 use super::{FnLower, Val};
@@ -53,6 +53,35 @@ impl FnLower<'_, '_> {
             self.assign(Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 }, Rvalue::Use(n));
         }
         self.own(Val::Op(Operand::Copy(slot)), ty)
+    }
+
+    /// `for x in source` written for a type parameter with an
+    /// `iterator()`, where the function is made for a `List`: the loop's
+    /// variable, the list and the body. The checker wrote
+    /// `var it = source.iterator()` and `while true { let x = it.next()
+    /// ?? break; body }` (28.2); the list's own cursor gives the elements
+    /// of the list as it was when the loop started, in order, which is
+    /// what `for x in list` does without a cursor and without a call for
+    /// each element.
+    pub(super) fn list_iteration(&mut self, e: ExprId) -> Option<(hir::LocalId, ExprId, ExprId)> {
+        let ExprKind::Block { stmts, tail: Some(looped) } = &self.body.expr(e).kind else { return None };
+        let [hir::Stmt::Let { local: it, init: Some(iter) }] = &stmts[..] else { return None };
+        if self.body.local(*it).name != "<iterator>" {
+            return None;
+        }
+        let ExprKind::Call { func, receiver: Some(source), .. } = self.body.expr(*iter).kind else { return None };
+        let FuncKind::Trait { trait_, index } = self.l.hir.func(func).kind else { return None };
+        let lt = self.ty(source);
+        self.l.list_elem(lt)?;
+        let list = self.l.hir.adt(self.l.hir.list?);
+        let own = list.impls.iter().find(|i| i.trait_ref.trait_ == trait_)?.funcs.get(index)?;
+        if self.l.hir.func(*own).name != "List.iterator" {
+            return None;
+        }
+        let ExprKind::While { body: step, .. } = self.body.expr(*looped).kind else { return None };
+        let ExprKind::Block { stmts, tail: None } = &self.body.expr(step).kind else { return None };
+        let [hir::Stmt::Let { local: var, init: Some(_) }, hir::Stmt::Expr(body)] = &stmts[..] else { return None };
+        Some((*var, source, *body))
     }
 
     /// `for x in list`: the elements of the list as it was when the loop

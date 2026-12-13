@@ -1,0 +1,98 @@
+// `for` in a function generic over `Iterable`, made for a list, is the
+// loop over the list (27.4): same elements, same order, and the list as
+// it was when the loop started.
+
+fun total<C: Iterable<Int>>(xs: C): Int {
+    var s = 0
+    for x in xs { s += x }
+    return s
+}
+
+fun firstAbove<C: Collection<Int>>(xs: C, limit: Int): Int {
+    var seen = 0
+    for x in xs {
+        seen += 1
+        if x <= limit { continue }
+        if x > limit { break }
+    }
+    return seen
+}
+
+fun pairs<C: Iterable<(String, Int)>>(xs: C): String {
+    var out = ""
+    for (name, n) in xs {
+        out += "${name}=${n};"
+    }
+    return out
+}
+
+fun names<C: Iterable<String>>(xs: C): List<String> {
+    var out = List<String>()
+    for x in xs { out.add(x + "!") }
+    return out
+}
+
+// The loop goes over the list it started with, whatever the body does to
+// the variable.
+fun growing(start: List<Int>): Int {
+    var xs = start
+    return grow(&xs)
+}
+
+fun grow(xs: inout List<Int>): Int {
+    var turns = 0
+    turns += visit(xs, &xs)
+    return turns * 100 + xs.count
+}
+
+fun visit<C: Iterable<Int>>(seen: C, xs: inout List<Int>): Int {
+    var turns = 0
+    for x in seen {
+        xs.add(x)
+        turns += 1
+    }
+    return turns
+}
+
+fun nested<C: Iterable<Int>>(xs: C): Int {
+    var s = 0
+    for x in xs {
+        for y in xs {
+            s += x * y
+        }
+    }
+    return s
+}
+
+class Countdown(var from: Int) : Iterator<Int> {
+    pub fun next(): Int? {
+        if from == 0 { return null }
+        from -= 1
+        return from + 1
+    }
+}
+
+value Down(from: Int) : Iterable<Int> {
+    pub fun iterator(): any Iterator<Int> = Countdown(from)
+}
+
+fun dynTotal(xs: any Iterable<Int>): Int {
+    var s = 0
+    for x in xs { s = s * 10 + x }
+    return s
+}
+
+fun main() {
+    print(total([1, 2, 3, 4]))
+    print(total(List<Int>()))
+    let set: Set<Int> = [5, 6, 7]
+    print(total(set))
+    print(total(Down(4)))
+    print(firstAbove([1, 2, 3, 9, 4], 3))
+    print(pairs([("a", 1), ("b", 2)]))
+    print(names(["x", "y"]))
+    print(growing([1, 2, 3]))
+    print(nested([1, 2, 3]))
+    print(dynTotal([1, 2, 3]))
+    print(dynTotal(Down(3)))
+}
