@@ -10,7 +10,7 @@ import check.{E_LOCAL, E_BLOCK, E_CALL}
 import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR, P_NULL, P_SOME, P_TYPE}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{B_EQ, B_GE, B_LE, B_LT}
-import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL}
+import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL, BI_TO_C, BI_FROM_C}
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 import mir.{BinOp, Callee, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
@@ -36,8 +36,15 @@ extend Lower {
 
     // The number a variant of an enum is stored as.
     internal fun tagValue(adt: Int, variant: Int): Int {
-        if cx.layoutC(adt) and cx.intBacked(adt) {
-            gap = "the tag of a C enum"
+        if cx.cEnumInt(adt) >= 0 {
+            // A `@Layout(C)` enum's tag is its backing value (25.8).
+            let written = cx.backingValue(adt, variant)
+            if written != null {
+                let n = written.toInt(10)
+                if n != null {
+                    return n
+                }
+            }
         }
         return variant
     }
@@ -173,6 +180,9 @@ extend FnLower {
         }
         if b == BI_WAIT_UNTIL {
             return self.waitUntil(args[0], args[1])
+        }
+        if b == BI_TO_C or b == BI_FROM_C {
+            return self.cString(b == BI_TO_C, args[0])
         }
         return unported("builtin $b")
     }

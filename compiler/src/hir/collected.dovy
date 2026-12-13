@@ -1033,6 +1033,70 @@ pub class Collected(c: Collector) {
         return src.kind == SOURCE_FUN and src.node >= 0 and isForeignDecl(src.tree, src.node)
     }
 
+    // The function of argument `index` of the built-in annotation `name`
+    // written on the function `f`; -1 when it is not written or has no
+    // such argument.
+    pub fun funcAnnotationArg(f: Int, name: String, index: Int): Int {
+        for u in c.program.annotations {
+            if u.on == ON_FUNC and u.id == f {
+                let def = c.program.annotationDefs[u.ann]
+                if def.builtin and def.name == name {
+                    return if index < u.args.count then u.args[index] else -1
+                }
+            }
+        }
+        return -1
+    }
+
+    // The file that declares the type `adt`.
+    pub fun adtFile(adt: Int): Int = fileOfAdt(adt)
+
+    // The `@Export` functions, which C may call.
+    pub fun exports(): List<Int> = c.exports
+
+    // Whether the `@Foreign` function `f` takes C's variable arguments:
+    // its last parameter is `rest: c.Arg...`.
+    pub fun cVariadic(f: Int): Bool {
+        let src = source(f)
+        if src.kind != SOURCE_FUN or src.node < 0 {
+            return false
+        }
+        let t = src.tree
+        if t.kinds[src.node] != Kind.FUN_DECL or not isForeignDecl(t, src.node) {
+            return false
+        }
+        let pl = t.child(src.node, Kind.PARAM_LIST)
+        if pl < 0 {
+            return false
+        }
+        var last = -1
+        for p in t.nodes(pl) {
+            if t.kinds[p] == Kind.PARAM {
+                last = p
+            }
+        }
+        if last < 0 or t.token(last, Kind.DOT3) < 0 or t.token(last, Kind.LAZY_KW) >= 0 or t.token(last, Kind.INOUT_KW) >= 0 {
+            return false
+        }
+        let tn = writtenType(t, last)
+        return tn >= 0 and t.textOf(tn).replace(" ", "").replace("\n", "").replace("\t", "") == "c.Arg"
+    }
+
+    // The integer type (its number among the integer types) behind the
+    // `@Layout(C)` enum `adt`, which is that integer to C; -1 for other
+    // types.
+    pub fun cEnumInt(adt: Int): Int {
+        let b = c.backings[adt] ?? return -1
+        return if b.ty.kind == TypeKind.Int and (c.layoutC[adt] ?? false) then b.ty.id else -1
+    }
+
+    // The backing value of a variant of the enum `adt`, as written; null
+    // when it has none.
+    pub fun backingValue(adt: Int, variant: Int): String? {
+        let b = c.backings[adt] ?? return null
+        return if variant < b.values.count then b.values[variant] else null
+    }
+
     // Whether the built-in annotation `name` is written on the type `adt`.
     pub fun adtHas(adt: Int, name: String): Bool = c.hasBuiltin(ON_ADT, adt, 0, name)
 

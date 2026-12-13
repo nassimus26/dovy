@@ -13,7 +13,7 @@
 // variables at the end of their block.
 
 import check.{Body, Expr}
-import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_MATCH, E_MATCHES, E_ELVIS, E_TRY, E_SAFE_ACCESS, E_CALL_VALUE, E_SIZE_PARAM, E_TO_DYN, E_TYPE_TEST, E_DOWNCAST, E_CAST, E_ASYNC, E_AWAIT}
+import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_MATCH, E_MATCHES, E_ELVIS, E_TRY, E_SAFE_ACCESS, E_CALL_VALUE, E_SIZE_PARAM, E_TO_DYN, E_TYPE_TEST, E_DOWNCAST, E_CAST, E_ASYNC, E_AWAIT, E_CALL_C}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND}
 import check.{U_NEG, U_BIT_NOT, U_NOT}
@@ -1200,6 +1200,15 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
             return Val.Op(intOp(n.id, MTy.I64))
         }
+        if k == E_CALL_C {
+            return self.cPointerCall(x.a, x.items)
+        }
+        if k == E_CCALLBACK {
+            // The address C calls: the C function itself, or the wrapper
+            // of a Dovy function.
+            let addr = if l.cx.isForeign(x.a) then Const.ForeignAddr(l.foreignId(x.a)) else Const.FuncAddr(l.callback(x.a))
+            return Val.Op(compute(MTy.Ptr, Rvalue.Use(Operand.Const(addr))))
+        }
         return unported("expression kind $k")
     }
 
@@ -1503,7 +1512,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     fun call(e: Int, x: Expr, retTy: Type): Val {
         let def0 = l.hir.funcs[x.a]
         if l.cx.isForeign(x.a) {
-            return unported("a call to C")
+            return self.foreignCall(x.a, x)
         }
         let count = self.knownCount(e)
         if count != null {
