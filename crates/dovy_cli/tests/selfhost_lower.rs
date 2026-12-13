@@ -12,7 +12,8 @@
 //! why`, and what only those reach is not made. So functions are matched
 //! by their symbol, and the numbers that depend on how many were made
 //! before (functions, layouts, data, type descriptions) are replaced by
-//! what they stand for. Every function `dovyc` does lower must be the one
+//! what they stand for; the glue of a closure's block, whose symbol is such
+//! a number, is named by what it does. Every function `dovyc` does lower must be the one
 //! this compiler makes, line for line, and their number must not fall
 //! below [`FLOOR`], which rises with the port.
 //!
@@ -25,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The functions lowered identically in the programs compared, at least.
-const FLOOR: usize = 477;
+const FLOOR: usize = 608;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -129,7 +130,32 @@ impl Program {
                 }
             }
         }
+        p.name_closure_glue();
         p
+    }
+
+    /// The drop and trace functions of a closure's block are numbered by
+    /// the functions made before them (`drop$$env$$56`): each is named by
+    /// what it does instead, so two programs give the same glue one name.
+    fn name_closure_glue(&mut self) {
+        for i in 0..self.functions.len() {
+            let symbol = self.functions[i].1.clone();
+            let Some(at) = ["drop$$env$$", "trace$$env$$"].iter().find_map(|g| Some(symbol.find(g)? + g.len())) else {
+                continue;
+            };
+            if !symbol[at..].bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let glue = if symbol[..at].ends_with("drop$$env$$") { "drop$$env$$" } else { "trace$$env$$" };
+            let before = symbol[..at - glue.len()].trim_end_matches(|c: char| c.is_ascii_digit());
+            let body = self.plain(&self.functions[i].2[1..]).join("|");
+            let named = format!("{before}{glue}{body}");
+            let mut words: Vec<String> = self.functions[i].2[0].split(' ').map(|w| w.to_string()).collect();
+            words[2] = named.clone();
+            self.functions[i].2[0] = words.join(" ");
+            self.functions[i].1 = named.clone();
+            self.symbols[i] = named;
+        }
     }
 
     fn numbered<'a>(&'a self, list: &'a [String], n: &str) -> &'a str {
@@ -233,6 +259,11 @@ fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
         let want = Program::read(&String::from_utf8_lossy(&want.stdout));
         let got = Program::read(&String::from_utf8_lossy(&got.stdout));
         total += want.functions.len();
+        for (name, symbol, _) in &got.functions {
+            if symbol.contains("$$env$$") && !want.functions.iter().any(|f| f.1 == *symbol) {
+                differences.push(format!("{program}: `{name}` is not a function the Rust compiler makes: {symbol}"));
+            }
+        }
         for (_, symbol, lines) in &want.functions {
             let Some((name, _, mine)) = got.functions.iter().find(|f| f.1 == *symbol) else { continue };
             if name.starts_with("!unported") {

@@ -13,7 +13,7 @@
 // variables at the end of their block.
 
 import check.{Body, Expr}
-import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_MATCH, E_MATCHES, E_ELVIS, E_TRY, E_SAFE_ACCESS}
+import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_MATCH, E_MATCHES, E_ELVIS, E_TRY, E_SAFE_ACCESS, E_CALL_VALUE}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND}
 import check.{U_NEG, U_BIT_NOT, U_NOT}
@@ -282,6 +282,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var growing: Int = -1
     pub var grow: Bool = false
     pub var file: Int = 0
+    // The parameters: the function's, or the lambda's.
+    pub var params: List<Int> = []
+    // The locals that hold the cell of a captured `var`, once made.
+    pub var cellLocals: Map<Int, Bool> = [:]
     // The lists the loops around write in place.
     pub var inPlace: List<InPlace> = []
     // For generated code: where what asked for it is written, or -1.
@@ -301,7 +305,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
 
     internal fun ty(e: Int): Type = exprTys[e]
 
-    internal fun isParam(l: Int): Bool = body.params.contains(l)
+    internal fun isParam(l: Int): Bool = params.contains(l)
 
     // Whether the variable `l` holds the address of the caller's storage:
     // `self` in a `mut fun` on a value, or an `inout` parameter.
@@ -620,7 +624,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if inHandler and l.isTask(t) {
             unported("a task released in a handler")
         }
-        release(at(p), t)
+        if cellLocals[local] ?? false {
+            push(Stmt.Call(null, rt(RuntimeFn.Release), [Operand.Copy(p)]))
+        } else {
+            release(at(p), t)
+        }
         zero(p)
     }
 
@@ -964,6 +972,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if k == E_VARIANT {
             return self.variant(x, t)
         }
+        if k == E_LAMBDA {
+            return self.makeClosure(e, x.places, t)
+        }
+        if k == E_CALL_VALUE {
+            return self.callValue(x.a, x.items, t)
+        }
         if k == E_MATCH {
             return self.matchExpr(t, x)
         }
@@ -1074,7 +1088,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if kind == L_CHAR {
             return Val.Op(intOp(x.lit.int, MTy.I32))
         }
-        return unported("a float literal")
+        return self.floatLit(x.lit.text, t, m)
     }
 
     internal fun strLit(s: String): Place {
@@ -1911,7 +1925,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 v = expr(s.b)
             }
             if cells[s.a] {
-                unported("a captured variable")
+                let taken = take(v, localTys[s.a])
+                self.newCell(s.a, taken)
                 return
             }
             let local = locals[s.a]

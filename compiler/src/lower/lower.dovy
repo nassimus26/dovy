@@ -72,6 +72,10 @@ internal class Work(pub kind: Int, pub func: Int, pub targs: List<Type>) {
     pub var quiet: Bool = false
     // The type a glue function is for.
     pub var ty: Type = UNIT
+    // The lambda, among the expressions of `func`.
+    pub var expr: Int = -1
+    // What an environment holds, for its glue.
+    pub var slots: List<Slot> = []
 }
 
 // A linker symbol for a Dovy function: `_DV`, then each component of the
@@ -133,6 +137,9 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var cfn: Int = -1
     internal var task: Int = -1
     internal var digitsLayout: Int = -1
+    // The functions made for lambdas, and what is known of environments.
+    internal var lambdas: Map<String, Int> = [:]
+    internal var envs: Map<String, Int> = [:]
     // Whether the constants and `comptime` blocks were computed.
     internal var constsComputed: Bool = false
     internal var bitsLayout: Int = -1

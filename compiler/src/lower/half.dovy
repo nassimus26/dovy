@@ -9,6 +9,7 @@
 
 import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind, UnOp}
 import mir.{runtimeSymbol}
+import types.{Type, BF16}
 
 // Whether a number is a half, and then whether it is a `bf16`: 0 when it
 // is not one, 1 for `f16`, 2 for `bf16`.
@@ -135,5 +136,95 @@ extend FnLower {
         termTo(Terminator.Branch(over, bad, ok), bad)
         termTo(Terminator.Trap(TrapKind.LossyConversion, s), ok)
         assign(dst, Rvalue.Use(Operand.Copy(h)))
+    }
+}
+
+// The bits of the half nearest to `x`, ties to even: `f16`, or `bf16` when
+// `brain` is true. Overflow gives an infinity; NaN stays a quiet NaN with
+// its sign.
+internal fun halfRound(x: f64, brain: Bool): Int {
+    let ebits = if brain then 8 else 5
+    let fbits = if brain then 7 else 10
+    let bias = (1 << (ebits - 1)) - 1
+    let all = __f64Bits(x)
+    let sign = if all < 0 then 32768 else 0
+    let emax = ((1 << ebits) - 1) << fbits
+    let bits = all & 9223372036854775807
+    let rawE = (bits >> 52) & 2047
+    let fraction = bits & 4503599627370495
+    if rawE == 2047 {
+        return if fraction != 0 then sign | emax | (1 << (fbits - 1)) else sign | emax
+    }
+    // Zero, or a subnormal double: far below every half's range.
+    if rawE == 0 {
+        return sign
+    }
+    // |x| = m * 2^e with m in [1, 2).
+    var e = rawE - 1023
+    let m = fraction | 4503599627370496
+    // The number of fraction bits kept: fewer below the normal range.
+    let minE = 1 - bias
+    let keep = if e < minE then fbits - (minE - e) else fbits
+    if keep < -1 {
+        return sign
+    }
+    // Round m (53 significant bits) to keep + 1 significant bits.
+    let drop = 52 - keep
+    var q = m >> drop
+    let rem = m & ((1 << drop) - 1)
+    let half = 1 << (drop - 1)
+    if rem > half or (rem == half and q & 1 == 1) {
+        q += 1
+    }
+    if e < minE {
+        // Subnormal, or rounded up into the smallest normal, which the
+        // carry into the exponent field gives.
+        return sign | (q & 65535)
+    }
+    if q >> (keep + 1) != 0 {
+        // Rounding carried into a new power of two.
+        q = q >> 1
+        e += 1
+    }
+    if e > bias {
+        return sign | emax
+    }
+    return sign | ((e + bias) << fbits) | (q & ((1 << fbits) - 1))
+}
+
+// Bits as the unsigned number they are, in decimal.
+internal fun unsignedText(bits: Int): String {
+    if bits >= 0 {
+        return "$bits"
+    }
+    let hi = (bits >> 32) & 4294967295
+    let lo = bits & 4294967295
+    let rest = (hi % 1000000000) * 4294967296 + lo
+    let top = (hi / 1000000000) * 4294967296 + rest / 1000000000
+    var low = "${rest % 1000000000}"
+    while low.byteCount < 9 {
+        low = "0" + low
+    }
+    return "$top$low"
+}
+
+extend FnLower {
+    // A float literal, whose text the checker keeps: the constant of its
+    // type, a half as the bits it rounds to.
+    internal fun floatLit(text: String, t: Type, m: MTy): Val {
+        let v = text.replace("_", "").toFloat() ?? return unported("the float literal `$text`")
+        if m == MTy.F32 {
+            // As a conversion rounds, with an infinity past the range.
+            let big = 340282356779733661637539395458142568447.0
+            if v == v and (v > big or v < -big) and v - v == 0.0 {
+                return Val.Op(Operand.Const(Const.F32(if v > 0.0 then "2139095040" else "4286578688")))
+            }
+            return Val.Op(Operand.Const(Const.F32(unsignedText(__f32Bits(f32(v)) & 4294967295))))
+        }
+        if m == MTy.I16 {
+            let inner = l.tys.inner(t) ?? t
+            return Val.Op(intOp(halfRound(v, inner.id == BF16), MTy.I16))
+        }
+        return Val.Op(Operand.Const(Const.F64(unsignedText(__f64Bits(v)))))
     }
 }
