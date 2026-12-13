@@ -529,7 +529,9 @@ fn dovy_test_runs_tests_with_test_access() {
     let tree = dovy(root, &["test", "--format", "teamcity", "--skip-tag", "slow"]);
     let out = stdout(&tree);
     assert!(out.starts_with("##teamcity[enteredTheMatrix]\n##teamcity[testingStarted]\n"), "{out}");
-    assert!(out.contains("testSuiteStarted nodeId='1' parentNodeId='0' name='src/"), "{out}");
+    // Paths are the system's own: `src\main.dovy` on Windows.
+    let src = format!("name='src{}", std::path::MAIN_SEPARATOR);
+    assert!(out.contains(&format!("testSuiteStarted nodeId='1' parentNodeId='0' {src}")), "{out}");
     let started = out.lines().find(|l| l.contains("testStarted") && l.contains("name='wrong on purpose'")).unwrap();
     assert!(started.contains("locationHint='dovy://") && started.ends_with("pricing_test.dovy:8']"), "{started}");
     assert!(
@@ -606,8 +608,9 @@ fn dovy_test_measures_line_coverage() {
     let err = stderr(&t);
     assert!(t.status.success(), "{err}");
     assert!(err.contains("coverage: 50.0% of lines (4 of 8)"), "{err}");
-    assert!(err.contains("src/main.dovy") && err.contains("not run: 6, 12-13, 17"), "{err}");
-    let lcov = std::fs::read_to_string(root.join("target/test/lcov.info")).unwrap();
+    let main = Path::new("src").join("main.dovy").display().to_string();
+    assert!(err.contains(&main) && err.contains("not run: 6, 12-13, 17"), "{err}");
+    let lcov = std::fs::read_to_string(root.join("target/test/lcov.info")).unwrap().replace('\\', "/");
     assert!(
         lcov.starts_with("SF:src/main.dovy\nDA:2,1\n") && lcov.contains("DA:6,0\n") && lcov.contains("LH:4\n"),
         "{lcov}"
@@ -1334,4 +1337,35 @@ fn modules_depend_only_on_what_they_declare() {
             }
         }
     }
+}
+
+/// A linker that crashes, as GNU ld 2.42 has on large aarch64 programs,
+/// is not the end of the build: `dovy` links again, with lld when it is
+/// installed, and says so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_crashing_linker_is_run_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // Crashes the first time, then links as `cc`.
+    let script = root.join("crashing-cc");
+    let mark = root.join("crashed");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\nif [ ! -e '{0}' ]; then touch '{0}'; kill -SEGV $$; fi\nexec cc \"$@\"\n", mark.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(root.join("main.dovy"), "fun main() {\n    print(\"linked\")\n}\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(["run", "main.dovy"])
+        .current_dir(root)
+        .env("NO_COLOR", "1")
+        .env("DOVY_LINKER", &script)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "linked\n");
+    assert!(stderr(&out).contains("warning: the linker crashed (signal 11); linking again"), "{}", stderr(&out));
 }

@@ -3,16 +3,27 @@
 
 name: CI
 
+# Every push to every branch, once: a pull request's branch is already
+# tested by its pushes. Pushes that change only the site, its pictures or
+# recorded benchmark results test nothing here (`deploy-site` publishes
+# them).
 on:
   push:
-  pull_request:
+    paths-ignore:
+      - 'site/**'
+      - 'assets/**'
+      - 'bench/results/**'
+      - 'deploy.sh'
+      - '.github/workflows/deploy-site.yml'
+  workflow_dispatch:
 
-# A newer push to a branch cancels the run still going for an older one.
-# On main, where several lanes push, a run finishes and only the newest
-# push waits, so main always gets complete results.
+# A newer push to a branch, main included, cancels the run still going
+# for an older one: only the newest commit's result matters, and a free
+# account runs 20 jobs at once (5 on macOS), which superseded runs would
+# otherwise hold while the site deploy and other branches wait.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,7 +59,8 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets
       - name: Test
-        run: cargo test --workspace
+        # Every failing test binary in one run, not only the first.
+        run: cargo test --workspace --no-fail-fast
         # Where clang is known to be installed, a missing clang fails the
         # release and mixed conformance runs instead of skipping them.
         # A test build verifies the MIR of every program it compiles,
@@ -100,7 +112,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Test
-        run: cargo test -p dovy_cli --test conformance
+        run: cargo test -p dovy_cli --test conformance --no-fail-fast
         env:
           DOVY_CONFORMANCE: required
           DOVY_VERIFY_MIR: "0"

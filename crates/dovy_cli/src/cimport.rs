@@ -63,6 +63,10 @@ pub fn system_libs(deps: &[CDep]) -> Result<CLibs, String> {
                     install_hint(d)
                 ));
             }
+            PkgConfig::Missing if crate::targets::msvc(crate::targets::current()) && windows_sdk(lib).is_some() => {
+                // Windows ships it in its SDK, under its own name.
+                out.link.push(format!("-l{}", windows_sdk(lib).unwrap_or(lib)));
+            }
             PkgConfig::Missing => {
                 // Not in pkg-config: a library the linker finds by name,
                 // with Homebrew's prefix when it has one.
@@ -79,6 +83,17 @@ pub fn system_libs(deps: &[CDep]) -> Result<CLibs, String> {
         }
     }
     Ok(out)
+}
+
+/// The name under which the Windows SDK ships a system library that
+/// Windows itself carries: SQLite, as `winsqlite3`, since Windows 10. Its
+/// functions have the same names and, on 64-bit Windows, the same calling
+/// convention.
+fn windows_sdk(lib: &str) -> Option<&'static str> {
+    match lib.strip_prefix("lib").unwrap_or(lib) {
+        "sqlite3" => Some("winsqlite3"),
+        _ => None,
+    }
 }
 
 /// How to install a missing library on this machine, from `install`.
