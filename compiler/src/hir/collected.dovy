@@ -8,7 +8,7 @@
 // gives them out without changing it.
 
 import syntax.{Tree, Kind}
-import types.{Type, TraitRef, sizeType, paramType, ERROR}
+import types.{Type, TypeKind, TraitRef, Bind, sizeType, paramType, ERROR}
 
 // What a function's body is, as `Source` of the compiler written in Rust
 // (crates/dovy_hir/src/collect.rs) tells it.
@@ -600,6 +600,78 @@ pub class Collected(c: Collector) {
 
     // Whether the type `adt` is `@Layout(C)`.
     pub fun layoutC(adt: Int): Bool = c.layoutC[adt] ?? false
+
+    // The item `name` declared in the package named `pkgName`, such as
+    // `std.cluster`'s `Remote`; null when there is none.
+    pub fun pkgItem(pkgName: String, name: String): ItemRef? {
+        var p = 0
+        while p < c.pkgs.names.count {
+            if c.pkgs.names[p] == pkgName {
+                let item = c.pkgs.declared[p].items[name] ?? return null
+                return ItemRef(item.kind, item.id)
+            }
+            p += 1
+        }
+        return null
+    }
+
+    // Whether a value of `ty` can cross machines (29.3).
+    pub fun transferable(ty: Type): Bool = transferableIn(ty, [])
+
+    fun transferableIn(ty: Type, seen: List<Type>): Bool {
+        let types = c.program.types
+        let k = ty.kind
+        if k == TypeKind.Unit or k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Str or k == TypeKind.Int or k == TypeKind.Float {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            return transferableIn(types.inner(ty) ?? ERROR, seen)
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return false
+        }
+        if seen.contains(ty) {
+            return true
+        }
+        var more = seen
+        more.add(ty)
+        let id = types.adtOf(ty)
+        if id < 0 {
+            return false
+        }
+        let args = types.argsOf(ty)
+        if id == c.preludeAdt("List") or id == c.preludeAdt("Set") or id == c.preludeAdt("Map") {
+            for a in args {
+                if not transferableIn(a, more) {
+                    return false
+                }
+            }
+            return true
+        }
+        let def = c.program.adts[id]
+        if def.kind == AdtKind.Class {
+            return false
+        }
+        var binds: List<Bind> = []
+        var i = 0
+        while i < def.generics.count and i < args.count {
+            binds.add(Bind(def.generics[i], args[i]))
+            i += 1
+        }
+        for f in def.fields {
+            if not transferableIn(types.subst(f.ty, binds), more) {
+                return false
+            }
+        }
+        for v in def.variants {
+            for f in v.fields {
+                if not transferableIn(types.subst(f.ty, binds), more) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
 
     // Whether `file` is in a package of the standard library.
     pub fun inStd(file: Int): Bool = file < c.pkgs.filePkg.count and c.pkgs.names[c.pkgs.pkgOf(file)].startsWith("std.")
