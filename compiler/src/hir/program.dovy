@@ -136,6 +136,10 @@ pub value Written(adt: Int, text: String)
 // A `wire<T>()` or `wireClosing<T>()` of a file and the function generated
 // for it (-1 when its graph has an error, reported); `call` is where a
 // call with `with = [...]` starts, -1 for the others.
+// `extend f64 : Mul<V, V> { ... }`: an operator trait implemented for a
+// built-in type, by the extension `func`, generic over `own`.
+pub value PrimitiveImpl(pub recv: Type, pub traitRef: TraitRef, pub func: Int, pub own: List<Int>)
+
 pub value WireUse(pub file: Int, pub ty: Type, pub call: Int, pub closing: Bool, pub func: Int)
 
 pub class Program {
@@ -147,6 +151,8 @@ pub class Program {
     pub var annotations: List<AnnotationUse> = []
     // Every `wire<T>()` generated.
     pub var wires: List<WireUse> = []
+    // The operator traits implemented for built-in types.
+    pub var primitiveImpls: List<PrimitiveImpl> = []
     // For a method that replaces one of its superclass: that one.
     pub var overrides: Map<Int, Int> = [:]
     // The methods a subclass may replace, or that replace one.

@@ -42,6 +42,45 @@ internal fun operatorOfMethod(name: String): Int {
 }
 
 extend BodyCk {
+    // `2.0 * v`: an operator trait implemented for a built-in type on the
+    // left (`extend f64 : Mul<V, V>`), whose right operand is another
+    // type; -1 when none applies.
+    internal fun builtinOperator(op: Int, l: Int, r: Int, start: Int, end: Int): Int {
+        let lt = ty(l)
+        let rt = ty(r)
+        if lt == rt or program.primitiveImpls.count == 0 {
+            return -1
+        }
+        let tid = self.operatorTraitId(op)
+        if tid < 0 {
+            return -1
+        }
+        for p in program.primitiveImpls {
+            if p.traitRef.id != tid or (p.recv != lt and p.recv.kind != TypeKind.Param) {
+                continue
+            }
+            if p.traitRef.args.count == 0 {
+                continue
+            }
+            let rhs = p.traitRef.args[0]
+            let inf = Infer(p.own)
+            inf.unify(self.types, p.recv, lt)
+            inf.unify(self.types, rhs, rt)
+            if inf.unsolved() >= 0 or inf.apply(self.types, rhs) != rt or inf.apply(self.types, p.recv) != lt {
+                continue
+            }
+            let out = inf.apply(self.types, p.traitRef.args[p.traitRef.args.count - 1])
+            let c = alloc(E_CALL, out, start, end)
+            c.a = p.func
+            c.b = l
+            c.items = [r]
+            c.places = [0]
+            c.tys = inf.solution()
+            return body.exprs.count - 1
+        }
+        return -1
+    }
+
     internal fun operatorTraitId(op: Int): Int {
         let name = self.operatorTrait(op) ?? return -1
         return self.preludeTrait(name)
