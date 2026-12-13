@@ -27,7 +27,7 @@ shared class VectorNode<T>(internal kids: List<VectorNode<T>>, internal items: L
 /// `slice` are O(log n), sharing all the nodes they do not cut through.
 /// A list that was never concatenated or split is a plain radix tree and
 /// finds an element from the bits of its index.
-pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? = null, tail: List<T> = []) : MutableIndexed<T>, Buildable<T> {
+pub value PersistentList<T>(size: Int = 0, shift: Int = 5, root: VectorNode<T>? = null, tail: List<T> = []) : Growable<T>, Buildable<T> {
     /// Adds `element` as `add` does: the `Buildable` member that
     /// `collect(into = ...)` calls.
     pub mut fun include(element: T) {
