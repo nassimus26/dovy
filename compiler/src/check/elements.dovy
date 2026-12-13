@@ -9,7 +9,7 @@
 // into a temporary.
 
 import syntax.{Kind}
-import types.{Type, TypeKind, Bind, INT, UNIT, ERROR}
+import types.{Type, TypeKind, Bind, INT, UNIT}
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 
 // An expression the checker already made for a node it reaches later.

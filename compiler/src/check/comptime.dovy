@@ -16,7 +16,7 @@
 // Integers are held in 64 bits: a `u64` above the largest `Int` is not
 // computed yet (the Rust interpreter holds 128).
 
-import types.{Type, TypeKind, TypeTable, Bind, paramType, adtType, intBits, intSigned, ERROR, UNIT, BOOL, CHAR, STR, INT, FLOAT, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64, F16, BF16}
+import types.{Type, TypeKind, TypeTable, Bind, paramType, adtType, intBits, intSigned, ERROR, UNIT, BOOL, CHAR, STR, I64, U8, U64, F32, F64, F16}
 import syntax.Kind
 import hir.{Program, FuncDef, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_GENERATED, ITEM_ADT, ITEM_TRAIT, MEMBER_METHOD}
 

@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Initialization cycles (12.2): a top-level value whose initializer needs
+// that same value, through other values, the functions their initializers
+// call, or a parameter's default, is an error that shows the chain.
+
+const a: Int = b + 1
+const b: Int = twice()
+fun twice(): Int = a * 2
+
+const c: Int = add(1)
+fun add(x: Int, y: Int = c): Int = x + y
+
+fun main() {
+    print(a + c)
+}

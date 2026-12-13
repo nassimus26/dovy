@@ -1,0 +1,15 @@
+error: `a` needs its own value to be computed: `a` reads `b`, which calls `twice`, which reads `a`
+ --> init_cycles.dovy:8:16
+  |
+8 | const a: Int = b + 1
+  |                ^
+  |
+help: a top-level value cannot depend on itself; compute one of them from a literal, or pass the value as a parameter
+error: `c` needs its own value to be computed: `c` calls the default of `y` in `add`, which reads `c`
+  --> init_cycles.dovy:12:16
+   |
+12 | const c: Int = add(1)
+   |                ^^^^^^
+   |
+help: a top-level value cannot depend on itself; compute one of them from a literal, or pass the value as a parameter
+error: could not compile `init_cycles`: 2 errors
