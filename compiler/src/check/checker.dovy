@@ -2034,7 +2034,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorAtNode(node)
         }
         if k == Kind.SELECT_EXPR {
-            return notPorted("the expression $k")
+            return self.selectExpr(node, expect)
         }
         self.notYet(tree.starts[node], describeExpr(k))
         return errorAtNode(node)

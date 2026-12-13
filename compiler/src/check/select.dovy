@@ -1,0 +1,392 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `select` (chapter 11.7): wait on several channels at once, as
+// crates/dovy_hir/src/check/select.rs checks it.
+//
+// The arm of the first channel, in the order written, that has an item is
+// taken, with the item bound to its name. A channel that is closed and
+// drained never gives one. `after d` is taken once `d` has passed with no
+// item. Without it, a `select` whose channels are all closed and drained
+// takes no arm, and its value is null.
+//
+// It is rewritten into code over the prelude's `Selector`: the channels
+// ping it when they change, and the waiting loop runs no code of the arms,
+// whose bodies come after it, so `break`, `continue` and `return` in them
+// mean what they would anywhere else.
+
+import syntax.{Kind}
+import types.{Type, TypeKind, Bind, adtType, ERROR, UNIT, NEVER, BOOL, INT}
+import hir.{MEMBER_METHOD, MEMBER_GETTER}
+
+// One channel arm of a `select`.
+class ChannelArm(pub name: String?, pub adt: Int, pub channel: Int, pub channelTy: Type, pub elem: Type, pub item: Int, pub body: Int)
+
+extend BodyCk {
+    // The item type of `adt<args>` when it can be selected on like a
+    // `Channel`: it has `watch`, `unwatch`, `tryReceive` and `isDrained`.
+    internal fun channelLike(adt: Int, args: List<Type>): Type? {
+        for n in ["watch", "unwatch", "isDrained"] {
+            let m = ck.cx.member(adt, n) ?? return null
+            if m.kind != MEMBER_METHOD and m.kind != MEMBER_GETTER {
+                return null
+            }
+        }
+        let tr = ck.cx.member(adt, "tryReceive") ?? return null
+        if tr.kind != MEMBER_METHOD {
+            return null
+        }
+        let generics = program.adts[adt].generics
+        var binds: List<Bind> = []
+        var i = 0
+        while i < generics.count and i < args.count {
+            binds.add(Bind(generics[i], args[i]))
+            i += 1
+        }
+        let ret = types.subst(program.funcs[tr.id].ret, binds)
+        return types.inner(ret)
+    }
+
+    // `recv.name(args)` on the select's channel or selector `recv` of
+    // type `rty`, a member of `adt`.
+    internal fun selectCall(adt: Int, recv: Int, rty: Type, name: String, args: List<Int>, t: Type, start: Int, end: Int): Int {
+        let m = ck.cx.member(adt, name)
+        let func = if m != null then m.id else -1
+        let r = alloc(E_LOCAL, rty, start, end)
+        r.a = recv
+        let rid = body.exprs.count - 1
+        let c = alloc(E_CALL, t, start, end)
+        c.a = func
+        c.b = rid
+        c.items = args
+        var places: List<Int> = []
+        var i = 0
+        while i < args.count {
+            places.add(i)
+            i += 1
+        }
+        c.places = places
+        c.tys = types.argsOf(rty)
+        return body.exprs.count - 1
+    }
+
+    internal fun selectLocal(l: Int, start: Int, end: Int): Int {
+        alloc(E_LOCAL, body.locals[l].ty, start, end).a = l
+        return body.exprs.count - 1
+    }
+
+    internal fun selectSetTaken(taken: Int, v: Int, start: Int, end: Int): Int {
+        let target = self.selectLocal(taken, start, end)
+        let value = intLit(v, INT, start, end)
+        let b = alloc(E_BLOCK, UNIT, start, end)
+        b.stmts = [Stmt(S_ASSIGN, target, value, -1)]
+        return body.exprs.count - 1
+    }
+
+    internal fun selectExpr(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let channel = preludeAdt("Channel")
+        let selector = preludeAdt("Selector")
+        let duration = preludeAdt("Duration")
+        if channel < 0 or selector < 0 or duration < 0 {
+            return errorExpr(start, end)
+        }
+        let selTy = adtType(selector)
+        var stmts: List<Stmt> = []
+        let sel = temp(selTy)
+        let make = alloc(E_CALL, selTy, start, end)
+        make.a = program.adts[selector].ctor
+        make.b = -1
+        stmts.add(Stmt(S_LET, sel, body.exprs.count - 1, -1))
+
+        // The channels, each evaluated once, in order; and `after`.
+        var arms: List<ChannelArm> = []
+        var afterD = -1
+        var afterBody = -1
+        var afterAt = -1
+        var afterEnd = -1
+        for arm in tree.nodes(node) {
+            if tree.kinds[arm] != Kind.SELECT_ARM {
+                continue
+            }
+            let kids = tree.nodes(arm)
+            if tree.token(arm, Kind.AFTER_KW) >= 0 {
+                if kids.count == 0 {
+                    continue
+                }
+                let d = expr(kids[0], want(adtType(duration)))
+                if afterAt >= 0 {
+                    error(tree.starts[arm], "a `select` has at most one `after` arm")
+                }
+                afterD = d
+                afterBody = if kids.count > 1 then kids[1] else -1
+                afterAt = tree.starts[arm]
+                afterEnd = tree.ends[arm]
+                continue
+            }
+            if kids.count < 2 {
+                continue
+            }
+            let pat = kids[0]
+            let source = kids[1]
+            var name: String? = null
+            let pk = tree.kinds[pat]
+            if pk == Kind.BIND_PAT and tree.token(pat, Kind.IS_KW) < 0 {
+                name = nameOf(pat)
+            } else if pk != Kind.WILDCARD_PAT {
+                self.notYet(tree.starts[pat], "a pattern other than a name in a `select` arm")
+            }
+            let c = expr(source, INFER)
+            let cty = ty(c)
+            let fa = types.adtOf(cty)
+            let fargs = types.argsOf(cty)
+            let like = if fa >= 0 then self.channelLike(fa, fargs) else null
+            var elem = ERROR
+            if fa >= 0 and fa == channel {
+                elem = fargs[0]
+            } else if fa >= 0 and like != null {
+                elem = like
+            } else if cty.kind == TypeKind.Error {
+                elem = ERROR
+            } else {
+                error(tree.starts[source], "`select` receives from a `Channel`, and this is a `${show(cty)}`")
+            }
+            let local = temp(cty)
+            stmts.add(Stmt(S_LET, local, c, -1))
+            let itemTy = if elem.kind == TypeKind.Error then ERROR else types.nullable(elem)
+            let item = temp(itemTy)
+            let adt = if fa >= 0 then fa else channel
+            arms.add(ChannelArm(name, adt, local, cty, elem, item, if kids.count > 2 then kids[2] else -1))
+        }
+        for a in arms {
+            if a.elem.kind == TypeKind.Error {
+                return errorExpr(start, end)
+            }
+        }
+        if arms.count == 0 and afterAt < 0 {
+            error(start, "a `select` needs at least one arm")
+            return errorExpr(start, end)
+        }
+
+        for a in arms {
+            let s = self.selectLocal(sel, start, end)
+            let watch = self.selectCall(a.adt, a.channel, a.channelTy, "watch", [s], UNIT, start, end)
+            stmts.add(exprStmt(watch))
+        }
+        var deadline = -1
+        if afterAt >= 0 {
+            let dl = temp(INT)
+            let nowF = self.preludeFunc("nowNanos")
+            let now = alloc(E_CALL, INT, start, end)
+            now.a = nowF
+            now.b = -1
+            let nowId = body.exprs.count - 1
+            let nanos = alloc(E_FIELD, INT, start, end)
+            nanos.a = afterD
+            nanos.b = 0
+            let nanosId = body.exprs.count - 1
+            let at = alloc(E_BINARY, INT, start, end)
+            at.c = B_ADD
+            at.a = nowId
+            at.b = nanosId
+            stmts.add(Stmt(S_LET, dl, body.exprs.count - 1, -1))
+            deadline = dl
+        }
+        let taken = temp(INT)
+        let zero = intLit(0, INT, start, end)
+        stmts.add(Stmt(S_LET, taken, zero, -1))
+        for a in arms {
+            let n = alloc(E_LIT, body.locals[a.item].ty, start, end)
+            n.lit = NULL_LIT
+            stmts.add(Stmt(S_LET, a.item, body.exprs.count - 1, -1))
+        }
+
+        // The waiting loop, built from its innermost `else` outwards.
+        var rest = -1
+        if deadline >= 0 {
+            let d = self.selectLocal(deadline, start, end)
+            let woke = self.selectCall(selector, sel, selTy, "waitTill", [d], BOOL, start, end)
+            let timedOut = alloc(E_UNARY, BOOL, start, end)
+            timedOut.b = U_NOT
+            timedOut.a = woke
+            let toId = body.exprs.count - 1
+            let thenE = self.selectSetTaken(taken, -2, start, end)
+            let iff = alloc(E_IF, UNIT, start, end)
+            iff.a = toId
+            iff.b = thenE
+            iff.c = -1
+            rest = body.exprs.count - 1
+        } else {
+            var drained = -1
+            for a in arms {
+                let d = self.selectCall(a.adt, a.channel, a.channelTy, "isDrained", [], BOOL, start, end)
+                if drained < 0 {
+                    drained = d
+                } else {
+                    let l = alloc(E_LOGIC, BOOL, start, end)
+                    l.c = 0
+                    l.a = drained
+                    l.b = d
+                    drained = body.exprs.count - 1
+                }
+            }
+            let wait = self.selectCall(selector, sel, selTy, "wait", [], UNIT, start, end)
+            if drained >= 0 {
+                let thenE = self.selectSetTaken(taken, -1, start, end)
+                let iff = alloc(E_IF, UNIT, start, end)
+                iff.a = drained
+                iff.b = thenE
+                iff.c = wait
+                rest = body.exprs.count - 1
+            } else {
+                rest = wait
+            }
+        }
+        var i = arms.count - 1
+        while i >= 0 {
+            let a = arms[i]
+            let itemTy = body.locals[a.item].ty
+            let received = self.selectCall(a.adt, a.channel, a.channelTy, "tryReceive", [], itemTy, start, end)
+            let target = self.selectLocal(a.item, start, end)
+            let item = self.selectLocal(a.item, start, end)
+            let got = alloc(E_IS_NULL, BOOL, start, end)
+            got.a = item
+            got.flag = true
+            let gotId = body.exprs.count - 1
+            let thenE = self.selectSetTaken(taken, i + 1, start, end)
+            let test = alloc(E_IF, UNIT, start, end)
+            test.a = gotId
+            test.b = thenE
+            test.c = rest
+            let testId = body.exprs.count - 1
+            let blk = alloc(E_BLOCK, UNIT, start, end)
+            blk.stmts = [Stmt(S_ASSIGN, target, received, -1)]
+            blk.a = testId
+            rest = body.exprs.count - 1
+            i -= 1
+        }
+        let reset = self.selectCall(selector, sel, selTy, "reset", [], UNIT, start, end)
+        let step = alloc(E_BLOCK, UNIT, start, end)
+        step.stmts = [exprStmt(reset)]
+        step.a = rest
+        let stepId = body.exprs.count - 1
+        let t0 = self.selectLocal(taken, start, end)
+        let z = intLit(0, INT, start, end)
+        let waiting = alloc(E_BINARY, BOOL, start, end)
+        waiting.c = B_EQ
+        waiting.a = t0
+        waiting.b = z
+        let waitingId = body.exprs.count - 1
+        let looped = alloc(E_WHILE, UNIT, start, end)
+        looped.a = waitingId
+        looped.b = stepId
+        stmts.add(exprStmt(body.exprs.count - 1))
+        for a in arms {
+            let s = self.selectLocal(sel, start, end)
+            let unwatch = self.selectCall(a.adt, a.channel, a.channelTy, "unwatch", [s], UNIT, start, end)
+            stmts.add(exprStmt(unwatch))
+        }
+
+        // The arms' bodies, after the loop.
+        let discard = expect.kind == X_DISCARD
+        var bodies: List<Int> = []
+        var first: Type? = null
+        for a in arms {
+            scopes.push()
+            let item = self.selectLocal(a.item, start, end)
+            let value = alloc(E_NON_NULL, a.elem, start, end)
+            value.a = item
+            let valueId = body.exprs.count - 1
+            let nm = a.name
+            let bind = if nm != null then addLocal(nm, a.elem, false, false) else temp(a.elem)
+            var b = -1
+            if a.body < 0 {
+                b = errorExpr(start, end)
+            } else if discard {
+                b = expr(a.body, DISCARD)
+            } else {
+                let f = first
+                b = if f != null then expr(a.body, hintOf(f)) else expr(a.body, expect)
+            }
+            scopes.pop()
+            if first == null and ty(b) != NEVER {
+                first = ty(b)
+            }
+            let blk = alloc(E_BLOCK, ty(b), start, end)
+            blk.stmts = [Stmt(S_LET, bind, valueId, -1)]
+            blk.a = b
+            bodies.add(body.exprs.count - 1)
+        }
+        var aBody = -1
+        if afterAt >= 0 {
+            if afterBody < 0 {
+                aBody = errorExpr(afterAt, afterEnd)
+            } else if discard {
+                aBody = expr(afterBody, DISCARD)
+            } else {
+                let f = first
+                aBody = if f != null then expr(afterBody, hintOf(f)) else expr(afterBody, expect)
+            }
+            if first == null and ty(aBody) != NEVER {
+                first = ty(aBody)
+            }
+        }
+
+        // The type: the arms' common type, nullable without `after`.
+        var t = if discard then UNIT else first ?? NEVER
+        if not discard {
+            var all: List<Int> = []
+            all.addAll(bodies)
+            if aBody >= 0 {
+                all.add(aBody)
+            }
+            for b in all {
+                let bt = ty(b)
+                let u = lub(t, bt)
+                if u == null {
+                    error(body.exprs[b].start, "the arms of this `select` have different types: `${show(t)}` and `${show(bt)}`")
+                    return errorExpr(start, end)
+                }
+                t = u
+            }
+            if aBody < 0 and t != NEVER {
+                t = types.nullable(t)
+            }
+            for b in all {
+                coerce(b, t)
+            }
+        }
+        var result = aBody
+        if result < 0 {
+            if discard {
+                let u = alloc(E_LIT, UNIT, start, end)
+                u.lit = UNIT_LIT
+            } else {
+                let n = alloc(E_LIT, t, start, end)
+                n.lit = NULL_LIT
+            }
+            result = body.exprs.count - 1
+        }
+        var j = bodies.count - 1
+        while j >= 0 {
+            let tl = self.selectLocal(taken, start, end)
+            let k = intLit(j + 1, INT, start, end)
+            let cond = alloc(E_BINARY, BOOL, start, end)
+            cond.c = B_EQ
+            cond.a = tl
+            cond.b = k
+            let condId = body.exprs.count - 1
+            let iff = alloc(E_IF, if discard then UNIT else t, start, end)
+            iff.a = condId
+            iff.b = bodies[j]
+            iff.c = result
+            result = body.exprs.count - 1
+            j -= 1
+        }
+        let whole = alloc(E_BLOCK, ty(result), start, end)
+        whole.stmts = stmts
+        whole.a = result
+        return body.exprs.count - 1
+    }
+}
