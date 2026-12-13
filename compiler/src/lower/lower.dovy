@@ -66,6 +66,10 @@ internal value NullableLayout(pub layout: Int, pub offset: Int)
 internal const WORK_HIR: Int = 0
 internal const WORK_OTHER: Int = 1
 
+// A C function (or the wrapper of a call from C), the function made for
+// it and the layout of its slots.
+internal value Ffi(pub id: Int, pub thunk: Int, pub layout: Int)
+
 internal class Work(pub kind: Int, pub func: Int, pub targs: List<Type>) {
     // For what this compiler cannot make yet: what it is.
     pub var why: String = ""
@@ -127,6 +131,15 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var fnLayoutId: Int = -1
     internal var classIds: Map<String, Int> = [:]
     internal var pendingClasses: List<Type> = []
+    // C calls (foreign.dovy): the C function, thunk and slots of each
+    // `@Foreign` function, function pointer type and variadic call; the
+    // wrappers C calls Dovy functions through; the C symbols as written.
+    internal var ffis: Map<Int, Ffi> = [:]
+    internal var ffiPtrs: Map<String, Ffi> = [:]
+    internal var ffiVars: Map<String, Ffi> = [:]
+    internal var callbacks: Map<Int, Int> = [:]
+    internal var callbackEntries: Map<Int, Ffi> = [:]
+    internal var foreignNames: List<String> = []
     internal var managedTys: Map<String, Bool> = [:]
     // The glue functions made per type, -1 for a type that needs none,
     // and the type information of heap blocks.
@@ -596,6 +609,12 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
 
     // The type of an enum's tag: the variant's index.
     internal fun tagMty(id: Int): MTy {
+        let int = cx.cEnumInt(id)
+        if int >= 0 {
+            // A `@Layout(C)` enum is its backing integer.
+            let bits = intBits(int)
+            return if bits == 8 then MTy.I8 else if bits == 16 then MTy.I16 else if bits == 32 then MTy.I32 else MTy.I64
+        }
         let n = hir.adts[id].variants.count
         return if n <= 256 then MTy.I8 else if n <= 65536 then MTy.I16 else MTy.I32
     }

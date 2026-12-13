@@ -457,6 +457,8 @@ extend Lower {
             } else {
                 fl.classHashIntrinsic()
             }
+        } else if body.root >= 0 and isIntrinsic(body, body.root) and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and (def.owner == ptr or def.owner == cstr or def.owner == cfn) {
+            fl.ptrIntrinsic(def.name)
         } else if body.root >= 0 and isIntrinsic(body, body.root) and array >= 0 and def.owner == array and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) {
             fl.arrayIntrinsic(def.name)
         } else if body.root >= 0 and isIntrinsic(body, body.root) and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) and def.owner >= 0 and (def.owner == simd or def.owner == mask) {
@@ -836,6 +838,7 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
         }
         f += 1
     }
+    l.exportAll()
     while l.nextWork < l.queue.count {
         let work = l.queue[l.nextWork]
         l.nextWork += 1
@@ -881,6 +884,16 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             }
         } else if work.kind == WORK_TASK_ENTRY {
             l.program.functions.add(l.taskEntry(work.ty, l.program.functions.count))
+        } else if work.kind == WORK_FFI_THUNK {
+            l.program.functions.add(l.ffiThunk(work.func))
+        } else if work.kind == WORK_CALLBACK {
+            l.program.functions.add(l.callbackWrapper(work.func))
+        } else if work.kind == WORK_FFI_PTR_THUNK {
+            l.program.functions.add(l.ffiPtrThunk(work.func))
+        } else if work.kind == WORK_FFI_VAR_THUNK {
+            l.program.functions.add(l.ffiVarThunk(work.func))
+        } else if work.kind == WORK_CALLBACK_ENTRY {
+            l.program.functions.add(l.callbackEntry(work.func))
         } else if work.kind == WORK_OTHER {
             l.program.functions.add(Function(hexOf("!unported: ${work.why}"), hexOf("")))
         } else {

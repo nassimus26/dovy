@@ -97,6 +97,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var lazyFile: Map<String, Int> = [:]
     internal var lazyAt: Map<String, Int> = [:]
     internal var lazyEnd: Map<String, Int> = [:]
+    // The `@Export` functions C may call, in the order they are declared.
+    internal var exports: List<Int> = []
     internal var placedTrees: List<Tree> = []
     internal var placedAt: List<Int> = []
     // Where each annotation use is written, by its place in
