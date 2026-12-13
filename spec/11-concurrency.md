@@ -12,6 +12,8 @@ Every task runs on a fiber: a lightweight thread scheduled by the runtime over a
 - Blocking operations (I/O, `sleep`, waiting for a lock, a channel or a task) park the fiber and free the OS thread for another.
 - **There is no function colouring.** Any function may block. Ordinary calls never need `await`, and there are no `async fun` declarations.
 
+**Status (2026-12-13).** A fiber's stack is a mapping of 256 KB with a guard page under it, of which only the pages the fiber touches take memory. The stack of a fiber that has finished is kept for the next one (up to 256 of them): starting a fiber and awaiting it went from 6.5 µs to about 0.6 µs on the shared test machine, against the 200 ns of [27.2](27-performance.md). Two things stand between this and "millions": each stack and its guard page are two mappings, and Linux gives a process 65,530 by default (`vm.max_map_count`), so about 32,000 fibers can be alive at once before starting one fails, with a message that says so; and a stack does not grow. Both go with the guard page: a test of the stack's limit at the start of each function, which lets stacks be cut from large mappings without guards, is the planned remedy and is not written yet.
+
 ```kotlin dovy
 fun handle(req: Request): Response {
     let user = db.findUser(req.userId)?       // parks this fiber; the thread serves other requests
