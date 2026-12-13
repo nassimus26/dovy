@@ -1434,20 +1434,12 @@ fn emit_object(
 
 /// How a release build splits its functions between objects compiled at
 /// once, one per core (chapter 21.8): `None` to compile it whole, which
-/// small programs, `--explain`, `@Hot`, profiles and Windows keep. `DOVY_UNITS`
+/// small programs, `--explain`, `@Hot` and profiles keep. `DOVY_UNITS`
 /// sets the most parts; 1 turns splitting off.
 fn release_parts(program: &dovy_mir::Program, extra: &Extra) -> Option<Vec<Vec<bool>>> {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let most = std::env::var("DOVY_UNITS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(cores.min(8));
     if most < 2 || extra.explain.is_some() || !matches!(extra.profile, dovy_codegen::Profile::None) {
-        return None;
-    }
-    // The parts are combined into one object by a relocatable link
-    // (`link::combine`), which COFF has no linker for: MinGW's `ld -r`
-    // adds a reference to its own runtime that MSVC's linker cannot
-    // resolve, and reads no Arm64 objects. Windows builds stay whole
-    // until the parts go to the linker as objects of their own.
-    if targets::current().contains("windows") {
         return None;
     }
     if program.functions.iter().any(|f| f.hot) {
