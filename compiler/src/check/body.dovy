@@ -196,7 +196,14 @@ pub class Body {
     pub var discarded: List<Int> = []
     // Calls that run the implementation named, not an override: `super`.
     pub var direct: List<Int> = []
+    // Lanes loops over the list itself, for lowering to pick from: the
+    // loop written must be used when a lambda captures the list's
+    // variable, which could then change it from anywhere.
+    pub var liveLanes: List<LiveLanes> = []
 }
+
+// A lanes loop `live` over the variable `list`, and the loop as written.
+pub value LiveLanes(pub live: Int, pub list: Int, pub written: Int)
 
 // Text as a string literal writes it, as `quoted` in bodies.rs.
 pub fun quoted(text: String): String {

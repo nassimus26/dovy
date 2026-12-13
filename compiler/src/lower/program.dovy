@@ -10,7 +10,7 @@ import check.{Checker, Body, Expr, afterBodies}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
-import hir.{Collected, AdtKind, FuncKind, collected}
+import hir.{Collected, AdtKind, FuncKind, collected, MEMBER_METHOD}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, adtType, intBits, intSigned}
@@ -51,9 +51,19 @@ extend Lower {
         if adt < 0 {
             return Target(f, targs)
         }
-        if tr == showTrait or tr == ordTrait {
-            // `show()` and a derived `compare`, generated or written.
-            return null
+        // `show()`: generated or written, without naming the trait; and
+        // a derived `compare`.
+        if tr == showTrait {
+            let m = showMethod(adt)
+            if m >= 0 {
+                return Target(m, tys.argsOf(targs[g]))
+            }
+        }
+        if tr == ordTrait {
+            let m = cx.member(adt, "compare")
+            if m != null and m.kind == MEMBER_METHOD and cx.source(m.id).kind == SOURCE_GENERATED {
+                return Target(m.id, tys.argsOf(targs[g]))
+            }
         }
         for imp in hir.adts[adt].impls {
             if imp.traitRef.id == tr {

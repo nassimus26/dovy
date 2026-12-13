@@ -4325,6 +4325,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         written.a = loopedId
         let writtenId = body.exprs.count - 1
         let live = self.liveLanes(src, v, elem, b, start, end)
+        if live >= 0 {
+            // `liveLanes` checked the source: `list.lanes(..).indexed()`.
+            let list = body.exprs[body.exprs[body.exprs[src].b].b].a
+            body.liveLanes.add(LiveLanes(live, list, writtenId))
+        }
         return if live >= 0 then live else writtenId
     }
 
