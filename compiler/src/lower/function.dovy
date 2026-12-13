@@ -1412,7 +1412,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             f = r.func
             targs = r.targs
             if l.hir.funcs[f].kind == FuncKind.Member {
-                return unported("a trait's default or operator")
+                // An operator trait's member on a primitive, reached
+                // through a bound such as `T: Add`: the built-in operator.
+                let code = l.primitiveOperator(l.hir.funcs[f].owner, targs)
+                if code >= 0 and receiver >= 0 {
+                    return self.operatorCall(code, targs[l.hir.traits[l.hir.funcs[f].owner].generics.count], receiver, args)
+                }
             }
         }
         if self.addInPlace(f, receiver, args, defaults) {
