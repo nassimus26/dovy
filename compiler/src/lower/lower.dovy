@@ -17,7 +17,7 @@
 import check.{Checker, Body}
 import hir.{Collected, AdtKind, FuncKind, AdtDef, FuncDef}
 import hir.Program as Hir
-import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT, SOURCE_FIELD_GETTER, SOURCE_LAZY}
+import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT, SOURCE_FIELD_GETTER, SOURCE_LAZY, SOURCE_SCRIPT}
 import syntax.Kind
 import types.{Type, TypeKind, TypeTable, TypeNames, Bind, UNIT, STR, BOOL, adtType, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{DbgTy, Function, Guard, GuardTest, Layout, LayoutField, LayoutVariant, Loc, MTy, Num, Program, RcKind, RefSlot, SourceFile, TagNames, hexOf}
@@ -292,6 +292,10 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         }
         if src.kind == SOURCE_FIELD_GETTER {
             let at = cx.getterAt(hir.funcs[f].owner, f, false)
+            return if at >= 0 then at else 0
+        }
+        if src.kind == SOURCE_SCRIPT {
+            let at = cx.scriptAt(src.file)
             return if at >= 0 then at else 0
         }
         let asked = cx.generatedAt(f, false)
