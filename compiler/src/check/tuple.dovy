@@ -278,3 +278,122 @@ extend BodyCk {
         return e
     }
 }
+
+// What a destructuring assignment assigns to: one target expression, a
+// tuple of targets, `_` (dropped), or a target already reported.
+const TARGET_ONE: Int = 0
+const TARGET_TUPLE: Int = 1
+const TARGET_SKIP: Int = 2
+const TARGET_BAD: Int = 3
+
+class AssignTarget(pub kind: Int, pub e: Int, pub start: Int, pub parts: List<AssignTarget>)
+
+extend BodyCk {
+    // `(a, b) = (b, a + b)`: the right side is evaluated first, into a
+    // temporary, then each target is assigned in order (chapter 7.13).
+    internal fun tupleAssign(lhs: Int, rhs: Int): Stmt? {
+        let shape = self.assignTargets(lhs)
+        let w = self.shapeTy(shape)
+        let value = if w != null then self.expr(rhs, want(w)) else self.expr(rhs, INFER)
+        let vt = self.ty(value)
+        let tmp = self.temp(vt)
+        self.assignFrom(shape, vt, tmp, [])
+        return Stmt(S_LET, tmp, value, -1)
+    }
+
+    internal fun assignTargets(node: Int): AssignTarget {
+        let k = self.tree.kinds[node]
+        if k == Kind.TUPLE_EXPR {
+            var parts: List<AssignTarget> = []
+            for n in self.tree.nodes(node) {
+                parts.add(self.assignTargets(n))
+            }
+            return AssignTarget(TARGET_TUPLE, -1, self.tree.starts[node], parts)
+        }
+        if k == Kind.PAREN_EXPR {
+            let inner = self.tree.firstNode(node)
+            if inner >= 0 {
+                return self.assignTargets(inner)
+            }
+        }
+        if k == Kind.PATH_EXPR and self.tree.textOf(node) == "_" {
+            return AssignTarget(TARGET_SKIP, -1, self.tree.starts[node], [])
+        }
+        if k == Kind.INDEX_EXPR {
+            self.error(self.tree.starts[node], "an element of a collection cannot be a target here")
+            return AssignTarget(TARGET_BAD, -1, self.tree.starts[node], [])
+        }
+        let target = self.expr(node, INFER)
+        if self.checkAssignable(target) {
+            return AssignTarget(TARGET_ONE, target, self.tree.starts[node], [])
+        }
+        return AssignTarget(TARGET_BAD, -1, self.tree.starts[node], [])
+    }
+
+    // The type the right side must have, when every target's is known.
+    internal fun shapeTy(shape: AssignTarget): Type? {
+        if shape.kind == TARGET_ONE {
+            let t = self.ty(shape.e)
+            return if t.kind == TypeKind.Error then null else t
+        }
+        if shape.kind != TARGET_TUPLE {
+            return null
+        }
+        var tys: List<Type> = []
+        for p in shape.parts {
+            tys.add(self.shapeTy(p) ?? return null)
+        }
+        if tys.count > MAX_TUPLE {
+            self.error(shape.start, "a tuple has at most $MAX_TUPLE elements, and this one has ${tys.count}")
+            return null
+        }
+        let adt = self.preludeAdt("Tuple${tys.count}")
+        if adt < 0 {
+            return null
+        }
+        return self.types.app(adt, tys)
+    }
+
+    // `path` holds pairs of an index and the index of a type in `pathTys`.
+    internal fun assignFrom(shape: AssignTarget, t: Type, src: Int, path: List<Type>) {
+        if shape.kind == TARGET_SKIP or shape.kind == TARGET_BAD or t.kind == TypeKind.Error {
+            return
+        }
+        if shape.kind == TARGET_ONE {
+            let target = shape.e
+            let te = self.body.exprs[target]
+            var value = self.localExpr(src, te.start, te.end)
+            var i = 0
+            while i < path.count {
+                let f = self.alloc(E_FIELD, path[i], te.start, te.end)
+                f.a = value
+                f.b = self.pathIndex[i]
+                value = self.body.exprs.count - 1
+                i += 1
+            }
+            self.coerce(value, self.ty(target))
+            self.pending.add(Stmt(S_ASSIGN, target, value, -1))
+            return
+        }
+        let n = self.tupleArity(t)
+        if n != shape.parts.count {
+            self.error(shape.start, "this takes apart ${shape.parts.count} values, and the right side is `${self.show(t)}`")
+            return
+        }
+        let adt = self.types.adtOf(t)
+        var i = 0
+        while i < shape.parts.count {
+            let raw = self.fieldTy(adt, i) ?? return
+            let et = self.types.subst(raw, self.adtSubst(t))
+            var more: List<Type> = []
+            for x in path {
+                more.add(x)
+            }
+            more.add(et)
+            self.pathIndex.add(i)
+            self.assignFrom(shape.parts[i], et, src, more)
+            self.pathIndex.removeLast()
+            i += 1
+        }
+    }
+}

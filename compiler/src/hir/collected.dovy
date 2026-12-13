@@ -710,6 +710,10 @@ pub class Collected(c: Collector) {
     // Whether `adt` is declared `pub(read)`.
     pub fun isReadOnly(adt: Int): Bool = c.readOnly.contains(adt)
 
+    // Whether the class `adt` has `@Data`, which lets a pattern take it
+    // apart by its header fields.
+    pub fun isData(adt: Int): Bool = c.hasBuiltin(ON_ADT, adt, 0, "Data")
+
     // The fields `==` and `hash()` read: the `@Key` fields if any;
     // otherwise every field of a value, and the header fields of a class.
     pub fun eqFields(adt: Int): List<Int> {
