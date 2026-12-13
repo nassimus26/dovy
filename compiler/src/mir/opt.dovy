@@ -25,6 +25,8 @@ internal fun isInt(num: Num): Bool = match num {
 
 // Whether a statement may raise a failure: a call to Dovy code, a raising
 // runtime function, or arithmetic that is checked.
+fun wraps(op: BinOp): Bool = op == BinOp.AddWrap or op == BinOp.SubWrap or op == BinOp.MulWrap
+
 pub fun mayRaise(s: Stmt): Bool = match s {
     Stmt.Call(_, callee, _) -> match callee {
         Callee.Func(_) -> true
@@ -33,7 +35,8 @@ pub fun mayRaise(s: Stmt): Bool = match s {
         else -> false
     }
     Stmt.Assign(_, rv) -> match rv {
-        Rvalue.Bin(op, num, _, _, _) -> isInt(num) and not isComparison(op)
+        // The wrapping operations are the ones that cannot fail.
+        Rvalue.Bin(op, num, _, _, _) -> isInt(num) and not isComparison(op) and not wraps(op)
         Rvalue.Un(_, num, _, _) -> isInt(num)
         Rvalue.Cast(_, _, _, _) -> true
         else -> false
@@ -455,10 +458,344 @@ pub fun components(program: Program) {
     }
 }
 
+// How many turns of a counted loop run between two preemption polls.
+pub const POLL_CHUNK: Int = 1024
+
+fun predecessors(f: Function): List<List<Int>> {
+    var preds: List<List<Int>> = []
+    for _ in f.blocks {
+        let none: List<Int> = []
+        preds.add(none)
+    }
+    var b = 0
+    while b < f.blocks.count {
+        let block = f.blocks[b]
+        var to: List<Int> = []
+        match block.term {
+            Terminator.Goto(t) -> to.add(t)
+            Terminator.Branch(_, yes, no) -> {
+                to.add(yes)
+                to.add(no)
+            }
+            else -> {}
+        }
+        for s in block.stmts {
+            let h = s.unwind
+            if h != null {
+                to.add(h)
+            }
+        }
+        let h = block.unwind
+        if h != null {
+            to.add(h)
+        }
+        for t in to {
+            var there = preds[t]
+            there.add(b)
+            preds[t] = there
+        }
+        b += 1
+    }
+    return preds
+}
+
+fun writesLocal(s: Stmt, l: Int): Bool = match s {
+    Stmt.Assign(dst, _) -> not dst.deref and dst.local == l
+    Stmt.Copy(dst, _) -> not dst.deref and dst.local == l
+    Stmt.Call(dest, _, _) -> dest != null and not dest.deref and dest.local == l
+}
+
+// `i = i + 1` in `num`, and the site of its check; null for anything else.
+fun stepSite(s: Stmt, i: Place, num: Num): Int? {
+    match s {
+        Stmt.Assign(dst, rv) -> {
+            match rv {
+                Rvalue.Bin(op, m, a, b, site) -> {
+                    if op != BinOp.Add or m != num or not samePlace(dst, i) {
+                        return null
+                    }
+                    match a {
+                        Operand.Copy(p) -> {
+                            if not samePlace(p, i) {
+                                return null
+                            }
+                        }
+                        else -> return null
+                    }
+                    match b {
+                        Operand.Const(c) -> {
+                            match c {
+                                Const.Int(v, _) -> return if v == 1 then site else null
+                                else -> return null
+                            }
+                        }
+                        else -> return null
+                    }
+                }
+                else -> return null
+            }
+        }
+        else -> return null
+    }
+}
+
+// The head of a counted loop: `go = i < bound`.
+value LoopTest(pub go: Place, pub num: Num, pub i: Place, pub bound: Operand)
+
+fun loopTest(s: Stmt): LoopTest? {
+    match s {
+        Stmt.Assign(go, rv) -> {
+            match rv {
+                Rvalue.Bin(op, num, a, bound, _) -> {
+                    if op != BinOp.Lt or not isInt(num) {
+                        return null
+                    }
+                    match a {
+                        Operand.Copy(i) -> return LoopTest(go, num, i, bound)
+                        else -> return null
+                    }
+                }
+                else -> return null
+            }
+        }
+        else -> return null
+    }
+}
+
+// Poll once every `POLL_CHUNK` turns of a counted loop instead of at
+// every turn (chapter 11.1, 27.5), as `opt::chunk_polls` does. A poll in
+// a loop's body is a branch and a call the optimizer cannot see through,
+// so a loop that would be vector instructions stays one element at a time
+// as soon as the program starts a fiber. The loops `for i in a..<b` and
+// `for x in list` are lowered as
+//
+//     head:  go = i < n;  branch go, body, exit
+//     body:  ...; poll; ...
+//     step:  i = i + 1;   goto head
+//
+// and become two loops, the inner one without a poll:
+//
+//     head:  go = i < n;  branch go, chunk, exit
+//     chunk: poll; end = min(n, i + POLL_CHUNK)
+//     turn:  more = i < end;  branch more, body, head
+//     body:  ...
+//     step:  i = i + 1;   goto turn
+//
+// It runs after `components`, so a program that never starts a fiber,
+// whose polls are gone, keeps its loops as they were.
+fun isPlainAssign(s: Stmt): Bool = match s {
+    Stmt.Assign(_, _) -> not mayRaise(s)
+    else -> false
+}
+
+pub fun chunkPolls(f: Function) {
+    var any = false
+    for b in f.blocks {
+        for s in b.stmts {
+            if isPoll(s.kind) {
+                any = true
+            }
+        }
+    }
+    if not any {
+        return
+    }
+    let addressed = addressedLocals(f)
+    let n = f.blocks.count
+    var head = 0
+    while head < n {
+        let at = head
+        head += 1
+        let headBlock = f.blocks[at]
+        if headBlock.stmts.count != 1 {
+            continue
+        }
+        // head: `go = i < bound`, then a branch on it.
+        let test = loopTest(headBlock.stmts[0].kind) ?? continue
+        var body = -1
+        var exit = -1
+        var cond: Place? = null
+        match headBlock.term {
+            Terminator.Branch(c, yes, no) -> {
+                match c {
+                    Operand.Copy(p) -> {
+                        cond = p
+                    }
+                    else -> {}
+                }
+                body = yes
+                exit = no
+            }
+            else -> {}
+        }
+        let tested = cond ?? continue
+        let i = test.i
+        if i.deref or not samePlace(tested, test.go) or i.offset != 0 or addressed.contains(i.local) or body == at {
+            continue
+        }
+        var boundLocal = -1
+        var fits = false
+        match test.bound {
+            Operand.Const(c) -> {
+                match c {
+                    Const.Int(_, _) -> {
+                        fits = true
+                    }
+                    else -> {}
+                }
+            }
+            Operand.Copy(p) -> {
+                if not p.deref and not addressed.contains(p.local) and p.local != i.local {
+                    boundLocal = p.local
+                    fits = true
+                }
+            }
+            else -> {}
+        }
+        if not fits {
+            continue
+        }
+        // The poll opens the body, after at most plain assignments (the
+        // element of `for x in list`): what the function owns where the
+        // poll is, it owns before the body, where the poll moves to.
+        var pollAt = -1
+        var plain = true
+        var k = 0
+        while k < f.blocks[body].stmts.count and pollAt < 0 {
+            let kind = f.blocks[body].stmts[k].kind
+            if isPoll(kind) {
+                pollAt = k
+            } else if not isPlainAssign(kind) {
+                plain = false
+            }
+            k += 1
+        }
+        if pollAt < 0 or not plain {
+            continue
+        }
+        // The loop: the blocks that reach `head` again without leaving it.
+        let preds = predecessors(f)
+        // Its one way back: a block that ends in `i = i + 1; goto head`.
+        var step = -1
+        var steps = 0
+        var site = 0
+        for b in preds[at] {
+            let block = f.blocks[b]
+            if block.term == Terminator.Goto(at) and block.stmts.count > 0 {
+                let found = stepSite(block.stmts[block.stmts.count - 1].kind, i, test.num)
+                if found != null {
+                    step = b
+                    site = found
+                    steps += 1
+                }
+            }
+        }
+        if steps != 1 or step == at {
+            continue
+        }
+        var inside: List<Bool> = []
+        for _ in f.blocks {
+            inside.add(false)
+        }
+        inside[at] = true
+        var work = [step]
+        while work.count > 0 {
+            let b = work.removeLast() ?? 0
+            if not inside[b] {
+                inside[b] = true
+                for p in preds[b] {
+                    work.add(p)
+                }
+            }
+        }
+        // Entered at `head` only, which only `step` goes back to; `i`
+        // changes only in `step` and the bound not at all.
+        var sound = inside[body]
+        var back = 0
+        for p in preds[at] {
+            if inside[p] {
+                back += 1
+            }
+        }
+        if back != 1 {
+            sound = false
+        }
+        var b = 0
+        while b < f.blocks.count and sound {
+            if inside[b] {
+                if b != at {
+                    for p in preds[b] {
+                        if not inside[p] {
+                            sound = false
+                        }
+                    }
+                }
+                let stmts = f.blocks[b].stmts
+                var si = 0
+                while si < stmts.count {
+                    if writesLocal(stmts[si].kind, i.local) and not (b == step and si == stmts.count - 1) {
+                        sound = false
+                    }
+                    if boundLocal >= 0 and writesLocal(stmts[si].kind, boundLocal) {
+                        sound = false
+                    }
+                    si += 1
+                }
+            }
+            b += 1
+        }
+        if not sound {
+            continue
+        }
+        let mty = numTy(test.num)
+        let bits = match test.num {
+            Num.Int(width, _) -> width
+            else -> 64
+        }
+        let unsigned = Num.Int(bits, false)
+        let poll = f.blocks[body].stmts.removeAt(pollAt)
+        let loc = poll.loc
+        // Wrapping arithmetic and comparisons: nothing here can fail.
+        f.locals.add(mty)
+        let left = localPlace(f.locals.count - 1, mty)
+        f.locals.add(MTy.I8)
+        let far = localPlace(f.locals.count - 1, MTy.I8)
+        f.locals.add(mty)
+        let end = localPlace(f.locals.count - 1, mty)
+        f.locals.add(MTy.I8)
+        let more = localPlace(f.locals.count - 1, MTy.I8)
+        let first = f.blocks.count
+        let size = Operand.Const(Const.Int(POLL_CHUNK, mty))
+        let chunk = Block(null, loc)
+        chunk.stmts.add(poll)
+        chunk.stmts.add(Statement(Stmt.Assign(left, Rvalue.Bin(BinOp.SubWrap, unsigned, test.bound, Operand.Copy(i), site)), loc, null))
+        chunk.stmts.add(Statement(Stmt.Assign(far, Rvalue.Bin(BinOp.Gt, unsigned, Operand.Copy(left), size, site)), loc, null))
+        chunk.term = Terminator.Branch(Operand.Copy(far), first + 1, first + 2)
+        let whole = Block(null, loc)
+        whole.stmts.add(Statement(Stmt.Assign(end, Rvalue.Bin(BinOp.AddWrap, unsigned, Operand.Copy(i), size, site)), loc, null))
+        whole.term = Terminator.Goto(first + 3)
+        let rest = Block(null, loc)
+        rest.stmts.add(Statement(Stmt.Assign(end, Rvalue.Use(test.bound)), loc, null))
+        rest.term = Terminator.Goto(first + 3)
+        let turn = Block(null, loc)
+        turn.stmts.add(Statement(Stmt.Assign(more, Rvalue.Bin(BinOp.Lt, test.num, Operand.Copy(i), Operand.Copy(end), site)), loc, null))
+        turn.term = Terminator.Branch(Operand.Copy(more), body, at)
+        f.blocks.add(chunk)
+        f.blocks.add(whole)
+        f.blocks.add(rest)
+        f.blocks.add(turn)
+        headBlock.term = Terminator.Branch(Operand.Copy(tested), first, exit)
+        f.blocks[step].term = Terminator.Goto(first + 3)
+    }
+}
+
 // The passes run on a lowered program, in the order lowering runs them.
 pub fun optimize(program: Program) {
     for f in program.functions {
         moves(f)
     }
     components(program)
+    for f in program.functions {
+        chunkPolls(f)
+    }
 }

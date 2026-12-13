@@ -159,6 +159,7 @@ impl<'a> Lower<'a> {
             list_counts: HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
+            skip_last: None,
             wrap: false,
             counters: HashSet::new(),
             quiet: false,

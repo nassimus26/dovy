@@ -16,8 +16,8 @@
 #![no_std]
 
 mod blocks;
-mod crypto;
 mod cover;
+mod crypto;
 mod cycles;
 mod epoch;
 mod ffi;
@@ -47,6 +47,7 @@ pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: e
     ARGV.store(argv as *mut *const c_char, Ordering::Relaxed);
     fiber::init();
     io::init();
+    sys::fault_init(stack_overflow);
     entry();
     fiber::release_main_scope();
     fiber::release_onces();
@@ -1148,13 +1149,7 @@ pub unsafe extern "C" fn dovy_rt_concat3(out: *mut Str, a: *const Str, b: *const
 /// # Safety
 /// The pointers must point to valid strings; `out` to writable memory.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dovy_rt_concat4(
-    out: *mut Str,
-    a: *const Str,
-    b: *const Str,
-    c: *const Str,
-    d: *const Str,
-) {
+pub unsafe extern "C" fn dovy_rt_concat4(out: *mut Str, a: *const Str, b: *const Str, c: *const Str, d: *const Str) {
     // SAFETY: guaranteed by the caller.
     unsafe { out.write(joined(&[(*a).bytes(), (*b).bytes(), (*c).bytes(), (*d).bytes()])) };
 }
@@ -1551,9 +1546,7 @@ pub unsafe extern "C" fn dovy_rt_order_strs(order: *mut u8, keys: *const u8) {
         for (i, place) in places.iter_mut().enumerate() {
             *place = i as i64;
         }
-        places.sort_unstable_by(|a, b| {
-            keys[*a as usize].bytes().cmp(keys[*b as usize].bytes()).then(a.cmp(b))
-        });
+        places.sort_unstable_by(|a, b| keys[*a as usize].bytes().cmp(keys[*b as usize].bytes()).then(a.cmp(b)));
     }
 }
 
@@ -2005,6 +1998,8 @@ mod trace {
     const INLINE: usize = 16;
     /// Frames printed; deeper stacks end with a count of the rest.
     const MAX_FRAMES: usize = 64;
+    /// Frames printed for a stack overflow, whose frames repeat.
+    const OVERFLOW_FRAMES: usize = 16;
 
     /// One object's table. Every table has an entry for each function of
     /// the program, in the same order, with an address only in the table
@@ -2163,6 +2158,30 @@ mod trace {
             frames.callers(t, f, inline);
             skip = t.is_cold(f);
         }
+        write(site, frames, skip, fp, MAX_FRAMES, out)
+    }
+
+    /// The trace of code stopped at `pc`, in the middle of a function,
+    /// with the frame pointer `fp`: a stack overflow. The frame at `pc` is
+    /// named when `pc` is in Dovy code; when the function there had not
+    /// set its frame up yet, its caller is missing from the trace.
+    pub fn print_interrupted(pc: usize, fp: usize, out: &mut dyn FnMut(&[u8])) {
+        let blank = Frame { table: first(), function: 0, at: None };
+        let mut frames = Frames { list: [blank; MAX_FRAMES], count: 0, more: 0 };
+        let mut skip = false;
+        if let Some((t, f, file, line, inline)) = lookup(pc + 1) {
+            let innermost = if inline == 0 { f } else { t.inlined(inline).0 };
+            frames.push(Frame { table: t, function: innermost, at: Some((file, line)) });
+            frames.callers(t, f, inline);
+            skip = t.is_cold(f);
+        }
+        write(b"", frames, skip, fp, OVERFLOW_FRAMES, out)
+    }
+
+    /// Add the frames from `fp` up to `frames`, and write the first
+    /// `limit` of them.
+    fn write(site: &[u8], mut frames: Frames, mut skip: bool, fp: usize, limit: usize, out: &mut dyn FnMut(&[u8])) {
+        let blank = Frame { table: first(), function: 0, at: None };
         let mut fp = fp;
         // Compiled Dovy code keeps frame pointers: the caller's frame
         // pointer is saved at `fp`, the return address just above it.
@@ -2201,11 +2220,12 @@ mod trace {
                 n += 1;
             }
         }
-        if n == 0 {
+        if n == 0 && count > 0 {
             shown[0] = frames[0];
             n = 1;
         }
-        let frames = &shown[..n];
+        let frames = &shown[..n.min(limit)];
+        let more = more + n.saturating_sub(limit);
         let width = frames.iter().map(|f| f.name().len()).max().unwrap_or(0);
         for frame in frames {
             let name = frame.name();
@@ -2239,6 +2259,30 @@ mod trace {
             out(b"  ... more frames\n");
         }
     }
+}
+
+/// Calls nested until the stack is full (chapter 9.6): print the failure
+/// with the trace from the code at `pc`, whose frame pointer is `fp`, and
+/// end the program. The stack cannot be unwound from here, so nothing
+/// catches this failure and no cleanup runs. Called on the fault handler's
+/// stack: it allocates nothing and takes no lock.
+fn stack_overflow(pc: usize, fp: usize) -> ! {
+    let mut text = [0u8; 4096];
+    let mut len = 0;
+    let mut out = |b: &[u8]| {
+        for chunk in b.chunks(text.len()) {
+            if len + chunk.len() > text.len() {
+                sys::write_stderr(&text[..len]);
+                len = 0;
+            }
+            text[len..len + chunk.len()].copy_from_slice(chunk);
+            len += chunk.len();
+        }
+    };
+    out(b"failure: stack overflow\n");
+    trace::print_interrupted(pc, fp, &mut out);
+    sys::write_stderr(&text[..len]);
+    sys::exit_now(FAILURE_STATUS)
 }
 
 /// A failure of the runtime itself, with no source position.
