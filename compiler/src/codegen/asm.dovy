@@ -1,0 +1,481 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Running the LLVM toolchain, and the trace table of release builds, as
+// crates/dovy_codegen_llvm/src/asm.rs does: `clang` optimizes the IR and
+// writes assembly; before the assembly is assembled, the table the
+// runtime reads to print the stack trace of a failure is added (each
+// function's address and size, its rows, which say from which address on
+// the code comes from which line and which inlined call, and the inlined
+// calls), read back from the DWARF LLVM writes (`dwarf.dovy`).
+//
+// Not yet: the report of `--explain` and the warnings about checks left
+// in hot loops, which read the optimized IR (`explain.rs`, `residue.rs`);
+// the object is the same without them.
+
+import fs
+import mir.{Abi, Program, textOf}
+import os
+
+pub const TRACE_TABLE_SYMBOL: String = "dovy_trace_table"
+pub const TRACE_TABLES_SYMBOL: String = "dovy_trace_tables"
+
+// The symbol of part `index`'s trace table.
+pub fun tableSymbol(index: Int): String =
+    if index == 0 then TRACE_TABLE_SYMBOL else "$TRACE_TABLE_SYMBOL\$$index"
+
+// How a module is built: optimized for release or not, which part of a
+// split build it is (`index` of `count`; 0 of 1 for a whole build), the
+// processor of `--cpu`, and profiles (`--pgo`).
+pub class BuildOptions(pub moduleName: String) {
+    pub var release = false
+    pub var partIndex = 0
+    pub var partCount = 1
+    pub var split = false
+    pub var cpu: String? = null
+    pub var profileRecord: String? = null
+    pub var profileUse: String? = null
+
+    pub get primary: Bool = not split or partIndex == 0
+}
+
+// The size of IR text from which a module is compiled to an object
+// directly instead of through assembly text (see `buildObject`).
+const DIRECT_IR: Int = 8388608
+
+// The `clang` the backend runs: `DOVY_CLANG`, or `clang` on the `PATH`,
+// version 15 or later (opaque pointers).
+pub fun findClang(): Result<String, String> {
+    let clang = os.env("DOVY_CLANG") ?? "clang"
+    let r = os.run(clang, ["--version"])
+    let out = match r {
+        Ok(o)  -> o.stdout
+        Err(e) -> {
+            return Err(
+                "release builds need the LLVM toolchain: $clang could not run (${e.message}); install clang 15 or later, or set DOVY_CLANG",
+            )
+        }
+    }
+    let words = out.split(" ").flatMap { it.split("\n") }.filter { it != "" }
+    var i = 0
+    while i + 1 < words.count {
+        if words[i] == "version" {
+            let major = words[i + 1].split(".")[0].toInt(10)
+            if major != null and major < 15 {
+                return Err("release builds need clang 15 or later, and $clang is $major")
+            }
+            return Ok(clang)
+        }
+        i += 1
+    }
+    return Ok(clang)
+}
+
+// The clang flag for `--cpu`: `-march` names x86 processors and levels
+// and Arm architecture versions, `-mcpu` names Arm processors.
+pub fun cpuFlag(cpu: String?, triple: String): List<String> {
+    if cpu == null {
+        return []
+    }
+    if not triple.startsWith("aarch64") and not triple.startsWith("arm64") {
+        return ["-march=$cpu"]
+    }
+    if cpu.startsWith("armv") {
+        let v = cpu.__slice(4, cpu.byteCount)
+        return if v.endsWith("-a") then ["-march=armv$v"] else ["-march=armv$v-a"]
+    }
+    return ["-mcpu=$cpu"]
+}
+
+// What clang defines for the target and `--cpu`: the instructions for
+// dot products of bytes (chapter 27.5). Nothing if clang cannot be asked.
+pub fun dotFeatures(cpu: String?, triple: String): DotFeatures {
+    let clang = findClang().ok()
+    if clang == null {
+        return DotFeatures(false, false, false)
+    }
+    let windows = (os.env("OS") ?? "") == "Windows_NT"
+    var args = ["-target", triple, "-E", "-dM", "-x", "c"]
+    args.addAll(cpuFlag(cpu, triple))
+    args.add(if windows then "NUL" else "/dev/null")
+    let text = os.run(clang, args).ok()?.stdout ?? ""
+    var defined: Set<String> = []
+    for line in text.lines() {
+        let words = line.split(" ").filter { it != "" }
+        if words.count > 1 {
+            defined.add(words[1])
+        }
+    }
+    let vnni = defined.contains("__AVX512VNNI__")
+    return DotFeatures(vnni, (vnni and defined.contains("__AVX512VL__")) or defined.contains("__AVXVNNI__"), defined.contains("__ARM_FEATURE_DOTPROD"))
+}
+
+// Run a tool of the toolchain: its warnings (standard error) when it
+// succeeds.
+fun runTool(program: String, args: List<String>): Result<String, String> {
+    let shown = "$program ${args.join(" ")}"
+    let r = os.run(program, args)
+    return match r {
+        Ok(o)  -> if o.success then Ok(o.stderr) else Err("the LLVM toolchain failed\n  command: $shown\n${o.stdout}${o.stderr}")
+        Err(e) -> Err("cannot run $shown: ${e.message}")
+    }
+}
+
+// The name with every character but letters, digits (and `_` when kept)
+// replaced by `_`.
+fun cleaned(name: String, underscore: Bool): String {
+    var out = StringBuilder()
+    for c in name.chars() {
+        let ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or (underscore and c == '_')
+        out.appendChar(if ok then c else '_')
+    }
+    return out.build()
+}
+
+// A directory of its own for one build's files.
+fun scratchDir(name: String): Result<String, String> {
+    let base = os.env("TMPDIR") ?? os.env("TEMP") ?? "/tmp"
+    let dir = fs.join(base, "dovyc-llvm-${cleaned(name, false)}-${__wallNanos()}")
+    return match fs.createDir(dir, parents = true) {
+        Ok(_)  -> Ok(dir)
+        Err(e) -> Err("cannot create $dir: ${e.message}")
+    }
+}
+
+// Optimize `ir`, add the trace table, and assemble: the object's bytes.
+pub fun buildObject(program: Program, ir: String, triple: String, options: BuildOptions): Result<Bytes, String> {
+    let clang = findClang()?
+    let dir = scratchDir(options.moduleName)?
+    let result = buildIn(program, ir, triple, options, clang, dir)
+    if os.env("DOVY_KEEP_LLVM") == null {
+        for name in ["module.ll", "module.s", "final.s", "module.o", "remarks.yaml", "optimized.ll", "first.o", "final.ll"] {
+            let path = fs.join(dir, name)
+            if fs.exists(path) {
+                let _ = fs.remove(path)
+            }
+        }
+        let _ = fs.removeDir(dir)
+    }
+    return result
+}
+
+fun buildIn(program: Program, irText: String, triple: String, options: BuildOptions, clang: String, dir: String): Result<Bytes, String> {
+    let release = options.release
+    let opt = if release then "-O3" else "-O1"
+    let clean = cleaned(options.moduleName, true)
+    let file = { name: String -> fs.join(dir, name) }
+    let ll = file("module.ll")
+    let s = file("module.s")
+    let withTable = file("final.s")
+    let obj = file("module.o")
+    // The profile names a module's internal functions after its source
+    // file: the module's own name keeps them matching between builds.
+    let source = if options.split then "$clean.${options.partIndex}" else clean
+    let ir = "source_filename = \"$source\"\n$irText"
+    let limit = (os.env("DOVY_DIRECT_IR") ?? "").toInt(10) ?? DIRECT_IR
+    let direct = ir.byteCount >= limit
+    write(ll, ir)?
+    let record = file("remarks.yaml")
+    let cpu = cpuFlag(options.cpu, triple)
+    var optimize = ["-target", triple, "-x", "ir", "-S", opt]
+    optimize.addAll(cpu)
+    let rec = options.profileRecord
+    let use = options.profileUse
+    if rec != null {
+        optimize.add("-fprofile-generate=$rec")
+    } else if use != null {
+        optimize.add("-fprofile-use=$use")
+    }
+    // What the optimizer leaves in loops (chapter 27.4) is read from the
+    // optimized IR: the module is optimized to IR, then compiled with the
+    // optimizer off, which gives the same code as one step.
+    var hot = false
+    for f in program.functions {
+        if f.hot {
+            hot = true
+        }
+    }
+    let analyze = release and (hot or use != null)
+    // A large module goes from IR to an object without assembly text: the
+    // assembler takes time that grows with the square of a function's size
+    // to read the DWARF range lists of text it wrote.
+    let optimized = file("optimized.ll")
+    let codegen = { input: String, object: Bool, out: String ->
+        var args = ["-target", triple, "-x", "ir", if object then "-c" else "-S", opt]
+        args.addAll(cpu)
+        args.addAll(["-Xclang", "-disable-llvm-passes", input, "-o", out])
+        runTool(clang, args)
+    }
+    var warnings = ""
+    if analyze or direct {
+        optimize.addAll(["-emit-llvm", ll, "-o", optimized])
+        warnings = runTool(clang, optimize)?
+        if not direct {
+            codegen(optimized, false, s)?
+        }
+    } else {
+        optimize.addAll([ll, "-o", s])
+        warnings = runTool(clang, optimize)?
+    }
+    if use != null {
+        staleProfileWarning(warnings)
+    }
+    let darwin = isDarwin(triple)
+    // Compile once to read back what LLVM's debug information says about
+    // the code, then again with the table that says it to the runtime.
+    // The table is a section of its own at the end, so the code is the
+    // same in both objects.
+    let first = file("first.o")
+    if direct {
+        codegen(optimized, true, first)?
+    } else {
+        runTool(clang, ["-target", triple, "-c", s, "-o", first])?
+    }
+    let bytes = readBytes(first)?
+    let info = readDebugInfo(program, readObject(bytes)?)?
+    var tables: List<String> = []
+    var k = 0
+    while k < options.partCount {
+        tables.add(tableSymbol(k))
+        k += 1
+    }
+    let coff = triple.__find("windows", 0) >= 0
+    let table = traceTable(program, info, darwin, coff, tableSymbol(options.partIndex), if options.primary then tables else null)
+    if direct {
+        // The table goes in as module-level assembly, which the assembler
+        // reads alone; the code is compiled from the same IR with the same
+        // options, so it is the same code.
+        var text = StringBuilder()
+        text.append(readText(optimized)?)
+        text.append("\n")
+        for line in table.lines() {
+            text.append("module asm \"")
+            var i = 0
+            while i < line.byteCount {
+                let b = line.__byte(i)
+                if b == 34 or b == 92 or b < 32 or b >= 127 {
+                    text.append("\\${hex2(b)}")
+                } else {
+                    text.append(line.__slice(i, i + 1))
+                }
+                i += 1
+            }
+            text.append("\"\n")
+        }
+        let final = file("final.ll")
+        write(final, text.build())?
+        codegen(final, true, obj)?
+    } else {
+        write(withTable, readText(s)? + table)?
+        runTool(clang, ["-target", triple, "-c", withTable, "-o", obj])?
+    }
+    return readBytes(obj)
+}
+
+fun hex2(b: Int): String {
+    let digits = "0123456789ABCDEF"
+    return digits.__slice(b / 16, b / 16 + 1) + digits.__slice(b % 16, b % 16 + 1)
+}
+
+fun write(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
+    Ok(_)  -> Ok(Unit)
+    Err(e) -> Err("cannot write $path: ${e.message}")
+}
+
+fun readText(path: String): Result<String, String> = match fs.readText(path) {
+    Ok(t)  -> Ok(t)
+    Err(e) -> Err("cannot read $path: ${e.message}")
+}
+
+fun readBytes(path: String): Result<Bytes, String> = match fs.readBytes(path) {
+    Ok(b)  -> Ok(b)
+    Err(e) -> Err("cannot read $path: ${e.message}")
+}
+
+// Say once when the profile no longer fits the code.
+fun staleProfileWarning(warnings: String) {
+    var stale = 0
+    for l in warnings.lines() {
+        if l.contains("profile-instr-out-of-date") or l.contains("control flow change") {
+            stale += 1
+        }
+    }
+    if stale > 0 {
+        let what = if stale == 1 then "1 function" else "$stale functions"
+        print("warning: the profile is out of date for $what, optimized without it; record it again with `--pgo record`")
+    }
+}
+
+// A symbol as the assembly spells it, quoted.
+fun quotedSymbol(symbol: String, darwin: Bool): String {
+    var out = StringBuilder()
+    out.append("\"")
+    if darwin {
+        out.append("_")
+    }
+    for c in symbol.chars() {
+        if c == '"' or c == '\\' {
+            out.append("\\")
+        }
+        out.appendChar(c)
+    }
+    out.append("\"")
+    return out.build()
+}
+
+// An entry of the table: its name (offset and length in the names), and
+// its code, if any.
+internal value TraceEntry(pub nameOff: Int, pub nameLen: Int, pub code: Code?)
+
+// The trace table, as assembly.
+pub fun traceTable(program: Program, info: DebugInfo, darwin: Bool, coff: Bool, symbol: String, list: List<String>?): String {
+    let HEADER = 32
+    let FUNCTION = 40
+    let FILE = 8
+    let ROW = 16
+    let INLINE = 16
+    var names = StringBuilder()
+    // Glue the runtime calls has no name, so traces leave it out.
+    var funcNames: List<(Int, Int)> = []
+    for f in program.functions {
+        if f.abi == Abi.C {
+            funcNames.add((0, 0))
+        } else {
+            let name = textOf(f.name)
+            funcNames.add((names.byteCount, name.byteCount))
+            names.append(name)
+        }
+    }
+    var fileNames: List<(Int, Int)> = []
+    for f in program.files {
+        let display = textOf(f.display)
+        fileNames.add((names.byteCount, display.byteCount))
+        names.append(display)
+    }
+    var bySymbol: Map<String, Int> = [:]
+    var i = 0
+    for f in program.functions {
+        bySymbol[textOf(f.symbol)] = i
+        i += 1
+    }
+    // One entry per MIR function, in order; then one without a name, for
+    // inlined functions the debug information does not name; then one per
+    // other piece of code: a clone LLVM made (`f.constprop.0`, named as
+    // `f`), or code with no MIR function (`dovy_entry`).
+    let nMir = program.functions.count
+    let nameless = nMir
+    var entries: List<TraceEntry> = []
+    for (off, len) in funcNames {
+        entries.add(TraceEntry(off, len, null))
+    }
+    entries.add(TraceEntry(0, 0, null))
+    for c in info.codes {
+        let f = bySymbol[c.symbol]
+        if f != null and entries[f].code == null {
+            entries[f] = TraceEntry(entries[f].nameOff, entries[f].nameLen, c)
+        } else {
+            let base = c.symbol.split(".")[0]
+            let g = bySymbol[base]
+            if g != null {
+                entries.add(TraceEntry(funcNames[g].0, funcNames[g].1, c))
+            } else {
+                entries.add(TraceEntry(0, 0, c))
+            }
+        }
+    }
+    let n = entries.count
+    let filesOff = HEADER + n * FUNCTION
+    let rowsOff = filesOff + fileNames.count * FILE
+    var totalRows = 0
+    for e in entries {
+        totalRows += e.code?.rows?.count ?? 0
+    }
+    let inlinesOff = rowsOff + totalRows * ROW
+    let handlersOff = inlinesOff + info.inlined.count * INLINE
+    let namesOff = handlersOff
+
+    var out = StringBuilder()
+    if darwin {
+        out.append("\t.section\t__DATA,__const\n")
+    } else if coff {
+        out.append("\t.section\t.rdata\$dovy_trace_table,\"dr\"\n")
+    } else {
+        out.append("\t.section\t.data.rel.ro.dovy_trace_table,\"aw\",@progbits\n")
+    }
+    let sym = quotedSymbol(symbol, darwin)
+    out.append("\t.p2align\t3\n\t.globl\t$sym\n$sym:\n")
+    for v in [n, fileNames.count, filesOff, rowsOff, namesOff, handlersOff, inlinesOff, 0] {
+        out.append("\t.long\t$v\n")
+    }
+    var firstRow = 0
+    for e in entries {
+        let c = e.code
+        if c != null {
+            out.append("\t.quad\t${quotedSymbol(c.symbol, darwin)}\n")
+            // A part LLVM split off as cold (`f.cold.1`) runs in a frame
+            // of its own, called from its function: traces fold the two.
+            let cold = if c.symbol.contains(".cold.") then 1 else 0
+            for v in [c.size, e.nameOff, e.nameLen, firstRow, c.rows.count, cold, 0, 0] {
+                out.append("\t.long\t$v\n")
+            }
+            firstRow += c.rows.count
+        } else {
+            out.append("\t.quad\t0\n")
+            for v in [0, e.nameOff, e.nameLen, firstRow, 0, 0, 0, 0] {
+                out.append("\t.long\t$v\n")
+            }
+        }
+    }
+    for (off, len) in fileNames {
+        out.append("\t.long\t$off\n\t.long\t$len\n")
+    }
+    for e in entries {
+        let c = e.code
+        if c != null {
+            for r in c.rows {
+                out.append("\t.long\t${r.offset}\n\t.long\t${r.file}\n\t.long\t${r.line}\n\t.long\t${r.frame}\n")
+            }
+        }
+    }
+    for inl in info.inlined {
+        let function = inl.function ?? nameless
+        out.append("\t.long\t$function\n\t.long\t${inl.file}\n\t.long\t${inl.line}\n\t.long\t${inl.parent}\n")
+    }
+    let text = names.build()
+    if text.byteCount > 0 {
+        out.append("\t.ascii\t\"")
+        let plain = " .,_-<>()[]\$:/"
+        var k = 0
+        while k < text.byteCount {
+            let b = text.__byte(k)
+            let alnum = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+            if alnum or (b < 128 and plain.__find(text.__slice(k, k + 1), 0) >= 0) {
+                out.append(text.__slice(k, k + 1))
+            } else {
+                out.append("\\${octal3(b)}")
+            }
+            k += 1
+        }
+        out.append("\"\n")
+    }
+    if list != null {
+        // The list the runtime reads: each part's table, then null.
+        let tablesSym = quotedSymbol(TRACE_TABLES_SYMBOL, darwin)
+        out.append("\t.p2align\t3\n\t.globl\t$tablesSym\n$tablesSym:\n")
+        for t in list {
+            out.append("\t.quad\t${quotedSymbol(t, darwin)}\n")
+        }
+        out.append("\t.quad\t0\n")
+    }
+    return out.build()
+}
+
+fun octal3(b: Int): String = "${b / 64}${(b / 8) % 8}${b % 8}"
+
+// The trace table of an object clang wrote for `program`, as a whole
+// build's (`dovyc trace-table`).
+pub fun objectTraceTable(program: Program, bytes: Bytes, triple: String): Result<String, String> {
+    let obj = readObject(bytes)?
+    let info = readDebugInfo(program, obj)?
+    return Ok(traceTable(program, info, isDarwin(triple), triple.__find("windows", 0) >= 0, TRACE_TABLE_SYMBOL, [TRACE_TABLE_SYMBOL]))
+}

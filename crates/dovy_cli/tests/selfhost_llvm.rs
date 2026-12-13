@@ -20,7 +20,14 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn dovyc(dir: &Path) -> PathBuf {
+/// The compiler written in Dovy, built once for the tests of this file:
+/// two builds of one project at once would share its build directory.
+fn dovyc(_dir: &Path) -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(|| build_dovyc(&tempfile::tempdir().unwrap().keep())).clone()
+}
+
+fn build_dovyc(dir: &Path) -> PathBuf {
     let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .arg("build")
@@ -151,4 +158,116 @@ fn the_dovy_compiler_writes_the_llvm_ir_of_the_rust_compiler() {
         }
     }
     assert!(split > 10, "only {split} split builds compared");
+}
+
+/// Compare the object `dovyc object` builds from the MIR of `program`
+/// with the one this compiler's backend builds: clang run the same way,
+/// and the same trace table read back from the same DWARF. False when
+/// this compiler rejects the program here.
+fn compare_object(
+    exe: &Path,
+    dir: &Path,
+    program: &Path,
+    target: Option<&str>,
+    release: bool,
+    parts: Option<usize>,
+) -> bool {
+    let mir = Command::new(env!("CARGO_BIN_EXE_dovy")).arg("mir-text").arg(program).output().expect("runs dovy");
+    if !mir.status.success() {
+        return false;
+    }
+    let want = dir.join("want.o");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    command.arg("llvm-ir").arg(program).arg("--object").arg(&want);
+    if let Some(t) = target {
+        command.arg("--target").arg(t);
+    }
+    if release {
+        command.arg("--release");
+    }
+    if let Some(n) = parts {
+        command.arg("--parts").arg(n.to_string());
+    }
+    let out = command.output().expect("runs dovy");
+    if !out.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let first = text.lines().next().expect("a first line");
+    let dot: Vec<&str> = first.strip_prefix("; dot ").expect("the dot features").split(' ').collect();
+    let triple = text
+        .lines()
+        .find_map(|l| l.strip_prefix("target triple = \""))
+        .and_then(|l| l.strip_suffix('"'))
+        .expect("a target triple")
+        .to_string();
+    let path = dir.join("program.mir");
+    std::fs::write(&path, &mir.stdout).unwrap();
+    let got = dir.join("got.o");
+    let mut command = Command::new(exe);
+    command.arg("object").arg(&path).arg(&triple).args(&dot).arg(&got);
+    command.arg(if release { "release" } else { "dev" });
+    if let Some(n) = parts {
+        command.arg(n.to_string());
+    }
+    let run = command.output().expect("runs dovyc");
+    assert!(
+        run.status.success() && run.stdout.is_empty(),
+        "dovyc object failed on {} for {triple}:\n{}{}",
+        program.display(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let pairs: Vec<(PathBuf, PathBuf)> = match parts {
+        None => vec![(want, got)],
+        Some(n) => (0..n.max(2)).map(|i| (dir.join(format!("want.o.{i}")), dir.join(format!("got.o.{i}")))).collect(),
+    };
+    for (w, g) in pairs {
+        let (w, g) = (std::fs::read(&w).unwrap(), std::fs::read(&g).unwrap());
+        assert!(
+            w == g,
+            "{} for {triple} ({}): the objects differ ({} and {} bytes)",
+            program.display(),
+            if release { "release" } else { "dev" },
+            w.len(),
+            g.len()
+        );
+    }
+    true
+}
+
+/// `dovyc object` runs clang and adds the trace table: the objects are
+/// the same as this compiler's, release and dev, whole and split, with
+/// ELF, Mach-O and COFF read back. Run on x86-64 Linux only, which
+/// builds the objects of the other platforms too (to save CI minutes),
+/// and skipped without clang, as release builds are.
+#[test]
+fn the_dovy_compiler_builds_the_objects_of_the_rust_compiler() {
+    if !(cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) {
+        eprintln!("selfhost objects: SKIPPED, checked on x86-64 Linux");
+        return;
+    }
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("selfhost objects: SKIPPED, clang is missing");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let run = sorted(root().join("tests/conformance/run"), None);
+    let benches = sorted(root().join("bench/general"), Some("main.dovy"));
+    let mut compared = 0;
+    for program in run.iter().step_by(60) {
+        compared += usize::from(compare_object(&exe, dir.path(), program, None, false, None));
+    }
+    for program in benches.iter().take(1) {
+        compared += usize::from(compare_object(&exe, dir.path(), program, None, true, None));
+    }
+    compared += usize::from(compare_object(&exe, dir.path(), &run[0], None, true, Some(3)));
+    assert!(compared > 5, "only {compared} objects compared");
+    // Mach-O and COFF, and Arm64 ELF, read back on any host.
+    let calls = root().join("tests/conformance/run/c_calls.dovy");
+    for target in ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+    {
+        assert!(compare_object(&exe, dir.path(), &calls, Some(target), false, None), "c_calls on {target}");
+    }
 }
