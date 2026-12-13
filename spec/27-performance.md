@@ -199,6 +199,7 @@ b -= rate * db
 Every release, including each eight-week release of [chapter 26](26-evolution.md), passes these gates. A release that fails one does not ship until it is fixed or the project owner records a decision in the [decision log](decisions.md).
 
 - **The suite.** `bench/` in the compiler repository holds the benchmark programs, their reference implementations and the comparison programs for managed stacks. It covers:
+  - the forms suite: kernels of the other suites written the other ways programs write them (`while` loops, an index helper, a value type with its own accessors, a program that has started a fiber), each against the reference of the kernel itself, so that a form the compiler treats worse than the plain one is a miss and not a surprise;
   - the general suite: classic benchmark programs (n-body, spectral norm, fannkuch, binary trees, regex, k-nucleotide and similar), plus string, collection and allocation workloads;
   - the numeric suite: loops over value types, SIMD kernels, linear algebra, FFT, Monte Carlo;
   - the tensor and GPU suite: matrix products, convolutions, attention, fused element-wise chains;
@@ -249,6 +250,10 @@ Every release, including each eight-week release of [chapter 26](26-evolution.md
 | stream pipeline | general | 1.02x | met |
 | channels | general | 0.16x | met |
 | k-nucleotide (k-mers counted in a map) | general | 1.26x | met (single 1.50x) |
+| matrix product, loops written `while` | forms | 0.98x | met (13 December) |
+| matrix product, indices through a helper function | forms | 0.95x | met (13 December) |
+| matrix product, a `Matrix` value with its own `get` | forms | 0.96x | met (13 December) |
+| matrix product, in a program that has started a fiber | forms | 1.04x | met (13 December) |
 | interpreter (a script read, parsed and run) | apps | 0.90x | met |
 | raytracer (spheres, shadows, mirrors) | apps | 0.86x | met |
 | logs (a server log split, summed and sorted) | apps | 1.27x | met (single 1.50x) |
