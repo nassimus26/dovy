@@ -2006,7 +2006,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.ERROR {
             return errorAtNode(node)
         }
-        return notPorted("the expression $k")
+        if k == Kind.SELECT_EXPR {
+            return notPorted("the expression $k")
+        }
+        self.notYet(tree.starts[node], describeExpr(k))
+        return errorAtNode(node)
     }
 
     internal fun blockIsLambda(node: Int, expect: Expect): Bool {
@@ -6087,4 +6091,28 @@ fun floatOverflows(id: Int, text: String): Bool {
         return a >= 3.4028235677973366e38
     }
     return false
+}
+
+// What an expression of kind `k` is, for "... is not compiled yet".
+fun describeExpr(k: Kind): String = match k {
+    Kind.LAMBDA -> "a lambda"
+    Kind.MATCH_EXPR -> "`match`"
+    Kind.LIST_EXPR -> "a list"
+    Kind.MAP_EXPR -> "a map"
+    Kind.TUPLE_EXPR -> "a tuple"
+    Kind.INDEX_EXPR -> "indexing"
+    Kind.RANGE_EXPR -> "a range used as a value"
+    Kind.CAST_EXPR -> "`as`"
+    Kind.IS_EXPR -> "`is`"
+    Kind.TRY_EXPR -> "`?`"
+    Kind.ASYNC_EXPR -> "`async`"
+    Kind.AWAIT_EXPR -> "`await`"
+    Kind.SELECT_EXPR -> "`select`"
+    Kind.UNSAFE_EXPR -> "`unsafe`"
+    Kind.COMPTIME_EXPR -> "`comptime`"
+    Kind.SEQ_EXPR -> "`seq`"
+    Kind.BLOCKING_EXPR -> "`blocking`"
+    Kind.SUPER_EXPR -> "`super`"
+    Kind.GENERIC_EXPR -> "type arguments"
+    _ -> "this expression"
 }
