@@ -2363,7 +2363,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == TypeKind.Dyn {
             let tr = types.dynOf(t) ?? return
             if program.traits[tr.id].name != "Error" {
-                notPorted("showing a trait type as text")
+                self.notYet(body.exprs[e].start, "showing a trait type as text")
             }
             return
         }
@@ -4029,7 +4029,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if adt >= 0 and adt == preludeAdt("List") {
             elem = types.argsOf(lt)[0]
         } else if adt >= 0 and adt == preludeAdt("Array") {
-            return notPorted("`for` over an array")
+            return forArray(node, name, list, types.argsOf(lt)[0], parts)
         } else if lt.kind == TypeKind.Error {
             elem = ERROR
         } else if (adt >= 0 and ck.cx.member(adt, "iterator") != null) or (adt < 0 and iterable) {
@@ -4048,6 +4048,57 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         e.c = v
         e.a = list
         e.b = b
+        return body.exprs.count - 1
+    }
+
+    // `for x in array`: over a copy of the array taken when the loop
+    // starts, `for i in 0..<count { let x = copy.get(i) ... }`.
+    internal fun forArray(node: Int, name: String?, array: Int, elem: Type, parts: List<Int>): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let at = ty(array)
+        scopes.push()
+        let copy = addLocal("<array>", at, false, false)
+        let index = addLocal("<index>", INT, false, false)
+        let zero = intLit(0, INT, start, end)
+        let copyRef = localExpr(copy, start, end)
+        let count = memberOf(copyRef, "count", start, start, end)
+        scopes.push()
+        let v = if name != null then self.loopVar(name, elem) else temp(elem)
+        let copyRef2 = localExpr(copy, start, end)
+        let i = localExpr(index, start, end)
+        let adt = preludeAdt("Array")
+        let get = ck.cx.member(adt, "get")
+        var read = -1
+        if get != null and get.kind == MEMBER_METHOD {
+            let c = alloc(E_CALL, elem, start, end)
+            c.a = get.id
+            c.b = copyRef2
+            c.items = [i]
+            c.places = [0]
+            c.tys = types.argsOf(at)
+            read = body.exprs.count - 1
+        } else {
+            read = errorExpr(start, end)
+        }
+        loops.add(Loop())
+        let b = forBody(v, elem, parts, node)
+        loops.removeLast()
+        scopes.pop()
+        let step = alloc(E_BLOCK, UNIT, start, end)
+        step.stmts = [Stmt(S_LET, v, read, -1), exprStmt(b)]
+        let stepId = body.exprs.count - 1
+        let looped = alloc(E_FOR_RANGE, UNIT, start, end)
+        looped.c = index
+        looped.a = zero
+        looped.b = count
+        looped.flag = false
+        looped.d = stepId
+        let loopedId = body.exprs.count - 1
+        scopes.pop()
+        let blk = alloc(E_BLOCK, UNIT, start, end)
+        blk.stmts = [Stmt(S_LET, copy, array, -1)]
+        blk.a = loopedId
         return body.exprs.count - 1
     }
 
@@ -4322,7 +4373,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return errorExpr(start, end)
             }
             if ck.cx.isReadOnly(item.id) and selfAdt != item.id {
-                return notPorted("making a `pub(read)` type")
+                error(nameAt, "`$name` is `pub(read)`, so only `$name` itself can make one")
             }
             return finishCall(adef.ctor, -1, args, start, end, expect)
         }
@@ -5320,6 +5371,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             b.items = [base]
             return body.exprs.count - 1
         }
+        if bt == STR and name == "count" {
+            error(nameAt, "a `String` has no `count`: its length is counted in bytes or in characters")
+            return errorExpr(start, end)
+        }
         if bt.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
@@ -5327,7 +5382,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             maybeNull(base, bt, nameAt)
             return errorExpr(start, end)
         }
-        return notPorted("the member `$name` of `${show(bt)}`")
+        self.notYet(nameAt, "the member `$name` of `${show(bt)}`")
+        return errorExpr(start, end)
     }
 
     // Match the arguments to the parameters and check each, finding the
