@@ -195,7 +195,7 @@ pub class Collected(c: Collector) {
             var matched = false
             while f < funcs.count {
                 let def = funcs[f]
-                if sources[f].kind == SOURCE_NONE and def.owner >= 0 and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) and def.name == "${c.program.adts[def.owner].name}.$name" {
+                if sources[f].kind == SOURCE_NONE and def.owner >= 0 and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) and def.name == "${c.program.adts[def.owner].name}.$name" and not wrappedFunc(def.name) {
                     sources[f] = FuncSource(SOURCE_GENERATED, fileOfAdt(def.owner), g, decl)
                     next = f + 1
                     matched = true
@@ -296,7 +296,7 @@ pub class Collected(c: Collector) {
         while p < c.pkgs.declared.count {
             let item = c.pkgs.declared[p].items[name]
             if item != null and item.kind == FUNC and item.id < sources.count and sources[item.id].kind == SOURCE_NONE {
-                let file = fileOfPkg(p)
+                let file = c.generatedFile[item.id] ?? fileOfPkg(p)
                 if file >= 0 {
                     sources[item.id] = FuncSource(SOURCE_GENERATED, file, g, decl)
                     return true
@@ -351,37 +351,71 @@ pub class Collected(c: Collector) {
         return -1
     }
 
+    // Whether the function named `name` is wrapped by annotations: its
+    // body moved to `name$body`.
+    fun wrappedFunc(name: String): Bool {
+        for def in c.program.funcs {
+            if def.name == "$name\$body" {
+                return true
+            }
+        }
+        return false
+    }
+
     // A level of a function wrapped by annotations (`target.wrap`): the
     // outermost level is the function itself, the others `name$wrapN`,
     // written innermost last; in the file of `name$body`.
     fun wrapSource(g: Tree, decl: Int, name: String) {
         let funcs = c.program.funcs
+        // The wrapped function: free and named `name`, or a method `name`
+        // of a type; the first with a level not placed yet.
         var file = -1
         var best = -1
         var bestLevel = -1
         var plain = -1
-        var f = 0
-        while f < funcs.count {
-            let def = funcs[f]
-            if def.kind == FuncKind.Free {
-                if def.name == "$name\$body" {
-                    let spot = c.funcSpots[f]
-                    if spot != null {
-                        file = spot.file
-                    }
-                } else if sources[f].kind == SOURCE_NONE {
-                    if def.name == name and plain < 0 {
-                        plain = f
-                    } else if def.name.startsWith("$name\$wrap") {
-                        let level = def.name.drop(name.byteCount + 5).toInt() ?? -1
-                        if level > bestLevel {
-                            bestLevel = level
-                            best = f
+        var base = 0
+        while base < funcs.count {
+            let bd = funcs[base]
+            let isMethod = bd.owner >= 0 and (bd.kind == FuncKind.Method or bd.kind == FuncKind.MutMethod or bd.kind == FuncKind.Static)
+            let full = if isMethod then "${c.program.adts[bd.owner].name}.$name" else name
+            if bd.name != full or not (isMethod or bd.kind == FuncKind.Free) {
+                base += 1
+                continue
+            }
+            file = -1
+            best = -1
+            bestLevel = -1
+            plain = -1
+            var f = 0
+            while f < funcs.count {
+                let def = funcs[f]
+                if def.kind == bd.kind and def.owner == bd.owner {
+                    if def.name == "$full\$body" {
+                        let spot = c.funcSpots[f]
+                        if spot != null {
+                            file = spot.file
+                        }
+                    } else if sources[f].kind == SOURCE_NONE {
+                        if def.name == full and plain < 0 {
+                            plain = f
+                        } else if def.name.startsWith("$full\$wrap") {
+                            let level = def.name.drop(full.byteCount + 5).toInt() ?? -1
+                            if level > bestLevel {
+                                bestLevel = level
+                                best = f
+                            }
                         }
                     }
                 }
+                f += 1
             }
-            f += 1
+            if file >= 0 and (best >= 0 or plain >= 0) {
+                break
+            }
+            base += 1
+        }
+        if base >= funcs.count {
+            return
         }
         let chosen = if best >= 0 then best else plain
         if chosen < 0 or file < 0 {
@@ -389,14 +423,7 @@ pub class Collected(c: Collector) {
         }
         sources[chosen] = FuncSource(SOURCE_GENERATED, file, g, decl)
         // Its errors are placed at the annotation that asked for the level.
-        var orig = -1
-        f = 0
-        while f < funcs.count {
-            if funcs[f].kind == FuncKind.Free and funcs[f].name == name {
-                orig = f
-            }
-            f += 1
-        }
+        let orig = base
         let level = if best >= 0 then bestLevel else 0
         var seen = 0
         var i = 0

@@ -87,6 +87,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // written, by the function that computes it; where each constant's
     // value is, by its function.
     internal var argExprs: Map<Int, Spot> = [:]
+    // The file each function generated for an annotation is written for.
+    internal var generatedFile: Map<Int, Int> = [:]
     // Where each annotation use is written, by its place in
     // `program.annotations`.
     internal var useSpots: List<Spot> = []
