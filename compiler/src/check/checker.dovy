@@ -2459,7 +2459,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return variantValue(program.result, item.id, start, end, expect)
         }
         if item.kind == ITEM_FUNC {
-            return notPorted("a function used as a value")
+            let cb = self.cCallback(item.id, expect, start, end)
+            if cb != -2 {
+                return cb
+            }
+            self.notYet(start, "a function used as a value")
+            return errorExpr(start, end)
         }
         if item.kind == ITEM_TRAIT {
             error(start, "`$name` is a trait")
@@ -3012,6 +3017,63 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         return false
     }
 
+    // `x in a..b` and `x not in a..<b`: two comparisons, each operand
+    // evaluated once.
+    internal fun inRange(lhs: Int, rhs: Int, negated: Bool, start: Int, end: Int): Int {
+        let ends = tree.nodes(rhs)
+        if tree.kinds[rhs] != Kind.RANGE_EXPR or ends.count != 2 {
+            self.notYet(tree.starts[rhs], "`in` on anything but a range `a..b` or `a..<b`")
+            return errorExpr(start, end)
+        }
+        let inclusive = tree.token(rhs, Kind.DOT2) >= 0
+        let both = operands(lhs, ends[0], INFER)
+        let value = both[0]
+        let lo = both[1]
+        let hi = expr(ends[1], hintOf(ty(value)))
+        let t = sameType(value, lo, "in", start)
+        let t2 = sameType(value, hi, "in", start)
+        if t.kind == TypeKind.Error or t2.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if t.kind != TypeKind.Int and t.kind != TypeKind.Float and t.kind != TypeKind.Char {
+            self.notYet(start, "`in` on a range of `${show(t)}`")
+            return errorExpr(start, end)
+        }
+        let tv = temp(t)
+        let ts = temp(t)
+        let te = temp(t)
+        let stmts = [Stmt(S_LET, tv, value, -1), Stmt(S_LET, ts, lo, -1), Stmt(S_LET, te, hi, -1)]
+        let v1 = localExpr(tv, start, end)
+        let v2 = localExpr(tv, start, end)
+        let s = localExpr(ts, start, end)
+        let e = localExpr(te, start, end)
+        let low = alloc(E_BINARY, BOOL, start, end)
+        low.c = B_LE
+        low.a = s
+        low.b = v1
+        let lowId = body.exprs.count - 1
+        let high = alloc(E_BINARY, BOOL, start, end)
+        high.c = if inclusive then B_LE else B_LT
+        high.a = v2
+        high.b = e
+        let highId = body.exprs.count - 1
+        let both2 = alloc(E_LOGIC, BOOL, start, end)
+        both2.c = 0
+        both2.a = lowId
+        both2.b = highId
+        var test = body.exprs.count - 1
+        if negated {
+            let n = alloc(E_UNARY, BOOL, start, end)
+            n.a = test
+            n.b = U_NOT
+            test = body.exprs.count - 1
+        }
+        let blk = alloc(E_BLOCK, BOOL, start, end)
+        blk.stmts = stmts
+        blk.a = test
+        return body.exprs.count - 1
+    }
+
     internal fun binary(node: Int, expect: Expect): Int {
         let ops = ownTokens(node)
         let sides = tree.nodes(node)
@@ -3033,7 +3095,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return body.exprs.count - 1
         }
         if opk == Kind.IN_KW {
-            return notPorted("`in`")
+            var negated = false
+            for t in ops {
+                if tree.kinds[t] == Kind.NOT_KW {
+                    negated = true
+                }
+            }
+            return self.inRange(lhs, rhs, negated, tree.starts[node], tree.ends[node])
         }
         if opk == Kind.QUESTION2 {
             return elvis(lhs, rhs, expect, node)
