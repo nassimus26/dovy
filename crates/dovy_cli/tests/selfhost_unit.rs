@@ -71,7 +71,9 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
             let path = entry.path();
             if path.is_dir() {
                 todo.push(path);
-            } else if entry.file_name() != "signatures.txt" {
+            } else if entry.file_name() != "signatures.txt" && entry.file_name() != "bodies.txt" {
+                // What the first pass and the checker collect is compared
+                // apart: signatures below, bodies by `selfhost.rs`.
                 let rel = path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
                 out.push((rel, std::fs::read_to_string(&path).unwrap()));
             }

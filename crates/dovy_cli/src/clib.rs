@@ -175,6 +175,7 @@ pub(crate) const MSVC_SYSTEM_LIBS: &[&str] = &[
     "bcrypt.lib",
     "advapi32.lib",
     "synchronization.lib",
+    "winmm.lib",
 ];
 
 #[cfg(windows)]

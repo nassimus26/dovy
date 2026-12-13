@@ -469,6 +469,11 @@ mod imp {
                 pub restorer: usize,
             }
             pub const DEFAULT: SigAction = SigAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+            /// Whether a signal's code says something sent it: Linux's
+            /// `SI_USER`, `SI_TKILL` and the rest are not above 0.
+            pub fn sent(code: c_int) -> bool {
+                code <= 0
+            }
             #[repr(C)]
             pub struct Stack {
                 pub sp: *mut c_void,
@@ -509,6 +514,11 @@ mod imp {
                 pub flags: c_int,
             }
             pub const DEFAULT: SigAction = SigAction { handler: 0, mask: 0, flags: 0 };
+            /// Whether a signal's code says something sent it: macOS's
+            /// `SI_USER`, `SI_QUEUE` and the rest start at 0x10001.
+            pub fn sent(code: c_int) -> bool {
+                code >= 0x10001
+            }
             #[repr(C)]
             pub struct Stack {
                 pub sp: *mut c_void,
@@ -564,13 +574,13 @@ mod imp {
             }
             // Any other fault ends the program as it would have without
             // this handler: the instruction runs again and faults. A
-            // signal something sent (its code is not above 0) is sent
+            // signal something sent (see `os::sent`) is sent
             // again, and arrives when this handler returns.
             // SAFETY: `DEFAULT` is the default action, and `info` holds
             // the signal's code after its number and `errno`.
             unsafe {
                 sigaction(sig, &os::DEFAULT, core::ptr::null_mut());
-                if info.add(8).cast::<c_int>().read_unaligned() <= 0 {
+                if os::sent(info.add(8).cast::<c_int>().read_unaligned()) {
                     raise(sig);
                 }
             }
@@ -727,9 +737,21 @@ mod imp {
         exit(code)
     }
 
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(ms: u32) -> u32;
+    }
+
     /// Stack overflows are not reported as failures on Windows yet: the
     /// system ends the program.
-    pub fn fault_init(_report: fn(usize, usize) -> !) {}
+    ///
+    /// At the start of the program, timers are made to fire to the
+    /// millisecond, not Windows' default 15.6 ms tick, so that `sleep`,
+    /// deadlines and timeouts keep the time they ask for, as elsewhere.
+    pub fn fault_init(_report: fn(usize, usize) -> !) {
+        // SAFETY: no preconditions; the period lasts as long as the process.
+        unsafe { timeBeginPeriod(1) };
+    }
 
     pub fn alloc(size: usize) -> *mut u8 {
         // SAFETY: `malloc` accepts any size; its result is 16-byte aligned on

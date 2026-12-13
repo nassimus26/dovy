@@ -317,7 +317,12 @@ fn bindings(dir: &Path, package: &str, header: &str, flags: &[String]) -> Result
         let c = dir.join(format!("{package}.shims.c"));
         std::fs::write(&c, shims).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
         let mut cc = Command::new(clang());
-        cc.args(["-c", "-O2", "-fPIC", "-w", "-x", "c"]).args(flags).arg(&c).arg("-o").arg(&shim_obj);
+        cc.args(["-c", "-O2", "-w", "-x", "c"]).args(flags).arg(&c).arg("-o").arg(&shim_obj);
+        // Windows code is position-independent without it, and clang
+        // refuses it for MSVC targets.
+        if !cfg!(windows) {
+            cc.arg("-fPIC");
+        }
         let done = cc.output().map_err(|e| no_clang(&e))?;
         if !done.status.success() {
             return Err(format!(
@@ -537,6 +542,10 @@ impl<'a> Gen<'a> {
                 break;
             }
         }
+        // The C calling convention, which Windows' headers spell out, is
+        // the one `@Convention(C)` means.
+        let plain = t.replace(" __attribute__((cdecl))", "").replace("__attribute__((cdecl)) ", "");
+        let t = plain.trim();
         let (ret, rest) = t.split_once("(*")?;
         let (quals, params) = rest.split_once(")(")?;
         let params = params.strip_suffix(')')?;
@@ -1201,6 +1210,11 @@ mod tests {
         assert_eq!(g.dovy("cmp_t", Pos::Param).unwrap(), "(@Convention(C) (Ptr<Unit>?, Ptr<Unit>?) -> c.Int)?");
         assert_eq!(g.dovy("void (* _Nonnull)(void)", Pos::Param).unwrap(), "@Convention(C) () -> Unit");
         assert!(g.dovy("void (*)(int, ...)", Pos::Param).is_err());
+        // As Windows' `stdlib.h` declares `qsort`'s comparison.
+        assert_eq!(
+            g.dovy("int (*)(const void *, const void *) __attribute__((cdecl))", Pos::Param).unwrap(),
+            g.dovy("int (*)(const void *, const void *)", Pos::Param).unwrap()
+        );
         assert!(g.dovy("void (*)(void (*)(int))", Pos::Param).is_err());
     }
 

@@ -53,6 +53,11 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      # GNU ld on the Arm runner has crashed (SIGSEGV) linking big mixed
+      # builds; `dovy` links again with lld when the linker dies of a signal.
+      - name: lld
+        if: matrix.target == 'linux-arm64'
+        run: sudo apt-get install -y lld
       - name: Format
         if: matrix.target == 'linux-x64'
         run: cargo fmt --all --check

@@ -216,7 +216,15 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         if direct {
             codegen(&optimized, true, &first)?;
         } else {
-            run(Command::new(&clang).args(["-target", &target, "-c"]).args(stamp).arg(&s).arg("-o").arg(&first))?;
+            // The assembler takes `--cpu` too: an Arm assembler refuses
+            // instructions such as `sdot` that the base architecture lacks.
+            run(Command::new(&clang)
+                .args(["-target", &target, "-c"])
+                .args(&cpu)
+                .args(stamp)
+                .arg(&s)
+                .arg("-o")
+                .arg(&first))?;
         }
         let bytes = std::fs::read(&first).map_err(|e| Error(format!("cannot read {}: {e}", first.display())))?;
         let info = super::dwarf::read(program, &bytes)?;
@@ -254,6 +262,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
                 .map_err(|e| Error(format!("cannot write {}: {e}", with_table.display())))?;
             run(Command::new(&clang)
                 .args(["-target", &target, "-c"])
+                .args(&cpu)
                 .args(stamp)
                 .arg(&with_table)
                 .arg("-o")

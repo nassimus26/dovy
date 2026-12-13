@@ -43,6 +43,9 @@ pub fn link(
         if !triple.contains("apple") && !triple.contains("windows") {
             cmd.arg("-Wl,--gc-sections");
         }
+        if triple.contains("windows") && !triple.contains("msvc") {
+            cmd.arg(format!("-Wl,--stack,{MAIN_STACK}"));
+        }
         cmd.args(libs).args(tc.system_libs());
         cmd
     } else {
@@ -198,6 +201,11 @@ pub fn combine(objects: &[&Path], output: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The stack of the first thread, and of the threads the runtime starts,
+/// on Windows: 8 MiB as on Linux and macOS, not Windows' 1 MiB, so that
+/// a program recurses as deep on every system.
+const MAIN_STACK: u32 = 8 * 1024 * 1024;
+
 #[cfg(not(windows))]
 fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) -> Result<Command, String> {
     let linker = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());
@@ -221,8 +229,14 @@ fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) ->
     };
     let mut out = std::ffi::OsString::from("/OUT:");
     out.push(output);
+    // The map names the program's symbols for the size report, since
+    // the program itself keeps none (chapter 23.7).
+    let mut map = std::ffi::OsString::from("/MAP:");
+    map.push(output.with_extension("map"));
     // `/DEBUG` gathers the objects' CodeView into a PDB beside the program.
     cmd.arg("/NOLOGO")
+        .arg(map)
+        .arg(format!("/STACK:{MAIN_STACK}"))
         .arg("/SUBSYSTEM:CONSOLE")
         .arg("/DEBUG")
         .arg("/INCREMENTAL:NO")
@@ -230,6 +244,15 @@ fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) ->
         .arg(out)
         .arg(object)
         .arg(runtime)
-        .args(["kernel32.lib", "ws2_32.lib", "advapi32.lib", "bcrypt.lib", "msvcrt.lib", "ucrt.lib", "vcruntime.lib"]);
+        .args([
+            "kernel32.lib",
+            "ws2_32.lib",
+            "advapi32.lib",
+            "bcrypt.lib",
+            "winmm.lib",
+            "msvcrt.lib",
+            "ucrt.lib",
+            "vcruntime.lib",
+        ]);
     Ok(cmd)
 }

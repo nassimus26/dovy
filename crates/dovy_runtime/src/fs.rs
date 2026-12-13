@@ -650,6 +650,19 @@ mod imp {
                     }
                 }
                 CREATE_DIR => {
+                    // With `p`, each directory on the way first; only the
+                    // last one's failure counts.
+                    if *b == b'p' as c_char {
+                        let mut i = 1;
+                        while *a.add(i) != 0 {
+                            if *a.add(i) == b'/' as c_char {
+                                job.a.add(i).write(0);
+                                mkdir(a, 0o777);
+                                job.a.add(i).write(b'/');
+                            }
+                            i += 1;
+                        }
+                    }
                     if mkdir(a, 0o777) != 0 {
                         job.status = failed();
                     }
@@ -1283,8 +1296,10 @@ mod imp {
     }
 
     pub fn run(job: &mut Job) {
-        if !matches!(job.op, CLOSE | READ_FD | WRITE_FD | READ_AT | WRITE_AT | SYNC | SYNC_DATA | SIZE | ALLOCATE | TERMINAL)
-        {
+        if !matches!(
+            job.op,
+            CLOSE | READ_FD | WRITE_FD | READ_AT | WRITE_AT | SYNC | SYNC_DATA | SIZE | ALLOCATE | TERMINAL
+        ) {
             on_path(job);
         } else {
             on_handle(job);
@@ -1342,6 +1357,21 @@ mod imp {
                     }
                 }
                 CREATE_DIR => {
+                    // With `p`, each directory on the way first, at either
+                    // separator; only the last one's failure counts (the
+                    // drive and `\\?\` prefixes fail on the way).
+                    if job.b.read() == b'p' {
+                        let mut i = 1;
+                        while a.0.add(i).read() != 0 {
+                            let c = a.0.add(i).read();
+                            if c == u16::from(b'\\') || c == u16::from(b'/') {
+                                a.0.add(i).write(0);
+                                CreateDirectoryW(a.0, core::ptr::null_mut());
+                                a.0.add(i).write(c);
+                            }
+                            i += 1;
+                        }
+                    }
                     if CreateDirectoryW(a.0, core::ptr::null_mut()) == 0 {
                         job.status = failed();
                     }
@@ -1427,11 +1457,8 @@ mod imp {
                         _ => (GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS),
                     };
                     let direct = job.b.add(1).read() == b'd';
-                    let flags = if direct {
-                        FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH
-                    } else {
-                        FILE_ATTRIBUTE_NORMAL
-                    };
+                    let flags =
+                        if direct { FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH } else { FILE_ATTRIBUTE_NORMAL };
                     let h = open(&a, access, disposition, flags);
                     if h == INVALID {
                         job.status = failed_at(Some(&a));
@@ -1489,7 +1516,12 @@ mod imp {
                 }
                 READ_LINK => {
                     // Where the link leads, as the system resolves it.
-                    let h = open(&a, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+                    let h = open(
+                        &a,
+                        FILE_READ_ATTRIBUTES,
+                        OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                    );
                     if h == INVALID {
                         job.status = failed();
                         return;
