@@ -4,7 +4,7 @@
 // `Result<R, RemoteError>` (check/remote.rs of the compiler written in
 // Rust).
 
-import types.{Type, TypeKind, UNIT, adtType}
+import types.{Type, TypeKind, UNIT, ERROR, STR, adtType}
 import hir.{ITEM_FUNC, ITEM_ADT, MEMBER_METHOD, Vis, Param}
 
 extend BodyCk {
@@ -169,5 +169,299 @@ extend BodyCk {
         let targs = if ret == UNIT then [target] else [target, ret]
         let c = self.clusterCall(callee, targs, [recv, method, listId], t, start, end)
         return if c >= 0 then c else errorExpr(start, end)
+    }
+}
+
+extend BodyCk {
+    // `scope.spawn(on = placement) { body }` (chapter 29.4): the remote
+    // task of `Cluster.spawnIn`, sent by the node the caller runs on
+    // (`cluster.here()`, or the node the program joined) and owned by
+    // `scope`.
+    internal fun spawnPlaced(scope: Int, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let node = self.clusterFunc("placingNode")
+        let cluster = self.clusterAdt("Cluster")
+        if node < 0 or cluster < 0 {
+            error(nameAt, "`spawn(on = ...)` starts a remote task, which needs the `cluster` package")
+            return errorExpr(start, end)
+        }
+        let m = ck.cx.member(cluster, "spawnIn")
+        if m == null or m.kind != MEMBER_METHOD {
+            return errorExpr(start, end)
+        }
+        let c = alloc(E_CALL, program.funcs[node].ret, start, end)
+        c.a = node
+        c.b = -1
+        let recv = body.exprs.count - 1
+        placedScope = scope
+        let out = self.remoteTask(recv, m.id, nameAt, args, start, end, expect)
+        placedScope = -1
+        return out
+    }
+
+    // `on.run(node) { body }` and the other remote tasks of a `Cluster`
+    // (chapter 29.4): the block becomes an entry point of its own, the
+    // same on every node of the build, that decodes what the block
+    // captures, runs it and encodes its value; the call sends the entry
+    // point's key and the captured values.
+    internal fun remoteTask(recv: Int, f: Int, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let placed = placedScope
+        placedScope = -1
+        let written = extraArg
+        let reported = ck.errors.count + program.problems.count
+        let call = finishCall(f, recv, args, start, end, expect)
+        if ck.errors.count + program.problems.count > reported {
+            return errorExpr(start, end)
+        }
+        let cx = body.exprs[call]
+        if cx.kind != E_CALL {
+            return call
+        }
+        // `run` and `spawn` take the node, `race` the nodes, `parMap` the
+        // items and the placement; the block comes last.
+        let pieces = program.funcs[f].name.split(".")
+        let method = pieces[pieces.count - 1]
+        let mapped = method == "parMap"
+        let last = if mapped then 2 else 1
+        var given: List<Int> = []
+        var k = 0
+        while k < last {
+            var i = 0
+            while i < cx.places.count {
+                if cx.places[i] == k {
+                    given.add(cx.items[i])
+                    break
+                }
+                i += 1
+            }
+            k += 1
+        }
+        var block = -1
+        var i = 0
+        while i < cx.places.count {
+            if cx.places[i] == last {
+                block = cx.items[i]
+                break
+            }
+            i += 1
+        }
+        if given.count != last or block < 0 {
+            return call
+        }
+        while body.exprs[block].kind == E_LIFT or body.exprs[block].kind == E_UPCAST {
+            block = body.exprs[block].a
+        }
+        let bx = body.exprs[block]
+        if written < 0 or bx.kind != E_LAMBDA {
+            error(nameAt, "the work of a remote task is written at the call")
+            return errorExpr(start, end)
+        }
+        let textAt = tree.starts[written]
+        let wanted = if mapped then 1 else 0
+        if bx.items.count != wanted {
+            error(textAt, if mapped then "a `parMap` block takes one parameter, the item" else "a remote task's block takes no parameters")
+            return errorExpr(start, end)
+        }
+        // `spawn` starts the task and lets its value go.
+        let detached = method == "spawn" or method == "spawnIn"
+        let bt = ty(block)
+        if not isFn(bt) {
+            return errorExpr(start, end)
+        }
+        let blockParams = types.paramsOf(bt)
+        let blockRet = types.resultOf(bt) ?? ERROR
+        let item: Type? = if blockParams.count > 0 then blockParams[0] else null
+        let ret = if detached then UNIT else blockRet
+        if ret.kind == TypeKind.Error or blockRet.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let run = self.clusterFunc("runRemote")
+        let runUnit = self.clusterFunc("runRemoteUnit")
+        let spawn = self.clusterFunc("spawnRemote")
+        let encode = self.clusterFunc("encodeArg")
+        let parMap = self.clusterFunc("parMapRemote")
+        let race = self.clusterFunc("raceRemote")
+        if run < 0 or runUnit < 0 or spawn < 0 or encode < 0 or parMap < 0 or race < 0 {
+            return errorExpr(start, end)
+        }
+        let spawnPlacedF = self.clusterFunc("spawnPlaced")
+        if spawnPlacedF < 0 {
+            return errorExpr(start, end)
+        }
+        let bind = ck.cx.packageBind(file, "std.cluster")
+        if bind == "" {
+            error(start, "a remote task needs the `cluster` package itself")
+            return errorExpr(start, end)
+        }
+        var ok = true
+        let sent = self.taskCaptures(textAt, bx.places)
+        if taskFailed {
+            ok = false
+        }
+        let decls = taskDecls(sent, bind)
+        if item != null and not ck.cx.transferable(item) {
+            error(textAt, "a `parMap` across machines cannot send `${show(item)}` items: they cannot cross machines")
+            ok = false
+        }
+        if not ck.cx.transferable(ret) {
+            error(textAt, "a remote task cannot return `${show(ret)}`: it cannot cross machines")
+            ok = false
+        }
+        if not ok {
+            return errorExpr(start, end)
+        }
+        let key = "t${ck.remoteTasks}"
+        let r = if detached then show(blockRet) else show(ret)
+        let n = sent.count
+        var sig = "() -> $r"
+        var callBody = "__body()"
+        var takes = n
+        if item != null {
+            let t = show(item)
+            sig = "($t) -> $r"
+            callBody = "__body($bind.decodeArg<$t>(__args[$n])?)"
+            takes = n + 1
+        }
+        let finish = if ret == UNIT then "    _ = $callBody\n    return Ok(Bytes.empty())\n" else "    return Ok($bind.encodeArg($callBody))\n"
+        let source = "fun __remoteTask_$key(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count != $takes {\n        return Err(\"incompatible: the task takes $takes values\")\n    }\n$decls    let __body: $sig = ${tree.textOf(written)}\n$finish}\n"
+        if not self.taskEntry(key, source, start) {
+            return errorExpr(start, end)
+        }
+        let list = self.encodedCaptures(encode, sent, start, end)
+        if list < 0 {
+            return errorExpr(start, end)
+        }
+        let keyLit = alloc(E_LIT, STR, start, end)
+        keyLit.lit = strLit(key)
+        let keyId = body.exprs.count - 1
+        let t = ty(call)
+        var items = [recv]
+        for g in given {
+            items.add(g)
+        }
+        items.add(keyId)
+        items.add(list)
+        if placed >= 0 {
+            items.add(placed)
+        }
+        var places: List<Int> = []
+        i = 0
+        while i < items.count {
+            places.add(i)
+            i += 1
+        }
+        var func = run
+        var targs: List<Type> = [ret]
+        if placed >= 0 {
+            func = spawnPlacedF
+            targs = []
+        } else if item != null {
+            func = parMap
+            targs = [item, ret]
+        } else if method == "race" {
+            func = race
+            targs = [ret]
+        } else if detached {
+            func = spawn
+            targs = []
+        } else if ret == UNIT {
+            func = runUnit
+            targs = []
+        }
+        let x = self.expandFor(func, targs, start, end)
+        if x == -1 {
+            return errorExpr(start, end)
+        }
+        let c = alloc(E_CALL, t, start, end)
+        c.a = if x >= 0 then x else func
+        c.b = -1
+        c.items = items
+        c.places = places
+        if x < 0 {
+            c.tys = targs
+        }
+        return body.exprs.count - 1
+    }
+
+    // The values a remote block captures that can be sent: each local
+    // once. Reports, setting `taskFailed`, captures that cannot cross
+    // machines or are `var`s.
+    internal fun taskCaptures(textAt: Int, captures: List<Int>): List<Int> {
+        taskFailed = false
+        var sent: List<Int> = []
+        for c in captures {
+            let local = body.locals[c]
+            if local.isSelf or not ck.cx.transferable(local.ty) {
+                let what = if local.isSelf then "`self`" else "`${local.name}`"
+                error(textAt, "a remote task cannot capture $what: its type cannot cross machines")
+                taskFailed = true
+                continue
+            }
+            if local.mutable {
+                error(textAt, "a remote task cannot capture `${local.name}`, a `var`")
+                taskFailed = true
+                continue
+            }
+            sent.add(c)
+        }
+        return sent
+    }
+
+    // The lines of a task's entry point that decode the values `sent`.
+    internal fun taskDecls(sent: List<Int>, bind: String): String {
+        var out = StringBuilder()
+        var i = 0
+        while i < sent.count {
+            let local = body.locals[sent[i]]
+            let t = show(local.ty)
+            out.append("    let ${local.name}: $t = $bind.decodeArg<$t>(__args[$i])?\n")
+            i += 1
+        }
+        return out.build()
+    }
+
+    // Declares and checks the entry point `__remoteTask_{key}` written in
+    // `source`, the same on every node of the build; false when it has
+    // errors.
+    internal fun taskEntry(key: String, source: String, at: Int): Bool {
+        let before = ck.errors.count + program.problems.count
+        let entry = ck.cx.declareGenerated(file, source, "__remoteTask_$key", at)
+        ck.remoteTasks += 1
+        if entry < 0 {
+            return false
+        }
+        ck.adopt()
+        ck.ensure(entry)
+        return ck.errors.count + program.problems.count == before
+    }
+
+    // The caller's side of a remote block: its captured values, encoded,
+    // as a `List<Bytes>`; -1 after an error.
+    internal fun encodedCaptures(encode: Int, sent: List<Int>, start: Int, end: Int): Int {
+        let bytes = program.funcs[encode].ret
+        var encoded: List<Int> = []
+        for c in sent {
+            let t = body.locals[c].ty
+            let e = localExpr(c, start, end)
+            let x = self.expandFor(encode, [t], start, end)
+            if x == -1 {
+                return -1
+            }
+            let call = alloc(E_CALL, bytes, start, end)
+            call.a = if x >= 0 then x else encode
+            call.b = -1
+            call.items = [e]
+            call.places = [0]
+            if x < 0 {
+                call.tys = [t]
+            }
+            encoded.add(body.exprs.count - 1)
+        }
+        let list = preludeAdt("List")
+        if list < 0 {
+            return -1
+        }
+        let l = alloc(E_LIST_LIT, types.app(list, [bytes]), start, end)
+        l.items = encoded
+        return body.exprs.count - 1
     }
 }
