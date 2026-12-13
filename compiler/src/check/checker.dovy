@@ -79,6 +79,11 @@ pub class Checker(pub cx: Collected) {
     // made for each template, types and site; how deep they nest.
     internal var expansions: Map<Int, Expansion> = [:]
     internal var made: Map<String, Int> = [:]
+    // Errors of the expansions a generated body asked for, which keep
+    // their places when the body's own errors move to what asked for it.
+    internal var held: List<BodyError> = []
+    // Where the errors of the body being checked start in `errors`.
+    internal var bodyStart = 0
     internal var nesting: Int = 0
 
     // Ready the state every body shares.
@@ -351,8 +356,28 @@ pub class Checker(pub cx: Collected) {
         let ck = BodyCk(self, f)
         let outerGenerated = cx.inGenerated
         cx.inGenerated = cx.source(f).kind == SOURCE_GENERATED
+        let errorsBefore = errors.count
+        // This body's errors, apart from those of bodies it makes check,
+        // start here: an expansion's mistakes are reported once per body.
+        let outerStart = bodyStart
+        bodyStart = errorsBefore
         let body = ck.run()
+        bodyStart = outerStart
         cx.inGenerated = outerGenerated
+        // Generated code has the position of what asked for it.
+        let at = self.generatedAt(f)
+        if at >= 0 {
+            var i = errorsBefore
+            while i < errors.count {
+                let d = errors[i]
+                errors[i] = BodyError(d.file, at, d.message)
+                i += 1
+            }
+            for d in held {
+                errors.add(d)
+            }
+            held = []
+        }
         retState[f] = RET_KNOWN
         checked[f] = DONE
         if ck.unported != "" and unported[f] == null {
@@ -361,6 +386,19 @@ pub class Checker(pub cx: Collected) {
         if body != null {
             bodies[f] = body
         }
+    }
+
+    // Where the type that asked for the generated function `f` is
+    // declared; -1 when `f` is not generated for a type.
+    internal fun generatedAt(f: Int): Int {
+        if cx.source(f).kind != SOURCE_GENERATED {
+            return -1
+        }
+        let owner = program.funcs[f].owner
+        if owner < 0 {
+            return -1
+        }
+        return cx.adtStart(owner)
     }
 
     // The result type of `f`, inferring it from its body when it is not
@@ -1239,9 +1277,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if n < 0 {
                 return null
             }
-            let e = expr(n, DISCARD)
-            if isDyn(ty(e)) {
-                notPorted("a `dyn` value used as a statement")
+            var e = expr(n, DISCARD)
+            // A `dyn` left unused, as a call made for its effect: a
+            // failure is not dropped.
+            if self.isDynValue(e) {
+                let checked = self.preludeCall("__dynCheck", [e], body.exprs[e].start, body.exprs[e].end)
+                if checked >= 0 {
+                    e = checked
+                }
             }
             if isResult(ty(e)) {
                 error(body.exprs[e].start, "this `Result` is not used, so a failure would go unnoticed")
@@ -2428,8 +2471,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(x.start, "expected `${show(target)}`, found `${show(got)}`")
             return
         }
+        // Any static value is a `dyn` (chapter 2.15).
         if isDyn(target) and got != target and got != w and got.kind != TypeKind.Error and got.kind != TypeKind.Never and not (got == NULL and w != target) {
-            notPorted("a value used as `dyn`")
+            self.toDyn(e, got, target)
+            if w != target {
+                lift(e, w)
+            }
             return
         }
         // A subclass where its superclass is expected (chapter 5.6).
@@ -2886,8 +2933,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let lt = ty(l)
         let rt = ty(r)
-        if (isDyn(lt) or isDyn(rt)) and kind != B_IDENTICAL and kind != B_NOT_IDENTICAL {
-            return notPorted("an operator on `dyn`")
+        if (isDyn(lt) or isDyn(rt)) and kind != B_IDENTICAL and kind != B_NOT_IDENTICAL and not ck.cx.isPrelude(file) {
+            return self.dynBinary(kind, tree.textOf(op), l, r, tree.starts[node], tree.ends[node])
         }
         if lt != rt and lt.kind != TypeKind.Error and rt.kind != TypeKind.Error and lt != NEVER and rt != NEVER {
             return notPorted("an operator on two types")
@@ -3399,9 +3446,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 hint = hintOf(types.nullable(w))
             }
         }
-        let value = expr(inner, hint)
-        if isDyn(ty(value)) {
-            return notPorted("`?` on `dyn`")
+        var value = expr(inner, hint)
+        // `d?` on a `dyn`: the error of a call that failed (chapter 15.3).
+        if self.isDynValue(value) {
+            let tried = self.preludeCall("__dynTry", [value], tree.starts[node], tree.ends[node])
+            if tried < 0 {
+                return errorAtNode(node)
+            }
+            value = tried
         }
         let vt = ty(value)
         if vt.kind == TypeKind.Error or vt == NEVER {
@@ -3671,11 +3723,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // `for x in list`, over a list, a map's entries, or anything with an
     // `iterator()`.
     internal fun forEach(node: Int, name: String?, head: Int, parts: List<Int>): Int {
-        let list = expr(head, INFER)
-        let lt = ty(list)
-        if isDyn(lt) and not ck.cx.isPrelude(file) {
-            return notPorted("`for` over `dyn`")
+        var list = expr(head, INFER)
+        // A `dyn` gives `dyn` elements: those of a list held, or what the
+        // value's language iterates (chapter 15.3).
+        if self.isDynValue(list) {
+            let it = self.preludeCall("__dynIterate", [list], body.exprs[list].start, body.exprs[list].end)
+            if it >= 0 {
+                list = it
+            }
         }
+        let lt = ty(list)
         let map = preludeAdt("Map")
         if map >= 0 and types.adtOf(lt) == map {
             let entries = memberOf(list, "entries", body.exprs[list].start, body.exprs[list].start, body.exprs[list].end)
@@ -4578,8 +4635,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun methodOf(recv: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
         let rt = ty(recv)
-        if isDyn(rt) {
-            return notPorted("a call on `dyn`")
+        if isDyn(rt) and name != "show" and name != "get" and extensionsFor(rt, name).count == 0 {
+            return self.dynCall(recv, name, args, start, end)
         }
         if name == "spawn" or name == "run" or name == "parMap" or name == "race" or name == "map" or name == "filter" or name == "flatMap" or name == "groupBy" or name == "reduce" or name == "sortBy" or name == "keyBy" or name == "join" or name == "leftJoin" or name == "fullJoin" or name == "collect" or name == "count" {
             let adt = types.adtOf(rt)
@@ -4836,7 +4893,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let bt = ty(base)
         if isDyn(bt) {
-            return notPorted("a member of `dyn`")
+            let d = self.dynField(base, name, start, end)
+            if d >= 0 {
+                return d
+            }
         }
         let adt = types.adtOf(bt)
         if adt >= 0 {

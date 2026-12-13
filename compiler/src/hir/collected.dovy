@@ -238,6 +238,20 @@ pub class Collected(c: Collector) {
         }
     }
 
+    // Where the name of the type `adt` is written, in its file; -1 when
+    // unknown.
+    pub fun adtStart(adt: Int): Int {
+        for s in c.syntax {
+            if s.id == adt {
+                let n = s.tree.child(s.node, Kind.NAME)
+                return if n >= 0 then s.tree.starts[n] else s.tree.starts[s.node]
+            }
+        }
+        // `Result` has no declaration to point at: the start of the
+        // prelude.
+        return if adt == c.program.result then 0 else -1
+    }
+
     fun fileOfAdt(adt: Int): Int {
         for s in c.syntax {
             if s.id == adt {
