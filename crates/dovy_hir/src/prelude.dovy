@@ -557,6 +557,35 @@ pub value List<T>() : MutableIndexed<T>, Buildable<T> {
         }
     }
 
+    /// In a list sorted by its elements' `Ord`: the first index whose
+    /// element does not come before `element`, which is `count` when all
+    /// do. It is where `element` is, when the list has it, and where
+    /// `insert` keeps the list sorted. O(log n).
+    pub fun lowerBound(element: T): Int {
+        var lo = 0
+        var hi = count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if __compare(get(mid), element) < 0 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// In a list sorted by its elements' `Ord`: the index of the first
+    /// element equal to `element`, or `null` when there is none.
+    /// O(log n); on a list that is not sorted the answer means nothing.
+    pub fun binarySearch(element: T): Int? {
+        let at = lowerBound(element)
+        if at < count and __compare(get(at), element) == 0 {
+            return at
+        }
+        return null
+    }
+
     /// A sorted copy, by `compare`, stable.
     pub fun sortedWith(compare: (T, T) -> Int): List<T> = __mergeSort(self, compare)
 
