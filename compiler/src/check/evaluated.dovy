@@ -29,10 +29,16 @@ fun shownFile(file: Int, packages: List<String>, project: Bool): Bool {
     return file >= 0 and file < packages.count and not packages[file].startsWith("std.") and packages[file] != "std"
 }
 
-fun evaluatedDump(cx: Collected, packages: List<String>, project: Bool): String {
+fun evaluatedDump(cx: Collected, packages: List<String>, project: Bool): String = dumpChecked(cx, packages, project, null)
+
+// `evaluatedDump`, reusing bodies through `incr` when given.
+internal fun dumpChecked(cx: Collected, packages: List<String>, project: Bool, incr: Incr?): String {
     let collectedProblems = cx.program.problems.count
     let ck = Checker(cx)
     ck.start()
+    if incr != null {
+        ck.startIncremental(incr)
+    }
     let declared = cx.program.funcs.count
     var f = 0
     while f < declared {

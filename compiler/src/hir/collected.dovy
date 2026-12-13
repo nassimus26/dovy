@@ -8,7 +8,7 @@
 // gives them out without changing it.
 
 import syntax.{Tree, Kind, parse}
-import types.{Type, TypeKind, TraitRef, Bind, sizeType, paramType, ERROR}
+import types.{Type, TypeKind, TraitRef, Bind, sizeType, paramType, ERROR, TypeTable}
 
 // What a function's body is, as `Source` of the compiler written in Rust
 // (crates/dovy_hir/src/collect.rs) tells it.
@@ -1068,9 +1068,16 @@ pub fun collected(files: List<Tree>): Collected {
 
 // The first pass over a whole project laid out by `layout`, the prelude
 // being the last of `files`, with what the body checker needs.
-pub fun collectedProject(files: List<Tree>, layout: Layout): Collected {
+pub fun collectedProject(files: List<Tree>, layout: Layout): Collected = collectedWith(files, layout, null)
+
+// The same, interning types in `types` when given: a table kept across
+// checks keeps every type's id (incremental checking, chapter 21.3).
+pub fun collectedWith(files: List<Tree>, layout: Layout, types: TypeTable?): Collected {
     let g = withGenerated(files)
     let c = Collector(g.files, layout)
+    if types != null {
+        c.program.types = types
+    }
     c.prelude = c.pkgs.declared[c.pkgs.prelude]
     c.inheritedKeys = g.inheritedKeys
     c.inheritedTrees = g.inheritedTrees
