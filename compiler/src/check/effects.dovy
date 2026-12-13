@@ -1,0 +1,1108 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the compiler proves about object locks (chapter 11.6), over the
+// whole program once every body is checked, as effects.rs does:
+//
+// 1. No parking while holding a lock. For every function the pass infers
+//    whether it may park (sleep, read input, await a task, end a block
+//    that started one, wait on a condition of another object), from the
+//    call graph, through trait implementations and lambdas. A method of a
+//    `shared class` that holds its lock and may park is an error showing
+//    the call path, unless it is marked `@ParksLocked`.
+// 2. No lock-order deadlocks. While one object's lock is held, a call that
+//    takes another's makes an edge between their classes; a cycle is an
+//    error showing every edge.
+//
+// A lambda counts as running where it is written, holding the locks held
+// there; one passed to a method holding a lock runs under that lock too.
+// A function value called from anywhere but a parameter may be any lambda
+// of a type it may hold.
+
+import syntax.{Kind}
+import types.{Type, TypeKind, TypeTable}
+import hir.{Program, FuncKind, AdtKind, Collected, SOURCE_FUN}
+
+// A node is a function body, numbered as the function, or a lambda in
+// one: these sort after every function, by function then expression, as
+// the Rust pass orders them.
+const LAMBDA_BASE: Int = 1125899906842624
+
+fun lambdaNode(f: Int, e: Int): Int = LAMBDA_BASE + f * 1048576 + e
+
+fun nodeFunc(n: Int): Int = if n < LAMBDA_BASE then n else (n - LAMBDA_BASE) / 1048576
+
+fun isLambdaNode(n: Int): Bool = n >= LAMBDA_BASE
+
+// The receiver of a call, as far as locks are concerned: a local's
+// number, or one of these.
+const R_NONE: Int = -1
+const R_SELF: Int = -2
+const R_OTHER: Int = -3
+
+// Why a node may park or take a lock: a primitive, named (`via` -1), or a
+// call to a node that may.
+value Why(internal here: String, internal via: Int)
+
+fun hereWhy(what: String): Why = Why(what, -1)
+
+fun viaWhy(n: Int): Why = Why("", n)
+
+value CallFact(internal callees: List<Int>, internal recv: Int)
+
+class Facts {
+    // Parking primitives other than `waitUntil` on its own object.
+    internal var parks: Why? = null
+    // `waitUntil` on the object whose method this is.
+    internal var selfWait = false
+    internal var calls: List<CallFact> = []
+    // Lambdas that run as part of this node.
+    internal var inline: List<Int> = []
+    // Calls through function values that are not parameters, by type.
+    internal var valueCalls: List<Type> = []
+    // Locks taken right here.
+    internal var takes: List<Int> = []
+}
+
+// An edge of the lock-order graph: `from`'s lock is held when `to`'s is
+// taken.
+value Edge(internal from: Int, internal to: Int, internal file: Int, internal start: Int, internal text: String)
+
+// A lock held: its class and the receiver it was taken on.
+value Held(internal adt: Int, internal recv: Int)
+
+// The expressions directly under `e`.
+internal fun children(body: Body, e: Int): List<Int> {
+    var out: List<Int> = []
+    let x = body.exprs[e]
+    let k = x.kind
+    if k == E_LIT or k == E_LOCAL or k == E_SIZE_PARAM or k == E_CCALLBACK or k == E_BREAK or k == E_CONTINUE or k == E_ERROR {
+        return out
+    }
+    if k == E_LAMBDA or k == E_ASYNC or k == E_AWAIT or k == E_LIFT or k == E_TO_DYN or k == E_UPCAST or k == E_DOWNCAST or k == E_TYPE_TEST or k == E_CAST or k == E_MATCHES or k == E_NON_NULL or k == E_TRY or k == E_UNARY or k == E_FIELD or k == E_IS_NULL {
+        out.add(x.a)
+        return out
+    }
+    if k == E_CALL_VALUE or k == E_CALL_C {
+        out.add(x.a)
+        for a in x.items {
+            out.add(a)
+        }
+        return out
+    }
+    if k == E_CALL {
+        if x.b >= 0 {
+            out.add(x.b)
+        }
+        for a in x.items {
+            out.add(a)
+        }
+        return out
+    }
+    if k == E_NEW or k == E_LIST_LIT or k == E_BUILTIN or k == E_VARIANT {
+        for a in x.items {
+            out.add(a)
+        }
+        return out
+    }
+    if k == E_MATCH {
+        if x.a >= 0 {
+            out.add(x.a)
+        }
+        for arm in x.arms {
+            if arm.guard >= 0 {
+                out.add(arm.guard)
+            }
+            out.add(arm.body)
+        }
+        return out
+    }
+    if k == E_ELVIS or k == E_BINARY or k == E_LOGIC or k == E_WHILE or k == E_FOR_EACH {
+        out.add(x.a)
+        out.add(x.b)
+        return out
+    }
+    if k == E_SAFE_ACCESS {
+        out.add(x.a)
+        out.add(x.c)
+        return out
+    }
+    if k == E_BLOCK {
+        for s in x.stmts {
+            if s.kind == S_LET {
+                if s.b >= 0 {
+                    out.add(s.b)
+                }
+            } else if s.kind == S_EXPR {
+                out.add(s.a)
+            } else if s.kind == S_USE {
+                out.add(s.b)
+                out.add(s.c)
+            } else {
+                out.add(s.a)
+                out.add(s.b)
+            }
+        }
+        if x.a >= 0 {
+            out.add(x.a)
+        }
+        return out
+    }
+    if k == E_IF {
+        out.add(x.a)
+        out.add(x.b)
+        if x.c >= 0 {
+            out.add(x.c)
+        }
+        return out
+    }
+    if k == E_FOR_RANGE {
+        out.add(x.a)
+        out.add(x.b)
+        out.add(x.d)
+        return out
+    }
+    if k == E_RETURN {
+        if x.a >= 0 {
+            out.add(x.a)
+        }
+        return out
+    }
+    if k == E_INTERP {
+        for p in x.items {
+            if p >= 0 {
+                out.add(p)
+            }
+        }
+    }
+    return out
+}
+
+// The parameters of a body and of its lambdas: a function value in one of
+// them was given by the caller, which accounts for it.
+fun paramLike(body: Body): Map<Int, Bool> {
+    var out: Map<Int, Bool> = [:]
+    for p in body.params {
+        out[p] = true
+    }
+    for e in body.exprs {
+        if e.kind == E_LAMBDA {
+            for p in e.items {
+                out[p] = true
+            }
+        }
+    }
+    return out
+}
+
+fun sortedKeys(m: Map<Int, Why>): List<Int> {
+    var out: List<Int> = []
+    for k in m.keys {
+        out.add(k)
+    }
+    return out.sorted()
+}
+
+// The proofs about object locks, over a checked program.
+internal class LockPass(internal ck: Checker) {
+    let cx: Collected = ck.cx
+    let program: Program = ck.program
+    let types: TypeTable = ck.program.types
+    var facts: Map<Int, Facts> = [:]
+    // Every lambda, with its function type, in the order they are found.
+    var lambdaNodes: List<Int> = []
+    var lambdaTypes: List<Type> = []
+    // `strict`: may park other than by `waitUntil` on its own object;
+    // `any`: may park at all.
+    var strict: Map<Int, Why> = [:]
+    var anyPark: Map<Int, Why> = [:]
+    // The classes whose lock a node may take, with why.
+    var takes: Map<Int, Map<Int, Why>> = [:]
+    var lockedFn = -1
+    var params: Map<Int, Bool> = [:]
+    // The types each type parameter is given; a parameter given too many,
+    // or a trait's `Self`, may be anything.
+    var shapes: Map<Int, List<Type>> = [:]
+    var anything: Map<Int, Bool> = [:]
+    var edges: List<Edge> = []
+    internal var errors: List<BodyError> = []
+    // The function being walked, its body and file, and the method whose
+    // lambda is walked under its lock.
+    var func = -1
+    var body: Body = Body()
+    var file = 0
+    var walkParams: Map<Int, Bool> = [:]
+    var underFunc = -1
+    var underAdt = -1
+    var parked: BodyError? = null
+    var badLocked: BodyError? = null
+
+    fun fileOf(f: Int): Int = cx.source(f).file
+
+    fun inPrelude(f: Int): Bool = cx.isPrelude(fileOf(f))
+
+    fun locks(adt: Int): Bool {
+        let def = program.adts[adt]
+        if def.kind != AdtKind.Class or not def.shared {
+            return false
+        }
+        for f in def.fields {
+            if f.mutable {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The class whose lock a method holds for its whole call: a method or
+    // property of a `shared class` with a `var` field.
+    fun lockOf(f: Int): Int {
+        let def = program.funcs[f]
+        if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and locks(def.owner) {
+            return def.owner
+        }
+        return -1
+    }
+
+    fun lockedClass(t: Type): Int {
+        let adt = types.adtOf(t)
+        return if adt >= 0 and locks(adt) then adt else -1
+    }
+
+    // The functions a call may run: a trait member runs some
+    // implementation of it.
+    fun targets(f: Int): List<Int> {
+        let def = program.funcs[f]
+        if def.kind != FuncKind.Member {
+            return [f]
+        }
+        var out: List<Int> = [f]
+        for a in program.adts {
+            for imp in a.impls {
+                if imp.traitRef.id == def.owner and def.index < imp.funcs.count {
+                    out.add(imp.funcs[def.index])
+                }
+            }
+        }
+        let sorted = out.sorted()
+        var unique: List<Int> = []
+        for g in sorted {
+            if unique.count == 0 or unique[unique.count - 1] != g {
+                unique.add(g)
+            }
+        }
+        return unique
+    }
+
+    fun recv(b: Body, e: Int): Int {
+        if e < 0 {
+            return R_NONE
+        }
+        let x = b.exprs[e]
+        if x.kind == E_LOCAL {
+            return if b.locals[x.a].isSelf then R_SELF else x.a
+        }
+        return R_OTHER
+    }
+
+    fun inst(p: Int, t: Type) {
+        if anything[p] != null {
+            return
+        }
+        var list = shapes[p] ?? []
+        if not list.contains(t) {
+            list.add(t)
+        }
+        if list.count > 32 {
+            anything[p] = true
+        }
+        shapes[p] = list
+    }
+
+    // Records the type arguments `ty` gives to the parameters of generic
+    // types, inside it too.
+    fun noteInsts(ty: Type) {
+        if ty.kind == TypeKind.Nullable {
+            let t = types.inner(ty)
+            if t != null {
+                noteInsts(t)
+            }
+        } else if ty.kind == TypeKind.Fn {
+            for p in types.paramsOf(ty) {
+                noteInsts(p)
+            }
+            let r = types.resultOf(ty)
+            if r != null {
+                noteInsts(r)
+            }
+        } else if ty.kind == TypeKind.App {
+            let a = types.adtOf(ty)
+            let args = types.argsOf(ty)
+            let gens = program.adts[a].generics
+            var i = 0
+            while i < gens.count and i < args.count {
+                inst(gens[i], args[i])
+                i += 1
+            }
+            for t in args {
+                noteInsts(t)
+            }
+        }
+    }
+
+    fun preludeCall(f: Int): Bool {
+        let name = program.funcs[f].name
+        return inPrelude(f) and (name == "sleep" or name == "__sleepFor" or name == "readLine" or name == "__fs")
+    }
+
+    // The facts of `e` and everything under it, into `into`; lambdas get
+    // nodes of their own.
+    fun collect(f: Int, b: Body, e: Int, into: Facts) {
+        let x = b.exprs[e]
+        let k = x.kind
+        if k == E_LAMBDA {
+            let node = lambdaNode(f, e)
+            let own = Facts()
+            collect(f, b, x.a, own)
+            facts[node] = own
+            lambdaNodes.add(node)
+            lambdaTypes.add(x.ty)
+            into.inline.add(node)
+            return
+        }
+        if k == E_ASYNC {
+            // The new fiber runs the lambda; the block that started it
+            // waits for it at its end.
+            let l = b.exprs[x.a]
+            if l.kind == E_LAMBDA {
+                let node = lambdaNode(f, x.a)
+                let own = Facts()
+                collect(f, b, l.a, own)
+                facts[node] = own
+                lambdaNodes.add(node)
+                lambdaTypes.add(l.ty)
+            }
+            if into.parks == null {
+                into.parks = hereWhy("waiting for the task it starts")
+            }
+            return
+        }
+        if k == E_AWAIT {
+            if into.parks == null {
+                into.parks = hereWhy("`await`")
+            }
+        } else if k == E_BUILTIN and x.a == BI_WAIT_UNTIL {
+            into.selfWait = true
+        } else if k == E_CALL {
+            let g = x.a
+            if preludeCall(g) and into.parks == null {
+                into.parks = hereWhy("`${program.funcs[g].name}`")
+            }
+            if g == lockedFn and lockedFn >= 0 {
+                var i = 0
+                while i < x.items.count and i < 2 {
+                    let adt = lockedClass(b.exprs[x.items[i]].ty)
+                    if adt >= 0 {
+                        into.takes.add(adt)
+                    }
+                    i += 1
+                }
+            }
+            let gens = program.funcs[g].generics
+            var i = 0
+            while i < gens.count and i < x.tys.count {
+                inst(gens[i], x.tys[i])
+                i += 1
+            }
+            into.calls.add(CallFact(targets(g), recv(b, x.b)))
+            for d in x.more {
+                let params = program.funcs[g].params
+                if d < params.count and params[d].fallback >= 0 {
+                    into.calls.add(CallFact([params[d].fallback], R_NONE))
+                }
+            }
+        } else if k == E_CALL_VALUE {
+            let callee = b.exprs[x.a]
+            let param = callee.kind == E_LOCAL and params[callee.a] != null
+            if not param {
+                into.valueCalls.add(callee.ty)
+            }
+        } else if k == E_FIELD {
+            let adt = lockedClass(b.exprs[x.a].ty)
+            if adt >= 0 and x.b < program.adts[adt].fields.count and program.adts[adt].fields[x.b].mutable and recv(b, x.a) != R_SELF {
+                into.takes.add(adt)
+            }
+        }
+        for c in children(b, e) {
+            collect(f, b, c, into)
+        }
+    }
+
+    // Whether a function value of type `called` may be a lambda of type
+    // `lambda`: the same shape, where a type parameter of a generic body
+    // stands for each type the program gives it.
+    fun mayBe(called: Type, lambda: Type, depth: Int): Bool {
+        if called == lambda {
+            return true
+        }
+        if called.kind == TypeKind.Param {
+            if depth > 6 {
+                return true
+            }
+            if anything[called.id] != null {
+                return true
+            }
+            let vs = shapes[called.id] ?? return false
+            for v in vs {
+                if v != called and mayBe(v, lambda, depth + 1) {
+                    return true
+                }
+            }
+            return false
+        }
+        if lambda.kind == TypeKind.Param {
+            if depth > 6 {
+                return true
+            }
+            if anything[lambda.id] != null {
+                return true
+            }
+            let vs = shapes[lambda.id] ?? return false
+            for v in vs {
+                if v != lambda and mayBe(called, v, depth + 1) {
+                    return true
+                }
+            }
+            return false
+        }
+        let a = called.kind
+        let b = lambda.kind
+        if a == TypeKind.Error or a == TypeKind.Never or a == TypeKind.Dyn or b == TypeKind.Error or b == TypeKind.Never or b == TypeKind.Dyn {
+            return true
+        }
+        if a == TypeKind.Nullable and b == TypeKind.Nullable {
+            let x = types.inner(called) ?? return true
+            let y = types.inner(lambda) ?? return true
+            return mayBe(x, y, depth)
+        }
+        if a == TypeKind.Fn and b == TypeKind.Fn {
+            let pa = types.paramsOf(called)
+            let pb = types.paramsOf(lambda)
+            if pa.count != pb.count {
+                return false
+            }
+            var i = 0
+            while i < pa.count {
+                if not mayBe(pa[i], pb[i], depth) {
+                    return false
+                }
+                i += 1
+            }
+            let ra = types.resultOf(called) ?? return true
+            let rb = types.resultOf(lambda) ?? return true
+            return mayBe(ra, rb, depth)
+        }
+        if (a == TypeKind.Adt or a == TypeKind.App) and (b == TypeKind.Adt or b == TypeKind.App) {
+            if types.adtOf(called) != types.adtOf(lambda) {
+                return false
+            }
+            let xs = types.argsOf(called)
+            let ys = types.argsOf(lambda)
+            if xs.count != ys.count {
+                return false
+            }
+            var i = 0
+            while i < xs.count {
+                if not mayBe(xs[i], ys[i], depth) {
+                    return false
+                }
+                i += 1
+            }
+            return true
+        }
+        return false
+    }
+
+    fun addTake(n: Int, adt: Int, why: Why): Bool {
+        var mine = takes[n] ?? [:]
+        if mine[adt] != null {
+            return false
+        }
+        mine[adt] = why
+        takes[n] = mine
+        return true
+    }
+
+    fun takenBy(n: Int): List<Int> {
+        let t = takes[n] ?? return []
+        var out: List<Int> = []
+        for k in t.keys {
+            out.add(k)
+        }
+        return out.sorted()
+    }
+
+    // Both facts for every node, to a fixed point.
+    fun solve() {
+        var nodes: List<Int> = []
+        for k in facts.keys {
+            nodes.add(k)
+        }
+        nodes = nodes.sorted()
+        while true {
+            var changed = false
+            var parkTypes: List<Type> = []
+            var parkNodes: List<Int> = []
+            var i = 0
+            while i < lambdaNodes.count {
+                if anyPark[lambdaNodes[i]] != null {
+                    parkTypes.add(lambdaTypes[i])
+                    parkNodes.add(lambdaNodes[i])
+                }
+                i += 1
+            }
+            for n in nodes {
+                let f = facts[n] ?? Facts()
+                if strict[n] == null {
+                    var why = f.parks
+                    for c in f.calls {
+                        for g in c.callees {
+                            let known = if c.recv == R_SELF then strict[g] != null else anyPark[g] != null
+                            if why == null and known {
+                                why = viaWhy(g)
+                            }
+                        }
+                    }
+                    for l in f.inline {
+                        if why == null and strict[l] != null {
+                            why = viaWhy(l)
+                        }
+                    }
+                    for called in f.valueCalls {
+                        if why == null {
+                            var j = 0
+                            while j < parkTypes.count {
+                                if mayBe(called, parkTypes[j], 0) {
+                                    why = viaWhy(parkNodes[j])
+                                    break
+                                }
+                                j += 1
+                            }
+                        }
+                    }
+                    if why != null {
+                        strict[n] = why ?? hereWhy("")
+                        changed = true
+                    }
+                }
+                if anyPark[n] == null {
+                    var why = strict[n]
+                    if why == null and f.selfWait {
+                        why = hereWhy("`waitUntil`")
+                    }
+                    for l in f.inline {
+                        if why == null and anyPark[l] != null {
+                            why = viaWhy(l)
+                        }
+                    }
+                    if why != null {
+                        anyPark[n] = why ?? hereWhy("")
+                        changed = true
+                    }
+                }
+                // Locks taken.
+                if takes[n] == null {
+                    takes[n] = [:]
+                }
+                for adt in f.takes {
+                    if addTake(n, adt, hereWhy("")) {
+                        changed = true
+                    }
+                }
+                for c in f.calls {
+                    for g in c.callees {
+                        let adt = lockOf(g)
+                        if adt >= 0 and c.recv != R_SELF {
+                            if addTake(n, adt, viaWhy(g)) {
+                                changed = true
+                            }
+                        }
+                        for a in takenBy(g) {
+                            if addTake(n, a, viaWhy(g)) {
+                                changed = true
+                            }
+                        }
+                    }
+                }
+                for l in f.inline {
+                    for a in takenBy(l) {
+                        if addTake(n, a, viaWhy(l)) {
+                            changed = true
+                        }
+                    }
+                }
+            }
+            if not changed {
+                break
+            }
+        }
+    }
+
+    fun nodeName(n: Int): String {
+        let name = program.funcs[nodeFunc(n)].name
+        return if isLambdaNode(n) then "a lambda in $name" else name
+    }
+
+    fun joined(parts: List<String>): String {
+        var out: List<String> = []
+        for p in parts {
+            if out.count == 0 or out[out.count - 1] != p {
+                out.add(p)
+            }
+        }
+        return out.join(" → ")
+    }
+
+    // `fetch → Connection.read → \`sleep\``: how `n` comes to park.
+    fun parkPath(n: Int, isStrict: Bool): String {
+        var out: List<String> = [nodeName(n)]
+        var cur = n
+        var first = true
+        var k = 0
+        while k < 12 {
+            var why = if isStrict and first then strict[cur] else anyPark[cur]
+            first = false
+            if why == null {
+                why = anyPark[cur]
+            }
+            let w = why ?? break
+            if w.via < 0 {
+                out.add(w.here)
+                break
+            }
+            if not isLambdaNode(w.via) {
+                out.add(nodeName(w.via))
+            }
+            cur = w.via
+            k += 1
+        }
+        return joined(out)
+    }
+
+    // How `n` comes to take the lock of `adt`.
+    fun takePath(n: Int, adt: Int): String {
+        var out: List<String> = [nodeName(n)]
+        var cur = n
+        var k = 0
+        while k < 12 {
+            let t = takes[cur] ?? break
+            let w = t[adt] ?? break
+            if w.via < 0 {
+                break
+            }
+            if not isLambdaNode(w.via) {
+                out.add(nodeName(w.via))
+            }
+            if lockOf(nodeFunc(w.via)) == adt and not isLambdaNode(w.via) {
+                break
+            }
+            cur = w.via
+            k += 1
+        }
+        return joined(out)
+    }
+
+    // ------------------------------------------------------------ the walk
+
+    fun className(adt: Int): String = program.adts[adt].name
+
+    fun holder(held: List<Held>): String {
+        var names: List<String> = []
+        for h in held {
+            names.add("`${className(h.adt)}`")
+        }
+        let which = if names.count == 1 then "the lock of" else "the locks of"
+        return "`${program.funcs[func].name}` holds $which ${names.join(" and ")}"
+    }
+
+    fun park(held: List<Held>, start: Int, what: String, path: String?) {
+        if held.count == 0 or parked != null {
+            return
+        }
+        let shownPath = if path != null then " ($path)" else ""
+        let who = if underFunc >= 0 then "`${program.funcs[underFunc].name}` holds the lock of `${className(underAdt)}` while it runs this lambda," else holder(held)
+        parked = BodyError(file, start, "$who and $what may park$shownPath")
+    }
+
+    fun edge(held: List<Held>, to: Int, start: Int, how: String) {
+        for h in held {
+            edges.add(Edge(h.adt, to, file, start, "${program.funcs[func].name} holds ${className(h.adt)} and $how"))
+        }
+    }
+
+    fun holds(held: List<Held>, r: Int, alsoNone: Bool): Bool {
+        for h in held {
+            if h.recv == r and r != R_OTHER and (alsoNone or r != R_NONE) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun walk(e: Int, held: List<Held>) {
+        let x = body.exprs[e]
+        let k = x.kind
+        let start = x.start
+        if k == E_LAMBDA {
+            // It runs where it is written.
+            walk(x.a, held)
+            return
+        }
+        if k == E_ASYNC {
+            park(held, start, "waiting for the task it starts", null)
+            let l = body.exprs[x.a]
+            if l.kind == E_LAMBDA {
+                walk(l.a, [])
+            }
+            return
+        }
+        if k == E_AWAIT {
+            park(held, start, "`await`", null)
+        } else if k == E_BUILTIN and x.a == BI_WAIT_UNTIL {
+            // Gives back the lock of its own object only.
+            var others: List<Held> = []
+            for h in held {
+                if h.recv != R_SELF {
+                    others.add(h)
+                }
+            }
+            park(others, start, "`waitUntil`", null)
+        } else if k == E_CALL {
+            let f = x.a
+            let r = recv(body, x.b)
+            let heldHere = holds(held, r, false)
+            let name = program.funcs[f].name
+            if f == lockedFn and lockedFn >= 0 {
+                locked(x, start, held)
+                return
+            }
+            for g in targets(f) {
+                let gname = program.funcs[g].name
+                let adt = lockOf(g)
+                if adt >= 0 and not heldHere {
+                    edge(held, adt, start, "calls $gname")
+                }
+                for a in takenBy(g) {
+                    edge(held, a, start, "calls ${takePath(g, a)}")
+                }
+                // A re-entered lock is given back by a `waitUntil` the
+                // callee makes; any other lock held stays held.
+                let onlyReentered = heldHere and held.count == 1
+                let parks = if onlyReentered then strict[g] != null else anyPark[g] != null
+                // `sleep` is reported as itself below.
+                let leaf = gname == "sleep" and inPrelude(g)
+                if parks and not leaf {
+                    park(held, start, "`$gname`", parkPath(g, onlyReentered))
+                }
+            }
+            if preludeCall(f) {
+                park(held, start, "`$name`", null)
+            }
+            // A lambda given to a method that holds a lock runs under it.
+            let adt = lockOf(f)
+            if adt >= 0 {
+                var inner = held
+                inner.add(Held(adt, R_OTHER))
+                for a in x.items {
+                    let ax = body.exprs[a]
+                    if ax.kind == E_LAMBDA {
+                        let outerFunc = underFunc
+                        let outerAdt = underAdt
+                        underFunc = f
+                        underAdt = adt
+                        walk(ax.a, inner)
+                        underFunc = outerFunc
+                        underAdt = outerAdt
+                    } else {
+                        walk(a, held)
+                    }
+                }
+                if x.b >= 0 {
+                    walk(x.b, held)
+                }
+                return
+            }
+        } else if k == E_CALL_VALUE {
+            let callee = body.exprs[x.a]
+            let param = callee.kind == E_LOCAL and walkParams[callee.a] != null
+            if not param {
+                var i = 0
+                while i < lambdaNodes.count {
+                    if mayBe(callee.ty, lambdaTypes[i], 0) and anyPark[lambdaNodes[i]] != null {
+                        park(held, start, "a function value", parkPath(lambdaNodes[i], false))
+                        break
+                    }
+                    i += 1
+                }
+            }
+        } else if k == E_FIELD {
+            let adt = lockedClass(body.exprs[x.a].ty)
+            let r = recv(body, x.a)
+            if adt >= 0 and x.b < program.adts[adt].fields.count and program.adts[adt].fields[x.b].mutable and r != R_SELF and not holds(held, r, true) {
+                let field = program.adts[adt].fields[x.b].name
+                edge(held, adt, start, "reads `${className(adt)}.$field`")
+            }
+        }
+        for c in children(body, e) {
+            walk(c, held)
+        }
+    }
+
+    // `locked(a, b) { ... }`: takes both locks, in a fixed order, and runs
+    // the lambda holding them.
+    fun locked(x: Expr, start: Int, held: List<Held>) {
+        var inner = held
+        var lambda = -1
+        for a in x.items {
+            let ax = body.exprs[a]
+            if ax.kind == E_LAMBDA {
+                lambda = ax.a
+                continue
+            }
+            walk(a, held)
+            let adt = lockedClass(ax.ty)
+            if adt < 0 and badLocked == null {
+                badLocked = BodyError(file, ax.start, "`locked` takes objects with a lock, and `${types.show(ax.ty, ck.names)}` has none")
+            }
+            if adt >= 0 {
+                let r = recv(body, a)
+                if not holds(held, r, true) {
+                    edge(held, adt, start, "takes `${className(adt)}` with `locked`")
+                }
+                inner.add(Held(adt, r))
+            }
+        }
+        if lambda >= 0 {
+            walk(lambda, inner)
+        }
+    }
+
+    // Whether the method `f` is marked `@ParksLocked`.
+    fun parksLocked(f: Int): Bool {
+        let def = program.funcs[f]
+        if def.owner < 0 or (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod and def.kind != FuncKind.Static) {
+            return false
+        }
+        let src = cx.source(f)
+        if src.kind != SOURCE_FUN or src.node < 0 {
+            return false
+        }
+        let tree = src.tree
+        if tree.kinds[src.node] != Kind.FUN_DECL {
+            return false
+        }
+        for a in tree.nodes(src.node) {
+            if tree.kinds[a] == Kind.ANNOTATION {
+                let p = tree.child(a, Kind.PATH)
+                if p >= 0 and tree.textOf(p) == "ParksLocked" and tree.child(a, Kind.ARG_LIST) < 0 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Where `f` is named.
+    fun nameStart(f: Int): Int {
+        let src = cx.source(f)
+        if src.node < 0 {
+            return 0
+        }
+        let n = src.tree.child(src.node, Kind.NAME)
+        return src.tree.starts[if n >= 0 then n else src.node]
+    }
+
+    // Report each cycle of the lock-order graph once, with every edge.
+    fun cycles() {
+        var graph: Map<Int, List<Int>> = [:]
+        for e in edges {
+            var to = graph[e.from] ?? []
+            if not to.contains(e.to) {
+                to.add(e.to)
+            }
+            graph[e.from] = to
+        }
+        var starts: List<Int> = []
+        for k in graph.keys {
+            starts.add(k)
+        }
+        var reported: List<String> = []
+        for start in starts.sorted() {
+            // The shortest way back to `start`, breadth first.
+            var prev: Map<Int, Int> = [:]
+            var queue: List<Int> = [start]
+            var head = 0
+            var found = false
+            while head < queue.count and not found {
+                let a = queue[head]
+                head += 1
+                for b in (graph[a] ?? []).sorted() {
+                    if b == start {
+                        prev[start] = a
+                        found = true
+                        break
+                    }
+                    if prev[b] == null {
+                        prev[b] = a
+                        queue.add(b)
+                    }
+                }
+            }
+            if not found {
+                continue
+            }
+            var cycle: List<Int> = [start]
+            var cur = prev[start] ?? start
+            while cur != start {
+                cycle.add(cur)
+                cur = prev[cur] ?? start
+            }
+            // Reversed, then turned so that `start` comes first.
+            var ordered: List<Int> = []
+            var i = cycle.count - 1
+            while i >= 0 {
+                ordered.add(cycle[i])
+                i -= 1
+            }
+            var turned: List<Int> = [ordered[ordered.count - 1]]
+            i = 0
+            while i < ordered.count - 1 {
+                turned.add(ordered[i])
+                i += 1
+            }
+            // One report per cycle, whichever class it starts at.
+            var min = 0
+            i = 1
+            while i < turned.count {
+                if turned[i] < turned[min] {
+                    min = i
+                }
+                i += 1
+            }
+            var key = ""
+            i = 0
+            while i < turned.count {
+                key = key + "${turned[(min + i) % turned.count]},"
+                i += 1
+            }
+            if reported.contains(key) {
+                continue
+            }
+            reported.add(key)
+            var names: List<String> = []
+            for a in turned {
+                names.add("`${className(a)}`")
+            }
+            names.add("`${className(start)}`")
+            var firstFile = 0
+            var firstStart = 0
+            var have = false
+            i = 0
+            while i < turned.count {
+                let from = turned[i]
+                let to = if i + 1 < turned.count then turned[i + 1] else start
+                for e in edges {
+                    if e.from == from and e.to == to {
+                        if not have {
+                            firstFile = e.file
+                            firstStart = e.start
+                            have = true
+                        }
+                        break
+                    }
+                }
+                i += 1
+            }
+            errors.add(BodyError(firstFile, firstStart, "lock-order cycle: ${names.join(" → ")}"))
+        }
+    }
+
+    internal fun run() {
+        var f = 0
+        while f < program.funcs.count {
+            if program.funcs[f].name == "locked" and inPrelude(f) {
+                lockedFn = f
+                break
+            }
+            f += 1
+        }
+        f = 0
+        while f < program.funcs.count {
+            let b = ck.bodies[f]
+            if b != null and b.root >= 0 {
+                let own = Facts()
+                params = paramLike(b)
+                collect(f, b, b.root, own)
+                for e in b.exprs {
+                    noteInsts(e.ty)
+                }
+                facts[f] = own
+            }
+            f += 1
+        }
+        for a in program.adts {
+            for fd in a.fields {
+                noteInsts(fd.ty)
+            }
+        }
+        for a in program.adts {
+            for imp in a.impls {
+                let gens = program.traits[imp.traitRef.id].generics
+                var i = 0
+                while i < gens.count and i < imp.traitRef.args.count {
+                    inst(gens[i], imp.traitRef.args[i])
+                    i += 1
+                }
+            }
+        }
+        // A trait's `Self` stands for every type implementing it.
+        for t in program.traits {
+            anything[t.selfParam] = true
+        }
+        solve()
+        f = 0
+        while f < program.funcs.count {
+            let b = ck.bodies[f]
+            if b != null and b.root >= 0 {
+                func = f
+                body = b
+                file = fileOf(f)
+                walkParams = paramLike(b)
+                parked = null
+                badLocked = null
+                underFunc = -1
+                underAdt = -1
+                let adt = lockOf(f)
+                let held: List<Held> = if adt >= 0 then [Held(adt, R_SELF)] else []
+                walk(b.root, held)
+                let bad = badLocked
+                if bad != null {
+                    errors.add(bad)
+                }
+                let p = parked
+                if p != null and not parksLocked(f) {
+                    errors.add(p)
+                }
+            }
+            f += 1
+        }
+        cycles()
+        f = 0
+        while f < program.funcs.count {
+            if parksLocked(f) and lockOf(f) < 0 {
+                errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` holds no lock, so `@ParksLocked` says nothing"))
+            }
+            f += 1
+        }
+    }
+}
