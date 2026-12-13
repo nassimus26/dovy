@@ -871,3 +871,48 @@ fn the_dovy_compiler_evaluates_at_compile_time_as_the_rust_compiler_does() {
         panic!("{n} files evaluate differently:\n{}", shown.join("\n"));
     }
 }
+
+/// Incremental checking (chapter 21.3): the compiler written in Dovy edits
+/// each program (moving every declaration, then changing bodies one at a
+/// time) and checks it after each edit, incrementally and from scratch;
+/// the results must be the same. `tests/incremental` holds versions of a
+/// program whose inferred types, fields and declarations change.
+#[test]
+fn the_dovy_compiler_checks_incrementally_as_from_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let prelude = root().join("crates/dovy_hir/src");
+    let mut runs: Vec<Vec<PathBuf>> = Vec::new();
+    let mut programs = Vec::new();
+    sources(&root().join("tests/conformance/run"), &mut programs);
+    programs.sort();
+    runs.extend(programs.into_iter().step_by(10).map(|p| vec![p]));
+    let mut versions = Vec::new();
+    sources(&root().join("tests/incremental"), &mut versions);
+    versions.sort();
+    runs.push(versions);
+    let failures = std::sync::Mutex::new(Vec::new());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(files) = runs.get(i) else { break };
+                    let out =
+                        Command::new(&exe).arg("incremental").arg(&prelude).args(files).output().expect("runs dovyc");
+                    if !out.status.success() {
+                        failures.lock().unwrap().push(format!(
+                            "{}:\n{}{}",
+                            files[0].display(),
+                            String::from_utf8_lossy(&out.stdout),
+                            String::from_utf8_lossy(&out.stderr)
+                        ));
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

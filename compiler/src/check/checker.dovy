@@ -17,8 +17,8 @@ import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VA
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
-const RUNNING: Int = 1
-const DONE: Int = 2
+internal const RUNNING: Int = 1
+internal const DONE: Int = 2
 
 // Whether a function's result is written, to be inferred from its body,
 // or being inferred.
@@ -84,6 +84,8 @@ pub class Checker(pub cx: Collected) {
     internal var held: List<BodyError> = []
     // The entry points of remote tasks made so far, which number the next.
     internal var remoteTasks = 0
+    // The incremental state, when a session checks (incremental.dovy).
+    internal var incr: Incr? = null
     // The stages of distributed collections, as `distributedStage` made
     // them.
     pub var distributedStages: List<DistributedStage> = []
@@ -364,6 +366,19 @@ pub class Checker(pub cx: Collected) {
         if checked[f] != NOT_STARTED {
             return
         }
+        let incr = self.incr
+        if incr != null and self.reuseBody(f) {
+            return
+        }
+        if incr != null {
+            incr.reading.add([])
+        }
+        let funcsBefore = program.funcs.count
+        let problemsBefore = program.problems.count
+        let madeBefore = made.count
+        let stagesBefore = distributedStages.count
+        let tasksBefore = remoteTasks
+        let nestedMark = if incr != null then incr.nested.count else 0
         checked[f] = RUNNING
         if retState[f] == RET_INFER {
             retState[f] = RET_INFERRING
@@ -403,6 +418,71 @@ pub class Checker(pub cx: Collected) {
         }
         if body != null {
             bodies[f] = body
+        }
+        if incr != null {
+            var reads = incr.reading.removeLast() ?? []
+            incr.stats.checked += 1
+            // Its own errors: those of the bodies it made check, or took
+            // from the last check, are theirs.
+            let ownEnd = errors.count
+            var own: List<BodyError> = []
+            var i = errorsBefore
+            while i < ownEnd {
+                var inner = false
+                var k = nestedMark
+                while k + 1 < incr.nested.count {
+                    if i >= incr.nested[k] and i < incr.nested[k + 1] {
+                        inner = true
+                        break
+                    }
+                    k += 2
+                }
+                if not inner {
+                    own.add(errors[i])
+                }
+                i += 1
+            }
+            incr.nested.add(errorsBefore)
+            incr.nested.add(ownEnd)
+            // A body read before its turn is checked now, so its facts are
+            // there to compare.
+            for g in reads {
+                if checked[g] == NOT_STARTED and not self.genericOnly(g) {
+                    self.ensure(g)
+                }
+            }
+            let key = bodyKey(cx, f)
+            // Bodies that leave records outside themselves, or call what
+            // the checker writes afresh each time, are checked each time.
+            var settled = key != null and body != null and ck.unported == "" and expansions[f] == null and program.funcs.count == funcsBefore and program.problems.count == problemsBefore and made.count == madeBefore and distributedStages.count == stagesBefore and remoteTasks == tasksBefore and self.generatedAt(f) < 0
+            for g in reads {
+                if g != f and checked[g] != DONE and not self.genericOnly(g) {
+                    settled = false
+                }
+            }
+            if settled and body != null and key != null {
+                for e in body.exprs {
+                    if e.kind == E_CALL and expansions[e.a] != null {
+                        settled = false
+                        break
+                    }
+                }
+                if settled and selfContained(cx, f, body, own) {
+                    let c = Cached(key, declStartOf(cx, f), movedBody(body, 0))
+                    c.exports = self.exportsOf(f)
+                    c.reflective = reflective[f] ?? false
+                    c.errors = own
+                    var seen: Map<Int, Bool> = [:]
+                    for g in reads {
+                        if g != f and seen[g] == null {
+                            seen[g] = true
+                            c.reads.add(g)
+                            c.readExports.add(self.exportsOf(g))
+                        }
+                    }
+                    incr.produced[f] = c
+                }
+            }
         }
     }
 
@@ -2629,6 +2709,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The result of `f`, inferred from its body if need be; null after
     // reporting that it depends on itself.
     internal fun retOf(f: Int, at: Int): Type? {
+        ck.noteRead(f)
         let t = ck.retOf(f)
         // Only a result inferred from the body depends on it.
         let why = if program.funcs[f].known then null else ck.leftOut(f)
@@ -2684,6 +2765,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The type of a field of `adt`, which its constructor may infer; null
     // when that is not ported.
     internal fun fieldTy(adt: Int, index: Int): Type? {
+        ck.noteFields(adt)
         let t = program.adts[adt].fields[index].ty
         if t.kind != TypeKind.Error {
             return t
