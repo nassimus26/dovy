@@ -19,7 +19,7 @@ internal const WORK_RETAIN_ELEMS: Int = 4
 internal const WORK_CLOSE: Int = 5
 
 // The bit of a block's count that says it is counted atomically.
-const ATOMIC: Int = 576460752303423488
+internal const ATOMIC: Int = 576460752303423488
 
 const MONITOR_WORDS: Int = 4
 
@@ -376,7 +376,9 @@ extend Lower {
         if adtOf(c) == failure {
             return null
         }
-        let size = OBJECT_HEADER + program.layouts[layout(c)].size
+        // The layout first: making it changes the list read after.
+        let made = layout(c)
+        let size = OBJECT_HEADER + program.layouts[made].size
         return ExactClass(dropFn(c), sizeClass(size))
     }
 
@@ -451,7 +453,7 @@ extend Lower {
 
     // In a drop function, each block it releases goes to the work list
     // of the destruction it is part of (`ReleaseInto`).
-    fun releaseIntoList(func: Function) {
+    internal fun releaseIntoList(func: Function) {
         let release = runtimeSymbol(RuntimeFn.Release)
         let into = runtimeSymbol(RuntimeFn.ReleaseInto)
         for block in func.blocks {
@@ -572,7 +574,7 @@ extend Lower {
     }
 
     // Call `visitor` with each block `v`, a `ty`, references.
-    fun visit(b: Builder, v: Val, ty: Type, visitor: Place) {
+    internal fun visit(b: Builder, v: Val, ty: Type, visitor: Place) {
         if isNone(v) or not holdsRefs(ty) {
             return
         }
@@ -768,7 +770,9 @@ extend FnLower {
     // A new instance of the class `t`, its fields holding `vals`: owned
     // temporaries move into it, anything else is retained.
     internal fun newObject(t: Type, vals: List<Val>): Val {
-        let made = l.program.layouts[l.layout(t)]
+        // The layout first: making it changes the list read after.
+        let at = l.layout(t)
+        let made = l.program.layouts[at]
         let ptr = temp(MTy.Ptr)
         push(Stmt.Call(ptr, Callee.Runtime(runtimeSymbol(RuntimeFn.Alloc)), [intOp(OBJECT_HEADER + made.size, MTy.Ptr), intOp(if made.align > 8 then made.align else 8, MTy.Ptr)]))
         let obj = Place(true, ptr.local, 0, MTy.I64)

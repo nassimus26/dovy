@@ -1,0 +1,474 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lambdas and the closures they make (spec chapter 7.6), as
+// crates/dovy_mir/src/lower/closure.rs.
+//
+// A function value is two words: the address of the code, and the
+// address of its environment, a counted heap block holding what the
+// lambda captured, or null when it captured nothing. The code takes the
+// environment as a hidden first parameter.
+//
+// A captured `let` is copied into the environment. A captured `var` is
+// shared: it lives in a heap cell of its own from its declaration on, and
+// the function and every closure capturing it hold the cell's address.
+
+import check.{Body, Expr}
+import check.{E_LAMBDA}
+import hir.{FuncKind}
+import types.{Type, TypeKind, Bind, UNIT}
+import mir.{Abi, Block, Callee, Const, Function, Loc, MTy, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TypeInfo}
+import mir.{localPlace, runtimeSymbol, hexOf, OBJECT_HEADER}
+
+internal const WORK_LAMBDA: Int = 6
+internal const WORK_ENV_DROP: Int = 7
+internal const WORK_ENV_TRACE: Int = 8
+
+
+// What one capture takes in an environment: a copy of the value, owning
+// its references, or with `cell` the address of a captured `var`'s cell,
+// owning a reference to it.
+internal value Slot(pub cell: Bool, pub ty: Type)
+
+// Where each slot is in its block (after the header), and the block's
+// size and alignment.
+internal class EnvLayout(pub size: Int, pub align: Int) {
+    pub var offsets: List<FieldAt?> = []
+}
+
+// A new environment: its address and where its slots are.
+internal value EnvBlock(pub ptr: Place, pub layout: EnvLayout)
+
+fun slotsKey(slots: List<Slot>): String {
+    var out = StringBuilder()
+    for s in slots {
+        out.append(if s.cell then "c;" else "${tkey(s.ty)};")
+    }
+    return out.build()
+}
+
+// Per local of a body: the innermost lambda it belongs to, or -1.
+internal fun lambdaOfLocals(body: Body): List<Int> {
+    var out: List<Int> = []
+    for x in body.locals {
+        out.add(-1)
+    }
+    var lambdas: List<Int> = []
+    var i = 0
+    while i < body.exprs.count {
+        if body.exprs[i].kind == E_LAMBDA {
+            lambdas.add(i)
+        }
+        i += 1
+    }
+    // Outer lambdas first, so that inner ones claim their own locals. A
+    // lambda whose only locals are those of a lambda inside it has the
+    // same range: the outer one is allocated after its body, so it has the
+    // higher id.
+    let sorted = lambdas.sortedBy({ id -> 0 - ((body.exprs[id].c - body.exprs[id].b) * 1000000 + id) })
+    for id in sorted {
+        var k = body.exprs[id].b
+        while k < body.exprs[id].c and k < out.count {
+            out[k] = id
+            k += 1
+        }
+    }
+    return out
+}
+
+extend Lower {
+    // The function a lambda of this function instance lowers to.
+    fun lambdaId(f: Int, targs: List<Type>, e: Int): Int {
+        let key = "${fkey(f, targs)}@$e"
+        let known = lambdas[key]
+        if known != null {
+            return known
+        }
+        let w = Work(WORK_LAMBDA, f, targs)
+        w.expr = e
+        let id = newFunc(w)
+        lambdas[key] = id
+        return id
+    }
+
+    internal fun envLayout(slots: List<Slot>): EnvLayout {
+        var size = OBJECT_HEADER
+        var align = 8
+        var offsets: List<FieldAt?> = []
+        for s in slots {
+            let m: MTy? = if s.cell then MTy.Ptr else mty(s.ty)
+            if m == null {
+                offsets.add(null)
+            } else {
+                let a = program.alignOf(m)
+                size = nextMultiple(size, a)
+                offsets.add(FieldAt(size, m))
+                size += program.sizeOf(m)
+                if a > align {
+                    align = a
+                }
+            }
+        }
+        let out = EnvLayout(nextMultiple(size, align), align)
+        out.offsets = offsets
+        return out
+    }
+
+    // What the runtime needs to know about an environment of these
+    // slots; null when it holds nothing counted.
+    internal fun envInfo(slots: List<Slot>): Int? {
+        let key = slotsKey(slots)
+        let known = envs[key]
+        if known != null {
+            return if known < 0 then null else known
+        }
+        var drop = false
+        var trace = false
+        for s in slots {
+            if s.cell {
+                drop = true
+                trace = true
+            } else {
+                drop = drop or managed(s.ty)
+                trace = trace or holdsRefs(s.ty)
+            }
+        }
+        var dropFn: Int? = null
+        var traceFn: Int? = null
+        if drop {
+            let w = Work(WORK_ENV_DROP, -1, [])
+            w.slots = slots
+            dropFn = newFunc(w)
+        }
+        if trace {
+            let w = Work(WORK_ENV_TRACE, -1, [])
+            w.slots = slots
+            traceFn = newFunc(w)
+        }
+        if dropFn == null and traceFn == null {
+            envs[key] = -1
+            return null
+        }
+        let info = TypeInfo(hexOf(if slots.count == 1 and not slots[0].cell then "cell" else "closure"))
+        info.drop = dropFn
+        info.trace = traceFn
+        // A closure can capture what holds it.
+        info.cyclic = traceFn != null
+        program.typeInfos.add(info)
+        let id = program.typeInfos.count - 1
+        envs[key] = id
+        return id
+    }
+
+    // The function made by `WORK_ENV_DROP` and `WORK_ENV_TRACE`: releases
+    // what the block holds, or with `trace`, visits it.
+    internal fun envGlue(slots: List<Slot>, trace: Bool, id: Int): Function {
+        let what = if trace then "trace" else "drop"
+        let pos = Loc(0, 1, 1)
+        let func = Function(hexOf("$what closure"), hexOf(mangle(package, "$what\$\$env\$\$$id")))
+        func.abi = Abi.C
+        func.loc = pos
+        func.blocks.add(Block(null, Loc(0, 0, 0)))
+        // The second parameter: the function to visit with, or the work
+        // list of the destruction under way.
+        func.locals = [MTy.Ptr, MTy.Ptr]
+        func.params = [0, 1]
+        let b = Builder(func, 0, pos)
+        let visitor = localPlace(1, MTy.Ptr)
+        let layout = envLayout(slots)
+        var i = 0
+        while i < slots.count {
+            let at0 = layout.offsets[i]
+            if at0 != null {
+                let place = Place(true, 0, at0.offset, at0.ty)
+                if slots[i].cell {
+                    if trace {
+                        b.push(Stmt.Call(null, Callee.IndirectC(visitor), [Operand.Copy(place)]))
+                    } else {
+                        b.call(RuntimeFn.Release, [Operand.Copy(place)])
+                    }
+                } else if trace {
+                    visit(b, at(place), slots[i].ty, visitor)
+                } else {
+                    rc(b, at(place), slots[i].ty, true)
+                }
+            }
+            i += 1
+        }
+        let end = b.newBlock()
+        b.termTo(Terminator.Return, end)
+        if not trace {
+            releaseIntoList(func)
+        }
+        return func
+    }
+
+    // The function made by `WORK_LAMBDA`: the lambda `e` of the instance
+    // of `owner` with `targs`.
+    internal fun lowerLambda(owner: Int, targs: List<Type>, e: Int): Function {
+        let def = hir.funcs[owner]
+        let body = bodyOf(owner) ?? return stub("${def.name}.<lambda>", "", "no body")
+        let x = body.exprs[e]
+        let file = funcFile(owner)
+        gap = ""
+        let fl = FnLower(self, owner, targs, body)
+        fl.file = file
+        let fixedEnd = funcFixedEnd(owner)
+        if fixedEnd >= 0 {
+            fl.fixedAt = funcStart(owner)
+            fl.fixedEnd = fixedEnd
+        }
+        var i = 0
+        while i < def.generics.count and i < targs.count {
+            fl.subst.add(Bind(def.generics[i], targs[i]))
+            i += 1
+        }
+        for ex in body.exprs {
+            fl.exprTys.add(tys.subst(ex.ty, fl.subst))
+        }
+        for local in body.locals {
+            fl.localTys.add(tys.subst(local.ty, fl.subst))
+            fl.cells.add(local.boxed)
+        }
+        fl.retTy = tys.resultOf(fl.exprTys[e]) ?? UNIT
+        let ret = mty(fl.retTy)
+        var shown = StringBuilder()
+        var plain = StringBuilder()
+        i = 0
+        while i < targs.count {
+            if i > 0 {
+                shown.append(", ")
+                plain.append("_")
+            }
+            let s = show(targs[i])
+            shown.append(s)
+            var k = 0
+            while k < s.byteCount {
+                let b = s.__byte(k)
+                let alnum = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b >= 128
+                plain.append(if alnum then s.__slice(k, k + 1) else "_")
+                k += 1
+            }
+            i += 1
+        }
+        let pos = loc(file, fl.startOf(e))
+        let name = if targs.count == 0 then "${def.name}.<lambda:${pos.line}>" else "${def.name}<${shown.build()}>.<lambda:${pos.line}>"
+        var symbol = mangle(packagePath(file), "${def.name}\$\$lambda$e\$\$${plain.build()}")
+        // Two functions of one name (generated ones can share it) number
+        // their lambdas apart, as their own symbols are.
+        var users = symbols[symbol] ?? []
+        let key = fkey(owner, targs)
+        var k = -1
+        var u = 0
+        while u < users.count {
+            if users[u] == key and k < 0 {
+                k = u
+            }
+            u += 1
+        }
+        if k < 0 {
+            users.add(key)
+            symbols[symbol] = users
+            k = users.count - 1
+        }
+        if k > 0 {
+            symbol = "$symbol\$$k"
+        }
+        let func = Function(hexOf(name), hexOf(symbol))
+        func.ret = ret
+        func.blocks.add(Block(null, Loc(0, 0, 0)))
+        func.loc = pos
+        // A lambda is compiled as its function is.
+        func.optimize = cx.funcHas(owner, "Optimize")
+        fl.func = func
+        fl.loc = pos
+        fl.params = x.items
+        let lambdaOf = lambdaOfLocals(body)
+        var keep: List<Bool> = []
+        i = 0
+        while i < body.locals.count {
+            keep.add(lambdaOf[i] == e or x.places.contains(i))
+            i += 1
+        }
+        fl.makeLocals(keep)
+        let env = fl.newLocal(MTy.Ptr)
+        func.params.add(env)
+        for p in x.items {
+            if fl.locals[p] >= 0 {
+                func.params.add(fl.locals[p])
+            }
+        }
+        if ret != null {
+            let r = fl.newLocal(ret)
+            func.retLocal = r
+            for slot in refsOf(fl.retTy) {
+                func.retRefs.add(slot)
+            }
+            fl.noteRefs(r, fl.retTy)
+        }
+        fl.poll()
+        fl.startOwnership()
+        // The captures are borrowed from the environment, which the caller
+        // holds for the whole call.
+        var slots: List<Slot> = []
+        for c in x.places {
+            slots.add(if fl.cells[c] then Slot(true, UNIT) else Slot(false, fl.localTys[c]))
+        }
+        let layout = envLayout(slots)
+        i = 0
+        while i < x.places.count {
+            let local = fl.locals[x.places[i]]
+            let at0 = layout.offsets[i]
+            if local >= 0 and at0 != null {
+                fl.store(localPlace(local, at0.ty), at(Place(true, env, at0.offset, at0.ty)))
+            }
+            i += 1
+        }
+        let v = fl.expr(x.a)
+        let root = body.exprs[x.a]
+        let start = if fl.fixedAt >= 0 then fl.fixedAt else root.start
+        var end = (if fl.fixedAt >= 0 then fl.fixedEnd else root.end) - 1
+        if end < start {
+            end = start
+        }
+        fl.loc = loc(file, end)
+        let r = func.retLocal
+        if r != null and ret != null {
+            let taken = fl.take(v, fl.retTy)
+            fl.store(localPlace(r, ret), taken)
+        }
+        fl.unwind(0, 0)
+        fl.term(Terminator.Return)
+        if fl.why == "" and gap != "" {
+            fl.why = gap
+        }
+        if fl.why != "" {
+            return stub(name, symbol, fl.why)
+        }
+        fl.finish()
+        return func
+    }
+}
+
+extend FnLower {
+    // A new heap block holding these slots, with a count of one. With
+    // `shared`, the block's counts change atomically from the start, for
+    // the environment of a `shared` function that fibers on other threads
+    // may hold (11.5).
+    internal fun allocEnv(slots: List<Slot>, shared: Bool): EnvBlock {
+        let layout = l.envLayout(slots)
+        let ptr = temp(MTy.Ptr)
+        push(Stmt.Call(ptr, Callee.Runtime(runtimeSymbol(RuntimeFn.Alloc)), [intOp(layout.size, MTy.Ptr), intOp(layout.align, MTy.Ptr)]))
+        let obj = Place(true, ptr.local, 0, MTy.I64)
+        assign(obj, Rvalue.Use(intOp(if shared then 1 + ATOMIC else 1, MTy.I64)))
+        let info = l.envInfo(slots)
+        assign(obj.field(8, MTy.Ptr), Rvalue.Use(if info != null then Operand.Const(Const.TypeInfo(info)) else intOp(0, MTy.Ptr)))
+        return EnvBlock(ptr, layout)
+    }
+
+    // `var x = v` for a `var` a lambda captures: a new cell holding `v`,
+    // owned by the block declaring it.
+    internal fun newCell(local: Int, v: Val) {
+        let lty = localTys[local]
+        let made = allocEnv([Slot(false, lty)], false)
+        let at0 = made.layout.offsets[0]
+        if at0 != null {
+            let payload = Place(true, made.ptr.local, at0.offset, at0.ty)
+            if isNone(v) {
+                zero(payload)
+            } else {
+                store(payload, v)
+            }
+        }
+        let id = locals[local]
+        if id < 0 {
+            return
+        }
+        // A cell made again (in a loop) replaces the one before.
+        if cellLocals[id] ?? false {
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Release)), [Operand.Copy(localPlace(id, MTy.Ptr))]))
+        }
+        assign(localPlace(id, MTy.Ptr), Rvalue.Use(Operand.Copy(made.ptr)))
+        if not (cellLocals[id] ?? false) {
+            cellLocals[id] = true
+            vars.add(ScopeVar(id, lty))
+        }
+    }
+
+    // `{ params -> body }`: the function value, with what it captures.
+    internal fun makeClosure(e: Int, captures: List<Int>, t: Type): Val {
+        var slots: List<Slot> = []
+        var stored = false
+        for c in captures {
+            if cells[c] {
+                slots.add(Slot(true, UNIT))
+                stored = true
+            } else {
+                slots.add(Slot(false, localTys[c]))
+                stored = stored or l.mty(localTys[c]) != null
+            }
+        }
+        let code = l.lambdaId(owner, targs, e)
+        var env = intOp(0, MTy.Ptr)
+        if stored {
+            let made = allocEnv(slots, l.tys.isShared(t))
+            var i = 0
+            while i < captures.count {
+                let at0 = made.layout.offsets[i]
+                if at0 != null {
+                    let c = captures[i]
+                    let dst = Place(true, made.ptr.local, at0.offset, at0.ty)
+                    if slots[i].cell {
+                        let cell = Operand.Copy(localPlace(locals[c], MTy.Ptr))
+                        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Retain)), [cell]))
+                        assign(dst, Rvalue.Use(cell))
+                    } else {
+                        let src = varPlace(c)
+                        if src != null {
+                            let v = take(at(src), slots[i].ty)
+                            store(dst, v)
+                        }
+                    }
+                }
+                i += 1
+            }
+            env = Operand.Copy(made.ptr)
+        }
+        let fat = temp(MTy.Agg(l.fnLayout()))
+        assign(fat.field(0, MTy.Ptr), Rvalue.Use(Operand.Const(Const.FuncAddr(code))))
+        assign(fat.field(l.program.ptrBytes, MTy.Ptr), Rvalue.Use(env))
+        return own(Val.Mem(fat), t)
+    }
+
+    // `f(args)` for a function value `f`: an indirect call, with the
+    // environment first.
+    internal fun callValue(callee: Int, args: List<Int>, retTy0: Type): Val {
+        let fty = ty(callee)
+        let params = l.tys.paramsOf(fty)
+        var exprs = [callee]
+        for a in args {
+            exprs.add(a)
+        }
+        let vals = evalArgs(exprs, 1, false)
+        // The call holds the closure, which the call could replace; a
+        // `let` or a parameter that is never reassigned it cannot.
+        var f = vals[0]
+        if not unchangingLocal(callee) {
+            f = pin(f, fty)
+        }
+        let fat = mem(f, MTy.Agg(l.fnLayout()))
+        var operands = [Operand.Copy(fat.field(l.program.ptrBytes, MTy.Ptr))]
+        var i = 0
+        while i < params.count and i + 1 < vals.count {
+            let m = l.mty(params[i])
+            if m != null {
+                operands.add(arg(vals[i + 1], m))
+            }
+            i += 1
+        }
+        let rm = l.mty(retTy0)
+        let dest = if rm != null then temp(rm) else null
+        push(Stmt.Call(dest, Callee.Indirect(fat.field(0, MTy.Ptr)), operands))
+        return own(resultOf(dest), retTy0)
+    }
+}

@@ -56,6 +56,15 @@ class Prog:
                 if w[0] == 'end':
                     self.funcs.append(cur)
                     cur = None
+        # The glue of a closure's block is numbered by its function: name it by what it does.
+        for i, f in enumerate(self.funcs):
+            m = re.fullmatch(r'(.*?)\d+((?:drop|trace)\$\$env\$\$)\d+', self.syms[i]) if i < len(self.syms) else None
+            if m:
+                h = hashlib.sha1('\n'.join(self.norm(f[1:])).encode()).hexdigest()[:12]
+                w = f[0].split(' ')
+                old = self.syms[i]
+                self.syms[i] = m.group(1) + m.group(2) + h
+                f[0] = f[0].replace(' ' + old + ' ', ' ' + self.syms[i] + ' ', 1)
 
     def norm_word(self, w):
         def agg(m):
@@ -110,6 +119,10 @@ def compare(path, verbose=False):
     for f in b.funcs:
         mine[symbol(f[0])] = f
     res = dict(total=len(a.funcs), same=0, whole=want == got, err=err, why=collections.Counter(), diff=[])
+    theirs = {symbol(f[0]) for f in a.funcs}
+    for f in b.funcs:
+        if '$$env$$' in symbol(f[0]) and symbol(f[0]) not in theirs:
+            res['diff'].append((dec(f[0].split(' ')[1]) + ' (no such glue in Rust)', 1, '', f[1] if len(f) > 1 else ''))
     for f in a.funcs:
         w = f[0].split(' ')
         g = mine.get(symbol(f[0]))

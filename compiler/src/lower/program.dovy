@@ -274,7 +274,7 @@ extend Lower {
 
     // A function this compiler does not make yet, with the name and the
     // symbol the compiler written in Rust gives it when they are known.
-    fun stub(name: String, symbol: String, why: String): Function = Function(hexOf("!unported $name: $why"), hexOf(symbol))
+    internal fun stub(name: String, symbol: String, why: String): Function = Function(hexOf("!unported $name: $why"), hexOf(symbol))
 
     // The name and the symbol of `f` made for `targs`.
     internal fun naming(f: Int, targs: List<Type>): Target2 {
@@ -378,7 +378,12 @@ extend Lower {
         func.hot = cx.funcHas(f, "Hot")
         fl.func = func
         fl.loc = func.loc
-        fl.makeLocals()
+        fl.params = body.params
+        var keep: List<Bool> = []
+        for owner in lambdaOfLocals(body) {
+            keep.add(owner < 0)
+        }
+        fl.makeLocals(keep)
         for p in body.params {
             if fl.locals[p] >= 0 {
                 func.params.add(fl.locals[p])
@@ -425,30 +430,13 @@ extend Lower {
 internal value Target2(pub name: String, pub symbol: String)
 
 extend FnLower {
-    // Which lambda each local belongs to: those are not this function's.
-    fun inLambda(): List<Bool> {
-        var out: List<Bool> = []
-        for x in body.locals {
-            out.add(false)
-        }
-        for e in body.exprs {
-            if e.kind == E_LAMBDA {
-                var i = e.b
-                while i < e.c and i < out.count {
-                    out[i] = true
-                    i += 1
-                }
-            }
-        }
-        return out
-    }
-
-    internal fun makeLocals() {
-        let skip = inLambda()
+    // The locals of the function, for the variables `keep` says are its
+    // own: not those of the lambdas inside it.
+    internal fun makeLocals(keep: List<Bool>) {
         var i = 0
         while i < body.locals.count {
             let local = body.locals[i]
-            if skip[i] {
+            if not keep[i] {
                 locals.add(-1)
                 i += 1
                 continue
@@ -727,6 +715,28 @@ pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
                     let named = l.naming(work.func, work.targs)
                     l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol)))
                 }
+            }
+        } else if work.kind == WORK_LAMBDA {
+            var made: List<Function> = []
+            let failed = catchFailure { made.add(l.lowerLambda(work.func, work.targs, work.expr)) }
+            match failed {
+                Ok(_) -> l.program.functions.add(made[0])
+                Err(failure) -> l.program.functions.add(Function(hexOf("!unported lambda: failed, ${failure.message}"), hexOf("")))
+            }
+        } else if work.kind == WORK_ENV_DROP or work.kind == WORK_ENV_TRACE {
+            let id = l.program.functions.count
+            l.gap = ""
+            var made: List<Function> = []
+            let failed = catchFailure { made.add(l.envGlue(work.slots, work.kind == WORK_ENV_TRACE, id)) }
+            match failed {
+                Ok(_) -> {
+                    if l.gap != "" {
+                        l.program.functions.add(Function(hexOf("!unported glue: ${l.gap}"), made[0].symbol))
+                    } else {
+                        l.program.functions.add(made[0])
+                    }
+                }
+                Err(failure) -> l.program.functions.add(Function(hexOf("!unported glue: failed, ${failure.message}"), hexOf("")))
             }
         } else if work.kind == WORK_OTHER {
             l.program.functions.add(Function(hexOf("!unported: ${work.why}"), hexOf("")))
