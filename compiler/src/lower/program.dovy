@@ -332,6 +332,12 @@ extend Lower {
         return Target2(name, symbol)
     }
 
+    // Whether the body of `f` is `intrinsic()`, made by the compiler.
+    internal fun isIntrinsicFn(f: Int): Bool {
+        let b = bodyOf(f) ?? return false
+        return b.root >= 0 and isIntrinsic(b, b.root)
+    }
+
     // `FnLower::lower`: the function `f` made for `targs`.
     internal fun lowerFn(f: Int, targs: List<Type>): Function {
         let def = hir.funcs[f]
@@ -388,6 +394,8 @@ extend Lower {
         }
         if cx.source(f).kind == SOURCE_LAZY_GETTER {
             fl.unported("a lazy `let`")
+        } else if body.root >= 0 and isIntrinsic(body, body.root) and def.owner == list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) {
+            fl.listIntrinsic(def.name)
         } else if body.root >= 0 and isIntrinsic(body, body.root) {
             fl.unported("the intrinsic `${def.name}`")
         } else if def.kind == FuncKind.Member {
@@ -473,7 +481,7 @@ extend FnLower {
     internal fun lowerBody() {
         poll()
         self.startOwnership()
-        countLists()
+        self.countLists()
         counters = boundedCounters()
         closeOnce()
         let v = expr(body.root)
@@ -488,19 +496,6 @@ extend FnLower {
         storeRet(v)
         unwind(0, 0)
         term(Terminator.Return)
-    }
-
-    // Read the count of each list parameter that is never reassigned.
-    fun countLists() {
-        for p in body.params {
-            let d = body.locals[p]
-            if d.mutable or d.boxed or d.isInout or d.isSelf or cells[p] {
-                continue
-            }
-            if l.isList(localTys[p]) and locals[p] >= 0 {
-                unported("a list parameter")
-            }
-        }
     }
 
     // In the `close()` of a `Closeable` class: return at once if the
@@ -658,6 +653,7 @@ extend FnLower {
         func.fields = func.fields.sortedBy({ a -> a.local })
         func.fieldAt = func.fieldAt.sortedBy({ a -> a.local })
         func.byRef = func.byRef.sortedBy({ a -> a.local })
+        func.listBlocks = func.listBlocks.sortedBy({ a -> a })
     }
 }
 
