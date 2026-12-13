@@ -766,6 +766,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var annId: Int = -1
     // A trailing lambda for the call being checked, or -1.
     internal var extraArg: Int = -1
+    // A node checked ahead of its turn, and index expressions computed once
+    // into temporaries (`xs[i] += v`, `ps[i].x = v`).
+    internal var given: Given? = null
+    internal var givenLocals: List<GivenLocal> = []
     // The call being matched is of a C function with C's `...`.
     internal var cVarargs = false
     // Calling `next()` on the iterator a `for` made, which nothing else
@@ -1620,8 +1624,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 return null
             }
             if tree.kinds[op] != Kind.EQ {
-                self.notYet(tree.starts[op], "`${tree.textOf(op)}` on an element")
-                return null
+                return self.indexCompound(node, lhs, rhs, op)
             }
             if tree.token(lhs, Kind.QUESTION_BRACK) >= 0 {
                 self.notYet(tree.starts[lhs], "`?[`")
@@ -1656,7 +1659,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             extraArg = -1
             return exprStmt(call)
         }
-        let target = expr(lhs, INFER)
+        return self.elementAssign(node, lhs, rhs, op)
+    }
+
+    // `target op rhs` for an assignment operator, `target` checked.
+    internal fun assignTo(target: Int, op: Int, rhs: Int): Stmt? {
         let targetTy = ty(target)
         let ok = checkAssignable(target)
         if rhs < 0 {
@@ -1905,7 +1912,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             return id
         }
-        let e = exprInner(node, expect)
+        var e = -1
+        if given != null or givenLocals.count > 0 {
+            e = self.givenFor(node)
+        }
+        if e < 0 {
+            e = exprInner(node, expect)
+        }
         if expect.kind == X_TY {
             coerce(e, expect.ty)
         }
@@ -3182,6 +3195,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if kind < 0 {
             return notPorted("the operator `${tree.textOf(op)}`")
         }
+        return self.binaryOf(kind, tree.textOf(op), lhs, rhs, expect, tree.starts[node], tree.ends[node])
+    }
+
+    // `lhs op rhs` for the operator `kind`, written `opText`, over
+    // `start..end`.
+    internal fun binaryOf(kind: Int, opText: String, lhs: Int, rhs: Int, expect: Expect, start: Int, end: Int): Int {
         let ex = if isComparison(kind) then INFER else expect
         var l = -1
         var r = -1
@@ -3201,18 +3220,18 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 operatorRhs = ty(r)
                 let o = self.operatorImpl(kind, ty(l))
                 if o != null {
-                    return self.operatorCall(o, l, r, tree.starts[node], tree.ends[node])
+                    return self.operatorCall(o, l, r, start, end)
                 }
                 operatorRhs = null
                 if ty(r).kind != TypeKind.Error {
-                    error(tree.starts[node], "`${tree.textOf(op)}` cannot combine `${show(ty(l))}` and `${show(ty(r))}`")
+                    error(start, "`${opText}` cannot combine `${show(ty(l))}` and `${show(ty(r))}`")
                 }
-                return errorAtNode(node)
+                return errorExpr(start, end)
             }
             let o = self.operatorImpl(kind, ty(l))
             if o != null {
                 r = expr(rhs, want(o.rhs))
-                return self.operatorCall(o, l, r, tree.starts[node], tree.ends[node])
+                return self.operatorCall(o, l, r, start, end)
             }
             r = expr(rhs, hintOf(ty(l)))
         } else {
@@ -3232,10 +3251,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if value >= 0 {
                 let vt = ty(value)
                 if vt.kind != TypeKind.Nullable and vt.kind != TypeKind.Null and vt.kind != TypeKind.Error and vt.kind != TypeKind.Never {
-                    errorAt(node, "${articled(show(vt))} is never null")
-                    return errorAtNode(node)
+                    error(start, "${articled(show(vt))} is never null")
+                    return errorExpr(start, end)
                 }
-                let e = mk(E_IS_NULL, BOOL, node)
+                let e = alloc(E_IS_NULL, BOOL, start, end)
                 e.a = value
                 e.flag = kind == B_NE
                 return body.exprs.count - 1
@@ -3244,29 +3263,29 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let lt = ty(l)
         let rt = ty(r)
         if (isDyn(lt) or isDyn(rt)) and kind != B_IDENTICAL and kind != B_NOT_IDENTICAL and not ck.cx.isPrelude(file) {
-            return self.dynBinary(kind, tree.textOf(op), l, r, tree.starts[node], tree.ends[node])
+            return self.dynBinary(kind, opText, l, r, start, end)
         }
-        let builtin = self.builtinOperator(kind, l, r, tree.starts[node], tree.ends[node])
+        let builtin = self.builtinOperator(kind, l, r, start, end)
         if builtin >= 0 {
             return builtin
         }
         if kind == B_LT or kind == B_LE or kind == B_GT or kind == B_GE {
-            let o = self.orderedByCompare(kind, l, r, tree.starts[node], tree.ends[node])
+            let o = self.orderedByCompare(kind, l, r, start, end)
             if o >= 0 {
                 return o
             }
         }
         if kind == B_EQ or kind == B_NE {
-            let c = self.collectionEquality(kind, l, r, tree.starts[node], tree.ends[node])
+            let c = self.collectionEquality(kind, l, r, start, end)
             if c >= 0 {
                 return c
             }
         }
-        let t = binaryResult(kind, tree.textOf(op), l, r, tree.starts[node])
+        let t = binaryResult(kind, opText, l, r, start)
         if t.kind == TypeKind.Error {
-            return errorAtNode(node)
+            return errorExpr(start, end)
         }
-        let e = mk(E_BINARY, t, node)
+        let e = alloc(E_BINARY, t, start, end)
         e.c = kind
         e.a = l
         e.b = r
@@ -3665,6 +3684,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             i += 1
         }
         let recv = expr(kids[0], INFER)
+        if args.count == 1 {
+            let bounds = tree.firstNode(args[0])
+            if bounds >= 0 and tree.kinds[bounds] == Kind.RANGE_EXPR {
+                return self.slice(recv, bounds, tree.starts[node], tree.ends[node])
+            }
+        }
         return indexCall(recv, "get", args, tree.starts[node], tree.ends[node], expect)
     }
 

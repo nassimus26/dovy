@@ -1,0 +1,413 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Changing elements in place and slicing by a range (chapters 7.10 and
+// 7.13), as check.rs does it: `xs[i] op= v` is `xs[i] = xs[i] op v`,
+// `ps[i].x = v` on an element that is a value takes the element out,
+// changes it and stores it again, and `x[a..<b]` is `x.slice(a, b)`. An
+// index that is more than names, literals and operators is computed once,
+// into a temporary.
+
+import syntax.{Kind}
+import types.{Type, TypeKind, Bind, INT, UNIT, ERROR}
+import hir.{AdtKind, FuncKind, MEMBER_METHOD}
+
+// An expression the checker already made for a node it reaches later.
+internal value Given(internal start: Int, internal end: Int, internal expr: Int)
+
+// A temporary that stands for a node: each read of the node reads it.
+internal value GivenLocal(internal start: Int, internal end: Int, internal local: Int)
+
+// An element taken into a temporary, and the statement that takes it.
+internal value Taken(internal element: Int, internal local: Int, internal taking: Stmt)
+
+// The operator of a compound assignment, `+` for `+=`, or -1.
+internal fun compoundOp(k: Kind): Int = match k {
+    Kind.PLUS_EQ -> B_ADD
+    Kind.MINUS_EQ -> B_SUB
+    Kind.STAR_EQ -> B_MUL
+    Kind.SLASH_EQ -> B_DIV
+    Kind.PERCENT_EQ -> B_REM
+    Kind.AT_EQ -> B_MAT_MUL
+    Kind.STAR2_EQ -> B_POW
+    Kind.AMP_EQ -> B_BIT_AND
+    Kind.PIPE_EQ -> B_BIT_OR
+    Kind.CARET_EQ -> B_BIT_XOR
+    Kind.SHL_EQ -> B_SHL
+    Kind.SHR_EQ -> B_SHR
+    else -> -1
+}
+
+fun replayableKind(k: Kind): Bool =
+    k == Kind.LITERAL or k == Kind.PATH_EXPR or k == Kind.NAME_REF or k == Kind.PAREN_EXPR or k == Kind.BIN_EXPR or k == Kind.PREFIX_EXPR or k == Kind.FIELD_EXPR or k == Kind.SELF_EXPR
+
+extend BodyCk {
+    // Whether evaluating `node` twice does what evaluating it once does
+    // and costs little: names, fields, literals and operators on them.
+    internal fun replayable(node: Int): Bool {
+        var i = node
+        while i < tree.afters[node] {
+            if not tree.tokens[i] and not replayableKind(tree.kinds[i]) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    // Whether `node` calls nothing: names, literals, operators, fields and
+    // elements read by index.
+    internal fun quiet(node: Int): Bool {
+        var i = node
+        while i < tree.afters[node] {
+            let k = tree.kinds[i]
+            if not tree.tokens[i] and k != Kind.INDEX_EXPR and k != Kind.ARG and not replayableKind(k) {
+                return false
+            }
+            i += 1
+        }
+        return true
+    }
+
+    // For the target `xs[i].a.b` of an assignment: `xs[i]`, or -1.
+    internal fun elementNode(target: Int): Int {
+        var at = target
+        if tree.kinds[at] != Kind.FIELD_EXPR {
+            return -1
+        }
+        while tree.kinds[at] == Kind.FIELD_EXPR or tree.kinds[at] == Kind.PAREN_EXPR {
+            let kids = tree.nodes(at)
+            if kids.count == 0 {
+                return -1
+            }
+            at = kids[0]
+        }
+        return if tree.kinds[at] == Kind.INDEX_EXPR and tree.token(at, Kind.QUESTION_BRACK) < 0 then at else -1
+    }
+
+    // The expression made ahead for `node`, or -1.
+    internal fun givenFor(node: Int): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let g = given
+        if g != null and g.start == start and g.end == end {
+            given = null
+            return g.expr
+        }
+        for l in givenLocals {
+            if l.start == start and l.end == end {
+                let read = alloc(E_LOCAL, body.locals[l.local].ty, start, end)
+                read.a = l.local
+                return body.exprs.count - 1
+            }
+        }
+        return -1
+    }
+
+    internal fun dropGivenLocals(mark: Int) {
+        while givenLocals.count > mark {
+            givenLocals.removeLast()
+        }
+    }
+
+    internal fun unitBlock(stmts: List<Stmt>, node: Int): Int {
+        let e = alloc(E_BLOCK, UNIT, tree.starts[node], tree.ends[node])
+        e.stmts = stmts
+        return body.exprs.count - 1
+    }
+
+    // `ps[i].x = v` on an element that is a value: the element is taken
+    // out, changed and stored again. Its index is computed once.
+    internal fun elementAssign(node: Int, lhs: Int, rhs: Int, op: Int): Stmt? {
+        let element = elementNode(lhs)
+        let start = ck.errors.count
+        let mark = givenLocals.count
+        var stmts: List<Stmt> = []
+        if element >= 0 {
+            stmts = self.indexTemps(element, rhs < 0 or quiet(rhs))
+        }
+        let target = expr(lhs, INFER)
+        var taken: Taken? = null
+        if element >= 0 and assignable(target) != null {
+            taken = self.takeElement(target, element)
+        }
+        let stmt = self.assignTo(target, op, rhs)
+        let t = taken ?? {
+            dropGivenLocals(mark)
+            if stmts.count == 0 {
+                return stmt
+            }
+            if stmt != null {
+                stmts.add(stmt)
+            }
+            return exprStmt(unitBlock(stmts, node))
+        }
+        stmts.add(t.taking)
+        if stmt != null {
+            stmts.add(stmt)
+        }
+        let changed = alloc(E_LOCAL, body.locals[t.local].ty, tree.starts[t.element], tree.ends[t.element])
+        changed.a = t.local
+        let store = self.storeElement(t.element, body.exprs.count - 1, start)
+        dropGivenLocals(mark)
+        stmts.add(exprStmt(store))
+        return exprStmt(unitBlock(stmts, node))
+    }
+
+    // For `xs[i].a.b` whose element `xs[i]` is a value read by `get`: a
+    // `var` temporary that takes the element, on which the fields are then
+    // changed, with the statement that fills it.
+    internal fun takeElement(target: Int, element: Int): Taken? {
+        var at = target
+        var inner = -1
+        while body.exprs[at].kind == E_FIELD {
+            inner = at
+            at = body.exprs[at].a
+        }
+        if inner < 0 {
+            return null
+        }
+        let t = ty(at)
+        let adt = types.adtOf(t)
+        if adt < 0 {
+            return null
+        }
+        let ak = program.adts[adt].kind
+        if body.exprs[at].kind != E_CALL or (ak != AdtKind.Value and ak != AdtKind.Enum) {
+            return null
+        }
+        let kids = tree.nodes(element)
+        if kids.count == 0 {
+            return null
+        }
+        let base = kids[0]
+        if not quiet(base) {
+            self.notYet(tree.starts[base], "changing a field of an element of a computed collection")
+            return null
+        }
+        let local = temp(t)
+        body.locals[local].mutable = true
+        let read = alloc(E_LOCAL, t, body.exprs[at].start, body.exprs[at].end)
+        read.a = local
+        body.exprs[inner].a = body.exprs.count - 1
+        return Taken(element, local, Stmt(S_LET, local, at, -1))
+    }
+
+    // The index expressions of `element` (`xs[f()]`) that cannot be
+    // computed twice, each computed into a temporary that the reads of its
+    // node then give. `calm`: what runs between the two uses of the index
+    // calls nothing, so an index made of names still has its value.
+    internal fun indexTemps(element: Int, calm: Bool): List<Stmt> {
+        var stmts: List<Stmt> = []
+        let kids = tree.nodes(element)
+        var i = 1
+        while i < kids.count {
+            if tree.kinds[kids[i]] == Kind.ARG {
+                for n in tree.nodes(kids[i]) {
+                    if tree.kinds[n] != Kind.LITERAL and not (calm and replayable(n)) {
+                        let e = expr(n, INFER)
+                        let local = temp(ty(e))
+                        stmts.add(Stmt(S_LET, local, e, -1))
+                        givenLocals.add(GivenLocal(tree.starts[n], tree.ends[n], local))
+                    }
+                }
+            }
+            i += 1
+        }
+        return stmts
+    }
+
+    // `xs[i] = value` for the element `xs[i]`, with `value` already
+    // checked.
+    internal fun storeElement(element: Int, value: Int, start: Int): Int {
+        let before = ck.errors.count
+        let kids = tree.nodes(element)
+        if kids.count == 0 {
+            return errorAtNode(element)
+        }
+        var args: List<Int> = []
+        var i = 1
+        while i < kids.count {
+            if tree.kinds[kids[i]] == Kind.ARG {
+                args.add(kids[i])
+            }
+            i += 1
+        }
+        let recv = expr(kids[0], INFER)
+        // The value stands where `set` takes its last argument: `element`
+        // names it, and is never checked itself.
+        given = Given(tree.starts[element], tree.ends[element], value)
+        extraArg = element
+        let call = indexCall(recv, "set", args, tree.starts[element], tree.ends[element], DISCARD)
+        extraArg = -1
+        given = null
+        // The collection and its index are checked here a second time:
+        // what was reported about them since `start` is not said twice.
+        var at = before
+        while at < ck.errors.count {
+            let again = ck.errors[at]
+            var seen = false
+            var k = start
+            while k < before {
+                let first = ck.errors[k]
+                if first.file == again.file and first.start == again.start and first.message == again.message {
+                    seen = true
+                    break
+                }
+                k += 1
+            }
+            if seen {
+                ck.errors.removeAt(at)
+            } else {
+                at += 1
+            }
+        }
+        return call
+    }
+
+    // `xs[i] op= v`: `xs[i] = xs[i] op v`, with an index that is more than
+    // names, literals and operators computed once.
+    internal fun indexCompound(node: Int, lhs: Int, rhs: Int, op: Int): Stmt? {
+        let kind = compoundOp(tree.kinds[op])
+        if kind < 0 {
+            self.notYet(tree.starts[op], "`${tree.textOf(op)}`")
+            return null
+        }
+        if tree.token(lhs, Kind.QUESTION_BRACK) >= 0 {
+            self.notYet(tree.starts[lhs], "`?[`")
+            return null
+        }
+        let kids = tree.nodes(lhs)
+        if kids.count == 0 {
+            return null
+        }
+        let base = kids[0]
+        if not quiet(base) {
+            self.notYet(tree.starts[base], "`${tree.textOf(op)}` on an element of a computed collection")
+            return null
+        }
+        let start = ck.errors.count
+        let mark = givenLocals.count
+        var stmts = self.indexTemps(lhs, quiet(rhs))
+        let opText = tree.textOf(op)
+        let text = if opText.endsWith("=") then opText.__slice(0, opText.byteCount - 1) else opText
+        let sum = binaryOf(kind, text, lhs, rhs, INFER, tree.starts[node], tree.ends[node])
+        let store = self.storeElement(lhs, sum, start)
+        dropGivenLocals(mark)
+        if stmts.count == 0 {
+            return exprStmt(store)
+        }
+        stmts.add(exprStmt(store))
+        return exprStmt(unitBlock(stmts, node))
+    }
+
+    // The receiver of `func`, seen as the class that declares it.
+    internal fun receiverFor(func: Int, recv: Int): Int {
+        let fd = program.funcs[func]
+        if fd.kind != FuncKind.Method and fd.kind != FuncKind.MutMethod {
+            return recv
+        }
+        let ra = types.adtOf(ty(recv))
+        if ra < 0 or ra == fd.owner {
+            return recv
+        }
+        let up = ancestor(ty(recv), fd.owner)
+        if up != null {
+            wrap(recv, E_UPCAST, up)
+        }
+        return recv
+    }
+
+    // `x[a..<b]`, `x[a..b]`, `x[a..]`, `x[..<b]`, `x[..b]` and `x[..]`
+    // (7.10): `x.slice(from, until)`, for a type whose `slice` takes two
+    // arguments. A missing start is 0 and a missing end is `null`, where
+    // `slice` takes them; `a..b` counts `b` in, on integers.
+    internal fun slice(recv: Int, bounds: Int, start: Int, end: Int): Int {
+        let rt = ty(recv)
+        let adt = types.adtOf(rt)
+        var func = -1
+        var targs: List<Type> = []
+        var binds: List<Bind> = []
+        if adt >= 0 {
+            let m = ck.cx.member(adt, "slice")
+            if m != null and m.kind == MEMBER_METHOD and program.funcs[m.id].params.count == 2 {
+                func = m.id
+                checkVis(adt, "slice", start)
+                targs = types.argsOf(rt)
+                binds = adtSubst(rt)
+            }
+        }
+        if func < 0 {
+            var ext = -1
+            if rt.kind != TypeKind.Error and extensionsFor(rt, "slice").count > 0 {
+                ext = extensionFor(recv, "slice", start)
+            }
+            if ext < 0 or program.funcs[ext].params.count != 2 or program.funcs[ext].generics.count != 0 {
+                if rt.kind != TypeKind.Error {
+                    error(start, "${articled(show(rt))} cannot be sliced by a range")
+                }
+                return errorExpr(start, end)
+            }
+            func = ext
+        }
+        let def = program.funcs[func]
+        let fromTy = types.subst(def.params[0].ty, binds)
+        let untilTy = types.subst(def.params[1].ty, binds)
+        let ret = types.subst(def.ret, binds)
+        let ends = tree.nodes(bounds)
+        let inclusive = tree.token(bounds, Kind.DOT2) >= 0
+        let starts = ends.count > 0 and tree.starts[ends[0]] == tree.starts[bounds]
+        var first = -1
+        var last = -1
+        if ends.count == 2 {
+            first = ends[0]
+            last = ends[1]
+        } else if ends.count == 1 and starts {
+            first = ends[0]
+        } else if ends.count == 1 {
+            last = ends[0]
+        }
+        var from = -1
+        if first >= 0 {
+            from = expr(first, want(fromTy))
+        } else if fromTy == INT {
+            alloc(E_LIT, INT, tree.starts[bounds], tree.ends[bounds]).lit = Lit(L_INT, 0, "")
+            from = body.exprs.count - 1
+        } else {
+            error(tree.starts[bounds], "a slice of ${articled(show(rt))} says where it starts")
+            return errorExpr(start, end)
+        }
+        var until = -1
+        if last >= 0 and inclusive {
+            if (types.inner(untilTy) ?? untilTy) != INT {
+                error(tree.starts[bounds], "`..` counts its end in, which only integer positions can")
+                return errorExpr(start, end)
+            }
+            let l = expr(last, want(INT))
+            alloc(E_LIT, INT, tree.starts[last], tree.ends[last]).lit = Lit(L_INT, 1, "")
+            let one = body.exprs.count - 1
+            let after = alloc(E_BINARY, INT, tree.starts[last], tree.ends[last])
+            after.c = B_ADD
+            after.a = l
+            after.b = one
+            until = body.exprs.count - 1
+            coerce(until, untilTy)
+        } else if last >= 0 {
+            until = expr(last, want(untilTy))
+        } else if types.inner(untilTy) != null {
+            alloc(E_LIT, untilTy, tree.starts[bounds], tree.ends[bounds]).lit = NULL_LIT
+            until = body.exprs.count - 1
+        } else {
+            error(tree.starts[bounds], "a slice of ${articled(show(rt))} says where it ends")
+            return errorExpr(start, end)
+        }
+        let receiver = receiverFor(func, recv)
+        let call = alloc(E_CALL, ret, start, end)
+        call.a = func
+        call.b = receiver
+        call.items = [from, until]
+        call.places = [0, 1]
+        call.tys = targs
+        return body.exprs.count - 1
+    }
+}
