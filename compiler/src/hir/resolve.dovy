@@ -685,7 +685,7 @@ extend Collector {
         if simd and args.count > 0 and nodes.count > 0 {
             let t = args[0]
             if t.kind != TypeKind.Int and t.kind != TypeKind.Float and t.kind != TypeKind.Param {
-                problem(file, tree, nodes[0], "the lanes of a `Simd` are numbers")
+                problem(file, tree, nodes[0], "the lanes of a `Simd` are numbers, and `${program.types.show(t, program.names())}` is not one")
                 ok = false
             }
         }
@@ -694,7 +694,7 @@ extend Collector {
             let n = args[at].id
             let power = n > 0 and (n & (n - 1)) == 0
             if not (power and n <= 64) {
-                problem(file, tree, nodes[at], "a `Simd` or a `Mask` has a power of two lanes, up to 64, and $n is not one")
+                problem(file, tree, nodes[at], "a `${if simd then "Simd" else "Mask"}` has a power of two lanes, up to 64, and $n is not one")
                 ok = false
             }
         }

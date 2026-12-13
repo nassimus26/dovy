@@ -1252,6 +1252,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     if func >= 0 {
                         self.note(file, tree, m, ON_FUNC, func, 0, "Function")
                         program.funcs[func].recv = written.recv
+                        program.primitiveImpls.add(PrimitiveImpl(written.recv, tr, func, written.own))
                     }
                     break
                 }

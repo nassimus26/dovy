@@ -9,7 +9,7 @@
 // so that the bodies that are ported can be compared with the Rust ones.
 
 import syntax.{Tree, Kind}
-import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL}
+import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
@@ -2070,6 +2070,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if tk == Kind.FLOAT_NUMBER {
             let h = expect.hint
             let t = if h != null and h.kind == TypeKind.Float then h else FLOAT
+            if floatOverflows(t.id, text.replace("_", "")) {
+                ck.error(file, start, "this number is too large for `${show(t)}`")
+            }
             let e = alloc(E_LIT, t, start, end)
             e.lit = FLOAT_LIT
             return body.exprs.count - 1
@@ -3174,8 +3177,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if (isDyn(lt) or isDyn(rt)) and kind != B_IDENTICAL and kind != B_NOT_IDENTICAL and not ck.cx.isPrelude(file) {
             return self.dynBinary(kind, tree.textOf(op), l, r, tree.starts[node], tree.ends[node])
         }
-        if lt != rt and lt.kind != TypeKind.Error and rt.kind != TypeKind.Error and lt != NEVER and rt != NEVER {
-            return notPorted("an operator on two types")
+        let builtin = self.builtinOperator(kind, l, r, tree.starts[node], tree.ends[node])
+        if builtin >= 0 {
+            return builtin
         }
         if kind == B_LT or kind == B_LE or kind == B_GT or kind == B_GE {
             let o = self.orderedByCompare(kind, l, r, tree.starts[node], tree.ends[node])
@@ -6037,4 +6041,25 @@ fun blank(l: String): Bool {
         i += 1
     }
     return true
+}
+
+// Whether the float literal `text` is finite but rounds to infinity in the
+// float type `id` (round to nearest, ties to even: the largest value of each
+// type has an odd last bit, so the halfway point itself overflows).
+fun floatOverflows(id: Int, text: String): Bool {
+    let x = text.toFloat() ?? return false
+    let a = if x < 0.0 then -x else x
+    if a != a or a > 1.7976931348623157e308 {
+        return false
+    }
+    if id == F16 {
+        return a >= 65520.0
+    }
+    if id == BF16 {
+        return a >= 3.3961775292304e38
+    }
+    if id == F32 {
+        return a >= 3.4028235677973366e38
+    }
+    return false
 }
