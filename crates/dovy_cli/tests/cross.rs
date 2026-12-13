@@ -130,7 +130,7 @@ fn programs_build_for_other_targets() {
         dir,
         &[(
             "hello.dovy",
-            "class Node(pub let next: Node?, pub let v: Int)\n\nfun main() {\n    var n: Node? = null\n    for i in 0..<1000 {\n        n = Node(n, i)\n    }\n    let a = async { 6 * 7 }\n    print(\"hello from ${await a} ${n?.v ?? 0}\")\n}\n",
+            "class Node(pub let next: Node?, pub let v: Int)\n\nconst ON: String = \"${Target.os()} ${Target.arch()}\"\n\nfun main() {\n    var n: Node? = null\n    for i in 0..<1000 {\n        n = Node(n, i)\n    }\n    let a = async { 6 * 7 }\n    print(\"hello from ${await a} ${n?.v ?? 0} on $ON\")\n}\n",
         )],
     );
     for t in targets() {
@@ -146,7 +146,9 @@ fn programs_build_for_other_targets() {
             if release {
                 exe = exe.join("release");
             }
-            check_exe(&t, &exe.join(exe_name), "hello from 42 999\n");
+            // `Target.os()` and `Target.arch()` name the target, not the host.
+            let (os, arch) = (t.name.split('-').next().unwrap(), t.name.split('-').nth(1).unwrap());
+            check_exe(&t, &exe.join(exe_name), &format!("hello from 42 999 on {os} {arch}\n"));
         }
     }
     // `dovy run` is for this machine.
@@ -322,7 +324,7 @@ fn dovy_c_libraries_build_for_other_targets() {
             .arg("-o")
             .arg(&exe);
         if windows {
-            cc.args(["-lws2_32", "-luserenv", "-lntdll", "-lbcrypt", "-ladvapi32", "-lsynchronization"]);
+            cc.args(["-lws2_32", "-luserenv", "-lntdll", "-lbcrypt", "-ladvapi32", "-lsynchronization", "-lwinmm"]);
         } else {
             cc.args(["-lpthread", "-ldl", "-lm"]);
         }

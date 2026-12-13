@@ -298,6 +298,24 @@ internal shared class DiskState(faults: DiskFaults) {
                 reply("")
             }
             5 -> {
+                // With `p` (`createDir(parents = true)`), the missing
+                // directories above it first.
+                if b == "p" and not isDir(a) and names[a] == null {
+                    var missing: List<String> = []
+                    var up = parentOf(a)
+                    while not isRoot(up) and not isDir(up) and names[up] == null {
+                        missing.add(up)
+                        up = parentOf(up)
+                    }
+                    if names[up] != null {
+                        return failed(NOT_DIRECTORY)
+                    }
+                    var i = missing.count - 1
+                    while i >= 0 {
+                        dirs.add(missing[i])
+                        i -= 1
+                    }
+                }
                 if isDir(a) or names[a] != null {
                     return failed(EXISTS_ALREADY)
                 }

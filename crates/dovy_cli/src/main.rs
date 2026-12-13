@@ -692,7 +692,7 @@ fn select_target(triple: &str) -> Result<(), Failure> {
     targets::runtime(triple)?;
     toolchain::current()?;
     dovy_hir::foreign::set_long_is_32(triple.contains("windows"));
-    dovy_hir::facts::set_target(Some(triple.to_string()));
+    dovy_hir::facts::set_target(Some(targets::name_of(triple).to_string()));
     Ok(())
 }
 

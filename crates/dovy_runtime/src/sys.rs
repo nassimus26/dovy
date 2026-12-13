@@ -515,9 +515,11 @@ mod imp {
             }
             pub const DEFAULT: SigAction = SigAction { handler: 0, mask: 0, flags: 0 };
             /// Whether a signal's code says something sent it: macOS's
-            /// `SI_USER`, `SI_QUEUE` and the rest start at 0x10001.
+            /// `SI_USER`, `SI_QUEUE` and the rest start at 0x10001, and
+            /// `raise` (`pthread_kill`) leaves it 0; a fault's code is
+            /// above 0 (`SEGV_MAPERR`, `BUS_ADRALN` and so on).
             pub fn sent(code: c_int) -> bool {
-                code >= 0x10001
+                code <= 0 || code >= 0x10001
             }
             #[repr(C)]
             pub struct Stack {
@@ -742,15 +744,87 @@ mod imp {
         fn timeBeginPeriod(ms: u32) -> u32;
     }
 
-    /// Stack overflows are not reported as failures on Windows yet: the
-    /// system ends the program.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetUnhandledExceptionFilter(filter: Option<unsafe extern "system" fn(*const Exception) -> i32>) -> usize;
+        fn SetThreadStackGuarantee(size: *mut u32) -> i32;
+    }
+
+    /// `EXCEPTION_POINTERS`: the exception's record, whose first field is
+    /// its code, and the registers it interrupted.
+    #[repr(C)]
+    struct Exception {
+        record: *const u32,
+        context: *const u8,
+    }
+
+    const STACK_OVERFLOW: u32 = 0xC000_00FD;
+    /// The stack a thread keeps back for the handler of its overflow.
+    const GUARANTEE: u32 = 64 * 1024;
+
+    static REPORT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    /// The program counter and the frame the trace starts from, as the
+    /// trace walks them: the stack pointer on x64, whose unwinder finds
+    /// the frames, the frame pointer on ARM64.
+    ///
+    /// # Safety
+    /// `ctx` must be the `CONTEXT` of an exception on this architecture.
+    unsafe fn registers(ctx: *const u8) -> (usize, usize) {
+        // SAFETY: the offsets of `CONTEXT`'s fields in the system headers.
+        unsafe {
+            let at = |off: usize| ctx.add(off).cast::<usize>().read_unaligned();
+            #[cfg(target_arch = "x86_64")]
+            return (at(0xF8), at(0x98));
+            // ContextFlags, Cpsr, X0..X28, Fp, Lr, Sp, Pc.
+            #[cfg(target_arch = "aarch64")]
+            return (at(264), at(240));
+        }
+    }
+
+    /// A fault nothing handled: a stack overflow is the program's failure
+    /// (chapter 9.6); any other crash says what it was and where before
+    /// the system ends the program with the exception's code.
+    unsafe extern "system" fn unhandled(e: *const Exception) -> i32 {
+        // SAFETY: the system passes a valid record and context.
+        let (code, (pc, fp)) = unsafe { (*(*e).record, registers((*e).context)) };
+        if code == STACK_OVERFLOW {
+            let report = REPORT.load(core::sync::atomic::Ordering::Relaxed);
+            if report != 0 {
+                // SAFETY: `REPORT` holds the `fn` `fault_init` was given.
+                let report: fn(usize, usize) -> ! = unsafe { core::mem::transmute(report) };
+                report(pc, fp);
+            }
+        }
+        crate::crashed(code, pc, fp);
+        0 // EXCEPTION_CONTINUE_SEARCH: the system ends the program.
+    }
+
+    /// Keep stack back on this thread for the handler of its overflow.
+    fn fault_thread() {
+        let mut size = GUARANTEE;
+        // SAFETY: `size` is a valid in/out pointer.
+        unsafe { SetThreadStackGuarantee(&mut size) };
+    }
+
+    /// Report stack overflows as failures, and other crashes with what
+    /// they were and a trace, from this thread on (the program's first)
+    /// and on every thread `thread_spawn` starts. Fibers' stacks end in a
+    /// page that cannot be touched: an overflow there has no stack left
+    /// to report it on, and the system ends the program.
     ///
     /// At the start of the program, timers are made to fire to the
     /// millisecond, not Windows' default 15.6 ms tick, so that `sleep`,
     /// deadlines and timeouts keep the time they ask for, as elsewhere.
-    pub fn fault_init(_report: fn(usize, usize) -> !) {
-        // SAFETY: no preconditions; the period lasts as long as the process.
-        unsafe { timeBeginPeriod(1) };
+    pub fn fault_init(report: fn(usize, usize) -> !) {
+        REPORT.store(report as usize, core::sync::atomic::Ordering::Relaxed);
+        fault_thread();
+        // SAFETY: `unhandled` lives as long as the program; no
+        // preconditions otherwise. The period lasts as long as the process.
+        unsafe {
+            SetUnhandledExceptionFilter(Some(unhandled));
+            timeBeginPeriod(1);
+        }
     }
 
     pub fn alloc(size: usize) -> *mut u8 {
@@ -1020,6 +1094,7 @@ mod imp {
             let pair = arg.cast::<(fn(*mut u8), *mut u8)>();
             let (f, a) = pair.read();
             dealloc(pair.cast());
+            fault_thread();
             f(a);
         }
         0

@@ -1343,26 +1343,37 @@ fn modules_depend_only_on_what_they_declare() {
 #[test]
 fn a_crashing_linker_is_run_again() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    // Crashes the first time, then links as `cc`.
-    let script = root.join("crashing-cc");
-    let mark = root.join("crashed");
-    std::fs::write(
-        &script,
-        format!("#!/bin/sh\nif [ ! -e '{0}' ]; then touch '{0}'; kill -SEGV $$; fi\nexec cc \"$@\"\n", mark.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(root.join("main.dovy"), "fun main() {\n    print(\"linked\")\n}\n").unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
-        .args(["run", "main.dovy"])
-        .current_dir(root)
-        .env("NO_COLOR", "1")
-        .env("DOVY_LINKER", &script)
-        .output()
+    // Crashes the first time, then links as `cc`: killed by the signal
+    // itself, or as GCC's driver reports a crash of the `ld` it ran.
+    let crashes = [
+        "kill -SEGV $$",
+        "echo 'collect2: fatal error: ld terminated with signal 11 [Segmentation fault], core dumped' >&2; exit 1",
+    ];
+    for crash in crashes {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let script = root.join("crashing-cc");
+        let mark = root.join("crashed");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nif [ ! -e '{0}' ]; then touch '{0}'; {crash}; fi\nexec cc \"$@\"\n", mark.display()),
+        )
         .unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(stdout(&out), "linked\n");
-    assert!(stderr(&out).contains("warning: the linker crashed (signal 11); linking again"), "{}", stderr(&out));
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(root.join("main.dovy"), "fun main() {\n    print(\"linked\")\n}\n").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .args(["run", "main.dovy"])
+            .current_dir(root)
+            .env("NO_COLOR", "1")
+            .env("DOVY_LINKER", &script)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{crash}: {}", stderr(&out));
+        assert_eq!(stdout(&out), "linked\n");
+        assert!(
+            stderr(&out).contains("warning: the linker crashed (signal 11); linking again"),
+            "{crash}: {}",
+            stderr(&out)
+        );
+    }
 }

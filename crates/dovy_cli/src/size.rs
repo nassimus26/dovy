@@ -69,34 +69,35 @@ fn symbols(exe: &Path, file: &object::File<'_>) -> Vec<Sym> {
 /// (section and offset, name, address, `f` for a function), each as big
 /// as the distance to the next one in its section.
 fn map_symbols(file: &object::File<'_>, map: &str) -> Vec<Sym> {
+    // The sections that take room in the file, by address.
+    let sections: Vec<(u64, u64, bool)> = file
+        .sections()
+        .filter(|s| !matches!(s.kind(), SectionKind::UninitializedData | SectionKind::UninitializedTls))
+        .map(|s| (s.address(), s.address() + s.size(), s.kind() == SectionKind::Text))
+        .collect();
     let mut by_section: BTreeMap<usize, Vec<(u64, String)>> = BTreeMap::new();
     for line in map.lines() {
         let mut words = line.split_whitespace();
         let (Some(at), Some(name), Some(address)) = (words.next(), words.next(), words.next()) else { continue };
-        // Not the lines of the section table (`0001:00000000 0001a2b0H .text CODE`).
-        if u64::from_str_radix(address, 16).is_err() {
+        // Not the lines of the section table (`0001:00000000 0001a2b0H .text CODE`),
+        // nor absolute symbols (section 0).
+        let Some((section, _)) = at.split_once(':') else { continue };
+        if usize::from_str_radix(section, 16).is_ok_and(|s| s == 0) {
             continue;
         }
-        let Some((section, offset)) = at.split_once(':') else { continue };
-        let (Ok(section), Ok(offset)) = (usize::from_str_radix(section, 16), u64::from_str_radix(offset, 16)) else {
-            continue;
-        };
-        if section == 0 {
-            continue;
-        }
-        by_section.entry(section).or_default().push((offset, name.to_string()));
+        let Ok(address) = u64::from_str_radix(address, 16) else { continue };
+        // The section holding it, by its address: a symbol outside all of
+        // them (a linker-made marker past a section's end) takes no room.
+        let Some(index) = sections.iter().position(|&(lo, hi, _)| address >= lo && address < hi) else { continue };
+        by_section.entry(index).or_default().push((address, name.to_string()));
     }
     let mut out = Vec::new();
     for (index, mut syms) in by_section {
-        let Ok(sec) = file.section_by_index(object::SectionIndex(index)) else { continue };
-        if matches!(sec.kind(), SectionKind::UninitializedData | SectionKind::UninitializedTls) {
-            continue;
-        }
-        let code = sec.kind() == SectionKind::Text;
+        let (_, end, code) = sections[index];
         syms.sort();
         syms.dedup_by_key(|s| s.0);
         for i in 0..syms.len() {
-            let size = syms.get(i + 1).map_or(sec.size(), |n| n.0).saturating_sub(syms[i].0);
+            let size = syms.get(i + 1).map_or(end, |n| n.0).saturating_sub(syms[i].0);
             out.push(Sym { name: syms[i].1.clone(), size, code });
         }
     }

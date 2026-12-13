@@ -334,7 +334,7 @@ fun main() {
     for c in consumers { await c }
     print("sum ${total.sum()}")
     // Past the deadline, every fiber still running is cancelled.
-    let fast: List&lt;Int&gt;? = timeout(50ms) { [1, 2, 3].parMap { fetch(it) } }
+    let fast: List&lt;Int&gt;? = timeout(1s) { [1, 2, 3].parMap { fetch(it) } }
     let slow: List&lt;Int&gt;? = timeout(5ms) { [1, 2, 3].parMap { fetch(it) } }
     print("$fast, cancelled: ${slow == null}")
 }</code></pre>
