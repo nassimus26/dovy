@@ -271,6 +271,13 @@ enum Command {
         /// `; part I`.
         #[arg(long)]
         parts: Option<usize>,
+        /// Run clang on the IR as a release build does (with `--release`)
+        /// or a dev one, and write the object, trace table included, to
+        /// this file; with `--parts`, part I goes to `FILE.I`.
+        #[arg(long)]
+        object: Option<PathBuf>,
+        #[arg(long)]
+        release: bool,
     },
     /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
     #[command(hide = true)]
@@ -542,8 +549,8 @@ fn command(cli: Cli) -> ExitCode {
                 Ok(ExitCode::SUCCESS)
             })
         }
-        Command::LlvmIr { path, target, parts } => {
-            frontend(path.as_deref(), &std::env::temp_dir()).and_then(|(_, program)| {
+        Command::LlvmIr { path, target, parts, object, release } => frontend(path.as_deref(), &std::env::temp_dir())
+            .and_then(|(_, program)| {
                 let triple = match &target {
                     Some(t) => t.parse::<dovy_codegen::Triple>().map_err(|e| Failure::from(format!("{t}: {e}")))?,
                     None => dovy_codegen::Triple::host(),
@@ -555,22 +562,30 @@ fn command(cli: Cli) -> ExitCode {
                         let ir =
                             dovy_codegen_llvm::emit_ir(&program, &triple).map_err(|e| Failure::from(e.to_string()))?;
                         print!("{ir}");
+                        if let Some(out) = &object {
+                            llvm_object(&program, &triple, None, release, out)?;
+                        }
                     }
                     Some(count) => {
                         let count = count.max(2);
                         for (index, functions) in split_functions(&program, count).into_iter().enumerate() {
                             let mut options = dovy_codegen::Options::new("module");
-                            options.part = Some(dovy_codegen::Part { index, count, functions, all_release: true });
+                            let part = dovy_codegen::Part { index, count, functions, all_release: true };
+                            options.part = Some(part.clone());
                             let ir = dovy_codegen_llvm::emit_ir_with(&program, &triple, &options)
                                 .map_err(|e| Failure::from(e.to_string()))?;
                             println!("; part {index}");
                             print!("{ir}");
+                            if let Some(out) = &object {
+                                let mut name = out.clone().into_os_string();
+                                name.push(format!(".{index}"));
+                                llvm_object(&program, &triple, Some(part), release, &PathBuf::from(name))?;
+                            }
                         }
                     }
                 }
                 Ok(ExitCode::SUCCESS)
-            })
-        }
+            }),
     };
     match result {
         Ok(code) => code,
@@ -580,6 +595,26 @@ fn command(cli: Cli) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `dovy llvm-ir --object`: the object of a program, or of one part of
+/// it, as the LLVM backend builds it.
+fn llvm_object(
+    program: &dovy_mir::Program,
+    triple: &dovy_codegen::Triple,
+    part: Option<dovy_codegen::Part>,
+    release: bool,
+    out: &Path,
+) -> Result<(), Failure> {
+    use dovy_codegen::Backend as _;
+    let mut options = dovy_codegen::Options::new("module");
+    options.target = Some(triple.clone());
+    options.part = part;
+    if release {
+        options.opt = dovy_codegen::OptLevel::Release;
+    }
+    let bytes = dovy_codegen_llvm::Llvm.compile(program, &options).map_err(|e| Failure::from(e.to_string()))?;
+    std::fs::write(out, bytes).map_err(|e| Failure::from(format!("cannot write {}: {e}", out.display())))
 }
 
 /// `--offline`, for the commands that resolve dependencies.
