@@ -297,6 +297,23 @@ fn lints_warn_without_stopping_the_build() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n");
 }
 
+/// A task started in a loop's body and not awaited there (11.3) is
+/// awaited by the turn: the warning names what starts them together.
+#[test]
+fn a_task_left_in_a_loop_body_is_warned_about() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let program = "fun main() {\n    for i in 0..<3 {\n        async { print(i) }\n    }\n    \
+                   for i in 0..<2 {\n        let a = async { i + 1 }\n        print(await a)\n    }\n}\n";
+    write_tree(root, &[("tasks.dovy", program)]);
+    let run = dovy(root, &["run", "tasks.dovy"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    let err = stderr(&run);
+    assert_eq!(err.matches("warning: this task belongs to one turn of the loop").count(), 1, "{err}");
+    assert!(err.contains("`parEach` or `parMap`"), "{err}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "0\n1\n2\n1\n2\n");
+}
+
 fn dovy_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dovy"))
         .args(args)

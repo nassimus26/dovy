@@ -77,6 +77,7 @@ let page  = raceOk([{ fetchFrom(primary) }, { fetchFrom(mirror) }])   // first O
 ## 11.3 Structured concurrency
 
 - A task belongs to the block that started it. The block does not finish until all its tasks have.
+- A loop's body is such a block, once for each turn. An `async { ... }` written as a statement of a loop's body is awaited before the next turn starts, so those tasks run one after another, and the compiler warns of it. To run them together, use `parEach` or `parMap` on the elements, or keep each `Task` in a list and `await` them after the loop.
 - If the block exits early, or one task fails, the remaining tasks are cancelled and awaited.
 - A `Task` cannot be stored in a field, returned or sent elsewhere, so it cannot outlive its scope. The compiler checks this.
 - Long-lived background work uses `spawn`, which needs an explicit owner:

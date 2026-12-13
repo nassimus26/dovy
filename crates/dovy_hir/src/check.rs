@@ -2179,6 +2179,18 @@ impl<'a> BodyCk<'a> {
                 {
                     e = checked;
                 }
+                // A task started in a loop's body and left there belongs to
+                // the turn (11.3): the turn ends when the task has, so the
+                // tasks run one after another.
+                if matches!(self.kind(e), ExprKind::Async(_)) && !self.loops.is_empty() {
+                    let (file, range) = (self.file, self.range(e));
+                    self.cx.hir.warnings.push(crate::Diagnostic {
+                        file,
+                        range,
+                        message: "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another".into(),
+                        help: Some("to run them together use `parEach` or `parMap` on the elements, or keep each task in a list and `await` them after the loop".into()),
+                    });
+                }
                 if self.cx.hir.result_of(self.ty(e)).is_some() {
                     self.error_help(
                         self.range(e),
