@@ -715,7 +715,7 @@ internal value ElemLoop(pub place: Place, pub cursor: Place, pub step: Operand, 
 
 extend FnLower {
     // The header of a new heap block holding a `t`.
-    fun header(obj: Place, t: Type) {
+    internal fun header(obj: Place, t: Type) {
         let a = l.adtOf(t)
         let shared = a >= 0 and l.hir.adts[a].shared
         assign(obj.field(0, MTy.I64), Rvalue.Use(intOp(if shared then 1 + ATOMIC else 1, MTy.I64)))

@@ -15,7 +15,7 @@ import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOU
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
-import mir.{writeMir, hexOf, Rvalue, OBJECT_HEADER}
+import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER}
 
 // A function and the type arguments it is called with.
 internal value Target(pub func: Int, pub targs: List<Type>)
@@ -364,7 +364,7 @@ extend Lower {
         let named = naming(f, targs)
         let body = bodyOf(f)
         if body == null {
-            return stub(named.name, named.symbol, ck.unported[f] ?? "no body")
+            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingRecv, makingRet != null), ck.unported[f] ?? "no body")
         }
         let file = funcFile(f)
         gap = ""
@@ -389,8 +389,9 @@ extend Lower {
             fl.cells.add(x.boxed)
         }
         fl.retTy = tys.subst(def.ret, fl.subst)
-        let func = Function(hexOf(named.name), hexOf(if makingQuiet then named.symbol + "\$quiet" else named.symbol))
-        func.ret = mty(fl.retTy)
+        let func = Function(hexOf(named.name), hexOf(named.symbol + shimSuffix(makingQuiet, makingRecv, makingRet != null)))
+        let shimRet = makingRet
+        func.ret = mty(shimRet ?? fl.retTy)
         func.blocks.add(Block(null, Loc(0, 0, 0)))
         func.loc = loc(file, funcStart(f))
         func.optimize = cx.funcHas(f, "Optimize")
@@ -418,12 +419,22 @@ extend Lower {
                 // Null comes back: no reference for the caller to give up.
                 fl.quiet = true
             } else {
-                for slot in refsOf(fl.retTy) {
+                for slot in refsOf(shimRet ?? fl.retTy) {
                     func.retRefs.add(slot)
                 }
-                fl.noteRefs(r, fl.retTy)
+                fl.noteRefs(r, shimRet ?? fl.retTy)
             }
         }
+        fl.retDyn = shimRet
+        if makingRecv and func.params.count > 0 {
+            // The receiver is read from the box whose address is given.
+            let recv = func.params[0]
+            let m = func.locals[recv]
+            let addr = fl.newLocal(MTy.Ptr)
+            func.params[0] = addr
+            fl.assign(localPlace(recv, m), Rvalue.Use(Operand.Copy(Place(true, addr, 0, m))))
+        }
+        let forward = if def.kind == FuncKind.Member and selfIsDyn(def, targs) then dynSlot(targs[hir.traits[def.owner].generics.count], def.owner, def.index) else -1
         if not constsComputed and (cx.source(f).kind == SOURCE_CONST or body.comptime.count > 0) {
             fl.unported("a constant not computed: the checks before lowering reported errors")
         } else if cx.source(f).kind == SOURCE_LAZY_GETTER {
@@ -444,12 +455,18 @@ extend Lower {
             } else {
                 fl.classHashIntrinsic()
             }
+        } else if body.root >= 0 and isIntrinsic(body, body.root) and array >= 0 and def.owner == array and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) {
+            fl.arrayIntrinsic(def.name)
         } else if body.root >= 0 and isIntrinsic(body, body.root) and fl.intrinsic(def) {
             // Written.
         } else if body.root >= 0 and isIntrinsic(body, body.root) {
             fl.unported("the intrinsic `${def.name}`")
-        } else if def.kind == FuncKind.Member and selfIsDyn(def, targs) {
-            fl.unported("a trait member made for a trait object")
+        } else if forward >= 0 {
+            // A member made for a trait object `Self`: what a trait object
+            // of a trait extending it is called through when it is passed
+            // as this trait. A default too, which the object's own type
+            // may replace.
+            fl.forwardToTable(forward, targs[hir.traits[def.owner].generics.count].id)
         } else if body.root >= 0 {
             fl.lowerBody()
             if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and hir.adts[def.owner].shared {
@@ -460,12 +477,17 @@ extend Lower {
             fl.why = gap
         }
         if fl.why != "" {
-            return stub(named.name, named.symbol, fl.why)
+            return stub(named.name, named.symbol + shimSuffix(makingQuiet, makingRecv, makingRet != null), fl.why)
         }
         fl.finish()
         return func
     }
 }
+
+// What follows the symbol of a version of a function made for a table
+// or for a call that drops the result.
+internal fun shimSuffix(quiet: Bool, recv: Bool, ret: Bool): String =
+    if recv and ret then "\$boxed\$dyn" else if recv then "\$boxed" else if ret then "\$dyn" else if quiet then "\$quiet" else ""
 
 internal value Target2(pub name: String, pub symbol: String)
 
@@ -749,13 +771,17 @@ pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
             // leaves the others to be compared.
             var made: List<Function> = []
             l.makingQuiet = work.quiet
+            l.makingRecv = work.recv
+            l.makingRet = work.ret
             let failed = catchFailure { made.add(l.lowerFn(work.func, work.targs)) }
             l.makingQuiet = false
+            l.makingRecv = false
+            l.makingRet = null
             match failed {
                 Ok(_) -> l.program.functions.add(made[0])
                 Err(failure) -> {
                     let named = l.naming(work.func, work.targs)
-                    l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(if work.quiet then named.symbol + "\$quiet" else named.symbol)))
+                    l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol + shimSuffix(work.quiet, work.recv, work.ret != null))))
                 }
             }
         } else if work.kind == WORK_LAMBDA {

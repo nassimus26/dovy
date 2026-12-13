@@ -14,7 +14,7 @@ import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, B
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 import mir.{BinOp, Callee, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, numTy, STRING_LAYOUT}
+import mir.{localPlace, runtimeSymbol, hexOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS}
 
 extend Lower {
     // Room for the digits of a number shown in a function's own memory.
@@ -248,10 +248,8 @@ extend FnLower {
                 // returns a trait type the error implements.
                 let err = variantPayload(v, vt, 1)
                 let want = l.tys.argsOf(retTy)[1]
-                if want.kind == TypeKind.Dyn {
-                    unported("an error boxed as a trait object")
-                }
-                out = makeVariant(l.adtOf(retTy), retTy, 1, [0], [err])
+                let boxed = if want.kind == TypeKind.Dyn then self.boxVal(err, l.tys.argsOf(vt)[1], want) else err
+                out = makeVariant(l.adtOf(retTy), retTy, 1, [0], [boxed])
             }
             storeRet(out)
         }
@@ -528,7 +526,19 @@ extend FnLower {
             }
             return
         }
-        unported("a type pattern")
+        if k == P_TYPE {
+            let test = self.typeTest(valueAt(place), t, pat.target)
+            guardOr(test, failB)
+            if pat.a >= 0 {
+                let p = varPlace(pat.a)
+                if p != null {
+                    let d = self.downcast(valueAt(place), t, pat.target)
+                    store(p, d)
+                }
+            }
+            return
+        }
+        unported("a pattern")
     }
 
     // `x is pattern`.
@@ -587,8 +597,32 @@ extend FnLower {
             return strLit("<${l.show(t)}>")
         }
         if k == TypeKind.Dyn {
-            unported("showing the trait object `${l.show(t)}`")
-            return temp(MTy.Agg(STRING_LAYOUT))
+            // An error shows its message.
+            let tr = l.tys.dynOf(t)
+            var index = -1
+            if tr != null and l.hir.traits[tr.id].name == "Error" {
+                var i = 0
+                for m in l.hir.traits[tr.id].members {
+                    if m.name == "message" and index < 0 {
+                        index = i
+                    }
+                    i += 1
+                }
+            }
+            let fm = l.mty(t)
+            if index < 0 or fm == null {
+                // Reached through a type parameter.
+                return strLit("<${l.show(t)}>")
+            }
+            let p = l.program.ptrBytes
+            let fat = mem(v, fm)
+            let table = temp(MTy.Ptr)
+            assign(table, Rvalue.Use(Operand.Copy(fat.field(p, MTy.Ptr))))
+            let slot = Place(true, table.local, p * (VTABLE_HEADER_WORDS + index), MTy.Ptr)
+            let out = temp(MTy.Agg(STRING_LAYOUT))
+            push(Stmt.Call(out, Callee.Indirect(slot), [Operand.Copy(fat.field(0, MTy.Ptr))]))
+            own(Val.Mem(out), STR)
+            return out
         }
         let adt = l.adtOf(t)
         let f = if adt >= 0 then l.showMethod(adt) else -1
