@@ -802,7 +802,10 @@ fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
     write("layout.txt", &layout)?;
     let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
-    write("signatures.txt", &dovy_hir::project_signatures(&parses, &packages, &unit.file_scope, &unit.scopes, library))?;
+    write(
+        "signatures.txt",
+        &dovy_hir::project_signatures(&parses, &packages, &unit.file_scope, &unit.scopes, library),
+    )?;
     write("bodies.txt", &dovy_hir::project_bodies(&parses, &packages, &unit.file_scope, &unit.scopes, library))
 }
 
