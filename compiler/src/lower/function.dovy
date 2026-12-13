@@ -13,7 +13,7 @@
 // variables at the end of their block.
 
 import check.{Body, Expr}
-import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE}
+import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND}
 import check.{U_NEG, U_BIT_NOT, U_NOT}
@@ -282,6 +282,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var growing: Int = -1
     pub var grow: Bool = false
     pub var file: Int = 0
+    // For generated code: where what asked for it is written, or -1.
+    pub var fixedAt: Int = -1
+    pub var fixedEnd: Int = -1
     // What the body needs that is not ported yet; empty when nothing.
     pub var why: String = ""
 
@@ -387,9 +390,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         func.blocks[cur] = b
     }
 
-    internal fun locOf(e: Int): Loc = l.loc(file, body.exprs[e].start)
+    // Where an expression starts: generated code has the position of
+    // what asked for it.
+    internal fun startOf(e: Int): Int = if fixedAt >= 0 then fixedAt else body.exprs[e].start
 
-    internal fun site(e: Int): Int = l.siteAt(file, body.exprs[e].start)
+    internal fun locOf(e: Int): Loc = l.loc(file, startOf(e))
+
+    internal fun site(e: Int): Int = l.siteAt(file, startOf(e))
 
     internal fun assign(dst: Place, rv: Rvalue) {
         push(Stmt.Assign(dst, rv))
@@ -973,6 +980,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if k == E_INTERP {
             return interp(x)
         }
+        if k == E_NEW {
+            return self.newInstance(x.a, t, x.items)
+        }
         if k == E_UPCAST {
             // The same reference: a subclass keeps its superclass's layout.
             return expr(x.a)
@@ -1427,8 +1437,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             byParam[d] = callWith(thunk, ttargs, -1, [], [], [], pty, false)
             given[d] = true
         }
-        if receiver < 0 and def.kind == FuncKind.Ctor {
-            return unported("a constructor")
+        if receiver < 0 and not given.contains(false) {
+            let adt = l.plainCtor(f)
+            if adt >= 0 {
+                return self.newObject(retTy0, byParam)
+            }
         }
         i = 0
         while i < def.params.count {

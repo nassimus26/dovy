@@ -34,7 +34,7 @@ def dec(w):
 
 class Prog:
     def __init__(self, text):
-        self.data, self.layouts, self.funcs, self.syms = [], [], [], []
+        self.data, self.layouts, self.funcs, self.syms, self.infos = [], [], [], [], []
         cur = None
         for line in text.splitlines():
             w = line.split(' ')
@@ -42,9 +42,14 @@ class Prog:
                 self.data.append(w[1])
             elif w[0] == 'layout':
                 self.layouts.append('/'.join(w[1:5]))
+            elif w[0] == 'typeinfo':
+                self.infos.append(w[1])
             elif w[0] == 'fn':
+                sym = re.sub(r'\d+((?:drop|trace|retain|close)\$\$)\d+(\$\$)', r'\1\2', dec(w[2]))
+                w[2] = sym
+                line = ' '.join(w)
                 cur = [line]
-                self.syms.append(w[2])
+                self.syms.append(sym)
             elif cur is not None:
                 cur.append(line)
                 if w[0] == 'end':
@@ -62,6 +67,9 @@ class Prog:
         m = re.fullmatch(r'dataat\.(\d+)\.(\d+)', w)
         if m:
             return 'dataat<' + self.data[int(m.group(1))] + '>.' + m.group(2)
+        m = re.fullmatch(r'typeinfo\.(\d+)', w)
+        if m:
+            return 'typeinfo<' + (self.infos[int(m.group(1))] if int(m.group(1)) < len(self.infos) else '?') + '>'
         m = re.fullmatch(r'func\.(\d+)', w)
         if m:
             return 'func<' + self.sym(int(m.group(1))) + '>'

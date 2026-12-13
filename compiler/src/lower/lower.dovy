@@ -17,7 +17,7 @@
 import check.{Checker, Body}
 import hir.{Collected, AdtKind, FuncKind, AdtDef, FuncDef}
 import hir.Program as Hir
-import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR}
+import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT}
 import syntax.Kind
 import types.{Type, TypeKind, TypeTable, TypeNames, Bind, UNIT, STR, BOOL, adtType, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{DbgTy, Function, Guard, GuardTest, Layout, LayoutField, LayoutVariant, Loc, MTy, Num, Program, RcKind, RefSlot, SourceFile, TagNames, hexOf}
@@ -70,6 +70,8 @@ internal class Work(pub kind: Int, pub func: Int, pub targs: List<Type>) {
     // For what this compiler cannot make yet: what it is.
     pub var why: String = ""
     pub var quiet: Bool = false
+    // The type a glue function is for.
+    pub var ty: Type = UNIT
 }
 
 // A linker symbol for a Dovy function: `_DV`, then each component of the
@@ -104,6 +106,17 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var classIds: Map<String, Int> = [:]
     internal var pendingClasses: List<Type> = []
     internal var managedTys: Map<String, Bool> = [:]
+    // The glue functions made per type, -1 for a type that needs none,
+    // and the type information of heap blocks.
+    internal var drops: Map<String, Int> = [:]
+    internal var traces: Map<String, Int> = [:]
+    internal var retains: Map<String, Int> = [:]
+    internal var closers: Map<String, Int> = [:]
+    internal var infos: Map<String, Int> = [:]
+    internal var cyclic: Map<String, Bool> = [:]
+    // What the function being made needs that is not ported yet, met
+    // outside its own code; empty when nothing.
+    internal var gap: String = ""
     internal var closedFns: Map<String, Bool> = [:]
     internal var selfReturning: Map<Int, Bool> = [:]
     // Per symbol, the functions that asked for it, in order.
@@ -218,7 +231,13 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         if src.node < 0 {
             return 0
         }
-        if src.kind == SOURCE_FUN or src.kind == SOURCE_CTOR {
+        if src.kind == SOURCE_GENERATED {
+            // Generated code has the position of what asked for it.
+            let owner = hir.funcs[f].owner
+            let at = if owner >= 0 then cx.adtStart(owner) else cx.wrapAt(f)
+            return if at >= 0 then at else 0
+        }
+        if src.kind == SOURCE_FUN or src.kind == SOURCE_CTOR or src.kind == SOURCE_PARENT_INIT {
             let n = src.tree.child(src.node, Kind.NAME)
             return if n >= 0 then src.tree.starts[n] else src.tree.starts[src.node]
         }
