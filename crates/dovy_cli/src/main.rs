@@ -802,7 +802,8 @@ fn native_avx512() -> bool {
 /// Dovy (`dovy unit`): `files/N.dovy`, `layout.txt` with a `library` line,
 /// a `scope` line per project (prefix, name, migrated, Python module and
 /// its dependencies as `key=prefix`, separated by tabs) and a `file` line
-/// per file (its project and package), and `signatures.txt`.
+/// per file (its project, its package, how messages name it and whether
+/// it may be a script), and `signatures.txt`.
 fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
     // With the dev-dependencies, as `dovy test` resolves them, so that the
     // lockfile stays as it is.
@@ -825,7 +826,7 @@ fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
     }
     for (i, f) in unit.files.iter().enumerate() {
         let scope = unit.file_scope.get(i).copied().unwrap_or(0);
-        layout.push_str(&format!("file {scope}\t{}\n", f.package));
+        layout.push_str(&format!("file {scope}\t{}\t{}\t{}\n", f.package, f.display, u8::from(f.script)));
         let at = files.join(format!("{i}.dovy"));
         std::fs::write(&at, &f.text).map_err(|e| format!("cannot write {}: {e}", at.display()))?;
     }
