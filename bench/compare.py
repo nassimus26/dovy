@@ -229,6 +229,7 @@ def main():
     with open(os.path.join(ROOT, "manifest.toml"), "rb") as f:
         manifest = tomllib.load(f)
     SUITES.update({b["name"]: b["suite"] for b in manifest["bench"]})
+    LIBRARY_BOUND.update({b["name"]: b["library"] for b in manifest["bench"] if "library" in b})
     only = {s for s in args.only.split(",") if s}
     runs = 1 if args.quick else args.runs
     if args.builds:
@@ -493,6 +494,9 @@ VERSIONS = {}
 # suite `apps` are whole small programs; the others are kernels. The
 # report gives a mean for each group and one for all.
 SUITES = {}
+# The programs whose time is mostly a library's choice (`library` in the
+# manifest says which): the report gives a second mean without them.
+LIBRARY_BOUND = {}
 
 
 def render(rows, skipped, runs, date=None, machine=None, at=None):
@@ -533,6 +537,7 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
     apps = [r for r in rows if SUITES.get(r[0]) == "apps"]
     rows = [r for r in rows if SUITES.get(r[0]) != "apps"] + apps
     ratios = {l: [] for l in labels}
+    alike = {l: [] for l in labels}
     group = {l: [] for l in labels}
     for name, size, results in rows:
         if apps and name == apps[0][0]:
@@ -553,6 +558,8 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
                     ratio = r[1] / dovy[1]
                     ratios[l].append(ratio)
                     group[l].append(ratio)
+                    if name not in LIBRARY_BOUND:
+                        alike[l].append(ratio)
                     rel = " (1.00x)" if l == "Dovy" else f" ({ratio:.2f}x)"
                 cells.append(f"{r[1]:.3f} s{rel}")
         lines.append(f"| {name} ({size}) | " + " | ".join(cells) + " |")
@@ -560,6 +567,12 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
         lines.append(mean_row("Geometric mean of the app-shaped programs above", group))
     lines.append(mean_row("Geometric mean, time relative to Dovy", ratios))
     lines += ["", "A figure above 1.00x means that language took longer than Dovy."]
+    bound = [name for name, _, _ in rows if name in LIBRARY_BOUND]
+    if bound:
+        lines += ["", "Like for like. " + " ".join(f"`{n}`: {LIBRARY_BOUND[n]}." for n in bound)
+                  + " These compare libraries more than compilers, so here is the mean without them:", "",
+                  "| | " + " | ".join(map(head, labels)) + " |", "|---|" + "---|" * len(labels),
+                  mean_row("Geometric mean without " + ", ".join(bound), alike)]
     if alone:
         checked = any(r[0] == "C, checked" for _, _, results in alone for r in results)
         lines += ["", "Programs measured against C only:", "",
