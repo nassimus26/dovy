@@ -413,7 +413,7 @@ extend Lower {
         } else if body.root >= 0 {
             fl.lowerBody()
             if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and hir.adts[def.owner].shared {
-                fl.unported("a method of a shared class")
+                fl.holdLock(def.owner)
             }
         }
         if fl.why == "" and gap != "" {
