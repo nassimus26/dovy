@@ -968,6 +968,24 @@ pub fun collected(files: List<Tree>): Collected {
     return Collected(c)
 }
 
+// The first pass over a whole project laid out by `layout`, the prelude
+// being the last of `files`, with what the body checker needs.
+pub fun collectedProject(files: List<Tree>, layout: Layout): Collected {
+    let g = withGenerated(files)
+    let c = Collector(g.files, layout)
+    c.prelude = c.pkgs.declared[c.pkgs.prelude]
+    c.inheritedKeys = g.inheritedKeys
+    c.inheritedTrees = g.inheritedTrees
+    var i = 0
+    while i < g.errors.count {
+        let e = g.errors[i]
+        c.program.problems.add(Problem(g.errorFiles[i], e.start, e.end, e.message))
+        i += 1
+    }
+    c.run()
+    return Collected(c)
+}
+
 // The name a declaration binds, or null.
 fun boundName(tree: Tree, node: Int): String? {
     let n = tree.child(node, Kind.NAME)

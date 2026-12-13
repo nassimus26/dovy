@@ -253,8 +253,7 @@ pub class Checker(pub cx: Collected) {
             for g in reflective.keys {
                 let src = cx.source(g)
                 let pieces = program.funcs[g].name.split(".")
-                let side = if cx.isPrelude(src.file) then "p:" else "o:"
-                shorts[side + pieces[pieces.count - 1]] = true
+                shorts["${cx.pkgOf(src.file)}:" + pieces[pieces.count - 1]] = true
             }
             let before = reflective.count
             for c in candidates {
@@ -317,19 +316,30 @@ pub class Checker(pub cx: Collected) {
 
     internal fun callsAny(src: FuncSource, shorts: Map<String, Bool>): Bool {
         let tree = src.tree
-        let own = if cx.isPrelude(src.file) then "p:" else "o:"
+        let own = "${cx.pkgOf(src.file)}:"
+        let prelude = "${cx.preludePkg()}:"
         var at = src.node + 1
         while at < tree.afters[src.node] {
             if not tree.isToken(at) {
-                if tree.kinds[at] == Kind.DYN_TYPE and shorts["p:__toDyn"] != null {
+                if tree.kinds[at] == Kind.DYN_TYPE and shorts[prelude + "__toDyn"] != null {
                     return true
                 }
                 if tree.kinds[at] == Kind.CALL_EXPR {
                     let callee = tree.firstNode(at)
                     if callee >= 0 and tree.kinds[callee] == Kind.PATH_EXPR {
                         let text = tree.textOf(callee)
-                        if shorts[own + text] != null or shorts["p:" + text] != null {
+                        if shorts[own + text] != null or shorts[prelude + text] != null {
                             return true
+                        }
+                    } else if callee >= 0 and tree.kinds[callee] == Kind.FIELD_EXPR {
+                        // `json.fromJson<T>(v)`: a function of another package.
+                        let n = tree.child(callee, Kind.NAME_REF)
+                        let base = tree.firstNode(callee)
+                        if n >= 0 and base >= 0 and tree.kinds[base] == Kind.PATH_EXPR {
+                            let pkg = cx.alias(src.file, tree.textOf(base))
+                            if pkg >= 0 and shorts["$pkg:" + tree.textOf(n)] != null {
+                                return true
+                            }
                         }
                     }
                 }
@@ -4824,6 +4834,20 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // A type named as the base of `Type.member`, or -1.
     internal fun staticBase(base: Int): Int {
+        if tree.kinds[base] == Kind.FIELD_EXPR {
+            // `pkg.Type`, with `pkg` an imported package.
+            let first = tree.firstNode(base)
+            let nameN = tree.child(base, Kind.NAME_REF)
+            if first < 0 or nameN < 0 {
+                return -1
+            }
+            let pkg = packageBase(first)
+            if pkg < 0 {
+                return -1
+            }
+            let found = ck.cx.qualifiedItem(file, pkg, tree.textOf(nameN)) ?? return -1
+            return if found.kind == ITEM_ADT then found.id else -1
+        }
         if tree.kinds[base] != Kind.PATH_EXPR {
             return -1
         }
@@ -4836,6 +4860,28 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let found = ck.cx.lookup(file, name) ?? return -1
         return if found.kind == ITEM_ADT then found.id else -1
+    }
+
+    // `base` names an imported package, as in `pg.connect()`: a local, a
+    // member or a declaration of that name wins. -1 otherwise.
+    internal fun packageBase(base: Int): Int {
+        if tree.kinds[base] != Kind.PATH_EXPR {
+            return -1
+        }
+        let name = tree.textOf(base)
+        if lookupLocal(name) >= 0 or member(name) != null or ck.cx.lookup(file, name) != null {
+            return -1
+        }
+        return ck.cx.alias(file, name)
+    }
+
+    // `pkg.name` from `qualifiedItem`, reporting why it is not there.
+    internal fun qualified(pkg: Int, name: String, at: Int): ItemRef? {
+        let found = ck.cx.qualifiedItem(file, pkg, name)
+        if found == null and ck.cx.qualifiedWhy != "" {
+            error(at, ck.cx.qualifiedWhy)
+        }
+        return found
     }
 
     internal fun methodCall(callee: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
@@ -4860,6 +4906,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if gadt >= 0 {
                 return genericStaticCall(gadt, base, name, nameAt, args, start, end, expect)
             }
+        }
+        let pkg = packageBase(base)
+        if pkg >= 0 {
+            let found = qualified(pkg, name, nameAt) ?? return errorExpr(start, end)
+            return itemCall(found, name, nameAt, args, start, end, expect)
         }
         if bk == Kind.PATH_EXPR and tree.textOf(base) == "String" and name == "fromC" and lookupLocal("String") < 0 {
             return self.textFromC(args, start, end)
@@ -5392,6 +5443,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let annotated = self.reflectAnnotationMember(node)
         if annotated != -2 {
             return annotated
+        }
+        let pkg = packageBase(base)
+        if pkg >= 0 {
+            let found = qualified(pkg, name, nameAt) ?? return errorExpr(start, end)
+            return itemValue(found, name, start, end, expect)
         }
         let adt = staticBase(base)
         if adt >= 0 {

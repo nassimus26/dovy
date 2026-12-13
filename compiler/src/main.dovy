@@ -17,7 +17,7 @@ import fs
 import hir.{collect, collectProject, Layout, ProjectScope}
 import hir.expanded
 import check.bodies
-import check.evaluated
+import check.{evaluated, unitBodies}
 import codegen.{buildObject, objectTraceTable, emitIr, emitPart, splitFunctions, BuildOptions, DotFeatures, SplitPart}
 import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
 import syntax.{parse, Tree}
@@ -47,6 +47,15 @@ fun show(text: String) {
 // What the first pass collects from a project written out by `dovy
 // unit`: its files in `files/N.dovy` and their layout in `layout.txt`.
 fun unitSignatures(preludeDir: String, dir: String): String {
+    let unit = readUnit(preludeDir, dir)
+    return collectProject(unit.files, unit.layout).signatures()
+}
+
+// A project as `dovy unit` writes it out: its layout and files, the
+// prelude last.
+class SavedUnit(internal files: List<Tree>, internal layout: Layout)
+
+fun readUnit(preludeDir: String, dir: String): SavedUnit {
     let layout = Layout()
     var files: List<Tree> = []
     let text = fs.readText("$dir/layout.txt").ok() ?? fail("no layout.txt in $dir")
@@ -73,7 +82,7 @@ fun unitSignatures(preludeDir: String, dir: String): String {
         }
     }
     files.add(parse(preludeText(preludeDir)))
-    return collectProject(files, layout).signatures()
+    return SavedUnit(files, layout)
 }
 
 fun main(args: List<String>): Int {
@@ -122,6 +131,11 @@ fun main(args: List<String>): Int {
             show(if args[0] == "declarations" then program.declarations() else if args[0] == "signatures" then program.signatures() else program.writings())
             i += 1
         }
+        return 0
+    }
+    if args.count == 3 and args[0] == "unit-bodies" {
+        let unit = readUnit(args[1], args[2])
+        show(unitBodies(unit.files, unit.layout))
         return 0
     }
     if args.count == 3 and args[0] == "unit-signatures" {
@@ -281,6 +295,7 @@ fun main(args: List<String>): Int {
     print("       dovyc project-signatures STD_DIR PRELUDE_DIR PROJECT_DIR")
     print("       dovyc bodies PRELUDE_DIR FILE")
     print("       dovyc evaluated PRELUDE_DIR FILE")
+    print("       dovyc unit-bodies PRELUDE_DIR UNIT_DIR")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
     print("       dovyc mir-verify MIR_TEXT [FUNCTION]")
