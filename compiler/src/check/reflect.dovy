@@ -622,6 +622,37 @@ extend BodyCk {
 
     // `comptime if cond { ... } else { ... }`: only the branch taken is
     // checked, so the other may use what this type does not have.
+    // What a `comptime if` condition calls must be checked before it can
+    // run: every function the body calls so far, and what they call.
+    internal fun ensureCalled() {
+        var seen: Set<Int> = []
+        var work = self.callsIn(body)
+        while work.count > 0 {
+            let f = work.removeLast() ?? break
+            if seen.contains(f) or f == func {
+                continue
+            }
+            seen.add(f)
+            ck.ensure(f)
+            let b = ck.bodies[f]
+            if b != null {
+                for g in self.callsIn(b) {
+                    work.add(g)
+                }
+            }
+        }
+    }
+
+    internal fun callsIn(b: Body): List<Int> {
+        var out: List<Int> = []
+        for e in b.exprs {
+            if e.kind == E_CALL and e.a >= 0 {
+                out.add(e.a)
+            }
+        }
+        return out
+    }
+
     internal fun comptimeIf(node: Int, expect: Expect): Int {
         let start = tree.starts[node]
         let end = tree.ends[node]
@@ -650,6 +681,10 @@ extend BodyCk {
         let taken = self.constBool(cond)
         if taken < 0 {
             return notPorted("a `comptime if` condition this compiler cannot compute yet")
+        }
+        let c = body.exprs[cond]
+        if not (c.kind == E_LIT and c.lit.kind == L_BOOL) {
+            self.ensureCalled()
         }
         let chosen = if taken == 1 then thenNode else elseNode
         if chosen < 0 {
@@ -841,7 +876,7 @@ extend BodyCk {
         while j < ck.errors.count {
             let d = ck.errors[j]
             var dup = false
-            var k = 0
+            var k = ck.bodyStart
             while k < before {
                 let o = ck.errors[k]
                 if o.file == d.file and o.start == d.start and o.message == d.message {
@@ -864,7 +899,11 @@ extend BodyCk {
             ck.errors.removeLast()
         }
         for d in kept {
-            ck.errors.add(d)
+            if ck.cx.inGenerated {
+                ck.held.add(d)
+            } else {
+                ck.errors.add(d)
+            }
         }
         return self.reportFailed(id, fname, targs, start)
     }
