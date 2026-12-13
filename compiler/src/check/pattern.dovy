@@ -546,6 +546,51 @@ extend BodyCk {
     }
 
     // `x as T` and `x as? T` (typetest.rs).
+    // `x is Pattern` and `x is not Pattern`: a test, which binds nothing.
+    internal fun isExpr(node: Int): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let negated = tree.token(node, Kind.NOT_KW) >= 0
+        let parts = tree.nodes(node)
+        if parts.count == 0 {
+            return errorExpr(start, end)
+        }
+        let value = expr(parts[0], INFER)
+        let t = ty(value)
+        if parts.count < 2 {
+            return errorExpr(start, end)
+        }
+        let pnode = parts[1]
+        let binds = Binds()
+        let pat = self.pattern(pnode, t, binds)
+        if binds.names.count > 0 {
+            error(tree.starts[pnode], "`is` cannot bind `${binds.names[0]}`: it would exist only where the test is true")
+            return errorExpr(start, end)
+        }
+        let p = body.pats[pat]
+        if p.kind == P_TYPE and p.a < 0 {
+            let e = alloc(E_TYPE_TEST, BOOL, start, end)
+            e.a = value
+            e.target = p.target
+            e.flag = negated
+            return body.exprs.count - 1
+        }
+        if p.kind == P_WILD and t.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let test = alloc(E_MATCHES, BOOL, start, end)
+        test.a = value
+        test.b = pat
+        let testId = body.exprs.count - 1
+        if not negated {
+            return testId
+        }
+        let n = alloc(E_UNARY, BOOL, start, end)
+        n.a = testId
+        n.b = U_NOT
+        return body.exprs.count - 1
+    }
+
     internal fun castExpr(node: Int): Int {
         let start = tree.starts[node]
         let end = tree.ends[node]

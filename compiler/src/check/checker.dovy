@@ -1912,6 +1912,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.CAST_EXPR {
             return self.castExpr(node)
         }
+        if k == Kind.IS_EXPR {
+            return self.isExpr(node)
+        }
         if k == Kind.INDEX_EXPR {
             let ut = updateText
             if ut != null and squeezed(tree.textOf(node)) == ut {
@@ -4438,7 +4441,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if name == "waitUntil" {
             return self.waitUntil(exprs, start, end)
         }
-        if name == "embed" or name == "embedBytes" or name == "wire" or name == "wireClosing" or name == "compileError" or (name.startsWith("__") and name != "__address") {
+        if name == "embed" or name == "embedBytes" or name == "wire" or name == "wireClosing" or name == "compileError" or (name.startsWith("__") and name != "__address" and name != "__compare") {
             return notPorted("the built-in `$name`")
         }
         error(nameAt, "cannot find `$name`")
