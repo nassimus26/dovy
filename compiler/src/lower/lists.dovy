@@ -594,12 +594,6 @@ extend FnLower {
             unported("a `for` over what is not a list")
             return
         }
-        if elem == INT and body.exprs[list].kind == E_LOCAL and not isParam(body.exprs[list].a) {
-            // The range of the elements of a list of integers the
-            // function makes is stated (lower/range.rs).
-            unported("a `for` over a list of integers made here")
-            return
-        }
         // A list parameter the function never reassigns needs no
         // reference of the loop's own: the caller's keeps the block, and
         // a change inside the loop copies it rather than changing it.
@@ -628,6 +622,7 @@ extend FnLower {
         termTo(Terminator.Branch(go, bodyB, exit), bodyB)
         let place = elemPlace(Operand.Copy(snap), Operand.Copy(i), elem)
         if place != null and locals[v] >= 0 {
+            self.stateElemRange(list, place)
             let local = locals[v]
             store(localPlace(local, func.locals[local]), at(place))
             lent.add(v)
