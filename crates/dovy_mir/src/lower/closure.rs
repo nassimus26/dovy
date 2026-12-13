@@ -317,6 +317,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             list_counts: std::collections::HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
+            skip_last: None,
             wrap: false,
             counters: HashSet::new(),
             quiet: false,
