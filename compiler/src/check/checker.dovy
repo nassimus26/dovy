@@ -731,6 +731,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // The next lambda is the block of `seq { ... }`: its `it` is the
     // emitter that `yield` sends to.
     internal var seqBlock = false
+    // The element indices down to the target of a destructuring assignment.
+    internal var pathIndex: List<Int> = []
     internal var metaTypes: List<MetaType> = []
     // The `lazy` parameters of the function: a read runs `Lazy.get`.
     internal var lazyLocals: List<Int> = []
@@ -1571,8 +1573,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return exprStmt(e)
         }
         if tree.kinds[lhs] == Kind.TUPLE_EXPR {
-            notPorted("an assignment that takes a value apart")
-            return null
+            if tree.kinds[op] != Kind.EQ {
+                error(tree.starts[op], "`${tree.textOf(op)}` does not take values apart; use `=`")
+                return null
+            }
+            if rhs < 0 {
+                return null
+            }
+            return self.tupleAssign(lhs, rhs)
         }
         if tree.kinds[lhs] == Kind.INDEX_EXPR {
             // `a[i] = v` is `a.set(i, v)`.
@@ -4607,7 +4615,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             c.a = f
             return body.exprs.count - 1
         }
-        if name == "embed" or name == "embedBytes" or name == "compileError" or (name.startsWith("__") and name != "__address" and name != "__compare") {
+        if name == "embed" or name == "embedBytes" or name == "compileError" {
             return notPorted("the built-in `$name`")
         }
         error(nameAt, "cannot find `$name`")
