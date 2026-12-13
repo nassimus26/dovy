@@ -278,6 +278,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var uses: Map<Int, Int> = [:]
     pub var listCounts: Map<Int, Operand> = [:]
     pub var wrap: Bool = false
+    // Set by `smallLoop` when it could not tell.
+    pub var smallUnsure: Bool = false
     pub var counters: Map<Int, Bool> = [:]
     pub var quiet: Bool = false
     // The trait type the result is boxed as, in a version made for a
@@ -1448,6 +1450,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if count != null {
             return Val.Op(count)
         }
+        if wrap {
+            let inl = self.smallCall(e)
+            if inl != null {
+                return Val.Op(inl)
+            }
+        }
         if self.setInPlace(e) {
             return Val.None
         }
@@ -1962,26 +1970,39 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     fun whileLoop(x: Expr): Val {
-        // Some counting loops are written another way by the compiler
-        // written in Rust (lower/small.rs, lower/affine.rs): left to it
-        // until ported.
+        let plan = self.smallLoop(x.a, x.b)
+        if plan != null {
+            self.smallWhile(plan, x.a, x.b)
+            return Val.None
+        }
+        if smallUnsure {
+            return unported("a counting `while`")
+        }
+        // A loop whose indices a test before it may prove in range is
+        // written another way by the compiler written in Rust
+        // (lower/affine.rs): left to it until ported.
         if self.countingWhile(x.a, x.b) {
             return unported("a counting `while`")
         }
-        let restore = self.beginInPlace([x.a, x.b], [])
+        plainWhile(x.a, x.b)
+        return Val.None
+    }
+
+    // `while cond { body }` as written.
+    internal fun plainWhile(cond: Int, loopBody0: Int) {
+        let restore = self.beginInPlace([cond, loopBody0], [])
         let head = newBlock()
         let bodyB = newBlock()
         let exit = newBlock()
         termTo(Terminator.Goto(head), head)
         openTemps()
-        let cv = expr(x.a)
+        let cv = expr(cond)
         let c = op(cv, MTy.I8)
         closeTemps()
         termTo(Terminator.Branch(c, bodyB, exit), bodyB)
-        loopBody(head, exit, x.b)
+        loopBody(head, exit, loopBody0)
         termTo(Terminator.Goto(head), exit)
         self.endInPlace(restore)
-        return Val.None
     }
 
     fun block(e: Int, x: Expr, t: Type): Val {
