@@ -1,0 +1,12 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `map[key] += v` has nothing to add to when the key is absent: the
+// program says what an absent key counts as (7.13).
+
+fun main() {
+    var counts = Map<String, Int>()
+    counts["a"] += 1
+    counts["a"] = (counts["a"] ?? 0) + 1
+    print(counts)
+}

@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A map filled and emptied without end, as a queue of pending work is,
+// stays the size of what it holds and keeps its order (28.3).
+
+fun main() {
+    var m = Map<Int, Int>()
+    var next = 0
+    for i in 0..<100 {
+        m[next] = i
+        next += 1
+    }
+    for i in 0..<300000 {
+        m.remove(next - 100)
+        m[next] = i
+        next += 1
+    }
+    print(m.count)
+    var first = -1
+    for (k, v) in m {
+        first = k
+        break
+    }
+    print(first == next - 100)
+}

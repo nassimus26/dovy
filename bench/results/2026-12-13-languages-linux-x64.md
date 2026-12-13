@@ -46,6 +46,12 @@ Toolchains (the versions installed on the machine of the run):
 
 A figure above 1.00x means that language took longer than Dovy.
 
+Like for like. `regex`: C uses the POSIX expressions of its library, a backtracking matcher, against Dovy's automaton; Rust's standard library has none. `sort`: Dovy's standard sort is a radix sort for `Int` keys; C's reference is a merge sort written in the program, the others use their library's sort. `channels`: Dovy and Go pass messages between fibers; C uses threads with a mutex and condition variables, Rust its standard channel between threads. These compare libraries more than compilers, so here is the mean without them:
+
+| | Dovy | C (clang 18.1.3) | Rust (rustc 1.97.0) | Go (go 1.24.7) | Java (OpenJDK 21.0.13.1) | C# (.NET 10.0.116) | JavaScript (Node.js 22.23.5) | PHP (PHP 8.3.6) | Python (CPython 3.13.18) |
+|---|---|---|---|---|---|---|---|---|---|
+| **Geometric mean without regex, sort, channels** | **1.00x** | **0.99x** | **1.14x** | **1.58x** | **2.43x** | **1.99x** | **3.24x** | **12.94x** | **30.25x** |
+
 Programs measured against C only:
 
 | Benchmark | Dovy | C (clang 18.1.3) | C with overflow checks |

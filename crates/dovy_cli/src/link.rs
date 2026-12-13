@@ -48,6 +48,7 @@ pub fn link(
     } else {
         linker_command(object, runtime, output, triple)?
     };
+    cmd.args(others(object));
     cmd.args(extra);
     if !crate::targets::cross() {
         add_libs(&mut cmd, libs);
@@ -95,9 +96,40 @@ fn missing_linker(triple: &str, why: &str) -> String {
     format!("no linker found ({why}); {install}, or set DOVY_LINKER")
 }
 
+/// Where a Windows build in parts lists its other objects. COFF has no
+/// relocatable link (`link.exe` and `lld-link` have none, and a MinGW
+/// `ld -r` leaves a reference to its own runtime in the result), so the
+/// first part stands for the program and the linker is given the rest by
+/// name.
+fn parts_file(object: &Path) -> std::path::PathBuf {
+    object.with_extension("parts")
+}
+
+/// The other objects of `object`, when it was built in parts for Windows.
+pub fn others(object: &Path) -> Vec<std::path::PathBuf> {
+    match std::fs::read_to_string(parts_file(object)) {
+        Ok(text) => text.lines().filter(|l| !l.is_empty()).map(std::path::PathBuf::from).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// `object` is the whole program: a list of parts left by an earlier
+/// build is removed.
+pub fn whole(object: &Path) {
+    let _ = std::fs::remove_file(parts_file(object));
+}
+
 /// Combine object files into one relocatable object (`cc -r`), for the
-/// two halves of a mixed build.
+/// two halves of a mixed build and the parts of a release build.
 pub fn combine(objects: &[&Path], output: &Path) -> Result<(), String> {
+    // `DOVY_LINK_PARTS` asks for the list on any system, which is how the
+    // tests of the other systems cover it.
+    if crate::targets::current().contains("windows") || std::env::var_os("DOVY_LINK_PARTS").is_some() {
+        std::fs::copy(objects[0], output).map_err(|e| format!("cannot write {}: {e}", output.display()))?;
+        let list: String = objects[1..].iter().map(|o| format!("{}\n", o.display())).collect();
+        return std::fs::write(parts_file(output), list)
+            .map_err(|e| format!("cannot write {}: {e}", parts_file(output).display()));
+    }
     let mut cmd = if crate::targets::cross() {
         // `lld` itself: it reads objects of every architecture.
         let lld = crate::toolchain::tool("ld.lld").ok_or("combining the objects of a mixed build needs `ld.lld`")?;

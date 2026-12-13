@@ -28,6 +28,68 @@ use crate::sys;
 /// The bytes of a fiber's stack, guard page included.
 const STACK_SIZE: usize = 256 * 1024;
 
+/// At most this many stacks of finished fibers are kept for the next
+/// ones (64 MB of addresses; of memory, the pages their fibers touched).
+const KEPT_STACKS: usize = 256;
+
+/// The stacks kept: the newest, which holds the address of the one
+/// before it in its last word, and how many there are. `KEPT_LOCK`
+/// guards both, for the few instructions of a push or a pop.
+static KEPT_LOCK: AtomicBool = AtomicBool::new(false);
+static mut KEPT_TOP: *mut u8 = null_mut();
+static mut KEPT_COUNT: usize = 0;
+
+fn kept_lock() {
+    while KEPT_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        core::hint::spin_loop();
+    }
+}
+
+/// A stack of `STACK_SIZE` bytes for a new fiber, null when there is no
+/// memory for one: the last one a finished fiber gave back, or a new
+/// mapping. Making a mapping with its guard page and unmapping it are
+/// three system calls and a page fault at the first call; a service that
+/// starts a fiber for each request reuses the same few stacks instead.
+fn stack_take() -> *mut u8 {
+    kept_lock();
+    // SAFETY: `KEPT_LOCK` is held; a kept stack is a whole mapping that
+    // nothing else uses, with the next one's address in its last word.
+    let kept = unsafe {
+        let top = KEPT_TOP;
+        if !top.is_null() {
+            KEPT_TOP = top.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast::<*mut u8>().read();
+            KEPT_COUNT -= 1;
+        }
+        top
+    };
+    KEPT_LOCK.store(false, Ordering::Release);
+    if kept.is_null() { sys::stack_alloc(STACK_SIZE) } else { kept }
+}
+
+/// Give back the stack of a fiber that has finished.
+///
+/// # Safety
+/// `stack` must come from `stack_take`, and nothing may run on it or
+/// point into it any more.
+unsafe fn stack_give(stack: *mut u8) {
+    kept_lock();
+    // SAFETY: `KEPT_LOCK` is held, and the stack is the caller's alone.
+    let keep = unsafe {
+        let keep = KEPT_COUNT < KEPT_STACKS;
+        if keep {
+            stack.add(STACK_SIZE - core::mem::size_of::<*mut u8>()).cast::<*mut u8>().write(KEPT_TOP);
+            KEPT_TOP = stack;
+            KEPT_COUNT += 1;
+        }
+        keep
+    };
+    KEPT_LOCK.store(false, Ordering::Release);
+    if !keep {
+        // SAFETY: guaranteed by the caller.
+        unsafe { sys::stack_free(stack, STACK_SIZE) };
+    }
+}
+
 pub struct Fiber {
     /// The stack pointer saved when the fiber last stopped.
     sp: *mut u8,
@@ -428,9 +490,9 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         c
     };
     let mut visit = Visit { entry, arg, done: false, cond };
-    let stack = sys::stack_alloc(STACK_SIZE);
+    let stack = stack_take();
     if stack.is_null() {
-        crate::fail_plain(b"out of memory for a fiber's stack");
+        crate::fail_plain(b"no memory for another fiber's stack (each takes a mapping of its own, and the system limits how many a process has)");
     }
     let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
     lock();
@@ -456,7 +518,7 @@ pub fn run_foreign(entry: extern "C" fn(*mut u8), arg: *mut u8) {
         // Blocks that may be in cycles stay with the fiber's state, which
         // ends here: cycles made by one call from C are not collected.
         unlist_fiber(f);
-        sys::stack_free((*f).stack, STACK_SIZE);
+        stack_give((*f).stack);
         core::ptr::drop_in_place(&raw mut (*f).dying);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
         crate::raw_free(f.cast());
@@ -661,7 +723,14 @@ pub extern "C" fn dovy_rt_sim_enter(seed: i64, shuffle: i64) -> u8 {
         if rng == 0 {
             rng = 1;
         }
-        (*d).sim.write(Sim { now: 0, wall_base: sys::wall_now(), rng, shuffle: shuffle != 0, fibers: 0, free_next: null_mut() });
+        (*d).sim.write(Sim {
+            now: 0,
+            wall_base: sys::wall_now(),
+            rng,
+            shuffle: shuffle != 0,
+            fibers: 0,
+            free_next: null_mut(),
+        });
         (*me).home = w;
         (*me).moving = d;
     }
@@ -1360,7 +1429,7 @@ fn idler(w: *mut Worker) -> *mut Fiber {
         if (*w).idler.is_null() {
             let stack = sys::stack_alloc(IDLE_STACK);
             if stack.is_null() {
-                crate::fail_plain(b"out of memory for a fiber's stack");
+                crate::fail_plain(b"no memory for another fiber's stack (each takes a mapping of its own, and the system limits how many a process has)");
             }
             let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
             f.write(Fiber { stack, entry: idle_main, worker: w, ..thread_fiber() });
@@ -1520,9 +1589,9 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8) -> *mut Fiber {
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
-    let stack = sys::stack_alloc(STACK_SIZE);
+    let stack = stack_take();
     if stack.is_null() {
-        crate::fail_plain(b"out of memory for a fiber's stack");
+        crate::fail_plain(b"no memory for another fiber's stack (each takes a mapping of its own, and the system limits how many a process has)");
     }
     let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
     lock();
@@ -1602,7 +1671,7 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
     // `wait` took over its candidates.
     unsafe {
         unlist_fiber(f);
-        sys::stack_free((*f).stack, STACK_SIZE);
+        stack_give((*f).stack);
         core::ptr::drop_in_place(&raw mut (*f).dying);
         core::ptr::drop_in_place(&raw mut (*f).cycles);
         crate::raw_free(f.cast());

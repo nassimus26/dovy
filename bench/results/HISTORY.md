@@ -198,9 +198,15 @@ Gates: general 0.80x, apps 0.99x, numeric 0.99x (fft 0.95x, montecarlo 1.00x), S
 
 An independent review of the benchmarks found that three programs carried C's mean: `sort` (the C reference called `qsort`, which calls a function through a pointer for every comparison), `channels` (threads with a mutex and a condition variable against fibers) and `regex` (POSIX expressions, a backtracking matcher). The C `sort` reference now sorts with stable merge sorts written for each record type, what a C programmer who cared for the time would write, and prints the same results. C went from 4.16x of Dovy's time to 2.60x. Dovy stays ahead because its standard sort is a radix sort when the key is an `Int`; that is a library's choice, not the compiler's. `channels` and `regex` keep their references, which are what C's own libraries offer, and `bench/README.md` now says what each of the three measures.
 
-Means against Dovy: C 1.16x (was 1.18x), Rust 1.23x; over the kernels C 1.19x; over the three whole programs C 1.00x. Without `sort`, `channels` and `regex`, C's mean over the other programs is 1.01x.
+Means against Dovy: C 1.16x (was 1.18x), Rust 1.23x; over the kernels C 1.19x; over the three whole programs C 1.00x. The report now gives a second mean, without `sort`, `channels` and `regex` (marked `library` in the manifest, with what each compares): C 0.99x, Rust 1.14x, Go 1.58x, C# 1.99x, Java 2.43x.
 
 Also since the last entry, in the compiler (no published figure changes: every published program starts no fiber or polls nowhere hot):
 
 - A counted loop polls for preemption once every 1,024 turns in a program that starts fibers (11, 27.4). A saxpy loop beside one `async` ran at 2.2 times its time alone and was not vectorized; it now runs at the same time.
 - A `while` loop that counts (`while j < n { ...; j += 1 }`) has its indices proven in range like a `for` loop over a range (27.4). A matrix product written with `while` took 119 ms against 37 ms with `for`; both take 40 ms.
+
+## 2026-12-13, the kernel written the other ways (suite `forms`)
+
+The same review measured the matrix product written as `while` loops, with an index helper and behind a value type at 2.5 to 5.4 times the plain loop, and a loop beside one `async` at 2.2 times. All four are fixed in the compiler (27.4: counted `while` loops, indices through helpers and value fields, preemption checks once every 1,024 turns), and each form is now a gate of its own in `bench/forms`, against the C reference of `matmul`, so that it cannot come back unseen. `dovy bench-gate --filter matmul`, size 800, on the shared cloud machine: plain 1.00x, `while` 0.98x, helper 0.95x, `Matrix` value 0.96x, with a fiber started 1.04x; suite mean 0.98x against a target of 1.10x.
+
+Also: a `for` in a function generic over `Iterable`, made for a list, is the list's own loop (summing a million `Int` 200 times: 306 ms to 94 ms, the time of the function written for `List<Int>`).

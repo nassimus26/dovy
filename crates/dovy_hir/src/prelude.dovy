@@ -95,7 +95,7 @@ pub trait Closeable {
 /// elements until one of them changes, so passing or storing a list costs
 /// nothing. The members whose body is `intrinsic()` are built into the
 /// compiler; the others are written here.
-pub value List<T>() : MutableIndexed<T>, Buildable<T> {
+pub value List<T>() : Growable<T>, Buildable<T> {
     /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
 
@@ -247,7 +247,7 @@ pub value List<T>() : MutableIndexed<T>, Buildable<T> {
     pub fun lanes<N: Int>(like: Simd<T, N>): Lanes<T, N> = Lanes(self)
 
     /// Inserts `element` at `index`, moving the later elements up: O(n).
-    pub mut fun insert(index: Int, element: T) {
+    pub override mut fun insert(index: Int, element: T) {
         require(index >= 0 and index <= count, "index $index is out of range for a list of $count")
         add(element)
         var i = count - 1
@@ -259,7 +259,7 @@ pub value List<T>() : MutableIndexed<T>, Buildable<T> {
     }
 
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
-    pub mut fun removeAt(index: Int): T {
+    pub override mut fun removeAt(index: Int): T {
         let removed = get(index)
         var i = index
         while i < count - 1 {
@@ -555,6 +555,35 @@ pub value List<T>() : MutableIndexed<T>, Buildable<T> {
             set(i, sorted[i])
             i += 1
         }
+    }
+
+    /// In a list sorted by its elements' `Ord`: the first index whose
+    /// element does not come before `element`, which is `count` when all
+    /// do. It is where `element` is, when the list has it, and where
+    /// `insert` keeps the list sorted. O(log n).
+    pub fun lowerBound(element: T): Int {
+        var lo = 0
+        var hi = count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if __compare(get(mid), element) < 0 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// In a list sorted by its elements' `Ord`: the index of the first
+    /// element equal to `element`, or `null` when there is none.
+    /// O(log n); on a list that is not sorted the answer means nothing.
+    pub fun binarySearch(element: T): Int? {
+        let at = lowerBound(element)
+        if at < count and __compare(get(at), element) == 0 {
+            return at
+        }
+        return null
     }
 
     /// A sorted copy, by `compare`, stable.
@@ -1289,7 +1318,8 @@ pub value ListIterator<T>(items: List<T>, at: Int) : Iterator<T> {
 //
 //   Iterable
 //   └─ Collection ─────────────── MutableCollection
-//      ├─ Indexed ──────────────── MutableIndexed      (lists)
+//      ├─ Indexed ──────────────── MutableIndexed      (lists, arrays)
+//      │                           └─ Growable       (lists)
 //      ├─ Distinct ─────────────── MutableDistinct     (sets)
 //      │  └─ SortedDistinct ────── MutableSortedDistinct
 //      ├─ Keyed ────────────────── MutableKeyed        (maps)
@@ -1344,16 +1374,46 @@ pub trait Indexed<T> : Collection<T> {
     get last: T?
 }
 
-/// An indexed collection that grows at its end and changes in place.
-pub trait MutableIndexed<T> : Indexed<T>, MutableCollection<T> {
+/// An indexed collection whose elements are assigned in place: lists,
+/// and arrays, whose size is fixed.
+pub trait MutableIndexed<T> : Indexed<T> {
     /// `xs[index] = element`. Fails when `index` is out of range.
     mut fun set(index: Int, element: T)
+}
 
+/// An indexed collection that also grows and shrinks at its end.
+pub trait Growable<T> : MutableIndexed<T>, MutableCollection<T> {
     /// Appends at the end, in amortized O(1).
     mut fun add(element: T)
 
     /// Removes and returns the last element, or `null` when empty.
     mut fun removeLast(): T?
+
+    /// Inserts `element` at `index`, from 0 to `count`, moving the later
+    /// elements up: O(n) unless the collection says less.
+    mut fun insert(index: Int, element: T) {
+        require(index >= 0 and index <= count, "index $index is out of range for an insertion among $count elements")
+        add(element)
+        var i = count - 1
+        while i > index {
+            set(i, get(i - 1))
+            i -= 1
+        }
+        set(index, element)
+    }
+
+    /// Removes and returns the element at `index`, moving the later
+    /// elements down: O(n) unless the collection says less.
+    mut fun removeAt(index: Int): T {
+        let removed = get(index)
+        var i = index
+        while i < count - 1 {
+            set(i, get(i + 1))
+            i += 1
+        }
+        _ = removeLast()
+        return removed
+    }
 }
 
 /// Elements without duplicates, by `==`: a set.
@@ -1525,10 +1585,19 @@ pub trait Buildable<T> {
 // `Array<f64, 16>` is 128 bytes wherever it is, in a local, a field or a
 // list, with no heap block of its own. It is a value, copied whole, and
 // made from a list literal of its length or with `Array.filled(x)`.
-pub(read) value Array<T, N: Int>() {
+pub(read) value Array<T, N: Int>() : MutableIndexed<T> {
     pub get count: Int = N
 
     pub get isEmpty: Bool = N == 0
+
+    /// The element at index 0, or `null` when `N` is 0.
+    pub get first: T? = if N == 0 { null } else { get(0) }
+
+    /// The element at index `N - 1`, or `null` when `N` is 0.
+    pub get last: T? = if N == 0 { null } else { get(N - 1) }
+
+    /// A cursor over the elements as they are now.
+    pub fun iterator(): ListIterator<T> = toList().iterator()
 
     /// Every element `element`.
     pub static fun filled(element: T): Array<T, N> = intrinsic()

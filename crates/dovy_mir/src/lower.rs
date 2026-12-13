@@ -2218,6 +2218,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 r
             }
             ExprKind::Logic(op, a, b) => self.logic(*op, *a, *b),
+            ExprKind::Block { .. } if let Some((var, list, body)) = self.list_iteration(e) => {
+                self.for_each(var, list, body);
+                Val::None
+            }
             ExprKind::Block { stmts, tail } => {
                 self.open_scope();
                 let stmts = if self.skip_last == Some(e) { &stmts[..stmts.len() - 1] } else { &stmts[..] };

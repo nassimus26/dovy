@@ -1332,6 +1332,7 @@ fn emit_object(
     let target = targets::current();
     let windows = target.contains("windows");
     let obj_path = unit.out_dir.join(format!("{}.{}", unit.name, if targets::msvc(target) { "obj" } else { "o" }));
+    link::whole(&obj_path);
     let mut options = dovy_codegen::Options::new(&unit.name);
     options.target = targets::cross().then(targets::current_parsed);
     // Dev builds keep each function's machine code between builds

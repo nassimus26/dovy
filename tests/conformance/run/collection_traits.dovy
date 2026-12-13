@@ -27,8 +27,8 @@ fun describe(c: any Collection<Int>): String = "${c.count} empty=${c.isEmpty}"
 // Indexed, read-only: works on any list-like collection.
 fun ends<L: Indexed<Int>>(xs: L): String = "${xs[0]}..${xs[xs.count - 1]} first=${xs.first} last=${xs.last}"
 
-// MutableIndexed: changes the caller's collection through `inout`.
-fun doubleAll<L: MutableIndexed<Int>>(xs: inout L) {
+// Growable: changes and grows the caller's collection through `inout`.
+fun doubleAll<L: Growable<Int>>(xs: inout L) {
     for i in 0..<xs.count {
         xs[i] = xs[i] * 2
     }
@@ -109,7 +109,7 @@ fun main() {
     print(ends(SmallList<Int, 4>.of([9, 10])))
     print(ends(CopyOnWriteList.of([11, 12])))
 
-    // MutableIndexed: values change only the variable passed.
+    // Growable: values change only the variable passed.
     var list = [1, 2]
     let before = list
     doubleAll(&list)

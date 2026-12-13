@@ -1,0 +1,8 @@
+error: `+=` on a map's entry: `map[key]` is `null` when the map has no such key
+ --> map_compound.dovy:9:5
+  |
+9 |     counts["a"] += 1
+  |     ^^^^^^^^^^^^^^^^
+  |
+help: say what an absent key counts as: `map[key] = (map[key] ?? 0) + 1`, which finds the entry once
+error: could not compile `map_compound`: 1 error

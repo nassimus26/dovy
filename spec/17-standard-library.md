@@ -94,7 +94,7 @@ Common operations, available on every `Iterable`:
 |---|---|
 | Transform | `map`, `flatMap`, `filter`, `filterNot`, `mapNotNull`, `zip`, `indexed`, `chunked`, `windowed` |
 | Reduce | `fold`, `reduce`, `sum`, `sumOf`, `countWhere`, `min`, `max`, `minBy`, `maxBy`, `average`, `join` |
-| Search | `first`, `last`, `find`, `any`, `all`, `none`, `contains`, `indexOf` |
+| Search | `first`, `last`, `find`, `any`, `all`, `none`, `contains`, `indexOf`; on a sorted list, by halving: `binarySearch` (the index of the first equal element, or `null`) and `lowerBound` (the first index whose element does not come before the one given, where `insert` keeps the list sorted) |
 | Order | `sorted`, `sortedBy`, `sortedDescending`, `reversed`, `shuffled` |
 | Slice | `take`, `drop`, `takeWhile`, `dropWhile`, `distinct`, `distinctBy` |
 | Group | `groupBy`, `partition`, `associate`, `associateBy`, `countBy` |
