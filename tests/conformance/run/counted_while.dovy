@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `while j < n { ..; j += 1 }` whose indices run with `j` has them
+// proven in range before the loop, as a `for` over a range has (chapter
+// 27.4). What the loop leaves in `j`, a `break`, a loop that does not
+// run and an index out of range are as the loop is written.
+
+fun multiply(a: List<f64>, b: List<f64>, n: Int): List<f64> {
+    var c = List<f64>()
+    for _ in 0..<n * n {
+        c.add(0.0)
+    }
+    var i = 0
+    while i < n {
+        var k = 0
+        while k < n {
+            let x = a[i * n + k]
+            var j = 0
+            while j < n {
+                c[i * n + j] += x * b[k * n + j]
+                j += 1
+            }
+            k += 1
+        }
+        i += 1
+    }
+    return c
+}
+
+fun shifted(xs: List<Int>, from: Int, until: Int): Int {
+    var sum = 0
+    var j = from
+    while j < until {
+        sum += xs[j + 1] - xs[j - 1]
+        j += 1
+    }
+    return sum * 1000 + j
+}
+
+fun firstNegative(xs: List<Int>): Int {
+    var j = 0
+    while j < 6 {
+        if xs[j] < 0 {
+            break
+        }
+        j += 1
+    }
+    return j
+}
+
+fun fill(xs: inout List<Int>, n: Int): Int {
+    var j = 2
+    while j < n {
+        xs[j] = xs[j] + j
+        j += 1
+    }
+    return j
+}
+
+fun main() {
+    let a = [1.0, 2.0, 3.0, 4.0]
+    let b = [0.5, 1.0, 1.5, 2.0]
+    print(multiply(a, b, 2))
+
+    let xs = [5, 7, 11, 13, 17, 19, 23]
+    print(shifted(xs, 1, 6))
+    // The loop does not run: `j` keeps its value.
+    print(shifted(xs, 4, 2))
+    // Out of range at the last turn: the turns before it have run.
+    print(catchFailure({ shifted(xs, 1, 7) }) is Err)
+    print(catchFailure({ shifted(xs, 0, 3) }) is Err)
+
+    print(firstNegative([3, 2, -1, 4, 5, 6]))
+    print(firstNegative([3, 2, 1, 4, 5, 6]))
+    print(catchFailure({ firstNegative([3, 2, 1]) }) is Err)
+
+    var ys = [0, 0, 0, 0, 0]
+    print(fill(&ys, 5))
+    print(ys)
+    print(fill(&ys, 1))
+    let r = catchFailure({
+        var zs = [1, 1, 1]
+        fill(&zs, 4)
+    })
+    print(r is Err)
+
+    // With a fiber in the program, the loops still take their turns.
+    let t = async { multiply(a, b, 2)[3] }
+    print(await t)
+}

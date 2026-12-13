@@ -1387,6 +1387,10 @@ struct FnLower<'l, 'a> {
     /// Element accesses of the loop being written whose indices a test
     /// before the loop proved in range (see `affine`).
     proven: Vec<affine::Proven>,
+    /// The body of a counted `while` being lowered as a loop over a range
+    /// (`affine::counted_while`): its last statement, the step, is left
+    /// to the loop.
+    skip_last: Option<ExprId>,
     /// Set while the copy of a loop whose integers were shown to stay
     /// small is written: its `Int` operations are not checked.
     wrap: bool,
@@ -1544,6 +1548,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             list_counts: HashMap::new(),
             in_place: Vec::new(),
             proven: Vec::new(),
+            skip_last: None,
             wrap: false,
             counters: HashSet::new(),
             quiet: false,
@@ -2215,6 +2220,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::Logic(op, a, b) => self.logic(*op, *a, *b),
             ExprKind::Block { stmts, tail } => {
                 self.open_scope();
+                let stmts = if self.skip_last == Some(e) { &stmts[..stmts.len() - 1] } else { &stmts[..] };
                 for s in stmts {
                     self.stmt(s);
                 }
@@ -2233,6 +2239,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
             ExprKind::While { cond, body } => {
                 if let Some(plan) = self.small_loop(*cond, *body) {
                     self.small_while(&plan, *cond, *body);
+                } else if let Some((j, end, plan)) = self.counted_while(*cond, *body) {
+                    self.counted_loop(j, end, &plan, *cond, *body);
                 } else {
                     self.plain_while(*cond, *body);
                 }
@@ -3910,7 +3918,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let last = self.temp(mty);
         self.assign(last, Rvalue::Use(e));
         let site = self.site(start);
-        let plan = if inclusive { Vec::new() } else { self.affine_plan(var, start, end, body) };
+        let plan = if inclusive { Vec::new() } else { self.affine_plan(var, Some(start), end, body, false) };
         if plan.is_empty() {
             self.range_loop(i, last, num, site, inclusive, body);
         } else {
@@ -3926,6 +3934,32 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.range_loop(i, last, num, site, inclusive, body);
             self.term_to(Terminator::Goto(done), done);
         }
+        self.end_in_place(restore);
+    }
+
+    /// `while j < end { ..; j += 1 }` whose indices `plan` proves in range
+    /// (`affine::counted_while`): the loop over `j..<end` on `j` itself,
+    /// written twice as [`Self::for_range`] writes a `for`.
+    fn counted_loop(&mut self, j: hir::LocalId, end: ExprId, plan: &[affine::Access], cond: ExprId, body: ExprId) {
+        let num = Num::Int { bits: 64, signed: true };
+        let Some(i) = self.var_place(j) else { unreachable!("checked by `counted_while`") };
+        let e = self.expr(end);
+        let restore = self.begin_in_place(&[body], &[]);
+        let e = self.op(e, MTy::I64);
+        let last = self.temp(MTy::I64);
+        self.assign(last, Rvalue::Use(e));
+        let site = self.site(cond);
+        let (ok, proven) = self.affine_begin(plan, i, last);
+        let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
+        self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
+        let outer_skip = self.skip_last.replace(body);
+        let outer = std::mem::replace(&mut self.proven, proven);
+        self.range_loop(i, last, num, site, false, body);
+        self.proven = outer;
+        self.term_to(Terminator::Goto(done), slow);
+        self.range_loop(i, last, num, site, false, body);
+        self.term_to(Terminator::Goto(done), done);
+        self.skip_last = outer_skip;
         self.end_in_place(restore);
     }
 
