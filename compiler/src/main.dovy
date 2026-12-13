@@ -21,7 +21,7 @@ import check.{evaluated, unitBodies}
 import codegen.{buildObject, objectTraceTable, emitIr, emitPart, mixedFunctions, splitFunctions, BuildOptions, DotFeatures, SplitPart}
 import lower.lowerProgram
 import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
-import syntax.{parse, Tree}
+import syntax.{parse, parseSnippet, Tree}
 
 // The prelude every program sees, as the compiler written in Rust puts
 // it together from its three files.
@@ -164,7 +164,8 @@ fun main(args: List<String>): Int {
     }
     if args.count == 4 and args[0] == "mir-lower" {
         // The MIR of FILE as lowering makes it, the program being NAME.
-        let file = parse(fs.readText(args[2]).ok() ?? "")
+        // A file outside any project may be a script (chapter 18.7).
+        let file = parseSnippet(fs.readText(args[2]).ok() ?? "")
         show(lowerProgram([file, parse(preludeText(args[1]))], args[2], args[3]))
         return 0
     }

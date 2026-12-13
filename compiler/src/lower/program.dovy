@@ -10,10 +10,11 @@ import check.{Checker, Body, Expr, afterBodies}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
-import hir.{Collected, AdtKind, FuncKind, collected, MEMBER_METHOD}
+import hir.{Collected, AdtKind, FuncKind, FieldDef, collected, MEMBER_METHOD}
+import hir.Program as Hir
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
 import syntax.Tree
-import types.{Type, TypeKind, Bind, UNIT, adtType, intBits, intSigned}
+import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
 import mir.{writeMir, hexOf, localPlace, Rvalue, OBJECT_HEADER}
 
@@ -720,6 +721,54 @@ extend FnLower {
 // The program the first of `files` (the prelude being the last) lowers
 // to, as text; `display` is the file's name in messages and `name` the
 // program's.
+// After the bodies: inherited fields whose type a constructor inferred
+// take it, and so do the value types holding a superclass's fields
+// (`settle_fields` of crates/dovy_hir/src/inherit.rs).
+fun settleFields(cx: Collected) {
+    let hir = cx.program
+    var i = 0
+    while i < hir.adts.count {
+        settle(hir, i)
+        i += 1
+    }
+    i = 0
+    while i < hir.adts.count {
+        let state = cx.parentParts(i)
+        if state >= 0 {
+            hir.adts[state].fields = hir.adts[i].fields
+        }
+        i += 1
+    }
+}
+
+fun settle(hir: Hir, id: Int) {
+    let ptype = hir.adts[id].parent ?? return
+    let padt = hir.types.adtOf(ptype)
+    if padt < 0 {
+        return
+    }
+    if hir.adts[padt].parent != null {
+        settle(hir, padt)
+    }
+    let generics = hir.adts[padt].generics
+    let args = hir.types.argsOf(ptype)
+    var subst: List<Bind> = []
+    var k = 0
+    while k < generics.count and k < args.count {
+        subst.add(Bind(generics[k], args[k]))
+        k += 1
+    }
+    var j = 0
+    while j < hir.adts[id].inherited {
+        let old = hir.adts[id].fields[j]
+        if old.ty == ERROR {
+            let t = hir.types.subst(hir.adts[padt].fields[j].ty, subst)
+            hir.adts[id].fields[j] = FieldDef(old.name, t, old.mutable, old.isWeak)
+        }
+        j += 1
+    }
+}
+
 pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
     let cx = collected(files)
     let ck = Checker(cx)
@@ -734,6 +783,7 @@ pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
         }
         f += 1
     }
+    settleFields(cx)
     // Constants and `comptime` blocks are computed when nothing is wrong
     // so far, as in the compiler written in Rust.
     var computed = false

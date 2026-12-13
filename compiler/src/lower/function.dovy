@@ -58,6 +58,31 @@ fun rt(f: RuntimeFn): Callee = Callee.Runtime(runtimeSymbol(f))
 
 internal fun intOp(v: Int, ty: MTy): Operand = Operand.Const(Const.Int(v, ty))
 
+// The low 64 bits of the integer `text` writes in decimal, as an `Int`.
+internal fun lowBits(text: String): Int {
+    var hi = 0
+    var lo = 0
+    var negative = false
+    for c in text.chars() {
+        if c == '-' {
+            negative = true
+            continue
+        }
+        let d = Int(c) - 48
+        if d < 0 or d > 9 {
+            continue
+        }
+        lo = lo * 10 + d
+        hi = (hi * 10 + (lo >> 32)) & 4294967295
+        lo = lo & 4294967295
+    }
+    let bits = (hi << 32) | lo
+    if negative and bits != -9223372036854775807 - 1 {
+        return -bits
+    }
+    return bits
+}
+
 // A loop being lowered: where `continue` and `break` go, and the depths
 // of the ownership scopes they leave.
 internal value Loop(pub cont: Int, pub brk: Int, pub temps: Int, pub scopes: Int)
@@ -1195,7 +1220,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let m = l.mty(t) ?? return Val.None
         if kind == L_INT {
             if x.lit.text != "" {
-                return unported("a wide integer literal")
+                // A literal past the range of `Int`: its low 64 bits.
+                return Val.Op(intOp(lowBits(x.lit.text), m))
             }
             return Val.Op(intOp(x.lit.int, m))
         }
