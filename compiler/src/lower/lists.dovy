@@ -585,8 +585,7 @@ extend FnLower {
     // started. The loop holds a reference to the block, so a change to
     // the list inside the loop copies it.
     internal fun forEach(v: Int, list: Int, loopE: Int) {
-        if sumStep(loopE) {
-            unported("a sum over a list")
+        if self.intSumLoop(v, list, loopE) {
             return
         }
         let lt = ty(list)

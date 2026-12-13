@@ -164,8 +164,7 @@ extend FnLower {
     }
 
     internal fun forRange(v: Int, start: Int, end: Int, inclusive: Bool, loopBody0: Int) {
-        if not inclusive and self.sumStep(loopBody0) and ty(start) == INT and localTys[v] == INT {
-            unported("a sum over a range")
+        if not inclusive and self.intSumRange(v, start, end, loopBody0) {
             return
         }
         if not inclusive and mayProve(v, loopBody0) {
