@@ -1,0 +1,437 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Counting loops whose integers stay small (chapter 27.4;
+// crates/dovy_mir/src/lower/small.rs).
+//
+// In `while j < n { sum += 1.0 / f64((i + j) * (i + j + 1) / 2 + i + 1) * v[j]; j += 1 }`
+// every integer operation is checked, and a check that can fail in the
+// middle of a loop keeps the optimizer from computing several turns at
+// once. But the integers here are made of the loop's variable, of
+// variables the loop does not change and of literals, with `+`, `-`, `*`
+// and division by a literal: when the variables are all below a power of
+// two that the expressions themselves decide (2^31 here), no operation
+// of any turn can leave the range of `Int`. That is tested once, before
+// the loop, and the loop is written twice: one copy whose integer
+// operations are not checked, and the loop as written for when the test
+// does not hold, which fails where the program says.
+//
+// The loop is `while j < end { ...; j += 1 }` with `end` a variable, a
+// literal or the count of a list; its statements are `let`s and
+// assignments to floating-point variables; its expressions are the
+// integers above, `f64` arithmetic and conversions, elements of lists of
+// `f64`, and calls of functions whose whole body is such an expression
+// of their parameters, which are written in place in the unchecked copy.
+
+import check.{Body, E_LOCAL, E_LIT, E_BLOCK, E_BINARY, E_BUILTIN, E_CALL, L_INT, L_FLOAT, B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_LT, BI_CONVERT, S_LET, S_ASSIGN, S_COMPOUND}
+import check.Stmt as HStmt
+import hir.{FuncKind, SOURCE_NONE}
+import types.{INT, FLOAT}
+import mir.{BinOp, MTy, Num, Operand, Rvalue, Terminator}
+
+// What every integer of the loop must stay below, in size: 2^62.
+const SMALL_LIMIT: Int = 4611686018427387904
+
+// A loop found to keep its integers small: the variables that must be
+// at least 0 and below `2^bits` when the loop starts (its own, and those
+// it reads without changing them), and where the loop ends, which must
+// be below `2^bits` too.
+internal class Small(pub inputs: List<Int>, pub end: Int, pub bits: Int)
+
+// The expression a body comes down to: itself, or the tail of a block
+// without statements.
+fun tailOf(b: Body, e: Int): Int {
+    let x = b.exprs[e]
+    if x.kind == E_BLOCK and x.stmts.isEmpty and x.a >= 0 {
+        return tailOf(b, x.a)
+    }
+    return e
+}
+
+fun fits(b: Int): Int? = if b < SMALL_LIMIT then b else null
+
+fun sizeOf(v: Int): Int = if v < 0 then (if v <= -SMALL_LIMIT then SMALL_LIMIT else -v) else v
+
+extend FnLower {
+    // The receiver of `e` when it is `xs.count` on a list, or -1.
+    fun listCount(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.items.count != 0 {
+            return -1
+        }
+        let def = l.hir.funcs[x.a]
+        if def.owner != l.list or def.kind != FuncKind.Method or not l.listMember(def, "count") or not l.isIntrinsicFn(x.a) {
+            return -1
+        }
+        return x.b
+    }
+
+    // The plan for `while cond { body }`, when its integers stay small.
+    // `smallUnsure` is set when that cannot be told here: a function the
+    // loop calls has a body this compiler could not check.
+    internal fun smallLoop(cond: Int, loopBody0: Int): Small? {
+        smallUnsure = false
+        if wrap {
+            return null
+        }
+        let cx = body.exprs[cond]
+        if cx.kind != E_BINARY or cx.c != B_LT or body.exprs[cx.a].kind != E_LOCAL {
+            return null
+        }
+        let j = body.exprs[cx.a].a
+        if not (ty(cx.a) == INT) or not plainLocal(j) {
+            return null
+        }
+        let b = body.exprs[loopBody0]
+        if b.kind != E_BLOCK or b.a >= 0 or b.stmts.isEmpty {
+            return null
+        }
+        // `j += 1` ends each turn, and nothing else changes `j`.
+        let last = b.stmts[b.stmts.count - 1]
+        if last.kind != S_COMPOUND or last.c != B_ADD or body.exprs[last.a].kind != E_LOCAL or body.exprs[last.a].a != j {
+            return null
+        }
+        let one = body.exprs[last.b]
+        if one.kind != E_LIT or one.lit.kind != L_INT or one.lit.int != 1 or one.lit.text != "" {
+            return null
+        }
+        // The greatest power of two the loop's own expressions allow.
+        for bits in [31, 29, 20, 15, 10] {
+            var inputs: List<Int> = [j]
+            if smallBody(j, cx.b, b.stmts, bits, &inputs) {
+                // Each input is tested where it is kept.
+                for v in inputs {
+                    if varPlace(v) == null {
+                        return null
+                    }
+                }
+                return Small(inputs, cx.b, bits)
+            }
+        }
+        return null
+    }
+
+    // Whether every integer of the statements, less the last, stays
+    // below the limit when the variables are below `2^bits`; the
+    // variables read are added to `inputs`.
+    fun smallBody(j: Int, end: Int, stmts: List<HStmt>, bits: Int, inputs: inout List<Int>): Bool {
+        let top = (1 << bits) - 1
+        var env: Map<Int, Int> = [:]
+        env[j] = top
+        // Where it ends: a variable (an input), a literal, or the count of
+        // a list, which the statements below cannot change.
+        let ex = body.exprs[end]
+        if ex.kind == E_LIT and ex.lit.kind == L_INT and ex.lit.text == "" and ex.lit.int >= 0 and ex.lit.int <= top {
+        } else if ex.kind == E_LOCAL and ty(end) == INT and plainLocal(ex.a) and ex.a != j {
+            if not inputs.contains(ex.a) {
+                inputs.add(ex.a)
+            }
+        } else {
+            let r = listCount(end)
+            if r < 0 or body.exprs[r].kind != E_LOCAL or not plainLocal(body.exprs[r].a) {
+                return false
+            }
+        }
+        var worth = false
+        var i = 0
+        while i < stmts.count - 1 {
+            let s = stmts[i]
+            if s.kind == S_LET and s.b >= 0 {
+                let size = smallExpr(body, true, s.b, env, &inputs, top, 0, &worth) ?? return false
+                if not plainLocal(s.a) or body.locals[s.a].mutable {
+                    return false
+                }
+                env[s.a] = size
+            } else if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                let target = body.exprs[s.a]
+                if target.kind != E_LOCAL or not (ty(s.a) == FLOAT) or not plainLocal(target.a) {
+                    return false
+                }
+                if s.kind == S_COMPOUND and s.c != B_ADD and s.c != B_SUB and s.c != B_MUL and s.c != B_DIV {
+                    return false
+                }
+                if smallExpr(body, true, s.b, env, &inputs, top, 0, &worth) == null {
+                    return false
+                }
+            } else {
+                return false
+            }
+            i += 1
+        }
+        return worth
+    }
+
+    // The greatest size of the integer `e` (0 for a float), when every
+    // integer inside it stays below the limit. `own` says the expression
+    // is this function's; otherwise it is the body of a function called,
+    // whose only variables are its parameters, in `env`.
+    fun smallExpr(b: Body, own: Bool, e: Int, env: Map<Int, Int>, inputs: inout List<Int>, top: Int, depth: Int, worth: inout Bool): Int? {
+        let x = b.exprs[e]
+        let t = if own then ty(e) else x.ty
+        if x.kind == E_LIT and x.lit.kind == L_INT and t == INT {
+            if x.lit.text != "" {
+                return null
+            }
+            return fits(sizeOf(x.lit.int))
+        }
+        if x.kind == E_LIT and x.lit.kind == L_FLOAT and t == FLOAT {
+            return 0
+        }
+        if x.kind == E_LOCAL {
+            let known = env[x.a]
+            if known != null {
+                return known
+            }
+            if not own {
+                return null
+            }
+            if t == FLOAT {
+                return if plainLocal(x.a) then 0 else null
+            }
+            if not (t == INT) or not plainLocal(x.a) {
+                return null
+            }
+            if not inputs.contains(x.a) {
+                inputs.add(x.a)
+            }
+            return top
+        }
+        if x.kind == E_BLOCK and x.stmts.isEmpty and x.a >= 0 {
+            return smallExpr(b, own, x.a, env, &inputs, top, depth, &worth)
+        }
+        if x.kind == E_BINARY {
+            let p = smallExpr(b, own, x.a, env, &inputs, top, depth, &worth) ?? return null
+            let q = smallExpr(b, own, x.b, env, &inputs, top, depth, &worth) ?? return null
+            let ta = if own then ty(x.a) else b.exprs[x.a].ty
+            let tb = if own then ty(x.b) else b.exprs[x.b].ty
+            if ta == FLOAT and tb == FLOAT {
+                return if x.c == B_ADD or x.c == B_SUB or x.c == B_MUL or x.c == B_DIV then 0 else null
+            }
+            if not (ta == INT) or not (tb == INT) {
+                return null
+            }
+            if x.c == B_ADD or x.c == B_SUB {
+                return fits(p + q)
+            }
+            if x.c == B_MUL {
+                worth = true
+                if p != 0 and q > (SMALL_LIMIT - 1) / p {
+                    return null
+                }
+                return fits(p * q)
+            }
+            // By a literal above 0 only: nothing to fail on.
+            let d = b.exprs[x.b]
+            if (x.c == B_DIV or x.c == B_REM) and d.kind == E_LIT and d.lit.kind == L_INT and (d.lit.text != "" or d.lit.int > 0) {
+                return p
+            }
+            return null
+        }
+        if x.kind == E_BUILTIN and x.a == BI_CONVERT and x.items.count == 1 {
+            let ti = if own then ty(x.items[0]) else b.exprs[x.items[0]].ty
+            if not (t == FLOAT) or not (ti == INT) {
+                return null
+            }
+            if smallExpr(b, own, x.items[0], env, &inputs, top, depth, &worth) == null {
+                return null
+            }
+            return 0
+        }
+        if x.kind == E_CALL and x.b < 0 and depth < 3 {
+            let callee = smallFunction(x.a) ?? return null
+            if x.more.count > 0 or x.items.count != callee.params.count {
+                return null
+            }
+            var inner: Map<Int, Int> = [:]
+            var i = 0
+            while i < x.items.count {
+                let size = smallExpr(b, own, x.items[i], env, &inputs, top, depth, &worth) ?? return null
+                let at = x.places[i]
+                if at < 0 or at >= callee.params.count {
+                    return null
+                }
+                inner[callee.params[at]] = size
+                i += 1
+            }
+            worth = true
+            return smallExpr(callee, false, tailOf(callee, callee.root), inner, &inputs, top, depth + 1, &worth)
+        }
+        // An element of a list of floats, at an index that stays small.
+        if x.kind == E_CALL and own and t == FLOAT {
+            let r = listGet(e)
+            if r < 0 or body.exprs[r].kind != E_LOCAL or not plainLocal(body.exprs[r].a) {
+                return null
+            }
+            if smallExpr(b, own, x.items[0], env, &inputs, top, depth, &worth) == null {
+                return null
+            }
+            return 0
+        }
+        return null
+    }
+
+    // The body of `func` when it is a function of integers and floats
+    // with one expression for a body.
+    fun smallFunction(func: Int): Body? {
+        let def = l.hir.funcs[func]
+        if def.kind != FuncKind.Free or not def.generics.isEmpty {
+            return null
+        }
+        for p in def.params {
+            if p.isInout or p.isLazy or p.fallback >= 0 or not (p.ty == INT or p.ty == FLOAT) {
+                return null
+            }
+        }
+        if not (def.ret == INT or def.ret == FLOAT) {
+            return null
+        }
+        if l.cx.source(func).kind == SOURCE_NONE {
+            return null
+        }
+        let b = l.bodyOf(func)
+        if b == null {
+            smallUnsure = true
+            return null
+        }
+        if b.params.count != def.params.count or b.root < 0 {
+            return null
+        }
+        return b
+    }
+
+    // The test before a small loop: whether its inputs and its end are
+    // at least 0 and below the power of two it needs.
+    fun smallTest(plan: Small): Operand {
+        let st = l.noSite()
+        let unsigned = Num.Int(64, false)
+        let byte = Num.Int(8, false)
+        let bound = intOp(1 << plan.bits, MTy.I64)
+        var all = intOp(1, MTy.I8)
+        var values: List<Operand> = []
+        for v in plan.inputs {
+            let p = varPlace(v)
+            if p != null {
+                values.add(Operand.Copy(p))
+            }
+        }
+        openTemps()
+        let ev = expr(plan.end)
+        let end = compute(MTy.I64, Rvalue.Use(op(ev, MTy.I64)))
+        closeTemps()
+        values.add(end)
+        for v in values {
+            // One comparison: a negative number is a huge one, unsigned.
+            let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, unsigned, v, bound, st))
+            all = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, all, ok, st))
+        }
+        return all
+    }
+
+    // `while cond { body }` written twice behind the test of `plan`.
+    internal fun smallWhile(plan: Small, cond: Int, loopBody0: Int) {
+        let ok = smallTest(plan)
+        let fast = newBlock()
+        let slow = newBlock()
+        let join = newBlock()
+        termTo(Terminator.Branch(ok, fast, slow), fast)
+        wrap = true
+        self.plainWhile(cond, loopBody0)
+        wrap = false
+        termTo(Terminator.Goto(join), slow)
+        self.plainWhile(cond, loopBody0)
+        termTo(Terminator.Goto(join), join)
+    }
+
+    // In the unchecked copy of a small loop: the call `e` of a function
+    // of one expression, written in place with unchecked integers.
+    internal fun smallCall(e: Int): Operand? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b >= 0 {
+            return null
+        }
+        let callee = smallFunction(x.a) ?? return null
+        if x.more.count > 0 or x.items.count != callee.params.count {
+            return null
+        }
+        var env: Map<Int, Operand> = [:]
+        var i = 0
+        while i < x.items.count {
+            let a = x.items[i]
+            let m = if ty(a) == INT then MTy.I64 else MTy.F64
+            let v = expr(a)
+            // Its own copy: a later argument cannot change it.
+            let o = compute(m, Rvalue.Use(op(v, m)))
+            let at = x.places[i]
+            if at < 0 or at >= callee.params.count {
+                return null
+            }
+            env[callee.params[at]] = o
+            i += 1
+        }
+        return smallInline(callee, tailOf(callee, callee.root), env)
+    }
+
+    // The value of `e`, an expression of a function called from a small
+    // loop, with its parameters in `env`.
+    fun smallInline(b: Body, e: Int, env: Map<Int, Operand>): Operand? {
+        let st = l.noSite()
+        let x = b.exprs[e]
+        if x.kind == E_LIT and x.lit.kind == L_INT {
+            if x.lit.text != "" {
+                return null
+            }
+            return intOp(x.lit.int, MTy.I64)
+        }
+        if x.kind == E_LIT and x.lit.kind == L_FLOAT {
+            return op(self.floatLit(x.lit.text, FLOAT, MTy.F64), MTy.F64)
+        }
+        if x.kind == E_LOCAL {
+            return env[x.a]
+        }
+        if x.kind == E_BLOCK and x.stmts.isEmpty and x.a >= 0 {
+            return smallInline(b, x.a, env)
+        }
+        if x.kind == E_BINARY {
+            let p = smallInline(b, x.a, env) ?? return null
+            let q = smallInline(b, x.b, env) ?? return null
+            let int = b.exprs[x.a].ty == INT
+            let num = if int then Num.Int(64, true) else Num.Float(64)
+            let m = if int then MTy.I64 else MTy.F64
+            var mop = BinOp.Add
+            if x.c == B_ADD {
+                mop = if int then BinOp.AddWrap else BinOp.Add
+            } else if x.c == B_SUB {
+                mop = if int then BinOp.SubWrap else BinOp.Sub
+            } else if x.c == B_MUL {
+                mop = if int then BinOp.MulWrap else BinOp.Mul
+            } else if x.c == B_DIV {
+                mop = BinOp.Div
+            } else if x.c == B_REM and int {
+                mop = BinOp.Rem
+            } else {
+                return null
+            }
+            return compute(m, Rvalue.Bin(mop, num, p, q, st))
+        }
+        if x.kind == E_BUILTIN and x.a == BI_CONVERT and x.items.count == 1 {
+            let value = smallInline(b, x.items[0], env) ?? return null
+            return compute(MTy.F64, Rvalue.Cast(Num.Int(64, true), Num.Float(64), value, st))
+        }
+        if x.kind == E_CALL and x.b < 0 {
+            let callee = smallFunction(x.a) ?? return null
+            var inner: Map<Int, Operand> = [:]
+            var i = 0
+            while i < x.items.count {
+                let v = smallInline(b, x.items[i], env) ?? return null
+                let at = x.places[i]
+                if at < 0 or at >= callee.params.count {
+                    return null
+                }
+                inner[callee.params[at]] = v
+                i += 1
+            }
+            return smallInline(callee, tailOf(callee, callee.root), inner)
+        }
+        return null
+    }
+}

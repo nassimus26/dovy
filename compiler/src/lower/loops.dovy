@@ -288,9 +288,8 @@ extend FnLower {
 
 extend FnLower {
     // Whether `while cond { body }` may be a loop the compiler written
-    // in Rust writes another way: one whose integers stay small
-    // (lower/small.rs) or whose indices a test before it proves in range
-    // (`counted_while` of lower/affine.rs). Exact when it says no; a yes
+    // in Rust writes another way: one whose indices a test before it
+    // proves in range (`counted_while` of lower/affine.rs). Exact when it says no; a yes
     // may be a loop they leave as written.
     internal fun countingWhile(cond: Int, loopBody0: Int): Bool {
         if wrap {
@@ -318,24 +317,6 @@ extend FnLower {
         if one.kind != E_LIT or one.lit.kind != L_INT or one.lit.int != 1 or one.lit.text != "" {
             return false
         }
-        // Small integers: only `let`s and assignments to `Float`
-        // variables before the step.
-        var small = true
-        var i = 0
-        while i < b.stmts.count - 1 {
-            let s = b.stmts[i]
-            if s.kind == S_LET {
-                small = small and s.b >= 0
-            } else if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
-                small = small and body.exprs[s.a].kind == E_LOCAL and ty(s.a).kind == TypeKind.Float
-            } else {
-                small = false
-            }
-            i += 1
-        }
-        if small and b.stmts.count > 1 {
-            return true
-        }
         // Proven indices: the loop ends at a literal or at another
         // variable, and its body, less the step, is plain code that
         // reads or writes an element of a list.
@@ -350,7 +331,7 @@ extend FnLower {
             return false
         }
         var calls: List<Int> = []
-        i = 0
+        var i = 0
         while i < b.stmts.count - 1 {
             let s = b.stmts[i]
             var plain = true
