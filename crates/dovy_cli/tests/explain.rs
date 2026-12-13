@@ -248,7 +248,10 @@ fun main() {
         .current_dir(&dir)
         .env("NO_COLOR", "1")
         .env("DOVY_KEEP_LLVM", "1")
+        // Where the system keeps temporary files: `TMP` on Windows.
         .env("TMPDIR", &tmp)
+        .env("TMP", &tmp)
+        .env("TEMP", &tmp)
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -310,7 +313,10 @@ fun main() {
             .current_dir(&dir)
             .env("NO_COLOR", "1")
             .env("DOVY_KEEP_LLVM", "1")
+            // Where the system keeps temporary files: `TMP` on Windows.
             .env("TMPDIR", &tmp)
+            .env("TMP", &tmp)
+            .env("TEMP", &tmp)
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

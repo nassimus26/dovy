@@ -248,8 +248,9 @@ import c "stdlib.h"
 @Layout(C)
 value Div(quot: c.Int, rem: c.Int)
 
+// `long long`: `long` is 32 bits on Windows.
 @Layout(C)
-value LDiv(quot: c.Long, rem: c.Long)
+value LLDiv(quot: c.LongLong, rem: c.LongLong)
 
 @Layout(C)
 value Point(x: f64, y: f64)
@@ -264,7 +265,7 @@ value Segment(from: Point, to: Point, width: f32)
 unsafe fun div(a: c.Int, b: c.Int): Div
 
 @Foreign
-unsafe fun ldiv(a: c.Long, b: c.Long): LDiv
+unsafe fun lldiv(a: c.LongLong, b: c.LongLong): LLDiv
 
 fun mirror(p: Point): Point = Point(p.y, p.x)
 
@@ -285,8 +286,8 @@ fun main() {
 fun calls(): Unit = unsafe {
     let d = div(17, 5)
     print("div ${d.quot} ${d.rem}")
-    let l = ldiv(1000000000007, 10)
-    print("ldiv ${l.quot} ${l.rem}")
+    let l = lldiv(1000000000007, 10)
+    print("lldiv ${l.quot} ${l.rem}")
 
     let m: @Convention(C) (Point) -> Point = mirror
     let p = m(Point(1.5, -2.0))
@@ -313,7 +314,7 @@ fun calls(): Unit = unsafe {
 
 ```text
 div 3 2
-ldiv 100000000000 7
+lldiv 100000000000 7
 mirror -2 1.5
 brighter 15 25 35
 longer 3 6 1

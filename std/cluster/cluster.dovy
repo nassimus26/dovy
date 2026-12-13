@@ -812,9 +812,15 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
             peer.close()
             return null
         }
-        let old = peers.put(target.id, peer)
-        if old != null {
-            old.close()
+        // Two fibers of this node may connect to `target` at once: the
+        // first open connection put in place is kept, and the other is
+        // closed before anything waits on it. Replacing a connection in
+        // use would cut off the requests waiting on it, which their
+        // callers would take for the node lost.
+        let kept = peers.compute(target.id) { cur -> if cur != null and cur.isOpen() { cur } else { peer } } ?? peer
+        if kept !== peer {
+            peer.close()
+            return kept
         }
         later {
             readReplies(peer)

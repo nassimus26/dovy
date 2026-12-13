@@ -178,10 +178,22 @@ pub fn exe_name(name: &str, triple: &str) -> String {
     if triple.contains("windows") { format!("{name}.exe") } else { name.to_string() }
 }
 
+/// A path relative to the working directory is shown with `/` on every
+/// system, so that `dovy`'s output (diagnostics, test and coverage
+/// reports) reads the same on Windows as the documentation shows it; an
+/// absolute path keeps the system's form.
 fn display(path: &Path) -> String {
     let cwd = std::env::current_dir().ok();
-    let shown = cwd.as_deref().and_then(|c| path.strip_prefix(c).ok()).unwrap_or(path);
-    shown.display().to_string()
+    match cwd.as_deref().and_then(|c| path.strip_prefix(c).ok()) {
+        Some(rel) if rel.is_relative() => {
+            rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+        }
+        _ if path.is_relative() => {
+            path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+        }
+        // Without the `\\?\` of Windows' verbatim paths.
+        _ => path.display().to_string().trim_start_matches(r"\\?\").to_string(),
+    }
 }
 
 /// The absolute path, with `.` and `..` removed but symbolic links kept,

@@ -426,20 +426,12 @@ pub fun createDir(path: String, parents: Bool = false): Result<Unit, IoError> {
     if not parents {
         return done(CREATE_DIR, path)
     }
-    var at = ""
-    for (i, part) in path.split("/").indexed() {
-        at = if i == 0 { part } else { "$at/$part" }
-        if part == "" or part == "." {
-            continue
-        }
-        match done(CREATE_DIR, at) {
-            Ok(_) -> {}
-            Err(e) -> if e.kind != IoErrorKind.AlreadyExists or not isDirectory(at) {
-                return Err(e)
-            }
-        }
+    // The runtime makes the directories on the way, at the system's
+    // separators (`\\` too on Windows).
+    return match done(CREATE_DIR, path, "p") {
+        Ok(_) -> Ok(Unit)
+        Err(e) -> if e.kind == IoErrorKind.AlreadyExists and isDirectory(path) { Ok(Unit) } else { Err(e) }
     }
-    return Ok(Unit)
 }
 
 // The names in a directory, sorted, without `.` and `..`.

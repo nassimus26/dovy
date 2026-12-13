@@ -134,7 +134,7 @@ let sessions = ConcurrentMap&lt;String, Int&gt;()   // thread-safe: shared, chan
     │
     │   READ-ONLY                    MUTABLE (adds)                          THREAD-SAFE (adds)
     │   ─────────                    ──────────────                          ──────────────────
-    ├── Indexed&lt;T&gt;              ──▶  MutableIndexed&lt;T&gt;                                         lists
+    ├── Indexed&lt;T&gt;              ──▶  MutableIndexed&lt;T&gt;  ──▶  Growable&lt;T&gt;                       lists, arrays
     │   c[i], first, last            c[i] = x, add, removeLast
     │
     ├── Distinct&lt;T&gt;             ──▶  MutableDistinct&lt;T&gt;                                        sets
@@ -163,15 +163,15 @@ Buildable&lt;T&gt;                         include(x)        beside the tree: wh
 <p>How to read it:</p>
 <ul>
 <li><strong>An arrow <code>──▶</code> means "extends".</strong> <code>MutableIndexed&lt;T&gt;</code> has every member of <code>Indexed&lt;T&gt;</code> plus its own, so a function that asks for <code>Indexed&lt;T&gt;</code> accepts a mutable list too. Going down the tree also extends: a <code>SortedKeyed</code> is a <code>Keyed</code>, a <code>Collection</code> and an <code>Iterable</code>.</li>
-<li><strong>Read-only, mutable and thread-safe are traits, not separate types.</strong> There is one <code>List</code>; a <code>let</code> list is used through <code>Indexed</code>, a <code>var</code> list through <code>MutableIndexed</code>. There is no <code>ImmutableList</code> or <code>MutableList</code> type to convert between.</li>
-<li><strong>Thread-safe collections are not a separate tree.</strong> <code>ConcurrentMap</code> is a <code>MutableKeyed</code> like <code>Map</code>, so code written for maps takes it as is. Only the atomic steps that just a thread-safe map can promise live in their own trait, <code>ConcurrentKeyed</code>.</li>
+<li><strong>Read-only, mutable and thread-safe are traits, not separate types.</strong> There is one <code>List</code>; a <code>let</code> list is used through <code>Indexed</code>, a <code>var</code> list through <code>MutableIndexed</code> and <code>Growable</code>. There is no <code>ImmutableList</code> or <code>MutableList</code> type to convert between.</li>
+<li><strong>Thread-safe collections are not a separate tree.</strong> <code>ConcurrentMap</code> is a <code>MutableKeyed</code> like <code>Map</code>, so code written for maps takes it: code that reads takes it as is, and code that changes its argument takes it <code>inout</code>, which asks for a <code>var</code> (<code>var m = sessions</code> is a second name for the same shared map, then <code>&amp;m</code>). Two things do not carry over. A read followed by a write, as in <code>m[k] = (m[k] ?? 0) + 1</code>, is two steps that another fiber can come between, and a loop over <code>0 ..&lt; xs.count</code> can meet a list that shrank. Code meant for shared collections asks for <code>ConcurrentKeyed</code>, which has the atomic steps that just a thread-safe map can promise, or iterates with <code>for</code>, which never fails while others write.</li>
 <li><strong>A queue is always mutable</strong>, since taking elements out is what it is for.</li>
 </ul>
 <p>Who implements what:</p>
 <div class="table"><table>
 <tr><th>Trait</th><th>Plain collections</th><th>Thread-safe collections (<code>sync</code>)</th></tr>
-<tr><td><code>MutableIndexed</code></td><td><code>List</code>, <code>Deque</code>, <code>SmallList</code>, <code>PersistentList</code></td><td><code>CopyOnWriteList</code></td></tr>
-<tr><td><code>Indexed</code> only</td><td><code>Array</code> (fixed size)</td><td></td></tr>
+<tr><td><code>Growable</code> (and so <code>MutableIndexed</code>)</td><td><code>List</code>, <code>Deque</code>, <code>SmallList</code>, <code>PersistentList</code></td><td><code>CopyOnWriteList</code></td></tr>
+<tr><td><code>MutableIndexed</code> only</td><td><code>Array</code> (fixed size: <code>a[i] = x</code>, no <code>add</code>)</td><td></td></tr>
 <tr><td><code>MutableDistinct</code></td><td><code>Set</code>, <code>BitSet</code>, <code>EnumSet</code>, <code>IdentitySet</code>, <code>PersistentSet</code></td><td><code>ConcurrentSet</code>, <code>CopyOnWriteSet</code></td></tr>
 <tr><td><code>MutableSortedDistinct</code></td><td><code>SortedSet</code></td><td><code>ConcurrentSortedSet</code></td></tr>
 <tr><td><code>MutableKeyed</code></td><td><code>Map</code>, <code>EnumMap</code>, <code>IdentityMap</code>, <code>WeakMap</code>, <code>BiMap</code>, <code>Trie</code>, <code>PersistentMap</code></td><td></td></tr>
@@ -186,7 +186,8 @@ Buildable&lt;T&gt;                         include(x)        beside the tree: wh
 <h3 id="no-optional-operations">No optional operations</h3>
 <p>Every member of a trait works on every type that implements it. Nothing throws "unsupported operation" at run time: a type that cannot do something does not implement the trait that has it, and the compiler says so.</p>
 <ul>
-<li><code>Array&lt;T, N&gt;</code> has a fixed size, so it is <code>Indexed</code> but not <code>MutableIndexed</code>: there is no <code>add</code> to call.</li>
+<li><code>Growable</code> also has <code>insert(index, x)</code> and <code>removeAt(index)</code>, so generic code can insert and remove anywhere. <code>List</code>, <code>SmallList</code> and <code>CopyOnWriteList</code> do it their own way; the others move the later elements one place, which is O(n) either way.</li>
+<li><code>Array&lt;T, N&gt;</code> has a fixed size, so it is <code>MutableIndexed</code>, whose one member is <code>xs[i] = x</code>, but not <code>Growable</code>: there is no <code>add</code> to call. Code that changes elements in place asks for <code>MutableIndexed</code> and takes arrays and lists alike; code that appends asks for <code>Growable</code>.</li>
 <li><code>RecencyMap.get</code> moves the entry it reads to the newest end, so <code>get</code> changes the map. It is therefore not <code>Keyed</code>, whose <code>get</code> is a read; it has <code>peek</code> for that.</li>
 <li>A <code>Set</code> has no index, so passing one where an <code>Indexed</code> is expected is a compile error, not a crash.</li>
 </ul>
@@ -216,7 +217,7 @@ fun normalize&lt;L: MutableIndexed&lt;f64&gt;&gt;(xs: inout L) {
 
 var scores = [2.0, 4.0]
 normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</code></pre></div>
-<p>A type parameter costs nothing: the function is compiled for each collection type it is used with, and calls go straight to that type's methods.</p>
+<p>A type parameter costs nothing: the function is compiled for each collection type it is used with, and calls go straight to that type's methods. A <code>for</code> over a type parameter that turns out to be a list is the list's own loop.</p>
 <p><code>any Collection&lt;T&gt;</code> and the other trait types are for storing different collection types together. A trait object is boxed and dispatches through a table, and it is <strong>read-only</strong>: its copies share one box, so changing a value through one would change the others. The compiler rejects a <code>mut</code> call through an <code>any</code> and suggests a type parameter instead.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun summary(c: any Collection&lt;Int&gt;): String = "${c.count} elements"   // fine: reads</code></pre></div>
 <h2 id="4-choosing-a-collection">4. Choosing a collection</h2>
@@ -301,7 +302,7 @@ normalize(&amp;scores)        // the `&amp;` shows the call changes `scores`</co
 <tr><th>Java interface</th><th>Dovy trait</th></tr>
 <tr><td><code>Iterable&lt;T&gt;</code>, <code>Collection&lt;T&gt;</code></td><td><code>Iterable&lt;T&gt;</code>, <code>Collection&lt;T&gt;</code></td></tr>
 <tr><td><code>List&lt;T&gt;</code> (read, or unmodifiable)</td><td><code>Indexed&lt;T&gt;</code></td></tr>
-<tr><td><code>List&lt;T&gt;</code> (changed)</td><td><code>MutableIndexed&lt;T&gt;</code></td></tr>
+<tr><td><code>List&lt;T&gt;</code> (changed)</td><td><code>Growable&lt;T&gt;</code>; <code>MutableIndexed&lt;T&gt;</code> when only elements are assigned</td></tr>
 <tr><td><code>Set&lt;T&gt;</code></td><td><code>Distinct&lt;T&gt;</code>, <code>MutableDistinct&lt;T&gt;</code></td></tr>
 <tr><td><code>SortedSet&lt;T&gt;</code>, <code>NavigableSet&lt;T&gt;</code></td><td><code>SortedDistinct&lt;T&gt;</code>, <code>MutableSortedDistinct&lt;T&gt;</code> (sorted and navigable are one trait)</td></tr>
 <tr><td><code>Map&lt;K, V&gt;</code></td><td><code>Keyed&lt;K, V&gt;</code>, <code>MutableKeyed&lt;K, V&gt;</code></td></tr>

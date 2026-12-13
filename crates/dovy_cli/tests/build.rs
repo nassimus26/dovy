@@ -529,9 +529,7 @@ fn dovy_test_runs_tests_with_test_access() {
     let tree = dovy(root, &["test", "--format", "teamcity", "--skip-tag", "slow"]);
     let out = stdout(&tree);
     assert!(out.starts_with("##teamcity[enteredTheMatrix]\n##teamcity[testingStarted]\n"), "{out}");
-    // Paths are the system's own: `src\main.dovy` on Windows.
-    let src = format!("name='src{}", std::path::MAIN_SEPARATOR);
-    assert!(out.contains(&format!("testSuiteStarted nodeId='1' parentNodeId='0' {src}")), "{out}");
+    assert!(out.contains("testSuiteStarted nodeId='1' parentNodeId='0' name='src/"), "{out}");
     let started = out.lines().find(|l| l.contains("testStarted") && l.contains("name='wrong on purpose'")).unwrap();
     assert!(started.contains("locationHint='dovy://") && started.ends_with("pricing_test.dovy:8']"), "{started}");
     assert!(
@@ -608,8 +606,7 @@ fn dovy_test_measures_line_coverage() {
     let err = stderr(&t);
     assert!(t.status.success(), "{err}");
     assert!(err.contains("coverage: 50.0% of lines (4 of 8)"), "{err}");
-    let main = Path::new("src").join("main.dovy").display().to_string();
-    assert!(err.contains(&main) && err.contains("not run: 6, 12-13, 17"), "{err}");
+    assert!(err.contains("src/main.dovy") && err.contains("not run: 6, 12-13, 17"), "{err}");
     let lcov = std::fs::read_to_string(root.join("target/test/lcov.info")).unwrap().replace('\\', "/");
     assert!(
         lcov.starts_with("SF:src/main.dovy\nDA:2,1\n") && lcov.contains("DA:6,0\n") && lcov.contains("LH:4\n"),

@@ -518,7 +518,14 @@ mod imp {
                             }
                             let counter = u32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
                             let zeros = [0u8; 5];
-                            CRYPTO_chacha_20(out.as_mut_ptr(), zeros.as_ptr(), 5, key.as_ptr(), sample[4..].as_ptr(), counter);
+                            CRYPTO_chacha_20(
+                                out.as_mut_ptr(),
+                                zeros.as_ptr(),
+                                5,
+                                key.as_ptr(),
+                                sample[4..].as_ptr(),
+                                counter,
+                            );
                         }
                         _ => return Err(UNSUPPORTED),
                     }

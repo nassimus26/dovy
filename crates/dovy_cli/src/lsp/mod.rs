@@ -1327,7 +1327,14 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
 
 /// The `file:` URI of a path.
 pub fn path_to_uri(path: &Path) -> String {
-    let s = path.to_string_lossy().replace('\\', "/");
+    let s = path.to_string_lossy();
+    // Windows' verbatim paths, `\\?\C:\..` and `\\?\UNC\server\..`, as
+    // the plain paths editors know.
+    let s = match s.strip_prefix(r"\\?\UNC\") {
+        Some(unc) => format!(r"\\{unc}"),
+        None => s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
+    };
+    let s = s.replace('\\', "/");
     let mut out = String::from("file://");
     if !s.starts_with('/') {
         out.push('/');

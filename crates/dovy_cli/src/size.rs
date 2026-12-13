@@ -50,8 +50,61 @@ struct Part {
     why: Option<String>,
 }
 
-/// The binary's symbols with their sizes.
-fn symbols(file: &object::File<'_>) -> Vec<Sym> {
+/// The binary's symbols with their sizes: from its symbol table, or for
+/// a Windows program linked by `link.exe`, which keeps none, from the map
+/// the linker wrote beside it (`/MAP`).
+fn symbols(exe: &Path, file: &object::File<'_>) -> Vec<Sym> {
+    let syms = table_symbols(file);
+    if !syms.is_empty() || file.format() != object::BinaryFormat::Pe {
+        return syms;
+    }
+    match std::fs::read_to_string(exe.with_extension("map")) {
+        Ok(map) => map_symbols(file, &map),
+        Err(_) => syms,
+    }
+}
+
+/// The public and static symbols of a `link.exe` map, lines such as
+/// `0001:00000a40  dovy_rt_alloc  0000000140001a40 f  dovy_runtime.lib:lib.o`
+/// (section and offset, name, address, `f` for a function), each as big
+/// as the distance to the next one in its section.
+fn map_symbols(file: &object::File<'_>, map: &str) -> Vec<Sym> {
+    let mut by_section: BTreeMap<usize, Vec<(u64, String)>> = BTreeMap::new();
+    for line in map.lines() {
+        let mut words = line.split_whitespace();
+        let (Some(at), Some(name), Some(address)) = (words.next(), words.next(), words.next()) else { continue };
+        // Not the lines of the section table (`0001:00000000 0001a2b0H .text CODE`).
+        if u64::from_str_radix(address, 16).is_err() {
+            continue;
+        }
+        let Some((section, offset)) = at.split_once(':') else { continue };
+        let (Ok(section), Ok(offset)) = (usize::from_str_radix(section, 16), u64::from_str_radix(offset, 16)) else {
+            continue;
+        };
+        if section == 0 {
+            continue;
+        }
+        by_section.entry(section).or_default().push((offset, name.to_string()));
+    }
+    let mut out = Vec::new();
+    for (index, mut syms) in by_section {
+        let Ok(sec) = file.section_by_index(object::SectionIndex(index)) else { continue };
+        if matches!(sec.kind(), SectionKind::UninitializedData | SectionKind::UninitializedTls) {
+            continue;
+        }
+        let code = sec.kind() == SectionKind::Text;
+        syms.sort();
+        syms.dedup_by_key(|s| s.0);
+        for i in 0..syms.len() {
+            let size = syms.get(i + 1).map_or(sec.size(), |n| n.0).saturating_sub(syms[i].0);
+            out.push(Sym { name: syms[i].1.clone(), size, code });
+        }
+    }
+    out
+}
+
+/// The symbols of the binary's symbol table.
+fn table_symbols(file: &object::File<'_>) -> Vec<Sym> {
     let mut by_section: HashMap<object::SectionIndex, Vec<(u64, u64, String, bool)>> = HashMap::new();
     for s in file.symbols() {
         if !matches!(s.kind(), SymbolKind::Text | SymbolKind::Data) || s.is_undefined() {
@@ -130,7 +183,7 @@ fn kb(bytes: u64) -> String {
 pub fn report(exe: &Path, program: &Program, program_name: &str, packages: &[String]) -> Result<(String, u64), String> {
     let bytes = std::fs::read(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
     let file = object::File::parse(&*bytes).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
-    let syms = symbols(&file);
+    let syms = symbols(exe, &file);
     let reach = reach(program);
 
     let mut funcs: HashMap<&str, FuncId> = HashMap::new();
@@ -305,7 +358,7 @@ pub fn runtime_components(exe: &Path) -> Result<Vec<&'static str>, String> {
     let file = object::File::parse(&*bytes).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
     let components: HashMap<&str, &str> = COMPONENTS.iter().copied().collect();
     let mut out: Vec<&'static str> = Vec::new();
-    for s in symbols(&file) {
+    for s in symbols(exe, &file) {
         let name = s.name.strip_prefix('_').filter(|n| components.contains_key(n)).unwrap_or(&s.name);
         let c = match components.get(name) {
             Some(c) => *c,

@@ -1340,20 +1340,11 @@ fn prompt(
 /// without Markdown fences, is the unit's Dovy.
 fn ask_model(command: &str, prompt: &str) -> Result<String, String> {
     use std::io::Write;
-    let mut child = if cfg!(windows) {
-        std::process::Command::new("cmd")
-            .args(["/C", command])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-    } else {
-        std::process::Command::new("sh")
-            .args(["-c", command])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-    }
-    .map_err(|e| format!("cannot run the model command `{command}`: {e}"))?;
+    let mut child = crate::toolchain::shell(command)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run the model command `{command}`: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(prompt.as_bytes()).map_err(|e| format!("cannot send the prompt to the model: {e}"))?;
     }

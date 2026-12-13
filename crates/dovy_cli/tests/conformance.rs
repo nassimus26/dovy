@@ -206,7 +206,8 @@ fn run_suite(mode: Mode) {
         let args: Vec<&str> = extra.lines().collect();
         // `dovy run` runs programs in the `dev` profile (24.3).
         let run_env = [("DOVY_PROFILE", "dev")];
-        let out = if built.status.success() {
+        let linked = built.status.success();
+        let out = if linked {
             let mut out = execute(&exe, &dir, &args, input.clone(), &run_env);
             out.stderr = [build_err.as_bytes(), &out.stderr].concat();
             out
@@ -216,7 +217,7 @@ fn run_suite(mode: Mode) {
         let fail_file = program.with_extension("fail");
         // On a single carrier too: fibers that never park must still let
         // the others run, through preemption (chapter 11.1).
-        if !bless() && exe.exists() {
+        if !bless() && linked {
             let one = execute(&exe, &dir, &args, input, &[("DOVY_PROFILE", "dev"), ("DOVY_THREADS", "1")]);
             if one.status.code() != out.status.code() || one.stdout != out.stdout {
                 failures.push(format!(

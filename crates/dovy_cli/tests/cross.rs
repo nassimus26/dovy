@@ -8,9 +8,12 @@
 //!
 //! A target is tested only when this `dovy` carries its runtime (built
 //! with `DOVY_RUNTIME_TARGETS`, as CI does on linux-x64) and its tools
-//! are installed; otherwise the test says what it skipped.
+//! are installed; otherwise the test says what it skipped. The targets
+//! are the ones other than an x86-64 Linux host, so the tests run there:
+//! on a 64-bit Arm Linux host, `linux-arm64` is the machine's own target
+//! and `linux-x64-musl` cannot run without an emulator.
 
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
 use std::path::Path;
 use std::process::{Command, Output};
