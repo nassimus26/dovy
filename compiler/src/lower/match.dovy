@@ -10,7 +10,7 @@ import check.{E_LOCAL, E_BLOCK, E_CALL}
 import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR, P_NULL, P_SOME, P_TYPE}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{B_EQ, B_GE, B_LE, B_LT}
-import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG}
+import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL}
 import hir.{AdtKind, FuncKind}
 import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 import mir.{BinOp, Callee, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
@@ -170,6 +170,9 @@ extend FnLower {
             let out = temp(MTy.I64)
             push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.StrCount)), [Operand.Addr(s)]))
             return Val.Op(Operand.Copy(out))
+        }
+        if b == BI_WAIT_UNTIL {
+            return self.waitUntil(args[0], args[1])
         }
         return unported("builtin $b")
     }
