@@ -152,7 +152,7 @@ point.x = 3
 points[i].x = 3             // the element is taken out, changed and stored again
 ```
 
-`c[i] op= v` reads the element with `get` and stores the result with `set`, so it works on any type that has both; on a `Map`, whose `get` gives `V?`, the operator must accept a missing value (`counts[word] = (counts[word] ?? 0) + 1`). An index that is more than names, literals and operators is computed once, before the element is read. A field of an element that is a value (`points[i].x = 3`, `lines[i].to.y += 1`) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.
+`c[i] op= v` reads the element with `get` and stores the result with `set`, so it works on any type that has both; on a `Map`, whose `get` gives `V?`, there is nothing to add to when the key is absent, so `counts[word] += 1` is refused with that advice: the program says what an absent key counts as, `counts[word] = (counts[word] ?? 0) + 1`, which finds the entry once ([27.4](27-performance.md)). An index that is more than names, literals and operators is computed once, before the element is read. A field of an element that is a value (`points[i].x = 3`, `lines[i].to.y += 1`) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.
 
 The left side must be a `var`, a mutable field, an index expression or a property with a setter. There is no `++` or `--`.
 

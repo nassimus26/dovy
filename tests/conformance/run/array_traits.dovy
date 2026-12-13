@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An array is an indexed collection whose elements are assigned in
+// place: it fits code written for `Indexed` and `MutableIndexed`, and
+// not code that grows its collection, which asks for `Growable` (28.2).
+
+fun ends<L: Indexed<Int>>(xs: L): String = "${xs[0]}..${xs[xs.count - 1]} first=${xs.first} last=${xs.last}"
+
+fun doubleAll<L: MutableIndexed<Int>>(xs: inout L) {
+    for i in 0..<xs.count {
+        xs[i] = xs[i] * 2
+    }
+}
+
+fun pushTwo<L: Growable<Int>>(xs: inout L) {
+    xs.add(-1)
+    xs.add(-2)
+    _ = xs.removeLast()
+}
+
+fun total<C: Iterable<Int>>(xs: C): Int {
+    var s = 0
+    for x in xs { s += x }
+    return s
+}
+
+fun describe(c: any Collection<Int>): String = "${c.count} empty=${c.isEmpty}"
+
+fun boxed(xs: any Indexed<Int>): Int = xs[1] + xs.count
+
+fun main() {
+    var a: Array<Int, 3> = [1, 2, 3]
+    doubleAll(&a)
+    print(a)
+    print(ends(a))
+    print(total(a))
+    print(describe(a))
+    print(boxed(a))
+    print(a.first)
+    print(a.last)
+    var xs = [1, 2, 3]
+    doubleAll(&xs)
+    pushTwo(&xs)
+    print(xs)
+    print(total(xs))
+    let e: Array<Int, 0> = []
+    print(e.first)
+    print(total(e))
+    var s = 0
+    for x in a { s += x }
+    print(s)
+}

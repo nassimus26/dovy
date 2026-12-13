@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// matmul_fiber: the matrix product of `general/matmul` in a program that
+// has started a fiber, as every service has: its loops can then be
+// suspended, and must cost no more for it (11, 27.4).
+
+const SIZE: Int = 20
+
+fun main() {
+    let n = SIZE
+    var a: List<f64> = []
+    var b: List<f64> = []
+    var c: List<f64> = []
+    for i in 0..<n * n {
+        a.add(f64(i % 7 + 1))
+        b.add(f64(i % 5 - 1))
+        c.add(0.0)
+    }
+    let other = async { n }
+    for i in 0..<n {
+        for k in 0..<n {
+            let x = a[i * n + k]
+            for j in 0..<n {
+                c[i * n + j] = c[i * n + j] + x * b[k * n + j]
+            }
+        }
+    }
+    if await other != n {
+        print("the fiber did not run")
+    }
+    var sum = 0.0
+    for v in c {
+        sum += v
+    }
+    var trace = 0.0
+    for i in 0..<n {
+        trace += c[i * n + i]
+    }
+    print("${Int(sum)} ${Int(trace)}")
+}

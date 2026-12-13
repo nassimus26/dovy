@@ -56,11 +56,7 @@ fun main() {
     print("primes below $limit: ${counts.sum()}")
 
     let progress = Progress()
-    for c in chunks {
-        async {
-            progress.report(countPrimes(c * size, (c + 1) * size))
-        }
-    }
+    chunks.parEach { progress.report(countPrimes(it * size, (it + 1) * size)) }
     print("counted again with a shared class: ${progress.waitForAll(parts)}")
 }
 ```

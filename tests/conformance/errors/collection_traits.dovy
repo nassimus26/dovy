@@ -34,13 +34,13 @@ value Half(xs: List<Int>) : Indexed<Int> {
 }
 
 // A mutable member needs a `var` or an `inout` parameter.
-fun grow<L: MutableIndexed<Int>>(xs: L) {
+fun grow<L: Growable<Int>>(xs: L) {
     xs.add(1)
 }
 
 fun main() {
     // A trait object is read-only: its copies may share one value.
-    var xs: any MutableIndexed<Int> = [1, 2]
+    var xs: any Growable<Int> = [1, 2]
     xs.add(3)
     xs[0] = 4
     // A read-only trait has no mutable members.

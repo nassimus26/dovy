@@ -2179,6 +2179,18 @@ impl<'a> BodyCk<'a> {
                 {
                     e = checked;
                 }
+                // A task started in a loop's body and left there belongs to
+                // the turn (11.3): the turn ends when the task has, so the
+                // tasks run one after another.
+                if matches!(self.kind(e), ExprKind::Async(_)) && !self.loops.is_empty() {
+                    let (file, range) = (self.file, self.range(e));
+                    self.cx.hir.warnings.push(crate::Diagnostic {
+                        file,
+                        range,
+                        message: "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another".into(),
+                        help: Some("to run them together use `parEach` or `parMap` on the elements, or keep each task in a list and `await` them after the loop".into()),
+                    });
+                }
                 if self.cx.hir.result_of(self.ty(e)).is_some() {
                     self.error_help(
                         self.range(e),
@@ -2542,6 +2554,21 @@ impl<'a> BodyCk<'a> {
         let base = lhs.children().next()?;
         if !quiet(&base) {
             self.not_yet(base.text_range(), &format!("`{}` on an element of a computed collection", op.text()));
+            return None;
+        }
+        // A map's `m[key]` is `null` for an absent key: there is nothing
+        // to add to. The base is a plain name or field, checked again below.
+        let probe = self.cx.diags.len();
+        let held = self.expr(&base, Expect::Infer);
+        let held = self.ty(held);
+        self.cx.diags.truncate(probe);
+        if self.cx.hir.adt_of(held).is_some_and(|(a, _)| Some(a) == self.cx.hir.map) {
+            let text = op.text();
+            self.error_help(
+                node.text_range(),
+                format!("`{text}` on a map's entry: `map[key]` is `null` when the map has no such key"),
+                "say what an absent key counts as: `map[key] = (map[key] ?? 0) + 1`, which finds the entry once",
+            );
             return None;
         }
         let start = self.cx.diags.len();

@@ -30,14 +30,14 @@ error: `add` changes `xs`, which is not a `var`
    |
 38 |     xs.add(1)
    |        ^^^
-error: `add` changes its receiver, and a trait object (`any MutableIndexed<Int>`) is read-only
+error: `add` changes its receiver, and a trait object (`any Growable<Int>`) is read-only
   --> collection_traits.dovy:44:8
    |
 44 |     xs.add(3)
    |        ^^^
    |
 help: change it through a generic parameter, `fun f<C: Trait>(c: inout C)`, or through its own type
-error: `set` changes its receiver, and a trait object (`any MutableIndexed<Int>`) is read-only
+error: `set` changes its receiver, and a trait object (`any Growable<Int>`) is read-only
   --> collection_traits.dovy:45:5
    |
 45 |     xs[0] = 4
