@@ -1039,7 +1039,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_LOCAL or k == E_FIELD {
             if k == E_FIELD and l.isWeak(ty(x.a), x.b) {
-                return unported("a weak field read")
+                // A weak reference reads as a strong one, or null.
+                let p = place(e) ?? return Val.None
+                let out = temp(MTy.Ptr)
+                push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.WeakLoad)), [Operand.Copy(p)]))
+                return own(Val.Op(Operand.Copy(out)), t)
             }
             let p = readPlace(e) ?? return Val.None
             return at(p)
@@ -2212,8 +2216,14 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             }
             let v = expr(s.b)
             growing = -1
-            if target.kind == E_FIELD and l.isWeak(ty(target.a), target.b) {
-                unported("a weak field written")
+            if p != null and target.kind == E_FIELD and l.isWeak(ty(target.a), target.b) {
+                // A weak field takes a weak reference to what it is given.
+                let new = op(v, MTy.Ptr)
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.WeakRetain)), [new]))
+                let old = temp(MTy.Ptr)
+                assign(old, Rvalue.Use(Operand.Copy(p)))
+                assign(p, Rvalue.Use(new))
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.WeakRelease)), [Operand.Copy(old)]))
                 return
             }
             if p != null {

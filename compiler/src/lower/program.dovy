@@ -6,7 +6,7 @@
 // (whether a callee is closed, which function a trait member is for a
 // type).
 
-import check.{Checker, Body, Expr, afterBodies}
+import check.{Checker, Body, Expr, afterBodies, remoteDispatch}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
@@ -395,7 +395,7 @@ extend Lower {
         let shimRet = makingRet
         func.ret = mty(shimRet ?? fl.retTy)
         func.blocks.add(Block(null, Loc(0, 0, 0)))
-        func.loc = loc(file, funcStart(f))
+        func.loc = loc(file, if cx.wrapName(f) >= 0 then cx.wrapName(f) else funcStart(f))
         func.optimize = cx.funcHas(f, "Optimize")
         func.inline = inlineHint(f)
         func.hot = cx.funcHas(f, "Hot")
@@ -769,13 +769,21 @@ fun settle(hir: Hir, id: Int) {
     }
 }
 
-pub fun lowerProgram(files: List<Tree>, display: String, name: String): String = lowerCollected(collected(files), [display], name)
+pub fun lowerProgram(files: List<Tree>, display: String, name: String): String = lowerCollected(textsOf(files), collected(files), [display], name)
+
+fun textsOf(files: List<Tree>): List<String> {
+    var out: List<String> = []
+    for f in files {
+        out.add(f.text)
+    }
+    return out
+}
 
 // The MIR of a unit: a program's files with those of its dependencies,
 // the prelude last; `displays` is how messages name each.
-pub fun lowerUnit(files: List<Tree>, layout: Layout, displays: List<String>, name: String): String = lowerCollected(collectedProject(files, layout), displays, name)
+pub fun lowerUnit(files: List<Tree>, layout: Layout, displays: List<String>, name: String): String = lowerCollected(textsOf(files), collectedProject(files, layout), displays, name)
 
-fun lowerCollected(cx: Collected, shown: List<String>, name: String): String {
+fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String): String {
     let ck = Checker(cx)
     ck.start()
     // Every body, in the order the compiler written in Rust checks them:
@@ -788,6 +796,7 @@ fun lowerCollected(cx: Collected, shown: List<String>, name: String): String {
         }
         f += 1
     }
+    remoteDispatch(ck)
     settleFields(cx)
     // Constants and `comptime` blocks are computed when nothing is wrong
     // so far, as in the compiler written in Rust.
@@ -797,6 +806,7 @@ fun lowerCollected(cx: Collected, shown: List<String>, name: String): String {
     }
     let l = Lower(cx, ck, [name])
     l.constsComputed = computed
+    l.texts = texts
     for display in shown {
         l.program.files.add(SourceFile(hexOf(display), hexOf(display)))
         l.displays.add(display)

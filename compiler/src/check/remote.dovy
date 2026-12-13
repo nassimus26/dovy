@@ -323,7 +323,7 @@ extend BodyCk {
         }
         let finish = if ret == UNIT then "    _ = $callBody\n    return Ok(Bytes.empty())\n" else "    return Ok($bind.encodeArg($callBody))\n"
         let source = "fun __remoteTask_$key(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count != $takes {\n        return Err(\"incompatible: the task takes $takes values\")\n    }\n$decls    let __body: $sig = ${tree.textOf(written)}\n$finish}\n"
-        if not self.taskEntry(key, source, start) {
+        if not self.taskEntry(key, source, sent, ret, start, end) {
             return errorExpr(start, end)
         }
         let list = self.encodedCaptures(encode, sent, start, end)
@@ -422,14 +422,21 @@ extend BodyCk {
     // Declares and checks the entry point `__remoteTask_{key}` written in
     // `source`, the same on every node of the build; false when it has
     // errors.
-    internal fun taskEntry(key: String, source: String, at: Int): Bool {
+    internal fun taskEntry(key: String, source: String, sent: List<Int>, ret: Type, at: Int, end: Int): Bool {
         let before = ck.errors.count + program.problems.count
-        let entry = ck.cx.declareGenerated(file, source, "__remoteTask_$key", at)
+        let entry = ck.cx.declareGenerated(file, source, "__remoteTask_$key", at, end)
         lastEntry = entry
         ck.remoteTasks += 1
         if entry < 0 {
             return false
         }
+        var names: List<String> = []
+        var tys: List<Type> = []
+        for c in sent {
+            names.add(body.locals[c].name)
+            tys.add(body.locals[c].ty)
+        }
+        ck.remoteEntries.add(RemoteTask(key, entry, names, tys, ret))
         ck.adopt()
         ck.ensure(entry)
         return ck.errors.count + program.problems.count == before
@@ -619,7 +626,7 @@ extend BodyCk {
             if self.clusterFunc("encodeArg") < 0 {
                 return errorExpr(start, end)
             }
-            if not self.taskEntry(key, source, start) {
+            if not self.taskEntry(key, source, [], program.funcs[self.clusterFunc("encodeArg")].ret, start, end) {
                 return errorExpr(start, end)
             }
             let lit = alloc(E_LIT, STR, start, end)
@@ -786,7 +793,21 @@ extend BodyCk {
         // `sortBy` has one entry point for each of its works, told apart
         // by a mode after the captured values (`sortStep`).
         let source = if method == "sortBy" then "fun __remoteTask_$key(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count <= $n {\n        return Err(\"incompatible: the sort takes a mode\")\n    }\n$decls    return $bind.sortStep<$t, $kShown>(__args.drop($n), $text)\n}\n" else "fun __remoteTask_$key(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count != $takes {\n        return Err(\"incompatible: the stage takes $takes values\")\n    }\n$decls    let __part = $bind.decodeArg<List<$t>>(__args[$n])?\n$count    let __out = $op\n    return Ok($bind.encodeArg(__out))\n}\n"
-        if not self.taskEntry(key, source, start) {
+        if method == "keyBy" and self.clusterAdt("Keyed") < 0 {
+            return errorExpr(start, end)
+        }
+        // What the entry point gives.
+        let sentElem = match method {
+            "reduce" -> elemHere
+            "sortBy" -> elemHere
+            "filter" -> elemHere
+            "keyBy" -> types.app(self.clusterAdt("Keyed"), [blockRet, elem])
+            else -> if types.argsOf(ty(call)).count > 0 then types.argsOf(ty(call))[0] else out
+        }
+        let listTy = types.app(preludeAdt("List"), [sentElem])
+        let bytesTy = program.funcs[encode].ret
+        let entryRet = if method == "sortBy" then bytesTy else if method == "groupBy" then types.app(preludeAdt("List"), [bytesTy]) else listTy
+        if not self.taskEntry(key, source, sent, entryRet, start, end) {
             return errorExpr(start, end)
         }
         let entry = lastEntry
@@ -796,7 +817,7 @@ extend BodyCk {
         if method == "groupBy" {
             let mergeKey = "t${ck.remoteTasks}"
             let mergeSource = "fun __remoteTask_$mergeKey(__args: List<Bytes>): Result<Bytes, String> {\n    if __args.count != 1 {\n        return Err(\"incompatible: the merge takes 1 value\")\n    }\n    let __parts = $bind.decodeArg<List<Bytes>>(__args[0])?\n    let __out = $bind.mergeGroups<$kShown, $t>(__parts)?\n    return Ok($bind.encodeArg(__out))\n}\n"
-            if not self.taskEntry(mergeKey, mergeSource, start) {
+            if not self.taskEntry(mergeKey, mergeSource, [], listTy, start, end) {
                 return errorExpr(start, end)
             }
             let m = alloc(E_LIT, STR, start, end)

@@ -89,6 +89,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var argExprs: Map<Int, Spot> = [:]
     // The file each function generated for an annotation is written for.
     internal var generatedFile: Map<Int, Int> = [:]
+    // Where the code a generated function was made from is written.
+    // For a function or a `lazy let` (by name) the compiler wrote: where
+    // what it was written for starts and ends, and in which file.
+    internal var genAt: Map<Int, Int> = [:]
+    internal var genEnd: Map<Int, Int> = [:]
+    internal var lazyFile: Map<String, Int> = [:]
+    internal var lazyAt: Map<String, Int> = [:]
+    internal var lazyEnd: Map<String, Int> = [:]
+    internal var placedTrees: List<Tree> = []
+    internal var placedAt: List<Int> = []
     // Where each annotation use is written, by its place in
     // `program.annotations`.
     internal var useSpots: List<Spot> = []

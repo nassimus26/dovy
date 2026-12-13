@@ -20,8 +20,18 @@ def dovyc(path):
     name = os.path.basename(path)[:-5]
     if name == 'main':
         name = os.path.basename(os.path.dirname(path))
+    cmd = [DOVYC, 'mir-lower', 'crates/dovy_hir/src', path, name]
+    if re.search(r'^import ', open(os.path.join(ROOT, path)).read(), re.M):
+        # With imports: the unit `dovy unit` writes, its dependencies included.
+        out = '/tmp/lw/units/' + name
+        if not (os.environ.get('KEEP') and os.path.exists(out + '/layout.txt')):
+            subprocess.run(['rm', '-rf', out])
+            u = subprocess.run([DOVY, 'unit', path, out], capture_output=True, text=True, cwd=ROOT)
+            if u.returncode:
+                return '', 'dovy unit: ' + (u.stderr.strip().splitlines() or [''])[-1]
+        cmd = [DOVYC, 'unit-mir-lower', 'crates/dovy_hir/src', out, name]
     try:
-        r = subprocess.run([DOVYC, 'mir-lower', 'crates/dovy_hir/src', path, name], capture_output=True, text=True, timeout=120, cwd=ROOT)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=ROOT)
     except subprocess.TimeoutExpired:
         return '', 'timeout'
     return r.stdout, (r.stderr.strip().splitlines() or [''])[-1] if r.returncode else ''
@@ -141,7 +151,7 @@ def compare(path, verbose=False):
         w = line.split(' ')
         return ' '.join(w[2:len(w) - 11])
     for f in b.funcs:
-        mine[symbol(f[0])] = f
+        mine.setdefault(symbol(f[0]), []).append(f)
     res = dict(total=len(a.funcs), same=0, whole=want == got, err=err, why=collections.Counter(), diff=[])
     theirs = {symbol(f[0]) for f in a.funcs}
     ids, back = {}, {}
@@ -150,10 +160,22 @@ def compare(path, verbose=False):
             res['diff'].append((dec(f[0].split(' ')[1]) + ' (no such glue in Rust)', 1, '', f[1] if len(f) > 1 else ''))
     for f in a.funcs:
         w = f[0].split(' ')
-        g = mine.get(symbol(f[0]))
-        if g is None:
+        cands = mine.get(symbol(f[0]))
+        if not cands:
             res['why']['(not made)' if not err else '(crashed)'] += 1
             continue
+        g = cands[0]
+        if len(cands) > 1:
+            # Two types of one name (in two packages) give glue of one
+            # name: the one written alike, if there is one.
+            na = a.norm(f)
+            for c in cands:
+                if b.norm(c) == na:
+                    g = c
+                    break
+            cands.remove(g)
+            if not cands:
+                cands.append(g)
         name = dec(g[0].split(' ')[1])
         if name.startswith('!unported'):
             res['why'][(name.split(': ', 1)[-1] if os.environ.get('FULL') else re.sub(r'`[^`]*`', '`…`', name.split(': ', 1)[-1]))[:60]] += 1
@@ -181,7 +203,8 @@ def main():
     if not args:
         import glob
         args = sorted(glob.glob('tests/conformance/run/*.dovy'))
-        args = [a for a in args if not re.search(r'^import ', open(a).read(), re.M)]
+        units = os.environ.get('UNITS')
+        args = [a for a in args if units == '2' or bool(re.search(r'^import ', open(a).read(), re.M)) == bool(units)]
         step = int(os.environ.get('STEP', '8'))
         args = args[::step]
     total = same = whole = progs = 0
@@ -195,6 +218,10 @@ def main():
         why.update(r['why'])
         if r['err']:
             print('ERR', os.path.basename(p), r['err'][:200])
+        if os.environ.get('ALLDIFF'):
+            with open(os.environ['ALLDIFF'], 'a') as fh:
+                for d in r['diff']:
+                    fh.write('%s\t%s\t%s\t%s\t%s\n' % (os.path.basename(p), d[0], d[1], d[2][:300], d[3][:300]))
         for d in r['diff'][: (20 if verbose else 4)]:
             print('DIFF', os.path.basename(p), d[0], 'line', d[1]); print('   rust:', d[2][:230]); print('   dovy:', d[3][:230])
     print(f'{progs} programs, {whole} identical; functions {same}/{total}')

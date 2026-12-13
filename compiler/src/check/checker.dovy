@@ -62,6 +62,9 @@ internal fun isWordByte(b: Int): Bool =
 value Extension(func: Int, file: Int, isPublic: Bool, exported: Bool)
 
 // The bodies of a program, checked on demand.
+// A remote task: its key, its entry point, what it captures and gives.
+pub value RemoteTask(pub key: String, pub entry: Int, pub names: List<String>, pub tys: List<Type>, pub ret: Type)
+
 pub class Checker(pub cx: Collected) {
     pub var program: Program = cx.program
     pub var names: TypeNames = cx.program.names()
@@ -84,6 +87,9 @@ pub class Checker(pub cx: Collected) {
     internal var held: List<BodyError> = []
     // The entry points of remote tasks made so far, which number the next.
     internal var remoteTasks = 0
+    // The entry points of the remote tasks made, for the manifest and
+    // for `cluster.runTask` (`remoteDispatch`).
+    pub var remoteEntries: List<RemoteTask> = []
     // The stages of distributed collections, as `distributedStage` made
     // them.
     pub var distributedStages: List<DistributedStage> = []
