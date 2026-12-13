@@ -2009,7 +2009,21 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if i >= 0 {
                 return self.comptimeIf(i, expect)
             }
-            return notPorted("a `comptime` block")
+            let blk = tree.child(node, Kind.BLOCK)
+            if blk < 0 {
+                self.notYet(tree.starts[node], "`comptime` without a block")
+                return errorAtNode(node)
+            }
+            let outer = scopes.barrier
+            scopes.barrier = scopes.depth()
+            let e = block(blk, expect)
+            scopes.barrier = outer
+            if types.hasParams(ty(e)) {
+                self.notYet(tree.starts[node], "a `comptime` block whose value has a type parameter")
+                return errorAtNode(node)
+            }
+            body.comptime.add(e)
+            return e
         }
         if k == Kind.BREAK_EXPR or k == Kind.CONTINUE_EXPR {
             if tree.child(node, Kind.NAME_REF) >= 0 {
