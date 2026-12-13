@@ -1349,6 +1349,8 @@ extend FnLower {
             if place != null and f != null {
                 replace(Place(place.deref, place.local, place.offset + f.offset, f.ty), at(params[1]), second)
             }
+        } else if (name == "store" or name == "storePartial") and params.count >= 2 and hirParams.count >= 2 {
+            self.simdStore(name == "storePartial", slot, lt, params[1], localTys[hirParams[1]], current, Operand.Copy(params[0]))
         } else {
             unported("the intrinsic `$name0`")
             return
