@@ -4,171 +4,19 @@
 // `for i in a..<b` and `for i in a...b` (`for_range` and `range_loop` of
 // crates/dovy_mir/src/lower.rs).
 //
-// The compiler written in Rust writes some of these loops another way:
-// a sum by blocks (lower/reduce.rs), and a loop twice when a test before
-// it proves the indices of its body in range (lower/affine.rs). Those
-// are not ported yet; `mayProve` says, with a margin, when the second
-// could apply, and such a loop is left unported.
+// Some of these loops are written another way: a sum by blocks
+// (reduce.dovy), and a loop twice when a test before it proves the
+// indices of its body in range (affine.dovy).
 
-import check.{Body, Expr}
-import check.{E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_RETURN, E_BREAK, E_CONTINUE, E_LIFT, E_NON_NULL, E_IS_NULL, E_CAST, E_ELVIS}
-import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND, B_LT, L_INT}
-import hir.{FuncKind, FuncDef}
+import hir.{FuncDef}
 import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_POW, B_BIT_AND, B_BIT_OR, B_BIT_XOR, B_SHL, B_SHR}
-import types.{Type, TypeKind, INT, STR, intBits, intSigned}
+import types.{Type, TypeKind, STR}
 import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator, UnOp}
 import mir.{localPlace, numTy}
 
-// The one expression a body is, through blocks and `return`, or -1.
-fun single(body: Body): Int {
-    var e = body.root
-    while e >= 0 {
-        let x = body.exprs[e]
-        if x.kind == E_BLOCK {
-            if x.stmts.isEmpty and x.a >= 0 {
-                e = x.a
-            } else if x.a < 0 and x.stmts.count == 1 and x.stmts[0].kind == S_EXPR {
-                e = x.stmts[0].a
-            } else {
-                return -1
-            }
-        } else if x.kind == E_RETURN and x.a >= 0 {
-            e = x.a
-        } else {
-            return e
-        }
-    }
-    return -1
-}
-
 extend FnLower {
-    // Whether `e` is code a loop can hold twice: no loop, no lambda and
-    // no task inside. Collects its calls. (`plain_body` of affine.rs.)
-    fun plainBody(e: Int, calls: inout List<Int>): Bool {
-        let x = body.exprs[e]
-        let k = x.kind
-        if k == E_LOCAL or k == E_LIT or k == E_BREAK or k == E_CONTINUE {
-            return true
-        }
-        if k == E_UNARY or k == E_LIFT or k == E_NON_NULL or k == E_CAST or k == E_IS_NULL or k == E_FIELD {
-            return plainBody(x.a, &calls)
-        }
-        if k == E_BINARY or k == E_LOGIC or k == E_ELVIS {
-            return plainBody(x.a, &calls) and plainBody(x.b, &calls)
-        }
-        if k == E_IF {
-            return plainBody(x.a, &calls) and plainBody(x.b, &calls) and (x.c < 0 or plainBody(x.c, &calls))
-        }
-        if k == E_BUILTIN {
-            for a in x.items {
-                if not plainBody(a, &calls) {
-                    return false
-                }
-            }
-            return true
-        }
-        if k == E_CALL {
-            calls.add(e)
-            if not x.more.isEmpty {
-                return false
-            }
-            if x.b >= 0 and not plainBody(x.b, &calls) {
-                return false
-            }
-            for a in x.items {
-                if not plainBody(a, &calls) {
-                    return false
-                }
-            }
-            return true
-        }
-        if k == E_RETURN {
-            return x.a < 0 or plainBody(x.a, &calls)
-        }
-        if k == E_BLOCK {
-            for s in x.stmts {
-                if s.kind == S_LET {
-                    if s.b >= 0 and not plainBody(s.b, &calls) {
-                        return false
-                    }
-                } else if s.kind == S_EXPR {
-                    if not plainBody(s.a, &calls) {
-                        return false
-                    }
-                } else if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
-                    if not (plainBody(s.a, &calls) and plainBody(s.b, &calls)) {
-                        return false
-                    }
-                } else {
-                    return false
-                }
-            }
-            return x.a < 0 or plainBody(x.a, &calls)
-        }
-        return false
-    }
-
-    // Whether the call `e` in `b` is `get` or `set` of a list, written by
-    // the compiler.
-    fun listAccess(b: Body, e: Int): Bool {
-        let x = b.exprs[e]
-        if x.kind != E_CALL or x.b < 0 {
-            return false
-        }
-        let def = l.hir.funcs[x.a]
-        if def.owner != l.list or (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) or not l.isIntrinsicFn(x.a) {
-            return false
-        }
-        let name = lastName(def.name)
-        return name == "get" or name == "set"
-    }
-
-    // Whether the body of `for v in ..` may hold an access that a test
-    // before the loop proves in range (`affine_plan` gives a plan): an
-    // element of a list read or written, or a call of a function that is
-    // one read of an element. False when it cannot.
-    fun mayProve(v: Int, loopBody0: Int): Bool {
-        let def = body.locals[v]
-        if def.mutable or def.boxed or cells[v] or locals[v] < 0 {
-            return false
-        }
-        var calls: List<Int> = []
-        if not plainBody(loopBody0, &calls) {
-            return false
-        }
-        return accesses(calls)
-    }
-
-    // Whether one of these calls of the function may be an access that a
-    // test before a loop proves in range.
-    fun accesses(calls: List<Int>): Bool {
-        for c in calls {
-            if listAccess(body, c) {
-                return true
-            }
-            let f = body.exprs[c].a
-            let callee = l.hir.funcs[f]
-            if callee.kind == FuncKind.Member or callee.kind == FuncKind.Ctor or callee.kind == FuncKind.MutMethod or callee.owner == l.list {
-                continue
-            }
-            if l.isIntrinsicFn(f) {
-                continue
-            }
-            let helper = l.bodyOf(f) ?? continue
-            let one = single(helper)
-            if one >= 0 and listAccess(helper, one) {
-                return true
-            }
-        }
-        return false
-    }
-
     internal fun forRange(v: Int, start: Int, end: Int, inclusive: Bool, loopBody0: Int) {
         if not inclusive and self.intSumRange(v, start, end, loopBody0) {
-            return
-        }
-        if not inclusive and mayProve(v, loopBody0) {
-            unported("a `for` whose indices a test may prove in range")
             return
         }
         let num = l.num(ty(start))
@@ -182,13 +30,36 @@ extend FnLower {
         let last = temp(m)
         assign(last, Rvalue.Use(e))
         let st = site(start)
-        rangeLoop(i, last, num, st, inclusive, loopBody0)
+        loopUnsure = false
+        let none: List<Access> = []
+        let plan = if inclusive then none else self.affinePlan(v, start, end, loopBody0, false)
+        if loopUnsure {
+            unported("a `for` whose indices a test may prove in range")
+        }
+        if plan.isEmpty {
+            rangeLoop(i, last, num, st, inclusive, loopBody0)
+        } else {
+            // The loop twice: without the index checks a test before it
+            // proves, and as written for when the test does not hold.
+            let begun = self.affineBegin(plan, i, last)
+            let fast = newBlock()
+            let slow = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(begun.ok, fast, slow), fast)
+            let outer = proven
+            proven = begun.proven
+            rangeLoop(i, last, num, st, inclusive, loopBody0)
+            proven = outer
+            termTo(Terminator.Goto(done), slow)
+            rangeLoop(i, last, num, st, inclusive, loopBody0)
+            termTo(Terminator.Goto(done), done)
+        }
         self.endInPlace(restore)
     }
 
     // The loop of `for i in ..`, with `i` at its first value and `last`
     // its bound; ends in the block after the loop.
-    fun rangeLoop(i: Place, last: Place, num: Num, st: Int, inclusive: Bool, loopBody0: Int) {
+    internal fun rangeLoop(i: Place, last: Place, num: Num, st: Int, inclusive: Bool, loopBody0: Int) {
         let m = numTy(num)
         let cond = newBlock()
         let bodyB = newBlock()
@@ -286,69 +157,3 @@ extend FnLower {
     }
 }
 
-extend FnLower {
-    // Whether `while cond { body }` may be a loop the compiler written
-    // in Rust writes another way: one whose indices a test before it
-    // proves in range (`counted_while` of lower/affine.rs). Exact when it says no; a yes
-    // may be a loop they leave as written.
-    internal fun countingWhile(cond: Int, loopBody0: Int): Bool {
-        if wrap {
-            return false
-        }
-        let cx = body.exprs[cond]
-        if cx.kind != E_BINARY or cx.c != B_LT or body.exprs[cx.a].kind != E_LOCAL {
-            return false
-        }
-        let j = body.exprs[cx.a].a
-        let jt = ty(cx.a)
-        if jt.kind != TypeKind.Int or intBits(jt.id) != 64 or not intSigned(jt.id) or not plainLocal(j) {
-            return false
-        }
-        let b = body.exprs[loopBody0]
-        if b.kind != E_BLOCK or b.a >= 0 or b.stmts.isEmpty {
-            return false
-        }
-        // `j += 1` ends each turn.
-        let last = b.stmts[b.stmts.count - 1]
-        if last.kind != S_COMPOUND or last.c != B_ADD or body.exprs[last.a].kind != E_LOCAL or body.exprs[last.a].a != j {
-            return false
-        }
-        let one = body.exprs[last.b]
-        if one.kind != E_LIT or one.lit.kind != L_INT or one.lit.int != 1 or one.lit.text != "" {
-            return false
-        }
-        // Proven indices: the loop ends at a literal or at another
-        // variable, and its body, less the step, is plain code that
-        // reads or writes an element of a list.
-        let end = body.exprs[cx.b]
-        let literal = end.kind == E_LIT and end.lit.kind == L_INT
-        let variable = end.kind == E_LOCAL and end.a != j and ty(cx.b) == INT and plainLocal(end.a)
-        if jt != INT or not (literal or variable) {
-            return false
-        }
-        let def = body.locals[j]
-        if def.boxed or cells[j] or locals[j] < 0 {
-            return false
-        }
-        var calls: List<Int> = []
-        var i = 0
-        while i < b.stmts.count - 1 {
-            let s = b.stmts[i]
-            var plain = true
-            if s.kind == S_LET {
-                plain = s.b < 0 or plainBody(s.b, &calls)
-            } else if s.kind == S_EXPR {
-                plain = plainBody(s.a, &calls)
-            } else if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
-                plain = plainBody(s.a, &calls) and plainBody(s.b, &calls)
-            } else {
-                plain = false
-            }
-            if not plain {
-                return false
-            }
-            i += 1
-        }
-        return accesses(calls)
-    }
-}
