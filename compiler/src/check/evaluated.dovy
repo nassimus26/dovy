@@ -9,8 +9,7 @@
 // after it, as `dovy evaluated` does.
 
 import syntax.Tree
-import types.{Type, STR}
-import hir.{Program, FuncDef, FuncKind, Collected, collected, collectedProject, Layout, SOURCE_CONST, ITEM_ADT}
+import hir.{Collected, collected, collectedProject, Layout, SOURCE_CONST}
 
 // The dump of the bodies of the first of `files` once evaluated, the
 // prelude being the last.
@@ -42,19 +41,9 @@ fun evaluatedDump(cx: Collected, packages: List<String>, project: Bool): String 
         }
         f += 1
     }
-    var found: List<BodyError> = []
-    if cx.program.problems.count == 0 and ck.errors.count == 0 {
-        found = evaluateConsts(ck)
-        // The proofs about object locks (chapter 11.6).
-        if found.count == 0 {
-            let locks = LockPass(ck)
-            locks.run()
-            found = locks.errors
-            if found.count == 0 {
-                locks.markPureStages()
-            }
-        }
-    }
+    // As `after_bodies`: a single file is a library, with no `main`.
+    let needsMain = project and not cx.library
+    let found = afterBodies(ck, cx.program.problems.count + ck.errors.count, needsMain)
     let dumper = Dumper(cx.program, ck.names)
     var out = StringBuilder()
     f = 0

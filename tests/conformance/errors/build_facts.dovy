@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Features and the target describe the build (12.7): a constant, an
+// annotation's argument or a `comptime` block reads them; run-time code
+// that calls them is an error.
+
+const onLinux: Bool = Target.os() == "linux"
+
+fun main() {
+    print(onLinux)
+    print(Target.arch())
+    comptime {
+        let _ = Feature.enabled("search")
+    }
+}

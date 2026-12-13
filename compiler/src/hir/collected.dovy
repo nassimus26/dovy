@@ -846,6 +846,12 @@ pub class Collected(c: Collector) {
     // Whether the built-in annotation `name` is written on the type `adt`.
     pub fun adtHas(adt: Int, name: String): Bool = c.hasBuiltin(ON_ADT, adt, 0, name)
 
+    // Whether the project is a library, which has no `fun main`.
+    pub get library: Bool = c.layout.library
+
+    // Whether the built-in annotation `name` is written on the function `f`.
+    pub fun funcHas(f: Int, name: String): Bool = c.hasBuiltin(ON_FUNC, f, 0, name)
+
     // Whether the type `adt` is `@Layout(C)`.
     pub fun layoutC(adt: Int): Bool = c.layoutC[adt] ?? false
 

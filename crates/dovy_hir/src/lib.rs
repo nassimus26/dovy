@@ -1814,19 +1814,12 @@ pub fn evaluated(files: &[Parse]) -> String {
     let mut cx = collect::collect_with(&all, &layout, TyTable::default());
     let collected = cx.diags.len();
     check::check_bodies(&mut cx);
-    let mut found = Vec::new();
-    if cx.diags.is_empty() {
-        comptime::evaluate_consts(&mut cx, &mut found);
-    }
-    // The proofs about object locks (chapter 11.6), as `check_view` runs them.
-    if cx.diags.is_empty() && found.is_empty() {
-        let parking = effects::check(&cx.hir, &mut cx.incr, &mut found);
-        mark_pure_stages(&mut cx, &parking);
-    }
+    // As `check_parses`, a single file being a library: it needs no `main`.
+    let mut found = std::mem::take(&mut cx.diags);
+    after_bodies(&mut cx, &mut found, false);
     // As `bodies`: the first pass is compared on its own.
-    let mut errors: Vec<(usize, String)> = cx.diags[collected..]
+    let mut errors: Vec<(usize, String)> = found[collected..]
         .iter()
-        .chain(found.iter())
         .filter(|d| d.file == 0)
         .map(|d| (usize::from(d.range.start()), d.message.clone()))
         .collect();
@@ -1856,18 +1849,11 @@ pub fn project_bodies(
     let mut cx = collect::collect_with(&all, &layout, TyTable::default());
     let collected = cx.diags.len();
     check::check_bodies(&mut cx);
-    let mut found = Vec::new();
-    if cx.diags.is_empty() {
-        comptime::evaluate_consts(&mut cx, &mut found);
-    }
-    if cx.diags.is_empty() && found.is_empty() {
-        let parking = effects::check(&cx.hir, &mut cx.incr, &mut found);
-        mark_pure_stages(&mut cx, &parking);
-    }
+    let mut found = std::mem::take(&mut cx.diags);
+    after_bodies(&mut cx, &mut found, !library);
     let shown = |file: usize| file < packages.len() && !packages[file].starts_with("std.") && packages[file] != "std";
-    let mut errors: Vec<(usize, usize, String)> = cx.diags[collected..]
+    let mut errors: Vec<(usize, usize, String)> = found[collected..]
         .iter()
-        .chain(found.iter())
         .filter(|d| shown(d.file))
         .map(|d| (d.file, usize::from(d.range.start()), d.message.clone()))
         .collect();
@@ -2029,6 +2015,41 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
     }
 }
 
+/// The passes that run once every body is checked, in order, each only
+/// while there are no errors: `@MustUse`, the entry point, the build facts
+/// known only at compile time, initialization cycles, constants, and the
+/// proofs about object locks. `check_parses`, `evaluated` and
+/// `project_bodies` share them, so the dumps compare what `dovy check` runs.
+fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: bool) {
+    annotations::must_use(&cx.hir, diags);
+    if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
+        diags.push(Diagnostic {
+            file: 0,
+            range: TextRange::empty(0.into()),
+            message: "this program has no `fun main`".into(),
+            help: Some("a program starts at `fun main() { ... }` in `src/main.dovy`".into()),
+        });
+    }
+    if diags.is_empty() {
+        diags.extend(unreported_error(&cx.hir));
+    }
+    if diags.is_empty() {
+        build_facts_at_compile_time(cx, diags);
+    }
+    if diags.is_empty() {
+        init_cycles::check(cx, diags);
+    }
+    // Constants are computed by the compiler (chapter 13.4).
+    if diags.is_empty() {
+        comptime::evaluate_consts(cx, diags);
+    }
+    // The proofs about object locks need every body checked (chapter 11.6).
+    if diags.is_empty() {
+        let parking = effects::check(&cx.hir, &mut cx.incr, diags);
+        mark_pure_stages(cx, &parking);
+    }
+}
+
 /// Check the package's files followed by the prelude, interning types in
 /// `tys`, with `incr` saying which bodies may be reused.
 pub(crate) fn check_parses(
@@ -2042,33 +2063,7 @@ pub(crate) fn check_parses(
     check::check_bodies(&mut cx);
     check::remote_dispatch(&mut cx);
     let mut diags = std::mem::take(&mut cx.diags);
-    annotations::must_use(&cx.hir, &mut diags);
-    if cx.hir.entry.is_none() && !layout.library && diags.is_empty() {
-        diags.push(Diagnostic {
-            file: 0,
-            range: TextRange::empty(0.into()),
-            message: "this program has no `fun main`".into(),
-            help: Some("a program starts at `fun main() { ... }` in `src/main.dovy`".into()),
-        });
-    }
-    if diags.is_empty() {
-        diags.extend(unreported_error(&cx.hir));
-    }
-    if diags.is_empty() {
-        build_facts_at_compile_time(&cx, &mut diags);
-    }
-    if diags.is_empty() {
-        init_cycles::check(&cx, &mut diags);
-    }
-    // Constants are computed by the compiler (chapter 13.4).
-    if diags.is_empty() {
-        comptime::evaluate_consts(&mut cx, &mut diags);
-    }
-    // The proofs about object locks need every body checked (chapter 11.6).
-    if diags.is_empty() {
-        let parking = effects::check(&cx.hir, &mut cx.incr, &mut diags);
-        mark_pure_stages(&mut cx, &parking);
-    }
+    after_bodies(&mut cx, &mut diags, !layout.library);
     diags.sort_by_key(|d| (d.file, d.range.start()));
     let unused = packages::unused_imports(&cx);
     cx.hir.warnings.extend(unused);
