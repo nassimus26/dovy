@@ -286,6 +286,17 @@ extend BodyCk {
             self.notYet(tree.starts[base], "`${tree.textOf(op)}` on an element of a computed collection")
             return null
         }
+        // A map's `m[key]` is `null` for an absent key: there is nothing
+        // to add to. The base is a plain name or field, checked again below.
+        let probe = ck.errors.count
+        let held = ty(expr(base, INFER))
+        while ck.errors.count > probe {
+            ck.errors.removeLast()
+        }
+        if types.adtOf(held) >= 0 and types.adtOf(held) == preludeAdt("Map") {
+            error(tree.starts[node], "`${tree.textOf(op)}` on a map's entry: `map[key]` is `null` when the map has no such key")
+            return null
+        }
         let start = ck.errors.count
         let mark = givenLocals.count
         var stmts = self.indexTemps(lhs, quiet(rhs))
