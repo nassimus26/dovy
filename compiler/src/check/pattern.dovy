@@ -563,15 +563,13 @@ extend BodyCk {
         if tnode < 0 {
             return errorExpr(start, end)
         }
-        let value = expr(subject, INFER)
-        let from = ty(value)
+        let checked = expr(subject, INFER)
+        let from = ty(checked)
         let to = self.resolve(tnode)
         if from.kind == TypeKind.Error or to.kind == TypeKind.Error {
             return errorExpr(start, end)
         }
-        if isDyn(from) and not ck.cx.isPrelude(file) and not types.hasParams(to) and not isDyn(to) {
-            return notPorted("a `dyn` converted with `as`")
-        }
+        let value = self.dynConvert(checked, to, start, end)
         let inner = types.inner(from) ?? from
         let held = types.dynOf(inner) != null or isDyn(inner)
         if ((to.kind == TypeKind.Int or to.kind == TypeKind.Float) and not held) or from.kind == TypeKind.Int or from.kind == TypeKind.Float {

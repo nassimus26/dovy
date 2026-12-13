@@ -192,6 +192,8 @@ pub class Body {
     pub var pats: List<Pat> = []
     pub var root: Int = -1
     pub var discarded: List<Int> = []
+    // Calls that run the implementation named, not an override: `super`.
+    pub var direct: List<Int> = []
 }
 
 // Text as a string literal writes it, as `quoted` in bodies.rs.

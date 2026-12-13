@@ -193,3 +193,32 @@ extend BodyCk {
     }
 }
 
+
+extend BodyCk {
+    // `d as T` on a `dyn`: the value `__dynConvert<T>` makes of it (a
+    // failed call fails; a foreign list becomes a `List`), which the cast
+    // then tests.
+    internal fun dynConvert(value: Int, to: Type, start: Int, end: Int): Int {
+        if not self.isDynValue(value) or self.types.hasParams(to) or isDyn(to) {
+            return value
+        }
+        let f = self.preludeFunc("__dynConvert")
+        if f < 0 {
+            return value
+        }
+        let x = self.expandFor(f, [to], start, end)
+        if x < 0 {
+            return value
+        }
+        let why = ck.leftOut(x)
+        if why != null {
+            notPorted("a `dyn` converted with `as`, whose conversion is not ported ($why)")
+            return value
+        }
+        let c = alloc(E_CALL, ty(value), start, end)
+        c.a = x
+        c.items = [value]
+        c.places = [0]
+        return body.exprs.count - 1
+    }
+}
