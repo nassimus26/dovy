@@ -143,10 +143,6 @@ extend BodyCk {
         if foreignDecl(t, src.node) {
             // `args: c.Arg...`, C's `...`.
             let pl = t.child(src.node, Kind.PARAM_LIST)
-            if pl >= 0 and squeezed(t.textOf(pl)).contains("c.Arg") {
-                self.notPorted("a call of a variadic C function")
-                return false
-            }
             self.needsUnsafe("`${program.funcs[f].name}` is a C function, which can be called", at)
             return true
         }
@@ -249,5 +245,58 @@ extend BodyCk {
         let e = alloc(E_CCALLBACK, want, start, end)
         e.a = f
         return body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // Whether `f` is a `@Foreign` function whose last parameter is
+    // `args: c.Arg...`, C's `...` (chapter 15.2).
+    internal fun cVariadic(f: Int): Bool {
+        let src = self.ck.cx.source(f)
+        if src.kind != SOURCE_FUN {
+            return false
+        }
+        let t = src.tree
+        if t.kinds[src.node] != Kind.FUN_DECL or not foreignDecl(t, src.node) {
+            return false
+        }
+        let pl = t.child(src.node, Kind.PARAM_LIST)
+        if pl < 0 {
+            return false
+        }
+        var last = -1
+        for p in t.nodes(pl) {
+            if t.kinds[p] == Kind.PARAM {
+                last = p
+            }
+        }
+        if last < 0 or t.token(last, Kind.DOT3) < 0 or t.token(last, Kind.LAZY_KW) >= 0 or t.token(last, Kind.INOUT_KW) >= 0 {
+            return false
+        }
+        let tn = self.ck.cx.writtenTypeOf(t, last)
+        return tn >= 0 and squeezed(t.textOf(tn)) == "c.Arg"
+    }
+
+    // Whether the value `e` can be one of C's variable arguments: a number,
+    // a `Bool`, a pointer or a `@Layout(C)` enum.
+    internal fun cVararg(e: Int, at: Int): Bool {
+        let t = self.ty(e)
+        if t.kind == TypeKind.Error {
+            return false
+        }
+        var ok = false
+        if t.kind == TypeKind.Bool or t.kind == TypeKind.Int or t.kind == TypeKind.Float {
+            ok = true
+        } else if t.kind == TypeKind.Nullable {
+            let inner = self.types.inner(t)
+            ok = inner != null and self.isPointer(inner)
+        } else {
+            let adt = self.types.adtOf(t)
+            ok = self.isPointer(t) or (adt >= 0 and self.program.adts[adt].kind == AdtKind.Enum and self.ck.cx.layoutC(adt) and self.ck.cx.intBacked(adt))
+        }
+        if not ok {
+            self.error(at, "a value of the type `${self.show(t)}` cannot be one of C's variable arguments")
+        }
+        return ok
     }
 }
