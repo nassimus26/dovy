@@ -78,7 +78,7 @@ How to read it:
 
 - **An arrow `──▶` means "extends".** `MutableIndexed<T>` has every member of `Indexed<T>` plus its own, so a function that asks for `Indexed<T>` accepts a mutable list too. Going down the tree also extends: a `SortedKeyed` is a `Keyed`, a `Collection` and an `Iterable`.
 - **Read-only, mutable and thread-safe are traits, not separate types.** There is one `List`; a `let` list is used through `Indexed`, a `var` list through `MutableIndexed` and `Growable`. There is no `ImmutableList` or `MutableList` type to convert between.
-- **Thread-safe collections are not a separate tree.** `ConcurrentMap` is a `MutableKeyed` like `Map`, so code written for maps takes it as is. Only the atomic steps that just a thread-safe map can promise live in their own trait, `ConcurrentKeyed`.
+- **Thread-safe collections are not a separate tree.** `ConcurrentMap` is a `MutableKeyed` like `Map`, so code written for maps takes it: code that reads takes it as is, and code that changes its argument takes it `inout`, which asks for a `var` (`var m = sessions` is a second name for the same shared map, then `&m`). Two things do not carry over. A read followed by a write, as in `m[k] = (m[k] ?? 0) + 1`, is two steps that another fiber can come between, and a loop over `0 ..< xs.count` can meet a list that shrank. Code meant for shared collections asks for `ConcurrentKeyed`, which has the atomic steps that just a thread-safe map can promise, or iterates with `for`, which never fails while others write.
 - **A queue is always mutable**, since taking elements out is what it is for.
 
 Who implements what:
@@ -102,6 +102,7 @@ Who implements what:
 
 Every member of a trait works on every type that implements it. Nothing throws "unsupported operation" at run time: a type that cannot do something does not implement the trait that has it, and the compiler says so.
 
+- `Growable` also has `insert(index, x)` and `removeAt(index)`, so generic code can insert and remove anywhere. `List`, `SmallList` and `CopyOnWriteList` do it their own way; the others move the later elements one place, which is O(n) either way.
 - `Array<T, N>` has a fixed size, so it is `MutableIndexed`, whose one member is `xs[i] = x`, but not `Growable`: there is no `add` to call. Code that changes elements in place asks for `MutableIndexed` and takes arrays and lists alike; code that appends asks for `Growable`.
 - `RecencyMap.get` moves the entry it reads to the newest end, so `get` changes the map. It is therefore not `Keyed`, whose `get` is a read; it has `peek` for that.
 - A `Set` has no index, so passing one where an `Indexed` is expected is a compile error, not a crash.

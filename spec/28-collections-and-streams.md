@@ -36,7 +36,7 @@ Iterable<T>
 | `Collection<T>` | `count`, `isEmpty`, in O(1) | Every finite collection |
 | `MutableCollection<T>` | `clear()` | Every collection that changes |
 | `Indexed<T>`, `MutableIndexed<T>` | `[i]` (`get`), `first`, `last`; `[i] = x` (`set`) | `List`, `Deque`, `SmallList`, `PersistentList`, `CopyOnWriteList`, `Array` |
-| `Growable<T>` | `add`, `removeLast`, with `MutableIndexed` and `MutableCollection` | `List`, `Deque`, `SmallList`, `PersistentList`, `CopyOnWriteList`; not `Array`, whose size is fixed, so that code which only assigns elements takes arrays and code which appends does not (`run/array_traits.dovy`) |
+| `Growable<T>` | `add`, `removeLast`, `insert(index, x)`, `removeAt(index)`, with `MutableIndexed` and `MutableCollection` | `List`, `Deque`, `SmallList`, `PersistentList`, `CopyOnWriteList`; not `Array`, whose size is fixed, so that code which only assigns elements takes arrays and code which appends does not (`run/array_traits.dovy`) |
 | `Distinct<T>`, `MutableDistinct<T>` | `contains`; `add` and `remove`, each returning whether it changed the set | `Set`, `SortedSet`, `BitSet`, `EnumSet`, `IdentitySet`, `PersistentSet`, `ConcurrentSet`, `ConcurrentSortedSet`, `CopyOnWriteSet` |
 | `SortedDistinct<T>`, `MutableSortedDistinct<T>` | `first`, `last`, `floor`, `ceiling`, `lower`, `higher`; `pollFirst`, `pollLast` | `SortedSet`, `ConcurrentSortedSet` |
 | `Keyed<K, V>`, `MutableKeyed<K, V>` | `[k]` returning `V?` (`get`), `containsKey`, `keys`, `values`, elements `(K, V)`; `[k] = v` (`set`), `remove` | `Map`, `SortedMap`, `EnumMap`, `IdentityMap`, `WeakMap`, `BiMap`, `Trie`, `PersistentMap`, `ConcurrentMap`, `ConcurrentSortedMap` |
@@ -108,7 +108,7 @@ Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the
 
 ## 28.4 Thread-safe collections
 
-The standard library has two families of collections. The plain collections of 28.3 are values: one fiber changes a collection at a time, and other fibers receive snapshots. The thread-safe collections, in `sync`, are shared objects that any number of fibers and platform threads change at the same time with no lock around them. Both families implement the same traits ([28.2](#282-traits)), so code that only reads takes either.
+The standard library has two families of collections. The plain collections of 28.3 are values: one fiber changes a collection at a time, and other fibers receive snapshots. The thread-safe collections, in `sync`, are shared objects that any number of fibers and platform threads change at the same time with no lock around them. Both families implement the same traits ([28.2](#282-traits)), so code that only reads takes either. Code that changes its argument through a mutable trait takes it `inout`, so a thread-safe collection held in a `let` is given to it through a `var` naming the same object; such code makes each change as one operation, and a read followed by a write in it is not atomic on a thread-safe collection, which is what the compound operations below are for.
 
 ```kotlin dovy
 import sync.{ConcurrentMap, CopyOnWriteList}
