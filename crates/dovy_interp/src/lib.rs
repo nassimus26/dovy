@@ -2623,10 +2623,10 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         String::from_utf8_lossy(&all).into_owned()
     };
     let (out, err) = (drain(out_rx), drain(err_rx));
-    if let Some(f) = feeder {
-        if !timed_out {
-            let _ = f.join();
-        }
+    if let Some(f) = feeder
+        && !timed_out
+    {
+        let _ = f.join();
     }
     let code = match status {
         Some(s) => {
