@@ -19,7 +19,8 @@ Every collection implements one tree of traits, declared in the prelude. At each
 ```text
 Iterable<T>
 └─ Collection<T> ──────────────── MutableCollection<T>
-   ├─ Indexed<T> ──────────────── MutableIndexed<T>              lists
+   ├─ Indexed<T> ──────────────── MutableIndexed<T>              lists, arrays
+   │                              └─ Growable<T>                 lists
    ├─ Distinct<T> ─────────────── MutableDistinct<T>             sets
    │  └─ SortedDistinct<T> ────── MutableSortedDistinct<T>
    ├─ Keyed<K, V> ─────────────── MutableKeyed<K, V>             maps
@@ -34,7 +35,8 @@ Iterable<T>
 | `Iterable<T>` | `iterator(): any Iterator<T>`; every operation of [17.3](17-standard-library.md#173-collections) | Every collection, `Seq`, ranges, strings (by character) |
 | `Collection<T>` | `count`, `isEmpty`, in O(1) | Every finite collection |
 | `MutableCollection<T>` | `clear()` | Every collection that changes |
-| `Indexed<T>`, `MutableIndexed<T>` | `[i]` (`get`), `first`, `last`; `[i] = x` (`set`), `add`, `removeLast` | `List`, `Deque`, `SmallList`, `PersistentList`, `CopyOnWriteList` |
+| `Indexed<T>`, `MutableIndexed<T>` | `[i]` (`get`), `first`, `last`; `[i] = x` (`set`) | `List`, `Deque`, `SmallList`, `PersistentList`, `CopyOnWriteList`, `Array` |
+| `Growable<T>` | `add`, `removeLast`, with `MutableIndexed` and `MutableCollection` | `List`, `Deque`, `SmallList`, `PersistentList`, `CopyOnWriteList`; not `Array`, whose size is fixed, so that code which only assigns elements takes arrays and code which appends does not (`run/array_traits.dovy`) |
 | `Distinct<T>`, `MutableDistinct<T>` | `contains`; `add` and `remove`, each returning whether it changed the set | `Set`, `SortedSet`, `BitSet`, `EnumSet`, `IdentitySet`, `PersistentSet`, `ConcurrentSet`, `ConcurrentSortedSet`, `CopyOnWriteSet` |
 | `SortedDistinct<T>`, `MutableSortedDistinct<T>` | `first`, `last`, `floor`, `ceiling`, `lower`, `higher`; `pollFirst`, `pollLast` | `SortedSet`, `ConcurrentSortedSet` |
 | `Keyed<K, V>`, `MutableKeyed<K, V>` | `[k]` returning `V?` (`get`), `containsKey`, `keys`, `values`, elements `(K, V)`; `[k] = v` (`set`), `remove` | `Map`, `SortedMap`, `EnumMap`, `IdentityMap`, `WeakMap`, `BiMap`, `Trie`, `PersistentMap`, `ConcurrentMap`, `ConcurrentSortedMap` |

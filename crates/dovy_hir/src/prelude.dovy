@@ -95,7 +95,7 @@ pub trait Closeable {
 /// elements until one of them changes, so passing or storing a list costs
 /// nothing. The members whose body is `intrinsic()` are built into the
 /// compiler; the others are written here.
-pub value List<T>() : MutableIndexed<T>, Buildable<T> {
+pub value List<T>() : Growable<T>, Buildable<T> {
     /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
 
@@ -1318,7 +1318,8 @@ pub value ListIterator<T>(items: List<T>, at: Int) : Iterator<T> {
 //
 //   Iterable
 //   └─ Collection ─────────────── MutableCollection
-//      ├─ Indexed ──────────────── MutableIndexed      (lists)
+//      ├─ Indexed ──────────────── MutableIndexed      (lists, arrays)
+//      │                           └─ Growable       (lists)
 //      ├─ Distinct ─────────────── MutableDistinct     (sets)
 //      │  └─ SortedDistinct ────── MutableSortedDistinct
 //      ├─ Keyed ────────────────── MutableKeyed        (maps)
@@ -1373,11 +1374,15 @@ pub trait Indexed<T> : Collection<T> {
     get last: T?
 }
 
-/// An indexed collection that grows at its end and changes in place.
-pub trait MutableIndexed<T> : Indexed<T>, MutableCollection<T> {
+/// An indexed collection whose elements are assigned in place: lists,
+/// and arrays, whose size is fixed.
+pub trait MutableIndexed<T> : Indexed<T> {
     /// `xs[index] = element`. Fails when `index` is out of range.
     mut fun set(index: Int, element: T)
+}
 
+/// An indexed collection that also grows and shrinks at its end.
+pub trait Growable<T> : MutableIndexed<T>, MutableCollection<T> {
     /// Appends at the end, in amortized O(1).
     mut fun add(element: T)
 
@@ -1554,10 +1559,19 @@ pub trait Buildable<T> {
 // `Array<f64, 16>` is 128 bytes wherever it is, in a local, a field or a
 // list, with no heap block of its own. It is a value, copied whole, and
 // made from a list literal of its length or with `Array.filled(x)`.
-pub(read) value Array<T, N: Int>() {
+pub(read) value Array<T, N: Int>() : MutableIndexed<T> {
     pub get count: Int = N
 
     pub get isEmpty: Bool = N == 0
+
+    /// The element at index 0, or `null` when `N` is 0.
+    pub get first: T? = if N == 0 { null } else { get(0) }
+
+    /// The element at index `N - 1`, or `null` when `N` is 0.
+    pub get last: T? = if N == 0 { null } else { get(N - 1) }
+
+    /// A cursor over the elements as they are now.
+    pub fun iterator(): ListIterator<T> = toList().iterator()
 
     /// Every element `element`.
     pub static fun filled(element: T): Array<T, N> = intrinsic()

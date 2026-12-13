@@ -15,7 +15,7 @@ pub value SmallList<T, N: Int>(
     size: Int = 0,
     // Every element while there are more than `N`; empty otherwise.
     spill: List<T> = [],
-) : MutableIndexed<T>, Buildable<T> {
+) : Growable<T>, Buildable<T> {
     /// Adds `element` as `add` does: the `Buildable` member that
     /// `collect(into = ...)` calls.
     pub mut fun include(element: T) {
