@@ -721,9 +721,12 @@ fn the_dovy_compiler_checks_bodies_as_the_rust_compiler_does() {
                         let (want_blocks, want_errors) = body_blocks(&want);
                         let (got_blocks, got_errors) = body_blocks(&got);
                         let mut whole = want_blocks.len() == got_blocks.len();
-                        for (key, block) in &want_blocks {
+                        for (i, (key, block)) in want_blocks.iter().enumerate() {
                             total += 1;
-                            let Some((_, mine)) = got_blocks.iter().find(|(k, _)| k == key) else {
+                            // Two expansions can share a name (`wire<T>()` and
+                            // `wire<T>(with = ...)`): pair them in order.
+                            let nth = want_blocks[..i].iter().filter(|(k, _)| k == key).count();
+                            let Some((_, mine)) = got_blocks.iter().filter(|(k, _)| k == key).nth(nth) else {
                                 whole = false;
                                 continue;
                             };
