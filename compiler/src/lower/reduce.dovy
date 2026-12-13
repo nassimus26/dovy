@@ -15,7 +15,7 @@
 // Otherwise the block runs again element by element as written, which
 // fails at the same element and with the same message.
 
-import check.{E_LOCAL, E_LIT, E_BLOCK, E_BINARY, E_BUILTIN, E_CALL, L_INT, B_ADD, B_SUB, B_MUL, BI_CONVERT, S_ASSIGN, S_COMPOUND}
+import check.{E_LAMBDA, E_LOCAL, E_LIT, E_BLOCK, E_BINARY, E_BUILTIN, E_CALL, L_INT, B_ADD, B_SUB, B_MUL, BI_CONVERT, S_ASSIGN, S_COMPOUND}
 import hir.{FuncKind}
 import types.{Type, TypeKind, INT}
 import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator}
@@ -52,6 +52,23 @@ internal class Plan(pub term: Term, pub test: Int, pub num: Num, pub elems: List
 
 // The step of a sum: the accumulator and what is added.
 internal value SumStep(pub acc: Int, pub value: Int)
+
+// The term with `inner` in place of the element.
+fun termOf(t: Term, inner: Term): Term {
+    let a = t.a
+    let b = t.b
+    if t.kind == TERM_ELEM {
+        return inner
+    }
+    if t.kind == TERM_BIN and a != null and b != null {
+        let out = Term(TERM_BIN, 0, 0)
+        out.op = t.op
+        out.a = termOf(a, inner)
+        out.b = termOf(b, inner)
+        return out
+    }
+    return t
+}
 
 fun termSize(t: Term): Int {
     let a = t.a
@@ -437,6 +454,53 @@ extend FnLower {
         return true
     }
 
+    // `source.map(f)...sum()` or `.sumOf(f)`, the call `e`, by blocks:
+    // the lambdas in the order they apply, each a term of its parameter.
+    // False, having emitted nothing, when it is not such a sum; the
+    // value is left in `fusedValue`.
+    internal fun sumChain(e: Int, source: Int, lambdas: List<Int>): Bool {
+        let accTy = ty(e)
+        let elemTy = l.listElem(ty(source)) ?? return false
+        var term = Term(TERM_ELEM, 0, 0)
+        var input = elemTy
+        var lists: List<Int> = []
+        for f in lambdas {
+            let x = body.exprs[f]
+            if x.kind != E_LAMBDA or x.items.count != 1 {
+                return false
+            }
+            let p = x.items[0]
+            if not (localTys[p] == input) or body.locals[p].boxed {
+                return false
+            }
+            let t = sumTerm(x.a, p, false, input, accTy, &lists) ?? return false
+            term = termOf(t, term)
+            input = accTy
+        }
+        if not (input == accTy) {
+            return false
+        }
+        let plan = sumPlan(term, accTy, [elemTy]) ?? return false
+        let t0 = numTy(plan.num)
+        var places: List<Place> = []
+        for f in lambdas {
+            self.giveLambdaLocals(f)
+            places.add(temp(t0))
+        }
+        let outerLambdas = chainLambdas
+        let outerPlaces = chainPlaces
+        let outerSite = chainSite
+        chainLambdas = lambdas
+        chainPlaces = places
+        chainSite = l.noSite()
+        let s = sumBlocks(source, intOp(0, MTy.I64), intOp(0, MTy.I64), [], plan, intOp(0, t0), 2, -1, elemTy, -1)
+        chainLambdas = outerLambdas
+        chainPlaces = outerPlaces
+        chainSite = outerSite
+        fusedValue = Val.Op(Operand.Copy(s))
+        return true
+    }
+
     // The sum of the plan's term, starting at `from`: the temporary that
     // holds it after the loop. Over every element of the list `listE`,
     // or with `listE < 0` over the indices from `first0` up to `last0` in
@@ -444,7 +508,7 @@ extend FnLower {
     // way runs the step as written: with `mode` 0 the loop's variable
     // `varLocal` is the element, with 1 it is the index.
     fun sumBlocks(listE: Int, first0: Operand, last0: Operand, ranged: List<Int>, plan: Plan, from: Operand, mode: Int, varLocal: Int, elemTy: Type, value: Int): Place {
-        let st = site(value)
+        let st = if mode == 2 then chainSite else site(value)
         let term = plan.term
         let test = plan.test
         let num = plan.num
@@ -620,11 +684,25 @@ extend FnLower {
             if p != null {
                 store(localPlace(varLocal, func.locals[varLocal]), at(p))
             }
-        } else {
+        } else if mode == 1 {
             assign(localPlace(varLocal, MTy.I64), Rvalue.Use(Operand.Copy(j)))
         }
-        let sv = expr(value)
-        let so = op(sv, t0)
+        var so = intOp(0, t0)
+        if mode == 2 {
+            var current = self.elemPlace(lists[0], Operand.Copy(j), elemTy) ?? s
+            var c = 0
+            while c < chainLambdas.count {
+                let made = self.apply(chainLambdas[c], [current])
+                let o = op(made, t0)
+                assign(chainPlaces[c], Rvalue.Use(o))
+                current = chainPlaces[c]
+                c += 1
+            }
+            so = Operand.Copy(current)
+        } else {
+            let sv = expr(value)
+            so = op(sv, t0)
+        }
         assign(s, Rvalue.Bin(BinOp.Add, num, Operand.Copy(s), so, st))
         assign(j, Rvalue.Bin(BinOp.AddWrap, index, Operand.Copy(j), intOp(1, MTy.I64), plain))
         termTo(Terminator.Goto(again), done)

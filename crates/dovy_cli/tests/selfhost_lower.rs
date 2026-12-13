@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The functions lowered identically in the programs compared, at least.
-const FLOOR: usize = 1049;
+const FLOOR: usize = 1164;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
