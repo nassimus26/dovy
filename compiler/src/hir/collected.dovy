@@ -828,6 +828,18 @@ pub class Collected(c: Collector) {
         return b.ty.kind == TypeKind.Int
     }
 
+    // The package named `pkgName`, or -1 when the program has none.
+    pub fun pkgNamed(pkgName: String): Int {
+        var p = 0
+        while p < c.pkgs.names.count {
+            if c.pkgs.names[p] == pkgName {
+                return p
+            }
+            p += 1
+        }
+        return -1
+    }
+
     // The item `name` declared in the package named `pkgName`, such as
     // `std.cluster`'s `Remote`; null when there is none.
     pub fun pkgItem(pkgName: String, name: String): ItemRef? {
