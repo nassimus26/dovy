@@ -924,6 +924,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             var fallback = -1
             if not isInout and not isLazy and not variadic and initializer(tree, p) >= 0 {
                 fallback = addFunc(FuncDef("$name.$pname\$default", FuncKind.Free, [], ty, scope))
+                argExprs[fallback] = Spot(file, tree, initializer(tree, p))
             }
             params.add(Param(pname, ty, fallback, isInout, isLazy, variadic))
         }
@@ -1708,6 +1709,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 var fallback = -1
                 if initializer(tree, f) >= 0 {
                     fallback = addFunc(FuncDef("${def.name}.$name\$default", FuncKind.Free, [], ty, scope))
+                    argExprs[fallback] = Spot(file, tree, initializer(tree, f))
                 }
                 params.add(Param(name, ty, fallback, false, false, false))
                 // Named like an inherited field: passed on to the
