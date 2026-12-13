@@ -1020,8 +1020,21 @@ extend BodyCk {
             return null
         }
         if segs.count == 3 {
-            notPorted("a package path in a pattern")
-            return null
+            let pkg = ck.cx.alias(file, tree.textOf(segs[0]))
+            if pkg >= 0 {
+                let tname = tree.textOf(segs[1])
+                let found = ck.cx.qualifiedItem(file, pkg, tname)
+                if found == null {
+                    if ck.cx.qualifiedWhy != "" {
+                        error(tree.starts[segs[1]], ck.cx.qualifiedWhy)
+                    }
+                    return null
+                }
+                if found.kind != ITEM_ADT {
+                    return null
+                }
+                return variantOf(t, found.id, tname, tree.starts[segs[0]], tree.textOf(segs[2]), tree.starts[segs[2]])
+            }
         }
         if segs.count == 2 {
             let tname = tree.textOf(segs[0])
@@ -1031,29 +1044,32 @@ extend BodyCk {
                 error(tat, "cannot find the type `$tname`")
                 return null
             }
-            let id = found.id
-            let vname = tree.textOf(segs[1])
-            let vat = tree.starts[segs[1]]
-            let m = ck.cx.member(id, vname)
-            if m == null or m.kind != MEMBER_VARIANT {
-                if program.adts[id].kind == AdtKind.Enum {
-                    unknownVariant(id, vname, vat)
-                } else {
-                    error(vat, "`$tname` is not an enum, so `$vname` is not a variant")
-                }
-                return null
-            }
-            if types.adtOf(t) != id {
-                patternMismatch(t, id, tat)
-                return null
-            }
-            return [id, m.id]
+            return variantOf(t, found.id, tname, tat, tree.textOf(segs[1]), tree.starts[segs[1]])
         }
         if segs.count == 0 {
             return null
         }
         notYet(tree.starts[segs[segs.count - 1]], "a path to a type in another module")
         return null
+    }
+
+    // The variant `vname` of `id`, the type a pattern names, which must be
+    // the type matched.
+    internal fun variantOf(t: Type, id: Int, tname: String, tat: Int, vname: String, vat: Int): List<Int>? {
+        let m = ck.cx.member(id, vname)
+        if m == null or m.kind != MEMBER_VARIANT {
+            if program.adts[id].kind == AdtKind.Enum {
+                unknownVariant(id, vname, vat)
+            } else {
+                error(vat, "`$tname` is not an enum, so `$vname` is not a variant")
+            }
+            return null
+        }
+        if types.adtOf(t) != id {
+            patternMismatch(t, id, tat)
+            return null
+        }
+        return [id, m.id]
     }
 
     internal fun patternMismatch(t: Type, found: Int, at: Int) {
@@ -1130,7 +1146,7 @@ extend BodyCk {
                 indexes.add(i)
                 i += 1
             }
-        } else if def.kind == AdtKind.Class and ck.cx.isData(adt) {
+        } else if def.kind == AdtKind.Class and ck.cx.adtHas(adt, "Data") {
             indexes = ck.cx.eqFields(adt)
         } else {
             return null
