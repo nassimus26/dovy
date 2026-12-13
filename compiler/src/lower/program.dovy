@@ -408,8 +408,8 @@ extend Lower {
             // Written.
         } else if body.root >= 0 and isIntrinsic(body, body.root) {
             fl.unported("the intrinsic `${def.name}`")
-        } else if def.kind == FuncKind.Member {
-            fl.unported("a trait's default")
+        } else if def.kind == FuncKind.Member and selfIsDyn(def, targs) {
+            fl.unported("a trait member made for a trait object")
         } else if body.root >= 0 {
             fl.lowerBody()
             if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and hir.adts[def.owner].shared {
