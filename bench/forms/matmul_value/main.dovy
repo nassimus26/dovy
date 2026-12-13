@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// matmul_value: the matrix product of `general/matmul` on a `Matrix`
+// value that holds its size and its elements and reads them with
+// `get(i, j)`, the way a program that has matrices writes it. The same
+// work, so the same time is expected (27.4).
+
+const SIZE: Int = 20
+
+value Matrix(n: Int, cells: List<f64>) {
+    pub fun get(i: Int, j: Int): f64 { return cells[i * n + j] }
+
+    pub fun times(other: Matrix): Matrix {
+        var out: List<f64> = []
+        for i in 0..<n * n {
+            out.add(0.0)
+        }
+        for i in 0..<n {
+            for k in 0..<n {
+                let x = get(i, k)
+                for j in 0..<n {
+                    out[i * n + j] += x * other.get(k, j)
+                }
+            }
+        }
+        return Matrix(n, out)
+    }
+}
+
+fun main() {
+    let n = SIZE
+    var a: List<f64> = []
+    var b: List<f64> = []
+    for i in 0..<n * n {
+        a.add(f64(i % 7 + 1))
+        b.add(f64(i % 5 - 1))
+    }
+    let product = Matrix(n, a).times(Matrix(n, b))
+    let c = product.cells
+    var sum = 0.0
+    for v in c {
+        sum += v
+    }
+    var trace = 0.0
+    for i in 0..<n {
+        trace += c[i * n + i]
+    }
+    print("${Int(sum)} ${Int(trace)}")
+}
