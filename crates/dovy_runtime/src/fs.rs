@@ -979,10 +979,699 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
+    //! The same operations through Win32. Paths are UTF-8 for the package
+    //! and UTF-16 for the system; an open file is its handle, whose value
+    //! the package keeps as a number. Files are opened shared for reading,
+    //! writing and deleting, so that a file open in one place can still be
+    //! renamed or removed in another, as on Unix.
     use super::*;
+    use core::ffi::c_void;
 
-    /// Not yet on Windows (chapter 25.10, known deviations).
+    type Handle = *mut c_void;
+    const INVALID: Handle = -1isize as Handle;
+
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_APPEND_DATA: u32 = 4;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const SHARE_ALL: u32 = 1 | 2 | 4;
+    const CREATE_NEW: u32 = 1;
+    const CREATE_ALWAYS: u32 = 2;
+    const OPEN_EXISTING: u32 = 3;
+    const OPEN_ALWAYS: u32 = 4;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+    const FILE_FLAG_WRITE_THROUGH: u32 = 0x8000_0000;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 1;
+    const INVALID_ATTRIBUTES: u32 = u32::MAX;
+    const STD_INPUT: u32 = -10i32 as u32;
+    const STD_OUTPUT: u32 = -11i32 as u32;
+    const STD_ERROR: u32 = -12i32 as u32;
+
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_PATH_NOT_FOUND: u32 = 3;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const ERROR_INVALID_DRIVE: u32 = 15;
+    const ERROR_HANDLE_EOF: u32 = 38;
+    const ERROR_BROKEN_PIPE: u32 = 109;
+    const ERROR_FILE_EXISTS: u32 = 80;
+    const ERROR_INVALID_NAME: u32 = 123;
+    const ERROR_DIR_NOT_EMPTY: u32 = 145;
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const ERROR_DIRECTORY: u32 = 267;
+    const ERROR_NOT_A_REPARSE_POINT: u32 = 4390;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *mut c_void,
+            disposition: u32,
+            flags: u32,
+            template: Handle,
+        ) -> Handle;
+        fn CloseHandle(h: Handle) -> i32;
+        fn ReadFile(h: Handle, buf: *mut u8, len: u32, read: *mut u32, overlapped: *mut c_void) -> i32;
+        fn WriteFile(h: Handle, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
+        fn GetFileSizeEx(h: Handle, size: *mut i64) -> i32;
+        fn SetFilePointerEx(h: Handle, distance: i64, new: *mut i64, method: u32) -> i32;
+        fn SetEndOfFile(h: Handle) -> i32;
+        fn FlushFileBuffers(h: Handle) -> i32;
+        fn GetFileAttributesW(name: *const u16) -> u32;
+        fn DeleteFileW(name: *const u16) -> i32;
+        fn CreateDirectoryW(name: *const u16, security: *mut c_void) -> i32;
+        fn RemoveDirectoryW(name: *const u16) -> i32;
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        fn FindFirstFileW(pattern: *const u16, data: *mut u8) -> Handle;
+        fn FindNextFileW(find: Handle, data: *mut u8) -> i32;
+        fn FindClose(find: Handle) -> i32;
+        fn GetFileInformationByHandle(h: Handle, info: *mut u32) -> i32;
+        fn GetFinalPathNameByHandleW(h: Handle, buf: *mut u16, len: u32, flags: u32) -> u32;
+        fn GetEnvironmentVariableW(name: *const u16, buf: *mut u16, len: u32) -> u32;
+        fn GetModuleFileNameW(module: Handle, buf: *mut u16, len: u32) -> u32;
+        fn GetStdHandle(which: u32) -> Handle;
+        fn GetConsoleMode(h: Handle, mode: *mut u32) -> i32;
+        fn GetConsoleScreenBufferInfo(h: Handle, info: *mut i16) -> i32;
+        fn GetLastError() -> u32;
+        fn SetLastError(code: u32);
+    }
+
+    /// `OVERLAPPED` for a transfer at an offset of a file opened for
+    /// synchronous I/O.
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: Handle,
+    }
+
+    impl Overlapped {
+        fn at(offset: i64) -> Overlapped {
+            Overlapped {
+                internal: 0,
+                internal_high: 0,
+                offset: offset as u64 as u32,
+                offset_high: ((offset as u64) >> 32) as u32,
+                event: core::ptr::null_mut(),
+            }
+        }
+    }
+
+    /// A NUL-terminated UTF-16 copy of a UTF-8 string, freed when dropped.
+    struct Wide(*mut u16);
+
+    impl Wide {
+        /// `None` when `text` is not UTF-8.
+        fn new(text: *const u8) -> Option<Wide> {
+            Wide::with_suffix(text, "")
+        }
+
+        /// The copy with `suffix` after it.
+        fn with_suffix(text: *const u8, suffix: &str) -> Option<Wide> {
+            // SAFETY: `text` is NUL-terminated.
+            let bytes = unsafe {
+                let mut n = 0;
+                while text.add(n).read() != 0 {
+                    n += 1;
+                }
+                core::slice::from_raw_parts(text, n)
+            };
+            let s = core::str::from_utf8(bytes).ok()?;
+            let n = s.encode_utf16().count() + suffix.encode_utf16().count();
+            let p = sys::alloc((n + 1) * 2).cast::<u16>();
+            // SAFETY: `p` has room for `n` units and the NUL.
+            unsafe {
+                for (i, u) in s.encode_utf16().chain(suffix.encode_utf16()).enumerate() {
+                    p.add(i).write(u);
+                }
+                p.add(n).write(0);
+            }
+            Some(Wide(p))
+        }
+    }
+
+    impl Drop for Wide {
+        fn drop(&mut self) {
+            // SAFETY: from `sys::alloc`, no longer used.
+            unsafe { sys::dealloc(self.0.cast()) };
+        }
+    }
+
+    /// Append UTF-16 text as UTF-8; an unpaired surrogate becomes U+FFFD.
+    fn push_wide(job: &mut Job, units: &[u16]) {
+        for c in core::char::decode_utf16(units.iter().copied()) {
+            let mut buf = [0u8; 4];
+            job.push(c.unwrap_or(char::REPLACEMENT_CHARACTER).encode_utf8(&mut buf).as_bytes());
+        }
+    }
+
+    /// The units of a NUL-terminated UTF-16 string.
+    fn units(p: *const u16, max: usize) -> &'static [u16] {
+        let mut n = 0;
+        // SAFETY: `p` holds a NUL within `max` units.
+        unsafe {
+            while n < max && p.add(n).read() != 0 {
+                n += 1;
+            }
+            core::slice::from_raw_parts(p, n)
+        }
+    }
+
+    /// The status of the failure `GetLastError` says, for an operation on
+    /// `path` when given: Windows refuses to open a directory as a file
+    /// with "access denied", which Unix calls "is a directory".
+    fn failed_at(path: Option<&Wide>) -> i64 {
+        // SAFETY: no preconditions.
+        let e = unsafe { GetLastError() };
+        let kind = match e {
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_DRIVE | ERROR_INVALID_NAME => NOT_FOUND,
+            ERROR_ACCESS_DENIED if path.is_some_and(is_dir) => IS_A_DIRECTORY,
+            ERROR_ACCESS_DENIED | 32 | 33 => PERMISSION_DENIED,
+            ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS => ALREADY_EXISTS,
+            ERROR_DIRECTORY => NOT_A_DIRECTORY,
+            ERROR_DIR_NOT_EMPTY => DIRECTORY_NOT_EMPTY,
+            _ => OTHER,
+        };
+        kind * 10000 + i64::from(e % 10000)
+    }
+
+    fn failed() -> i64 {
+        failed_at(None)
+    }
+
+    fn attributes(path: &Wide) -> u32 {
+        // SAFETY: `path` is NUL-terminated.
+        unsafe { GetFileAttributesW(path.0) }
+    }
+
+    fn is_dir(path: &Wide) -> bool {
+        let a = attributes(path);
+        a != INVALID_ATTRIBUTES && a & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    fn open(path: &Wide, access: u32, disposition: u32, flags: u32) -> Handle {
+        // SAFETY: `path` is NUL-terminated; no security attributes or template.
+        unsafe {
+            CreateFileW(path.0, access, SHARE_ALL, core::ptr::null_mut(), disposition, flags, core::ptr::null_mut())
+        }
+    }
+
+    /// The file's position, to put back after a transfer at an offset:
+    /// Windows moves it, where `pread` and `pwrite` leave it. A transfer
+    /// at an offset that runs beside one from the position, on the same
+    /// file, may still see it move.
+    struct Keep(Handle, i64);
+
+    impl Keep {
+        fn new(h: Handle, offset: i64) -> Option<Keep> {
+            if offset < 0 {
+                return None;
+            }
+            let mut here = 0i64;
+            // SAFETY: `h` is open; FILE_CURRENT.
+            if unsafe { SetFilePointerEx(h, 0, &mut here, 1) } == 0 {
+                return None;
+            }
+            Some(Keep(h, here))
+        }
+    }
+
+    impl Drop for Keep {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is open; FILE_BEGIN.
+            unsafe { SetFilePointerEx(self.0, self.1, core::ptr::null_mut(), 0) };
+        }
+    }
+
+    /// Write all of `bytes`, at `offset` unless it is negative.
+    unsafe fn write_all(h: Handle, bytes: *const u8, len: usize, offset: i64) -> bool {
+        let _keep = Keep::new(h, offset);
+        let mut at = 0;
+        while at < len {
+            let chunk = (len - at).min(1 << 30) as u32;
+            let mut n = 0u32;
+            let mut o = Overlapped::at(offset + at as i64);
+            let ov: *mut c_void = if offset < 0 { core::ptr::null_mut() } else { (&raw mut o).cast() };
+            // SAFETY: `bytes` holds `len` bytes; `h` is open.
+            if unsafe { WriteFile(h, bytes.add(at), chunk, &mut n, ov) } == 0 {
+                return false;
+            }
+            at += n as usize;
+        }
+        true
+    }
+
+    /// Read up to `len` bytes into `buf`, at `offset` unless it is
+    /// negative: the count, 0 at the end, `None` on a failure.
+    unsafe fn read_some(h: Handle, buf: *mut u8, len: usize, offset: i64) -> Option<usize> {
+        let _keep = Keep::new(h, offset);
+        let mut n = 0u32;
+        let mut o = Overlapped::at(offset);
+        let ov: *mut c_void = if offset < 0 { core::ptr::null_mut() } else { (&raw mut o).cast() };
+        // SAFETY: `buf` has room for `len` bytes; `h` is open.
+        if unsafe { ReadFile(h, buf, len.min(1 << 30) as u32, &mut n, ov) } == 0 {
+            // SAFETY: no preconditions.
+            return match unsafe { GetLastError() } {
+                // The end of a file read at an offset, or of a pipe.
+                ERROR_HANDLE_EOF | ERROR_BROKEN_PIPE => Some(0),
+                _ => None,
+            };
+        }
+        Some(n as usize)
+    }
+
+    /// A buffer of `n` bytes aligned for direct I/O: the block to free and
+    /// the aligned start.
+    fn aligned(n: usize) -> (*mut u8, *mut u8) {
+        let raw = sys::alloc(n + DIRECT_ALIGN);
+        (raw, ((raw as usize + DIRECT_ALIGN - 1) & !(DIRECT_ALIGN - 1)) as *mut u8)
+    }
+
     pub fn run(job: &mut Job) {
-        job.status = UNSUPPORTED * 10000;
+        if !matches!(job.op, CLOSE | READ_FD | WRITE_FD | READ_AT | WRITE_AT | SYNC | SYNC_DATA | SIZE | ALLOCATE | TERMINAL)
+        {
+            on_path(job);
+        } else {
+            on_handle(job);
+        }
+    }
+
+    fn on_path(job: &mut Job) {
+        let Some(a) = Wide::new(job.a) else {
+            job.status = INVALID_DATA * 10000;
+            return;
+        };
+        // SAFETY: paths are NUL-terminated, buffers sized, handles open.
+        unsafe {
+            match job.op {
+                READ => {
+                    let h = open(&a, GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+                    if h == INVALID {
+                        job.status = failed_at(Some(&a));
+                        return;
+                    }
+                    let mut buf = [0u8; 64 * 1024];
+                    loop {
+                        match read_some(h, buf.as_mut_ptr(), buf.len(), -1) {
+                            None => {
+                                job.status = failed();
+                                break;
+                            }
+                            Some(0) => break,
+                            Some(n) => job.push(&buf[..n]),
+                        }
+                    }
+                    CloseHandle(h);
+                }
+                WRITE | APPEND => {
+                    let (access, disposition) =
+                        if job.op == WRITE { (GENERIC_WRITE, CREATE_ALWAYS) } else { (FILE_APPEND_DATA, OPEN_ALWAYS) };
+                    let h = open(&a, access, disposition, FILE_ATTRIBUTE_NORMAL);
+                    if h == INVALID {
+                        job.status = failed_at(Some(&a));
+                        return;
+                    }
+                    if !write_all(h, job.b, job.b_len, -1) {
+                        job.status = failed();
+                    }
+                    CloseHandle(h);
+                }
+                EXISTS => {
+                    if attributes(&a) == INVALID_ATTRIBUTES {
+                        job.status = failed();
+                    }
+                }
+                REMOVE => {
+                    if DeleteFileW(a.0) == 0 {
+                        job.status = failed_at(Some(&a));
+                    }
+                }
+                CREATE_DIR => {
+                    if CreateDirectoryW(a.0, core::ptr::null_mut()) == 0 {
+                        job.status = failed();
+                    }
+                }
+                REMOVE_DIR => {
+                    if RemoveDirectoryW(a.0) == 0 {
+                        job.status = failed();
+                    }
+                }
+                RENAME => {
+                    let Some(b) = Wide::new(job.b) else {
+                        job.status = INVALID_DATA * 10000;
+                        return;
+                    };
+                    // Replacing the target, as `rename` does.
+                    if MoveFileExW(a.0, b.0, MOVEFILE_REPLACE_EXISTING) == 0 {
+                        job.status = failed();
+                    }
+                }
+                LIST => {
+                    if attributes(&a) == INVALID_ATTRIBUTES {
+                        job.status = failed();
+                        return;
+                    }
+                    if !is_dir(&a) {
+                        job.status = NOT_A_DIRECTORY * 10000 + i64::from(ERROR_DIRECTORY);
+                        return;
+                    }
+                    let Some(pattern) = Wide::with_suffix(job.a, "\\*") else { return };
+                    // WIN32_FIND_DATAW: the name, 260 units, starts at 44.
+                    let mut data = [0u8; 600];
+                    let find = FindFirstFileW(pattern.0, data.as_mut_ptr());
+                    if find == INVALID {
+                        if GetLastError() != ERROR_FILE_NOT_FOUND {
+                            job.status = failed();
+                        }
+                        return;
+                    }
+                    loop {
+                        let name = units(data.as_ptr().add(44).cast(), 260);
+                        let dot = u16::from(b'.');
+                        if name != [dot] && name != [dot, dot] {
+                            push_wide(job, name);
+                            job.push(&[0]);
+                        }
+                        if FindNextFileW(find, data.as_mut_ptr()) == 0 {
+                            break;
+                        }
+                    }
+                    FindClose(find);
+                }
+                INFO => {
+                    // "d" for a directory, else "f" and the size in bytes.
+                    if is_dir(&a) {
+                        job.push(b"d");
+                        return;
+                    }
+                    let h = open(&a, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL);
+                    if h == INVALID {
+                        job.status = failed();
+                        return;
+                    }
+                    let mut size = 0i64;
+                    let ok = GetFileSizeEx(h, &mut size) != 0;
+                    let status = if ok { 0 } else { failed() };
+                    CloseHandle(h);
+                    if !ok {
+                        job.status = status;
+                        return;
+                    }
+                    job.push(b"f");
+                    job.push_int(size);
+                }
+                OPEN => {
+                    // `b`: r read, w write (truncate), a append, x write a
+                    // new file, u read and write without truncating; a
+                    // second letter `d`, direct I/O around the cache.
+                    let (access, disposition) = match job.b.read() {
+                        b'r' => (GENERIC_READ, OPEN_EXISTING),
+                        b'w' => (GENERIC_WRITE, CREATE_ALWAYS),
+                        b'a' => (FILE_APPEND_DATA, OPEN_ALWAYS),
+                        b'x' => (GENERIC_WRITE, CREATE_NEW),
+                        _ => (GENERIC_READ | GENERIC_WRITE, OPEN_ALWAYS),
+                    };
+                    let direct = job.b.add(1).read() == b'd';
+                    let flags = if direct {
+                        FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH
+                    } else {
+                        FILE_ATTRIBUTE_NORMAL
+                    };
+                    let h = open(&a, access, disposition, flags);
+                    if h == INVALID {
+                        job.status = failed_at(Some(&a));
+                        return;
+                    }
+                    job.push_int(h as i64);
+                }
+                SYNC_DIR => {
+                    // NTFS journals its directories: what a rename or a
+                    // creation changed is durable once it returns, and a
+                    // directory cannot be flushed as a file.
+                    if attributes(&a) == INVALID_ATTRIBUTES {
+                        job.status = failed();
+                    } else if !is_dir(&a) {
+                        job.status = NOT_A_DIRECTORY * 10000 + i64::from(ERROR_DIRECTORY);
+                    }
+                }
+                STAT => {
+                    let link = job.b.read() == b'l';
+                    let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
+                    if link {
+                        flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+                    }
+                    let h = open(&a, FILE_READ_ATTRIBUTES, OPEN_EXISTING, flags);
+                    if h == INVALID {
+                        job.status = failed();
+                        return;
+                    }
+                    // BY_HANDLE_FILE_INFORMATION, in 32-bit words:
+                    // attributes, three times, the volume, the size (high,
+                    // low), links, the index (high, low).
+                    let mut info = [0u32; 13];
+                    let ok = GetFileInformationByHandle(h, info.as_mut_ptr()) != 0;
+                    let status = if ok { 0 } else { failed() };
+                    CloseHandle(h);
+                    if !ok {
+                        job.status = status;
+                        return;
+                    }
+                    let attrs = info[0];
+                    let kind: &[u8] = if link && attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        b"l"
+                    } else if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                        b"d"
+                    } else {
+                        b"f"
+                    };
+                    job.push(kind);
+                    let index = (u64::from(info[11]) << 32 | u64::from(info[12])) & (i64::MAX as u64);
+                    let size = (u64::from(info[8]) << 32 | u64::from(info[9])) & (i64::MAX as u64);
+                    for v in [u64::from(info[7]), index, size] {
+                        job.push(b" ");
+                        job.push_int(v as i64);
+                    }
+                }
+                READ_LINK => {
+                    // Where the link leads, as the system resolves it.
+                    let h = open(&a, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+                    if h == INVALID {
+                        job.status = failed();
+                        return;
+                    }
+                    let mut info = [0u32; 13];
+                    let is_link = GetFileInformationByHandle(h, info.as_mut_ptr()) != 0
+                        && info[0] & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                    CloseHandle(h);
+                    if !is_link {
+                        job.status = OTHER * 10000 + i64::from(ERROR_NOT_A_REPARSE_POINT % 10000);
+                        return;
+                    }
+                    let h = open(&a, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
+                    if h == INVALID {
+                        job.status = failed();
+                        return;
+                    }
+                    let mut buf = [0u16; 4096];
+                    let n = GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) as usize;
+                    let status = if n == 0 || n >= buf.len() { failed() } else { 0 };
+                    CloseHandle(h);
+                    if status != 0 {
+                        job.status = status;
+                        return;
+                    }
+                    // Without the `\\?\` the system puts in front.
+                    let mut path = &buf[..n];
+                    let prefix: [u16; 4] = [b'\\'.into(), b'\\'.into(), b'?'.into(), b'\\'.into()];
+                    if path.starts_with(&prefix) {
+                        path = &path[4..];
+                    }
+                    push_wide(job, path);
+                }
+                EXE_PATH => {
+                    let mut buf = [0u16; 32768];
+                    let n = GetModuleFileNameW(core::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) as usize;
+                    if n == 0 || n >= buf.len() {
+                        job.status = failed();
+                        return;
+                    }
+                    push_wide(job, &buf[..n]);
+                }
+                ENV => {
+                    SetLastError(0);
+                    let mut buf = [0u16; 32768];
+                    let n = GetEnvironmentVariableW(a.0, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                    if n == 0 && GetLastError() != 0 {
+                        job.status = NOT_FOUND * 10000;
+                        return;
+                    }
+                    if n >= buf.len() {
+                        job.status = OTHER * 10000;
+                        return;
+                    }
+                    push_wide(job, &buf[..n]);
+                }
+                _ => job.status = UNSUPPORTED * 10000,
+            }
+        }
+    }
+
+    /// The handle the package gave: 0, 1 and 2 are the standard input,
+    /// output and error, as on Unix (no real handle has those values).
+    fn handle(v: i64) -> Handle {
+        // SAFETY: no preconditions.
+        unsafe {
+            match v {
+                0 => GetStdHandle(STD_INPUT),
+                1 => GetStdHandle(STD_OUTPUT),
+                2 => GetStdHandle(STD_ERROR),
+                v => v as isize as Handle,
+            }
+        }
+    }
+
+    fn on_handle(job: &mut Job) {
+        let [h, x] = numbers::<2>(job.a);
+        if h < 0 {
+            job.status = OTHER * 10000 + 6;
+            return;
+        }
+        let h = handle(h);
+        // SAFETY: `h` is a handle the package opened, `b` holds `b_len`
+        // bytes, and buffers are sized.
+        unsafe {
+            match job.op {
+                CLOSE => {
+                    if CloseHandle(h) == 0 {
+                        job.status = failed();
+                    }
+                }
+                READ_FD | READ_AT => {
+                    // READ_FD: `b` is the most to read; READ_AT: `b` is the
+                    // offset and the count.
+                    let [p, q] = numbers::<2>(job.b);
+                    let (mut offset, max) = if job.op == READ_FD { (-1, p) } else { (p, q) };
+                    let mut want = max.clamp(0, 16 << 20) as usize;
+                    if job.direct {
+                        let (raw, buf) = aligned(want);
+                        match read_some(h, buf, want, offset) {
+                            Some(n) => job.push(core::slice::from_raw_parts(buf, n)),
+                            None => job.status = failed(),
+                        }
+                        sys::dealloc(raw);
+                        return;
+                    }
+                    job.reserve(want + 3);
+                    let mut got = 0;
+                    while got < want {
+                        let Some(n) = read_some(h, job.out.add(got), want - got, offset) else {
+                            job.status = failed();
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        got += n;
+                        if offset >= 0 {
+                            offset += n as i64;
+                        }
+                        if !job.binary && (got == want || job.op == READ_FD) {
+                            // Finish a UTF-8 sequence cut at the end.
+                            let more = missing_tail(core::slice::from_raw_parts(job.out, got));
+                            if more == 0 {
+                                break;
+                            }
+                            want = got + more;
+                        }
+                    }
+                    job.len = got;
+                }
+                WRITE_FD | WRITE_AT => {
+                    let offset = if job.op == WRITE_FD { -1 } else { x.max(0) };
+                    let ok = if job.direct {
+                        let (raw, buf) = aligned(job.b_len);
+                        core::ptr::copy_nonoverlapping(job.b, buf, job.b_len);
+                        let ok = write_all(h, buf, job.b_len, offset);
+                        sys::dealloc(raw);
+                        ok
+                    } else {
+                        write_all(h, job.b, job.b_len, offset)
+                    };
+                    if !ok {
+                        job.status = failed();
+                    }
+                }
+                ALLOCATE => {
+                    // Grow the file to the end of the range; Windows fills
+                    // what it adds with zeros, on the disk.
+                    let [length] = numbers::<1>(job.b);
+                    if x < 0 || length < 0 {
+                        job.status = OTHER * 10000 + 87;
+                        return;
+                    }
+                    let mut size = 0i64;
+                    if GetFileSizeEx(h, &mut size) == 0 {
+                        job.status = failed();
+                        return;
+                    }
+                    let end = x + length;
+                    if end > size {
+                        let mut here = 0i64;
+                        let ok = SetFilePointerEx(h, 0, &mut here, 1) != 0
+                            && SetFilePointerEx(h, end, core::ptr::null_mut(), 0) != 0
+                            && SetEndOfFile(h) != 0;
+                        let status = if ok { 0 } else { failed() };
+                        SetFilePointerEx(h, here, core::ptr::null_mut(), 0);
+                        job.status = status;
+                    }
+                }
+                SYNC | SYNC_DATA => {
+                    if FlushFileBuffers(h) == 0 {
+                        job.status = failed();
+                    }
+                }
+                SIZE => {
+                    let mut size = 0i64;
+                    if GetFileSizeEx(h, &mut size) == 0 {
+                        job.status = failed();
+                        return;
+                    }
+                    job.push_int(size);
+                }
+                TERMINAL => {
+                    let mut mode = 0u32;
+                    if GetConsoleMode(h, &mut mode) == 0 {
+                        job.status = NOT_FOUND * 10000;
+                        return;
+                    }
+                    // CONSOLE_SCREEN_BUFFER_INFO: the window's left, top,
+                    // right and bottom are its 6th to 9th 16-bit fields.
+                    // The input has no screen buffer: the output's size.
+                    let mut info = [0i16; 11];
+                    let screen = if GetConsoleScreenBufferInfo(h, info.as_mut_ptr()) != 0 {
+                        true
+                    } else {
+                        GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT), info.as_mut_ptr()) != 0
+                    };
+                    let (cols, rows) = if screen {
+                        (i64::from(info[7]) - i64::from(info[5]) + 1, i64::from(info[8]) - i64::from(info[6]) + 1)
+                    } else {
+                        (0, 0)
+                    };
+                    job.push_int(cols);
+                    job.push(b" ");
+                    job.push_int(rows);
+                }
+                _ => job.status = UNSUPPORTED * 10000,
+            }
+        }
     }
 }

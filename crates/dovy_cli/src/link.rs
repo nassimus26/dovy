@@ -54,7 +54,28 @@ pub fn link(
         add_libs(&mut cmd, libs);
     }
     let shown = format!("{cmd:?}");
-    let result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
+    let mut result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
+    if let Some(signal) = crashed(&result.status)
+        && !crate::targets::cross()
+        && !triple.contains("apple")
+    {
+        // The system's linker died, not refused: GNU ld 2.42 has been
+        // seen to crash on large aarch64 programs. LLVM's lld links them,
+        // when it is installed; otherwise the same linker is tried again.
+        match lld() {
+            Some(lld) => {
+                eprintln!("warning: the linker crashed (signal {signal}); linking again with {}", lld.display());
+                // `-fuse-ld=lld` looks for `ld.lld` on PATH, in GCC as in clang.
+                let dir = lld.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                let path =
+                    std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path))).unwrap_or(path);
+                cmd.arg("-fuse-ld=lld").env("PATH", path);
+            }
+            None => eprintln!("warning: the linker crashed (signal {signal}); linking again"),
+        }
+        result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
+    }
     if !result.status.success() {
         return Err(format!(
             "linking failed\n  command: {shown}\n{}{}",
@@ -63,6 +84,32 @@ pub fn link(
         ));
     }
     Ok(())
+}
+
+/// The signal that ended the linker, when one did.
+#[cfg(unix)]
+fn crashed(status: &std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn crashed(_: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// LLVM's `ld.lld`: on PATH, or beside the clang that builds release
+/// code (`/usr/lib/llvm-18/bin` for `/usr/bin/clang-18`).
+fn lld() -> Option<std::path::PathBuf> {
+    if let Some(l) = crate::toolchain::tool("ld.lld") {
+        return Some(l);
+    }
+    // A versioned `ld.lld-18` is not what `-fuse-ld=lld` finds; clang
+    // knows the unversioned one in LLVM's own directory.
+    let clang = dovy_codegen_llvm::find_clang().ok()?;
+    let out = Command::new(clang).arg("-print-prog-name=ld.lld").output().ok()?;
+    let p = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    (p.is_absolute() && p.is_file()).then_some(p)
 }
 
 #[cfg(not(windows))]

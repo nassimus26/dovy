@@ -67,7 +67,12 @@ pub fn run() -> Result<(), String> {
                 {
                     let seq = OWN_SEQ + own.len() as i64;
                     let request = json!({ "seq": seq, "type": "request", "command": "threads", "arguments": {} });
-                    if to_adapter2.lock().unwrap().as_mut().is_some_and(|a| forward(a, &serde_json::to_vec(&request).unwrap()).is_ok()) {
+                    if to_adapter2
+                        .lock()
+                        .unwrap()
+                        .as_mut()
+                        .is_some_and(|a| forward(a, &serde_json::to_vec(&request).unwrap()).is_ok())
+                    {
                         own.push(seq);
                     }
                 }
