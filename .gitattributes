@@ -1,0 +1,9 @@
+# Text files are checked out with LF line endings on every system, Windows
+# included: generated files, expected outputs and the examples the docs
+# run are compared byte for byte, and Git's CRLF conversion on Windows made
+# them differ.
+* text=auto eol=lf
+# Kept exactly as committed: Windows batch files, and conformance inputs,
+# some of which hold CRLF on purpose.
+*.bat -text
+tests/conformance/run/*.in -text
