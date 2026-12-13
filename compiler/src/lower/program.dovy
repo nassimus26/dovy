@@ -10,7 +10,7 @@ import check.{Checker, Body, Expr, afterBodies}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
-import hir.{Collected, AdtKind, FuncKind, FieldDef, collected, MEMBER_METHOD}
+import hir.{Collected, AdtKind, FuncKind, FieldDef, Layout, collected, collectedProject, MEMBER_METHOD}
 import hir.Program as Hir
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
 import syntax.Tree
@@ -769,8 +769,13 @@ fun settle(hir: Hir, id: Int) {
     }
 }
 
-pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
-    let cx = collected(files)
+pub fun lowerProgram(files: List<Tree>, display: String, name: String): String = lowerCollected(collected(files), [display], name)
+
+// The MIR of a unit: a program's files with those of its dependencies,
+// the prelude last; `displays` is how messages name each.
+pub fun lowerUnit(files: List<Tree>, layout: Layout, displays: List<String>, name: String): String = lowerCollected(collectedProject(files, layout), displays, name)
+
+fun lowerCollected(cx: Collected, shown: List<String>, name: String): String {
     let ck = Checker(cx)
     ck.start()
     // Every body, in the order the compiler written in Rust checks them:
@@ -792,9 +797,12 @@ pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
     }
     let l = Lower(cx, ck, [name])
     l.constsComputed = computed
-    l.program.files.add(SourceFile(hexOf(display), hexOf(display)))
+    for display in shown {
+        l.program.files.add(SourceFile(hexOf(display), hexOf(display)))
+        l.displays.add(display)
+    }
     l.program.files.add(SourceFile(hexOf("<prelude>"), hexOf("<prelude>")))
-    l.displays = [display, "<prelude>"]
+    l.displays.add("<prelude>")
     l.start()
     var id = 0
     while id < l.hir.adts.count {
