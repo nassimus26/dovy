@@ -36,7 +36,7 @@ internal class Flag(pub var set: Bool)
 // The lists on the way to an element, each with its index.
 internal value Step(pub list: Int, pub index: Int)
 
-fun lastName(name: String): String {
+internal fun lastName(name: String): String {
     var i = name.byteCount - 1
     while i >= 0 {
         if name.__byte(i) == 46 {
@@ -565,7 +565,7 @@ extend FnLower {
 
     // Whether a loop's body is `acc += term` alone, which the compiler
     // written in Rust may compute by blocks (lower/reduce.rs).
-    fun sumStep(e: Int): Bool {
+    internal fun sumStep(e: Int): Bool {
         let x = body.exprs[e]
         if x.kind != E_BLOCK or x.a >= 0 or x.stmts.count != 1 {
             return false
