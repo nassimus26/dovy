@@ -1,0 +1,173 @@
+// Calls on a `Remote<T>` (chapter 29.5): `remote.m(a, b)` is checked
+// against `T.m` and becomes `cluster.invokeRemote<T, R>(remote, "m",
+// [cluster.encodeArg(a), cluster.encodeArg(b)])`, a
+// `Result<R, RemoteError>` (check/remote.rs of the compiler written in
+// Rust).
+
+import types.{Type, TypeKind, UNIT, adtType}
+import hir.{ITEM_FUNC, ITEM_ADT, MEMBER_METHOD, Vis, Param}
+
+extend BodyCk {
+    // The type `name` of the `cluster` package, or -1.
+    internal fun clusterAdt(name: String): Int {
+        let item = ck.cx.pkgItem("std.cluster", name) ?? return -1
+        return if item.kind == ITEM_ADT then item.id else -1
+    }
+
+    // The function `name` of the `cluster` package, or -1.
+    internal fun clusterFunc(name: String): Int {
+        let item = ck.cx.pkgItem("std.cluster", name) ?? return -1
+        return if item.kind == ITEM_FUNC then item.id else -1
+    }
+
+    // Whether `t` is the type `name` of the `cluster` package.
+    internal fun isClusterAdt(t: Type, name: String): Bool {
+        let c = self.clusterAdt(name)
+        return c >= 0 and types.adtOf(t) == c
+    }
+
+    // The object type `T` of `t` when it is the cluster's `Remote<T>`.
+    internal fun remoteTarget(t: Type): Type? {
+        let remote = self.clusterAdt("Remote")
+        if remote < 0 or types.adtOf(t) != remote {
+            return null
+        }
+        let args = types.argsOf(t)
+        return if args.count == 1 then args[0] else null
+    }
+
+    // Why the method `name` of the published `adt` cannot be called
+    // remotely, or "" with `remoteFunc` set when it can.
+    internal fun remoteMethodWhy(adt: Int, name: String): String {
+        let m = ck.cx.member(adt, name)
+        if m == null or m.kind != MEMBER_METHOD {
+            return "no such method"
+        }
+        let v = ck.cx.memberVis(adt, name)
+        if (v != null and v != Vis.Pub) or name.startsWith("__") {
+            return "it is not public"
+        }
+        let def = program.funcs[m.id]
+        if def.generics.count > program.adts[adt].generics.count {
+            return "it has type parameters of its own"
+        }
+        for p in def.params {
+            if p.isInout or p.isLazy or p.variadic {
+                return "it takes an `inout`, `lazy` or variadic parameter"
+            }
+        }
+        for p in def.params {
+            if not ck.cx.transferable(p.ty) {
+                return "its parameter `${p.name}` cannot cross machines"
+            }
+        }
+        if not ck.cx.transferable(def.ret) {
+            return "its result cannot cross machines"
+        }
+        remoteFunc = m.id
+        return ""
+    }
+
+    // A call of `f`, the expansion of reflective `template` for `targs`
+    // when it is one, or of `template` with `targs`; -1 after an error.
+    internal fun clusterCall(template: Int, targs: List<Type>, args: List<Int>, t: Type, start: Int, end: Int): Int {
+        let x = self.expandFor(template, targs, start, end)
+        if x == -1 {
+            return -1
+        }
+        if x >= 0 {
+            let why = ck.leftOut(x)
+            if why != null {
+                notPorted("a remote call whose expansion is not ported ($why)")
+                return -1
+            }
+        }
+        let c = alloc(E_CALL, t, start, end)
+        c.a = if x >= 0 then x else template
+        c.items = args
+        var places: List<Int> = []
+        var i = 0
+        while i < args.count {
+            places.add(i)
+            i += 1
+        }
+        c.places = places
+        if x < 0 {
+            c.tys = targs
+        }
+        return body.exprs.count - 1
+    }
+
+    // `recv.name(args)` where `recv` is a `Remote<T>` and `name` is not a
+    // member of `Remote` itself.
+    internal fun remoteCall(recv: Int, target: Type, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int): Int {
+        if target.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let invoke = self.clusterFunc("invokeRemote")
+        let invokeUnit = self.clusterFunc("invokeRemoteUnit")
+        let encode = self.clusterFunc("encodeArg")
+        let remoteError = self.clusterAdt("RemoteError")
+        if invoke < 0 or invokeUnit < 0 or encode < 0 or remoteError < 0 {
+            return errorExpr(start, end)
+        }
+        let shown = show(target)
+        let adt = types.adtOf(target)
+        if adt < 0 {
+            error(nameAt, "`$shown` cannot be published, so it has no remote methods")
+            return errorExpr(start, end)
+        }
+        if ck.cx.member(adt, "__remoteCall") == null {
+            error(nameAt, "`$shown` is not published, so `$name` cannot be called on it remotely")
+            return errorExpr(start, end)
+        }
+        if ck.cx.member(adt, name) == null {
+            error(nameAt, "`$shown` has no method `$name`")
+            return errorExpr(start, end)
+        }
+        let why = self.remoteMethodWhy(adt, name)
+        if why != "" {
+            error(nameAt, "`$name` of `$shown` cannot be called remotely: $why")
+            return errorExpr(start, end)
+        }
+        let f = remoteFunc
+        let fd = program.funcs[f]
+        var params: List<Param> = []
+        for p in fd.params {
+            params.add(Param(p.name, p.ty, p.fallback, false, false, false))
+        }
+        let written = matchArgs(name, params, args, start, end, Infer([])) ?? return errorExpr(start, end)
+        let bytes = program.funcs[encode].ret
+        var encoded: List<Int> = []
+        var k = 0
+        while k < params.count {
+            var j = 0
+            while j < written.places.count {
+                if written.places[j] == k {
+                    let e = self.clusterCall(encode, [params[k].ty], [written.items[j]], bytes, start, end)
+                    if e < 0 {
+                        return errorExpr(start, end)
+                    }
+                    encoded.add(e)
+                }
+                j += 1
+            }
+            k += 1
+        }
+        let list = preludeAdt("List")
+        if list < 0 or program.result < 0 {
+            return errorExpr(start, end)
+        }
+        let l = alloc(E_LIST_LIT, self.types.app(list, [bytes]), start, end)
+        l.items = encoded
+        let listId = body.exprs.count - 1
+        let method = self.strExpr(name, start, end)
+        let ret = fd.ret
+        let t = self.types.app(program.result, [ret, adtType(remoteError)])
+        // Nothing to decode from a method that returns nothing.
+        let callee = if ret == UNIT then invokeUnit else invoke
+        let targs = if ret == UNIT then [target] else [target, ret]
+        let c = self.clusterCall(callee, targs, [recv, method, listId], t, start, end)
+        return if c >= 0 then c else errorExpr(start, end)
+    }
+}
