@@ -279,6 +279,16 @@ pub class Collected(c: Collector) {
     // A generated function bound under its own name in a package, such as
     // a registry's list (`__dovy_registry_name`) or an entry of it.
     fun boundSource(g: Tree, decl: Int, name: String): Bool {
+        // `wire<T>()`: the functions generated in the order of the uses.
+        if name.startsWith("__wire") {
+            for w in c.program.wires {
+                if w.func >= 0 and w.func < sources.count and sources[w.func].kind == SOURCE_NONE {
+                    sources[w.func] = FuncSource(SOURCE_GENERATED, w.file, g, decl)
+                    return true
+                }
+            }
+            return false
+        }
         if not name.startsWith("__dovy_") {
             return false
         }
@@ -402,6 +412,18 @@ pub class Collected(c: Collector) {
             }
             i += 1
         }
+    }
+
+    // The function generated for `wire<ty>()` (`call` -1) or for the
+    // call with `with = [...]` starting at `call`, in `file`; -1 when its
+    // graph has an error; -2 when there is none.
+    pub fun wireFunc(file: Int, ty: Type, call: Int, closing: Bool): Int {
+        for w in c.program.wires {
+            if w.file == file and w.ty == ty and w.call == call and w.closing == closing {
+                return w.func
+            }
+        }
+        return -2
     }
 
     // Where the annotation that wrapped `f` is written, or -1.
