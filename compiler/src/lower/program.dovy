@@ -401,7 +401,7 @@ extend Lower {
         if not constsComputed and (cx.source(f).kind == SOURCE_CONST or body.comptime.count > 0) {
             fl.unported("a constant not computed: the checks before lowering reported errors")
         } else if cx.source(f).kind == SOURCE_LAZY_GETTER {
-            fl.unported("a lazy `let`")
+            fl.lazyGetter(f - 1)
         } else if body.root >= 0 and isIntrinsic(body, body.root) and def.owner == list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) {
             fl.listIntrinsic(def.name)
         } else if body.root >= 0 and isIntrinsic(body, body.root) and fl.intrinsic(def) {
