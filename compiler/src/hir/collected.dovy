@@ -35,6 +35,10 @@ pub const SOURCE_FIELD_GETTER: Int = 8
 // The function that runs a class's constructor body for a subclass and
 // gives its fields (node = the class declaration).
 pub const SOURCE_PARENT_INIT: Int = 9
+// The `main` of a script (chapter 18.7): the statements at the top of
+// its file, then the body of the declaration made for it (node, in a
+// tree of its own).
+pub const SOURCE_SCRIPT: Int = 12
 
 pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
 
@@ -105,6 +109,12 @@ pub class Collected(c: Collector) {
                 sources[i] = FuncSource(SOURCE_DEFAULT, arg.file, arg.tree, arg.node)
             }
             i += 1
+        }
+        for id in c.scriptMains.keys {
+            let spot = c.scriptMains[id]
+            if spot != null and id < sources.count {
+                sources[id] = FuncSource(SOURCE_SCRIPT, spot.file, spot.tree, spot.node)
+            }
         }
         for adt in c.syntax {
             let ctor = c.program.adts[adt.id].ctor
@@ -554,6 +564,13 @@ pub class Collected(c: Collector) {
                         at = spot.tree.starts[n]
                         end = spot.tree.ends[n]
                     }
+                }
+                let script = c.scriptMains[f]
+                if script != null {
+                    // A script starts at its first statement.
+                    file = script.file
+                    at = scriptAt(script.file)
+                    end = at + 1
                 }
             }
             if def.name == "__entry" and def.kind == FuncKind.Free and sources[f].kind == SOURCE_NONE and file >= 0 {
@@ -1050,6 +1067,25 @@ pub class Collected(c: Collector) {
 
     // The file that declares the type `adt`.
     pub fun adtFile(adt: Int): Int = fileOfAdt(adt)
+
+    // The statements at the top of the script `file`, in order.
+    pub fun scriptStatements(file: Int): List<Int> {
+        let tree = c.files[file]
+        var out: List<Int> = []
+        for node in tree.nodes(0) {
+            if isStatement(tree.kinds[node]) {
+                out.add(node)
+            }
+        }
+        return out
+    }
+
+    // Where the script `file` starts: its first statement. -1 when it has
+    // none.
+    pub fun scriptAt(file: Int): Int {
+        let all = scriptStatements(file)
+        return if all.count > 0 then c.files[file].starts[all[0]] else -1
+    }
 
     // The `@Export` functions, which C may call.
     pub fun exports(): List<Int> = c.exports
