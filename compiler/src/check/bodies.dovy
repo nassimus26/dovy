@@ -73,7 +73,7 @@ pub fun bodies(files: List<Tree>): String {
 }
 
 // A key that sorts errors by where they are, then by what they say.
-fun errorKey(start: Int, message: String): String {
+internal fun errorKey(start: Int, message: String): String {
     var digits = "$start"
     while digits.byteCount < 10 {
         digits = "0" + digits

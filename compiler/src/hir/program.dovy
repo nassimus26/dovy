@@ -128,7 +128,7 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
 // One annotation written on a declaration: what it is on (a kind, a
 // number, and the place of a field, variant or parameter), and the
 // function of each argument.
-pub value AnnotationUse(on: Int, id: Int, index: Int, ann: Int, args: List<Int>)
+pub value AnnotationUse(on: Int, id: Int, index: Int, ann: Int, pub args: List<Int>)
 
 // A declaration or a member the compiler wrote for a type, as text.
 pub value Written(adt: Int, text: String)

@@ -771,3 +771,55 @@ fn the_dovy_compiler_checks_bodies_as_the_rust_compiler_does() {
         panic!("{n} differences in the bodies ({checked} of {total} checked):\n{}", failures.join("\n"));
     }
 }
+
+/// `dovyc evaluated PRELUDE_DIR FILE` prints the bodies of a file once
+/// constants, annotation arguments and `comptime` blocks are computed
+/// (chapter 13.4), with the errors evaluation finds (literal regular
+/// expressions included), exactly as `dovy evaluated` does.
+#[test]
+fn the_dovy_compiler_evaluates_at_compile_time_as_the_rust_compiler_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut files = Vec::new();
+    for part in ["tests/conformance", "std", "db", "db-drivers", "compiler", "tutorials", "bench"] {
+        sources(&root().join(part), &mut files);
+    }
+    files.sort();
+    assert!(files.len() > 500, "only {} sources found", files.len());
+    let prelude = root().join("crates/dovy_hir/src");
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let lots: Vec<_> = files
+            .chunks(files.len().div_ceil(4))
+            .map(|lot| {
+                let (exe, prelude) = (&exe, &prelude);
+                scope.spawn(move || {
+                    let mut failures = Vec::new();
+                    for file in lot {
+                        let text = std::fs::read_to_string(file).unwrap();
+                        let want = dovy_hir::evaluated(&[dovy_syntax::parse(&text)]);
+                        let out =
+                            Command::new(exe).arg("evaluated").arg(prelude).arg(file).output().expect("runs dovyc");
+                        let got = String::from_utf8_lossy(&out.stdout);
+                        if !out.status.success() || got != want {
+                            let n = want.lines().zip(got.lines()).position(|(a, b)| a != b);
+                            failures.push(format!(
+                                "{}:\n  rust: {:?}\n  dovy: {:?}\n{}",
+                                file.display(),
+                                n.and_then(|n| want.lines().nth(n)),
+                                n.and_then(|n| got.lines().nth(n)),
+                                String::from_utf8_lossy(&out.stderr)
+                            ));
+                        }
+                    }
+                    failures
+                })
+            })
+            .collect();
+        lots.into_iter().flat_map(|l| l.join().unwrap()).collect()
+    });
+    if !failures.is_empty() {
+        let n = failures.len();
+        let shown: Vec<String> = failures.into_iter().take(20).collect();
+        panic!("{n} files evaluate differently:\n{}", shown.join("\n"));
+    }
+}

@@ -2124,7 +2124,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             if h != null and h.kind == TypeKind.Float {
                 let e = alloc(E_LIT, h, start, end)
-                e.lit = FLOAT_LIT
+                // The value, for compile-time evaluation.
+                e.lit = Lit(L_FLOAT, 0, if big != "" then big else "$v")
                 return body.exprs.count - 1
             }
             if h != null and h.kind == TypeKind.Int {
@@ -2139,7 +2140,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 ck.error(file, start, "this number is too large for `${show(t)}`")
             }
             let e = alloc(E_LIT, t, start, end)
-            e.lit = FLOAT_LIT
+            e.lit = Lit(L_FLOAT, 0, if negate then "-" + text else text)
             return body.exprs.count - 1
         }
         if tk == Kind.TRUE_KW or tk == Kind.FALSE_KW {
