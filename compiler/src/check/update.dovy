@@ -243,7 +243,7 @@ extend BodyCk {
         let def = program.adts[adt]
         let ctor = def.ctor
         if self.ck.cx.isReadOnly(adt) and selfAdt != adt {
-            return self.notPorted("`copy` of a `pub(read)` type")
+            self.error(nameAt, "`copy` makes a new `${def.name}` with its constructor, which is private to it")
         }
         let subst = self.adtSubst(t)
         var names: List<String> = []
