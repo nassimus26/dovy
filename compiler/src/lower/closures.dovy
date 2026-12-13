@@ -17,7 +17,7 @@ import check.{Body, Expr}
 import check.{E_LAMBDA}
 import hir.{FuncKind}
 import types.{Type, TypeKind, Bind, UNIT}
-import mir.{Abi, Block, Callee, Const, Function, Loc, MTy, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TypeInfo}
+import mir.{Abi, Block, Callee, Const, Function, Loc, MTy, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TypeInfo}
 import mir.{localPlace, runtimeSymbol, hexOf, OBJECT_HEADER}
 
 internal const WORK_LAMBDA: Int = 6
@@ -470,5 +470,71 @@ extend FnLower {
         let dest = if rm != null then temp(rm) else null
         push(Stmt.Call(dest, Callee.Indirect(fat.field(0, MTy.Ptr)), operands))
         return own(resultOf(dest), retTy0)
+    }
+}
+
+extend FnLower {
+    // `lazy let` (chapter 3.1): the body of the getter, which runs the
+    // initializer `initFn` once, from whichever fiber reads the value
+    // first, and gives a copy of it to every reader after. The runtime
+    // keeps the state in a cell of static memory and parks the fibers
+    // that read while another one computes. (lower/lazy.rs.)
+    internal fun lazyGetter(initFn: Int) {
+        let g = l.program.globals
+        l.program.globals += 1
+        let cell = Operand.Const(Const.Global(g))
+        let name = Operand.Const(Const.Data(l.addData(hexOf(l.hir.funcs[owner].name) + "00")))
+        let t = retTy
+        let m = l.mty(t)
+
+        let computeB = newBlock()
+        let check = newBlock()
+        let ready = newBlock()
+        let first = temp(MTy.I8)
+        push(Stmt.Call(first, Callee.Runtime(runtimeSymbol(RuntimeFn.OnceBegin)), [cell, name]))
+        termTo(Terminator.Branch(Operand.Copy(first), computeB, check), computeB)
+
+        // The first reader: compute the value and keep it in a cell of
+        // the heap, which the runtime owns from then on.
+        let callee = Callee.Func(l.funcId(initFn, []))
+        let value = if m != null then temp(m) else null
+        let exn = exnLocal()
+        let failed = newBlock()
+        func.blocks[cur].stmts.add(Statement(Stmt.Call(value, callee, []), loc, failed))
+        let made = allocEnv([Slot(false, t)], false)
+        let at0 = made.layout.offsets[0]
+        if value != null and at0 != null {
+            store(Place(true, made.ptr.local, at0.offset, at0.ty), at(value))
+        }
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.OnceDone)), [cell, Operand.Copy(made.ptr)]))
+        termTo(Terminator.Goto(ready), failed)
+
+        // The initializer failed: every later read fails the same way.
+        let f = Operand.Copy(localPlace(exn, MTy.Ptr))
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Retain)), [f]))
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.OnceFail)), [cell, f]))
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Rethrow)), [f]))
+        termTo(Terminator.Unreachable, check)
+
+        // Computed before: by now, or failed.
+        let failedBefore = temp(MTy.I8)
+        let rethrow = newBlock()
+        push(Stmt.Call(failedBefore, Callee.Runtime(runtimeSymbol(RuntimeFn.OnceFailed)), [cell]))
+        termTo(Terminator.Branch(Operand.Copy(failedBefore), rethrow, ready), rethrow)
+        let failure = temp(MTy.Ptr)
+        push(Stmt.Call(failure, Callee.Runtime(runtimeSymbol(RuntimeFn.OnceFailure)), [cell]))
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Rethrow)), [Operand.Copy(failure)]))
+        termTo(Terminator.Unreachable, ready)
+
+        // A copy of the value for this reader.
+        let boxed = temp(MTy.Ptr)
+        push(Stmt.Call(boxed, Callee.Runtime(runtimeSymbol(RuntimeFn.OnceValue)), [cell]))
+        let r = func.retLocal
+        if r != null and at0 != null {
+            let v = at(Place(true, boxed.local, at0.offset, at0.ty))
+            retain(v, t)
+            store(localPlace(r, func.locals[r]), v)
+        }
+        term(Terminator.Return)
     }
 }

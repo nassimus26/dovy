@@ -93,8 +93,11 @@ class Prog:
 
     def norm(self, lines):
         out = []
+        cells = {}
         for line in lines:
             w = line.split(' ')
+            # The cell of a `lazy let` is numbered by the getters made before.
+            w = ['global<%d>' % cells.setdefault(x, len(cells)) if re.fullmatch(r'global\.\d+', x) else x for x in w]
             if w[0] == 's':
                 k = w[5]
                 if k == 'assign' and w[7] in ('bin', 'un', 'cast'):

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The functions lowered identically in the programs compared, at least.
-const FLOOR: usize = 608;
+const FLOOR: usize = 727;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -211,8 +211,20 @@ impl Program {
     /// of the program replaced by what it stands for.
     fn plain(&self, lines: &[String]) -> Vec<String> {
         let mut out = Vec::new();
+        // The cell of a `lazy let` is numbered by the getters made before:
+        // in a function, cells are named in the order they are met.
+        let mut cells: Vec<String> = Vec::new();
         for line in lines {
             let mut words: Vec<String> = line.split(' ').map(|w| w.to_string()).collect();
+            for w in &mut words {
+                if w.strip_prefix("global.").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+                    let at = cells.iter().position(|c| c == w).unwrap_or_else(|| {
+                        cells.push(w.clone());
+                        cells.len() - 1
+                    });
+                    *w = format!("global<{at}>");
+                }
+            }
             let site = |w: &str| format!("site<{}>", self.numbered(&self.data, w));
             let last = words.len() - 1;
             if words[0] == "s" && words.len() > 8 {
