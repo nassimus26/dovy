@@ -472,6 +472,7 @@ pub class Checker(pub cx: Collected) {
                     c.exports = self.exportsOf(f)
                     c.reflective = reflective[f] ?? false
                     c.errors = own
+                    c.idents = identsOf(cx, f)
                     var seen: Map<Int, Bool> = [:]
                     for g in reads {
                         if g != f and seen[g] == null {
