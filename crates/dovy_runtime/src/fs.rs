@@ -1060,6 +1060,7 @@ mod imp {
         fn GetConsoleScreenBufferInfo(h: Handle, info: *mut i16) -> i32;
         fn GetLastError() -> u32;
         fn SetLastError(code: u32);
+        fn SetFileInformationByHandle(h: Handle, class: u32, info: *const u32, size: u32) -> i32;
     }
 
     /// `OVERLAPPED` for a transfer at an offset of a file opened for
@@ -1175,6 +1176,32 @@ mod imp {
     fn is_dir(path: &Wide) -> bool {
         let a = attributes(path);
         a != INVALID_ATTRIBUTES && a & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    /// Remove the file's name at once, as `unlink` does, even while it is
+    /// open elsewhere: a plain delete waits for the last handle to close,
+    /// and its directory cannot be removed until then. Windows 10 1709
+    /// and later, on NTFS; false where the system refuses, with the
+    /// file left in place.
+    fn posix_delete(path: &Wide) -> bool {
+        const DELETE: u32 = 0x0001_0000;
+        // FileDispositionInfoEx: delete, with POSIX semantics, ignoring
+        // the read-only attribute.
+        const DISPOSITION_EX: u32 = 21;
+        let flags: u32 = 1 | 2 | 0x10;
+        // A directory is not a file here: `unlink` refuses it too.
+        if is_dir(path) {
+            return false;
+        }
+        let h = open(path, DELETE, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT);
+        if h == INVALID {
+            return false;
+        }
+        // SAFETY: `h` is open; the information is one 32-bit word.
+        let ok = unsafe { SetFileInformationByHandle(h, DISPOSITION_EX, &flags, 4) } != 0;
+        // SAFETY: `h` is open.
+        unsafe { CloseHandle(h) };
+        ok
     }
 
     fn open(path: &Wide, access: u32, disposition: u32, flags: u32) -> Handle {
@@ -1310,7 +1337,7 @@ mod imp {
                     }
                 }
                 REMOVE => {
-                    if DeleteFileW(a.0) == 0 {
+                    if !posix_delete(&a) && DeleteFileW(a.0) == 0 {
                         job.status = failed_at(Some(&a));
                     }
                 }
