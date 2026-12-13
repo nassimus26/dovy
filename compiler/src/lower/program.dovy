@@ -6,12 +6,12 @@
 // (whether a callee is closed, which function a trait member is for a
 // type).
 
-import check.{Checker, Body, Expr}
+import check.{Checker, Body, Expr, afterBodies}
 import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_LAMBDA, E_WHILE, E_FOR_EACH, E_FOR_RANGE, E_LIT}
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
 import hir.{Collected, AdtKind, FuncKind, collected}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
@@ -350,9 +350,10 @@ extend Lower {
         gap = ""
         let fl = FnLower(self, f, targs, body)
         fl.file = file
-        if cx.source(f).kind == SOURCE_GENERATED {
+        let fixedEnd = funcFixedEnd(f)
+        if fixedEnd >= 0 {
             fl.fixedAt = funcStart(f)
-            fl.fixedEnd = fl.fixedAt + (if def.owner >= 0 then hir.adts[def.owner].name.byteCount else 1)
+            fl.fixedEnd = fixedEnd
         }
         fl.selfByRef = selfByRef(f, targs)
         var i = 0
@@ -392,7 +393,9 @@ extend Lower {
             }
             fl.noteRefs(r, fl.retTy)
         }
-        if cx.source(f).kind == SOURCE_LAZY_GETTER {
+        if not constsComputed and (cx.source(f).kind == SOURCE_CONST or body.comptime.count > 0) {
+            fl.unported("a constant not computed: the checks before lowering reported errors")
+        } else if cx.source(f).kind == SOURCE_LAZY_GETTER {
             fl.unported("a lazy `let`")
         } else if body.root >= 0 and isIntrinsic(body, body.root) and def.owner == list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) {
             fl.listIntrinsic(def.name)
@@ -676,7 +679,14 @@ pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
         }
         f += 1
     }
+    // Constants and `comptime` blocks are computed when nothing is wrong
+    // so far, as in the compiler written in Rust.
+    var computed = false
+    if cx.program.problems.count == 0 and ck.errors.count == 0 {
+        computed = afterBodies(ck).count == 0
+    }
     let l = Lower(cx, ck, [name])
+    l.constsComputed = computed
     l.program.files.add(SourceFile(hexOf(display), hexOf(display)))
     l.program.files.add(SourceFile(hexOf("<prelude>"), hexOf("<prelude>")))
     l.displays = [display, "<prelude>"]
@@ -684,7 +694,10 @@ pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
     var id = 0
     while id < l.hir.adts.count {
         if l.hir.adts[id].generics.count == 0 {
-            l.layout(adtType(id))
+            // A type the first pass left with an error has no layout: the
+            // functions that need it say so when they are lowered.
+            let t = adtType(id)
+            _ = catchFailure { l.layout(t) }
         }
         id += 1
     }

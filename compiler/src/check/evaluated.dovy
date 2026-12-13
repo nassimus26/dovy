@@ -30,6 +30,22 @@ fun shownFile(file: Int, packages: List<String>, project: Bool): Bool {
     return file >= 0 and file < packages.count and not packages[file].startsWith("std.") and packages[file] != "std"
 }
 
+// What follows the checking of every body, for the passes after it
+// (lowering): the constants computed, then the proofs about object locks.
+// The errors found.
+pub fun afterBodies(ck: Checker): List<BodyError> {
+    var found = evaluateConsts(ck)
+    if found.count == 0 {
+        let locks = LockPass(ck)
+        locks.run()
+        found = locks.errors
+        if found.count == 0 {
+            locks.markPureStages()
+        }
+    }
+    return found
+}
+
 fun evaluatedDump(cx: Collected, packages: List<String>, project: Bool): String {
     let collectedProblems = cx.program.problems.count
     let ck = Checker(cx)

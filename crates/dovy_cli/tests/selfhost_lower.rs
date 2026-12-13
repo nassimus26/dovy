@@ -1,0 +1,257 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! MIR lowering in the compiler written in Dovy (`compiler/src/lower/`,
+//! roadmap Phase 3 step 3) is checked against this one. `dovyc mir-lower`
+//! lowers a program from its checked bodies and writes it as `dovy
+//! mir-text` does; with `DOVY_MIR_RAW=1` this compiler leaves a program as
+//! lowering made it, and the two are compared function by function.
+//!
+//! The port is not whole yet. What `dovyc` does not lower it says: such a
+//! function is written without blocks under the name `!unported NAME:
+//! why`, and what only those reach is not made. So functions are matched
+//! by their symbol, and the numbers that depend on how many were made
+//! before (functions, layouts, data, type descriptions) are replaced by
+//! what they stand for. Every function `dovyc` does lower must be the one
+//! this compiler makes, line for line, and their number must not fall
+//! below [`FLOOR`], which rises with the port.
+//!
+//! Lowering takes this compiler seconds in a test build, so one
+//! conformance program in eight is taken; `DOVY_SELFHOST_ALL=1` takes
+//! them all. Programs that import a package are left out until `dovyc`
+//! lowers whole projects.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The functions lowered identically in the programs compared, at least.
+const FLOOR: usize = 477;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn dovy() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    command.env("DOVY_VERIFY_MIR", "0").env("DOVY_MIR_RAW", "1").current_dir(root());
+    command
+}
+
+fn dovyc(dir: &Path) -> PathBuf {
+    let name = if cfg!(windows) { "dovyc.exe" } else { "dovyc" };
+    let exe = dir.join(name);
+    let out = dovy().arg("build").arg(root().join("compiler")).arg("-o").arg(&exe).output().expect("runs dovy");
+    assert!(
+        out.status.success(),
+        "the compiler written in Dovy does not build:\n{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    exe
+}
+
+/// The conformance programs compared, by their path from the root.
+fn programs() -> Vec<String> {
+    let all = std::env::var_os("DOVY_SELFHOST_ALL").is_some_and(|v| v == "1");
+    let mut run: Vec<String> = std::fs::read_dir(root().join("tests/conformance/run"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "dovy"))
+        .filter(|p| std::fs::read_to_string(p).is_ok_and(|text| !text.lines().any(|l| l.starts_with("import "))))
+        .map(|p| format!("tests/conformance/run/{}", p.file_name().unwrap().to_string_lossy()))
+        .collect();
+    run.sort();
+    run.into_iter().enumerate().filter(|(i, _)| all || i % 8 == 0).map(|(_, p)| p).collect()
+}
+
+/// A word written in hexadecimal after `x`, as text.
+fn decoded(word: &str) -> String {
+    let hex = word.strip_prefix('x').unwrap_or(word);
+    let bytes: Option<Vec<u8>> =
+        (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+    match bytes {
+        Some(b) if hex.len() % 2 == 0 => String::from_utf8_lossy(&b).into_owned(),
+        _ => word.to_string(),
+    }
+}
+
+/// The symbol of a function, without what numbers the glue of a type:
+/// `4drop$$17$$Point` and `4drop$$23$$Point` are the same function.
+fn plain_symbol(symbol: &str) -> String {
+    for glue in ["drop$$", "trace$$", "retain$$", "close$$"] {
+        let Some(at) = symbol.find(glue) else { continue };
+        let before = symbol[..at].trim_end_matches(|c: char| c.is_ascii_digit());
+        let rest = &symbol[at + glue.len()..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits > 0 && rest[digits..].starts_with("$$") {
+            return format!("{before}{glue}{}", &rest[digits..]);
+        }
+    }
+    symbol.to_string()
+}
+
+/// A program as text, taken apart.
+#[derive(Default)]
+struct Program {
+    data: Vec<String>,
+    layouts: Vec<String>,
+    infos: Vec<String>,
+    symbols: Vec<String>,
+    /// Each function: its name, its symbol and its lines.
+    functions: Vec<(String, String, Vec<String>)>,
+}
+
+impl Program {
+    fn read(text: &str) -> Program {
+        let mut p = Program::default();
+        let mut current: Option<(String, String, Vec<String>)> = None;
+        for line in text.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words[0] {
+                "data" if current.is_none() => p.data.push(words.get(1).unwrap_or(&"").to_string()),
+                "layout" if current.is_none() => p.layouts.push(words[1..words.len().min(5)].join("/")),
+                "typeinfo" if current.is_none() => p.infos.push(words.get(1).unwrap_or(&"").to_string()),
+                "fn" => {
+                    let symbol = plain_symbol(&decoded(words[2]));
+                    let mut words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+                    words[2] = symbol.clone();
+                    p.symbols.push(symbol.clone());
+                    current = Some((decoded(&words[1]), symbol, vec![words.join(" ")]));
+                }
+                _ => {
+                    if let Some(f) = &mut current {
+                        f.2.push(line.to_string());
+                        if words[0] == "end" {
+                            p.functions.push(current.take().unwrap());
+                        }
+                    }
+                }
+            }
+        }
+        p
+    }
+
+    fn numbered<'a>(&'a self, list: &'a [String], n: &str) -> &'a str {
+        n.parse::<usize>().ok().and_then(|i| list.get(i)).map_or("?", |s| s.as_str())
+    }
+
+    /// `agg12`, `value12` and `class12` inside a word, as their layouts.
+    fn layouts_named(&self, word: &str) -> String {
+        let mut out = String::new();
+        let mut rest = word;
+        'outer: while !rest.is_empty() {
+            for kind in ["agg", "value", "class"] {
+                if let Some(after) = rest.strip_prefix(kind) {
+                    let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                    let boundary = out.chars().last().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+                    let ends = after[digits..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+                    if digits > 0 && boundary && ends {
+                        out.push_str(&format!("{kind}<{}>", self.numbered(&self.layouts, &after[..digits])));
+                        rest = &after[digits..];
+                        continue 'outer;
+                    }
+                }
+            }
+            let c = rest.chars().next().unwrap();
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        out
+    }
+
+    fn word(&self, word: &str) -> String {
+        let w = self.layouts_named(word);
+        let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if let Some(n) = w.strip_prefix("data.").filter(|n| number(n)) {
+            return format!("data<{}>", self.numbered(&self.data, n));
+        }
+        if let Some((n, offset)) = w.strip_prefix("dataat.").and_then(|r| r.split_once('.'))
+            && number(n)
+            && number(offset)
+        {
+            return format!("dataat<{}>.{offset}", self.numbered(&self.data, n));
+        }
+        if let Some(n) = w.strip_prefix("typeinfo.").filter(|n| number(n)) {
+            return format!("typeinfo<{}>", self.numbered(&self.infos, n));
+        }
+        if let Some(n) = w.strip_prefix("func.").filter(|n| number(n)) {
+            return format!("func<{}>", self.numbered(&self.symbols, n));
+        }
+        w
+    }
+
+    /// The lines of a function with every number that depends on the rest
+    /// of the program replaced by what it stands for.
+    fn plain(&self, lines: &[String]) -> Vec<String> {
+        let mut out = Vec::new();
+        for line in lines {
+            let mut words: Vec<String> = line.split(' ').map(|w| w.to_string()).collect();
+            let site = |w: &str| format!("site<{}>", self.numbered(&self.data, w));
+            let last = words.len() - 1;
+            if words[0] == "s" && words.len() > 8 {
+                if words[5] == "assign" && ["bin", "un", "cast"].contains(&words[7].as_str()) {
+                    words[last] = site(&words[last]);
+                }
+                if words[5] == "call" && words[7] == "func" {
+                    words[8] = format!("<{}>", self.numbered(&self.symbols, &words[8]));
+                }
+            } else if words[0] == "term" && words.len() > 1 && (words[1] == "fail" || words[1] == "trap") {
+                words[last] = site(&words[last]);
+            }
+            out.push(words.iter().map(|w| self.word(w)).collect::<Vec<_>>().join(" "));
+        }
+        out
+    }
+}
+
+#[test]
+fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let programs = programs();
+    assert!(programs.len() > 15, "only {} programs found", programs.len());
+    let mut same = 0;
+    let mut total = 0;
+    let mut differences = Vec::new();
+    for program in &programs {
+        let want = dovy().arg("mir-text").arg(program).output().expect("runs dovy");
+        if !want.status.success() {
+            // A program this compiler rejects on this platform has no MIR.
+            continue;
+        }
+        let name = Path::new(program).file_stem().unwrap().to_string_lossy().into_owned();
+        let got = Command::new(&exe)
+            .current_dir(root())
+            .arg("mir-lower")
+            .arg("crates/dovy_hir/src")
+            .arg(program)
+            .arg(&name)
+            .output()
+            .expect("runs dovyc");
+        assert!(got.status.success(), "dovyc mir-lower failed on {program}:\n{}", String::from_utf8_lossy(&got.stderr));
+        let want = Program::read(&String::from_utf8_lossy(&want.stdout));
+        let got = Program::read(&String::from_utf8_lossy(&got.stdout));
+        total += want.functions.len();
+        for (_, symbol, lines) in &want.functions {
+            let Some((name, _, mine)) = got.functions.iter().find(|f| f.1 == *symbol) else { continue };
+            if name.starts_with("!unported") {
+                continue;
+            }
+            let (a, b) = (want.plain(lines), got.plain(mine));
+            if a == b {
+                same += 1;
+            } else {
+                let line = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+                differences.push(format!(
+                    "{program}: `{name}` differs at line {line}:\n  rust: {:?}\n  dovy: {:?}",
+                    a.get(line),
+                    b.get(line)
+                ));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{} functions differ:\n{}", differences.len(), differences.join("\n"));
+    assert!(same >= FLOOR, "only {same} of {total} functions are lowered identically; the floor is {FLOOR}");
+    println!("{same} of {total} functions lowered identically");
+}

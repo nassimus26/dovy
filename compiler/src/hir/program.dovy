@@ -140,7 +140,9 @@ pub value Written(adt: Int, text: String)
 // built-in type, by the extension `func`, generic over `own`.
 pub value PrimitiveImpl(pub recv: Type, pub traitRef: TraitRef, pub func: Int, pub own: List<Int>)
 
-pub value WireUse(pub file: Int, pub ty: Type, pub call: Int, pub closing: Bool, pub func: Int)
+// `at` and `end`: where the first call is written, which the generated
+// function is placed at.
+pub value WireUse(pub file: Int, pub ty: Type, pub call: Int, pub closing: Bool, pub func: Int, pub at: Int, pub end: Int)
 
 pub class Program {
     pub var params: List<GenericParam> = []

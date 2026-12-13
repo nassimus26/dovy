@@ -213,7 +213,7 @@ extend Lower {
     internal fun selfByRef(f: Int, targs: List<Type>): Bool {
         let def = hir.funcs[f]
         if def.kind == FuncKind.MutMethod {
-            return def.owner >= 0 and hir.adts[def.owner].kind == AdtKind.Value
+            return def.owner >= 0 and hir.adts[def.owner].kind != AdtKind.Class
         }
         if def.kind == FuncKind.Member {
             let t = hir.traits[def.owner]
@@ -224,7 +224,7 @@ extend Lower {
             while i < def.generics.count {
                 if def.generics[i] == t.selfParam and i < targs.count {
                     let a = adtOf(targs[i])
-                    return a >= 0 and hir.adts[a].kind == AdtKind.Value
+                    return a >= 0 and hir.adts[a].kind != AdtKind.Class
                 }
                 i += 1
             }
@@ -401,6 +401,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     internal fun site(e: Int): Int = l.siteAt(file, startOf(e))
 
     internal fun assign(dst: Place, rv: Rvalue) {
+        if onHalf(rv) {
+            self.assignHalf(dst, rv)
+            return
+        }
         push(Stmt.Assign(dst, rv))
     }
 
