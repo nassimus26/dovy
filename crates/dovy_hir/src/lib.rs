@@ -1801,6 +1801,34 @@ pub fn bodies(files: &[Parse]) -> String {
     bodies::dump(&cx.hir, &errors)
 }
 
+/// [`bodies`] after compile-time evaluation (chapter 13.4): when checking
+/// finds no error, each constant's body is the value it computed and each
+/// `comptime` block the value it gave, with the errors evaluation finds,
+/// literal regular expressions and time patterns included (`dovy
+/// evaluated`), for the compiler written in Dovy to print the same.
+pub fn evaluated(files: &[Parse]) -> String {
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
+    let mut cx = collect::collect_with(&all, &layout, TyTable::default());
+    check::check_bodies(&mut cx);
+    let mut found = Vec::new();
+    if cx.diags.is_empty() {
+        comptime::evaluate_consts(&mut cx, &mut found);
+    }
+    let mut errors: Vec<(usize, String)> = cx
+        .diags
+        .iter()
+        .chain(found.iter())
+        .filter(|d| d.file == 0)
+        .map(|d| (usize::from(d.range.start()), d.message.clone()))
+        .collect();
+    errors.sort();
+    errors.dedup();
+    bodies::dump(&cx.hir, &errors)
+}
+
 /// [`signatures`] of a project with its dependencies, laid out as
 /// [`check_view`] takes it: the package of each file, its project in
 /// `scopes`, and whether it is a library.
