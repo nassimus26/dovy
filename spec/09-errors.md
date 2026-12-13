@@ -173,6 +173,10 @@ match catchFailure({ handle(request) }) {
 
 `catchFailure` runs the block in the current fiber and turns a failure into an `Err`: the failure unwinds only the frames inside the block, running their cleanups. It is for boundaries, not for control flow.
 
+**Stack overflow.** Calls nested until the stack of the fiber is full (a recursion that does not end) end the whole program: it prints `failure: stack overflow` with the 16 innermost calls and exits with status 70. Nothing can be unwound from a full stack, so `catchFailure` does not catch it, no cleanup runs and the other fibers end with the program. Recursion over data whose depth an input decides (a parser, a tree walk) therefore bounds its depth with `require`, or uses a list as its stack.
+
+**Status:** done on Linux and macOS (x86-64 and ARM64), in dev and release builds, on the first thread's stack and on fiber stacks. On Windows the system still ends the program without the message.
+
 ## 9.7 Deterministic cleanup
 
 ```kotlin dovy

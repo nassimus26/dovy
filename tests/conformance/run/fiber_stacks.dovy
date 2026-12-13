@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A fiber that has finished leaves its stack to the next one (11): what
+// a fiber computes does not depend on which stack it got, whether one
+// just made, one used by a deeper fiber, or one of more than are kept.
+
+fun depth(n: Int): Int {
+    if n == 0 { return 0 }
+    return depth(n - 1) + 1
+}
+
+fun waves(count: Int, deep: Int): Int {
+    var tasks = List<Task<Int>>()
+    var i = 0
+    while i < count {
+        let n = i
+        tasks.add(async { depth(n % deep) + n })
+        i += 1
+    }
+    var total = 0
+    for t in tasks { total += await t }
+    return total
+}
+
+fun main() {
+    var total = 0
+    for i in 0..<20000 {
+        let t = async { depth(i % 50) }
+        total += await t
+    }
+    print(total)
+    // More alive at once than are kept, three times over.
+    print(waves(600, 300))
+    print(waves(600, 7))
+    print(waves(600, 300))
+    // After deep fibers, shallow ones on their stacks.
+    for i in 0..<300 {
+        let t = async { depth(1500) }
+        total += await t
+    }
+    for i in 0..<300 {
+        let t = async { i }
+        total += await t
+    }
+    print(total)
+}

@@ -12,16 +12,16 @@
 typedef struct Node Node;
 struct Node {
     char op;      // n number, v variable, = assign, i if, w while, else the operator
-    long value;   // the number or the slot
+    long long value;   // the number or the slot
     Node *left, *right;
     Node **yes, **otherwise;
     int yes_count, otherwise_count;
 };
 
-static long eval(const Node *e, const long *env) {
+static long long eval(const Node *e, const long long *env) {
     if (e->op == 'n') return e->value;
     if (e->op == 'v') return env[e->value];
-    long a = eval(e->left, env), b = eval(e->right, env);
+    long long a = eval(e->left, env), b = eval(e->right, env);
     switch (e->op) {
     case '+': return a + b;
     case '*': return a * b;
@@ -32,7 +32,7 @@ static long eval(const Node *e, const long *env) {
     }
 }
 
-static void run(Node **stmts, int count, long *env) {
+static void run(Node **stmts, int count, long long *env) {
     for (int i = 0; i < count; i++) {
         Node *s = stmts[i];
         if (s->op == '=') {
@@ -50,7 +50,7 @@ static void run(Node **stmts, int count, long *env) {
 typedef struct {
     int kind;
     char text[8];
-    long value;
+    long long value;
 } Token;
 
 static Token *tokens;
@@ -99,7 +99,7 @@ static void read_tokens(const char *s) {
     }
 }
 
-static long slot(const char *name) {
+static long long slot(const char *name) {
     for (int i = 0; i < name_count; i++) {
         if (strcmp(names[i], name) == 0) return i;
     }
@@ -117,7 +117,7 @@ static void skip(const char *text) {
     at++;
 }
 
-static Node *node(char op, long value, Node *left, Node *right) {
+static Node *node(char op, long long value, Node *left, Node *right) {
     Node *n = calloc(1, sizeof(Node));
     n->op = op;
     n->value = value;
@@ -199,35 +199,35 @@ static Node *statement(void) {
         }
         return s;
     }
-    long target = slot(t->text);
+    long long target = slot(t->text);
     skip("=");
     Node *value = comparison();
     skip(";");
     return node('=', target, value, NULL);
 }
 
-static char *source(long size) {
+static char *source(long long size) {
     char *text = malloc(120 * 160 + 1024);
     char *p = text;
     for (int v = 0; v < 16; v++) p += sprintf(p, "v%d = %d;\n", v, v + 1);
-    p += sprintf(p, "n = 0;\nwhile n < %ld {\n", size);
-    long x = 1;
+    p += sprintf(p, "n = 0;\nwhile n < %lld {\n", size);
+    long long x = 1;
     for (int i = 0; i < 120; i++) {
         x = x * 48271 % 2147483647;
-        long a = x % 16, b = x / 16 % 16, c = x / 256 % 16, k = x / 4096 % 97 + 2;
+        long long a = x % 16, b = x / 16 % 16, c = x / 256 % 16, k = x / 4096 % 97 + 2;
         switch (x / 1048576 % 4) {
         case 0:
-            p += sprintf(p, "v%ld = (v%ld * %ld + v%ld) %% 9973;\n", a, b, k, c);
+            p += sprintf(p, "v%lld = (v%lld * %lld + v%lld) %% 9973;\n", a, b, k, c);
             break;
         case 1:
-            p += sprintf(p, "if v%ld %s v%ld { v%ld = (v%ld + %ld) %% 9973; } else { v%ld = (v%ld * 3 + v%ld) %% 9973; }\n",
+            p += sprintf(p, "if v%lld %s v%lld { v%lld = (v%lld + %lld) %% 9973; } else { v%lld = (v%lld * 3 + v%lld) %% 9973; }\n",
                          b, k % 2 == 0 ? "<" : "==", c, a, a, k, a, a, b);
             break;
         case 2:
-            p += sprintf(p, "v%ld = (v%ld + v%ld * v%ld + %ld) %% 9973;\n", a, b, c, c, k);
+            p += sprintf(p, "v%lld = (v%lld + v%lld * v%lld + %lld) %% 9973;\n", a, b, c, c, k);
             break;
         default:
-            p += sprintf(p, "t = 0; while t < %ld { t = t + 1; v%ld = (v%ld + v%ld / (t + 1) + t) %% 9973; }\n", k % 5 + 1, a, a, b);
+            p += sprintf(p, "t = 0; while t < %lld { t = t + 1; v%lld = (v%lld + v%lld / (t + 1) + t) %% 9973; }\n", k % 5 + 1, a, a, b);
         }
     }
     strcpy(p, "n = n + 1;\n}\n");
@@ -235,7 +235,7 @@ static char *source(long size) {
 }
 
 int main(int argc, char **argv) {
-    long size = argc > 1 ? atol(argv[1]) : 1000;
+    long long size = argc > 1 ? atoll(argv[1]) : 1000;
     read_tokens(source(size));
     int room = 64, count = 0;
     Node **program = malloc(room * sizeof(Node *));
@@ -243,14 +243,14 @@ int main(int argc, char **argv) {
         if (count == room) program = realloc(program, (room *= 2) * sizeof(Node *));
         program[count++] = statement();
     }
-    long *env = calloc(name_count, sizeof(long));
+    long long *env = calloc(name_count, sizeof(long long));
     run(program, count, env);
-    long total = 0;
+    long long total = 0;
     for (int v = 0; v < 16; v++) {
         char name[8];
         sprintf(name, "v%d", v);
         total = (total * 31 + env[slot(name)]) % 1000000007;
     }
-    printf("%d %ld\n", token_count, total);
+    printf("%d %lld\n", token_count, total);
     return 0;
 }

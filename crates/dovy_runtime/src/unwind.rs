@@ -320,7 +320,7 @@ fn trap_message(kind: u32) -> &'static [u8] {
         1 => b"integer overflow",
         2 => b"division by zero",
         3 => b"shift amount out of range",
-        4 => b"the number does not fit in the type it is converted to",
+        4 => b"the number does not fit in the type it is converted to: it is outside its range or has a fraction",
         5 => b"negative exponent in an integer power",
         6 => b"requirement failed",
         7 => b"assertion failed",

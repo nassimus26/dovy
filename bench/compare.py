@@ -214,7 +214,7 @@ def peak_memory(cmd, cwd, work):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="the small sizes, one run each")
-    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--runs", type=int, default=10)
     ap.add_argument("--only", default="")
     ap.add_argument("--out", default="")
     ap.add_argument("--json", default="", help="also write the results as JSON, for bench/chart.py")
@@ -229,6 +229,7 @@ def main():
     with open(os.path.join(ROOT, "manifest.toml"), "rb") as f:
         manifest = tomllib.load(f)
     SUITES.update({b["name"]: b["suite"] for b in manifest["bench"]})
+    LIBRARY_BOUND.update({b["name"]: b["library"] for b in manifest["bench"] if "library" in b})
     only = {s for s in args.only.split(",") if s}
     runs = 1 if args.quick else args.runs
     if args.builds:
@@ -247,7 +248,8 @@ def main():
                 for b in old["benchmarks"]]
         keep_samples(old, set())
         keep_builds(old)
-        report = render(rows, {}, old["runs"], old.get("date"), old.get("machine"), old.get("commit"))
+        report = render(rows, {}, old["runs"], old.get("date"), old.get("machine"), old.get("commit"),
+                        old.get("figure", "best"))
         if args.out:
             with open(args.out, "w") as f:
                 f.write(report)
@@ -335,8 +337,10 @@ def main():
                 results.append((label, None, None, failed[label]))
                 continue
             SAMPLES[(name, label)] = times[label]
-            results.append((label, min(times[label]), peak_memory(cmd, out_dir, work), ""))
-            print(f"{name}: {label}: {min(times[label]):.3f} s", file=sys.stderr)
+            # The published figure is the median (27.9): the best run
+            # flatters whichever side varies more.
+            results.append((label, median(times[label]), peak_memory(cmd, out_dir, work), ""))
+            print(f"{name}: {label}: {median(times[label]):.3f} s", file=sys.stderr)
         order = [l for _, l, _, _ in LANGUAGES]
         results.sort(key=lambda r: order.index(r[0]))
         rows.append((name, size, results))
@@ -345,7 +349,11 @@ def main():
         import json
         old = json.load(open(args.merge))
         fresh = {name for name, _, _ in rows}
-        kept = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
+        # An earlier run that published its best runs is brought to
+        # medians from its samples, so one report holds one kind of figure.
+        best = old.get("figure", "best") != "median"
+        middle = lambda r: median(r["samples"]) if best and r.get("samples") and r["seconds"] is not None else r["seconds"]
+        kept = [(b["name"], b["size"], [(r["language"], middle(r), r["mib"], r["note"]) for r in b["results"]])
                 for b in old["benchmarks"] if b["name"] not in fresh]
         keep_samples(old, fresh)
         keep_builds(old, fresh)
@@ -358,9 +366,11 @@ def main():
     print(report)
     if args.json:
         import json
-        # `seconds` is the best run; `samples` are all the timed runs, in
-        # the order they ran, and `median` their median.
+        # `seconds` is the published figure, the median of the timed runs
+        # (`figure` says so: results written before it was added hold the
+        # best run); `samples` are all the timed runs, in the order they ran.
         data = {"date": str(datetime.date.today()), "machine": machine_name(), "runs": runs,
+                "figure": "median",
                 "commit": commit(),
                 "versions": {k: {"version": v, "build": b} for k, (v, b) in VERSIONS.items()},
                 "benchmarks": [{"name": n, "size": s, "suite": SUITES.get(n, ""), "results": [
@@ -493,16 +503,19 @@ VERSIONS = {}
 # suite `apps` are whole small programs; the others are kernels. The
 # report gives a mean for each group and one for all.
 SUITES = {}
+# The programs whose time is mostly a library's choice (`library` in the
+# manifest says which): the report gives a second mean without them.
+LIBRARY_BOUND = {}
 
 
-def render(rows, skipped, runs, date=None, machine=None, at=None):
+def render(rows, skipped, runs, date=None, machine=None, at=None, figure="median"):
     machine = machine or machine_name()
     at = at or commit()
     date = date or datetime.date.today()
     lines = [
         f"# Benchmarks across languages",
         "",
-        f"Measured on {date} ({machine}), best of {runs} runs after a warm-up run,"
+        f"Measured on {date} ({machine}), {'median' if figure == 'median' else 'best'} of {runs} runs after a warm-up run,"
         " wall time including start-up. Each program does the same work in each language and every"
         " language printed the same results as Dovy (integers exactly, floats within each benchmark's precision)."
         " The timed runs take turns, one of each language a round. Peak memory is the resident set of one run."
@@ -533,6 +546,7 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
     apps = [r for r in rows if SUITES.get(r[0]) == "apps"]
     rows = [r for r in rows if SUITES.get(r[0]) != "apps"] + apps
     ratios = {l: [] for l in labels}
+    alike = {l: [] for l in labels}
     group = {l: [] for l in labels}
     for name, size, results in rows:
         if apps and name == apps[0][0]:
@@ -553,6 +567,8 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
                     ratio = r[1] / dovy[1]
                     ratios[l].append(ratio)
                     group[l].append(ratio)
+                    if name not in LIBRARY_BOUND:
+                        alike[l].append(ratio)
                     rel = " (1.00x)" if l == "Dovy" else f" ({ratio:.2f}x)"
                 cells.append(f"{r[1]:.3f} s{rel}")
         lines.append(f"| {name} ({size}) | " + " | ".join(cells) + " |")
@@ -560,6 +576,12 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
         lines.append(mean_row("Geometric mean of the app-shaped programs above", group))
     lines.append(mean_row("Geometric mean, time relative to Dovy", ratios))
     lines += ["", "A figure above 1.00x means that language took longer than Dovy."]
+    bound = [name for name, _, _ in rows if name in LIBRARY_BOUND]
+    if bound:
+        lines += ["", "Like for like. " + " ".join(f"`{n}`: {LIBRARY_BOUND[n]}." for n in bound)
+                  + " These compare libraries more than compilers, so here is the mean without them:", "",
+                  "| | " + " | ".join(map(head, labels)) + " |", "|---|" + "---|" * len(labels),
+                  mean_row("Geometric mean without " + ", ".join(bound), alike)]
     if alone:
         checked = any(r[0] == "C, checked" for _, _, results in alone for r in results)
         lines += ["", "Programs measured against C only:", "",
@@ -601,8 +623,7 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
         lines.append(f"| {name} | " + " | ".join(
             (f"{by[l][2]:.1f}" if by.get(l) and by[l][2] is not None else "") for l in labels) + " |")
     if SAMPLES:
-        # The tables above give the best run; these give the middle one
-        # and how far the runs of one program were apart.
+        # The middle run of each program and how far its runs were apart.
         lines += ["", "Median of the timed runs, with their spread (slowest less fastest, as a share of the median):", ""]
         every = labels + [l for l in ["C, checked"] if l not in labels and any((n, l) in SAMPLES for n, _, _ in alone)]
         lines.append("| Benchmark | " + " | ".join(every) + " |")
