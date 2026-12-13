@@ -710,10 +710,6 @@ pub class Collected(c: Collector) {
     // Whether `adt` is declared `pub(read)`.
     pub fun isReadOnly(adt: Int): Bool = c.readOnly.contains(adt)
 
-    // Whether the class `adt` has `@Data`, which lets a pattern take it
-    // apart by its header fields.
-    pub fun isData(adt: Int): Bool = c.hasBuiltin(ON_ADT, adt, 0, "Data")
-
     // The fields `==` and `hash()` read: the `@Key` fields if any;
     // otherwise every field of a value, and the header fields of a class.
     pub fun eqFields(adt: Int): List<Int> {
@@ -813,6 +809,34 @@ pub class Collected(c: Collector) {
                 return ItemRef(item.kind, item.id)
             }
             p += 1
+        }
+        return null
+    }
+
+    // The package `file` imports under `name`, or -1.
+    pub fun alias(file: Int, name: String): Int = c.pkgs.alias(file, name)
+
+    // Why the last `qualifiedItem` found nothing, or "" when it reported
+    // nothing.
+    pub var qualifiedWhy = ""
+
+    // `pkg.name`, written in `file` with `pkg` an imported package; null,
+    // with `qualifiedWhy` set, when the package has no such public
+    // declaration.
+    pub fun qualifiedItem(file: Int, pkg: Int, name: String): ItemRef? {
+        qualifiedWhy = ""
+        let found = c.pkgs.exported(pkg, name)
+        if found != null {
+            return ItemRef(found.kind, found.id)
+        }
+        let shown = c.pkgs.shown(pkg)
+        let how = c.pkgs.declared[pkg].declared[name]
+        if how == null {
+            qualifiedWhy = "$shown has no `$name`"
+        } else if how.vis == Vis.Internal {
+            qualifiedWhy = "`$name` is `internal` to $shown"
+        } else {
+            qualifiedWhy = "`$name` is private to its file in $shown"
         }
         return null
     }
