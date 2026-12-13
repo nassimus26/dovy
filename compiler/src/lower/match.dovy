@@ -11,7 +11,7 @@ import check.{P_WILD, P_BIND, P_LIT, P_RANGE, P_LIST, P_VARIANT, P_FIELDS, P_OR,
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{B_EQ, B_GE, B_LE, B_LT}
 import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL}
-import hir.{AdtKind, FuncKind}
+import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 import mir.{BinOp, Callee, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
 import mir.{localPlace, runtimeSymbol, hexOf, numTy, STRING_LAYOUT}
@@ -545,5 +545,66 @@ extend FnLower {
         termTo(Terminator.Goto(join), failB)
         termTo(Terminator.Goto(join), join)
         return Val.Op(Operand.Copy(r))
+    }
+}
+
+extend Lower {
+    // The `show()` a type has, written or generated (chapter 4.8), or -1.
+    internal fun showMethod(adt: Int): Int {
+        let m = cx.member(adt, "show") ?? return -1
+        if m.kind != MEMBER_METHOD {
+            return -1
+        }
+        let def = hir.funcs[m.id]
+        return if def.params.count == 0 and def.ret == STR then m.id else -1
+    }
+}
+
+extend FnLower {
+    // `show` for what is not a number or text: a nullable, a function,
+    // and values, enums, classes and lists by their `show()`.
+    internal fun showMore(v: Val, t: Type): Place {
+        let k = t.kind
+        if k == TypeKind.Nullable {
+            let out = temp(MTy.Agg(STRING_LAYOUT))
+            let some = someFlag(v, t)
+            let yes = newBlock()
+            let no = newBlock()
+            let join = newBlock()
+            termTo(Terminator.Branch(some, yes, no), yes)
+            openTemps()
+            let inner = payload(v, t)
+            let s = show(inner, l.tys.inner(t) ?? t)
+            branchEnd(out, STR, Val.Mem(s))
+            termTo(Terminator.Goto(join), no)
+            openTemps()
+            branchEnd(out, STR, Val.Mem(strLit("null")))
+            termTo(Terminator.Goto(join), join)
+            own(Val.Mem(out), STR)
+            return out
+        }
+        if k == TypeKind.Fn {
+            return strLit("<${l.show(t)}>")
+        }
+        if k == TypeKind.Dyn {
+            unported("showing the trait object `${l.show(t)}`")
+            return temp(MTy.Agg(STRING_LAYOUT))
+        }
+        let adt = l.adtOf(t)
+        let f = if adt >= 0 then l.showMethod(adt) else -1
+        if f < 0 {
+            unported("showing `${l.show(t)}`")
+            return temp(MTy.Agg(STRING_LAYOUT))
+        }
+        let callee = Callee.Func(l.funcId(f, l.tys.argsOf(t)))
+        let m = l.mty(t)
+        var recv: List<Operand> = []
+        if m != null {
+            recv.add(arg(v, m))
+        }
+        let out = temp(MTy.Agg(STRING_LAYOUT))
+        push(Stmt.Call(out, callee, recv))
+        own(Val.Mem(out), STR)
+        return out
     }
 }

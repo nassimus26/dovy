@@ -245,7 +245,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         if src.kind == SOURCE_GENERATED {
             // Generated code has the position of what asked for it.
             let owner = hir.funcs[f].owner
-            let at = if owner >= 0 and cx.wrapAt(f) < 0 then cx.askedAt(owner, false) else cx.wrapAt(f)
+            let at = if owner >= 0 and cx.wrapAt(f) < 0 then cx.ownAt(owner, false) else cx.wrapAt(f)
             return if at >= 0 then at else 0
         }
         if src.kind == SOURCE_FIELD_GETTER {
@@ -297,7 +297,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         if src.kind == SOURCE_GENERATED {
             let owner = hir.funcs[f].owner
             if owner >= 0 and cx.wrapAt(f) < 0 {
-                return cx.askedAt(owner, true)
+                return cx.ownAt(owner, true)
             }
             let e = cx.generatedAt(f, true)
             return if e >= 0 then e else funcStart(f) + 1

@@ -914,6 +914,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // --------------------------------------------------------- expressions
 
     internal fun expr(e: Int): Val {
+        // A lanes loop over its list itself, unless a lambda captures the
+        // list's variable, which could then change it from anywhere.
+        for live in body.liveLanes {
+            if live.live == e and body.locals[live.list].boxed {
+                return expr(live.written)
+            }
+        }
         let outer = loc
         loc = locOf(e)
         let v = exprInner(e)
@@ -1223,8 +1230,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         } else if k == TypeKind.Unit {
             return strLit("()")
         } else {
-            unported("showing `${l.show(t)}`")
-            return temp(MTy.Agg(STRING_LAYOUT))
+            return self.showMore(v, t)
         }
         let out = temp(MTy.Agg(STRING_LAYOUT))
         push(Stmt.Call(null, rt(f), [Operand.Addr(out), value]))

@@ -554,6 +554,23 @@ pub class Collected(c: Collector) {
         return at + c.program.adts[of].name.byteCount
     }
 
+    // Where the name of the type `adt` is written in the text that
+    // declares it, which for a type the compiler wrote is its own text
+    // (where the name ends, with `end`); -1 when unknown. `Result` is at
+    // the start of the prelude, an empty range.
+    pub fun ownAt(adt: Int, end: Bool): Int {
+        let at = adtStart(adt)
+        if at < 0 or not end {
+            return at
+        }
+        for s in c.syntax {
+            if s.id == adt {
+                return at + c.program.adts[adt].name.byteCount
+            }
+        }
+        return at
+    }
+
     // Whether two trees are of the same text.
     fun sameText(a: Tree, b: Tree): Bool = a.text.byteCount == b.text.byteCount and a.text == b.text
 
