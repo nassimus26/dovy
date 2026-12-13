@@ -11,11 +11,11 @@ import check.{E_LOCAL, E_CALL, E_CALL_VALUE, E_CCALLBACK, E_BLOCK, E_RETURN, E_L
 import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
 import hir.{Collected, AdtKind, FuncKind, collected}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED}
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
-import mir.{writeMir, hexOf}
+import mir.{writeMir, hexOf, Rvalue, OBJECT_HEADER}
 
 // A function and the type arguments it is called with.
 internal value Target(pub func: Int, pub targs: List<Type>)
@@ -341,8 +341,13 @@ extend Lower {
             return stub(named.name, named.symbol, ck.unported[f] ?? "no body")
         }
         let file = funcFile(f)
+        gap = ""
         let fl = FnLower(self, f, targs, body)
         fl.file = file
+        if cx.source(f).kind == SOURCE_GENERATED {
+            fl.fixedAt = funcStart(f)
+            fl.fixedEnd = fl.fixedAt + (if def.owner >= 0 then hir.adts[def.owner].name.byteCount else 1)
+        }
         fl.selfByRef = selfByRef(f, targs)
         var i = 0
         while i < def.generics.count and i < targs.count {
@@ -392,6 +397,9 @@ extend Lower {
             if (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and def.owner >= 0 and hir.adts[def.owner].shared {
                 fl.unported("a method of a shared class")
             }
+        }
+        if fl.why == "" and gap != "" {
+            fl.why = gap
         }
         if fl.why != "" {
             return stub(named.name, named.symbol, fl.why)
@@ -471,9 +479,10 @@ extend FnLower {
         let v = expr(body.root)
         // The implicit return stops at the end of the body.
         let root = body.exprs[body.root]
-        var end = root.end - 1
-        if end < root.start {
-            end = root.start
+        let start = if fixedAt >= 0 then fixedAt else root.start
+        var end = (if fixedAt >= 0 then fixedEnd else root.end) - 1
+        if end < start {
+            end = start
         }
         loc = l.loc(file, end)
         storeRet(v)
@@ -500,9 +509,21 @@ extend FnLower {
         var i = 0
         while i < body.locals.count {
             if body.locals[i].isSelf {
-                if l.closeMethod(localTys[i]) == owner {
-                    unported("`close()` of a Closeable class")
+                let selfTy = localTys[i]
+                if l.closeMethod(selfTy) != owner or l.inLine(selfTy) {
+                    return
                 }
+                let me = locals[i]
+                let off = l.closedFlag(selfTy)
+                if me < 0 or off < 0 {
+                    return
+                }
+                let flag = Place(true, me, OBJECT_HEADER + off, MTy.I8)
+                let done = newBlock()
+                let go = newBlock()
+                termTo(Terminator.Branch(Operand.Copy(flag), done, go), done)
+                termTo(Terminator.Return, go)
+                assign(flag, Rvalue.Use(intOp(1, MTy.I8)))
                 return
             }
             i += 1
@@ -696,8 +717,23 @@ pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
                     l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol)))
                 }
             }
-        } else {
+        } else if work.kind == WORK_OTHER {
             l.program.functions.add(Function(hexOf("!unported: ${work.why}"), hexOf("")))
+        } else {
+            let id = l.program.functions.count
+            l.gap = ""
+            var made: List<Function> = []
+            let failed = catchFailure { made.add(if work.kind == WORK_DROP then l.dropGlue(work.ty, id) else if work.kind == WORK_TRACE then l.traceGlue(work.ty, id) else if work.kind == WORK_CLOSE then l.closeGlue(work.ty, id) else l.retainElemsGlue(work.ty, id)) }
+            match failed {
+                Ok(_) -> {
+                    if l.gap != "" {
+                        l.program.functions.add(Function(hexOf("!unported glue: ${l.gap}"), made[0].symbol))
+                    } else {
+                        l.program.functions.add(made[0])
+                    }
+                }
+                Err(failure) -> l.program.functions.add(Function(hexOf("!unported glue: failed, ${failure.message}"), hexOf("")))
+            }
         }
     }
     // Classes named only in debug information get their layouts now.

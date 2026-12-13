@@ -1,0 +1,805 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Heap blocks: the type information of what they hold, the functions
+// that release and visit it (`drop_glue`, `trace_glue` and `type_info`
+// in crates/dovy_mir/src/lower/rc.rs), and making class instances and
+// values (`new_instance`, `new_object` in lower.rs).
+
+import check.{Body, Expr}
+import check.{E_LOCAL, E_BLOCK, E_NEW}
+import hir.{AdtKind, FuncKind}
+import types.{Type, TypeKind, STR}
+import mir.{Abi, BinOp, Block, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TypeInfo}
+import mir.{localPlace, runtimeSymbol, hexOf, sizeClass, OBJECT_HEADER, LIST_LEN, LIST_ELEMS}
+
+internal const WORK_DROP: Int = 2
+internal const WORK_TRACE: Int = 3
+internal const WORK_RETAIN_ELEMS: Int = 4
+internal const WORK_CLOSE: Int = 5
+
+// The bit of a block's count that says it is counted atomically.
+const ATOMIC: Int = 576460752303423488
+
+const MONITOR_WORDS: Int = 4
+
+// A type reached on the way from a class back to itself.
+value Reached(ty: Type, mutable: Bool)
+
+// A part of a heap block: its type, and whether the reference can be
+// stored after construction.
+value Part(ty: Type, mutable: Bool)
+
+// A class released by a call that knows its drop function and its size.
+internal value ExactClass(pub drop: Int?, pub sizeClass: Int)
+
+fun plainName(shown: String): String {
+    var out = StringBuilder()
+    var k = 0
+    while k < shown.byteCount {
+        let b = shown.__byte(k)
+        let alnum = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b >= 128
+        out.append(if alnum then shown.__slice(k, k + 1) else "_")
+        k += 1
+    }
+    return out.build()
+}
+
+extend Lower {
+    fun glueWork(kind: Int, ty: Type): Int {
+        let w = Work(kind, -1, [])
+        w.ty = ty
+        return newFunc(w)
+    }
+
+    // The function that releases what a heap block holding a `ty` holds;
+    // null when it holds nothing counted.
+    internal fun dropFn(ty: Type): Int? {
+        let key = tkey(ty)
+        if drops.containsKey(key) {
+            let d = drops[key] ?? -1
+            return if d >= 0 then d else null
+        }
+        var holds = false
+        if isTask(ty) {
+            holds = true
+        } else if isList(ty) {
+            holds = managed(tys.argsOf(ty)[0])
+        } else if isClass(ty) {
+            var i = 0
+            while i < hir.adts[adtOf(ty)].fields.count and not holds {
+                holds = managed(fieldTy(ty, i))
+                i += 1
+            }
+        } else {
+            holds = managed(ty)
+        }
+        let d = if holds then glueWork(WORK_DROP, ty) else -1
+        drops[key] = d
+        return if d >= 0 then d else null
+    }
+
+    // The function that visits the blocks a heap block holding a `ty`
+    // references; null when it references none.
+    fun traceFn(ty: Type): Int? {
+        let key = tkey(ty)
+        if traces.containsKey(key) {
+            let d = traces[key] ?? -1
+            return if d >= 0 then d else null
+        }
+        var holds = false
+        for p in parts(ty) {
+            if holdsRefs(p) {
+                holds = true
+            }
+        }
+        let d = if holds then glueWork(WORK_TRACE, ty) else -1
+        traces[key] = d
+        return if d >= 0 then d else null
+    }
+
+    // The function that retains the elements of a block of a list of
+    // type `ty`, after the block was copied; null when they hold no
+    // references.
+    internal fun retainElemsFn(ty: Type): Int? {
+        let key = tkey(ty)
+        if retains.containsKey(key) {
+            let d = retains[key] ?? -1
+            return if d >= 0 then d else null
+        }
+        let d = if managed(tys.argsOf(ty)[0]) then glueWork(WORK_RETAIN_ELEMS, ty) else -1
+        retains[key] = d
+        return if d >= 0 then d else null
+    }
+
+    // The function the runtime calls to close an instance of the
+    // `Closeable` class `ty` that nothing closed; null for other types.
+    internal fun closeFn(ty: Type): Int? {
+        if closeMethod(ty) < 0 {
+            return null
+        }
+        let key = tkey(ty)
+        let known = closers[key]
+        if known != null {
+            return known
+        }
+        let id = glueWork(WORK_CLOSE, ty)
+        closers[key] = id
+        return id
+    }
+
+    // The function made by `WORK_CLOSE`: calls `close()`, and reports a
+    // failure of it.
+    internal fun closeGlue(ty: Type, id: Int): Function {
+        let shown = show(ty)
+        let method = closeMethod(ty)
+        if inLine(ty) {
+            gap = "closing a class of a line"
+        }
+        let callee = funcId(method, tys.argsOf(ty))
+        let pos = loc(funcFile(method), funcStart(method))
+        let func = Function(hexOf("close $shown"), hexOf(mangle(package, "close\$\$$id\$\$${plainName(shown)}")))
+        func.abi = Abi.C
+        func.loc = pos
+        func.locals = [MTy.Ptr, MTy.Ptr]
+        func.params = [0]
+        func.exn = 1
+        let first = Block(null, pos)
+        first.stmts.add(Statement(Stmt.Call(null, Callee.Func(callee), [Operand.Copy(localPlace(0, MTy.Ptr))]), pos, 1))
+        first.term = Terminator.Return
+        func.blocks.add(first)
+        let second = Block(null, pos)
+        second.stmts.add(Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CloseFailed)), [Operand.Copy(localPlace(1, MTy.Ptr))]), pos, null))
+        second.term = Terminator.Return
+        func.blocks.add(second)
+        return func
+    }
+
+    // The parts of a heap block holding a `ty`: a class's fields, a
+    // list's elements, or a boxed value.
+    fun parts(ty: Type): List<Type> {
+        if isList(ty) {
+            return [tys.argsOf(ty)[0]]
+        }
+        if isClass(ty) {
+            var out: List<Type> = []
+            var i = 0
+            while i < hir.adts[adtOf(ty)].fields.count {
+                if not isWeak(ty, i) {
+                    out.add(fieldTy(ty, i))
+                }
+                i += 1
+            }
+            return out
+        }
+        return [ty]
+    }
+
+    // Whether a value of `ty` references heap blocks the cycle collector
+    // visits: class instances, lists and trait values.
+    internal fun holdsRefs(ty: Type): Bool {
+        let k = ty.kind
+        if k == TypeKind.Str {
+            return false
+        }
+        if k == TypeKind.Dyn or k == TypeKind.Fn {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            return holdsRefs(tys.inner(ty) ?? ty)
+        }
+        if isClass(ty) or isList(ty) {
+            return true
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return false
+        }
+        let def = hir.adts[adtOf(ty)]
+        let own = if def.kind == AdtKind.Value then fieldCount(ty) else def.fields.count
+        var i = 0
+        while i < own {
+            if holdsRefs(fieldTy(ty, i)) {
+                return true
+            }
+            i += 1
+        }
+        var v = 0
+        while v < def.variants.count {
+            i = 0
+            while i < def.variants[v].fields.count {
+                if holdsRefs(variantFieldTy(ty, v, i)) {
+                    return true
+                }
+                i += 1
+            }
+            v += 1
+        }
+        return false
+    }
+
+    // Whether an instance of the class `ty` can be part of a cycle of
+    // strong references (chapter 10.5): only along a path through a
+    // reference stored after construction.
+    fun mayCycle(ty: Type): Bool {
+        let key = tkey(ty)
+        let known = cyclic[key]
+        if known != null {
+            return known
+        }
+        var seen: List<Reached> = []
+        var c = false
+        for p in strongParts(ty) {
+            if not c and reaches(p.ty, ty, p.mutable, &seen) {
+                c = true
+            }
+        }
+        cyclic[key] = c
+        return c
+    }
+
+    fun strongParts(ty: Type): List<Part> {
+        if isList(ty) {
+            return [Part(tys.argsOf(ty)[0], true)]
+        }
+        if isClass(ty) {
+            var out: List<Part> = []
+            let fields = hir.adts[adtOf(ty)].fields
+            var i = 0
+            while i < fields.count {
+                if not isWeak(ty, i) {
+                    out.add(Part(fieldTy(ty, i), fields[i].mutable))
+                }
+                i += 1
+            }
+            return out
+        }
+        return [Part(ty, false)]
+    }
+
+    fun wasSeen(seen: List<Reached>, ty: Type, mutable: Bool): Bool {
+        for s in seen {
+            if s.ty == ty and s.mutable == mutable {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun reaches(ty: Type, target: Type, mutable: Bool, seen: inout List<Reached>): Bool {
+        let k = ty.kind
+        if k == TypeKind.Dyn or k == TypeKind.Fn {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            return reaches(tys.inner(ty) ?? ty, target, mutable, &seen)
+        }
+        if isClass(ty) or isList(ty) {
+            if ty == target {
+                return mutable
+            }
+            let a = adtOf(ty)
+            if a >= 0 and hir.adts[a].open {
+                // A subclass may add `var` fields the compiler does not
+                // see here.
+                return true
+            }
+            if wasSeen(seen, ty, mutable) {
+                return false
+            }
+            seen.add(Reached(ty, mutable))
+            for p in strongParts(ty) {
+                if reaches(p.ty, target, mutable or p.mutable, &seen) {
+                    return true
+                }
+            }
+            return false
+        }
+        if k == TypeKind.Adt or k == TypeKind.App {
+            if wasSeen(seen, ty, mutable) {
+                return false
+            }
+            seen.add(Reached(ty, mutable))
+            let def = hir.adts[adtOf(ty)]
+            // A value's fields change only with the place that holds it,
+            // whose `mutable` this path carries already.
+            var fields: List<Type> = []
+            var i = 0
+            while i < def.fields.count {
+                fields.add(fieldTy(ty, i))
+                i += 1
+            }
+            var v = 0
+            while v < def.variants.count {
+                i = 0
+                while i < def.variants[v].fields.count {
+                    fields.add(variantFieldTy(ty, v, i))
+                    i += 1
+                }
+                v += 1
+            }
+            for f in fields {
+                if reaches(f, target, mutable, &seen) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // The type information for a heap block holding a `ty`; null when
+    // the block holds nothing to release or visit.
+    internal fun typeInfo(ty: Type): Int? {
+        if inLine(ty) {
+            gap = "the method table of a class of a line"
+        }
+        let key = tkey(ty)
+        if infos.containsKey(key) {
+            let i = infos[key] ?? -1
+            return if i >= 0 then i else null
+        }
+        let drop = dropFn(ty)
+        let trace = traceFn(ty)
+        let close = closeFn(ty)
+        let isCyclic = isClass(ty) and mayCycle(ty)
+        var at = -1
+        if drop != null or trace != null or isCyclic or close != null {
+            let info = TypeInfo(hexOf(show(ty)))
+            info.drop = drop
+            info.trace = trace
+            info.cyclic = isCyclic
+            // A list of strings holds nothing that holds anything in turn.
+            let elem = listElem(ty)
+            info.shallow = close == null and elem != null and elem.kind == TypeKind.Str
+            info.close = close
+            program.typeInfos.add(info)
+            at = program.typeInfos.count - 1
+        }
+        infos[key] = at
+        return if at >= 0 then at else null
+    }
+
+    // A class whose instances are released by a call that knows the
+    // drop function and the size: not in a line, not `Closeable`.
+    fun exactPlainClass(ty: Type): ExactClass? {
+        var c = ty
+        if ty.kind == TypeKind.Nullable {
+            if not niche(ty) {
+                return null
+            }
+            c = tys.inner(ty) ?? ty
+        }
+        if not isClass(c) or inLine(c) or closeMethod(c) >= 0 or isTask(c) {
+            return null
+        }
+        // Only the runtime makes a `Failure`, with a layout and a drop
+        // function of its own.
+        if adtOf(c) == failure {
+            return null
+        }
+        let size = OBJECT_HEADER + program.layouts[layout(c)].size
+        return ExactClass(dropFn(c), sizeClass(size))
+    }
+
+    fun glueFunction(name: String, symbol: String, loc: Loc): Function {
+        let func = Function(hexOf(name), hexOf(symbol))
+        func.abi = Abi.C
+        func.loc = loc
+        func.blocks.add(Block(null, Loc(0, 0, 0)))
+        return func
+    }
+
+    fun glueLoc(ty: Type): Loc {
+        let id = adtOf(ty)
+        if id >= 0 and hir.adts[id].kind != AdtKind.Enum and hir.adts[id].ctor >= 0 {
+            let ctor = hir.adts[id].ctor
+            if funcFile(ctor) >= 0 {
+                return loc(funcFile(ctor), funcStart(ctor))
+            }
+        }
+        return Loc(0, 1, 1)
+    }
+
+    // The function made by `WORK_DROP`: takes the block, the work list of
+    // the destruction under way or null, and how many drop functions
+    // deep it is.
+    internal fun dropGlue(ty: Type, id: Int): Function {
+        let shown = show(ty)
+        let pos = glueLoc(ty)
+        let func = glueFunction("drop $shown", mangle(package, "drop\$\$$id\$\$${plainName(shown)}"), pos)
+        func.locals = [MTy.Ptr, MTy.Ptr, MTy.I64]
+        func.params = [0, 1, 2]
+        let b = Builder(func, 0, pos)
+        let block = Place(true, 0, OBJECT_HEADER, MTy.I64)
+        let elem = listElem(ty)
+        if isTask(ty) {
+            gap = "the drop of a task"
+        } else if elem != null {
+            rcElems(b, 0, elem, true)
+        } else if isClass(ty) {
+            // In reverse order of declaration (chapter 10.12).
+            var i = hir.adts[adtOf(ty)].fields.count - 1
+            while i >= 0 {
+                let fty = fieldTy(ty, i)
+                let f = field(ty, i)
+                if f != null {
+                    if isWeak(ty, i) {
+                        b.call(RuntimeFn.WeakRelease, [Operand.Copy(block.field(f.offset, f.ty))])
+                    } else {
+                        let exact = exactPlainClass(fty)
+                        if exact != null {
+                            let d = exact.drop
+                            let drop = if d != null then Operand.Const(Const.FuncAddr(d)) else intOp(0, MTy.Ptr)
+                            b.call(RuntimeFn.ReleaseExact, [Operand.Copy(block.field(f.offset, f.ty)), Operand.Copy(localPlace(1, MTy.Ptr)), Operand.Copy(localPlace(2, MTy.I64)), drop, intOp(exact.sizeClass, MTy.I64)])
+                        } else {
+                            rc(b, at(block.field(f.offset, f.ty)), fty, true)
+                        }
+                    }
+                }
+                i -= 1
+            }
+        } else {
+            let m = mty(ty)
+            if m != null {
+                rc(b, at(Place(true, 0, OBJECT_HEADER, m)), ty, true)
+            }
+        }
+        let end = b.newBlock()
+        b.termTo(Terminator.Return, end)
+        releaseIntoList(func)
+        return func
+    }
+
+    // In a drop function, each block it releases goes to the work list
+    // of the destruction it is part of (`ReleaseInto`).
+    fun releaseIntoList(func: Function) {
+        let release = runtimeSymbol(RuntimeFn.Release)
+        let into = runtimeSymbol(RuntimeFn.ReleaseInto)
+        for block in func.blocks {
+            for s in block.stmts {
+                match s.kind {
+                    Stmt.Call(dest, callee, args) -> match callee {
+                        Callee.Runtime(symbol) -> {
+                            if symbol == release {
+                                var more = args
+                                more.add(Operand.Copy(localPlace(1, MTy.Ptr)))
+                                s.kind = Stmt.Call(dest, Callee.Runtime(into), more)
+                            }
+                        }
+                        else -> {}
+                    }
+                    else -> {}
+                }
+            }
+        }
+    }
+
+    // The function made by `WORK_RETAIN_ELEMS`.
+    internal fun retainElemsGlue(ty: Type, id: Int): Function {
+        let shown = show(ty)
+        let pos = glueLoc(ty)
+        let func = glueFunction("retain elements of $shown", mangle(package, "retain\$\$$id\$\$${plainName(shown)}"), pos)
+        func.locals = [MTy.Ptr]
+        func.params = [0]
+        let b = Builder(func, 0, pos)
+        rcElems(b, 0, tys.argsOf(ty)[0], false)
+        let end = b.newBlock()
+        b.termTo(Terminator.Return, end)
+        return func
+    }
+
+    // Retain or release every element of the list block in `block`.
+    fun rcElems(b: Builder, block: Int, elem: Type, release: Bool) {
+        let head = eachElemHead(b, block, elem)
+        if head != null {
+            rc(b, at(head.place), elem, release)
+            eachElemEnd(b, head)
+        }
+    }
+
+    // The loop over the elements of the list block in `block`: what comes
+    // before the body, which is given the place of the element.
+    fun eachElemHead(b: Builder, block: Int, elem: Type): ElemLoop? {
+        let emty = mty(elem) ?? return null
+        let size = program.sizeOf(emty)
+        let num = ptrNum()
+        let site = noSite()
+        let len = b.local(MTy.Ptr)
+        b.push(Stmt.Assign(len, Rvalue.Use(Operand.Copy(Place(true, block, LIST_LEN, MTy.Ptr)))))
+        let atElem = b.local(MTy.Ptr)
+        b.push(Stmt.Assign(atElem, Rvalue.Bin(BinOp.Add, num, Operand.Copy(localPlace(block, MTy.Ptr)), intOp(LIST_ELEMS, MTy.Ptr), site)))
+        let end = b.local(MTy.Ptr)
+        let bytes = b.local(MTy.Ptr)
+        let k = intOp(size, MTy.Ptr)
+        b.push(Stmt.Assign(bytes, Rvalue.Bin(BinOp.Mul, num, Operand.Copy(len), k, site)))
+        b.push(Stmt.Assign(end, Rvalue.Bin(BinOp.Add, num, Operand.Copy(atElem), Operand.Copy(bytes), site)))
+        let head = b.newBlock()
+        let bodyB = b.newBlock()
+        let exit = b.newBlock()
+        b.termTo(Terminator.Goto(head), head)
+        let more = b.local(MTy.I8)
+        b.push(Stmt.Assign(more, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(atElem), Operand.Copy(end), site)))
+        b.termTo(Terminator.Branch(Operand.Copy(more), bodyB, exit), bodyB)
+        return ElemLoop(Place(true, atElem.local, 0, emty), atElem, k, head, exit, site)
+    }
+
+    fun eachElemEnd(b: Builder, lp: ElemLoop) {
+        b.push(Stmt.Assign(lp.cursor, Rvalue.Bin(BinOp.Add, ptrNum(), Operand.Copy(lp.cursor), lp.step, lp.site)))
+        b.termTo(Terminator.Goto(lp.head), lp.exit)
+    }
+
+    // The function made by `WORK_TRACE`: takes the block's address and
+    // the function to call with each block it references.
+    internal fun traceGlue(ty: Type, id: Int): Function {
+        let shown = show(ty)
+        let pos = glueLoc(ty)
+        let func = glueFunction("trace $shown", mangle(package, "trace\$\$$id\$\$${plainName(shown)}"), pos)
+        func.locals = [MTy.Ptr, MTy.Ptr]
+        func.params = [0, 1]
+        let b = Builder(func, 0, pos)
+        let visitor = localPlace(1, MTy.Ptr)
+        let block = Place(true, 0, OBJECT_HEADER, MTy.I64)
+        let elem = listElem(ty)
+        if elem != null {
+            let head = eachElemHead(b, 0, elem)
+            if head != null {
+                visit(b, at(head.place), elem, visitor)
+                eachElemEnd(b, head)
+            }
+        } else if isClass(ty) {
+            var i = 0
+            while i < hir.adts[adtOf(ty)].fields.count {
+                if not isWeak(ty, i) {
+                    let f = field(ty, i)
+                    if f != null {
+                        visit(b, at(block.field(f.offset, f.ty)), fieldTy(ty, i), visitor)
+                    }
+                }
+                i += 1
+            }
+        } else {
+            let m = mty(ty)
+            if m != null {
+                visit(b, at(Place(true, 0, OBJECT_HEADER, m)), ty, visitor)
+            }
+        }
+        let end = b.newBlock()
+        b.termTo(Terminator.Return, end)
+        return func
+    }
+
+    fun visitCall(b: Builder, visitor: Place, block: Operand) {
+        b.push(Stmt.Call(null, Callee.IndirectC(visitor), [block]))
+    }
+
+    // Call `visitor` with each block `v`, a `ty`, references.
+    fun visit(b: Builder, v: Val, ty: Type, visitor: Place) {
+        if isNone(v) or not holdsRefs(ty) {
+            return
+        }
+        let word = program.ptrBytes
+        let k = ty.kind
+        if k == TypeKind.Dyn {
+            let p = placeOf(v) ?? fail("lowering: a trait value is in memory")
+            let table = b.local(MTy.Ptr)
+            b.push(Stmt.Assign(table, Rvalue.Use(Operand.Copy(p.field(word, MTy.Ptr)))))
+            let site = noSite()
+            let num = ptrNum()
+            let isSet = b.local(MTy.I8)
+            b.push(Stmt.Assign(isSet, Rvalue.Bin(BinOp.Ne, num, Operand.Copy(table), intOp(0, MTy.Ptr), site)))
+            let yes = b.newBlock()
+            let join = b.newBlock()
+            b.termTo(Terminator.Branch(Operand.Copy(isSet), yes, join), yes)
+            let off = Place(true, table.local, word, MTy.Ptr)
+            let block = b.local(MTy.Ptr)
+            b.push(Stmt.Assign(block, Rvalue.Bin(BinOp.Sub, num, Operand.Copy(p.field(0, MTy.Ptr)), Operand.Copy(off), site)))
+            visitCall(b, visitor, Operand.Copy(block))
+            b.termTo(Terminator.Goto(join), join)
+            return
+        }
+        if k == TypeKind.Fn {
+            let p = placeOf(v) ?? fail("lowering: a function value is in memory")
+            visitCall(b, visitor, Operand.Copy(p.field(word, MTy.Ptr)))
+            return
+        }
+        if k == TypeKind.Nullable and not niche(ty) {
+            let p = placeOf(v) ?? fail("lowering: a nullable value is in memory")
+            let inner = tys.inner(ty) ?? ty
+            let off = nullableLayout(ty).offset
+            let imty = mty(inner) ?? fail("lowering: a type that holds references has values")
+            let yes = b.newBlock()
+            let join = b.newBlock()
+            b.termTo(Terminator.Branch(Operand.Copy(p.field(0, MTy.I8)), yes, join), yes)
+            visit(b, at(p.field(off, imty)), inner, visitor)
+            b.termTo(Terminator.Goto(join), join)
+            return
+        }
+        if k == TypeKind.Nullable or isClass(ty) or isList(ty) {
+            match v {
+                Val.Op(o) -> visitCall(b, visitor, o)
+                else -> {}
+            }
+            return
+        }
+        let p = placeOf(v) ?? fail("lowering: a value type is in memory")
+        let id = adtOf(ty)
+        let def = hir.adts[id]
+        if def.kind == AdtKind.Value {
+            var i = 0
+            let n = fieldCount(ty)
+            while i < n {
+                let f = field(ty, i)
+                if f != null {
+                    visit(b, at(p.field(f.offset, f.ty)), fieldTy(ty, i), visitor)
+                }
+                i += 1
+            }
+            return
+        }
+        let tag = tagMty(id)
+        let num = Num.Int(program.sizeOf(tag) * 8, false)
+        var vi = 0
+        while vi < def.variants.count {
+            let n = def.variants[vi].fields.count
+            var any = false
+            var i = 0
+            while i < n {
+                if holdsRefs(variantFieldTy(ty, vi, i)) {
+                    any = true
+                }
+                i += 1
+            }
+            if any {
+                let yes = b.newBlock()
+                let next = b.newBlock()
+                let isIt = b.local(MTy.I8)
+                let site = noSite()
+                b.push(Stmt.Assign(isIt, Rvalue.Bin(BinOp.Eq, num, Operand.Copy(p.field(0, tag)), intOp(vi, tag), site)))
+                b.termTo(Terminator.Branch(Operand.Copy(isIt), yes, next), yes)
+                i = 0
+                while i < n {
+                    let f = variantField(ty, vi, i)
+                    if f != null {
+                        visit(b, at(p.field(f.offset, f.ty)), variantFieldTy(ty, vi, i), visitor)
+                    }
+                    i += 1
+                }
+                b.termTo(Terminator.Goto(next), next)
+            }
+            vi += 1
+        }
+    }
+
+    // The class whose constructor `f` is, when that constructor does
+    // nothing but store its parameters in the fields, in order: no
+    // superclass, no body field, no `init`. A call of it builds the
+    // instance in place. -1 otherwise.
+    internal fun plainCtor(f: Int): Int {
+        let def = hir.funcs[f]
+        if def.kind != FuncKind.Ctor {
+            return -1
+        }
+        let adt = def.owner
+        let a = hir.adts[adt]
+        if a.kind != AdtKind.Class or a.parent != null or a.inherited != 0 {
+            return -1
+        }
+        let body = bodyOf(f) ?? return -1
+        if body.root < 0 {
+            return -1
+        }
+        let root = body.exprs[body.root]
+        if root.kind != E_BLOCK or root.stmts.count != 0 or root.a < 0 {
+            return -1
+        }
+        let made = body.exprs[root.a]
+        if made.kind != E_NEW or made.a != adt or made.items.count != body.params.count {
+            return -1
+        }
+        var i = 0
+        while i < made.items.count {
+            let x = body.exprs[made.items[i]]
+            if x.kind != E_LOCAL or x.a != body.params[i] {
+                return -1
+            }
+            i += 1
+        }
+        return adt
+    }
+}
+
+// The loop `eachElemHead` opened: the element's place, the cursor and
+// its step, and the blocks of the loop.
+internal value ElemLoop(pub place: Place, pub cursor: Place, pub step: Operand, pub head: Int, pub exit: Int, pub site: Int)
+
+extend FnLower {
+    // The header of a new heap block holding a `t`.
+    fun header(obj: Place, t: Type) {
+        let a = l.adtOf(t)
+        let shared = a >= 0 and l.hir.adts[a].shared
+        assign(obj.field(0, MTy.I64), Rvalue.Use(intOp(if shared then 1 + ATOMIC else 1, MTy.I64)))
+        let i = l.typeInfo(t)
+        assign(obj.field(8, MTy.Ptr), Rvalue.Use(if i != null then Operand.Const(Const.TypeInfo(i)) else intOp(0, MTy.Ptr)))
+        if l.closeFn(t) != null {
+            // The runtime counts the objects that `close()` must reach.
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.EffectNew)), []))
+        }
+    }
+
+    internal fun newInstance(adt: Int, t: Type, fields: List<Int>): Val {
+        if adt == l.list {
+            // `List<T>()`: empty.
+            return Val.Op(intOp(0, MTy.Ptr))
+        }
+        let layout = l.layout(t)
+        if l.hir.adts[adt].kind == AdtKind.Class {
+            var vals: List<Val> = []
+            for f in fields {
+                vals.add(expr(f))
+            }
+            return newObject(t, vals)
+        }
+        // Every field is computed, and owned by the statement, before any
+        // is stored: a later one may fail, and unwinding then releases
+        // what the earlier ones made.
+        var vals: List<Val> = []
+        var i = 0
+        while i < fields.count {
+            var v = expr(fields[i])
+            let fty = ty(fields[i])
+            if i + 1 < fields.count and l.managed(fty) {
+                v = pin(v, fty)
+            }
+            vals.add(v)
+            i += 1
+        }
+        let tmp = temp(MTy.Agg(layout))
+        i = 0
+        while i < vals.count {
+            let v = take(vals[i], ty(fields[i]))
+            let f = l.field(t, i)
+            if f != null {
+                store(tmp.field(f.offset, f.ty), v)
+            }
+            i += 1
+        }
+        return own(Val.Mem(tmp), t)
+    }
+
+    // A new instance of the class `t`, its fields holding `vals`: owned
+    // temporaries move into it, anything else is retained.
+    internal fun newObject(t: Type, vals: List<Val>): Val {
+        let made = l.program.layouts[l.layout(t)]
+        let ptr = temp(MTy.Ptr)
+        push(Stmt.Call(ptr, Callee.Runtime(runtimeSymbol(RuntimeFn.Alloc)), [intOp(OBJECT_HEADER + made.size, MTy.Ptr), intOp(if made.align > 8 then made.align else 8, MTy.Ptr)]))
+        let obj = Place(true, ptr.local, 0, MTy.I64)
+        header(obj, t)
+        if l.locked(t) {
+            var w = 0
+            while w < MONITOR_WORDS {
+                assign(obj.field(OBJECT_HEADER + 8 * w, MTy.I64), Rvalue.Use(intOp(0, MTy.I64)))
+                w += 1
+            }
+        }
+        var i = 0
+        while i < vals.count {
+            if l.isWeak(t, i) {
+                let o = op(vals[i], MTy.Ptr)
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.WeakRetain)), [o]))
+                let f = l.field(t, i) ?? fail("lowering: a weak field takes space")
+                assign(obj.field(OBJECT_HEADER + f.offset, MTy.Ptr), Rvalue.Use(o))
+            } else {
+                let v = take(vals[i], l.fieldTy(t, i))
+                let f = l.field(t, i)
+                if f != null {
+                    store(obj.field(OBJECT_HEADER + f.offset, f.ty), v)
+                }
+            }
+            i += 1
+        }
+        let closed = l.closedFlag(t)
+        if closed >= 0 {
+            zero(obj.field(OBJECT_HEADER + closed, MTy.I8))
+        }
+        return own(Val.Op(Operand.Copy(ptr)), t)
+    }
+}
