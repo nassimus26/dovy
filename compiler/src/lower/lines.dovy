@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Classes in a line (chapter 5.6): the method table of a class with a
+// superclass or subclasses, the calls that go through it, and the
+// function that runs for an instance of exactly one class (`finish` of
+// crates/dovy_hir/src/inherit.rs; `method_table`, `instance_for` of
+// crates/dovy_mir/src/lower.rs).
+
+import hir.{AdtKind, FuncKind, MEMBER_METHOD, MEMBER_GETTER}
+import types.{Bind, Type, TraitRef}
+import mir.{TableEntry}
+
+// An entry of a class's table: a member by its name, or the table of a
+// trait the class implements.
+internal value LineSlot(pub isTrait: Bool, pub name: String, pub tr: Int)
+
+// What an entry holds: a function, or the trait whose table it is.
+internal value LineEntry(pub isTrait: Bool, pub id: Int)
+
+extend Lower {
+    // `ty` or the superclass of it that `owner` declares, with its type
+    // arguments.
+    internal fun ancestor(ty0: Type, owner: Int): Type? {
+        var ty = ty0
+        while true {
+            let a = adtOf(ty)
+            if a < 0 {
+                return null
+            }
+            if a == owner {
+                return ty
+            }
+            let p = hir.adts[a].parent ?? return null
+            ty = tys.subst(p, adtSubst(ty))
+        }
+        return null
+    }
+
+    fun parentOf(id: Int): Int {
+        let p = hir.adts[id].parent ?? return -1
+        return adtOf(p)
+    }
+
+    fun inLineAdt(id: Int): Bool = hir.adts[id].kind == AdtKind.Class and (hir.adts[id].open or hir.adts[id].parent != null)
+
+    // The method or getter `name` of the class, or -1.
+    fun lineMember(id: Int, name: String): Int {
+        let m = cx.member(id, name) ?? return -1
+        return if m.kind == MEMBER_METHOD or m.kind == MEMBER_GETTER then m.id else -1
+    }
+
+    // The entries of the class's table, the superclass's first.
+    fun lineSlots(id: Int): List<LineSlot> {
+        let known = lineSlotsOf[id]
+        if known != null {
+            return known
+        }
+        var own: List<LineSlot> = []
+        let parent = parentOf(id)
+        if parent >= 0 and inLineAdt(parent) {
+            own = lineSlots(parent)
+        }
+        for n in cx.memberNames(id).sorted() {
+            let f = lineMember(id, n)
+            if f < 0 {
+                continue
+            }
+            // Whether a subclass may replace it.
+            let replaceable = hir.virtuals.containsKey(f) or (hir.adts[id].open and hir.funcs[f].kind == FuncKind.Member)
+            var has = false
+            for s in own {
+                has = has or (not s.isTrait and s.name == n)
+            }
+            if replaceable and not has {
+                own.add(LineSlot(false, n, -1))
+            }
+        }
+        for imp in hir.adts[id].impls {
+            var has = false
+            for s in own {
+                has = has or (s.isTrait and s.tr == imp.traitRef.id)
+            }
+            if not has {
+                own.add(LineSlot(true, "", imp.traitRef.id))
+            }
+        }
+        lineSlotsOf[id] = own
+        return own
+    }
+
+    // The table of the class: per entry, its own function or the
+    // superclass's.
+    internal fun lineTable(id: Int): List<LineEntry> {
+        let known = lineTables[id]
+        if known != null {
+            return known
+        }
+        if not inLineAdt(id) {
+            return []
+        }
+        let parent = parentOf(id)
+        var theirs: List<LineEntry> = []
+        if parent >= 0 {
+            theirs = lineTable(parent)
+        }
+        var entries: List<LineEntry> = []
+        var i = 0
+        for s in lineSlots(id) {
+            if s.isTrait {
+                entries.add(LineEntry(true, s.tr))
+            } else {
+                let f = lineMember(id, s.name)
+                if f >= 0 {
+                    entries.add(LineEntry(false, f))
+                } else if i < theirs.count {
+                    entries.add(theirs[i])
+                } else {
+                    entries.add(LineEntry(true, -1))
+                }
+            }
+            i += 1
+        }
+        lineTables[id] = entries
+        return entries
+    }
+
+    // The tables of every class in a line, and which calls need them: a
+    // call needs the table only when a subclass replaces what it calls.
+    fun buildLines() {
+        if linesBuilt {
+            return
+        }
+        linesBuilt = true
+        var id = 0
+        while id < hir.adts.count {
+            if inLineAdt(id) {
+                let mine = lineTable(id)
+                if hir.adts[id].open {
+                    var i = 0
+                    for e in mine {
+                        if e.isTrait {
+                            lineTraits["$id:${e.id}"] = i
+                        }
+                        i += 1
+                    }
+                }
+                var at = id
+                while true {
+                    let p = parentOf(at)
+                    if p < 0 {
+                        break
+                    }
+                    var i = 0
+                    for g in lineTable(p) {
+                        if not g.isTrait and (i >= mine.count or mine[i].isTrait or mine[i].id != g.id) {
+                            lineDispatch["$p:${g.id}"] = i
+                            lineDispatched[g.id] = true
+                        }
+                        i += 1
+                    }
+                    at = p
+                }
+            }
+            id += 1
+        }
+    }
+
+    // The entry of the table through which `f` is called on an instance
+    // of the class `adt`, or -1 when no subclass replaces it.
+    internal fun dispatchSlot(adt: Int, f: Int): Int {
+        buildLines()
+        return lineDispatch["$adt:$f"] ?? -1
+    }
+
+    // Whether some call of `f` goes through a table.
+    internal fun isDispatched(f: Int): Bool {
+        buildLines()
+        return lineDispatched.containsKey(f)
+    }
+
+    // The entry of the table of the open class `adt` that holds its table
+    // for the trait `tr`, or -1.
+    internal fun traitEntry(adt: Int, tr: Int): Int {
+        buildLines()
+        return lineTraits["$adt:$tr"] ?? -1
+    }
+
+    // The function and type arguments that run the member `g` of the
+    // class type `ty`: declared by `ty`'s class or an ancestor, or the
+    // default of a trait it implements.
+    internal fun instanceFor(g: Int, ty: Type): Target? {
+        let def = hir.funcs[g]
+        if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod {
+            let up = ancestor(ty, def.owner) ?? ty
+            return Target(g, tys.argsOf(up))
+        }
+        if def.kind == FuncKind.Member {
+            let adt = adtOf(ty)
+            var targs: List<Type> = []
+            for imp in hir.adts[adt].impls {
+                if imp.traitRef.id == def.owner and targs.count == 0 {
+                    for a in imp.traitRef.args {
+                        targs.add(tys.subst(a, adtSubst(ty)))
+                    }
+                    break
+                }
+            }
+            targs.add(ty)
+            return resolve(g, targs)
+        }
+        return Target(g, [])
+    }
+
+    // The method table of a class in a line: per entry, the function that
+    // runs for an instance of exactly `ty`. Null, with `gap` set, when an
+    // entry cannot be made yet.
+    internal fun methodTable(ty: Type): List<TableEntry>? {
+        let adt = adtOf(ty)
+        var out: List<TableEntry> = []
+        if adt < 0 {
+            return out
+        }
+        buildLines()
+        for e in lineTable(adt) {
+            if e.isTrait {
+                var targs: List<Type> = []
+                var found = false
+                for imp in hir.adts[adt].impls {
+                    if imp.traitRef.id == e.id and not found {
+                        found = true
+                        for a in imp.traitRef.args {
+                            targs.add(tys.subst(a, adtSubst(ty)))
+                        }
+                    }
+                }
+                if not found {
+                    gap = "a method table with a trait the class does not implement"
+                    return null
+                }
+                let v = vtable(ty, tys.dynamic(TraitRef(e.id, targs))) ?? return null
+                out.add(TableEntry.VTable(v))
+            } else {
+                let r = instanceFor(e.id, ty)
+                if r == null {
+                    gap = "a method table with a member not found"
+                    return null
+                }
+                out.add(TableEntry.Func(funcId(r.func, r.targs)))
+            }
+        }
+        return out
+    }
+}

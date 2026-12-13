@@ -11,7 +11,7 @@ import check.{Expr, E_CALL, E_WHILE, E_BLOCK, S_LET, S_EXPR}
 import hir.{FuncKind, AdtKind}
 import types.{Bind, Type, TypeKind, TraitRef}
 import mir.{Callee, Const, LocalNumber, MTy, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, VTable}
-import mir.{localPlace, runtimeSymbol, OBJECT_HEADER, VTABLE_HEADER_WORDS}
+import mir.{localPlace, runtimeSymbol, OBJECT_HEADER, VTABLE_HEADER_WORDS, TYPE_INFO_WORDS}
 
 extend Lower {
     // A trait with the traits it extends, their arguments put in
@@ -181,16 +181,25 @@ extend FnLower {
         // An instance of an open class may be of a subclass: its own
         // class's table for the trait is in its method table.
         let adt = l.adtOf(concrete)
-        if adt >= 0 and l.hir.adts[adt].kind == AdtKind.Class and (l.hir.adts[adt].open or l.hir.adts[adt].parent != null) {
-            return unported("a class of a line as a trait object")
-        }
-        let table = l.vtable(concrete, t)
-        if table == null {
-            return unported(if l.gap != "" then l.gap else "a method table")
+        let tr = l.tys.dynOf(t)
+        let entry = if adt >= 0 and tr != null then l.traitEntry(adt, tr.id) else -1
+        var tableOp = intOp(0, MTy.Ptr)
+        if entry >= 0 {
+            let objp = temp(MTy.Ptr)
+            assign(objp, Rvalue.Use(data))
+            let info = temp(MTy.Ptr)
+            assign(info, Rvalue.Use(Operand.Copy(Place(true, objp.local, 8, MTy.Ptr))))
+            tableOp = Operand.Copy(Place(true, info.local, p * (TYPE_INFO_WORDS + entry), MTy.Ptr))
+        } else {
+            let table = l.vtable(concrete, t)
+            if table == null {
+                return unported(if l.gap != "" then l.gap else "a method table")
+            }
+            tableOp = Operand.Const(Const.VTable(table))
         }
         let fat = temp(MTy.Agg(l.dynLayout()))
         assign(fat.field(0, MTy.Ptr), Rvalue.Use(data))
-        assign(fat.field(p, MTy.Ptr), Rvalue.Use(Operand.Const(Const.VTable(table))))
+        assign(fat.field(p, MTy.Ptr), Rvalue.Use(tableOp))
         return own(Val.Mem(fat), t)
     }
 
