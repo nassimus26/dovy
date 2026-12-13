@@ -15,7 +15,7 @@ pub value SmallList<T, N: Int>(
     size: Int = 0,
     // Every element while there are more than `N`; empty otherwise.
     spill: List<T> = [],
-) : MutableIndexed<T>, Buildable<T> {
+) : Growable<T>, Buildable<T> {
     /// Adds `element` as `add` does: the `Buildable` member that
     /// `collect(into = ...)` calls.
     pub mut fun include(element: T) {
@@ -81,7 +81,7 @@ pub value SmallList<T, N: Int>(
     }
 
     /// Inserts `value` at `index`, moving the later elements up: O(n).
-    pub mut fun insert(index: Int, value: T) {
+    pub override mut fun insert(index: Int, value: T) {
         if index < 0 or index > size {
             fail("index $index of $size elements")
         }
@@ -103,7 +103,7 @@ pub value SmallList<T, N: Int>(
     }
 
     /// Removes and returns the element at `index`, moving the later elements down: O(n).
-    pub mut fun removeAt(index: Int): T {
+    pub override mut fun removeAt(index: Int): T {
         let removed = get(index)
         if size > N {
             _ = spill.removeAt(index)

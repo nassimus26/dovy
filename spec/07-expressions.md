@@ -109,12 +109,15 @@ A range is a value of type `Range<T>`. It is iterable when `T` is an integer or 
 list[0]                // fails if out of range
 list?[0]               // T?, null if out of range
 map["key"]             // V?, null if absent
-list[2..5]             // a List sharing storage, copied on write
+list[2..5]             // elements 2 to 5, as a list of their own
+list[2..<5]            // elements 2 to 4
 list[2..]              // from index 2 to the end
 list[..<3]             // the first three
 matrix[i, j]           // several indices form a tuple
 tensor[0..<3, .., 2]   // `..` alone is the whole axis
 ```
+
+A range as the index is a call of the type's `slice(from, until)`: a missing start is 0, a missing end is `null` (to the end), and `a..b` is `a..<b + 1`. `List`, `Bytes` and `String` have it (a string's positions are `StrIndex` values, so its slice names its start and uses `..<`); a slice outside the collection fails like an index out of range. A type of the program is sliced the same way once it declares `slice` with two parameters.
 
 On `List`, negative indices do not count from the end; `first`, `last`, `dropFirst(n)` and `dropLast(n)` say it in words. A numeric library is free to give negative indices that meaning in its own `Index` implementation.
 
@@ -144,8 +147,12 @@ x += 1                      // and -= *= /= %= **= @= &= |= ^= <<= >>=
 name ??= "anonymous"
 (a, b) = (b, a)             // destructuring assignment
 list[i] = v
+list[i] += v                // list[i] = list[i] + v, the index computed once
 point.x = 3
+points[i].x = 3             // the element is taken out, changed and stored again
 ```
+
+`c[i] op= v` reads the element with `get` and stores the result with `set`, so it works on any type that has both; on a `Map`, whose `get` gives `V?`, there is nothing to add to when the key is absent, so `counts[word] += 1` is refused with that advice: the program says what an absent key counts as, `counts[word] = (counts[word] ?? 0) + 1`, which finds the entry once ([27.4](27-performance.md)). An index that is more than names, literals and operators is computed once, before the element is read. A field of an element that is a value (`points[i].x = 3`, `lines[i].to.y += 1`) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.
 
 The left side must be a `var`, a mutable field, an index expression or a property with a setter. There is no `++` or `--`.
 

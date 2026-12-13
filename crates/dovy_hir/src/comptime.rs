@@ -1143,7 +1143,7 @@ impl<'h> Interp<'h> {
                 let v = self.eval(frame, args[0])?;
                 let to = self.subst(ty, frame);
                 convert(v, to)
-                    .map_or_else(|| self.fail(span, "the number does not fit in the type it is converted to"), Ok)
+                    .map_or_else(|| self.fail(span, "the number does not fit in the type it is converted to: it is outside its range or has a fraction"), Ok)
             }
             Builtin::ByteCount | Builtin::CharCount => {
                 let V::Str(s) = self.eval(frame, args[0])? else { return self.fail(span, "a count of something else") };

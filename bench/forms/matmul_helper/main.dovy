@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// matmul_helper: the matrix product of `general/matmul` with each index
+// computed by a function, the way a program names "row i, column j"
+// once. The same work, so the same time is expected (27.4).
+
+const SIZE: Int = 20
+
+fun at(n: Int, i: Int, j: Int): Int { return i * n + j }
+
+fun main() {
+    let n = SIZE
+    var a: List<f64> = []
+    var b: List<f64> = []
+    var c: List<f64> = []
+    for i in 0..<n * n {
+        a.add(f64(i % 7 + 1))
+        b.add(f64(i % 5 - 1))
+        c.add(0.0)
+    }
+    for i in 0..<n {
+        for k in 0..<n {
+            let x = a[at(n, i, k)]
+            for j in 0..<n {
+                c[at(n, i, j)] += x * b[at(n, k, j)]
+            }
+        }
+    }
+    var sum = 0.0
+    for v in c {
+        sum += v
+    }
+    var trace = 0.0
+    for i in 0..<n {
+        trace += c[i * n + i]
+    }
+    print("${Int(sum)} ${Int(trace)}")
+}

@@ -11,7 +11,7 @@
 
 typedef struct {
     char *name;
-    long count, errors, total, worst;
+    long long count, errors, total, worst;
 } Entry;
 
 typedef struct {
@@ -19,9 +19,9 @@ typedef struct {
     size_t room, used;
 } Table;
 
-static unsigned long hash(const char *s) {
-    unsigned long h = 1469598103934665603UL;
-    for (; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211UL;
+static unsigned long long hash(const char *s) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ULL;
     return h;
 }
 
@@ -50,24 +50,24 @@ static Entry *entry(Table *t, const char *name) {
     return &t->slots[at];
 }
 
-static char *make_log(long size, size_t *len) {
+static char *make_log(long long size, size_t *len) {
     static const char *methods[] = {"GET", "GET", "GET", "POST", "PUT", "DELETE"};
     static const char *paths[] = {"/api/users", "/api/orders", "/api/items", "/api/carts", "/static/app.js", "/health"};
     size_t room = 1024, n = 0;
     char *text = malloc(room);
-    long x = 1;
-    for (long i = 0; i < size; i++) {
+    long long x = 1;
+    for (long long i = 0; i < size; i++) {
         if (room - n < 128) text = realloc(text, room *= 2);
         x = x * 48271 % 2147483647;
-        long second = i * 86400 / size;
+        long long second = i * 86400 / size;
         const char *path = paths[x / 120 % 6];
-        long roll = x / 7 % 100;
+        long long roll = x / 7 % 100;
         int status = roll < 90 ? 200 : roll < 94 ? 404 : roll < 97 ? 500 : 503;
-        long micros = 100 + x / 3 % 5000 + (status >= 500 ? 20000 : 0);
-        n += sprintf(text + n, "2026-12-11T%02ld:%02ld:%02ldZ host-%ld %s %s", second / 3600, second / 60 % 60, second % 60, x % 20,
+        long long micros = 100 + x / 3 % 5000 + (status >= 500 ? 20000 : 0);
+        n += sprintf(text + n, "2026-12-11T%02lld:%02lld:%02lldZ host-%lld %s %s", second / 3600, second / 60 % 60, second % 60, x % 20,
                      methods[x / 20 % 6], path);
-        if (strncmp(path, "/api/", 5) == 0) n += sprintf(text + n, "/%ld", x / 720 % 100000);
-        n += sprintf(text + n, " %d %ld\n", status, micros);
+        if (strncmp(path, "/api/", 5) == 0) n += sprintf(text + n, "/%lld", x / 720 % 100000);
+        n += sprintf(text + n, " %d %lld\n", status, micros);
     }
     text[n] = 0;
     *len = n;
@@ -75,7 +75,7 @@ static char *make_log(long size, size_t *len) {
 }
 
 static int by_value(const void *a, const void *b) {
-    long x = *(const long *)a, y = *(const long *)b;
+    long long x = *(const long long *)a, y = *(const long long *)b;
     return (x > y) - (x < y);
 }
 
@@ -86,13 +86,13 @@ static int by_count(const void *a, const void *b) {
 }
 
 int main(int argc, char **argv) {
-    long size = argc > 1 ? atol(argv[1]) : 1000;
+    long long size = argc > 1 ? atoll(argv[1]) : 1000;
     size_t len;
     char *text = make_log(size, &len);
     Table routes = {0}, hosts = {0};
-    long hours[24] = {0};
-    long *latencies = malloc((size_t)size * sizeof(long));
-    long n = 0, errors = 0;
+    long long hours[24] = {0};
+    long long *latencies = malloc((size_t)size * sizeof(long long));
+    long long n = 0, errors = 0;
     char *line = text;
     while (*line) {
         char *end = strchr(line, '\n');
@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
             snprintf(key, sizeof key, "%s %s", fields[2], fields[3]);
         }
         int status = atoi(fields[4]);
-        long micros = atol(fields[5]);
+        long long micros = atoll(fields[5]);
         Entry *route = entry(&routes, key);
         route->count++;
         route->total += micros;
@@ -130,8 +130,8 @@ int main(int argc, char **argv) {
         latencies[n++] = micros;
         line = end + 1;
     }
-    qsort(latencies, (size_t)n, sizeof(long), by_value);
-    printf("%ld %zu %ld %ld %ld\n", n, routes.used, errors, latencies[n / 2], latencies[n * 99 / 100]);
+    qsort(latencies, (size_t)n, sizeof(long long), by_value);
+    printf("%lld %zu %lld %lld %lld\n", n, routes.used, errors, latencies[n / 2], latencies[n * 99 / 100]);
     Entry *busiest = malloc(routes.used * sizeof(Entry));
     size_t made = 0;
     for (size_t i = 0; i < routes.room; i++) {
@@ -140,10 +140,10 @@ int main(int argc, char **argv) {
     qsort(busiest, made, sizeof(Entry), by_count);
     for (size_t i = 0; i < made && i < 5; i++) {
         Entry *r = &busiest[i];
-        printf("%s %ld %ld %ld %ld\n", r->name, r->count, r->errors, r->total / r->count, r->worst);
+        printf("%s %lld %lld %lld %lld\n", r->name, r->count, r->errors, r->total / r->count, r->worst);
     }
     const char *worst_host = "";
-    long worst_count = 0;
+    long long worst_count = 0;
     for (size_t i = 0; i < hosts.room; i++) {
         Entry *h = &hosts.slots[i];
         if (h->name && (h->count > worst_count || (h->count == worst_count && strcmp(h->name, worst_host) < 0))) {
@@ -155,6 +155,6 @@ int main(int argc, char **argv) {
     for (int h = 0; h < 24; h++) {
         if (hours[h] > hours[hour]) hour = h;
     }
-    printf("%s %ld %d %ld\n", worst_host, worst_count, hour, hours[hour]);
+    printf("%s %lld %d %lld\n", worst_host, worst_count, hour, hours[hour]);
     return 0;
 }

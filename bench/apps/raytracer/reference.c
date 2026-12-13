@@ -78,7 +78,7 @@ static Vec trace(Vec origin, Vec dir, int depth) {
 
 static void scene(void) {
     spheres[sphere_count++] = (Sphere){vec(0.0, -1000.0, 0.0), 1000.0, vec(0.8, 0.8, 0.8), 0.25};
-    long x = 1;
+    long long x = 1;
     for (int i = 0; i < 10; i++) {
         x = x * 48271 % 2147483647;
         double red = (double)(x % 100) / 100.0;

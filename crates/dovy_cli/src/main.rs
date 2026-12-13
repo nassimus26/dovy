@@ -1339,6 +1339,7 @@ fn emit_object(
     let target = targets::current();
     let windows = target.contains("windows");
     let obj_path = unit.out_dir.join(format!("{}.{}", unit.name, if targets::msvc(target) { "obj" } else { "o" }));
+    link::whole(&obj_path);
     let mut options = dovy_codegen::Options::new(&unit.name);
     options.target = targets::cross().then(targets::current_parsed);
     // Dev builds keep each function's machine code between builds
@@ -1544,6 +1545,8 @@ fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
 /// `dovy interpret`: run the program's MIR, unoptimized, in the
 /// reference interpreter.
 fn interpret(path: Option<&Path>, args: &[String]) -> Result<ExitCode, Failure> {
+    // Fibers change hands only at polls there: every turn keeps its own.
+    dovy_mir::opt::poll_every_turn();
     use std::io::Write;
     let (unit, program) = frontend(path, &std::env::temp_dir())?;
     let mut all = vec![unit.name.clone()];

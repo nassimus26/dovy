@@ -292,6 +292,190 @@ pub fn components(program: &mut crate::Program) {
     }
 }
 
+/// How many turns of a counted loop run between two preemption polls.
+pub const POLL_CHUNK: i64 = 1024;
+
+/// Whether counted loops keep their poll at every turn. The reference
+/// interpreter asks for it: its fibers change hands only at polls, so a
+/// program run there takes turns as finely as the specification's model.
+static EVERY_TURN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep the poll of every turn in the programs lowered from now on.
+pub fn poll_every_turn() {
+    EVERY_TURN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`chunk_polls`] is to run on the functions of a program.
+pub fn chunks_polls() -> bool {
+    !EVERY_TURN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Poll once every [`POLL_CHUNK`] turns of a counted loop instead of at
+/// every turn (chapter 11.1, 27.5). A poll in a loop's body is a branch
+/// and a call the optimizer cannot see through, so a loop that would be
+/// vector instructions stays one element at a time as soon as the program
+/// starts a fiber. The loops `for i in a..<b` and `for x in list` are
+/// lowered as
+///
+/// ```text
+/// head:  go = i < n;  branch go, body, exit
+/// body:  ...; poll; ...
+/// step:  i = i + 1;   goto head
+/// ```
+///
+/// and become two loops, the inner one without a poll:
+///
+/// ```text
+/// head:  go = i < n;  branch go, chunk, exit
+/// chunk: poll; end = min(n, i + POLL_CHUNK)
+/// turn:  more = i < end;  branch more, body, head
+/// body:  ...
+/// step:  i = i + 1;   goto turn
+/// ```
+///
+/// A fiber still yields within a bounded number of turns, and the turns
+/// themselves are bounded: a call in them polls at its own entry and a
+/// loop in them polls for itself. It runs after [`components`], so a
+/// program that never starts a fiber, whose polls are gone, keeps its
+/// loops as they were.
+pub fn chunk_polls(func: &mut Function) {
+    use crate::{BinOp, Block, Const, MTy, Num, Terminator};
+    let is_poll = |s: &Statement| matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. });
+    if !func.blocks.iter().any(|b| b.stmts.iter().any(is_poll)) {
+        return;
+    }
+    let addressed = addressed_locals(func);
+    let n = func.blocks.len();
+    for head in 0..n {
+        // head: `go = i < bound`, then a branch on it.
+        let [test] = func.blocks[head].stmts.as_slice() else { continue };
+        let Stmt::Assign(go, Rvalue::Bin(BinOp::Lt, num @ Num::Int { bits, .. }, Operand::Copy(i), bound, _)) =
+            test.kind.clone()
+        else {
+            continue;
+        };
+        let Terminator::Branch { cond: Operand::Copy(cond), then: body, els: exit } = func.blocks[head].term.clone()
+        else {
+            continue;
+        };
+        let Base::Local(il) = i.base else { continue };
+        if cond != go || i.offset != 0 || addressed.contains(&il) || body.0 as usize == head {
+            continue;
+        }
+        let bound_local = match bound {
+            Operand::Const(Const::Int(..)) => None,
+            Operand::Copy(Place { base: Base::Local(l), .. }) if !addressed.contains(&l) && l != il => Some(l),
+            _ => continue,
+        };
+        // The poll opens the body, after at most plain assignments (the
+        // element of `for x in list`): what the function owns where the
+        // poll is, it owns before the body, where the poll moves to.
+        let stmts = &func.blocks[body.0 as usize].stmts;
+        let Some(poll_at) = stmts.iter().position(is_poll) else { continue };
+        if !stmts[..poll_at]
+            .iter()
+            .all(|s| matches!(s.kind, Stmt::Assign(..)) && !crate::lower::unwind::may_raise(&s.kind))
+        {
+            continue;
+        }
+        // The loop: the blocks that reach `head` again without leaving it.
+        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); func.blocks.len()];
+        for (b, block) in func.blocks.iter().enumerate() {
+            let mut to = |t: BlockId| preds[t.0 as usize].push(b);
+            match &block.term {
+                Terminator::Goto(t) => to(*t),
+                Terminator::Branch { then, els, .. } => {
+                    to(*then);
+                    to(*els);
+                }
+                _ => {}
+            }
+            block.stmts.iter().filter_map(|s| s.unwind).for_each(&mut to);
+            block.unwind.into_iter().for_each(&mut to);
+        }
+        // Its one way back: a block that ends in `i = i + 1; goto head`.
+        let steps: Vec<usize> = preds[head]
+            .iter()
+            .copied()
+            .filter(|&b| {
+                matches!(func.blocks[b].term, Terminator::Goto(t) if t.0 as usize == head)
+                    && matches!(func.blocks[b].stmts.last().map(|s| &s.kind),
+                        Some(Stmt::Assign(dst, Rvalue::Bin(BinOp::Add, m, Operand::Copy(a), Operand::Const(Const::Int(1, _)), _)))
+                            if *dst == i && *a == i && *m == num)
+            })
+            .collect();
+        let [step] = steps.as_slice() else { continue };
+        let step = *step;
+        let mut inside = vec![false; func.blocks.len()];
+        inside[head] = true;
+        let mut work = vec![step];
+        while let Some(b) = work.pop() {
+            if !inside[b] {
+                inside[b] = true;
+                work.extend(preds[b].iter().copied());
+            }
+        }
+        // Entered at `head` only, which only `step` goes back to; `i`
+        // changes only in `step` and the bound not at all.
+        let entered = (0..func.blocks.len()).all(|b| !inside[b] || b == head || preds[b].iter().all(|p| inside[*p]));
+        let back = preds[head].iter().filter(|p| inside[**p]).count() == 1;
+        let writes = |s: &Stmt, l: LocalId| match s {
+            Stmt::Assign(dst, _) | Stmt::Copy { dst, .. } => dst.base == Base::Local(l),
+            Stmt::Call { dest, .. } => dest.is_some_and(|d| d.base == Base::Local(l)),
+        };
+        let last = func.blocks[step].stmts.len() - 1;
+        let steady = (0..func.blocks.len()).filter(|b| inside[*b]).all(|b| {
+            func.blocks[b].stmts.iter().enumerate().all(|(si, s)| {
+                (!writes(&s.kind, il) || (b == step && si == last)) && bound_local.is_none_or(|l| !writes(&s.kind, l))
+            })
+        });
+        if !entered || !back || !steady || !inside[body.0 as usize] || step == head {
+            continue;
+        }
+        let mty = num.mty();
+        let poll = func.blocks[body.0 as usize].stmts.remove(poll_at);
+        let loc = poll.loc;
+        let unsigned = Num::Int { bits, signed: false };
+        let site = match &func.blocks[step].stmts[last].kind {
+            Stmt::Assign(_, Rvalue::Bin(.., site)) => *site,
+            _ => unreachable!(),
+        };
+        let mut local = |ty: MTy| {
+            func.locals.push(ty);
+            Place::local(LocalId(func.locals.len() as u32 - 1), ty)
+        };
+        let (left, far, end, more) = (local(mty), local(MTy::I8), local(mty), local(MTy::I8));
+        let first = func.blocks.len() as u32;
+        let (chunk, whole, rest, turn) = (BlockId(first), BlockId(first + 1), BlockId(first + 2), BlockId(first + 3));
+        // Wrapping arithmetic and comparisons: nothing here can fail.
+        let stmt = |kind: Stmt| Statement { kind, loc, unwind: None };
+        let size = Operand::Const(Const::Int(POLL_CHUNK, mty));
+        let block = |stmts: Vec<Statement>, term: Terminator| Block { stmts, term, term_loc: loc, unwind: None };
+        let blocks = [
+            block(
+                vec![
+                    poll,
+                    stmt(Stmt::Assign(left, Rvalue::Bin(BinOp::SubWrap, unsigned, bound, Operand::Copy(i), site))),
+                    stmt(Stmt::Assign(far, Rvalue::Bin(BinOp::Gt, unsigned, Operand::Copy(left), size, site))),
+                ],
+                Terminator::Branch { cond: Operand::Copy(far), then: whole, els: rest },
+            ),
+            block(
+                vec![stmt(Stmt::Assign(end, Rvalue::Bin(BinOp::AddWrap, unsigned, Operand::Copy(i), size, site)))],
+                Terminator::Goto(turn),
+            ),
+            block(vec![stmt(Stmt::Assign(end, Rvalue::Use(bound)))], Terminator::Goto(turn)),
+            block(
+                vec![stmt(Stmt::Assign(more, Rvalue::Bin(BinOp::Lt, num, Operand::Copy(i), Operand::Copy(end), site)))],
+                Terminator::Branch { cond: Operand::Copy(more), then: body, els: BlockId(head as u32) },
+            ),
+        ];
+        func.blocks.extend(blocks);
+        func.blocks[head].term = Terminator::Branch { cond: Operand::Copy(cond), then: chunk, els: exit };
+        func.blocks[step].term = Terminator::Goto(turn);
+    }
+}
+
 /// Line coverage for `dovy test --coverage`: a call to the runtime's
 /// `dovy_rt_cover` before the first statement of each source line in each
 /// block, for the files `measured` selects. The key is the file's index in
@@ -396,5 +580,59 @@ mod tests {
         assert_eq!(cyclic("Link"), Some(true));
         // A subclass of `Base` may add a `var` field back to `Held`.
         assert_eq!(cyclic("Held"), Some(true));
+    }
+    const SAXPY: &str = "fun saxpy(a: Float, xs: List<Float>, ys: inout List<Float>) {\n    for i in 0..<xs.count {\n        ys[i] = a * xs[i] + ys[i]\n    }\n}\n\
+        fun total(xs: List<Int>): Int {\n    var t = 0\n    for x in xs {\n        t = t ^ x\n    }\n    return t\n}\n\
+        fun spin(n: Int): Int {\n    var i = 0\n    while i < n {\n        i += 1\n    }\n    return i\n}\n\
+        fun one(): Int = 1\n";
+
+    /// The blocks of `func` that poll, and those that add the chunk to a
+    /// counter.
+    fn polls_and_chunks(program: &crate::Program, func: &str) -> (usize, usize) {
+        let f = program.functions.iter().find(|f| f.name == func).unwrap();
+        let polls = f
+            .blocks
+            .iter()
+            .filter(|b| {
+                b.stmts.iter().any(|s| matches!(&s.kind, Stmt::Call { callee: Callee::Runtime(RuntimeFn::Poll), .. }))
+            })
+            .count();
+        let chunks = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter(|s| {
+                matches!(&s.kind, Stmt::Assign(_, crate::Rvalue::Bin(crate::BinOp::AddWrap, _, _,
+                    crate::Operand::Const(crate::Const::Int(k, _)), _)) if *k == super::POLL_CHUNK)
+            })
+            .count();
+        (polls, chunks)
+    }
+
+    /// With a fiber in the program, a counted loop polls once a chunk: the
+    /// poll is outside the turns, at the function's entry and in the
+    /// chunk's head. A `while` loop keeps its poll at every turn.
+    #[test]
+    fn counted_loops_poll_once_a_chunk() {
+        let src = format!(
+            "{SAXPY}fun main() {{\n    let t = async {{ one() }}\n    print(await t)\n    var ys = [1.0]\n    saxpy(2.0, [1.0], &ys)\n    print(total([1]) + spin(3))\n}}\n"
+        );
+        let program = program(&src);
+        assert_eq!(polls_and_chunks(&program, "saxpy"), (2, 1));
+        assert_eq!(polls_and_chunks(&program, "total"), (2, 1));
+        assert_eq!(polls_and_chunks(&program, "spin"), (2, 0));
+        let report = crate::verify::verify(&program, "opt::chunk_polls");
+        assert!(report.is_ok(), "{:?}", report.errors);
+    }
+
+    /// Alone, a program has no polls, and its loops stay as lowered.
+    #[test]
+    fn programs_without_fibers_keep_their_loops() {
+        let src = format!(
+            "{SAXPY}fun main() {{\n    var ys = [1.0]\n    saxpy(2.0, [1.0], &ys)\n    print(total([1]) + spin(3) + one())\n}}\n"
+        );
+        let program = program(&src);
+        assert_eq!(polls_and_chunks(&program, "saxpy"), (0, 0));
+        assert_eq!(polls_and_chunks(&program, "total"), (0, 0));
     }
 }

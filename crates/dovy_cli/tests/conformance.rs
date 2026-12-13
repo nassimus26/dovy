@@ -57,6 +57,16 @@ fn programs(dir: &Path) -> Vec<PathBuf> {
         })
         .collect();
     out.sort();
+    // `DOVY_CONFORMANCE_SHARD=i/n`: every n-th program from the i-th, so
+    // that n jobs run the suite between them, each with its share of the
+    // slow programs (those of one package sort together).
+    if let Ok(shard) = std::env::var("DOVY_CONFORMANCE_SHARD")
+        && let Some((i, n)) = shard.split_once('/')
+    {
+        let (i, n): (usize, usize) = (i.trim().parse().expect("shard index"), n.trim().parse().expect("shard count"));
+        assert!(n > 0 && i < n, "DOVY_CONFORMANCE_SHARD={shard}: the index is below the count");
+        out = out.into_iter().enumerate().filter(|(k, _)| k % n == i).map(|(_, p)| p).collect();
+    }
     out
 }
 
@@ -156,7 +166,8 @@ fn run_suite(mode: Mode) {
     );
     // A run narrowed by `DOVY_CONFORMANCE_ONLY` says which program it is
     // on, so that a slow or stuck one shows in the log.
-    let narrowed = std::env::var_os("DOVY_CONFORMANCE_ONLY").is_some();
+    let narrowed =
+        std::env::var_os("DOVY_CONFORMANCE_ONLY").is_some() || std::env::var_os("DOVY_CONFORMANCE_SHARD").is_some();
     let started = std::time::Instant::now();
     for program in all {
         let name = program.file_name().unwrap().to_str().unwrap();

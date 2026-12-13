@@ -404,6 +404,7 @@ mod imp {
             let pair = arg.cast::<(fn(*mut u8), *mut u8)>();
             let (f, a) = pair.read();
             dealloc(pair.cast());
+            fault_thread();
             f(a);
         }
         core::ptr::null_mut()
@@ -425,6 +426,203 @@ mod imp {
             pthread_detach(t);
         }
         true
+    }
+
+    // Stack overflow (chapter 9.6). A stack ends in pages that fault when
+    // touched: the fiber stacks' own (`stack_alloc`), and the system's
+    // under a thread's stack. A handler for that fault, which runs on a
+    // stack of its own, tells an overflow by where the fault is (just
+    // under the stack pointer) and reports it as a failure.
+
+    /// End the program at once with `code`, running nothing else: safe in
+    /// a signal handler.
+    pub fn exit_now(code: i32) -> ! {
+        unsafe extern "C" {
+            fn _exit(code: c_int) -> !;
+        }
+        // SAFETY: always safe to call.
+        unsafe { _exit(code) }
+    }
+
+    #[cfg(any(
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+        all(any(target_os = "macos", target_os = "ios"), any(target_arch = "x86_64", target_arch = "aarch64")),
+    ))]
+    mod fault {
+        use super::{GUARD, MAP_ANON, MAP_PRIVATE, PROT_RW, mmap};
+        use core::ffi::c_int;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        #[cfg(target_os = "linux")]
+        mod os {
+            use core::ffi::{c_int, c_void};
+            pub const SIGBUS: c_int = 7;
+            pub const SA_SIGINFO: c_int = 4;
+            pub const SA_ONSTACK: c_int = 0x0800_0000;
+            /// Where `siginfo_t` holds the address of the fault.
+            pub const SI_ADDR: usize = 16;
+            #[repr(C)]
+            pub struct SigAction {
+                pub handler: usize,
+                pub mask: [u64; 16],
+                pub flags: c_int,
+                pub restorer: usize,
+            }
+            pub const DEFAULT: SigAction = SigAction { handler: 0, mask: [0; 16], flags: 0, restorer: 0 };
+            #[repr(C)]
+            pub struct Stack {
+                pub sp: *mut c_void,
+                pub flags: c_int,
+                pub size: usize,
+            }
+            /// The program counter, stack pointer and frame pointer the
+            /// fault interrupted, from the handler's `ucontext_t`.
+            ///
+            /// # Safety
+            /// `ctx` must be the third argument of a `SA_SIGINFO` handler.
+            pub unsafe fn registers(ctx: *const u8) -> (usize, usize, usize) {
+                // SAFETY: the offsets of `uc_mcontext`'s registers in the
+                // kernel's layout, which the C libraries share.
+                unsafe {
+                    let at = |off: usize| ctx.add(off).cast::<usize>().read_unaligned();
+                    // gregs start at 40: REG_RIP 16, REG_RSP 15, REG_RBP 10.
+                    #[cfg(target_arch = "x86_64")]
+                    return (at(40 + 16 * 8), at(40 + 15 * 8), at(40 + 10 * 8));
+                    // mcontext starts at 176: fault_address, x0..x30, sp, pc.
+                    #[cfg(target_arch = "aarch64")]
+                    return (at(184 + 32 * 8), at(184 + 31 * 8), at(184 + 29 * 8));
+                }
+            }
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        mod os {
+            use core::ffi::{c_int, c_void};
+            pub const SIGBUS: c_int = 10;
+            pub const SA_SIGINFO: c_int = 0x40;
+            pub const SA_ONSTACK: c_int = 1;
+            pub const SI_ADDR: usize = 24;
+            #[repr(C)]
+            pub struct SigAction {
+                pub handler: usize,
+                pub mask: u32,
+                pub flags: c_int,
+            }
+            pub const DEFAULT: SigAction = SigAction { handler: 0, mask: 0, flags: 0 };
+            #[repr(C)]
+            pub struct Stack {
+                pub sp: *mut c_void,
+                pub size: usize,
+                pub flags: c_int,
+            }
+            /// As on Linux.
+            ///
+            /// # Safety
+            /// `ctx` must be the third argument of a `SA_SIGINFO` handler.
+            pub unsafe fn registers(ctx: *const u8) -> (usize, usize, usize) {
+                // SAFETY: `uc_mcontext` is the pointer at 48; it holds the
+                // exception state (16 bytes), then the thread state.
+                unsafe {
+                    let m = ctx.add(48).cast::<*const u8>().read_unaligned();
+                    let at = |off: usize| m.add(off).cast::<usize>().read_unaligned();
+                    // rax rbx rcx rdx rdi rsi rbp rsp r8..r15 rip
+                    #[cfg(target_arch = "x86_64")]
+                    return (at(16 + 16 * 8), at(16 + 7 * 8), at(16 + 6 * 8));
+                    // x0..x28, fp, lr, sp, pc
+                    #[cfg(target_arch = "aarch64")]
+                    return (at(16 + 32 * 8), at(16 + 31 * 8), at(16 + 29 * 8));
+                }
+            }
+        }
+
+        const SIGSEGV: c_int = 11;
+        /// The bytes of the stack a thread handles faults on.
+        const HANDLER_STACK: usize = 64 * 1024;
+        /// How far under the stack pointer a fault is still an overflow:
+        /// a function may reach that far into its new frame first.
+        const REACH: usize = 256 * 1024;
+
+        unsafe extern "C" {
+            fn sigaction(sig: c_int, new: *const os::SigAction, old: *mut os::SigAction) -> c_int;
+            fn sigaltstack(new: *const os::Stack, old: *mut os::Stack) -> c_int;
+            fn raise(sig: c_int) -> c_int;
+        }
+
+        /// What reports an overflow, given the program counter and frame
+        /// pointer it interrupted; it does not return.
+        static REPORT: AtomicUsize = AtomicUsize::new(0);
+
+        unsafe extern "C" fn on_fault(sig: c_int, info: *const u8, ctx: *const u8) {
+            // SAFETY: the arguments of a `SA_SIGINFO` handler.
+            let (addr, (pc, sp, fp)) =
+                unsafe { (info.add(os::SI_ADDR).cast::<usize>().read_unaligned(), os::registers(ctx)) };
+            let report = REPORT.load(Ordering::Relaxed);
+            if report != 0 && addr < sp.saturating_add(GUARD) && addr.saturating_add(REACH) >= sp {
+                // SAFETY: `REPORT` holds a `fn(usize, usize) -> !`.
+                let report: fn(usize, usize) -> ! = unsafe { core::mem::transmute(report) };
+                report(pc, fp);
+            }
+            // Any other fault ends the program as it would have without
+            // this handler: the instruction runs again and faults. A
+            // signal something sent (its code is not above 0) is sent
+            // again, and arrives when this handler returns.
+            // SAFETY: `DEFAULT` is the default action, and `info` holds
+            // the signal's code after its number and `errno`.
+            unsafe {
+                sigaction(sig, &os::DEFAULT, core::ptr::null_mut());
+                if info.add(8).cast::<c_int>().read_unaligned() <= 0 {
+                    raise(sig);
+                }
+            }
+        }
+
+        /// Give this thread the stack its fault handler runs on.
+        pub fn thread() {
+            if REPORT.load(Ordering::Relaxed) == 0 {
+                return;
+            }
+            // SAFETY: an anonymous private mapping of a fresh range, kept
+            // for the life of the thread.
+            unsafe {
+                let p = mmap(core::ptr::null_mut(), HANDLER_STACK, PROT_RW, MAP_PRIVATE | MAP_ANON, -1, 0);
+                if p as isize != -1 {
+                    sigaltstack(&os::Stack { sp: p, flags: 0, size: HANDLER_STACK }, core::ptr::null_mut());
+                }
+            }
+        }
+
+        /// Report stack overflows of the program's threads with `report`.
+        pub fn init(report: fn(usize, usize) -> !) {
+            REPORT.store(report as usize, Ordering::Relaxed);
+            thread();
+            let mut action = os::DEFAULT;
+            action.handler = on_fault as *const () as usize;
+            action.flags = os::SA_SIGINFO | os::SA_ONSTACK;
+            // SAFETY: `action` is a complete `struct sigaction`.
+            unsafe {
+                sigaction(SIGSEGV, &action, core::ptr::null_mut());
+                sigaction(os::SIGBUS, &action, core::ptr::null_mut());
+            }
+        }
+    }
+
+    #[cfg(not(any(
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+        all(any(target_os = "macos", target_os = "ios"), any(target_arch = "x86_64", target_arch = "aarch64")),
+    )))]
+    mod fault {
+        pub fn thread() {}
+        pub fn init(_report: fn(usize, usize) -> !) {}
+    }
+
+    /// Report stack overflows as failures, from this thread on (the
+    /// program's first) and on every thread `thread_spawn` starts.
+    pub fn fault_init(report: fn(usize, usize) -> !) {
+        fault::init(report)
+    }
+
+    fn fault_thread() {
+        fault::thread()
     }
 
     pub fn tls_new() -> usize {
@@ -525,6 +723,14 @@ mod imp {
         unsafe { ExitProcess(code as u32) }
     }
 
+    pub fn exit_now(code: i32) -> ! {
+        exit(code)
+    }
+
+    /// Stack overflows are not reported as failures on Windows yet: the
+    /// system ends the program.
+    pub fn fault_init(_report: fn(usize, usize) -> !) {}
+
     pub fn alloc(size: usize) -> *mut u8 {
         // SAFETY: `malloc` accepts any size; its result is 16-byte aligned on
         // 64-bit Windows, which covers every Dovy layout.
@@ -618,12 +824,8 @@ mod imp {
         const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
         // SAFETY: `buf` is writable for its length.
         unsafe {
-            BCryptGenRandom(
-                core::ptr::null_mut(),
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            ) >= 0
+            BCryptGenRandom(core::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+                >= 0
         }
     }
 
@@ -638,7 +840,13 @@ mod imp {
         fn SwitchToThread() -> i32;
         fn GetSystemTimePreciseAsFileTime(time: *mut u64);
         fn GetCurrentProcess() -> *mut c_void;
-        fn GetProcessTimes(process: *mut c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            created: *mut u64,
+            exited: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
     }
 
     const MEM_COMMIT_RESERVE: u32 = 0x3000;

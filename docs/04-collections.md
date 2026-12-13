@@ -46,7 +46,7 @@ Iterable<T>                          for x in c
     │
     │   READ-ONLY                    MUTABLE (adds)                          THREAD-SAFE (adds)
     │   ─────────                    ──────────────                          ──────────────────
-    ├── Indexed<T>              ──▶  MutableIndexed<T>                                         lists
+    ├── Indexed<T>              ──▶  MutableIndexed<T>  ──▶  Growable<T>                       lists, arrays
     │   c[i], first, last            c[i] = x, add, removeLast
     │
     ├── Distinct<T>             ──▶  MutableDistinct<T>                                        sets
@@ -77,16 +77,16 @@ Buildable<T>                         include(x)        beside the tree: what col
 How to read it:
 
 - **An arrow `──▶` means "extends".** `MutableIndexed<T>` has every member of `Indexed<T>` plus its own, so a function that asks for `Indexed<T>` accepts a mutable list too. Going down the tree also extends: a `SortedKeyed` is a `Keyed`, a `Collection` and an `Iterable`.
-- **Read-only, mutable and thread-safe are traits, not separate types.** There is one `List`; a `let` list is used through `Indexed`, a `var` list through `MutableIndexed`. There is no `ImmutableList` or `MutableList` type to convert between.
-- **Thread-safe collections are not a separate tree.** `ConcurrentMap` is a `MutableKeyed` like `Map`, so code written for maps takes it as is. Only the atomic steps that just a thread-safe map can promise live in their own trait, `ConcurrentKeyed`.
+- **Read-only, mutable and thread-safe are traits, not separate types.** There is one `List`; a `let` list is used through `Indexed`, a `var` list through `MutableIndexed` and `Growable`. There is no `ImmutableList` or `MutableList` type to convert between.
+- **Thread-safe collections are not a separate tree.** `ConcurrentMap` is a `MutableKeyed` like `Map`, so code written for maps takes it: code that reads takes it as is, and code that changes its argument takes it `inout`, which asks for a `var` (`var m = sessions` is a second name for the same shared map, then `&m`). Two things do not carry over. A read followed by a write, as in `m[k] = (m[k] ?? 0) + 1`, is two steps that another fiber can come between, and a loop over `0 ..< xs.count` can meet a list that shrank. Code meant for shared collections asks for `ConcurrentKeyed`, which has the atomic steps that just a thread-safe map can promise, or iterates with `for`, which never fails while others write.
 - **A queue is always mutable**, since taking elements out is what it is for.
 
 Who implements what:
 
 | Trait | Plain collections | Thread-safe collections (`sync`) |
 |---|---|---|
-| `MutableIndexed` | `List`, `Deque`, `SmallList`, `PersistentList` | `CopyOnWriteList` |
-| `Indexed` only | `Array` (fixed size) | |
+| `Growable` (and so `MutableIndexed`) | `List`, `Deque`, `SmallList`, `PersistentList` | `CopyOnWriteList` |
+| `MutableIndexed` only | `Array` (fixed size: `a[i] = x`, no `add`) | |
 | `MutableDistinct` | `Set`, `BitSet`, `EnumSet`, `IdentitySet`, `PersistentSet` | `ConcurrentSet`, `CopyOnWriteSet` |
 | `MutableSortedDistinct` | `SortedSet` | `ConcurrentSortedSet` |
 | `MutableKeyed` | `Map`, `EnumMap`, `IdentityMap`, `WeakMap`, `BiMap`, `Trie`, `PersistentMap` | |
@@ -102,7 +102,8 @@ Who implements what:
 
 Every member of a trait works on every type that implements it. Nothing throws "unsupported operation" at run time: a type that cannot do something does not implement the trait that has it, and the compiler says so.
 
-- `Array<T, N>` has a fixed size, so it is `Indexed` but not `MutableIndexed`: there is no `add` to call.
+- `Growable` also has `insert(index, x)` and `removeAt(index)`, so generic code can insert and remove anywhere. `List`, `SmallList` and `CopyOnWriteList` do it their own way; the others move the later elements one place, which is O(n) either way.
+- `Array<T, N>` has a fixed size, so it is `MutableIndexed`, whose one member is `xs[i] = x`, but not `Growable`: there is no `add` to call. Code that changes elements in place asks for `MutableIndexed` and takes arrays and lists alike; code that appends asks for `Growable`.
 - `RecencyMap.get` moves the entry it reads to the newest end, so `get` changes the map. It is therefore not `Keyed`, whose `get` is a read; it has `peek` for that.
 - A `Set` has no index, so passing one where an `Indexed` is expected is a compile error, not a crash.
 
@@ -143,7 +144,7 @@ var scores = [2.0, 4.0]
 normalize(&scores)        // the `&` shows the call changes `scores`
 ```
 
-A type parameter costs nothing: the function is compiled for each collection type it is used with, and calls go straight to that type's methods.
+A type parameter costs nothing: the function is compiled for each collection type it is used with, and calls go straight to that type's methods. A `for` over a type parameter that turns out to be a list is the list's own loop.
 
 `any Collection<T>` and the other trait types are for storing different collection types together. A trait object is boxed and dispatches through a table, and it is **read-only**: its copies share one box, so changing a value through one would change the others. The compiler rejects a `mut` call through an `any` and suggests a type parameter instead.
 
@@ -247,7 +248,7 @@ Java uses the same names for some interfaces and classes as Dovy, but not always
 |---|---|
 | `Iterable<T>`, `Collection<T>` | `Iterable<T>`, `Collection<T>` |
 | `List<T>` (read, or unmodifiable) | `Indexed<T>` |
-| `List<T>` (changed) | `MutableIndexed<T>` |
+| `List<T>` (changed) | `Growable<T>`; `MutableIndexed<T>` when only elements are assigned |
 | `Set<T>` | `Distinct<T>`, `MutableDistinct<T>` |
 | `SortedSet<T>`, `NavigableSet<T>` | `SortedDistinct<T>`, `MutableSortedDistinct<T>` (sorted and navigable are one trait) |
 | `Map<K, V>` | `Keyed<K, V>`, `MutableKeyed<K, V>` |

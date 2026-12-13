@@ -1228,7 +1228,7 @@ pub fn build_extension(
             .map_err(|e| e.to_string())?;
         cmd.arg(format!("-Wl,--version-script={}", list.display())).arg("-Wl,--gc-sections");
     }
-    cmd.arg(object).arg(runtime).arg("-o").arg(&module).args(libs);
+    cmd.arg(object).args(crate::link::others(object)).arg(runtime).arg("-o").arg(&module).args(libs);
     let shown = format!("{cmd:?}");
     let done =
         cmd.output().map_err(|e| format!("linking the Python module failed: cannot run the C compiler ({e})"))?;
@@ -1303,6 +1303,7 @@ fn build_extension_msvc(
         .arg(format!("/LIBPATH:{libs_dir}"))
         .arg(&c_object)
         .arg(object)
+        .args(crate::link::others(object))
         .arg(runtime)
         .args(crate::clib::MSVC_SYSTEM_LIBS);
     for l in libs {

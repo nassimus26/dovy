@@ -18,16 +18,66 @@ use super::rc::at;
 use super::{FnLower, Val};
 use crate::{BinOp, Const, MTy, Num, Operand, Place, Rvalue, Terminator};
 
+/// An `Int` that has one value for the whole loop and can be computed
+/// before it without failing.
+#[derive(Clone, PartialEq)]
+enum Steady {
+    Lit(i64),
+    /// A variable the loop does not change, or a field (of a field, ..)
+    /// of one that holds a value.
+    Var(hir::LocalId, Vec<usize>),
+    /// `+`, `-` or `*`.
+    Bin(hir::BinOp, Box<Steady>, Box<Steady>),
+}
+
+impl Steady {
+    fn size(&self) -> usize {
+        match self {
+            Steady::Bin(_, a, b) => 1 + a.size() + b.size(),
+            _ => 1,
+        }
+    }
+}
+
 /// How an index follows the loop's variable `j`.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Shift {
     /// `j`.
     None,
-    /// `e + j` or `j + e`.
-    Plus(ExprId),
-    /// `j - e`.
-    Minus(ExprId),
+    /// `j` plus a value: `e + j`, `j - e`, `at(i, j)` with
+    /// `fun at(i: Int, j: Int): Int { return i * n + j }`.
+    Plus(Steady),
 }
+
+/// An `Int` expression as the loop's variable, or not, plus a steady
+/// value, or none.
+#[derive(Clone)]
+struct Lin {
+    var: bool,
+    base: Option<Steady>,
+}
+
+/// What a helper's parameter is where the loop calls it.
+#[derive(Clone)]
+enum Arg {
+    Int(Lin),
+    /// A value, or a list, the loop does not change: a variable and the
+    /// fields that lead to it.
+    Value(hir::LocalId, Vec<usize>),
+}
+
+/// The code an expression is read in: the loop's function, or a helper
+/// the loop calls, with what its parameters are there.
+#[derive(Clone, Copy)]
+struct View<'v> {
+    body: &'v hir::Body,
+    args: Option<&'v [(hir::LocalId, Arg)]>,
+}
+
+/// A steady expression holds at most this many values and operators, and
+/// helpers are read through at most this deep.
+const LARGEST: usize = 16;
+const DEEPEST: usize = 3;
 
 /// `list[index]` read or written in a loop's body, with such an index.
 pub(super) struct Access {
@@ -36,6 +86,12 @@ pub(super) struct Access {
     list: hir::LocalId,
     receiver: ExprId,
     shift: Shift,
+    /// Whether it writes the element.
+    write: bool,
+    /// For a list only read that is not the variable itself, `m.cells`
+    /// or the list a helper reads: the fields that lead to it from
+    /// `list` (none for a variable a helper is given).
+    path: Option<Vec<usize>>,
     /// For `rows[e][index]`: `e`, which the loop does not change, and
     /// whether the loop writes rows of that list.
     row: Option<(ExprId, bool)>,
@@ -49,6 +105,10 @@ struct Parts {
     calls: Vec<ExprId>,
     /// Where it names a variable.
     named: Vec<(hir::LocalId, ExprId)>,
+    /// The variables it assigns, or passes `inout`.
+    assigned: Vec<hir::LocalId>,
+    /// Whether it has a `continue`.
+    continues: bool,
 }
 
 /// An access whose index the test before the loop has proven in range.
@@ -60,40 +120,94 @@ pub(super) struct Proven {
     /// What to add to the loop's variable, if anything.
     base: Option<Operand>,
     var: Place,
+    /// A read whose call is not `list[index]` itself: nothing of the
+    /// call is evaluated.
+    helper: bool,
+}
+
+/// The list an access reads or writes.
+#[derive(Clone, PartialEq)]
+enum Source {
+    /// A variable that holds it.
+    List(hir::LocalId),
+    /// A row found before the loop, by its place among them.
+    Row(usize),
+    /// A variable and the fields that lead to it, only read.
+    Path(hir::LocalId, Vec<usize>),
 }
 
 /// At most this many accesses are tested before a loop.
 const MOST: usize = 12;
 
-impl FnLower<'_, '_> {
+impl<'a> FnLower<'_, 'a> {
     /// The accesses of the body of `for var in ..` that can be proven in
     /// range before the loop; empty when the loop is not an innermost one
-    /// of plain code.
-    pub(super) fn affine_plan(&mut self, var: hir::LocalId, start: ExprId, end: ExprId, body: ExprId) -> Vec<Access> {
+    /// of plain code. `counted`: the loop is `while var < end { ..;
+    /// var += 1 }` (see [`Self::counted_while`]), whose `var` is a `var`
+    /// that only its last statement changes.
+    pub(super) fn affine_plan(
+        &mut self,
+        var: hir::LocalId,
+        start: Option<ExprId>,
+        end: ExprId,
+        body: ExprId,
+        counted: bool,
+    ) -> Vec<Access> {
         let def = self.body.local(var);
-        if def.mutable || def.boxed || self.cells[var.0 as usize] || self.locals[var.0 as usize].is_none() {
+        if (def.mutable && !counted) || def.boxed || self.cells[var.0 as usize] || self.locals[var.0 as usize].is_none()
+        {
             return Vec::new();
         }
         let mut parts = Parts::default();
         if !self.plain_body(body, &mut parts) {
             return Vec::new();
         }
+        if counted {
+            // A `continue` would skip the step, and the bound is read once.
+            let bound = match self.body.expr(end).kind {
+                ExprKind::Local(n) => Some(n),
+                _ => None,
+            };
+            if parts.continues || parts.assigned.contains(&var) || bound.is_some_and(|n| parts.assigned.contains(&n)) {
+                return Vec::new();
+            }
+        }
+        // What the body assigns changes from turn to turn, as what it
+        // declares does.
+        let assigned = std::mem::take(&mut parts.assigned);
+        parts.lets.extend(assigned);
         let mut found: Vec<Access> = Vec::new();
         let mut rows: Vec<(hir::LocalId, Option<bool>)> = Vec::new();
+        let here = View { body: self.body, args: None };
         for &call in &parts.calls {
-            let Some((r, name)) = self.list_member(call) else { continue };
+            let Some((r, name)) = self.list_member(self.body, call) else {
+                // `m.get(i, j)`, with a body that reads a list.
+                if let Some(a) = self.helper_access(call, var, &parts.lets) {
+                    found.push(a);
+                }
+                continue;
+            };
             if !matches!(name, "get" | "set") {
                 continue;
             }
             let ExprKind::Call { args, .. } = &self.body.expr(call).kind else { continue };
             let Some(index) = args.iter().find(|a| a.0 == 0).map(|a| a.1) else { continue };
-            let Some(shift) = self.shift(index, var, &parts.lets) else { continue };
+            let Some(shift) = self.shift(here, index, var, &parts.lets, 0) else { continue };
+            let write = name == "set";
             if let ExprKind::Local(list) = self.body.expr(r).kind {
-                found.push(Access { call, list, receiver: r, shift, row: None });
+                found.push(Access { call, list, receiver: r, shift, write, path: None, row: None });
+                continue;
+            }
+            // `m.cells[index]`, read.
+            if !write
+                && let Some((list, path, ty)) = self.value_path(here, r, var, &parts.lets)
+                && self.plain_list(ty)
+            {
+                found.push(Access { call, list, receiver: r, shift, write, path: Some(path), row: None });
                 continue;
             }
             // `rows[e][index]`, with `e` the same in every turn.
-            let Some((outer, "get")) = self.list_member(r) else { continue };
+            let Some((outer, "get")) = self.list_member(self.body, r) else { continue };
             let ExprKind::Local(list) = self.body.expr(outer).kind else { continue };
             let ExprKind::Call { args, .. } = &self.body.expr(r).kind else { continue };
             let Some(e) = args.first().map(|a| a.1) else { continue };
@@ -109,25 +223,41 @@ impl FnLower<'_, '_> {
                 }
             };
             if let Some(written) = written {
-                found.push(Access { call, list, receiver: outer, shift, row: Some((e, written)) });
+                found.push(Access { call, list, receiver: outer, shift, write, path: None, row: Some((e, written)) });
             }
         }
         // Each list must be one the loop can only read and write through
         // its elements, so its block and its count hold for the loop.
         let mut lists: Vec<(hir::LocalId, bool)> = Vec::new();
         for a in &found {
-            if a.row.is_none() && !lists.iter().any(|l| l.0 == a.list) {
+            if a.row.is_none() && a.path.is_none() && !lists.iter().any(|l| l.0 == a.list) {
                 let ok = self.steady_list(a.list, body);
                 lists.push((a.list, ok));
             }
         }
-        found.retain(|a| a.row.is_some() || lists.iter().any(|l| l.0 == a.list && l.1));
+        // A list the body also uses otherwise, as a value a helper is
+        // given, still holds for the loop when nothing in it changes the
+        // variable: its accesses are those of a list only read.
+        for a in &mut found {
+            if a.row.is_none()
+                && a.path.is_none()
+                && lists.iter().any(|l| l.0 == a.list && !l.1)
+                && !a.write
+                && self.unchanged(a.list, var, &parts.lets)
+                && self.plain_list(self.local_tys[a.list.0 as usize])
+            {
+                a.path = Some(Vec::new());
+            }
+        }
+        found.retain(|a| a.row.is_some() || a.path.is_some() || lists.iter().any(|l| l.0 == a.list && l.1));
         // `for j in 0..<xs.count { xs[j] }` needs no test: the optimizer
         // sees that range itself.
         let counted = match &self.body.expr(end).kind {
             ExprKind::Call { func, receiver: Some(r), .. }
                 if self.l.hir.func(*func).name.rsplit('.').next() == Some("count")
-                    && matches!(self.body.expr(start).kind, ExprKind::Lit(hir::Lit::Int(from)) if from >= 0) =>
+                    && start.is_some_and(
+                        |s| matches!(self.body.expr(s).kind, ExprKind::Lit(hir::Lit::Int(from)) if from >= 0),
+                    ) =>
             {
                 match self.body.expr(*r).kind {
                     ExprKind::Local(y) => Some(y),
@@ -136,7 +266,10 @@ impl FnLower<'_, '_> {
             }
             _ => None,
         };
-        if found.iter().all(|a| a.row.is_none() && a.shift == Shift::None && Some(a.list) == counted) {
+        if found
+            .iter()
+            .all(|a| a.row.is_none() && a.path.is_none() && a.shift == Shift::None && Some(a.list) == counted)
+        {
             return Vec::new();
         }
         if found.len() > MOST {
@@ -147,8 +280,8 @@ impl FnLower<'_, '_> {
 
     /// The receiver and the name of the member `call` calls, when that is
     /// a member of `List` whose body the compiler provides.
-    fn list_member(&self, call: ExprId) -> Option<(ExprId, &'static str)> {
-        let ExprKind::Call { func, receiver: Some(r), .. } = &self.body.expr(call).kind else { return None };
+    fn list_member(&self, body: &hir::Body, call: ExprId) -> Option<(ExprId, &'static str)> {
+        let ExprKind::Call { func, receiver: Some(r), .. } = &body.expr(call).kind else { return None };
         let f = self.l.hir.func(*func);
         let on_list = matches!(f.kind, FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
         if !on_list || !intrinsic(f) {
@@ -204,13 +337,13 @@ impl FnLower<'_, '_> {
             .iter()
             .copied()
             .filter(|&g| {
-                let Some((r, "get")) = self.list_member(g) else { return false };
+                let Some((r, "get")) = self.list_member(self.body, g) else { return false };
                 let ExprKind::Call { args, .. } = &self.body.expr(g).kind else { return false };
                 matches!(self.body.expr(r).kind, ExprKind::Local(l) if l == y)
                     && args.first().is_some_and(|a| self.steady(a.1, var, &parts.lets))
             })
             .collect();
-        let used = |g: ExprId| parts.calls.iter().any(|&c| self.list_member(c).is_some_and(|(r, _)| r == g));
+        let used = |g: ExprId| parts.calls.iter().any(|&c| self.list_member(self.body, c).is_some_and(|(r, _)| r == g));
         let named = parts.named.iter().filter(|n| n.0 == y).count();
         (named == rows.len() && rows.iter().all(|&g| used(g))).then_some(true)
     }
@@ -269,7 +402,11 @@ impl FnLower<'_, '_> {
                 parts.named.push((*l, e));
                 true
             }
-            ExprKind::Lit(_) | ExprKind::Break | ExprKind::Continue => true,
+            ExprKind::Lit(_) | ExprKind::Break => true,
+            ExprKind::Continue => {
+                parts.continues = true;
+                true
+            }
             ExprKind::Unary(_, a) | ExprKind::Lift(a) | ExprKind::NonNull(a) => self.plain_body(*a, parts),
             ExprKind::Cast { value, .. } | ExprKind::IsNull { value, .. } => self.plain_body(*value, parts),
             ExprKind::Field { base, .. } => self.plain_body(*base, parts),
@@ -283,14 +420,34 @@ impl FnLower<'_, '_> {
                     && els.is_none_or(|x| self.plain_body(x, parts))
             }
             ExprKind::Builtin(_, args) => args.iter().all(|a| self.plain_body(*a, parts)),
-            ExprKind::Call { receiver, args, defaults, .. } => {
+            ExprKind::Call { func, receiver, args, defaults, .. } => {
                 parts.calls.push(e);
+                // A variable passed `inout` is one the call may assign.
+                let params = &self.l.hir.func(*func).params;
+                for (at, a) in args {
+                    if params.get(*at).is_some_and(|p| p.inout)
+                        && let Some(l) = self.root_local(*a)
+                    {
+                        parts.assigned.push(l);
+                    }
+                }
+                // And the variable a `mut fun` is called on; a trait's
+                // member may be one.
+                if matches!(
+                    self.l.hir.func(*func).kind,
+                    FuncKind::Method { mutates: true, .. } | FuncKind::Trait { .. }
+                ) && let Some(l) = receiver.and_then(|r| self.root_local(r))
+                {
+                    parts.assigned.push(l);
+                }
                 defaults.is_empty()
                     && receiver.is_none_or(|r| self.plain_body(r, parts))
                     && args.iter().all(|(_, a)| self.plain_body(*a, parts))
             }
             ExprKind::Return(v) => v.is_none_or(|v| self.plain_body(v, parts)),
             ExprKind::Block { stmts, tail } => {
+                // The step of a counted `while` is not part of its body.
+                let stmts = if self.skip_last == Some(e) { &stmts[..stmts.len() - 1] } else { &stmts[..] };
                 stmts.iter().all(|s| match s {
                     hir::Stmt::Let { local, init } => {
                         parts.lets.push(*local);
@@ -298,6 +455,9 @@ impl FnLower<'_, '_> {
                     }
                     hir::Stmt::Expr(x) => self.plain_body(*x, parts),
                     hir::Stmt::Assign { target, value } | hir::Stmt::CompoundAssign { target, value, .. } => {
+                        if let Some(l) = self.root_local(*target) {
+                            parts.assigned.push(l);
+                        }
                         self.plain_body(*target, parts) && self.plain_body(*value, parts)
                     }
                     hir::Stmt::Use { .. } => false,
@@ -307,18 +467,262 @@ impl FnLower<'_, '_> {
         }
     }
 
-    /// How the index `e` follows the loop's variable `var`, if it does.
-    fn shift(&self, e: ExprId, var: hir::LocalId, lets: &[hir::LocalId]) -> Option<Shift> {
-        if self.ty(e) != Ty::INT {
+    /// The variable a place expression is in: `p` for `p.x.y`.
+    fn root_local(&self, e: ExprId) -> Option<hir::LocalId> {
+        match self.body.expr(e).kind {
+            ExprKind::Local(l) => Some(l),
+            ExprKind::Field { base, .. } => self.root_local(base),
+            _ => None,
+        }
+    }
+
+    /// For `while j < end { ..; j += 1 }` with accesses that
+    /// [`Self::affine_plan`] can prove in range: `j`, `end` and the plan.
+    /// `j` is an `Int` variable that only the last statement changes and
+    /// `end` a literal or a variable the body does not change, so the
+    /// loop is `for j in j..<end` on the variable itself: after it, and
+    /// at a `break`, `j` holds what the loop as written leaves in it.
+    pub(super) fn counted_while(&mut self, cond: ExprId, body: ExprId) -> Option<(hir::LocalId, ExprId, Vec<Access>)> {
+        if self.wrap {
             return None;
         }
-        let is_var = |x: ExprId| matches!(self.body.expr(x).kind, ExprKind::Local(l) if l == var);
-        match self.body.expr(e).kind {
-            ExprKind::Local(l) if l == var => Some(Shift::None),
-            ExprKind::Binary(hir::BinOp::Add, a, b) if is_var(a) && self.steady(b, var, lets) => Some(Shift::Plus(b)),
-            ExprKind::Binary(hir::BinOp::Add, a, b) if is_var(b) && self.steady(a, var, lets) => Some(Shift::Plus(a)),
-            ExprKind::Binary(hir::BinOp::Sub, a, b) if is_var(a) && self.steady(b, var, lets) => Some(Shift::Minus(b)),
+        let ExprKind::Binary(hir::BinOp::Lt, a, end) = self.body.expr(cond).kind else { return None };
+        let ExprKind::Local(j) = self.body.expr(a).kind else { return None };
+        if self.ty(a) != Ty::INT || !self.plain_local(j) {
+            return None;
+        }
+        match self.body.expr(end).kind {
+            ExprKind::Lit(hir::Lit::Int(_)) => {}
+            ExprKind::Local(n) if n != j && self.ty(end) == Ty::INT && self.plain_local(n) => {}
+            _ => return None,
+        }
+        let ExprKind::Block { ref stmts, tail: None } = self.body.expr(body).kind else { return None };
+        match stmts.last()? {
+            hir::Stmt::CompoundAssign { target, op: hir::BinOp::Add, value }
+                if matches!(self.body.expr(*target).kind, ExprKind::Local(l) if l == j)
+                    && matches!(self.body.expr(*value).kind, ExprKind::Lit(hir::Lit::Int(1))) => {}
+            _ => return None,
+        }
+        self.skip_last = Some(body);
+        let plan = self.affine_plan(j, None, end, body, true);
+        self.skip_last = None;
+        (!plan.is_empty()).then_some((j, end, plan))
+    }
+
+    /// How the index `e` follows the loop's variable `var`, if it does.
+    fn shift(&mut self, v: View, e: ExprId, var: hir::LocalId, lets: &[hir::LocalId], depth: usize) -> Option<Shift> {
+        match self.lin(v, e, var, lets, depth)? {
+            Lin { var: false, .. } => None,
+            Lin { base: None, .. } => Some(Shift::None),
+            Lin { base: Some(b), .. } => Some(Shift::Plus(b)),
+        }
+    }
+
+    /// The `Int` expression `e` as the loop's variable, once or not at
+    /// all, plus a steady value: sums and differences of the variable,
+    /// literals, variables and fields the loop does not change and their
+    /// products, written there or in a helper `e` calls. When every
+    /// steady part is below 2^52 either way (see [`Self::exact`]) and
+    /// the sum is a list's index, nothing `e` computes on the way
+    /// overflows: its parts are those values, and at most [`LARGEST`] of
+    /// them are added to the variable.
+    fn lin(&mut self, v: View, e: ExprId, var: hir::LocalId, lets: &[hir::LocalId], depth: usize) -> Option<Lin> {
+        let ty = if v.args.is_some() { v.body.expr(e).ty } else { self.ty(e) };
+        if ty != Ty::INT {
+            return None;
+        }
+        let steady = |s: Steady| Some(Lin { var: false, base: Some(s) });
+        let lin = match v.body.expr(e).kind {
+            ExprKind::Lit(hir::Lit::Int(x)) => steady(Steady::Lit(i64::try_from(x).ok()?)),
+            ExprKind::Local(l) => match v.args {
+                Some(args) => match args.iter().find(|a| a.0 == l) {
+                    Some((_, Arg::Int(lin))) => Some(lin.clone()),
+                    _ => None,
+                },
+                None if l == var => Some(Lin { var: true, base: None }),
+                None if self.unchanged(l, var, lets) => steady(Steady::Var(l, Vec::new())),
+                None => None,
+            },
+            ExprKind::Field { .. } => {
+                let (root, path, _) = self.value_path(v, e, var, lets)?;
+                steady(Steady::Var(root, path))
+            }
+            ExprKind::Binary(op @ (hir::BinOp::Add | hir::BinOp::Sub | hir::BinOp::Mul), a, b) => {
+                let x = self.lin(v, a, var, lets, depth)?;
+                let y = self.lin(v, b, var, lets, depth)?;
+                let both = |x: Steady, y: Steady| Steady::Bin(op, Box::new(x), Box::new(y));
+                match op {
+                    hir::BinOp::Mul if x.var || y.var => None,
+                    hir::BinOp::Sub if y.var => None,
+                    hir::BinOp::Add if x.var && y.var => None,
+                    _ => Some(Lin {
+                        var: x.var || y.var,
+                        base: match (x.base, y.base) {
+                            (Some(x), Some(y)) => Some(both(x, y)),
+                            (None, Some(y)) if op == hir::BinOp::Sub => Some(both(Steady::Lit(0), y)),
+                            (x, None) | (None, x) => x,
+                        },
+                    }),
+                }
+            }
+            ExprKind::Call { .. } if depth < DEEPEST => {
+                let (body, args) = self.helper(v, e, var, lets, depth)?;
+                let inner = single(body)?;
+                self.lin(View { body, args: Some(&args) }, inner, var, lets, depth + 1)
+            }
             _ => None,
+        }?;
+        lin.base.as_ref().is_none_or(|b| b.size() <= LARGEST).then_some(lin)
+    }
+
+    /// Whether nothing changes the variable `l` while the loop over `var`
+    /// runs: the body, which declares and assigns `lets`, does not, and
+    /// no other code can reach it.
+    fn unchanged(&self, l: hir::LocalId, var: hir::LocalId, lets: &[hir::LocalId]) -> bool {
+        let def = self.body.local(l);
+        let i = l.0 as usize;
+        l != var
+            && !lets.contains(&l)
+            && !(def.boxed || def.inout || (def.is_self && self.self_by_ref))
+            && !self.cells[i]
+            && self.locals[i].is_some()
+    }
+
+    /// The expression `e`, which names a variable of the loop's function
+    /// that the loop does not change or a field (of a field, ..) of one
+    /// that holds a value: the variable, the fields and the type. In a
+    /// helper, a parameter is what the loop gave for it.
+    fn value_path(
+        &mut self,
+        v: View,
+        e: ExprId,
+        var: hir::LocalId,
+        lets: &[hir::LocalId],
+    ) -> Option<(hir::LocalId, Vec<usize>, Ty)> {
+        match v.body.expr(e).kind {
+            ExprKind::Local(l) => match v.args {
+                Some(args) => match args.iter().find(|a| a.0 == l) {
+                    Some((_, Arg::Value(root, path))) => {
+                        let ty = self.path_ty(*root, path);
+                        Some((*root, path.clone(), ty))
+                    }
+                    _ => None,
+                },
+                None => self.unchanged(l, var, lets).then(|| (l, Vec::new(), self.local_tys[l.0 as usize])),
+            },
+            ExprKind::Field { base, index } => {
+                let (root, mut path, ty) = self.value_path(v, base, var, lets)?;
+                let (adt, _) = self.l.tys.adt_of(ty)?;
+                if !matches!(self.l.hir.adt(adt).kind, hir::AdtKind::Value) || self.l.field(ty, index).is_none() {
+                    return None;
+                }
+                path.push(index);
+                Some((root, path, self.l.field_ty(ty, index)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The type of the field `path` leads to from the variable `root`.
+    fn path_ty(&mut self, root: hir::LocalId, path: &[usize]) -> Ty {
+        path.iter().fold(self.local_tys[root.0 as usize], |ty, &index| self.l.field_ty(ty, index))
+    }
+
+    /// Where the field `path` leads to from the variable `root` is.
+    fn path_place(&mut self, root: hir::LocalId, path: &[usize]) -> Place {
+        let mut place = self.var_place(root).expect("checked: a variable with storage");
+        let mut ty = self.local_tys[root.0 as usize];
+        for &index in path {
+            let (off, mty) = self.l.field(ty, index).expect("checked: a field with storage");
+            place = place.field(off, mty);
+            ty = self.l.field_ty(ty, index);
+        }
+        place
+    }
+
+    /// Whether `ty` is a list of elements without references.
+    fn plain_list(&mut self, ty: Ty) -> bool {
+        self.l.list_elem(ty).is_some_and(|elem| !self.l.managed(elem) && self.l.mty(elem).is_some())
+    }
+
+    /// For the call `call` read in `v`, to a function or to a method of a
+    /// value whose body is one expression: that body, and what each
+    /// parameter is. Every argument is the loop's variable plus a steady
+    /// value, or a value the loop does not change, so the call does
+    /// nothing but compute its result.
+    fn helper(
+        &mut self,
+        v: View,
+        call: ExprId,
+        var: hir::LocalId,
+        lets: &[hir::LocalId],
+        depth: usize,
+    ) -> Option<(&'a hir::Body, Vec<(hir::LocalId, Arg)>)> {
+        let hir = self.l.hir;
+        let ExprKind::Call { func, receiver, ref args, ref defaults, .. } = v.body.expr(call).kind else { return None };
+        let f = hir.func(func);
+        let method = match f.kind {
+            FuncKind::Free => false,
+            FuncKind::Method { adt, mutates: false } if matches!(hir.adt(adt).kind, hir::AdtKind::Value) => true,
+            _ => return None,
+        };
+        let body = f.body.as_ref()?;
+        if !defaults.is_empty()
+            || !f.generics.is_empty()
+            || intrinsic(f)
+            || args.len() != f.params.len()
+            || f.params.iter().any(|p| p.inout || p.lazy || p.variadic)
+            || method != receiver.is_some()
+            || body.params.len() != f.params.len() + usize::from(method)
+        {
+            return None;
+        }
+        let mut given = Vec::new();
+        let written = receiver.map(|r| (0, r)).into_iter().chain(args.iter().map(|a| (a.0 + usize::from(method), a.1)));
+        for (at, a) in written {
+            let ty = if v.args.is_some() { v.body.expr(a).ty } else { self.ty(a) };
+            let arg = if ty == Ty::INT {
+                Arg::Int(self.lin(v, a, var, lets, depth)?)
+            } else {
+                let (root, path, _) = self.value_path(v, a, var, lets)?;
+                Arg::Value(root, path)
+            };
+            given.push((*body.params.get(at)?, arg));
+        }
+        Some((body, given))
+    }
+
+    /// For `call` to a helper whose body is `list[index]`, read, with
+    /// `list` one the loop does not change and such an index: the access.
+    fn helper_access(&mut self, call: ExprId, var: hir::LocalId, lets: &[hir::LocalId]) -> Option<Access> {
+        let here = View { body: self.body, args: None };
+        let (body, args) = self.helper(here, call, var, lets, 0)?;
+        let inner = View { body, args: Some(&args) };
+        let get = single(body)?;
+        let (r, "get") = self.list_member(body, get)? else { return None };
+        let ExprKind::Call { args: ref index, .. } = body.expr(get).kind else { return None };
+        let index = index.iter().find(|a| a.0 == 0).map(|a| a.1)?;
+        let shift = self.shift(inner, index, var, lets, 1)?;
+        let (list, path, ty) = self.value_path(inner, r, var, lets)?;
+        self.plain_list(ty).then_some(Access {
+            call,
+            list,
+            receiver: call,
+            shift,
+            write: false,
+            path: Some(path),
+            row: None,
+        })
+    }
+
+    /// The steady expression `e` of the loop's function (see
+    /// [`Self::steady`]) as a [`Steady`].
+    fn tree(&self, e: ExprId) -> Steady {
+        match self.body.expr(e).kind {
+            ExprKind::Lit(hir::Lit::Int(x)) => Steady::Lit(x as i64),
+            ExprKind::Local(l) => Steady::Var(l, Vec::new()),
+            ExprKind::Binary(op, a, b) => Steady::Bin(op, Box::new(self.tree(a)), Box::new(self.tree(b))),
+            _ => unreachable!("checked: a steady expression"),
         }
     }
 
@@ -334,9 +738,11 @@ impl FnLower<'_, '_> {
             ExprKind::Local(l) => {
                 let def = self.body.local(l);
                 let i = l.0 as usize;
+                // A `var` too, when the loop does not assign it: `lets`
+                // holds what the body declares and what it assigns.
                 l != var
                     && !lets.contains(&l)
-                    && !(def.mutable || def.boxed || def.inout || def.is_self)
+                    && !(def.boxed || def.inout || def.is_self)
                     && !self.cells[i]
                     && self.locals[i].is_some()
             }
@@ -356,9 +762,9 @@ impl FnLower<'_, '_> {
         let site = self.l.program.add_data(Vec::new());
         let mut ok = self.int(1, MTy::I8);
         // Each list's block and count, each shift's value: computed once.
-        let mut lists: Vec<(hir::LocalId, Operand, Operand)> = Vec::new();
+        let mut lists: Vec<(Source, Operand, Operand)> = Vec::new();
         let mut shifts: Vec<(Shift, Option<Operand>)> = Vec::new();
-        let mut tested: Vec<(hir::LocalId, usize)> = Vec::new();
+        let mut tested: Vec<(usize, usize)> = Vec::new();
         let mut proven = Vec::new();
         // Rows first: each `rows[e]` is found once, before the loop. Its
         // index is tested without failing; only when every one is in
@@ -376,7 +782,8 @@ impl FnLower<'_, '_> {
                 if sources.iter().any(|s| s.0 == a.list && self.alike(s.1, e)) {
                     continue;
                 }
-                let index = self.exact(e, &mut ok).0;
+                let index = self.tree(e);
+                let index = self.exact(&index, &mut ok).0;
                 let outer = self.expr(a.receiver);
                 let outer = self.op(outer, MTy::Ptr);
                 let n = self.list_len(outer);
@@ -427,21 +834,32 @@ impl FnLower<'_, '_> {
             staged = Some((result, join));
         }
         for (i, r) in rows.iter().enumerate() {
-            lists.push((hir::LocalId(u32::MAX - i as u32), r.2, r.3));
+            lists.push((Source::Row(i), r.2, r.3));
         }
         for a in plan {
-            let source = match a.row {
-                Some((e, _)) => {
-                    let at = rows.iter().position(|r| r.0 == a.list && self.alike(r.1, e)).expect("found above");
-                    hir::LocalId(u32::MAX - at as u32)
+            let source = match (&a.row, &a.path) {
+                (Some((e, _)), _) => {
+                    Source::Row(rows.iter().position(|r| r.0 == a.list && self.alike(r.1, *e)).expect("found above"))
                 }
-                None => a.list,
+                (None, Some(path)) => Source::Path(a.list, path.clone()),
+                (None, None) => Source::List(a.list),
             };
             let at_list = match lists.iter().position(|l| l.0 == source) {
                 Some(i) => i,
                 None => {
-                    let (block, count) = match (self.in_place_block(a.list), self.list_counts.get(&a.list).cloned()) {
+                    let known = match a.path {
+                        Some(_) => (None, None),
+                        None => (self.in_place_block(a.list), self.list_counts.get(&a.list).cloned()),
+                    };
+                    let (block, count) = match known {
                         (Some(block), Some(count)) => (block, count),
+                        _ if a.path.is_some() => {
+                            // Read where it is: the loop does not change it.
+                            let at = self.path_place(a.list, a.path.as_deref().unwrap_or(&[]));
+                            let block = self.compute(MTy::Ptr, Rvalue::Use(Operand::Copy(at)));
+                            let n = self.list_len(block);
+                            (block, self.compute(MTy::I64, Rvalue::Use(n)))
+                        }
                         _ => {
                             let v = self.expr(a.receiver);
                             let p = self.op(v, MTy::Ptr);
@@ -450,30 +868,25 @@ impl FnLower<'_, '_> {
                             (block, self.compute(MTy::I64, Rvalue::Use(n)))
                         }
                     };
-                    lists.push((a.list, block, count));
+                    lists.push((source, block, count));
                     lists.len() - 1
                 }
             };
             let at_shift = match shifts.iter().position(|s| s.0 == a.shift) {
                 Some(i) => i,
                 None => {
-                    let base = match a.shift {
+                    let base = match &a.shift {
                         Shift::None => None,
                         Shift::Plus(e) => Some(self.exact(e, &mut ok).0),
-                        Shift::Minus(e) => {
-                            let v = self.exact(e, &mut ok).0;
-                            let zero = self.int(0, MTy::I64);
-                            Some(self.compute(MTy::I64, Rvalue::Bin(BinOp::SubWrap, int, zero, v, site)))
-                        }
                     };
-                    shifts.push((a.shift, base));
+                    shifts.push((a.shift.clone(), base));
                     shifts.len() - 1
                 }
             };
             let (_, block, count) = lists[at_list];
             let base = shifts[at_shift].1;
-            if !tested.contains(&(source, at_shift)) {
-                tested.push((source, at_shift));
+            if !tested.contains(&(at_list, at_shift)) {
+                tested.push((at_list, at_shift));
                 // `base + lo >= 0` and `base + hi <= count`, written so
                 // that nothing can overflow: `base` is below 2^52 either
                 // way and the count is a list's.
@@ -493,9 +906,13 @@ impl FnLower<'_, '_> {
                     ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, holds, site));
                 }
             }
-            let elem = self.l.list_elem(self.local_tys[a.list.0 as usize]).expect("checked: a list");
+            let list = match &a.path {
+                Some(path) => self.path_ty(a.list, path),
+                None => self.local_tys[a.list.0 as usize],
+            };
+            let elem = self.l.list_elem(list).expect("checked: a list");
             let elem = if a.row.is_some() { self.l.list_elem(elem).expect("checked: a list of lists") } else { elem };
-            proven.push(Proven { call: a.call, block, elem, base, var });
+            proven.push(Proven { call: a.call, block, elem, base, var, helper: a.receiver == a.call });
         }
         if let Some((result, join)) = staged {
             self.assign(result, Rvalue::Use(ok));
@@ -510,13 +927,13 @@ impl FnLower<'_, '_> {
     /// everything it was computed from are below 2^52 either way. Below
     /// that every `f64` here is exact, so the test is exact too, and the
     /// `Int` computed with wrapping operators did not wrap.
-    fn exact(&mut self, e: ExprId, ok: &mut Operand) -> (Operand, Operand) {
+    fn exact(&mut self, e: &Steady, ok: &mut Operand) -> (Operand, Operand) {
         let int = Num::Int { bits: 64, signed: true };
         let float = Num::Float { bits: 64 };
         let byte = Num::Int { bits: 8, signed: false };
         let site = self.l.program.add_data(Vec::new());
-        let (v, f) = match self.body.expr(e).kind {
-            ExprKind::Binary(op, a, b) => {
+        let (v, f) = match e {
+            Steady::Bin(op, a, b) => {
                 let (x, fx) = self.exact(a, ok);
                 let (y, fy) = self.exact(b, ok);
                 let (wrapping, plain) = match op {
@@ -529,10 +946,10 @@ impl FnLower<'_, '_> {
                     self.compute(MTy::F64, Rvalue::Bin(plain, float, fx, fy, site)),
                 )
             }
-            _ => {
-                let v = self.expr(e);
-                let v = self.op(v, MTy::I64);
-                let v = self.compute(MTy::I64, Rvalue::Use(v));
+            Steady::Lit(x) => (self.int(*x, MTy::I64), Operand::Const(Const::F64(*x as f64))),
+            Steady::Var(root, path) => {
+                let at = self.path_place(*root, path);
+                let v = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(at)));
                 (v, self.compute(MTy::F64, Rvalue::Cast { from: int, to: float, value: v, site }))
             }
         };
@@ -551,9 +968,9 @@ impl FnLower<'_, '_> {
     /// proven in range before the loop: no check, and no overflow either.
     pub(super) fn proven_access(&mut self, e: ExprId) -> Option<Val> {
         let p = self.proven.iter().find(|p| p.call == e)?;
-        let (block, elem, base, var) = (p.block, p.elem, p.base, p.var);
+        let (block, elem, base, var, helper) = (p.block, p.elem, p.base, p.var, p.helper);
         let ExprKind::Call { ref args, .. } = self.body.expr(e).kind else { return None };
-        let value = args.iter().find(|a| a.0 == 1).map(|a| a.1);
+        let value = args.iter().find(|a| a.0 == 1 && !helper).map(|a| a.1);
         // The value first, as `set` takes its arguments.
         let value = value.map(|v| self.expr(v));
         let int = Num::Int { bits: 64, signed: true };
@@ -582,4 +999,21 @@ impl FnLower<'_, '_> {
 /// A prelude member whose body the compiler provides.
 fn intrinsic(f: &hir::FuncDef) -> bool {
     f.body.as_ref().is_some_and(|b| b.root.is_some_and(|root| super::is_intrinsic(b, root)))
+}
+
+/// The one expression the body of a function gives back, if it is one.
+fn single(body: &hir::Body) -> Option<ExprId> {
+    let mut e = body.root?;
+    loop {
+        match &body.expr(e).kind {
+            ExprKind::Block { stmts, tail: Some(t) } if stmts.is_empty() => e = *t,
+            ExprKind::Block { stmts, tail: None } => match &stmts[..] {
+                [hir::Stmt::Expr(x)] => e = *x,
+                _ => return None,
+            },
+            ExprKind::Block { .. } => return None,
+            ExprKind::Return(Some(v)) => e = *v,
+            _ => return Some(e),
+        }
+    }
 }

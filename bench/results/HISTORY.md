@@ -191,3 +191,22 @@ What changed in the compiler:
 Means against Dovy over the 24 programs: C 1.18x, Rust 1.23x, Go 1.78x, C# 2.24x, Java 2.72x, JavaScript 3.49x, PHP 11.4x, Python 27.7x. Over the 21 kernels: C 1.21x, Rust 1.27x. Over the three whole programs: C 1.00x, Rust 1.02x, Go 1.50x. New programs: `knucleotide` C 1.03x, Rust 1.15x, C# 1.64x, Go 2.43x; `montecarlo` C 1.00x, Rust 1.00x, Go 0.98x; `fft` C 0.83x, Rust 0.86x, C# 0.94x, Go 1.04x: Dovy's butterfly keeps index and overflow checks the range analysis does not prove (`a = start + k`, `b = a + half`, `k * step`).
 
 Gates: general 0.80x, apps 0.99x, numeric 0.99x (fft 0.95x, montecarlo 1.00x), SIMD 1.01x, autovec 1.10x (the checked `Int` sum, 1.20x, as before). The two SIMD dot products missed in the full run (1.33x and 1.06x) and met when run alone twice (0.69x and 1.01x, 0.82x and 1.06x); no change of this run touches their code, and the machine's spread on them reaches 80%. The regression check against yesterday's run flags `dot` (+16%) for the same reason: alone it gave 1.04x and 1.28x of C.
+
+## 2026-12-13, a C sort written out instead of `qsort`
+
+`2026-12-13-languages-linux-x64.json` (and `.md`): the run of 12 December afternoon with `sort` measured again in all nine languages; the other programs keep their figures.
+
+An independent review of the benchmarks found that three programs carried C's mean: `sort` (the C reference called `qsort`, which calls a function through a pointer for every comparison), `channels` (threads with a mutex and a condition variable against fibers) and `regex` (POSIX expressions, a backtracking matcher). The C `sort` reference now sorts with stable merge sorts written for each record type, what a C programmer who cared for the time would write, and prints the same results. C went from 4.16x of Dovy's time to 2.60x. Dovy stays ahead because its standard sort is a radix sort when the key is an `Int`; that is a library's choice, not the compiler's. `channels` and `regex` keep their references, which are what C's own libraries offer, and `bench/README.md` now says what each of the three measures.
+
+Means against Dovy: C 1.16x (was 1.18x), Rust 1.23x; over the kernels C 1.19x; over the three whole programs C 1.00x. The report now gives a second mean, without `sort`, `channels` and `regex` (marked `library` in the manifest, with what each compares): C 0.99x, Rust 1.14x, Go 1.58x, C# 1.99x, Java 2.43x.
+
+Also since the last entry, in the compiler (no published figure changes: every published program starts no fiber or polls nowhere hot):
+
+- A counted loop polls for preemption once every 1,024 turns in a program that starts fibers (11, 27.4). A saxpy loop beside one `async` ran at 2.2 times its time alone and was not vectorized; it now runs at the same time.
+- A `while` loop that counts (`while j < n { ...; j += 1 }`) has its indices proven in range like a `for` loop over a range (27.4). A matrix product written with `while` took 119 ms against 37 ms with `for`; both take 40 ms.
+
+## 2026-12-13, the kernel written the other ways (suite `forms`)
+
+The same review measured the matrix product written as `while` loops, with an index helper and behind a value type at 2.5 to 5.4 times the plain loop, and a loop beside one `async` at 2.2 times. All four are fixed in the compiler (27.4: counted `while` loops, indices through helpers and value fields, preemption checks once every 1,024 turns), and each form is now a gate of its own in `bench/forms`, against the C reference of `matmul`, so that it cannot come back unseen. `dovy bench-gate --filter matmul`, size 800, on the shared cloud machine: plain 1.00x, `while` 0.98x, helper 0.95x, `Matrix` value 0.96x, with a fiber started 1.04x; suite mean 0.98x against a target of 1.10x.
+
+Also: a `for` in a function generic over `Iterable`, made for a list, is the list's own loop (summing a million `Int` 200 times: 306 ms to 94 ms, the time of the function written for `List<Int>`).
