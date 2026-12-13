@@ -1,0 +1,289 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `for (i, v) in xs.lanes(like).indexed()` over the list itself, when the
+// loop writes only the lanes it is at (chapter 27.5), as
+// crates/dovy_hir/src/check/lanes.rs and uses.rs check it.
+//
+// The loop sees the list as it was when it started, so the first
+// `xs.storePartial(i, ...)` would copy the whole list away from the
+// iterator's reference. When every change the body makes to `xs` is a
+// store at its own `i`, the lanes still to come are the same in the list
+// as in that first view, so the loop reads the list itself instead:
+// `var at = 0; while at < xs.count { let (i, v) = (at, loadPartial(xs, at));
+// at += N; ... }`, which takes no reference and copies nothing.
+
+import types.{Type, TypeKind, BOOL, INT, UNIT}
+import hir.{FuncKind, MEMBER_STATIC}
+
+extend BodyCk {
+    // The loop over the list itself for the `for` loop whose source is
+    // `source`, whose element `v` of type `elem` the body `b` takes apart,
+    // when it gives the same results; -1 otherwise.
+    internal fun liveLanes(source: Int, v: Int, elem: Type, b: Int, start: Int, end: Int): Int {
+        let sx = body.exprs[source]
+        if sx.kind != E_CALL or sx.b < 0 or program.funcs[sx.a].name != "Lanes.indexed" {
+            return -1
+        }
+        let lanes = body.exprs[sx.b]
+        if lanes.kind != E_CALL or lanes.b < 0 or program.funcs[lanes.a].name != "List.lanes" {
+            return -1
+        }
+        let list = body.exprs[lanes.b]
+        if list.kind != E_LOCAL {
+            return -1
+        }
+        let x = list.a
+        if body.locals[x].isSelf {
+            return -1
+        }
+        for a in lanes.items {
+            if not self.plain(a) {
+                return -1
+            }
+        }
+        // `let i = <var>.0` starts the body.
+        let bx = body.exprs[b]
+        if bx.kind != E_BLOCK {
+            return -1
+        }
+        var index = -1
+        for st in bx.stmts {
+            if st.kind == S_LET and st.b >= 0 {
+                let init = body.exprs[st.b]
+                if init.kind == E_FIELD and init.b == 0 and body.exprs[init.a].kind == E_LOCAL and body.exprs[init.a].a == v {
+                    index = st.a
+                    break
+                }
+            }
+        }
+        if index < 0 {
+            return -1
+        }
+        // Reading the list is fine; changing it only by a store at `i`.
+        if not self.onlyLanes(b, x, index) {
+            return -1
+        }
+        let tuple = types.adtOf(elem)
+        if tuple < 0 {
+            return -1
+        }
+        let parts = types.argsOf(elem)
+        if parts.count < 2 {
+            return -1
+        }
+        let vty = parts[1]
+        let simd = types.adtOf(vty)
+        if simd < 0 or simd != preludeAdt("Simd") {
+            return -1
+        }
+        let targs = types.argsOf(vty)
+        let load = ck.cx.member(simd, "loadPartial") ?? return -1
+        if load.kind != MEMBER_STATIC or targs.count < 2 {
+            return -1
+        }
+        let n = targs[1]
+        if n.kind != TypeKind.Size and n.kind != TypeKind.Param {
+            return -1
+        }
+        let lt = body.locals[x].ty
+        let at = addLocal("<at>", INT, true, false)
+        let xRef = localExpr(x, start, end)
+        let count = memberOf(xRef, "count", start, start, end)
+        let atRef = localExpr(at, start, end)
+        let cond = alloc(E_BINARY, BOOL, start, end)
+        cond.c = B_LT
+        cond.a = atRef
+        cond.b = count
+        let condId = body.exprs.count - 1
+        let xRef2 = localExpr(x, start, end)
+        let atRef2 = localExpr(at, start, end)
+        let read = alloc(E_CALL, vty, start, end)
+        read.a = load.id
+        read.b = -1
+        read.items = [xRef2, atRef2]
+        read.places = [0, 1]
+        read.tys = targs
+        let readId = body.exprs.count - 1
+        let atRef3 = localExpr(at, start, end)
+        let value = alloc(E_NEW, elem, start, end)
+        value.a = tuple
+        value.items = [atRef3, readId]
+        let valueId = body.exprs.count - 1
+        let target = localExpr(at, start, end)
+        var step = -1
+        if n.kind == TypeKind.Size {
+            step = intLit(n.id, INT, start, end)
+        } else {
+            alloc(E_SIZE_PARAM, INT, start, end).a = n.id
+            step = body.exprs.count - 1
+        }
+        let blk = alloc(E_BLOCK, UNIT, start, end)
+        blk.stmts = [Stmt(S_LET, v, valueId, -1), Stmt(S_COMPOUND, target, step, B_ADD), exprStmt(b)]
+        let blkId = body.exprs.count - 1
+        let looped = alloc(E_WHILE, UNIT, start, end)
+        looped.a = condId
+        looped.b = blkId
+        let loopedId = body.exprs.count - 1
+        let zero = intLit(0, INT, start, end)
+        let outer = alloc(E_BLOCK, UNIT, start, end)
+        outer.stmts = [Stmt(S_LET, at, zero, -1)]
+        outer.a = loopedId
+        return body.exprs.count - 1
+    }
+
+    // An argument that can be dropped unevaluated: a name, a literal, or
+    // a static call on them such as `Simd.splat(0.0)`.
+    internal fun plain(e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LOCAL or k == E_LIT or k == E_SIZE_PARAM {
+            return true
+        }
+        if k == E_UNARY or k == E_LIFT or k == E_UPCAST {
+            return self.plain(x.a)
+        }
+        if k == E_CALL and x.b < 0 {
+            let def = program.funcs[x.a]
+            if def.kind != FuncKind.Static or def.owner != preludeAdt("Simd") {
+                return false
+            }
+            for a in x.items {
+                if not self.plain(a) {
+                    return false
+                }
+            }
+            return true
+        }
+        return false
+    }
+
+    // Whether `e` uses the list variable `x` only by reading it and by
+    // storing at `index` (uses.rs `only`, reads allowed): each call with
+    // `x` as its receiver is a store at `index` or a method that does not
+    // change it, `x` is never assigned or given to an `inout` parameter.
+    // Anything not known counts as another use.
+    internal fun onlyLanes(e: Int, x: Int, index: Int): Bool {
+        let ex = body.exprs[e]
+        let k = ex.kind
+        if k == E_LOCAL or k == E_LIT or k == E_SIZE_PARAM or k == E_BREAK or k == E_CONTINUE {
+            return true
+        }
+        if k == E_FIELD or k == E_UNARY or k == E_LIFT or k == E_NON_NULL or k == E_UPCAST or k == E_DOWNCAST or k == E_TRY or k == E_CAST or k == E_IS_NULL {
+            return self.onlyLanes(ex.a, x, index)
+        }
+        if k == E_CALL {
+            let def = program.funcs[ex.a]
+            let r = ex.b
+            let own = r >= 0 and body.exprs[r].kind == E_LOCAL and body.exprs[r].a == x
+            if own {
+                var atI = false
+                var i = 0
+                while i < ex.items.count {
+                    let a = body.exprs[ex.items[i]]
+                    if ex.places[i] == 0 and a.kind == E_LOCAL and a.a == index {
+                        atI = true
+                    }
+                    i += 1
+                }
+                let store = (def.name == "List.store" or def.name == "List.storePartial") and atI
+                let reader = def.kind == FuncKind.Method or def.kind == FuncKind.Extension or def.kind == FuncKind.Getter
+                if not store and not reader {
+                    return false
+                }
+            } else if r >= 0 {
+                // A `mut fun` on an element of `x`, `x[i].add(v)`, changes
+                // what `x` holds.
+                if (def.kind == FuncKind.MutMethod or def.kind == FuncKind.Member) and self.elementOf(r, x) {
+                    return false
+                }
+                if not self.onlyLanes(r, x, index) {
+                    return false
+                }
+            }
+            // `&x` given to an `inout` parameter changes it.
+            var i = 0
+            while i < ex.items.count {
+                let p = ex.places[i]
+                let a = ex.items[i]
+                let byRef = p < def.params.count and def.params[p].isInout
+                if byRef and body.exprs[a].kind == E_LOCAL and body.exprs[a].a == x {
+                    return false
+                }
+                if not self.onlyLanes(a, x, index) {
+                    return false
+                }
+                i += 1
+            }
+            return true
+        }
+        if k == E_BUILTIN or k == E_LIST_LIT or k == E_NEW or k == E_VARIANT {
+            return self.allLanes(ex.items, x, index)
+        }
+        if k == E_BINARY or k == E_LOGIC or k == E_ELVIS or k == E_WHILE {
+            return self.onlyLanes(ex.a, x, index) and self.onlyLanes(ex.b, x, index)
+        }
+        if k == E_IF {
+            return self.onlyLanes(ex.a, x, index) and self.onlyLanes(ex.b, x, index) and (ex.c < 0 or self.onlyLanes(ex.c, x, index))
+        }
+        if k == E_FOR_RANGE {
+            return ex.c != x and self.onlyLanes(ex.a, x, index) and self.onlyLanes(ex.b, x, index) and self.onlyLanes(ex.d, x, index)
+        }
+        if k == E_FOR_EACH {
+            return ex.c != x and self.onlyLanes(ex.a, x, index) and self.onlyLanes(ex.b, x, index)
+        }
+        if k == E_RETURN {
+            return ex.a < 0 or self.onlyLanes(ex.a, x, index)
+        }
+        if k == E_INTERP {
+            for a in ex.items {
+                if a >= 0 and not self.onlyLanes(a, x, index) {
+                    return false
+                }
+            }
+            return true
+        }
+        if k == E_BLOCK {
+            for st in ex.stmts {
+                if st.kind == S_LET {
+                    if st.a == x or (st.b >= 0 and not self.onlyLanes(st.b, x, index)) {
+                        return false
+                    }
+                } else if st.kind == S_EXPR {
+                    if not self.onlyLanes(st.a, x, index) {
+                        return false
+                    }
+                } else if st.kind == S_USE {
+                    return false
+                } else {
+                    let t = body.exprs[st.a]
+                    if (t.kind == E_LOCAL and t.a == x) or not self.onlyLanes(st.a, x, index) or not self.onlyLanes(st.b, x, index) {
+                        return false
+                    }
+                }
+            }
+            return ex.a < 0 or self.onlyLanes(ex.a, x, index)
+        }
+        return false
+    }
+
+    internal fun allLanes(ids: List<Int>, x: Int, index: Int): Bool {
+        for a in ids {
+            if not self.onlyLanes(a, x, index) {
+                return false
+            }
+        }
+        return true
+    }
+
+    // Whether `e` is reached from the variable `x` through calls on it:
+    // `x[i]`, `x[i][j]`.
+    internal fun elementOf(e: Int, x: Int): Bool {
+        let ex = body.exprs[e]
+        if ex.kind != E_CALL or ex.b < 0 {
+            return false
+        }
+        let r = body.exprs[ex.b]
+        return (r.kind == E_LOCAL and r.a == x) or self.elementOf(ex.b, x)
+    }
+}
