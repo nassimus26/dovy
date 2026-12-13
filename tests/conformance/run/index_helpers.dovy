@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // Indices computed by a helper or read through a value's fields are
 // proven in range before the loop like those written in place (27.4):
 // the results and the failures are those of the loop as written.

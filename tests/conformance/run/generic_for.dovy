@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
 // `for` in a function generic over `Iterable`, made for a list, is the
 // loop over the list (27.4): same elements, same order, and the list as
 // it was when the loop started.

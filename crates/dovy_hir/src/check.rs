@@ -2544,6 +2544,21 @@ impl<'a> BodyCk<'a> {
             self.not_yet(base.text_range(), &format!("`{}` on an element of a computed collection", op.text()));
             return None;
         }
+        // A map's `m[key]` is `null` for an absent key: there is nothing
+        // to add to. The base is a plain name or field, checked again below.
+        let probe = self.cx.diags.len();
+        let held = self.expr(&base, Expect::Infer);
+        let held = self.ty(held);
+        self.cx.diags.truncate(probe);
+        if self.cx.hir.adt_of(held).is_some_and(|(a, _)| Some(a) == self.cx.hir.map) {
+            let text = op.text();
+            self.error_help(
+                node.text_range(),
+                format!("`{text}` on a map's entry: `map[key]` is `null` when the map has no such key"),
+                "say what an absent key counts as: `map[key] = (map[key] ?? 0) + 1`, which finds the entry once",
+            );
+            return None;
+        }
         let start = self.cx.diags.len();
         let mark = self.given_locals.len();
         let mut stmts = self.index_temps(lhs, quiet(rhs));
