@@ -84,6 +84,9 @@ pub class Checker(pub cx: Collected) {
     internal var held: List<BodyError> = []
     // The entry points of remote tasks made so far, which number the next.
     internal var remoteTasks = 0
+    // The stages of distributed collections, as `distributedStage` made
+    // them.
+    pub var distributedStages: List<DistributedStage> = []
     // Where the errors of the body being checked start in `errors`.
     internal var bodyStart = 0
     internal var nesting: Int = 0
@@ -747,6 +750,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var placedScope = -1
     // Whether the captures of the remote task being made were refused.
     internal var taskFailed = false
+    // The entry point `taskEntry` declared last.
+    internal var lastEntry = -1
+    // The distributed `map`, `filter` and `flatMap` calls of the body, by
+    // their expression, which a following one may fuse with.
+    internal var fusable: Map<Int, Fusable> = [:]
     // The `...rest` bindings of the arm being checked (see Binds.rests).
     internal var armRests: List<Int> = []
     // The element indices down to the target of a destructuring assignment.
@@ -5245,13 +5253,22 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if (name == "map" or name == "filter" or name == "flatMap" or name == "groupBy" or name == "reduce" or name == "sortBy" or name == "keyBy") and self.isClusterAdt(rt, "Distributed") and rtHas {
-            return notPorted("a stage of a distributed collection")
+            let m = ck.cx.member(rtAdt, name)
+            if m != null and m.kind == MEMBER_METHOD {
+                return self.distributedStage(recv, m.id, name, nameAt, args, start, end, expect)
+            }
         }
         if (name == "join" or name == "leftJoin" or name == "fullJoin") and self.isClusterAdt(rt, "KeyedDistributed") and rtHas {
-            return notPorted("a join of distributed collections")
+            let m = ck.cx.member(rtAdt, name)
+            if m != null and m.kind == MEMBER_METHOD {
+                return self.distributedTerminal(recv, m.id, name, args, start, end, expect)
+            }
         }
         if (name == "collect" or name == "count") and self.isClusterAdt(rt, "Distributed") and rtHas {
-            return notPorted("the end of a distributed collection")
+            let m = ck.cx.member(rtAdt, name)
+            if m != null and m.kind == MEMBER_METHOD {
+                return self.distributedTerminal(recv, m.id, name, args, start, end, expect)
+            }
         }
         let target = self.remoteTarget(rt)
         if target != null and not rtHas and extensionsFor(rt, name).count == 0 {

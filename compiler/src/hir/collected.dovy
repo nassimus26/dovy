@@ -828,6 +828,16 @@ pub class Collected(c: Collector) {
         return b.ty.kind == TypeKind.Int
     }
 
+    // Whether `file` imports a declaration by the name `name`.
+    pub fun importsByName(file: Int, name: String): Bool {
+        for i in c.pkgs.imports {
+            if i.file == file and i.kind == IMPORT_NAME and i.bind == name {
+                return true
+            }
+        }
+        return false
+    }
+
     // The package named `pkgName`, or -1 when the program has none.
     pub fun pkgNamed(pkgName: String): Int {
         var p = 0
