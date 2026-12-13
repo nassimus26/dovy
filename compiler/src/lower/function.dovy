@@ -287,6 +287,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var proven: List<Proven> = []
     pub var provenValue: Val = Val.None
     pub var skipLast: Int = -1
+    // The ranges of the elements of the local lists of integers, once
+    // asked for.
+    pub var rangesMade: Bool = false
+    pub var elemRanges: List<Rg?> = []
     pub var counters: Map<Int, Bool> = [:]
     pub var quiet: Bool = false
     // The trait type the result is boxed as, in a version made for a

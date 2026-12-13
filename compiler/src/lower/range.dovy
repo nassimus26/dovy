@@ -1,0 +1,588 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The range of the `Int` elements of a local list (chapter 27.4;
+// crates/dovy_mir/src/lower/range.rs).
+//
+// `xs.add(x % 100000)` in a loop gives a list whose elements are all in
+// 0 to 99999. A loop over it that multiplies each by a small number
+// cannot overflow, and saying so lets the optimizer drop the check, and
+// with it whatever the check alone kept alive. The range is stated on
+// the reads of the elements (`Function.elemRanges`).
+//
+// A list qualifies when the function sees everything that is ever put in
+// it: a local that starts as a list literal, that only `add`, `set` and
+// a literal assigned whole change, and that is otherwise only read by
+// methods that cannot change it and by `for`. A value's range comes from
+// intervals over the function's own `Int` locals: one interval a local,
+// covering every value it is ever given, whatever the path. Checked
+// arithmetic keeps this simple: a sum that would leave `Int` fails, so
+// its interval is cut at the ends of `Int` and never wraps.
+
+import check.{Body}
+import check.{E_LIT, E_LOCAL, E_LAMBDA, E_CALL, E_CALL_VALUE, E_CALL_C, E_UNARY, E_BINARY, E_BLOCK, E_IF, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT}
+import check.{S_LET, S_ASSIGN, S_COMPOUND, L_INT, U_NEG, B_ADD, B_SUB, B_MUL, B_DIV, B_REM}
+import hir.{FuncKind}
+import hir.Program as Hir
+import types.{INT}
+import mir.{LocalRange, MTy, Place}
+
+const TOP: Int = 9223372036854775807
+const BOTTOM: Int = -9223372036854775807 - 1
+
+// An interval of `Int`, both ends included.
+internal value Rg(pub lo: Int, pub hi: Int)
+
+const ALL: Rg = Rg(BOTTOM, TOP)
+
+// Sums, differences and products cut at the ends of `Int`.
+fun addCut(a: Int, b: Int): Int {
+    if b > 0 and a > TOP - b {
+        return TOP
+    }
+    if b < 0 and a < BOTTOM - b {
+        return BOTTOM
+    }
+    return a + b
+}
+
+fun negCut(a: Int): Int = if a == BOTTOM then TOP else -a
+
+fun subCut(a: Int, b: Int): Int {
+    if b == BOTTOM {
+        return if a >= 0 then TOP else a + TOP + 1
+    }
+    return addCut(a, -b)
+}
+
+fun mulCut(a: Int, b: Int): Int {
+    if a == 0 or b == 0 {
+        return 0
+    }
+    if a == -1 {
+        return negCut(b)
+    }
+    if b == -1 {
+        return negCut(a)
+    }
+    if (a > 0) == (b > 0) {
+        if (a > 0 and a > TOP / b) or (a < 0 and a < TOP / b) {
+            return TOP
+        }
+    } else if (a > 0 and a > BOTTOM / b) or (a < 0 and a < BOTTOM / b) {
+        return BOTTOM
+    }
+    return a * b
+}
+
+fun least(a: Int, b: Int): Int = if a < b then a else b
+fun most(a: Int, b: Int): Int = if a > b then a else b
+
+fun joinRg(a: Rg?, b: Rg?): Rg? {
+    if a != null and b != null {
+        return Rg(least(a.lo, b.lo), most(a.hi, b.hi))
+    }
+    return if a != null then a else b
+}
+
+// The interval of `a op b` when it does not fail.
+fun binaryRg(op: Int, a: Rg, b: Rg): Rg {
+    if op == B_ADD {
+        return Rg(addCut(a.lo, b.lo), addCut(a.hi, b.hi))
+    }
+    if op == B_SUB {
+        return Rg(subCut(a.lo, b.hi), subCut(a.hi, b.lo))
+    }
+    if op == B_MUL {
+        let p = mulCut(a.lo, b.lo)
+        let q = mulCut(a.lo, b.hi)
+        let r = mulCut(a.hi, b.lo)
+        let s = mulCut(a.hi, b.hi)
+        return Rg(least(least(p, q), least(r, s)), most(most(p, q), most(r, s)))
+    }
+    if op == B_DIV {
+        // Rounded toward zero by a divisor that is not zero: no further
+        // from zero than the dividend, and, by a positive divisor, in
+        // order.
+        if b.lo > 0 {
+            return Rg(least(a.lo / b.lo, a.lo / b.hi), most(a.hi / b.lo, a.hi / b.hi))
+        }
+        if a.lo == BOTTOM {
+            return ALL
+        }
+        let m = most(most(a.lo, -a.lo), most(a.hi, -a.hi))
+        return Rg(-m, m)
+    }
+    if op == B_REM {
+        // The remainder has the dividend's sign and is nearer to zero
+        // than both the dividend and the divisor.
+        var m = TOP
+        if b.lo != BOTTOM {
+            m = most(most(most(b.lo, -b.lo), most(b.hi, -b.hi)) - 1, 0)
+        }
+        let lo = if a.lo >= 0 then 0 else most(a.lo, -m)
+        let hi = if a.hi <= 0 then 0 else least(a.hi, m)
+        return Rg(lo, hi)
+    }
+    return ALL
+}
+
+// What a call of a method of the prelude's `List` on a local list is:
+// the list, the method's name, whether it is a `mut fun`, and its
+// arguments in order.
+class ListMethod(pub xs: Int, pub name: String, pub mutates: Bool, pub args: List<Int>)
+
+// What a round found for each local: whether a statement gives it a
+// value, and the interval of those values, null while one is not known.
+class Found(pub count: Int) {
+    pub var given: List<Bool> = []
+    pub var range: List<Rg?> = []
+}
+
+fun newFound(count: Int): Found {
+    let f = Found(count)
+    var i = 0
+    while i < count {
+        f.given.add(false)
+        f.range.add(null)
+        i += 1
+    }
+    return f
+}
+
+fun give(f: Found, x: Int, r: Rg?) {
+    if f.given[x] {
+        f.range[x] = joinRg(f.range[x], r)
+    } else {
+        f.given[x] = true
+        f.range[x] = r
+    }
+}
+
+class Analysis(pub hir: Hir, pub list: Int, pub body: Body) {
+    // The `Int` locals whose every value the function's statements give.
+    pub var ints: List<Bool> = []
+    // The lists whose every element the function's statements give.
+    pub var lists: List<Bool> = []
+    pub var intRange: List<Rg?> = []
+    pub var elemRange: List<Rg?> = []
+
+    internal fun listMethod(e: Int): ListMethod? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or body.exprs[x.b].kind != E_LOCAL {
+            return null
+        }
+        let def = hir.funcs[x.a]
+        if (def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod) or def.owner != list {
+            return null
+        }
+        let mutates = def.kind == FuncKind.MutMethod
+        if not x.more.isEmpty and mutates {
+            return null
+        }
+        var args: List<Int> = []
+        var at = 0
+        while args.count < x.items.count and at < 64 {
+            var i = 0
+            while i < x.items.count {
+                if x.places[i] == at {
+                    args.add(x.items[i])
+                }
+                i += 1
+            }
+            at += 1
+        }
+        return ListMethod(body.exprs[x.b].a, lastName(def.name), mutates, args)
+    }
+
+    internal fun localOf(e: Int): Int = if body.exprs[e].kind == E_LOCAL then body.exprs[e].a else -1
+
+    fun isInt(e: Int): Bool = body.exprs[e].ty == INT
+
+    internal fun eval(e: Int): Rg? {
+        let x = body.exprs[e]
+        if not (x.ty == INT) {
+            return ALL
+        }
+        if x.kind == E_LIT and x.lit.kind == L_INT {
+            return if x.lit.text != "" then ALL else Rg(x.lit.int, x.lit.int)
+        }
+        if x.kind == E_LOCAL and ints[x.a] {
+            return intRange[x.a]
+        }
+        if x.kind == E_UNARY and x.b == U_NEG and isInt(x.a) {
+            let r = eval(x.a) ?? return null
+            return Rg(negCut(r.hi), negCut(r.lo))
+        }
+        if x.kind == E_BINARY and isInt(x.a) and isInt(x.b) {
+            let p = eval(x.a) ?? return null
+            let q = eval(x.b) ?? return null
+            return binaryRg(x.c, p, q)
+        }
+        if x.kind == E_IF and x.c >= 0 {
+            return joinRg(eval(x.b), eval(x.c))
+        }
+        if x.kind == E_BLOCK and x.a >= 0 {
+            return eval(x.a)
+        }
+        if x.kind == E_CALL {
+            let m = listMethod(e)
+            if m != null and m.name == "get" and lists[m.xs] {
+                return elemRange[m.xs]
+            }
+        }
+        return ALL
+    }
+
+    // What a list literal gives a list: the interval of its values, or
+    // null when one is not known yet, or when it has none.
+    fun literal(e: Int): Rg? {
+        var all: Rg? = null
+        for item in body.exprs[e].items {
+            let r = eval(item) ?? return null
+            all = joinRg(all, r)
+        }
+        return all
+    }
+
+    // One round: every local's and list's interval from the values the
+    // statements give it, read with the intervals of the round before.
+    internal fun round(newInts: Found, newElems: Found) {
+        var e = 0
+        while e < body.exprs.count {
+            let x = body.exprs[e]
+            if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    var target = -1
+                    var elems = false
+                    var value: Rg? = null
+                    if s.kind == S_LET and s.b >= 0 {
+                        target = s.a
+                        elems = body.exprs[s.b].kind == E_LIST_LIT
+                        value = if elems then literal(s.b) else eval(s.b)
+                    } else if s.kind == S_ASSIGN {
+                        target = localOf(s.a)
+                        elems = body.exprs[s.b].kind == E_LIST_LIT
+                        value = if elems then literal(s.b) else eval(s.b)
+                    } else if s.kind == S_COMPOUND {
+                        let now = localOf(s.a)
+                        if now >= 0 and ints[now] {
+                            target = now
+                            let a = intRange[now]
+                            let b = eval(s.b)
+                            if a != null and b != null {
+                                value = binaryRg(s.c, a, b)
+                            }
+                        }
+                    }
+                    if target < 0 {
+                        continue
+                    }
+                    if elems {
+                        if lists[target] {
+                            give(newElems, target, value)
+                        }
+                    } else if ints[target] {
+                        give(newInts, target, value)
+                    }
+                }
+            } else if x.kind == E_FOR_RANGE and ints[x.c] {
+                let s = eval(x.a)
+                let end = eval(x.b)
+                var r: Rg? = null
+                if s != null and end != null {
+                    let hi = if x.flag then end.hi else (if end.hi == BOTTOM then BOTTOM else end.hi - 1)
+                    r = Rg(s.lo, most(hi, s.lo))
+                }
+                give(newInts, x.c, r)
+            } else if x.kind == E_FOR_EACH and ints[x.c] {
+                let xs = localOf(x.a)
+                var r: Rg? = ALL
+                if xs >= 0 and lists[xs] {
+                    r = elemRange[xs]
+                }
+                give(newInts, x.c, r)
+            } else if x.kind == E_CALL {
+                let m = listMethod(e)
+                if m != null and m.mutates and lists[m.xs] {
+                    var value: Rg? = ALL
+                    if m.name == "add" and m.args.count == 1 {
+                        value = eval(m.args[0])
+                    } else if m.name == "set" and m.args.count == 2 {
+                        value = eval(m.args[1])
+                    }
+                    give(newElems, m.xs, value)
+                }
+            }
+            e += 1
+        }
+    }
+}
+
+// Upward: the interval `old` grown to hold `r`; an end still moving
+// after a few rounds (`widen`) goes to the end of `Int`, or to zero for
+// a lower end that is not negative.
+fun grown(o: Rg, r: Rg, widen: Bool): Rg {
+    var lo = o.lo
+    if r.lo < o.lo {
+        lo = if not widen then r.lo else (if r.lo >= 0 then 0 else BOTTOM)
+    }
+    var hi = o.hi
+    if r.hi > o.hi {
+        hi = if widen then TOP else r.hi
+    }
+    return Rg(lo, hi)
+}
+
+fun grow(old: inout List<Rg?>, new: Found, widen: Bool): Bool {
+    var changed = false
+    var i = 0
+    while i < new.count {
+        let r = new.range[i]
+        if new.given[i] and r != null {
+            let o = old[i]
+            let now = if o == null then r else grown(o, r, widen)
+            if o == null or o.lo != now.lo or o.hi != now.hi {
+                old[i] = now
+                changed = true
+            }
+        }
+        i += 1
+    }
+    return changed
+}
+
+// The range of the elements of each local `List<Int>` of `body` that has
+// one narrower than `Int`, by local; null for the others.
+fun elemRangesOf(hir: Hir, list: Int, listOfInt: List<Bool>, body: Body): List<Rg?> {
+    let count = body.locals.count
+    var none: List<Rg?> = []
+    var i = 0
+    while i < count {
+        none.add(null)
+        i += 1
+    }
+    // Locals a `let`, a `for` or a `var` statement makes: a parameter, a
+    // pattern's name and a lambda's own locals get values from elsewhere.
+    var plain: List<Bool> = []
+    i = 0
+    while i < count {
+        plain.add(false)
+        i += 1
+    }
+    for x in body.exprs {
+        if x.kind == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_LET {
+                    plain[s.a] = true
+                }
+            }
+        } else if x.kind == E_FOR_RANGE or x.kind == E_FOR_EACH {
+            plain[x.c] = true
+        }
+    }
+    for x in body.exprs {
+        if x.kind == E_LAMBDA {
+            i = x.b
+            while i < x.c {
+                plain[i] = false
+                i += 1
+            }
+        }
+    }
+    let a = Analysis(hir, list, body)
+    var anyList = false
+    i = 0
+    while i < count {
+        let def = body.locals[i]
+        let ok = plain[i] and not def.boxed and not def.isInout and not def.isSelf and not body.params.contains(i)
+        a.ints.add(ok and def.ty == INT)
+        a.lists.add(ok and not (def.ty == INT) and listOfInt[i])
+        anyList = anyList or a.lists[i]
+        a.intRange.add(null)
+        a.elemRange.add(null)
+        i += 1
+    }
+    if not anyList {
+        return none
+    }
+    // Every place a local is named must be one that is understood: the
+    // others may change it or keep a way to.
+    var understood: List<Bool> = []
+    var handed: List<Bool> = []
+    i = 0
+    while i < body.exprs.count {
+        understood.add(false)
+        handed.add(false)
+        i += 1
+    }
+    var e = 0
+    while e < body.exprs.count {
+        let x = body.exprs[e]
+        if x.kind == E_CALL and x.b >= 0 {
+            // A list: read by a method that cannot change it, or changed
+            // by `add` and `set`, whose values are followed.
+            let m = a.listMethod(e)
+            if m != null and (not m.mutates or m.name == "add" or m.name == "set") {
+                understood[x.b] = true
+            }
+        } else if x.kind == E_FOR_EACH {
+            understood[x.a] = true
+        } else if x.kind == E_BLOCK {
+            for s in x.stmts {
+                if s.kind == S_ASSIGN {
+                    // A list given a literal whole; an `Int` given anything.
+                    let t = a.localOf(s.a)
+                    if t >= 0 and (a.ints[t] or body.exprs[s.b].kind == E_LIST_LIT) {
+                        understood[s.a] = true
+                    }
+                } else if s.kind == S_COMPOUND {
+                    let t = a.localOf(s.a)
+                    if t >= 0 and a.ints[t] and (s.c == B_ADD or s.c == B_SUB or s.c == B_MUL or s.c == B_DIV or s.c == B_REM) {
+                        understood[s.a] = true
+                    }
+                } else if s.kind == S_LET and a.lists[s.a] and not (s.b >= 0 and body.exprs[s.b].kind == E_LIST_LIT) {
+                    // A list must start as a literal.
+                    a.lists[s.a] = false
+                }
+            }
+        }
+        e += 1
+    }
+    // An `Int` is read wherever it is named, except where its storage is
+    // handed over: an argument of a call that may take it `inout`, or the
+    // target of an assignment that is not understood.
+    for x in body.exprs {
+        if x.kind == E_CALL {
+            let def = hir.funcs[x.a]
+            i = 0
+            while i < x.items.count {
+                let at = x.places[i]
+                if at < 0 or at >= def.params.count or def.params[at].isInout {
+                    handed[x.items[i]] = true
+                }
+                i += 1
+            }
+            if x.b >= 0 and def.kind != FuncKind.Method and def.kind != FuncKind.Extension and def.kind != FuncKind.Getter {
+                handed[x.b] = true
+            }
+        } else if x.kind == E_CALL_VALUE or x.kind == E_CALL_C {
+            for arg in x.items {
+                handed[arg] = true
+            }
+        } else if x.kind == E_BLOCK {
+            for s in x.stmts {
+                if (s.kind == S_ASSIGN or s.kind == S_COMPOUND) and not understood[s.a] {
+                    handed[s.a] = true
+                }
+            }
+        }
+    }
+    e = 0
+    while e < body.exprs.count {
+        let x = body.exprs[e]
+        if x.kind == E_LOCAL {
+            if handed[e] {
+                a.ints[x.a] = false
+            }
+            if not understood[e] {
+                a.lists[x.a] = false
+            }
+        }
+        e += 1
+    }
+    anyList = false
+    for isList in a.lists {
+        anyList = anyList or isList
+    }
+    if not anyList {
+        return none
+    }
+    // Upward until nothing changes. Then downward, each round reading
+    // the last: every round from intervals that hold gives intervals
+    // that hold.
+    var round = 0
+    while round < 40 {
+        let ints = newFound(count)
+        let elems = newFound(count)
+        a.round(ints, elems)
+        let widen = round >= 4
+        var intsNow = a.intRange
+        var elemsNow = a.elemRange
+        let first = grow(&intsNow, ints, widen)
+        let second = grow(&elemsNow, elems, widen)
+        a.intRange = intsNow
+        a.elemRange = elemsNow
+        if not first and not second {
+            break
+        }
+        if round == 39 {
+            return none
+        }
+        round += 1
+    }
+    round = 0
+    while round < 3 {
+        let ints = newFound(count)
+        let elems = newFound(count)
+        a.round(ints, elems)
+        // A local or list no statement gives a value keeps none.
+        a.intRange = ints.range
+        a.elemRange = elems.range
+        round += 1
+    }
+    i = 0
+    while i < count {
+        let r = a.elemRange[i]
+        if r != null and (not a.lists[i] or (r.lo == BOTTOM and r.hi == TOP)) {
+            a.elemRange[i] = null
+        }
+        i += 1
+    }
+    return a.elemRange
+}
+
+extend FnLower {
+    // Say of `place`, an element of the list `list` evaluates to, that
+    // what is read through it lies in the range of the list's elements,
+    // when the list is a local with one.
+    internal fun stateElemRange(list: Int, place: Place) {
+        let x = body.exprs[list]
+        if x.kind != E_LOCAL {
+            return
+        }
+        if not rangesMade {
+            rangesMade = true
+            var listOfInt: List<Bool> = []
+            for def in body.locals {
+                let elem = l.listElem(def.ty)
+                listOfInt.add(elem != null and elem == INT)
+            }
+            elemRanges = elemRangesOf(l.hir, l.list, listOfInt, body)
+        }
+        if x.a >= elemRanges.count {
+            return
+        }
+        let r = elemRanges[x.a] ?? return
+        if not place.deref or place.ty != MTy.I64 {
+            return
+        }
+        // Kept in the order of the locals, one a local.
+        var out: List<LocalRange> = []
+        var put = false
+        for known in func.elemRanges {
+            if known.local == place.local {
+                continue
+            }
+            if known.local > place.local and not put {
+                out.add(LocalRange(place.local, r.lo, r.hi))
+                put = true
+            }
+            out.add(known)
+        }
+        if not put {
+            out.add(LocalRange(place.local, r.lo, r.hi))
+        }
+        func.elemRanges = out
+    }
+}
