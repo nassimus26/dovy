@@ -2089,7 +2089,9 @@ fn trap_message(kind: TrapKind) -> &'static [u8] {
         TrapKind::Overflow => b"integer overflow",
         TrapKind::DivideByZero => b"division by zero",
         TrapKind::ShiftOutOfRange => b"shift amount out of range",
-        TrapKind::LossyConversion => b"the number does not fit in the type it is converted to",
+        TrapKind::LossyConversion => {
+            b"the number does not fit in the type it is converted to: it is outside its range or has a fraction"
+        }
         TrapKind::NegativeExponent => b"negative exponent in an integer power",
         TrapKind::Requirement => b"requirement failed",
         TrapKind::Assertion => b"assertion failed",
