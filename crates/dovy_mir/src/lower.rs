@@ -175,6 +175,11 @@ pub fn lower(
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     if !raw {
         crate::opt::components(&mut l.program);
+        if crate::opt::chunks_polls() {
+            for f in &mut l.program.functions {
+                crate::opt::chunk_polls(f);
+            }
+        }
     }
     if verify {
         // Each pass is checked on its own output: lowering, then the
