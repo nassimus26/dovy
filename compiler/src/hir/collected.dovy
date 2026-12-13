@@ -183,6 +183,7 @@ pub class Collected(c: Collector) {
                 at += 1
             }
             if decl < 0 {
+                generatedLazy(g)
                 continue
             }
             let name = boundName(g, decl) ?? continue
@@ -202,7 +203,7 @@ pub class Collected(c: Collector) {
                 }
                 f += 1
             }
-            if not matched and g.kinds[decl] == Kind.FUN_DECL {
+            if not matched and g.kinds[decl] == Kind.FUN_DECL and not boundSource(g, decl, name) {
                 wrapSource(g, decl, name)
             }
         }
@@ -271,6 +272,71 @@ pub class Collected(c: Collector) {
             if last == name {
                 return p
             }
+        }
+        return -1
+    }
+
+    // A generated function bound under its own name in a package, such as
+    // a registry's list (`__dovy_registry_name`) or an entry of it.
+    fun boundSource(g: Tree, decl: Int, name: String): Bool {
+        if not name.startsWith("__dovy_") {
+            return false
+        }
+        var p = 0
+        while p < c.pkgs.declared.count {
+            let item = c.pkgs.declared[p].items[name]
+            if item != null and item.kind == FUNC and item.id < sources.count and sources[item.id].kind == SOURCE_NONE {
+                let file = fileOfPkg(p)
+                if file >= 0 {
+                    sources[item.id] = FuncSource(SOURCE_GENERATED, file, g, decl)
+                    return true
+                }
+            }
+            p += 1
+        }
+        return false
+    }
+
+    // A generated `lazy let`, such as a registry or the state of a wrap
+    // block.
+    fun generatedLazy(g: Tree) {
+        for decl in g.nodes(0) {
+            if g.kinds[decl] != Kind.LET_DECL {
+                continue
+            }
+            let pattern = g.child(decl, Kind.BIND_PAT)
+            let at = if pattern >= 0 then g.child(pattern, Kind.NAME) else -1
+            if at < 0 {
+                continue
+            }
+            let name = g.textOf(at)
+            let funcs = c.program.funcs
+            var p = 0
+            while p < c.pkgs.declared.count {
+                let item = c.pkgs.declared[p].items[name]
+                if item != null and item.kind == CONST {
+                    let getter = item.id
+                    if getter >= 1 and getter < funcs.count and funcs[getter].name == name and funcs[getter - 1].name == "$name.init" and sources[getter].kind == SOURCE_NONE and sources[getter - 1].kind == SOURCE_NONE {
+                        let file = fileOfPkg(p)
+                        if file >= 0 {
+                            sources[getter - 1] = FuncSource(SOURCE_LAZY, file, g, decl)
+                            sources[getter] = FuncSource(SOURCE_LAZY_GETTER, file, g, at)
+                        }
+                    }
+                }
+                p += 1
+            }
+        }
+    }
+
+    // The first file of the package numbered `pkg`, or -1.
+    fun fileOfPkg(pkg: Int): Int {
+        var f = 0
+        while f < c.files.count {
+            if c.pkgs.pkgOf(f) == pkg {
+                return f
+            }
+            f += 1
         }
         return -1
     }
