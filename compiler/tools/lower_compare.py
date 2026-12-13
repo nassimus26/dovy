@@ -35,6 +35,7 @@ def dec(w):
 class Prog:
     def __init__(self, text):
         self.data, self.layouts, self.funcs, self.syms, self.infos = [], [], [], [], []
+        self.vtables = []
         cur = None
         for line in text.splitlines():
             w = line.split(' ')
@@ -42,6 +43,9 @@ class Prog:
                 self.data.append(w[1])
             elif w[0] == 'layout':
                 self.layouts.append('/'.join(w[1:5]))
+            elif w[0] == 'vtable':
+                # The type's number and the trait type's key depend on what was made before.
+                self.vtables.append((w[2], [int(x) for x in w[4:]]))
             elif w[0] == 'typeinfo':
                 self.infos.append(w[1])
             elif w[0] == 'fn':
@@ -83,6 +87,10 @@ class Prog:
         m = re.fullmatch(r'func\.(\d+)', w)
         if m:
             return 'func<' + self.sym(int(m.group(1))) + '>'
+        m = re.fullmatch(r'vtable\.(\d+)', w)
+        if m and int(m.group(1)) < len(self.vtables):
+            off, fs = self.vtables[int(m.group(1))]
+            return 'vtable<' + off + ';' + ';'.join(self.sym(f) for f in fs) + '>'
         return w
 
     def sym(self, i):
@@ -94,14 +102,24 @@ class Prog:
     def norm(self, lines):
         out = []
         cells = {}
+        self.ids = []
         for line in lines:
             w = line.split(' ')
             # The cell of a `lazy let` is numbered by the getters made before.
             w = ['global<%d>' % cells.setdefault(x, len(cells)) if re.fullmatch(r'global\.\d+', x) else x for x in w]
+            if w[0] == 'vcall':
+                w[2] = '_'
             if w[0] == 's':
                 k = w[5]
                 if k == 'assign' and w[7] in ('bin', 'un', 'cast'):
                     w[-1] = self.site(w[-1])
+                # The number of a type in a test of what a trait object holds
+                # depends on what was made before: checked to be one number
+                # for one number through the program.
+                m = re.fullmatch(r'int\.(\d+)\.ptr', w[-2]) if k == 'assign' and w[7:10] == ['bin', 'Eq', 'u64'] and w[-1] == 'site<x>' and re.fullmatch(r'=d\d+\.0\.ptr', w[10]) else None
+                if m:
+                    self.ids.append(m.group(1))
+                    w[-2] = 'typeid'
                 if k == 'call' and w[7] == 'func':
                     w[8] = '<' + self.sym(int(w[8])) + '>'
             elif w[0] == 'term' and w[1] in ('fail', 'trap'):
@@ -123,6 +141,7 @@ def compare(path, verbose=False):
         mine[symbol(f[0])] = f
     res = dict(total=len(a.funcs), same=0, whole=want == got, err=err, why=collections.Counter(), diff=[])
     theirs = {symbol(f[0]) for f in a.funcs}
+    ids, back = {}, {}
     for f in b.funcs:
         if '$$env$$' in symbol(f[0]) and symbol(f[0]) not in theirs:
             res['diff'].append((dec(f[0].split(' ')[1]) + ' (no such glue in Rust)', 1, '', f[1] if len(f) > 1 else ''))
@@ -137,7 +156,14 @@ def compare(path, verbose=False):
             res['why'][(name.split(': ', 1)[-1] if os.environ.get('FULL') else re.sub(r'`[^`]*`', '`…`', name.split(': ', 1)[-1]))[:60]] += 1
             continue
         na, nb = a.norm(f), b.norm(g)
+        clash = None
         if na == nb:
+            for x, y in zip(a.ids, b.ids):
+                if ids.setdefault(x, y) != y or back.setdefault(y, x) != x:
+                    clash = (x, y)
+        if clash:
+            res['diff'].append((dec(w[1]), 0, 'type ' + clash[0], 'type ' + clash[1]))
+        elif na == nb:
             res['same'] += 1
         else:
             i = next((i for i, (x, y) in enumerate(zip(na, nb)) if x != y), min(len(na), len(nb)))

@@ -1,0 +1,274 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Trait objects (chapter 5.2): the method table of a type for a trait
+// type, the versions of methods a table holds for values kept in a box,
+// boxing a value, and the body of a trait's member made for a trait
+// object (`vtable`, `box_val`, `forward_to_table` of
+// crates/dovy_mir/src/lower.rs).
+
+import check.{Expr, E_CALL, E_WHILE, E_BLOCK, S_LET, S_EXPR}
+import hir.{FuncKind, AdtKind}
+import types.{Bind, Type, TypeKind, TraitRef}
+import mir.{Callee, Const, LocalNumber, MTy, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, VTable}
+import mir.{localPlace, runtimeSymbol, OBJECT_HEADER, VTABLE_HEADER_WORDS}
+
+extend Lower {
+    // A trait with the traits it extends, their arguments put in
+    // (`supers_in` without a `Self`).
+    internal fun supersOf(tr: TraitRef): List<TraitRef> {
+        var out: List<TraitRef> = [tr]
+        var i = 0
+        while i < out.count {
+            let cur = out[i]
+            let def = hir.traits[cur.id]
+            var binds: List<Bind> = []
+            var k = 0
+            while k < def.generics.count and k < cur.args.count {
+                binds.add(Bind(def.generics[k], cur.args[k]))
+                k += 1
+            }
+            for s in def.supers {
+                var seen = false
+                for o in out {
+                    seen = seen or o.id == s.id
+                }
+                if seen {
+                    continue
+                }
+                var args: List<Type> = []
+                for a in s.args {
+                    args.add(tys.subst(a, binds))
+                }
+                out.add(TraitRef(s.id, args))
+            }
+            i += 1
+        }
+        return out
+    }
+
+    // The number that names a type in tests of what a trait object holds.
+    internal fun typeId(ty: Type): Int {
+        let key = tkey(ty)
+        let known = typeIds[key]
+        if known != null {
+            return known
+        }
+        let id = typeIds.count + 1
+        typeIds[key] = id
+        return id
+    }
+
+    // The version of `f` a method table holds: `recv` when the receiver
+    // is read from a box, `ret` when the result is boxed as that type.
+    internal fun boxedId(f: Int, targs: List<Type>, recv: Bool, ret: Type?): Int {
+        var key = fkey(f, targs) + (if recv then "|r" else "|-")
+        if ret != null {
+            key = key + "|" + tkey(ret)
+        }
+        let known = boxedFuncs[key]
+        if known != null {
+            return known
+        }
+        let w = Work(WORK_HIR, f, targs)
+        w.recv = recv
+        w.ret = ret
+        let id = newFunc(w)
+        boxedFuncs[key] = id
+        return id
+    }
+
+    // The slot of member `index` of the trait `tr` in the table of the
+    // trait type `dyn`, or -1 when the trait type does not reach `tr`.
+    internal fun dynSlot(dyn: Type, tr: Int, index: Int): Int {
+        let of = tys.dynOf(dyn) ?? return -1
+        var at = 0
+        for t in supersOf(of) {
+            if t.id == tr {
+                return at + index
+            }
+            at += hir.traits[t.id].members.count
+        }
+        return -1
+    }
+
+    // The method table of `concrete` for the trait type `dyn`, or null
+    // with `gap` set when a member cannot be found yet.
+    internal fun vtable(concrete: Type, dyn: Type): Int? {
+        let key = tkey(concrete) + ">" + tkey(dyn)
+        let known = vtables[key]
+        if known != null {
+            return known
+        }
+        let tr = tys.dynOf(dyn) ?? return null
+        let id0 = typeId(concrete)
+        let cm = mty(concrete)
+        // A scalar is boxed, and its methods take it by value: the table
+        // has versions that read it from the box.
+        let scalar = not byRefTy(concrete) and cm != null and not isAgg(cm)
+        var funcs: List<Int> = []
+        for t in supersOf(tr) {
+            for m in hir.traits[t.id].members {
+                var targs: List<Type> = []
+                for a in t.args {
+                    targs.add(a)
+                }
+                targs.add(concrete)
+                // The return the trait declares, against the
+                // implementation's.
+                let mdef = hir.funcs[m.func]
+                var sub: List<Bind> = []
+                var i = 0
+                while i < mdef.generics.count and i < targs.count {
+                    sub.add(Bind(mdef.generics[i], targs[i]))
+                    i += 1
+                }
+                let declared = tys.subst(mdef.ret, sub)
+                let r = resolve(m.func, targs)
+                if r == null {
+                    gap = "a method table with a member of `${show(concrete)}` not found"
+                    return null
+                }
+                let fdef = hir.funcs[r.func]
+                var fsub: List<Bind> = []
+                i = 0
+                while i < fdef.generics.count and i < r.targs.count {
+                    fsub.add(Bind(fdef.generics[i], r.targs[i]))
+                    i += 1
+                }
+                let actual = tys.subst(fdef.ret, fsub)
+                let boxed = not (declared == actual) and declared.kind == TypeKind.Dyn and actual.kind != TypeKind.Dyn
+                if scalar or boxed {
+                    funcs.add(boxedId(r.func, r.targs, scalar, if boxed then declared else null))
+                } else {
+                    funcs.add(funcId(r.func, r.targs))
+                }
+            }
+        }
+        let v = VTable("$id0", if byRefTy(concrete) then 0 else OBJECT_HEADER, dyn.id)
+        v.funcs = funcs
+        program.vtables.add(v)
+        let id = program.vtables.count - 1
+        vtables[key] = id
+        return id
+    }
+}
+
+extend FnLower {
+    // Box a value as the trait type `t`: a class instance is its own box,
+    // any other value is copied into a new block.
+    internal fun boxVal(v0: Val, concrete: Type, t: Type): Val {
+        if concrete == t {
+            return v0
+        }
+        let m = l.mty(concrete)
+        let v = take(v0, concrete)
+        var data = intOp(OBJECT_HEADER, MTy.Ptr)
+        if m != null and m == MTy.Ptr and l.byRefTy(concrete) {
+            // A class instance or a list is its own box.
+            data = op(v, MTy.Ptr)
+        } else if m != null {
+            let a = l.program.alignOf(m)
+            let ptr = temp(MTy.Ptr)
+            push(Stmt.Call(ptr, Callee.Runtime(runtimeSymbol(RuntimeFn.Alloc)), [intOp(OBJECT_HEADER + l.program.sizeOf(m), MTy.Ptr), intOp(if a > 8 then a else 8, MTy.Ptr)]))
+            let obj = Place(true, ptr.local, 0, MTy.I64)
+            self.header(obj, concrete)
+            let payload = obj.field(OBJECT_HEADER, m)
+            store(payload, v)
+            data = Operand.Addr(payload)
+        }
+        let p = l.program.ptrBytes
+        // An instance of an open class may be of a subclass: its own
+        // class's table for the trait is in its method table.
+        let adt = l.adtOf(concrete)
+        if adt >= 0 and l.hir.adts[adt].kind == AdtKind.Class and (l.hir.adts[adt].open or l.hir.adts[adt].parent != null) {
+            return unported("a class of a line as a trait object")
+        }
+        let table = l.vtable(concrete, t)
+        if table == null {
+            return unported(if l.gap != "" then l.gap else "a method table")
+        }
+        let fat = temp(MTy.Agg(l.dynLayout()))
+        assign(fat.field(0, MTy.Ptr), Rvalue.Use(data))
+        assign(fat.field(p, MTy.Ptr), Rvalue.Use(Operand.Const(Const.VTable(table))))
+        return own(Val.Mem(fat), t)
+    }
+
+    // The body that calls slot `slot` of the receiver's table with the
+    // same arguments, and returns what it returns.
+    internal fun forwardToTable(slot: Int, key: Int) {
+        let p = l.program.ptrBytes
+        if func.params.count == 0 {
+            term(Terminator.Unreachable)
+            return
+        }
+        let recv = func.params[0]
+        let layout = l.dynLayout()
+        let rm = func.locals[recv]
+        let fat = if rm == MTy.Ptr then Place(true, recv, 0, MTy.Agg(layout)) else localPlace(recv, rm)
+        let table = temp(MTy.Ptr)
+        assign(table, Rvalue.Use(Operand.Copy(fat.field(p, MTy.Ptr))))
+        func.vcalls.add(LocalNumber(table.local, key))
+        let callee = Place(true, table.local, p * (VTABLE_HEADER_WORDS + slot), MTy.Ptr)
+        var args: List<Operand> = [Operand.Copy(fat.field(0, MTy.Ptr))]
+        var i = 1
+        while i < func.params.count {
+            let q = func.params[i]
+            let m = func.locals[q]
+            args.add(if isAgg(m) then Operand.Addr(localPlace(q, m)) else Operand.Copy(localPlace(q, m)))
+            i += 1
+        }
+        var dest: Place? = null
+        let r = func.retLocal
+        if r != null {
+            dest = localPlace(r, func.locals[r])
+        }
+        push(Stmt.Call(dest, Callee.Indirect(callee), args))
+        term(Terminator.Return)
+    }
+
+    // `for x in source` written for a type parameter with an
+    // `iterator()`, where the function is made for a `List`: the loop's
+    // variable, the list and the body, or nothing. The checker wrote
+    // `var it = source.iterator()` and `while true { let x = it.next()
+    // ?? break; body }` (28.2); the list's own cursor gives the elements
+    // of the list as it was when the loop started, in order, which is
+    // what `for x in list` does.
+    internal fun listIteration(x: Expr): List<Int> {
+        if x.stmts.count != 1 or x.a < 0 or x.stmts[0].kind != S_LET or x.stmts[0].b < 0 {
+            return []
+        }
+        if body.locals[x.stmts[0].a].name != "<iterator>" {
+            return []
+        }
+        let iter = body.exprs[x.stmts[0].b]
+        if iter.kind != E_CALL or iter.b < 0 {
+            return []
+        }
+        let def = l.hir.funcs[iter.a]
+        if def.kind != FuncKind.Member or l.listElem(ty(iter.b)) == null or l.list < 0 {
+            return []
+        }
+        var own = -1
+        for imp in l.hir.adts[l.list].impls {
+            if imp.traitRef.id == def.owner and own < 0 and def.index < imp.funcs.count {
+                own = imp.funcs[def.index]
+            }
+        }
+        if own < 0 or l.hir.funcs[own].name != "List.iterator" {
+            return []
+        }
+        let looped = body.exprs[x.a]
+        if looped.kind != E_WHILE {
+            return []
+        }
+        let step = body.exprs[looped.b]
+        if step.kind != E_BLOCK or step.a >= 0 or step.stmts.count != 2 {
+            return []
+        }
+        if step.stmts[0].kind != S_LET or step.stmts[0].b < 0 or step.stmts[1].kind != S_EXPR {
+            return []
+        }
+        return [step.stmts[0].a, iter.b, step.stmts[1].a]
+    }
+}

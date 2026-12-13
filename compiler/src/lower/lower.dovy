@@ -70,6 +70,10 @@ internal class Work(pub kind: Int, pub func: Int, pub targs: List<Type>) {
     // For what this compiler cannot make yet: what it is.
     pub var why: String = ""
     pub var quiet: Bool = false
+    // The version a method table holds: the receiver read from a box,
+    // the result boxed as this trait type.
+    pub var recv: Bool = false
+    pub var ret: Type? = null
     // The type a glue function is for.
     pub var ty: Type = UNIT
     // The lambda, among the expressions of `func`.
@@ -104,6 +108,11 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var funcs: Map<String, Int> = [:]
     internal var quietFuncs: Map<String, Int> = [:]
     internal var makingQuiet: Bool = false
+    internal var makingRecv: Bool = false
+    internal var makingRet: Type? = null
+    internal var boxedFuncs: Map<String, Int> = [:]
+    internal var vtables: Map<String, Int> = [:]
+    internal var typeIds: Map<String, Int> = [:]
     internal var queue: List<Work> = []
     internal var nextWork: Int = 0
     internal var dynLayoutId: Int = -1

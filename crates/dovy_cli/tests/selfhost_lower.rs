@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The functions lowered identically in the programs compared, at least.
-const FLOOR: usize = 837;
+const FLOOR: usize = 992;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -99,6 +99,8 @@ struct Program {
     layouts: Vec<String>,
     infos: Vec<String>,
     symbols: Vec<String>,
+    /// Each method table: where the value is in its box, and its functions.
+    vtables: Vec<(String, Vec<String>)>,
     /// Each function: its name, its symbol and its lines.
     functions: Vec<(String, String, Vec<String>)>,
 }
@@ -113,6 +115,11 @@ impl Program {
                 "data" if current.is_none() => p.data.push(words.get(1).unwrap_or(&"").to_string()),
                 "layout" if current.is_none() => p.layouts.push(words[1..words.len().min(5)].join("/")),
                 "typeinfo" if current.is_none() => p.infos.push(words.get(1).unwrap_or(&"").to_string()),
+                // The number of the type and the key of the trait type
+                // depend on what was made before.
+                "vtable" if current.is_none() && words.len() > 3 => {
+                    p.vtables.push((words[2].to_string(), words[4..].iter().map(|w| w.to_string()).collect()));
+                }
                 "fn" => {
                     let symbol = plain_symbol(&decoded(words[2]));
                     let mut words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
@@ -204,13 +211,28 @@ impl Program {
         if let Some(n) = w.strip_prefix("func.").filter(|n| number(n)) {
             return format!("func<{}>", self.numbered(&self.symbols, n));
         }
+        if let Some(table) =
+            w.strip_prefix("vtable.").filter(|n| number(n)).and_then(|n| self.vtables.get(n.parse::<usize>().ok()?))
+        {
+            let funcs: Vec<&str> = table.1.iter().map(|f| self.numbered(&self.symbols, f)).collect();
+            return format!("vtable<{};{}>", table.0, funcs.join(";"));
+        }
         w
     }
 
     /// The lines of a function with every number that depends on the rest
     /// of the program replaced by what it stands for.
     fn plain(&self, lines: &[String]) -> Vec<String> {
+        self.plain_with_types(lines).0
+    }
+
+    /// [`Program::plain`], and the numbers of the types the function tests
+    /// a trait object for, in order. Such a number depends on what was made
+    /// before, so the lines say `typeid` and the caller checks that one
+    /// number stands for one number through the program.
+    fn plain_with_types(&self, lines: &[String]) -> (Vec<String>, Vec<String>) {
         let mut out = Vec::new();
+        let mut types = Vec::new();
         // The cell of a `lazy let` is numbered by the getters made before:
         // in a function, cells are named in the order they are met.
         let mut cells: Vec<String> = Vec::new();
@@ -227,9 +249,24 @@ impl Program {
             }
             let site = |w: &str| format!("site<{}>", self.numbered(&self.data, w));
             let last = words.len() - 1;
+            if words[0] == "vcall" && words.len() > 2 {
+                // The key of the trait type.
+                words[2] = "_".to_string();
+            }
             if words[0] == "s" && words.len() > 8 {
                 if words[5] == "assign" && ["bin", "un", "cast"].contains(&words[7].as_str()) {
                     words[last] = site(&words[last]);
+                }
+                if words[5] == "assign"
+                    && words.len() > 11
+                    && words[7..10] == ["bin", "Eq", "u64"]
+                    && words[last] == "site<x>"
+                    && words[10].strip_prefix("=d").is_some_and(|r| r.ends_with(".0.ptr"))
+                    && let Some(n) = words[last - 1].strip_prefix("int.").and_then(|r| r.strip_suffix(".ptr"))
+                    && n.bytes().all(|b| b.is_ascii_digit())
+                {
+                    types.push(n.to_string());
+                    words[last - 1] = "typeid".to_string();
                 }
                 if words[5] == "call" && words[7] == "func" {
                     words[8] = format!("<{}>", self.numbered(&self.symbols, &words[8]));
@@ -239,7 +276,7 @@ impl Program {
             }
             out.push(words.iter().map(|w| self.word(w)).collect::<Vec<_>>().join(" "));
         }
-        out
+        (out, types)
     }
 }
 
@@ -271,6 +308,7 @@ fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
         let want = Program::read(&String::from_utf8_lossy(&want.stdout));
         let got = Program::read(&String::from_utf8_lossy(&got.stdout));
         total += want.functions.len();
+        let (mut types, mut back) = (std::collections::HashMap::new(), std::collections::HashMap::new());
         for (name, symbol, _) in &got.functions {
             if symbol.contains("$$env$$") && !want.functions.iter().any(|f| f.1 == *symbol) {
                 differences.push(format!("{program}: `{name}` is not a function the Rust compiler makes: {symbol}"));
@@ -281,8 +319,15 @@ fn the_dovy_compiler_lowers_functions_as_the_rust_compiler_does() {
             if name.starts_with("!unported") {
                 continue;
             }
-            let (a, b) = (want.plain(lines), got.plain(mine));
-            if a == b {
+            let ((a, ta), (b, tb)) = (want.plain_with_types(lines), got.plain_with_types(mine));
+            let clash = a == b
+                && ta.iter().zip(&tb).any(|(x, y)| {
+                    types.entry(x.clone()).or_insert_with(|| y.clone()) != y
+                        || back.entry(y.clone()).or_insert_with(|| x.clone()) != x
+                });
+            if clash {
+                differences.push(format!("{program}: `{name}` tests for other types: {ta:?} against {tb:?}"));
+            } else if a == b {
                 same += 1;
             } else {
                 let line = a.iter().zip(&b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));

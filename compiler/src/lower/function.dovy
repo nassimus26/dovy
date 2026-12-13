@@ -13,7 +13,7 @@
 // variables at the end of their block.
 
 import check.{Body, Expr}
-import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_MATCH, E_MATCHES, E_ELVIS, E_TRY, E_SAFE_ACCESS, E_CALL_VALUE, E_SIZE_PARAM}
+import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_MATCH, E_MATCHES, E_ELVIS, E_TRY, E_SAFE_ACCESS, E_CALL_VALUE, E_SIZE_PARAM, E_TO_DYN, E_TYPE_TEST, E_DOWNCAST, E_CAST}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND}
 import check.{U_NEG, U_BIT_NOT, U_NOT}
@@ -25,7 +25,7 @@ import hir.{AdtKind, FuncKind, FuncDef}
 import hir.{SOURCE_LAZY_GETTER}
 import types.{paramType, Type, TypeKind, Bind, INT, UNIT, STR, BOOL, NULL, NEVER, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{BinOp, Block, Callee, Const, DbgTy, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Num, Operand, Place, RcKind, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TrapKind, UnOp, Var}
-import mir.{localPlace, mayRaise, numTy, runtimeSymbol, hexOf, OBJECT_HEADER, STRING_LAYOUT}
+import mir.{localPlace, mayRaise, numTy, runtimeSymbol, hexOf, OBJECT_HEADER, STRING_LAYOUT, VTABLE_HEADER_WORDS}
 
 // An expression's result.
 internal enum Val {
@@ -278,6 +278,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var wrap: Bool = false
     pub var counters: Map<Int, Bool> = [:]
     pub var quiet: Bool = false
+    // The trait type the result is boxed as, in a version made for a
+    // method table.
+    pub var retDyn: Type? = null
     pub var dropped: Int = -1
     pub var growing: Int = -1
     pub var grow: Bool = false
@@ -968,6 +971,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return logic(x)
         }
         if k == E_BLOCK {
+            let it = self.listIteration(x)
+            if it.count == 3 {
+                self.forEach(it[0], it[1], it[2])
+                return Val.None
+            }
             return block(e, x, t)
         }
         if k == E_IF {
@@ -991,6 +999,17 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if k == E_MATCHES {
             return self.matches(x.a, x.b)
         }
+        if k == E_TYPE_TEST {
+            return self.lowerTypeTest(x.a, x.target, x.flag)
+        }
+        if k == E_DOWNCAST {
+            let from = ty(x.a)
+            let v = expr(x.a)
+            return self.downcast(v, from, t)
+        }
+        if k == E_CAST {
+            return self.cast(e, x.a, x.target, x.flag)
+        }
         if k == E_ELVIS {
             return self.elvis(t, x.a, x.b)
         }
@@ -1002,13 +1021,18 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_LIST_LIT {
             if l.arrayLen(t) >= 0 {
-                return unported("an array literal")
+                return self.newInstance(l.array, t, x.items)
             }
             return self.listLit(x.items, t)
         }
         if k == E_FOR_EACH {
             self.forEach(x.c, x.a, x.b)
             return Val.None
+        }
+        if k == E_TO_DYN {
+            let concrete = ty(x.a)
+            let v = expr(x.a)
+            return self.boxVal(v, concrete, t)
         }
         if k == E_FOR_RANGE {
             self.forRange(x.c, x.a, x.b, x.flag, x.d)
@@ -1413,11 +1437,19 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         var f = func0
         var targs = targs0
+        // A trait member called on a trait type goes through the table.
+        var dynSlot = -1
         if l.hir.funcs[f].kind == FuncKind.Member {
             let g = l.hir.traits[l.hir.funcs[f].owner].generics.count
             if g < targs.count and targs[g].kind == TypeKind.Dyn {
-                return unported("a call through a trait object")
+                dynSlot = l.dynSlot(targs[g], l.hir.funcs[f].owner, l.hir.funcs[f].index)
+                if dynSlot < 0 {
+                    return unported("a member the trait type does not reach")
+                }
             }
+        }
+        if l.hir.funcs[f].kind == FuncKind.Member and dynSlot < 0 {
+            let g = l.hir.traits[l.hir.funcs[f].owner].generics.count
             if direct {
                 return unported("`super` naming a trait's default")
             }
@@ -1437,7 +1469,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return Val.None
         }
         let def = l.hir.funcs[f]
-        if receiver >= 0 and not direct {
+        if receiver >= 0 and not direct and dynSlot < 0 {
             let ra = l.adtOf(ty(receiver))
             if ra >= 0 and l.hir.adts[ra].kind == AdtKind.Class and (l.hir.adts[ra].open or l.hir.adts[ra].parent != null) {
                 return unported("a call on a class of a line")
@@ -1504,9 +1536,20 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             operands[0] = self.pathSlot(path, indices) ?? return unported("a list that takes no space")
         }
         var next = 0
+        var indirect: Place? = null
         if receiver >= 0 and not recvByRef {
             let m = l.mty(ty(receiver))
-            if m != null {
+            if dynSlot >= 0 and m != null {
+                let p = l.program.ptrBytes
+                let fat = mem(vals[0], m)
+                let table = temp(MTy.Ptr)
+                assign(table, Rvalue.Use(Operand.Copy(fat.field(p, MTy.Ptr))))
+                indirect = Place(true, table.local, p * (VTABLE_HEADER_WORDS + dynSlot), MTy.Ptr)
+                if ty(receiver).kind == TypeKind.Dyn {
+                    func.vcalls.add(LocalNumber(table.local, ty(receiver).id))
+                }
+                operands.add(Operand.Copy(fat.field(0, MTy.Ptr)))
+            } else if m != null {
                 operands.add(arg(vals[0], m))
             }
             next = 1
@@ -1573,10 +1616,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         // A member declared to return `any Trait`, implemented by a method
         // returning its own type, is boxed here.
-        let actual = l.tys.subst(def.ret, calleeSubst)
+        let actual = if indirect == null then l.tys.subst(def.ret, calleeSubst) else retTy0
         var retTy = retTy0
+        var boxedAs: Type? = null
         if not (actual == retTy) and retTy.kind == TypeKind.Dyn and actual.kind != TypeKind.Dyn {
-            return unported("a result boxed as a trait object")
+            boxedAs = retTy
+            retTy = actual
         }
         let rm = l.mty(retTy)
         var dest: Place? = null
@@ -1588,13 +1633,23 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         // A method that returns `self`, called for what it does: the
         // version that counts no reference for a result nothing reads.
-        let isQuiet = isDropped and not recvByRef and rm != null and rm == MTy.Ptr and l.returnsSelf(f)
+        let isQuiet = isDropped and indirect == null and boxedAs == null and not recvByRef and rm != null and rm == MTy.Ptr and l.returnsSelf(f)
         if isQuiet {
             push(Stmt.Call(dest, Callee.Func(l.quietId(f, targs)), operands))
             return Val.None
         }
-        push(Stmt.Call(dest, Callee.Func(l.funcId(f, targs)), operands))
-        return own(resultOf(dest), retTy)
+        let slot = indirect
+        if slot != null {
+            push(Stmt.Call(dest, Callee.Indirect(slot), operands))
+        } else {
+            push(Stmt.Call(dest, Callee.Func(l.funcId(f, targs)), operands))
+        }
+        let v = own(resultOf(dest), retTy)
+        let wanted = boxedAs
+        if wanted != null {
+            return self.boxVal(v, retTy, wanted)
+        }
+        return v
     }
 
     // Store the value returned.
@@ -1602,7 +1657,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let r = func.retLocal
         let t = func.ret
         if r != null and t != null {
-            store(localPlace(r, t), take(v, retTy))
+            let d = retDyn
+            if d != null {
+                let b = self.boxVal(v, retTy, d)
+                store(localPlace(r, t), take(b, d))
+            } else {
+                store(localPlace(r, t), take(v, retTy))
+            }
         }
     }
 
