@@ -414,7 +414,7 @@ extend Lower {
         let block = Place(true, 0, OBJECT_HEADER, MTy.I64)
         let elem = listElem(ty)
         if isTask(ty) {
-            gap = "the drop of a task"
+            dropTask(b, ty)
         } else if elem != null {
             rcElems(b, 0, elem, true)
         } else if isClass(ty) {

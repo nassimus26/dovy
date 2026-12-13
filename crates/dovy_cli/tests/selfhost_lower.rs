@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The functions lowered identically in the programs compared, at least.
-const FLOOR: usize = 992;
+const FLOOR: usize = 1049;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -121,7 +121,16 @@ impl Program {
                     p.vtables.push((words[2].to_string(), words[4..].iter().map(|w| w.to_string()).collect()));
                 }
                 "fn" => {
-                    let symbol = plain_symbol(&decoded(words[2]));
+                    let mut symbol = plain_symbol(&decoded(words[2]));
+                    // The function a task's fiber starts in is numbered
+                    // (`task$$41`): named by its task type instead.
+                    if let Some(at) = symbol.rfind("task$$")
+                        && symbol[at + 6..].bytes().all(|b| b.is_ascii_digit())
+                        && at + 6 < symbol.len()
+                    {
+                        let before = symbol[..at].trim_end_matches(|c: char| c.is_ascii_digit()).to_string();
+                        symbol = format!("{before}task$${}", decoded(words[1]));
+                    }
                     let mut words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
                     words[2] = symbol.clone();
                     p.symbols.push(symbol.clone());
