@@ -49,6 +49,10 @@ struct Parts {
     calls: Vec<ExprId>,
     /// Where it names a variable.
     named: Vec<(hir::LocalId, ExprId)>,
+    /// The variables it assigns, or passes `inout`.
+    assigned: Vec<hir::LocalId>,
+    /// Whether it has a `continue`.
+    continues: bool,
 }
 
 /// An access whose index the test before the loop has proven in range.
@@ -68,16 +72,40 @@ const MOST: usize = 12;
 impl FnLower<'_, '_> {
     /// The accesses of the body of `for var in ..` that can be proven in
     /// range before the loop; empty when the loop is not an innermost one
-    /// of plain code.
-    pub(super) fn affine_plan(&mut self, var: hir::LocalId, start: ExprId, end: ExprId, body: ExprId) -> Vec<Access> {
+    /// of plain code. `counted`: the loop is `while var < end { ..;
+    /// var += 1 }` (see [`Self::counted_while`]), whose `var` is a `var`
+    /// that only its last statement changes.
+    pub(super) fn affine_plan(
+        &mut self,
+        var: hir::LocalId,
+        start: Option<ExprId>,
+        end: ExprId,
+        body: ExprId,
+        counted: bool,
+    ) -> Vec<Access> {
         let def = self.body.local(var);
-        if def.mutable || def.boxed || self.cells[var.0 as usize] || self.locals[var.0 as usize].is_none() {
+        if (def.mutable && !counted) || def.boxed || self.cells[var.0 as usize] || self.locals[var.0 as usize].is_none()
+        {
             return Vec::new();
         }
         let mut parts = Parts::default();
         if !self.plain_body(body, &mut parts) {
             return Vec::new();
         }
+        if counted {
+            // A `continue` would skip the step, and the bound is read once.
+            let bound = match self.body.expr(end).kind {
+                ExprKind::Local(n) => Some(n),
+                _ => None,
+            };
+            if parts.continues || parts.assigned.contains(&var) || bound.is_some_and(|n| parts.assigned.contains(&n)) {
+                return Vec::new();
+            }
+        }
+        // What the body assigns changes from turn to turn, as what it
+        // declares does.
+        let assigned = std::mem::take(&mut parts.assigned);
+        parts.lets.extend(assigned);
         let mut found: Vec<Access> = Vec::new();
         let mut rows: Vec<(hir::LocalId, Option<bool>)> = Vec::new();
         for &call in &parts.calls {
@@ -127,7 +155,9 @@ impl FnLower<'_, '_> {
         let counted = match &self.body.expr(end).kind {
             ExprKind::Call { func, receiver: Some(r), .. }
                 if self.l.hir.func(*func).name.rsplit('.').next() == Some("count")
-                    && matches!(self.body.expr(start).kind, ExprKind::Lit(hir::Lit::Int(from)) if from >= 0) =>
+                    && start.is_some_and(
+                        |s| matches!(self.body.expr(s).kind, ExprKind::Lit(hir::Lit::Int(from)) if from >= 0),
+                    ) =>
             {
                 match self.body.expr(*r).kind {
                     ExprKind::Local(y) => Some(y),
@@ -269,7 +299,11 @@ impl FnLower<'_, '_> {
                 parts.named.push((*l, e));
                 true
             }
-            ExprKind::Lit(_) | ExprKind::Break | ExprKind::Continue => true,
+            ExprKind::Lit(_) | ExprKind::Break => true,
+            ExprKind::Continue => {
+                parts.continues = true;
+                true
+            }
             ExprKind::Unary(_, a) | ExprKind::Lift(a) | ExprKind::NonNull(a) => self.plain_body(*a, parts),
             ExprKind::Cast { value, .. } | ExprKind::IsNull { value, .. } => self.plain_body(*value, parts),
             ExprKind::Field { base, .. } => self.plain_body(*base, parts),
@@ -283,14 +317,25 @@ impl FnLower<'_, '_> {
                     && els.is_none_or(|x| self.plain_body(x, parts))
             }
             ExprKind::Builtin(_, args) => args.iter().all(|a| self.plain_body(*a, parts)),
-            ExprKind::Call { receiver, args, defaults, .. } => {
+            ExprKind::Call { func, receiver, args, defaults, .. } => {
                 parts.calls.push(e);
+                // A variable passed `inout` is one the call may assign.
+                let params = &self.l.hir.func(*func).params;
+                for (at, a) in args {
+                    if params.get(*at).is_some_and(|p| p.inout)
+                        && let Some(l) = self.root_local(*a)
+                    {
+                        parts.assigned.push(l);
+                    }
+                }
                 defaults.is_empty()
                     && receiver.is_none_or(|r| self.plain_body(r, parts))
                     && args.iter().all(|(_, a)| self.plain_body(*a, parts))
             }
             ExprKind::Return(v) => v.is_none_or(|v| self.plain_body(v, parts)),
             ExprKind::Block { stmts, tail } => {
+                // The step of a counted `while` is not part of its body.
+                let stmts = if self.skip_last == Some(e) { &stmts[..stmts.len() - 1] } else { &stmts[..] };
                 stmts.iter().all(|s| match s {
                     hir::Stmt::Let { local, init } => {
                         parts.lets.push(*local);
@@ -298,6 +343,9 @@ impl FnLower<'_, '_> {
                     }
                     hir::Stmt::Expr(x) => self.plain_body(*x, parts),
                     hir::Stmt::Assign { target, value } | hir::Stmt::CompoundAssign { target, value, .. } => {
+                        if let Some(l) = self.root_local(*target) {
+                            parts.assigned.push(l);
+                        }
                         self.plain_body(*target, parts) && self.plain_body(*value, parts)
                     }
                     hir::Stmt::Use { .. } => false,
@@ -305,6 +353,48 @@ impl FnLower<'_, '_> {
             }
             _ => false,
         }
+    }
+
+    /// The variable a place expression is in: `p` for `p.x.y`.
+    fn root_local(&self, e: ExprId) -> Option<hir::LocalId> {
+        match self.body.expr(e).kind {
+            ExprKind::Local(l) => Some(l),
+            ExprKind::Field { base, .. } => self.root_local(base),
+            _ => None,
+        }
+    }
+
+    /// For `while j < end { ..; j += 1 }` with accesses that
+    /// [`Self::affine_plan`] can prove in range: `j`, `end` and the plan.
+    /// `j` is an `Int` variable that only the last statement changes and
+    /// `end` a literal or a variable the body does not change, so the
+    /// loop is `for j in j..<end` on the variable itself: after it, and
+    /// at a `break`, `j` holds what the loop as written leaves in it.
+    pub(super) fn counted_while(&mut self, cond: ExprId, body: ExprId) -> Option<(hir::LocalId, ExprId, Vec<Access>)> {
+        if self.wrap {
+            return None;
+        }
+        let ExprKind::Binary(hir::BinOp::Lt, a, end) = self.body.expr(cond).kind else { return None };
+        let ExprKind::Local(j) = self.body.expr(a).kind else { return None };
+        if self.ty(a) != Ty::INT || !self.plain_local(j) {
+            return None;
+        }
+        match self.body.expr(end).kind {
+            ExprKind::Lit(hir::Lit::Int(_)) => {}
+            ExprKind::Local(n) if n != j && self.ty(end) == Ty::INT && self.plain_local(n) => {}
+            _ => return None,
+        }
+        let ExprKind::Block { ref stmts, tail: None } = self.body.expr(body).kind else { return None };
+        match stmts.last()? {
+            hir::Stmt::CompoundAssign { target, op: hir::BinOp::Add, value }
+                if matches!(self.body.expr(*target).kind, ExprKind::Local(l) if l == j)
+                    && matches!(self.body.expr(*value).kind, ExprKind::Lit(hir::Lit::Int(1))) => {}
+            _ => return None,
+        }
+        self.skip_last = Some(body);
+        let plan = self.affine_plan(j, None, end, body, true);
+        self.skip_last = None;
+        (!plan.is_empty()).then_some((j, end, plan))
     }
 
     /// How the index `e` follows the loop's variable `var`, if it does.
@@ -334,9 +424,11 @@ impl FnLower<'_, '_> {
             ExprKind::Local(l) => {
                 let def = self.body.local(l);
                 let i = l.0 as usize;
+                // A `var` too, when the loop does not assign it: `lets`
+                // holds what the body declares and what it assigns.
                 l != var
                     && !lets.contains(&l)
-                    && !(def.mutable || def.boxed || def.inout || def.is_self)
+                    && !(def.boxed || def.inout || def.is_self)
                     && !self.cells[i]
                     && self.locals[i].is_some()
             }
