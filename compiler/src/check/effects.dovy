@@ -21,7 +21,7 @@
 
 import syntax.{Kind}
 import types.{Type, TypeKind, TypeTable}
-import hir.{Program, FuncKind, AdtKind, Collected, SOURCE_FUN}
+import hir.{Program, FuncKind, AdtKind, Collected, SOURCE_FUN, ITEM_ANNOTATION}
 
 // A node is a function body, numbered as the function, or a lambda in
 // one: these sort after every function, by function then expression, as
@@ -205,17 +205,19 @@ fun sortedKeys(m: Map<Int, Why>): List<Int> {
 
 // The proofs about object locks, over a checked program.
 internal class LockPass(internal ck: Checker) {
-    let cx: Collected = ck.cx
-    let program: Program = ck.program
+    internal let cx: Collected = ck.cx
+    internal let program: Program = ck.program
     let types: TypeTable = ck.program.types
-    var facts: Map<Int, Facts> = [:]
+    internal var facts: Map<Int, Facts> = [:]
+    // The nodes `reaches` has visited.
+    internal var reachSeen: Map<Int, Bool> = [:]
     // Every lambda, with its function type, in the order they are found.
     var lambdaNodes: List<Int> = []
     var lambdaTypes: List<Type> = []
     // `strict`: may park other than by `waitUntil` on its own object;
     // `any`: may park at all.
     var strict: Map<Int, Why> = [:]
-    var anyPark: Map<Int, Why> = [:]
+    internal var anyPark: Map<Int, Why> = [:]
     // The classes whose lock a node may take, with why.
     var takes: Map<Int, Map<Int, Why>> = [:]
     var lockedFn = -1
@@ -1103,6 +1105,70 @@ internal class LockPass(internal ck: Checker) {
                 errors.add(BodyError(fileOf(f), nameStart(f), "`${program.funcs[f].name}` holds no lock, so `@ParksLocked` says nothing"))
             }
             f += 1
+        }
+    }
+}
+
+extend LockPass {
+    // Whether `f` may park other than in the functions of `allowed`
+    // (those marked `@Idempotent`, for a distributed stage). A call
+    // through a function value that is not a parameter counts as parking
+    // when the caller may park at all.
+    internal fun parksOutside(f: Int, allowed: Map<Int, Bool>): Bool {
+        reachSeen = [:]
+        return self.reaches(f, allowed)
+    }
+
+    internal fun reaches(n: Int, allowed: Map<Int, Bool>): Bool {
+        if n < LAMBDA_BASE and allowed[n] != null {
+            return false
+        }
+        if anyPark[n] == null or reachSeen[n] != null {
+            return false
+        }
+        reachSeen[n] = true
+        let fs = facts[n] ?? return true
+        if fs.parks != null or fs.selfWait or fs.valueCalls.count > 0 {
+            return true
+        }
+        for c in fs.calls {
+            for callee in c.callees {
+                if self.reaches(callee, allowed) {
+                    return true
+                }
+            }
+        }
+        for l in fs.inline {
+            if self.reaches(l, allowed) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // A distributed stage whose entry point may not park, other than in
+    // functions marked `@Idempotent`, has no effect outside its result
+    // that running it twice would repeat, so a lost partition may run
+    // again (chapter 29.10): its `pure` literal becomes `true`.
+    internal fun markPureStages() {
+        var idempotent: Map<Int, Bool> = [:]
+        let ann = cx.pkgItem("std.cluster", "Idempotent")
+        if ann != null and ann.kind == ITEM_ANNOTATION {
+            for u in program.annotations {
+                if u.ann == ann.id and u.on == 0 {  // on a function
+                    idempotent[u.id] = true
+                }
+            }
+        }
+        for s in ck.distributedStages {
+            let parks = self.parksOutside(s.entry, idempotent)
+            let b = ck.bodies[s.func] ?? continue
+            if s.pure < b.exprs.count {
+                let e = b.exprs[s.pure]
+                if e.kind == E_LIT and e.lit.kind == L_BOOL {
+                    e.lit = Lit(L_BOOL, if parks then 0 else 1, "")
+                }
+            }
         }
     }
 }
