@@ -1,2 +1,2 @@
-failure: the number does not fit in the type it is converted to
+failure: the number does not fit in the type it is converted to: it is outside its range or has a fraction
   at main  halves.dovy:52
