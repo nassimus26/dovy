@@ -133,6 +133,11 @@ pub value AnnotationUse(on: Int, id: Int, index: Int, ann: Int, args: List<Int>)
 // A declaration or a member the compiler wrote for a type, as text.
 pub value Written(adt: Int, text: String)
 
+// A `wire<T>()` or `wireClosing<T>()` of a file and the function generated
+// for it (-1 when its graph has an error, reported); `call` is where a
+// call with `with = [...]` starts, -1 for the others.
+pub value WireUse(pub file: Int, pub ty: Type, pub call: Int, pub closing: Bool, pub func: Int)
+
 pub class Program {
     pub var params: List<GenericParam> = []
     pub var traits: List<TraitDef> = []
@@ -140,6 +145,8 @@ pub class Program {
     pub var funcs: List<FuncDef> = []
     pub var annotationDefs: List<AnnotationDef> = []
     pub var annotations: List<AnnotationUse> = []
+    // Every `wire<T>()` generated.
+    pub var wires: List<WireUse> = []
     // For a method that replaces one of its superclass: that one.
     pub var overrides: Map<Int, Int> = [:]
     // The methods a subclass may replace, or that replace one.

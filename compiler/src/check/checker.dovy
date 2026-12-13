@@ -3643,8 +3643,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let e = va[1]
                 if f == e or f.kind == TypeKind.Error or e.kind == TypeKind.Error {
                     t = va[0]
-                } else if f.kind == TypeKind.Dyn {
-                    return notPorted("`?` turning an error into a trait type")
+                } else if f.kind == TypeKind.Dyn and self.implements(e, types.dynOf(f) ?? TraitRef(-1, [])) {
+                    t = va[0]
                 } else {
                     errorAt(node, "`?` returns the error, ${articled(show(e))}, and this function's errors are `${show(f)}`")
                     return errorAtNode(node)
@@ -4293,12 +4293,47 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun builtinCall(name: String, nameAt: Int, args: List<Int>, start: Int, end: Int): Int {
+        // `wire<T>(with = [...])` (chapter 24.4): replacements for
+        // bindings.
+        if (name == "wire" or name == "wireClosing") and args.count == 1 {
+            let n = tree.child(args[0], Kind.NAME)
+            let list = argExpr(args[0])
+            if n >= 0 and tree.textOf(n) == "with" and list >= 0 and tree.kinds[list] == Kind.LIST_EXPR {
+                let tys = explicitTargs
+                explicitTargs = null
+                if tys == null or tys.count != 1 {
+                    error(start, "`wire` needs the type to build")
+                    return errorExpr(start, end)
+                }
+                let f = ck.cx.wireFunc(file, tys[0], start, name == "wireClosing")
+                if f < 0 {
+                    for e in tree.nodes(list) {
+                        expr(e, INFER)
+                    }
+                    return errorExpr(start, end)
+                }
+                let fd = program.funcs[f]
+                var items: List<Int> = []
+                var places: List<Int> = []
+                var i = 0
+                for e in tree.nodes(list) {
+                    if i >= fd.params.count {
+                        break
+                    }
+                    items.add(expr(e, want(fd.params[i].ty)))
+                    places.add(i)
+                    i += 1
+                }
+                let c = alloc(E_CALL, fd.ret, start, end)
+                c.a = f
+                c.items = items
+                c.places = places
+                return body.exprs.count - 1
+            }
+        }
         var exprs: List<Int> = []
         for a in args {
             if tree.child(a, Kind.NAME) >= 0 or tree.token(a, Kind.DOT3) >= 0 {
-                if name == "wire" or name == "wireClosing" {
-                    return notPorted("`wire` with replacements")
-                }
                 self.notYet(start, "named or spread arguments to `$name`")
                 return errorExpr(start, end)
             }
@@ -4447,7 +4482,27 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if name == "waitUntil" {
             return self.waitUntil(exprs, start, end)
         }
-        if name == "embed" or name == "embedBytes" or name == "wire" or name == "wireClosing" or name == "compileError" or (name.startsWith("__") and name != "__address" and name != "__compare") {
+        // `wire<T>()` (chapter 24.4): the function generated for it.
+        if name == "wire" or name == "wireClosing" {
+            let tys = explicitTargs
+            explicitTargs = null
+            if tys == null or tys.count != 1 {
+                error(start, "`wire` needs the type to build")
+                return errorExpr(start, end)
+            }
+            if exprs.count > 0 {
+                self.notYet(start, "arguments to `wire` (`with = [...]`)")
+                return errorExpr(start, end)
+            }
+            let f = ck.cx.wireFunc(file, tys[0], -1, name == "wireClosing")
+            if f < 0 {
+                return errorExpr(start, end)
+            }
+            let c = alloc(E_CALL, program.funcs[f].ret, start, end)
+            c.a = f
+            return body.exprs.count - 1
+        }
+        if name == "embed" or name == "embedBytes" or name == "compileError" or (name.startsWith("__") and name != "__address" and name != "__compare") {
             return notPorted("the built-in `$name`")
         }
         error(nameAt, "cannot find `$name`")
