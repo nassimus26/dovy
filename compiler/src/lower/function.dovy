@@ -1003,6 +1003,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             self.forEach(x.c, x.a, x.b)
             return Val.None
         }
+        if k == E_FOR_RANGE {
+            self.forRange(x.c, x.a, x.b, x.flag, x.d)
+            return Val.None
+        }
         if k == E_RETURN {
             if quiet {
                 let r = func.retLocal
