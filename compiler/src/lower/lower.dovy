@@ -132,6 +132,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var cstr: Int = -1
     internal var cfn: Int = -1
     internal var task: Int = -1
+    internal var digitsLayout: Int = -1
     internal var failure: Int = -1
     internal var closeable: Int = -1
     internal var showTrait: Int = -1

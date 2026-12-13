@@ -13,7 +13,7 @@
 // variables at the end of their block.
 
 import check.{Body, Expr}
-import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT}
+import check.{E_NEW, E_LIT, E_LOCAL, E_FIELD, E_CALL, E_BUILTIN, E_UNARY, E_BINARY, E_LOGIC, E_BLOCK, E_IF, E_WHILE, E_RETURN, E_BREAK, E_CONTINUE, E_INTERP, E_LAMBDA, E_LIFT, E_NON_NULL, E_IS_NULL, E_UPCAST, E_VARIANT, E_CCALLBACK, E_FOR_EACH, E_FOR_RANGE, E_LIST_LIT, E_MATCH, E_MATCHES, E_ELVIS, E_TRY, E_SAFE_ACCESS}
 import check.{L_INT, L_FLOAT, L_BOOL, L_CHAR, L_STR, L_UNIT, L_NULL}
 import check.{S_LET, S_EXPR, S_USE, S_ASSIGN, S_COMPOUND}
 import check.{U_NEG, U_BIT_NOT, U_NOT}
@@ -957,6 +957,24 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if k == E_WHILE {
             return whileLoop(x)
         }
+        if k == E_VARIANT {
+            return self.variant(x, t)
+        }
+        if k == E_MATCH {
+            return self.matchExpr(t, x)
+        }
+        if k == E_MATCHES {
+            return self.matches(x.a, x.b)
+        }
+        if k == E_ELVIS {
+            return self.elvis(t, x.a, x.b)
+        }
+        if k == E_TRY {
+            return self.tryExpr(x.a)
+        }
+        if k == E_SAFE_ACCESS {
+            return self.safeAccess(t, x.a, x.b, x.c)
+        }
         if k == E_LIST_LIT {
             if l.arrayLen(t) >= 0 {
                 return unported("an array literal")
@@ -1027,7 +1045,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         push(Stmt.Call(null, rt(RuntimeFn.Poll), []))
     }
 
-    fun lit(x: Expr, t: Type): Val {
+    internal fun lit(x: Expr, t: Type): Val {
         let kind = x.lit.kind
         if kind == L_UNIT {
             return Val.None
@@ -1116,10 +1134,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             } else {
                 let v = expr(part)
                 let pt = ty(part)
-                if pt.kind == TypeKind.Int and x.items.count > 1 {
-                    return unported("a number shown in the frame")
-                }
-                texts.add(show(v, pt))
+                // Joined below and not kept: its text needs no block of
+                // its own.
+                texts.add(if pt.kind == TypeKind.Int and x.items.count > 1 then self.showInFrame(v, pt) else show(v, pt))
             }
             i += 1
         }
@@ -1147,7 +1164,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     // The text of a value, for `print` and interpolation.
-    fun show(v: Val, t: Type): Place {
+    internal fun show(v: Val, t: Type): Place {
         let k = t.kind
         if k == TypeKind.Str {
             return mem(v, MTy.Agg(STRING_LAYOUT))
@@ -1267,13 +1284,16 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         return Val.Mem(p)
     }
 
-    fun isResult(t: Type): Bool = l.hir.result >= 0 and l.adtOf(t) == l.hir.result
+    internal fun isResult(t: Type): Bool = l.hir.result >= 0 and l.adtOf(t) == l.hir.result
 
     // Whether a `T?` holds a value.
-    fun someFlag(v: Val, t: Type): Operand {
+    internal fun someFlag(v: Val, t: Type): Operand {
         if isResult(t) {
-            unported("a result's flag")
-            return intOp(0, MTy.I8)
+            let tag = l.tagMty(l.adtOf(t))
+            let m = l.mty(t) ?? fail("lowering: a result has a value")
+            let p = mem(v, m)
+            let num = Num.Int(l.program.sizeOf(tag) * 8, false)
+            return compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, Operand.Copy(p.field(0, tag)), intOp(0, tag), l.noSite()))
         }
         if l.niche(t) {
             let p = op(v, MTy.Ptr)
@@ -1284,9 +1304,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     }
 
     // The `T` inside a `T?` that holds one.
-    fun payload(v: Val, t: Type): Val {
+    internal fun payload(v: Val, t: Type): Val {
         if isResult(t) {
-            return unported("a result's value")
+            return self.variantPayload(v, t, 0)
         }
         if l.niche(t) {
             return v
@@ -1564,7 +1584,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             term(Terminator.Fail(Operand.Addr(s), site(e)))
             return Val.None
         }
-        return unported("builtin ${x.a}")
+        return self.builtinMore(e, x)
     }
 
     fun unary(e: Int, x: Expr): Val {
