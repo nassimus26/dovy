@@ -3,7 +3,7 @@
 
 import syntax.{Kind, Tree}
 import hir.{SOURCE_FUN, SOURCE_GENERATED, ITEM_FUNC}
-import types.{Type, TypeKind, adtType, INT, UNIT, STR, BOOL, CHAR, I8, U8}
+import types.{Type, TypeKind, adtType, INT, UNIT, STR, BOOL, CHAR, I8, U8, ERROR}
 import hir.{FuncKind, AdtKind}
 
 // Whether the declaration at `node` carries `@Foreign`, as a C function.
@@ -203,5 +203,51 @@ extend BodyCk {
         }
         let shown = self.show(t)
         self.error(at, "a `Ptr<$shown>` cannot be read or written: ${articled(shown)} has no C layout")
+    }
+}
+
+extend BodyCk {
+    // A function named where a `CFunction<F>` is expected: the address C
+    // calls; -2 when nothing of the kind is expected.
+    internal fun cCallback(f: Int, expect: Expect, start: Int, end: Int): Int {
+        let w0 = expect.hint ?? return -2
+        var want = strip(w0)
+        if want.kind == TypeKind.Nullable {
+            want = types.inner(want) ?? return -2
+        }
+        let adt = types.adtOf(want)
+        if adt < 0 or adt != program.cfunction {
+            return -2
+        }
+        let fty = types.argsOf(want)[0]
+        let def = program.funcs[f]
+        let name = def.name
+        if def.kind != FuncKind.Free or def.generics.count > 0 {
+            error(start, "`$name` cannot be called by C")
+            return errorExpr(start, end)
+        }
+        if fty.kind != TypeKind.Fn {
+            return -2
+        }
+        var params: List<Type> = []
+        for p in def.params {
+            params.add(p.ty)
+        }
+        let wantParams = types.paramsOf(fty)
+        let wantRet = types.resultOf(fty) ?? ERROR
+        var same = params.count == wantParams.count and def.ret == wantRet
+        var i = 0
+        while same and i < params.count {
+            same = params[i] == wantParams[i]
+            i += 1
+        }
+        if not same {
+            let got = types.function(params, def.ret)
+            error(start, "`$name` is a `${show(got)}`, but C calls a `${show(fty)}` here")
+            return errorExpr(start, end)
+        }
+        let e = alloc(E_CCALLBACK, want, start, end)
+        e.a = f
+        return body.exprs.count - 1
     }
 }
