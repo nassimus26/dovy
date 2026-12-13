@@ -8,7 +8,7 @@
 // gives them out without changing it.
 
 import syntax.{Tree, Kind}
-import types.{Type, sizeType, paramType, ERROR}
+import types.{Type, TraitRef, sizeType, paramType, ERROR}
 
 // What a function's body is, as `Source` of the compiler written in Rust
 // (crates/dovy_hir/src/collect.rs) tells it.
@@ -32,6 +32,9 @@ pub const SOURCE_LAZY_GETTER: Int = 7
 // A property that reads a field, implementing a trait's property: `node`
 // is the field's index.
 pub const SOURCE_FIELD_GETTER: Int = 8
+// The function that runs a class's constructor body for a subclass and
+// gives its fields (node = the class declaration).
+pub const SOURCE_PARENT_INIT: Int = 9
 
 pub value FuncSource(pub kind: Int, pub file: Int, pub tree: Tree, pub node: Int)
 
@@ -61,6 +64,10 @@ pub class Collected(c: Collector) {
     pub get files: List<Tree> = c.files
 
     var sources: List<FuncSource> = []
+    // Per class with subclasses: the function computing its fields for a
+    // subclass's constructor, and the value type holding them.
+    var parentInitOf: Map<Int, Int> = [:]
+    var partsOf: Map<Int, Int> = [:]
 
     // Where the body of `f` is written, and what it is.
     pub fun source(f: Int): FuncSource {
@@ -193,6 +200,72 @@ pub class Collected(c: Collector) {
             }
         }
         fieldGetters()
+        parentInits()
+    }
+
+    // The functions `parentParts` of the first pass added: a `Ctor` of a
+    // class other than its constructor, giving `Name.parts`.
+    fun parentInits() {
+        let funcs = c.program.funcs
+        var f = 0
+        while f < funcs.count {
+            let def = funcs[f]
+            let p = def.owner
+            if def.kind == FuncKind.Ctor and p >= 0 and sources[f].kind == SOURCE_NONE and c.program.adts[p].ctor != f {
+                let state = c.program.types.adtOf(def.ret)
+                if state >= 0 and c.program.adts[state].name == "${c.program.adts[p].name}.parts" {
+                    parentInitOf[p] = f
+                    partsOf[p] = state
+                    for a in c.syntax {
+                        if a.id == p {
+                            sources[f] = FuncSource(SOURCE_PARENT_INIT, a.file, a.tree, a.node)
+                            break
+                        }
+                    }
+                }
+            }
+            f += 1
+        }
+    }
+
+    // The function computing the fields of class `adt` for a subclass;
+    // -1 when it has no subclass.
+    pub fun parentInit(adt: Int): Int = parentInitOf[adt] ?? -1
+
+    // The value type holding the fields of class `adt` for a subclass.
+    pub fun parentParts(adt: Int): Int = partsOf[adt] ?? -1
+
+    // The entry of the parent list of the class declared at `node` that
+    // names its superclass `parent`; -1 when there is none.
+    pub fun superclassEntry(tree: Tree, node: Int, parent: Int): Int {
+        let parents = tree.child(node, Kind.PARENTS)
+        if parents < 0 or parent < 0 {
+            return -1
+        }
+        let name = c.program.adts[parent].name
+        for p in tree.nodes(parents) {
+            if tree.kinds[p] != Kind.PARENT or tree.child(p, Kind.DELEGATE) >= 0 {
+                continue
+            }
+            let t = tree.firstNode(p)
+            if t < 0 {
+                continue
+            }
+            let path = tree.child(t, Kind.PATH)
+            if path < 0 {
+                continue
+            }
+            var last = ""
+            for n in tree.nodes(path) {
+                if tree.kinds[n] == Kind.NAME_REF {
+                    last = tree.textOf(n)
+                }
+            }
+            if last == name {
+                return p
+            }
+        }
+        return -1
     }
 
     // The properties that read a field, implementing a trait's property.
@@ -433,6 +506,9 @@ pub class Collected(c: Collector) {
     }
 
     // The type arguments written on `node`: `<A, B>`.
+    // A trait named with its type arguments, or null (reported).
+    pub fun traitRefAt(file: Int, tree: Tree, node: Int, selfAdt: Int): TraitRef? = c.traitRef(file, tree, node, selfAdt)
+
     pub fun typeArgNodes(tree: Tree, node: Int): List<Int> = typeArgs(tree, node).nodes
 
     // The node of the type written in a declaration, or -1.
