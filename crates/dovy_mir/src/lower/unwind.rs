@@ -12,7 +12,9 @@
 //! leaves the function directly.
 
 use super::FnLower;
-use crate::{BlockId, Callee, LocalId, MTy, Num, Operand, Place, RuntimeFn, Rvalue, Statement, Stmt, Terminator};
+use crate::{
+    BinOp, BlockId, Callee, LocalId, MTy, Num, Operand, Place, RuntimeFn, Rvalue, Statement, Stmt, Terminator,
+};
 
 /// Whether a statement may raise a failure: a call to Dovy code, a raising
 /// runtime function, or arithmetic that is checked.
@@ -20,6 +22,8 @@ pub(crate) fn may_raise(s: &Stmt) -> bool {
     match s {
         Stmt::Call { callee: Callee::Func(_) | Callee::Indirect(_), .. } => true,
         Stmt::Call { callee: Callee::Runtime(rt), .. } => rt.raises(),
+        // The wrapping operations are the ones that cannot fail.
+        Stmt::Assign(_, Rvalue::Bin(BinOp::AddWrap | BinOp::SubWrap | BinOp::MulWrap, ..)) => false,
         Stmt::Assign(_, Rvalue::Bin(op, Num::Int { .. }, ..)) => !op.is_comparison(),
         Stmt::Assign(_, Rvalue::Un(_, Num::Int { .. }, ..)) => true,
         Stmt::Assign(_, Rvalue::Cast { .. }) => true,

@@ -1476,6 +1476,8 @@ fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
 /// `dovy interpret`: run the program's MIR, unoptimized, in the
 /// reference interpreter.
 fn interpret(path: Option<&Path>, args: &[String]) -> Result<ExitCode, Failure> {
+    // Fibers change hands only at polls there: every turn keeps its own.
+    dovy_mir::opt::poll_every_turn();
     use std::io::Write;
     let (unit, program) = frontend(path, &std::env::temp_dir())?;
     let mut all = vec![unit.name.clone()];
