@@ -728,6 +728,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // many loops were open.
     internal var metas: List<MetaVar> = []
     internal var unrolled: List<Int> = []
+    // The next lambda is the block of `seq { ... }`: its `it` is the
+    // emitter that `yield` sends to.
+    internal var seqBlock = false
     internal var metaTypes: List<MetaType> = []
     // The `lazy` parameters of the function: a read runs `Lazy.get`.
     internal var lazyLocals: List<Int> = []
@@ -1929,6 +1932,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if k == Kind.ASYNC_EXPR {
             return self.asyncExpr(node, expect)
+        }
+        if k == Kind.SEQ_EXPR {
+            return self.seqExpr(node, expect)
         }
         if k == Kind.CAST_EXPR {
             return self.castExpr(node)
@@ -3825,7 +3831,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 scopes.pop()
                 return errorExpr(start, end)
             }
-            params.add(addLocal("it", t, false, false))
+            let itName = if seqBlock then "__yield" else "it"
+            seqBlock = false
+            params.add(addLocal(itName, t, false, false))
         } else {
             if wp != null and wp.count != written.count {
                 error(start, "this lambda takes ${written.count} parameter${if written.count == 1 then "" else "s"}, and ${wp.count} ${if wp.count == 1 then "is" else "are"} expected")
@@ -4176,6 +4184,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if ck2 == Kind.PATH_EXPR {
             let name = tree.textOf(callee)
             let nameAt = tree.starts[callee]
+            // `yield(x)` in a `seq { ... }` block (8.6) sends `x` to the
+            // block's emitter.
+            if name == "yield" {
+                let y = lookupLocal("__yield")
+                if y >= 0 {
+                    let recv = localExpr(y, nameAt, tree.ends[callee])
+                    return methodOf(recv, "emit", nameAt, args, start, end, expect)
+                }
+            }
             let l = lookupLocal(name)
             if l >= 0 {
                 let lt = body.locals[l].ty
