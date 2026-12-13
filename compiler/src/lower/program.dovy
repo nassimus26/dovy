@@ -458,6 +458,8 @@ extend Lower {
             }
         } else if body.root >= 0 and isIntrinsic(body, body.root) and array >= 0 and def.owner == array and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) {
             fl.arrayIntrinsic(def.name)
+        } else if body.root >= 0 and isIntrinsic(body, body.root) and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) and def.owner >= 0 and (def.owner == simd or def.owner == mask) {
+            fl.simdIntrinsic(def.name, def.owner == mask)
         } else if body.root >= 0 and isIntrinsic(body, body.root) and def.kind == FuncKind.Free and def.name == "__sleepFor" {
             fl.sleepIntrinsic()
         } else if body.root >= 0 and isIntrinsic(body, body.root) and fl.intrinsic(def) {
