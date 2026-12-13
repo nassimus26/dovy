@@ -240,7 +240,7 @@ A service is declared in a few lines ([a complete service](#a-complete-service))
 
 ## Measured: the same programs in nine languages
 
-Twenty-four programs written the same way in Dovy, C, Rust, Go, Java, C#, JavaScript, PHP and Python: on average Dovy is ahead of C and Rust (they take 1.18x and 1.23x its time), level with them on the three whole programs, and uses the least memory of the nine with C and Rust. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/#benchmarks).
+Twenty-four programs written the same way in Dovy, C, Rust, Go, Java, C#, JavaScript, PHP and Python: on average Dovy is ahead of C and Rust (they take 1.16x and 1.23x its time), level with them on the three whole programs, and uses the least memory of the nine with C and Rust. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/#benchmarks).
 
 ## Performance targets
 
