@@ -133,11 +133,12 @@ extend Lower {
     internal fun closeGlue(ty: Type, id: Int): Function {
         let shown = show(ty)
         let method = closeMethod(ty)
-        if inLine(ty) {
-            gap = "closing a class of a line"
-        }
-        let callee = funcId(method, tys.argsOf(ty))
-        let pos = loc(funcFile(method), funcStart(method))
+        let target = instanceFor(method, ty) ?? Target(method, tys.argsOf(ty))
+        let callee = funcId(target.func, target.targs)
+        let pos = loc(funcFile(target.func), funcStart(target.func))
+        // In a class line the flag is tested here, as at any call.
+        let flagAt = if inLine(ty) then closedFlag(ty) else -1
+        let base = if flagAt >= 0 then 1 else 0
         let func = Function(hexOf("close $shown"), hexOf(mangle(package, "close\$\$$id\$\$${plainName(shown)}")))
         func.abi = Abi.C
         func.loc = pos
@@ -145,13 +146,26 @@ extend Lower {
         func.params = [0]
         func.exn = 1
         let first = Block(null, pos)
-        first.stmts.add(Statement(Stmt.Call(null, Callee.Func(callee), [Operand.Copy(localPlace(0, MTy.Ptr))]), pos, 1))
+        if flagAt >= 0 {
+            let flag = Place(true, 0, OBJECT_HEADER + flagAt, MTy.I8)
+            let test = Block(null, pos)
+            test.term = Terminator.Branch(Operand.Copy(flag), 3, 1)
+            func.blocks.add(test)
+            first.stmts.add(Statement(Stmt.Assign(flag, Rvalue.Use(Operand.Const(Const.Int(1, MTy.I8)))), pos, null))
+        }
+        first.stmts.add(Statement(Stmt.Call(null, Callee.Func(callee), [Operand.Copy(localPlace(0, MTy.Ptr))]), pos, base + 1))
         first.term = Terminator.Return
         func.blocks.add(first)
         let second = Block(null, pos)
         second.stmts.add(Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CloseFailed)), [Operand.Copy(localPlace(1, MTy.Ptr))]), pos, null))
         second.term = Terminator.Return
         func.blocks.add(second)
+        if flagAt >= 0 {
+            // Closed already: nothing to do.
+            let done = Block(null, pos)
+            done.term = Terminator.Return
+            func.blocks.add(done)
+        }
         return func
     }
 
@@ -329,9 +343,6 @@ extend Lower {
     // The type information for a heap block holding a `ty`; null when
     // the block holds nothing to release or visit.
     internal fun typeInfo(ty: Type): Int? {
-        if inLine(ty) {
-            gap = "the method table of a class of a line"
-        }
         let key = tkey(ty)
         if infos.containsKey(key) {
             let i = infos[key] ?? -1
@@ -341,9 +352,22 @@ extend Lower {
         let trace = traceFn(ty)
         let close = closeFn(ty)
         let isCyclic = isClass(ty) and mayCycle(ty)
+        let methods = methodTable(ty) ?? []
+        // A class in a line always has type information, which type
+        // tests walk up (chapter 2.16).
+        let line = inLine(ty)
+        var parent: Int? = null
+        if line {
+            let p = hir.adts[adtOf(ty)].parent
+            if p != null {
+                parent = typeInfo(tys.subst(p, adtSubst(ty)))
+            }
+        }
         var at = -1
-        if drop != null or trace != null or isCyclic or close != null {
+        if drop != null or trace != null or isCyclic or close != null or methods.count > 0 or line {
             let info = TypeInfo(hexOf(show(ty)))
+            info.methods = methods
+            info.parent = parent
             info.drop = drop
             info.trace = trace
             info.cyclic = isCyclic

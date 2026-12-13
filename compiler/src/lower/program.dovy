@@ -74,13 +74,14 @@ extend Lower {
                 }
                 let owner = hir.funcs[target].owner
                 let method = hir.funcs[target].kind == FuncKind.Method or hir.funcs[target].kind == FuncKind.MutMethod
+                var t: List<Type> = []
+                var from = targs[g]
                 if method and owner != adt {
                     // A method inherited from a superclass takes the
                     // superclass's type arguments.
-                    return null
+                    from = ancestor(targs[g], owner) ?? targs[g]
                 }
-                var t: List<Type> = []
-                for a in tys.argsOf(targs[g]) {
+                for a in tys.argsOf(from) {
                     t.add(a)
                 }
                 var i = g + 1
@@ -142,7 +143,7 @@ extend Lower {
             closedFns[key] = primitive
             return primitive
         }
-        if (hir.virtuals[f] ?? false) or hir.overrides.containsKey(f) {
+        if isDispatched(f) {
             return false
         }
         var takesFn = false

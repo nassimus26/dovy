@@ -25,7 +25,7 @@ import hir.{AdtKind, FuncKind, FuncDef}
 import hir.{SOURCE_LAZY_GETTER}
 import types.{paramType, Type, TypeKind, Bind, INT, UNIT, STR, BOOL, NULL, NEVER, intBits, intSigned, F32, F64, F16, BF16}
 import mir.{BinOp, Block, Callee, Const, DbgTy, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Num, Operand, Place, RcKind, Rvalue, RuntimeFn, Statement, Stmt, Terminator, TrapKind, UnOp, Var}
-import mir.{localPlace, mayRaise, numTy, runtimeSymbol, hexOf, OBJECT_HEADER, STRING_LAYOUT, VTABLE_HEADER_WORDS}
+import mir.{localPlace, mayRaise, numTy, runtimeSymbol, hexOf, OBJECT_HEADER, STRING_LAYOUT, VTABLE_HEADER_WORDS, TYPE_INFO_WORDS}
 
 // An expression's result.
 internal enum Val {
@@ -1458,12 +1458,12 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if l.hir.funcs[f].kind == FuncKind.Member and dynSlot < 0 {
             let g = l.hir.traits[l.hir.funcs[f].owner].generics.count
-            if direct {
-                return unported("`super` naming a trait's default")
+            // `super.m()` naming a trait's default runs that default.
+            if not direct {
+                let r = l.resolve(f, targs) ?? return unported("a trait member on `${l.show(targs[g])}`")
+                f = r.func
+                targs = r.targs
             }
-            let r = l.resolve(f, targs) ?? return unported("a trait member on `${l.show(targs[g])}`")
-            f = r.func
-            targs = r.targs
             if l.hir.funcs[f].kind == FuncKind.Member {
                 // An operator trait's member on a primitive, reached
                 // through a bound such as `T: Add`: the built-in operator.
@@ -1477,10 +1477,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return Val.None
         }
         let def = l.hir.funcs[f]
+        // A member a subclass replaces, called on an instance of an open
+        // class, goes through the instance's method table (chapter 5.6).
+        var classSlot = -1
         if receiver >= 0 and not direct and dynSlot < 0 {
             let ra = l.adtOf(ty(receiver))
-            if ra >= 0 and l.hir.adts[ra].kind == AdtKind.Class and (l.hir.adts[ra].open or l.hir.adts[ra].parent != null) {
-                return unported("a call on a class of a line")
+            if ra >= 0 {
+                classSlot = l.dispatchSlot(ra, f)
             }
         }
         var calleeSubst: List<Bind> = []
@@ -1557,6 +1560,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                     func.vcalls.add(LocalNumber(table.local, ty(receiver).id))
                 }
                 operands.add(Operand.Copy(fat.field(0, MTy.Ptr)))
+            } else if classSlot >= 0 and m != null {
+                let objp = temp(MTy.Ptr)
+                assign(objp, Rvalue.Use(op(vals[0], MTy.Ptr)))
+                let info = temp(MTy.Ptr)
+                assign(info, Rvalue.Use(Operand.Copy(Place(true, objp.local, 8, MTy.Ptr))))
+                indirect = Place(true, info.local, l.program.ptrBytes * (TYPE_INFO_WORDS + classSlot), MTy.Ptr)
+                operands.add(Operand.Copy(objp))
             } else if m != null {
                 operands.add(arg(vals[0], m))
             }
@@ -1636,12 +1646,21 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         if rm != null {
             dest = temp(rm)
         }
-        if receiver >= 0 and not direct and operands.count > 0 and l.inLine(ty(receiver)) and l.closeMethod(ty(receiver)) == f {
-            return unported("`close()` on a class of a line")
+        // `close()` on a class of a line runs at most once (chapter 10.12).
+        var join = -1
+        if receiver >= 0 and not direct and operands.count > 0 and l.inLine(ty(receiver)) and l.closeMethod(ty(receiver)) == f and l.closedFlag(ty(receiver)) >= 0 {
+            let objp = temp(MTy.Ptr)
+            assign(objp, Rvalue.Use(operands[0]))
+            operands[0] = Operand.Copy(objp)
+            let flag = Place(true, objp.local, OBJECT_HEADER + l.closedFlag(ty(receiver)), MTy.I8)
+            let go = newBlock()
+            join = newBlock()
+            termTo(Terminator.Branch(Operand.Copy(flag), join, go), go)
+            assign(flag, Rvalue.Use(intOp(1, MTy.I8)))
         }
         // A method that returns `self`, called for what it does: the
         // version that counts no reference for a result nothing reads.
-        let isQuiet = isDropped and indirect == null and boxedAs == null and not recvByRef and rm != null and rm == MTy.Ptr and l.returnsSelf(f)
+        let isQuiet = isDropped and indirect == null and boxedAs == null and join < 0 and not recvByRef and rm != null and rm == MTy.Ptr and l.returnsSelf(f)
         if isQuiet {
             push(Stmt.Call(dest, Callee.Func(l.quietId(f, targs)), operands))
             return Val.None
@@ -1651,6 +1670,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             push(Stmt.Call(dest, Callee.Indirect(slot), operands))
         } else {
             push(Stmt.Call(dest, Callee.Func(l.funcId(f, targs)), operands))
+        }
+        if join >= 0 {
+            termTo(Terminator.Goto(join), join)
         }
         let v = own(resultOf(dest), retTy)
         let wanted = boxedAs
