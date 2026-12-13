@@ -71,7 +71,7 @@ fn decoded(word: &str) -> String {
     let bytes: Option<Vec<u8>> =
         (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
     match bytes {
-        Some(b) if hex.len() % 2 == 0 => String::from_utf8_lossy(&b).into_owned(),
+        Some(b) if hex.len().is_multiple_of(2) => String::from_utf8_lossy(&b).into_owned(),
         _ => word.to_string(),
     }
 }
