@@ -278,6 +278,7 @@ extend Collector {
         let f = funSignature(file, written, decl, name, FuncKind.Free, -1)
         if f >= 0 {
             funcSpots.remove(f)
+            generatedFile[f] = file
         }
         return f
     }

@@ -289,7 +289,7 @@ pub class Checker(pub cx: Collected) {
         var g = 0
         while g < program.funcs.count {
             let name = program.funcs[g].name
-            if name.startsWith("@") and not name.contains("\$") and not name.contains("<") {
+            if name.startsWith("@") and not name.contains("\$") and not name.contains("<") and program.funcs[g].generics.count > 0 {
                 reflective[g] = true
             }
             g += 1
