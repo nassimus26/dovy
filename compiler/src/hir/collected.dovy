@@ -67,6 +67,8 @@ pub class Collected(c: Collector) {
     // Per class with subclasses: the function computing its fields for a
     // subclass's constructor, and the value type holding them.
     var parentInitOf: Map<Int, Int> = [:]
+    // The level of a wrapped function: where its annotation is written.
+    var wrapAts: Map<Int, Int> = [:]
     var partsOf: Map<Int, Int> = [:]
 
     // Where the body of `f` is written, and what it is.
@@ -189,14 +191,19 @@ pub class Collected(c: Collector) {
                 continue
             }
             var f = next
+            var matched = false
             while f < funcs.count {
                 let def = funcs[f]
                 if sources[f].kind == SOURCE_NONE and def.owner >= 0 and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static) and def.name == "${c.program.adts[def.owner].name}.$name" {
                     sources[f] = FuncSource(SOURCE_GENERATED, fileOfAdt(def.owner), g, decl)
                     next = f + 1
+                    matched = true
                     break
                 }
                 f += 1
+            }
+            if not matched and g.kinds[decl] == Kind.FUN_DECL {
+                wrapSource(g, decl, name)
             }
         }
         fieldGetters()
@@ -267,6 +274,72 @@ pub class Collected(c: Collector) {
         }
         return -1
     }
+
+    // A level of a function wrapped by annotations (`target.wrap`): the
+    // outermost level is the function itself, the others `name$wrapN`,
+    // written innermost last; in the file of `name$body`.
+    fun wrapSource(g: Tree, decl: Int, name: String) {
+        let funcs = c.program.funcs
+        var file = -1
+        var best = -1
+        var bestLevel = -1
+        var plain = -1
+        var f = 0
+        while f < funcs.count {
+            let def = funcs[f]
+            if def.kind == FuncKind.Free {
+                if def.name == "$name\$body" {
+                    let spot = c.funcSpots[f]
+                    if spot != null {
+                        file = spot.file
+                    }
+                } else if sources[f].kind == SOURCE_NONE {
+                    if def.name == name and plain < 0 {
+                        plain = f
+                    } else if def.name.startsWith("$name\$wrap") {
+                        let level = def.name.drop(name.byteCount + 5).toInt() ?? -1
+                        if level > bestLevel {
+                            bestLevel = level
+                            best = f
+                        }
+                    }
+                }
+            }
+            f += 1
+        }
+        let chosen = if best >= 0 then best else plain
+        if chosen < 0 or file < 0 {
+            return
+        }
+        sources[chosen] = FuncSource(SOURCE_GENERATED, file, g, decl)
+        // Its errors are placed at the annotation that asked for the level.
+        var orig = -1
+        f = 0
+        while f < funcs.count {
+            if funcs[f].kind == FuncKind.Free and funcs[f].name == name {
+                orig = f
+            }
+            f += 1
+        }
+        let level = if best >= 0 then bestLevel else 0
+        var seen = 0
+        var i = 0
+        while i < c.program.annotations.count and i < c.useSpots.count {
+            let u = c.program.annotations[i]
+            if u.on == ON_FUNC and u.id == orig and not c.program.annotationDefs[u.ann].builtin {
+                if seen == level {
+                    let spot = c.useSpots[i]
+                    wrapAts[chosen] = spot.tree.starts[spot.node]
+                    return
+                }
+                seen += 1
+            }
+            i += 1
+        }
+    }
+
+    // Where the annotation that wrapped `f` is written, or -1.
+    pub fun wrapAt(f: Int): Int = wrapAts[f] ?? -1
 
     // The properties that read a field, implementing a trait's property.
     fun fieldGetters() {
@@ -594,6 +667,33 @@ pub class Collected(c: Collector) {
         source(0)
         sources.add(src)
     }
+
+    // The arguments (one function each, -1 for a default) of the
+    // annotation `ann` where it is written on the type `adt` (`field` and
+    // `variant` -1), one of its fields, or one of its variants; null when
+    // it is not written there.
+    pub fun annotationArgs(adt: Int, field: Int, variant: Int, ann: Int): List<Int>? {
+        let on = if field >= 0 then ON_FIELD else if variant >= 0 then ON_VARIANT else ON_ADT
+        let index = if field >= 0 then field else if variant >= 0 then variant else 0
+        for u in c.program.annotations {
+            if u.on == on and u.id == adt and u.ann == ann and (on == ON_ADT or u.index == index) {
+                return u.args
+            }
+        }
+        return null
+    }
+
+    // The name of the annotation `ann`, and its parameters' names and
+    // types.
+    pub fun annotationName(ann: Int): String = c.program.annotationDefs[ann].name
+    pub fun annotationParamNames(ann: Int): List<String> {
+        var out: List<String> = []
+        for p in c.program.annotationDefs[ann].params {
+            out.add(p.name)
+        }
+        return out
+    }
+    pub fun annotationParamType(ann: Int, k: Int): Type = c.program.annotationDefs[ann].params[k].ty
 
     // Whether the built-in annotation `name` is written on the type `adt`.
     pub fun adtHas(adt: Int, name: String): Bool = c.hasBuiltin(ON_ADT, adt, 0, name)

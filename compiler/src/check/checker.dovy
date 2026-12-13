@@ -396,7 +396,7 @@ pub class Checker(pub cx: Collected) {
         }
         let owner = program.funcs[f].owner
         if owner < 0 {
-            return -1
+            return cx.wrapAt(f)
         }
         return cx.adtStart(owner)
     }
@@ -739,6 +739,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var partLocals: List<Int> = []
     // The method `remoteMethodWhy` found.
     internal var remoteFunc: Int = -1
+    // What `annotationCall` read.
+    internal var annAdt: Int = -1
+    internal var annField: Int = -1
+    internal var annVariant: Int = -1
+    internal var annId: Int = -1
     // A trailing lambda for the call being checked, or -1.
     internal var extraArg: Int = -1
     // Calling `next()` on the iterator a `for` made, which nothing else
@@ -1436,8 +1441,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun localDecl(node: Int): Stmt? {
-        if tree.token(node, Kind.LAZY_KW) >= 0 {
-            notPorted("a local `lazy let`")
+        let lazyKw = tree.token(node, Kind.LAZY_KW)
+        if lazyKw >= 0 {
+            error(tree.starts[lazyKw], "a `lazy let` is written at the top of a file, or at the start of an annotation's wrap block")
             return null
         }
         let mutable = tree.token(node, Kind.VAR_KW) >= 0
@@ -5015,6 +5021,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let reflected = self.reflectMember(node)
         if reflected != -2 {
             return reflected
+        }
+        let annotated = self.reflectAnnotationMember(node)
+        if annotated != -2 {
+            return annotated
         }
         let adt = staticBase(base)
         if adt >= 0 {
