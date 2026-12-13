@@ -214,7 +214,7 @@ def peak_memory(cmd, cwd, work):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="the small sizes, one run each")
-    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--runs", type=int, default=10)
     ap.add_argument("--only", default="")
     ap.add_argument("--out", default="")
     ap.add_argument("--json", default="", help="also write the results as JSON, for bench/chart.py")
@@ -248,7 +248,8 @@ def main():
                 for b in old["benchmarks"]]
         keep_samples(old, set())
         keep_builds(old)
-        report = render(rows, {}, old["runs"], old.get("date"), old.get("machine"), old.get("commit"))
+        report = render(rows, {}, old["runs"], old.get("date"), old.get("machine"), old.get("commit"),
+                        old.get("figure", "best"))
         if args.out:
             with open(args.out, "w") as f:
                 f.write(report)
@@ -336,8 +337,10 @@ def main():
                 results.append((label, None, None, failed[label]))
                 continue
             SAMPLES[(name, label)] = times[label]
-            results.append((label, min(times[label]), peak_memory(cmd, out_dir, work), ""))
-            print(f"{name}: {label}: {min(times[label]):.3f} s", file=sys.stderr)
+            # The published figure is the median (27.9): the best run
+            # flatters whichever side varies more.
+            results.append((label, median(times[label]), peak_memory(cmd, out_dir, work), ""))
+            print(f"{name}: {label}: {median(times[label]):.3f} s", file=sys.stderr)
         order = [l for _, l, _, _ in LANGUAGES]
         results.sort(key=lambda r: order.index(r[0]))
         rows.append((name, size, results))
@@ -346,7 +349,11 @@ def main():
         import json
         old = json.load(open(args.merge))
         fresh = {name for name, _, _ in rows}
-        kept = [(b["name"], b["size"], [(r["language"], r["seconds"], r["mib"], r["note"]) for r in b["results"]])
+        # An earlier run that published its best runs is brought to
+        # medians from its samples, so one report holds one kind of figure.
+        best = old.get("figure", "best") != "median"
+        middle = lambda r: median(r["samples"]) if best and r.get("samples") and r["seconds"] is not None else r["seconds"]
+        kept = [(b["name"], b["size"], [(r["language"], middle(r), r["mib"], r["note"]) for r in b["results"]])
                 for b in old["benchmarks"] if b["name"] not in fresh]
         keep_samples(old, fresh)
         keep_builds(old, fresh)
@@ -359,9 +366,11 @@ def main():
     print(report)
     if args.json:
         import json
-        # `seconds` is the best run; `samples` are all the timed runs, in
-        # the order they ran, and `median` their median.
+        # `seconds` is the published figure, the median of the timed runs
+        # (`figure` says so: results written before it was added hold the
+        # best run); `samples` are all the timed runs, in the order they ran.
         data = {"date": str(datetime.date.today()), "machine": machine_name(), "runs": runs,
+                "figure": "median",
                 "commit": commit(),
                 "versions": {k: {"version": v, "build": b} for k, (v, b) in VERSIONS.items()},
                 "benchmarks": [{"name": n, "size": s, "suite": SUITES.get(n, ""), "results": [
@@ -499,14 +508,14 @@ SUITES = {}
 LIBRARY_BOUND = {}
 
 
-def render(rows, skipped, runs, date=None, machine=None, at=None):
+def render(rows, skipped, runs, date=None, machine=None, at=None, figure="median"):
     machine = machine or machine_name()
     at = at or commit()
     date = date or datetime.date.today()
     lines = [
         f"# Benchmarks across languages",
         "",
-        f"Measured on {date} ({machine}), best of {runs} runs after a warm-up run,"
+        f"Measured on {date} ({machine}), {'median' if figure == 'median' else 'best'} of {runs} runs after a warm-up run,"
         " wall time including start-up. Each program does the same work in each language and every"
         " language printed the same results as Dovy (integers exactly, floats within each benchmark's precision)."
         " The timed runs take turns, one of each language a round. Peak memory is the resident set of one run."
@@ -614,8 +623,7 @@ def render(rows, skipped, runs, date=None, machine=None, at=None):
         lines.append(f"| {name} | " + " | ".join(
             (f"{by[l][2]:.1f}" if by.get(l) and by[l][2] is not None else "") for l in labels) + " |")
     if SAMPLES:
-        # The tables above give the best run; these give the middle one
-        # and how far the runs of one program were apart.
+        # The middle run of each program and how far its runs were apart.
         lines += ["", "Median of the timed runs, with their spread (slowest less fastest, as a share of the median):", ""]
         every = labels + [l for l in ["C, checked"] if l not in labels and any((n, l) in SAMPLES for n, _, _ in alone)]
         lines.append("| Benchmark | " + " | ".join(every) + " |")
