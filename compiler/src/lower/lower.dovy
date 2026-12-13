@@ -174,6 +174,8 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var preludeFile: Int = 0
     // The files' names in messages.
     internal var displays: List<String> = []
+    // The files as written, before the compiler added to them.
+    internal var texts: List<String> = []
     // Whether each function is called or named somewhere, once asked.
     internal var entryCalled: Int = -1
 
@@ -207,12 +209,16 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
 
     // ------------------------------------------------------------ positions
 
+    // The text of a file as it was written: positions in what the
+    // compiler wrote after it (derivatives, chapter 20) are at its end.
+    internal fun written(file: Int): String = if file < texts.count then texts[file] else cx.files[file].text
+
     internal fun starts(file: Int): List<Int> {
         let known = lineStarts[file]
         if known != null {
             return known
         }
-        let text = cx.files[file].text
+        let text = written(file)
         var out: List<Int> = [0]
         var i = 0
         while i < text.byteCount {
@@ -228,7 +234,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // The line and column (both from 1, the column in characters) of an
     // offset in a file.
     internal fun loc(file: Int, at: Int): Loc {
-        let text = cx.files[file].text
+        let text = written(file)
         let offset = if at > text.byteCount then text.byteCount else at
         let lines = starts(file)
         // The last line that starts at or before the offset.

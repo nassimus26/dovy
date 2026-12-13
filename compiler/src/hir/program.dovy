@@ -130,6 +130,10 @@ pub class AnnotationDef(pub name: String, pub builtin: Bool) {
 // function of each argument.
 pub value AnnotationUse(on: Int, id: Int, index: Int, ann: Int, pub args: List<Int>)
 
+// A `shared class` reached from other nodes, and its remote methods by
+// name.
+pub value RemoteClass(pub adt: Int, pub names: List<String>, pub funcs: List<Int>)
+
 // A declaration or a member the compiler wrote for a type, as text.
 pub value Written(adt: Int, text: String)
 
@@ -151,6 +155,9 @@ pub class Program {
     pub var funcs: List<FuncDef> = []
     pub var annotationDefs: List<AnnotationDef> = []
     pub var annotations: List<AnnotationUse> = []
+    // The shared classes other nodes may call, with their remote methods
+    // (chapter 29.5).
+    pub var remoteClasses: List<RemoteClass> = []
     // Every `wire<T>()` generated.
     pub var wires: List<WireUse> = []
     // The operator traits implemented for built-in types.
