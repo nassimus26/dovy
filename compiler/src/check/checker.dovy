@@ -739,6 +739,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var partLocals: List<Int> = []
     // The method `remoteMethodWhy` found.
     internal var remoteFunc: Int = -1
+    // The relations known to be loaded (chapter 24.6): on locals, newest
+    // last, and on expressions.
+    internal var loadedLocals: List<Int> = []
+    internal var loadedPaths: List<List<String>> = []
+    internal var exprLoaded: Map<Int, List<String>> = [:]
+    internal var unwrapped: Map<Int, String> = [:]
+    internal var forLoaded: List<String>? = null
     // What `annotationCall` read.
     internal var annAdt: Int = -1
     internal var annField: Int = -1
@@ -1136,6 +1143,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 lazyLocals.add(l)
             }
         }
+        self.loadedParams(decl)
         let fb = tree.child(decl, Kind.FUN_BODY)
         if fb < 0 {
             return
@@ -1480,6 +1488,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(nameAt, "`$n` is already declared in this block")
         }
         let local = addLocal(n, t, mutable, false)
+        if not mutable {
+            let paths = self.loadedOf(init)
+            if paths != null {
+                self.noteLoaded(local, paths)
+            }
+        }
         return Stmt(S_LET, local, init, -1)
     }
 
@@ -1775,6 +1789,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun forLoop(node: Int): Int {
         forPat = -1
+        forLoaded = null
         if tree.child(node, Kind.LABEL) >= 0 {
             return notPorted("a labelled loop")
         }
@@ -1815,7 +1830,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return notPorted("`for` over a range of `${show(t)}`")
         }
         scopes.push()
-        let v = if name != null then addLocal(name ?? "", t, false, false) else temp(t)
+        let v = if name != null then self.loopVar(name ?? "", t) else temp(t)
         loops.add(Loop())
         var b = -1
         for p in parts {
@@ -3888,6 +3903,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         let lt = ty(list)
+        forLoaded = self.loadedOf(list)
         let map = preludeAdt("Map")
         if map >= 0 and types.adtOf(lt) == map {
             let entries = memberOf(list, "entries", body.exprs[list].start, body.exprs[list].start, body.exprs[list].end)
@@ -3919,7 +3935,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorAtNode(node)
         }
         scopes.push()
-        let v = if name != null then addLocal(name, elem, false, false) else temp(elem)
+        let v = if name != null then self.loopVar(name, elem) else temp(elem)
         loops.add(Loop())
         let b = forBody(v, elem, parts, node)
         loops.removeLast()
@@ -3984,7 +4000,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if nextTy.kind != TypeKind.Error {
             error(start, "`next()` of the iterator gives `${show(nextTy)}`, and `for` needs a nullable type: null ends the loop")
         }
-        let v = if name != null then addLocal(name, elem, false, false) else temp(elem)
+        let v = if name != null then self.loopVar(name, elem) else temp(elem)
         alloc(E_BREAK, NEVER, start, end)
         let stop = body.exprs.count - 1
         let value = alloc(E_ELVIS, elem, start, end)
@@ -5113,6 +5129,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun memberOf(base: Int, name: String, nameAt: Int, start: Int, end: Int): Int {
+        if name == "value" and self.unloadedRelation(base) {
+            return errorExpr(start, end)
+        }
         if noExtensionApplies(base, name, nameAt) {
             return errorExpr(start, end)
         }
@@ -5141,13 +5160,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 checkVis(adt, name, nameAt)
                 let raw = fieldTy(adt, m.id) ?? return errorExpr(start, end)
                 let t = types.subst(raw, adtSubst(bt))
-                if program.adts[adt].name == "Relation" or program.adts[adt].name == "Ref" {
-                    return notPorted("a relation")
-                }
                 let e = alloc(E_FIELD, t, start, end)
                 e.a = base
                 e.b = m.id
-                return body.exprs.count - 1
+                return self.relationRead(base, body.exprs.count - 1, name, start, end)
             }
             if m.kind == MEMBER_GETTER {
                 checkVis(adt, name, nameAt)
@@ -5361,6 +5377,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 callTargs = []
             }
         }
+        let loads = if callee == f then self.repositoryLoads(f, written.items, written.places) else null
         let e = alloc(E_CALL, t, start, end)
         e.a = callee
         e.b = receiver
@@ -5368,7 +5385,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         e.places = written.places
         e.more = defaults
         e.tys = callTargs
-        return body.exprs.count - 1
+        let id = body.exprs.count - 1
+        if loads != null {
+            exprLoaded[id] = loads
+        }
+        return id
     }
 
     // The argument of a `lazy` parameter of type `pt`, `Lazy<T>`: the

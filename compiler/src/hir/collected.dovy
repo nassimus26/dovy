@@ -426,6 +426,16 @@ pub class Collected(c: Collector) {
         return -2
     }
 
+    // Whether the annotation `name` is written on the trait `tr`.
+    pub fun traitAnnotated(tr: Int, name: String): Bool {
+        for u in c.program.annotations {
+            if u.on == ON_TRAIT and u.id == tr and c.program.annotationDefs[u.ann].name == name {
+                return true
+            }
+        }
+        return false
+    }
+
     // Where the annotation that wrapped `f` is written, or -1.
     pub fun wrapAt(f: Int): Int = wrapAts[f] ?? -1
 
