@@ -103,6 +103,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var nullables: Map<String, NullableLayout> = [:]
     internal var funcs: Map<String, Int> = [:]
     internal var quietFuncs: Map<String, Int> = [:]
+    internal var makingQuiet: Bool = false
     internal var queue: List<Work> = []
     internal var nextWork: Int = 0
     internal var dynLayoutId: Int = -1
@@ -346,6 +347,21 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         }
         let id = newFunc(Work(WORK_HIR, f, targs))
         funcs[key] = id
+        return id
+    }
+
+    // The version of the method `f` that returns null in place of
+    // `self`, called where the result is dropped (chapter 10.4).
+    internal fun quietId(f: Int, targs: List<Type>): Int {
+        let key = fkey(f, targs)
+        let known = quietFuncs[key]
+        if known != null {
+            return known
+        }
+        let w = Work(WORK_HIR, f, targs)
+        w.quiet = true
+        let id = newFunc(w)
+        quietFuncs[key] = id
         return id
     }
 
