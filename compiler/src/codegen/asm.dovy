@@ -8,10 +8,9 @@
 // function's address and size, its rows, which say from which address on
 // the code comes from which line and which inlined call, and the inlined
 // calls), read back from the DWARF LLVM writes (`dwarf.dovy`).
-//
-// Not yet: the report of `--explain` and the warnings about checks left
-// in hot loops, which read the optimized IR (`explain.rs`, `residue.rs`);
-// the object is the same without them.
+// What the optimizer did, for `--explain`, and the checks it left in hot
+// loops are read from its record and from the optimized IR
+// (`explain.dovy`, `residue.dovy`).
 
 import fs
 import mir.{Abi, Program, textOf}
@@ -26,7 +25,8 @@ pub fun tableSymbol(index: Int): String =
 
 // How a module is built: optimized for release or not, which part of a
 // split build it is (`index` of `count`; 0 of 1 for a whole build), the
-// processor of `--cpu`, and profiles (`--pgo`).
+// processor of `--cpu`, profiles (`--pgo`), and the file `--explain`
+// writes its report to.
 pub class BuildOptions(pub moduleName: String) {
     pub var release = false
     pub var partIndex = 0
@@ -35,6 +35,7 @@ pub class BuildOptions(pub moduleName: String) {
     pub var cpu: String? = null
     pub var profileRecord: String? = null
     pub var profileUse: String? = null
+    pub var explain: String? = null
 
     pub get primary: Bool = not split or partIndex == 0
 }
@@ -177,6 +178,9 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     write(ll, ir)?
     let record = file("remarks.yaml")
     let cpu = cpuFlag(options.cpu, triple)
+    // COFF objects carry the time they were written unless told not to:
+    // leave it out, so that a build gives the same bytes each time.
+    let stamp: List<String> = if triple.__find("windows", 0) >= 0 then ["-mno-incremental-linker-compatible"] else []
     var optimize = ["-target", triple, "-x", "ir", "-S", opt]
     optimize.addAll(cpu)
     let rec = options.profileRecord
@@ -185,6 +189,10 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
         optimize.add("-fprofile-generate=$rec")
     } else if use != null {
         optimize.add("-fprofile-use=$use")
+    }
+    let explain = options.explain
+    if explain != null {
+        optimize.addAll(["-fsave-optimization-record=yaml", "-foptimization-record-file=$record"])
     }
     // What the optimizer leaves in loops (chapter 27.4) is read from the
     // optimized IR: the module is optimized to IR, then compiled with the
@@ -195,7 +203,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
             hot = true
         }
     }
-    let analyze = release and (hot or use != null)
+    let analyze = explain != null or (release and (hot or use != null))
     // A large module goes from IR to an object without assembly text: the
     // assembler takes time that grows with the square of a function's size
     // to read the DWARF range lists of text it wrote.
@@ -203,6 +211,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     let codegen = { input: String, object: Bool, out: String ->
         var args = ["-target", triple, "-x", "ir", if object then "-c" else "-S", opt]
         args.addAll(cpu)
+        args.addAll(stamp)
         args.addAll(["-Xclang", "-disable-llvm-passes", input, "-o", out])
         runTool(clang, args)
     }
@@ -220,6 +229,26 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     if use != null {
         staleProfileWarning(warnings)
     }
+    var residues: List<Residue> = []
+    if analyze {
+        let text = readText(optimized)?
+        var own: Set<String> = []
+        for f in program.files {
+            if textOf(f.display) != "<prelude>" {
+                own.add(textOf(f.path))
+            }
+        }
+        residues = findResidues(text, { f: String -> own.contains(f) })
+    }
+    if release {
+        for w in hotLoopWarnings(program, residues) {
+            printError(w)
+        }
+    }
+    if explain != null {
+        let yaml = (fs.readText(record).ok()) ?? ""
+        write(explain, explainReport(program, yaml, residues, options.moduleName))?
+    }
     let darwin = isDarwin(triple)
     // Compile once to read back what LLVM's debug information says about
     // the code, then again with the table that says it to the runtime.
@@ -229,7 +258,10 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     if direct {
         codegen(optimized, true, first)?
     } else {
-        runTool(clang, ["-target", triple, "-c", s, "-o", first])?
+        var assemble = ["-target", triple, "-c"]
+        assemble.addAll(stamp)
+        assemble.addAll([s, "-o", first])
+        runTool(clang, assemble)?
     }
     let bytes = readBytes(first)?
     let info = readDebugInfo(program, readObject(bytes)?)?
@@ -267,7 +299,10 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
         codegen(final, true, obj)?
     } else {
         write(withTable, readText(s)? + table)?
-        runTool(clang, ["-target", triple, "-c", withTable, "-o", obj])?
+        var assemble = ["-target", triple, "-c"]
+        assemble.addAll(stamp)
+        assemble.addAll([withTable, "-o", obj])
+        runTool(clang, assemble)?
     }
     return readBytes(obj)
 }
@@ -302,7 +337,7 @@ fun staleProfileWarning(warnings: String) {
     }
     if stale > 0 {
         let what = if stale == 1 then "1 function" else "$stale functions"
-        print("warning: the profile is out of date for $what, optimized without it; record it again with `--pgo record`")
+        printError("warning: the profile is out of date for $what, optimized without it; record it again with `--pgo record`")
     }
 }
 

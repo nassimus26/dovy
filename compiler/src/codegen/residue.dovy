@@ -1,0 +1,698 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the optimizer left inside loops (chapter 27.4), as
+// crates/dovy_codegen_llvm/src/residue.rs finds it: the checks,
+// reference-count operations and allocations of the optimized module
+// that still run on every iteration, by source line.
+//
+// Each of them is a call in the optimized IR: a check's failure path
+// calls `dovy_rt_trap_value`, a count's slow path calls the runtime, and
+// an allocation is a runtime call. A block is in a loop when it is part
+// of a cycle of its function's control flow; a check's failure block
+// leaves the loop, so it counts when the branch into it is in one. Where
+// in the source a call comes from is its debug location, which names the
+// functions it was inlined through: the innermost one of the program's
+// own files is where it is reported, and a `@Hot` function anywhere on
+// that chain makes it a `perf-hot-loop` warning.
+
+// What kind of cost is left in a loop, in the order reports count them.
+internal enum Kind { Check, Count, Alloc }
+
+internal fun kindIndex(k: Kind): Int = match k {
+    Kind.Check -> 0
+    Kind.Count -> 1
+    Kind.Alloc -> 2
+}
+
+// One cost left in a loop: what it is ("overflow check", "release"), the
+// program's file and line as the debug information names them, the
+// program's function it is in by symbol, the library function it was
+// inlined from by its Dovy name when the innermost location is not the
+// program's, every function of the program on its inlining chain by
+// symbol (innermost first), and whether the profile says the loop is hot.
+internal class Residue(
+    pub kind: Kind,
+    pub what: String,
+    pub file: String,
+    pub line: Int,
+    pub function: String,
+    pub via: String?,
+    pub chain: List<String>,
+    pub hotInProfile: Bool
+)
+
+// What a call costs in a loop, by its callee; null for calls that are
+// not reported.
+fun classify(callee: String, first: Int?): (Kind, String)? {
+    if callee == "dovy_rt_trap_value" {
+        let n = first ?? 0
+        let what = if n == 1 {
+            "overflow check"
+        } else if n == 2 {
+            "division-by-zero check"
+        } else if n == 3 {
+            "shift range check"
+        } else if n == 4 {
+            "conversion check"
+        } else if n == 5 {
+            "negative exponent check"
+        } else if n == 6 {
+            "`require` check"
+        } else if n == 7 {
+            "`assert` check"
+        } else if n == 8 {
+            "index check"
+        } else {
+            "check"
+        }
+        return (Kind.Check, what)
+    }
+    if callee == "dovy_rt_retain" or callee == "dovy.rc.retain" or callee == "dovy_rt_retain_str" or callee == "dovy_rt_retain_dyn" {
+        return (Kind.Count, "retain")
+    }
+    if callee == "dovy_rt_release" or callee == "dovy.rc.release" or callee == "dovy_rt_release_into" or callee == "dovy.rc.release_into" or callee == "dovy_rt_release_str" or callee == "dovy_rt_release_dyn" {
+        return (Kind.Count, "release")
+    }
+    if callee == "dovy_rt_weak_retain" {
+        return (Kind.Count, "weak retain")
+    }
+    if callee == "dovy_rt_weak_release" {
+        return (Kind.Count, "weak release")
+    }
+    if callee == "dovy_rt_alloc" or callee == "dovy_rt_alloc_class" {
+        return (Kind.Alloc, "allocation")
+    }
+    if callee == "dovy_rt_list_reserve" {
+        return (Kind.Alloc, "list growth, which may allocate")
+    }
+    if callee == "dovy_rt_concat" or callee == "dovy_rt_from_c" or callee.startsWith("dovy_rt_fmt_") {
+        return (Kind.Alloc, "a new string")
+    }
+    return null
+}
+
+// `s` from byte `from` on.
+internal fun tail(s: String, from: Int): String = s.__slice(if from > s.byteCount then s.byteCount else from, s.byteCount)
+
+// Where `needle` first is in `s` from byte `from`, or -1.
+internal fun at(s: String, needle: String, from: Int): Int = s.__find(needle, from)
+
+// `s` split at the first `sep`: the text before it and after it.
+internal fun splitOnce(s: String, sep: String): (String, String)? {
+    let i = s.__find(sep, 0)
+    if i < 0 {
+        return null
+    }
+    return (s.__slice(0, i), s.__slice(i + sep.byteCount, s.byteCount))
+}
+
+// `s` split at the last `sep`.
+fun rsplitOnce(s: String, sep: String): (String, String)? {
+    var found = -1
+    var i = s.__find(sep, 0)
+    while i >= 0 {
+        found = i
+        i = s.__find(sep, i + 1)
+    }
+    if found < 0 {
+        return null
+    }
+    return (s.__slice(0, found), s.__slice(found + sep.byteCount, s.byteCount))
+}
+
+// The first byte of `s` from `from` that is one of `bytes`, or -1.
+internal fun findAny(s: String, from: Int, bytes: String): Int {
+    var i = from
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        var k = 0
+        while k < bytes.byteCount {
+            if bytes.__byte(k) == b {
+                return i
+            }
+            k += 1
+        }
+        i += 1
+    }
+    return -1
+}
+
+// The text of `s` before the first byte that is one of `bytes`, as
+// Rust's `s.split([..]).next()`.
+internal fun beforeAny(s: String, bytes: String): String {
+    let i = findAny(s, 0, bytes)
+    return if i < 0 then s else s.__slice(0, i)
+}
+
+// A whole number as Rust's `parse` reads one: an optional sign (`-` only
+// when `signed`), then decimal digits and nothing else.
+internal fun parseNumber(s: String, signed: Bool): Int? {
+    var i = 0
+    var negative = false
+    if s.byteCount > 0 and (s.__byte(0) == 43 or (signed and s.__byte(0) == 45)) {
+        negative = s.__byte(0) == 45
+        i = 1
+    }
+    if i >= s.byteCount {
+        return null
+    }
+    var n = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b < 48 or b > 57 or n > 922337203685477579 {
+            return null
+        }
+        n = n * 10 + (b - 48)
+        i += 1
+    }
+    return if negative then -n else n
+}
+
+// `s` without every leading copy of `prefix`.
+internal fun trimStartMatches(s: String, prefix: String): String {
+    var t = s
+    while prefix.byteCount > 0 and t.startsWith(prefix) {
+        t = t.__slice(prefix.byteCount, t.byteCount)
+    }
+    return t
+}
+
+// `s` without every trailing copy of `suffix`.
+internal fun trimEndMatches(s: String, suffix: String): String {
+    var t = s
+    while suffix.byteCount > 0 and t.endsWith(suffix) {
+        t = t.__slice(0, t.byteCount - suffix.byteCount)
+    }
+    return t
+}
+
+// Whether byte `b` is an ASCII letter or digit.
+internal fun alnum(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+// A name of the IR, `x` or `"x y"` after its sigil: the name and the
+// text after it.
+fun ident(s: String): (String, String) {
+    if s.startsWith("\"") {
+        let rest = s.__slice(1, s.byteCount)
+        var end = rest.__find("\"", 0)
+        if end < 0 {
+            end = rest.byteCount
+        }
+        let after = if end + 1 < rest.byteCount then end + 1 else rest.byteCount
+        return (rest.__slice(0, end), rest.__slice(after, rest.byteCount))
+    }
+    var end = 0
+    while end < s.byteCount {
+        let b = s.__byte(end)
+        if not (alnum(b) or b == 46 or b == 95 or b == 36 or b == 45) {
+            break
+        }
+        end += 1
+    }
+    return (s.__slice(0, end), s.__slice(end, s.byteCount))
+}
+
+// The value of `key: ` in a metadata node's fields.
+fun field(node: String, key: String): String? {
+    let i = node.__find("$key: ", 0)
+    if i < 0 {
+        return null
+    }
+    let rest = node.__slice(i + key.byteCount + 2, node.byteCount)
+    if rest.startsWith("\"") {
+        let q = rest.__find("\"", 1)
+        if q < 0 {
+            return null
+        }
+        return rest.__slice(1, q)
+    }
+    var end = findAny(rest, 0, ",)")
+    if end < 0 {
+        end = rest.byteCount
+    }
+    return rest.__slice(0, end).trim()
+}
+
+// `!N` as a number.
+fun nodeId(s: String): Int? {
+    if not s.startsWith("!") {
+        return null
+    }
+    let n = parseNumber(s.__slice(1, s.byteCount), false)
+    if n == null or n > 4294967295 {
+        return null
+    }
+    return n
+}
+
+// A debug location: its line, scope, and the location it was inlined at.
+value DLoc(pub line: Int, pub scope: Int, pub inlinedAt: Int?)
+
+// A subprogram: its Dovy name, symbol, and file node.
+value DSub(pub name: String, pub symbol: String, pub file: Int)
+
+// The debug locations, subprograms and files of the module, and the
+// profile count at or above which code is hot (null without a profile).
+class DebugNodes {
+    pub var locs: Map<Int, DLoc> = [:]
+    pub var subs: Map<Int, DSub> = [:]
+    pub var files: Map<Int, String> = [:]
+    pub var hotCount: Int? = null
+
+    // The frames of a location, innermost first: (subprogram, line).
+    pub fun frames(start: Int): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        var loc = start
+        while true {
+            let d = locs[loc]
+            if d == null {
+                break
+            }
+            out.add((d.scope, d.line))
+            let next = d.inlinedAt
+            if next != null and out.count < 256 {
+                loc = next
+            } else {
+                break
+            }
+        }
+        return out
+    }
+}
+
+fun readDebugNodes(lines: List<String>): DebugNodes {
+    var d = DebugNodes()
+    var nodes: Map<Int, String> = [:]
+    var order: List<Int> = []
+    for line in lines {
+        let parts = splitOnce(line, " = ")
+        if parts == null {
+            continue
+        }
+        let id = nodeId(parts.0)
+        if id == null {
+            continue
+        }
+        let body = trimStartMatches(parts.1, "distinct ")
+        if nodes[id] == null {
+            order.add(id)
+        }
+        nodes[id] = body
+        if body.startsWith("!DILocation(") {
+            let lineNo = parseNumber(field(body, "line") ?? "", false) ?? 0
+            let scopeText = field(body, "scope")
+            let scope = if scopeText != null then nodeId(scopeText) else null
+            if scope == null {
+                continue
+            }
+            let atText = field(body, "inlinedAt")
+            d.locs[id] = DLoc(lineNo, scope, if atText != null then nodeId(atText) else null)
+        } else if body.startsWith("!DISubprogram(") {
+            let name = field(body, "name") ?? ""
+            let symbol = field(body, "linkageName") ?? name
+            let fileText = field(body, "file")
+            let file = (if fileText != null then nodeId(fileText) else null) ?? 0
+            d.subs[id] = DSub(name, symbol, file)
+        } else if body.startsWith("!DIFile(") {
+            d.files[id] = field(body, "filename") ?? ""
+        }
+    }
+    // The profile summary: `!{!"DetailedSummary", !N}`, whose entries are
+    // `!{i32 cutoff, i64 min count, i32 count}`; the hot threshold is the
+    // minimum count at LLVM's hot cutoff, 99%.
+    for id in order {
+        let body = nodes[id] ?? ""
+        let prefix = "!{!\"DetailedSummary\", "
+        if not body.startsWith(prefix) {
+            continue
+        }
+        let rest = trimEndMatches(body.__slice(prefix.byteCount, body.byteCount), "}").trim()
+        let listId = if rest.startsWith("!") then parseNumber(rest.__slice(1, rest.byteCount), false) else null
+        if listId == null {
+            continue
+        }
+        let list = nodes[listId]
+        if list == null {
+            continue
+        }
+        for entryText in trimEndMatches(trimStartMatches(list, "!{"), "}").split(", ") {
+            let entryId = nodeId(entryText)
+            let entry = if entryId != null then nodes[entryId] else null
+            if entry == null {
+                continue
+            }
+            let parts = trimEndMatches(trimStartMatches(entry, "!{"), "}").split(", ")
+            if parts.count >= 2 and parts[0] == "i32 990000" {
+                d.hotCount = if parts[1].startsWith("i64 ") then parseNumber(parts[1].__slice(4, parts[1].byteCount), false) else null
+            }
+        }
+    }
+    return d
+}
+
+// A call of a block: its callee, first integer argument, and debug
+// location.
+value Call(pub callee: String, pub first: Int?, pub loc: Int?)
+
+// A block of a function: its successors by name, its calls, and how often
+// it ran, by the weights of its terminator's branch.
+class IrBlock {
+    pub var succs: List<String> = []
+    pub var calls: List<Call> = []
+    pub var weight: Int = 0
+}
+
+// The weight of a terminator's branch-weight node, `!prof !N`.
+fun branchWeight(prof: Map<Int, Int>, line: String): Int {
+    let parts = splitOnce(line, "!prof ")
+    if parts == null {
+        return 0
+    }
+    let id = nodeId(beforeAny(parts.1, ", "))
+    if id == null {
+        return 0
+    }
+    return prof[id] ?? 0
+}
+
+// For each block on a cycle, its loop nest: Tarjan's strongly connected
+// components, iteratively. Null for a block on no cycle.
+fun cyclic(blocks: List<IrBlock>, index: Map<String, Int>): List<Int?> {
+    let n = blocks.count
+    var succs: List<List<Int>> = []
+    for b in blocks {
+        var s: List<Int> = []
+        for name in b.succs {
+            let j = index[name]
+            if j != null {
+                s.add(j)
+            }
+        }
+        succs.add(s)
+    }
+    var on: List<Int?> = []
+    var idx: List<Int> = []
+    var low: List<Int> = []
+    var inStack: List<Bool> = []
+    var k = 0
+    while k < n {
+        on.add(null)
+        idx.add(-1)
+        low.add(0)
+        inStack.add(false)
+        k += 1
+    }
+    var stack: List<Int> = []
+    var next = 0
+    var root = 0
+    while root < n {
+        if idx[root] != -1 {
+            root += 1
+            continue
+        }
+        var workNode: List<Int> = [root]
+        var workEdge: List<Int> = [0]
+        idx[root] = next
+        low[root] = next
+        next += 1
+        stack.add(root)
+        inStack[root] = true
+        while workNode.count > 0 {
+            let top = workNode.count - 1
+            let v = workNode[top]
+            let i = workEdge[top]
+            if i < succs[v].count {
+                let w = succs[v][i]
+                workEdge[top] = i + 1
+                if idx[w] == -1 {
+                    idx[w] = next
+                    low[w] = next
+                    next += 1
+                    stack.add(w)
+                    inStack[w] = true
+                    workNode.add(w)
+                    workEdge.add(0)
+                } else if inStack[w] {
+                    if idx[w] < low[v] {
+                        low[v] = idx[w]
+                    }
+                }
+            } else {
+                let _ = workNode.removeLast()
+                let _ = workEdge.removeLast()
+                if workNode.count > 0 {
+                    let u = workNode[workNode.count - 1]
+                    if low[v] < low[u] {
+                        low[u] = low[v]
+                    }
+                }
+                if low[v] == idx[v] {
+                    var members: List<Int> = []
+                    while stack.count > 0 {
+                        let w = stack.removeLast() ?? v
+                        inStack[w] = false
+                        members.add(w)
+                        if w == v {
+                            break
+                        }
+                    }
+                    let looped = members.count > 1 or succs[v].contains(v)
+                    for m in members {
+                        on[m] = if looped then v else null
+                    }
+                }
+            }
+        }
+        root += 1
+    }
+    return on
+}
+
+// Every check, count and allocation left in a loop of the optimized
+// module `ir`. `programFile` says whether a file is the program's own.
+internal fun findResidues(ir: String, programFile: (String) -> Bool): List<Residue> {
+    let lines = ir.lines()
+    let debug = readDebugNodes(lines)
+    // Branch-weight nodes: `!N = !{!"branch_weights", i32 a, i32 b}`;
+    // the weights of a branch add up to how often its block ran.
+    var prof: Map<Int, Int> = [:]
+    for line in lines {
+        let parts = splitOnce(line, " = !{!\"branch_weights\"")
+        if parts == null {
+            continue
+        }
+        let id = nodeId(parts.0)
+        if id == null {
+            continue
+        }
+        var total = 0
+        for p in parts.1.split(", ") {
+            let words = wordsOf(trimEndMatches(p, "}"))
+            if words.count > 1 {
+                total += parseNumber(words[1], false) ?? 0
+            }
+        }
+        prof[id] = total
+    }
+    var out: List<Residue> = []
+    var li = 0
+    while li < lines.count {
+        let line = lines[li]
+        li += 1
+        if not line.startsWith("define ") or not line.trimEnd().endsWith("{") {
+            continue
+        }
+        var names: List<String> = [""]
+        var blocks: List<IrBlock> = [IrBlock()]
+        while li < lines.count {
+            let l = lines[li]
+            li += 1
+            if l.startsWith("}") {
+                break
+            }
+            if not l.startsWith(" ") and l.byteCount > 0 {
+                let parts = splitOnce(l, ":")
+                if parts != null {
+                    let label = trimEndMatches(trimStartMatches(parts.0, "\""), "\"")
+                    if blocks.count == 1 and blocks[0].calls.isEmpty and blocks[0].succs.isEmpty and names[0] == "" {
+                        // A named first block.
+                        names[0] = label
+                    } else {
+                        names.add(label)
+                        blocks.add(IrBlock())
+                    }
+                }
+                continue
+            }
+            var b = blocks[blocks.count - 1]
+            var from = 0
+            while true {
+                let i = l.__find("label %", from)
+                if i < 0 {
+                    break
+                }
+                let (name, after) = ident(l.__slice(i + 7, l.byteCount))
+                b.succs.add(name)
+                from = l.byteCount - after.byteCount
+            }
+            let code = l.trimStart()
+            if code.startsWith("br ") or code.startsWith("switch ") {
+                let w = branchWeight(prof, l)
+                if w > b.weight {
+                    b.weight = w
+                }
+            }
+            var callAt = l.__find("call ", 0)
+            if callAt < 0 {
+                callAt = l.__find("invoke ", 0)
+            }
+            if callAt >= 0 {
+                // The callee: the first global name followed by its arguments.
+                var scan = l.__slice(callAt, l.byteCount)
+                var callee: String? = null
+                var args = ""
+                while true {
+                    let p = scan.__find("@", 0)
+                    if p < 0 {
+                        break
+                    }
+                    let (name, after) = ident(scan.__slice(p + 1, scan.byteCount))
+                    if after.startsWith("(") {
+                        callee = name
+                        args = after
+                        break
+                    }
+                    scan = after
+                }
+                let c = callee
+                if c == null {
+                    continue
+                }
+                let firstWords = wordsOf(beforeAny(args.__slice(1, args.byteCount), ",)"))
+                let first = if firstWords.isEmpty then null else parseNumber(firstWords[firstWords.count - 1], true)
+                let dbg = rsplitOnce(l, "!dbg ")
+                let loc = if dbg != null then nodeId(beforeAny(dbg.1, ", ")) else null
+                b.calls.add(Call(c, first, loc))
+            }
+        }
+        var index: Map<String, Int> = [:]
+        var bi = 0
+        while bi < names.count {
+            if names[bi] != "" {
+                index[names[bi]] = bi
+            }
+            bi += 1
+        }
+        let on = cyclic(blocks, index)
+        var anyLoop = false
+        for o in on {
+            if o != null {
+                anyLoop = true
+            }
+        }
+        if not anyLoop {
+            continue
+        }
+        // Predecessors on a cycle, for a check's failure block.
+        var predOn: List<Int?> = []
+        while predOn.count < blocks.count {
+            predOn.add(null)
+        }
+        var i = 0
+        while i < blocks.count {
+            let nest = on[i]
+            for s in blocks[i].succs {
+                let j = index[s]
+                if j != null and nest != null {
+                    predOn[j] = nest
+                }
+            }
+            i += 1
+        }
+        // How often a loop nest ran: the most any of its blocks did.
+        var nestWeight: Map<Int, Int> = [:]
+        i = 0
+        while i < blocks.count {
+            let nest = on[i]
+            if nest != null {
+                let w = nestWeight[nest] ?? 0
+                nestWeight[nest] = if blocks[i].weight > w then blocks[i].weight else w
+            }
+            i += 1
+        }
+        i = 0
+        while i < blocks.count {
+            for call in blocks[i].calls {
+                let cost = classify(call.callee, call.first)
+                if cost == null {
+                    continue
+                }
+                let kind = cost.0
+                let nest = match kind {
+                    Kind.Check -> on[i] ?? predOn[i]
+                    else -> on[i]
+                }
+                if nest == null {
+                    continue
+                }
+                let loc = call.loc
+                if loc == null {
+                    continue
+                }
+                var via: String? = null
+                var chain: List<String> = []
+                var placeFile: String? = null
+                var placeLine = 0
+                var placeSymbol = ""
+                for (scope, lineNo) in debug.frames(loc) {
+                    let sub = debug.subs[scope]
+                    if sub == null {
+                        continue
+                    }
+                    let file = debug.files[sub.file] ?? ""
+                    if programFile(file) {
+                        chain.add(sub.symbol)
+                        if placeFile == null {
+                            placeFile = file
+                            placeLine = lineNo
+                            placeSymbol = sub.symbol
+                        }
+                    } else if placeFile == null and via == null and file != "<generated>" {
+                        via = sub.name
+                    }
+                }
+                let pf = placeFile
+                if pf == null {
+                    continue
+                }
+                let h = debug.hotCount
+                let hot = h != null and h > 0 and (nestWeight[nest] ?? 0) >= h
+                out.add(Residue(kind, cost.1, pf, placeLine, placeSymbol, via, chain, hot))
+            }
+            i += 1
+        }
+    }
+    return out
+}
+
+// The words of `s` between runs of white space.
+internal fun wordsOf(s: String): List<String> {
+    var out: List<String> = []
+    var i = 0
+    while i < s.byteCount {
+        while i < s.byteCount and space(s.__byte(i)) {
+            i += 1
+        }
+        let start = i
+        while i < s.byteCount and not space(s.__byte(i)) {
+            i += 1
+        }
+        if i > start {
+            out.add(s.__slice(start, i))
+        }
+    }
+    return out
+}
+
+fun space(b: Int): Bool = b == 32 or (b >= 9 and b <= 13)
