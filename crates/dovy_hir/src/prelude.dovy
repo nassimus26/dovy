@@ -2296,6 +2296,12 @@ fun __setExitStatus(code: Int): Unit = intrinsic()
 
 fun __printError(text: String): Unit = intrinsic()
 
+/// Print `text` and a line break on standard error, where warnings and
+/// diagnostics go, as `print` does on standard output.
+pub fun printError(text: String) {
+    __printError(text)
+}
+
 /// The argument of a `lazy` parameter (chapter 3.4): the call passes the
 /// argument's code, and the first read of the parameter runs it, once.
 /// Dependency injection gives one for a `Lazy<T>` parameter (chapter 24.4).

@@ -50,6 +50,11 @@ opt-level = 3
 [profile.dev.package.dovy_syntax]
 opt-level = 3
 
+# Syntax trees are dropped recursively, a frame per level: unoptimized,
+# a chain of 10,000 `+` overflows a test thread's 2 MB stack.
+[profile.dev.package.rowan]
+opt-level = 3
+
 [profile.dev.package.dovy_hir]
 opt-level = 3
 

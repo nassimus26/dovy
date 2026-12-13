@@ -125,6 +125,13 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         let target = super::llvm_triple(triple);
         let record = dir.join("remarks.yaml");
         let cpu = cpu_flag(options.cpu.as_deref(), triple);
+        // COFF objects carry the time they were written unless told not
+        // to: leave it out, so that a build gives the same bytes each time.
+        let stamp: &[&str] = if triple.operating_system == target_lexicon::OperatingSystem::Windows {
+            &["-mno-incremental-linker-compatible"]
+        } else {
+            &[]
+        };
         let mut optimize = Command::new(&clang);
         optimize.args(["-target", &target, "-x", "ir", "-S", if release { "-O3" } else { "-O1" }]);
         optimize.args(&cpu);
@@ -165,6 +172,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
                 if release { "-O3" } else { "-O1" },
             ])
             .args(&cpu)
+            .args(stamp)
             .args(["-Xclang", "-disable-llvm-passes"])
             .arg(input)
             .arg("-o")
@@ -208,7 +216,7 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         if direct {
             codegen(&optimized, true, &first)?;
         } else {
-            run(Command::new(&clang).args(["-target", &target, "-c"]).arg(&s).arg("-o").arg(&first))?;
+            run(Command::new(&clang).args(["-target", &target, "-c"]).args(stamp).arg(&s).arg("-o").arg(&first))?;
         }
         let bytes = std::fs::read(&first).map_err(|e| Error(format!("cannot read {}: {e}", first.display())))?;
         let info = super::dwarf::read(program, &bytes)?;
@@ -244,7 +252,12 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             let text = text + &table;
             std::fs::write(&with_table, text)
                 .map_err(|e| Error(format!("cannot write {}: {e}", with_table.display())))?;
-            run(Command::new(&clang).args(["-target", &target, "-c"]).arg(&with_table).arg("-o").arg(&obj))?;
+            run(Command::new(&clang)
+                .args(["-target", &target, "-c"])
+                .args(stamp)
+                .arg(&with_table)
+                .arg("-o")
+                .arg(&obj))?;
         }
         std::fs::read(&obj).map_err(|e| Error(format!("cannot read {}: {e}", obj.display())))
     })();
