@@ -1834,6 +1834,50 @@ pub fn evaluated(files: &[Parse]) -> String {
     bodies::dump(&cx.hir, &errors)
 }
 
+/// [`evaluated`] of a project with its dependencies, laid out as
+/// [`project_signatures`] takes it: the bodies of the files outside the
+/// standard library, once checked, evaluated and proved about locks, with
+/// the errors of those files as `error FILE START: message` (`dovy unit`
+/// writes it to `bodies.txt`).
+pub fn project_bodies(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    library: bool,
+) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
+    let mut cx = collect::collect_with(&all, &layout, TyTable::default());
+    let collected = cx.diags.len();
+    check::check_bodies(&mut cx);
+    let mut found = Vec::new();
+    if cx.diags.is_empty() {
+        comptime::evaluate_consts(&mut cx, &mut found);
+    }
+    if cx.diags.is_empty() && found.is_empty() {
+        effects::check(&cx.hir, &mut cx.incr, &mut found);
+    }
+    let shown = |file: usize| file < packages.len() && !packages[file].starts_with("std.") && packages[file] != "std";
+    let mut errors: Vec<(usize, usize, String)> = cx.diags[collected..]
+        .iter()
+        .chain(found.iter())
+        .filter(|d| shown(d.file))
+        .map(|d| (d.file, usize::from(d.range.start()), d.message.clone()))
+        .collect();
+    errors.sort();
+    errors.dedup();
+    let mut out = bodies::dump_files(&cx.hir, shown);
+    for (file, at, message) in errors {
+        let _ = writeln!(out, "error {file} {at}: {message}");
+    }
+    out
+}
+
 /// [`signatures`] of a project with its dependencies, laid out as
 /// [`check_view`] takes it: the package of each file, its project in
 /// `scopes`, and whether it is a library.

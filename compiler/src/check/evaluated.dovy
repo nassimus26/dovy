@@ -10,12 +10,27 @@
 
 import syntax.Tree
 import types.{Type, STR}
-import hir.{Program, FuncDef, FuncKind, Collected, collected, SOURCE_CONST, ITEM_ADT}
+import hir.{Program, FuncDef, FuncKind, Collected, collected, collectedProject, Layout, SOURCE_CONST, ITEM_ADT}
 
 // The dump of the bodies of the first of `files` once evaluated, the
 // prelude being the last.
-pub fun evaluated(files: List<Tree>): String {
-    let cx = collected(files)
+pub fun evaluated(files: List<Tree>): String = evaluatedDump(collected(files), [""], false)
+
+// The same for a whole project laid out by `layout`, `files` ending with
+// the prelude: the bodies of the files outside the standard library, and
+// their errors as `error FILE START: message` (`dovyc unit-bodies`).
+pub fun unitBodies(files: List<Tree>, layout: Layout): String = evaluatedDump(collectedProject(files, layout), layout.packages, true)
+
+// Whether the file is shown: in the first file only, or outside the
+// standard library.
+fun shownFile(file: Int, packages: List<String>, project: Bool): Bool {
+    if not project {
+        return file == 0
+    }
+    return file >= 0 and file < packages.count and not packages[file].startsWith("std.") and packages[file] != "std"
+}
+
+fun evaluatedDump(cx: Collected, packages: List<String>, project: Bool): String {
     let collectedProblems = cx.program.problems.count
     let ck = Checker(cx)
     ck.start()
@@ -44,12 +59,14 @@ pub fun evaluated(files: List<Tree>): String {
         let src = cx.source(f)
         let def = cx.program.funcs[f]
         let why = ck.unported[f]
-        if src.file == 0 and why != null {
-            out.append("fun ${if isExpansionName(def.name) then "x" else "$f"} ${def.name}: unported ($why)\n")
-        } else if src.file == 0 {
-            let body = ck.bodies[f]
-            if body != null {
-                dumper.body(f, def.name, def.ret, body, out)
+        if shownFile(src.file, packages, project) {
+            if why != null {
+                out.append("fun ${if isExpansionName(def.name) then "x" else "$f"} ${def.name}: unported ($why)\n")
+            } else {
+                let body = ck.bodies[f]
+                if body != null {
+                    dumper.body(f, def.name, def.ret, body, out)
+                }
             }
         }
         f += 1
@@ -58,30 +75,49 @@ pub fun evaluated(files: List<Tree>): String {
     var i = collectedProblems
     while i < cx.program.problems.count {
         let p = cx.program.problems[i]
-        if p.file == 0 {
-            keyed.add(errorKey(p.start, p.message))
+        if shownFile(p.file, packages, project) {
+            keyed.add(fileKey(p.file, project) + errorKey(p.start, p.message))
         }
         i += 1
     }
     for e in ck.errors {
-        if e.file == 0 {
-            keyed.add(errorKey(e.start, e.message))
+        if shownFile(e.file, packages, project) {
+            keyed.add(fileKey(e.file, project) + errorKey(e.start, e.message))
         }
     }
     for e in found {
-        if e.file == 0 {
-            keyed.add(errorKey(e.start, e.message))
+        if shownFile(e.file, packages, project) {
+            keyed.add(fileKey(e.file, project) + errorKey(e.start, e.message))
         }
     }
     var last = ""
     for k in keyed.sorted() {
         if k != last {
-            let at = k.split(" ")[0].toInt() ?? 0
-            out.append("error $at: ${k.drop(11)}\n")
+            let pieces = k.split(" ")
+            if project {
+                let file = pieces[0].toInt() ?? 0
+                let at = pieces[1].toInt() ?? 0
+                out.append("error $file $at: ${k.drop(22)}\n")
+            } else {
+                let at = pieces[0].toInt() ?? 0
+                out.append("error $at: ${k.drop(11)}\n")
+            }
             last = k
         }
     }
     return out.build()
+}
+
+// A key that sorts errors by file first, in a project.
+fun fileKey(file: Int, project: Bool): String {
+    if not project {
+        return ""
+    }
+    var digits = "$file"
+    while digits.byteCount < 10 {
+        digits = "0" + digits
+    }
+    return "$digits "
 }
 
 // Compute every constant (chapter 13.4) and replace its initializer with

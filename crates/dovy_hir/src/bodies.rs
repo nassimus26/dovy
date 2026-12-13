@@ -252,9 +252,18 @@ fn pat(hir: &Hir, body: &Body, k: &PatKind) -> String {
 /// The dump of `hir`'s functions declared in file 0, then `errors`, the
 /// diagnostics of that file as `(start, message)`.
 pub(crate) fn dump(hir: &Hir, errors: &[(usize, String)]) -> String {
+    let mut out = dump_files(hir, |file| file == 0);
+    for (at, message) in errors {
+        let _ = writeln!(out, "error {at}: {message}");
+    }
+    out
+}
+
+/// The bodies of the functions written in the files `shown` accepts.
+pub(crate) fn dump_files(hir: &Hir, shown: impl Fn(usize) -> bool) -> String {
     let mut out = String::new();
     for (i, f) in hir.funcs.iter().enumerate() {
-        if f.span.file != 0 {
+        if !shown(f.span.file) {
             continue;
         }
         let Some(body) = &f.body else { continue };
@@ -281,9 +290,6 @@ pub(crate) fn dump(hir: &Hir, errors: &[(usize, String)]) -> String {
         if let Some(root) = body.root {
             let _ = writeln!(out, "  root {}", root.0);
         }
-    }
-    for (start, message) in errors {
-        let _ = writeln!(out, "error {start}: {message}");
     }
     out
 }
