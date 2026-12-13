@@ -396,6 +396,8 @@ extend Lower {
             fl.unported("a lazy `let`")
         } else if body.root >= 0 and isIntrinsic(body, body.root) and def.owner == list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) {
             fl.listIntrinsic(def.name)
+        } else if body.root >= 0 and isIntrinsic(body, body.root) and fl.intrinsic(def) {
+            // Written.
         } else if body.root >= 0 and isIntrinsic(body, body.root) {
             fl.unported("the intrinsic `${def.name}`")
         } else if def.kind == FuncKind.Member {
