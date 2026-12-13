@@ -1991,11 +1991,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if k == Kind.BREAK_EXPR or k == Kind.CONTINUE_EXPR {
             if tree.child(node, Kind.NAME_REF) >= 0 {
-                return notPorted("a labelled `break` or `continue`")
+                self.notYet(tree.starts[node], "a labelled `break` or `continue`")
             }
             let isBreak = k == Kind.BREAK_EXPR
             if self.jumpOutOfUnrolled() {
-                return notPorted("`break` or `continue` in `comptime for`")
+                self.notYet(tree.starts[node], "`break` or `continue` in `comptime for`")
+                return errorAtNode(node)
             }
             if loops.count == 0 {
                 errorAt(node, if isBreak then "`break` outside a loop" else "`continue` outside a loop")
@@ -3936,6 +3937,48 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun isTypeKind(k: Kind): Bool = k == Kind.PATH_TYPE or k == Kind.NULLABLE_TYPE or k == Kind.TUPLE_TYPE or k == Kind.FUN_TYPE or k == Kind.DYN_TYPE or k == Kind.ANY_TYPE or k == Kind.SOME_TYPE or k == Kind.SELF_TYPE
 
+    // Whether the built-in `name` has between `lo` and `hi` arguments;
+    // reports it, checking each, when not.
+    internal fun builtinArity(name: String, exprs: List<Int>, lo: Int, hi: Int, start: Int): Bool {
+        if exprs.count >= lo and exprs.count <= hi {
+            return true
+        }
+        let wanted = if lo == hi then "$lo" else "$lo or $hi"
+        let s = if hi == 1 then "" else "s"
+        error(start, "`$name` takes $wanted argument$s")
+        for e in exprs {
+            expr(e, INFER)
+        }
+        return false
+    }
+
+    // The text of `e` when the compiler knows it: a string literal, or an
+    // interpolation of literals.
+    internal fun knownText(e: Int): String? {
+        let x = body.exprs[e]
+        if x.kind == E_LIT and x.lit.kind == L_STR {
+            return x.lit.text
+        }
+        if x.kind != E_INTERP {
+            return null
+        }
+        var out = StringBuilder()
+        var i = 0
+        while i < x.items.count {
+            if x.items[i] < 0 {
+                out.append(x.texts[i])
+            } else {
+                let p = body.exprs[x.items[i]]
+                if p.kind != E_LIT or p.lit.kind != L_STR {
+                    return null
+                }
+                out.append(p.lit.text)
+            }
+            i += 1
+        }
+        return out.build()
+    }
+
     // `f(args)` where `f` is a value of a function type.
     internal fun callValue(callee: Int, args: List<Int>, start: Int, end: Int): Int {
         var fty = ty(callee)
@@ -4524,8 +4567,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         if name == "print" {
-            if exprs.count != 1 {
-                return notPorted("a wrong number of arguments to a built-in function")
+            if not builtinArity(name, exprs, 1, 1, start) {
+                return errorExpr(start, end)
             }
             let e = expr(exprs[0], INFER)
             checkShowable(e)
@@ -4535,8 +4578,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return body.exprs.count - 1
         }
         if name == "fail" {
-            if exprs.count != 1 {
-                return notPorted("a wrong number of arguments to a built-in function")
+            if not builtinArity(name, exprs, 1, 1, start) {
+                return errorExpr(start, end)
             }
             let e = expr(exprs[0], want(STR))
             let b = alloc(E_BUILTIN, NEVER, start, end)
@@ -4545,8 +4588,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return body.exprs.count - 1
         }
         if name == "require" {
-            if exprs.count < 1 or exprs.count > 2 {
-                return notPorted("a wrong number of arguments to a built-in function")
+            if not builtinArity(name, exprs, 1, 2, start) {
+                return errorExpr(start, end)
             }
             var v = [expr(exprs[0], want(BOOL))]
             if exprs.count == 2 {
@@ -4559,8 +4602,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if CONVERSIONS.contains(name) {
             let target = if name == "Char" then CHAR else primitive(name) ?? FLOAT
-            if exprs.count != 1 {
-                return notPorted("a wrong number of arguments to a built-in function")
+            if not builtinArity(name, exprs, 1, 1, start) {
+                return errorExpr(start, end)
             }
             var e = -1
             if isNumberLiteral(exprs[0]) and target == CHAR {
@@ -4654,8 +4697,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return body.exprs.count - 1
         }
         if name == "intrinsic" and (inPrelude or generated) {
-            if exprs.count != 0 {
-                return notPorted("a wrong number of arguments to a built-in function")
+            if not builtinArity(name, exprs, 0, 0, start) {
+                return errorExpr(start, end)
             }
             alloc(E_BUILTIN, NEVER, start, end).a = BI_INTRINSIC
             return body.exprs.count - 1
@@ -4683,7 +4726,23 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             c.a = f
             return body.exprs.count - 1
         }
-        if name == "embed" or name == "embedBytes" or name == "compileError" {
+        // `compileError("...")` in a branch that `comptime if` takes
+        // (chapter 13.4): an error where the code is checked, which an
+        // expansion reports at its call.
+        if name == "compileError" {
+            if not builtinArity(name, exprs, 1, 1, start) {
+                return errorExpr(start, end)
+            }
+            let e = expr(exprs[0], want(STR))
+            let text = self.knownText(e)
+            if text != null {
+                error(start, text)
+            } else {
+                error(start, "`compileError` takes text the compiler knows")
+            }
+            return errorExpr(start, end)
+        }
+        if name == "embed" or name == "embedBytes" {
             return notPorted("the built-in `$name`")
         }
         error(nameAt, "cannot find `$name`")
