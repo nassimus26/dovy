@@ -389,13 +389,14 @@ extend Lower {
             fl.cells.add(x.boxed)
         }
         fl.retTy = tys.subst(def.ret, fl.subst)
-        let func = Function(hexOf(named.name), hexOf(named.symbol))
+        let func = Function(hexOf(named.name), hexOf(if makingQuiet then named.symbol + "\$quiet" else named.symbol))
         func.ret = mty(fl.retTy)
         func.blocks.add(Block(null, Loc(0, 0, 0)))
         func.loc = loc(file, funcStart(f))
         func.optimize = cx.funcHas(f, "Optimize")
         func.inline = inlineHint(f)
         func.hot = cx.funcHas(f, "Hot")
+        func.dotAccumulate = cx.source(f).file == preludeFile and lastName(def.name) == "dotAccumulate"
         fl.func = func
         fl.loc = func.loc
         fl.params = body.params
@@ -413,10 +414,15 @@ extend Lower {
         if rt != null {
             let r = fl.newLocal(rt)
             func.retLocal = r
-            for slot in refsOf(fl.retTy) {
-                func.retRefs.add(slot)
+            if makingQuiet {
+                // Null comes back: no reference for the caller to give up.
+                fl.quiet = true
+            } else {
+                for slot in refsOf(fl.retTy) {
+                    func.retRefs.add(slot)
+                }
+                fl.noteRefs(r, fl.retTy)
             }
-            fl.noteRefs(r, fl.retTy)
         }
         if not constsComputed and (cx.source(f).kind == SOURCE_CONST or body.comptime.count > 0) {
             fl.unported("a constant not computed: the checks before lowering reported errors")
@@ -742,12 +748,14 @@ pub fun lowerProgram(files: List<Tree>, display: String, name: String): String {
             // A failure in what is ported so far names its function and
             // leaves the others to be compared.
             var made: List<Function> = []
+            l.makingQuiet = work.quiet
             let failed = catchFailure { made.add(l.lowerFn(work.func, work.targs)) }
+            l.makingQuiet = false
             match failed {
                 Ok(_) -> l.program.functions.add(made[0])
                 Err(failure) -> {
                     let named = l.naming(work.func, work.targs)
-                    l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(named.symbol)))
+                    l.program.functions.add(Function(hexOf("!unported ${named.name}: failed, ${failure.message}"), hexOf(if work.quiet then named.symbol + "\$quiet" else named.symbol)))
                 }
             }
         } else if work.kind == WORK_LAMBDA {
