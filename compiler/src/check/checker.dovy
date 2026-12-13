@@ -2528,8 +2528,19 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             e.lit = UNIT_LIT
             return body.exprs.count - 1
         }
-        let found = ck.cx.lookup(file, name)
+        let found = itemHere(name, start)
         return itemValue(found, name, start, end, expect)
+    }
+
+    // A top-level declaration named here, reporting it when it is private
+    // to another file.
+    internal fun itemHere(name: String, at: Int): ItemRef? {
+        let found = ck.cx.lookup(file, name) ?? return null
+        let why = ck.cx.privateWhy(file, name)
+        if why != "" {
+            error(at, why)
+        }
+        return found
     }
 
     internal fun itemValue(found: ItemRef?, name: String, start: Int, end: Int, expect: Expect): Int {
@@ -4463,7 +4474,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                 }
             }
-            let found = ck.cx.lookup(file, name)
+            let found = itemHere(name, nameAt)
             return itemCall(found, name, nameAt, args, start, end, expect)
         }
         if ck2 == Kind.FIELD_EXPR {
@@ -4916,6 +4927,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return self.textFromC(args, start, end)
         }
         let adt = staticBase(base)
+        if adt >= 0 and bk == Kind.PATH_EXPR {
+            itemHere(program.adts[adt].name, tree.starts[base])
+        }
         if adt >= 0 {
             let m = ck.cx.member(adt, name) ?? {
                 error(nameAt, "`${program.adts[adt].name}` has no member `$name`")

@@ -614,6 +614,19 @@ pub class Collected(c: Collector) {
         return ItemRef(item.kind, item.id)
     }
 
+    // Why the top-level `name`, as `file` sees it, cannot be used there:
+    // "" when it can.
+    pub fun privateWhy(file: Int, name: String): String {
+        let found = c.lookup(file, name) ?? return ""
+        let owner = if found.kind == OTHER then "Result" else name
+        let own = c.namesOf(file)
+        let how = own.declared[owner]
+        if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file {
+            return "`$owner` is private to the file that declares it"
+        }
+        return ""
+    }
+
     // Whether the body being checked is one the compiler wrote.
     pub var inGenerated = false
 

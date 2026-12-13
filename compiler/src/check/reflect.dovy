@@ -657,10 +657,10 @@ extend BodyCk {
         }
         let fm = self.metaOf(first) ?? return -2
         if fm.kind == META_VARIANT and name == "isVariant" {
-            return notPorted("reflection's `isVariant`")
+            return self.reflectIsVariant(base, fm, start, end)
         }
         if fm.kind == META_VARIANT_FIELD and name == "get" {
-            return notPorted("reflection's `get` of a variant's field")
+            return self.reflectVariantField(base, fm, start, end)
         }
         if fm.kind != META_FIELD {
             return -2
@@ -683,6 +683,76 @@ extend BodyCk {
         let e = alloc(E_FIELD, self.reflectedFieldTy(fm.owner, fm.adt, fm.index), start, end)
         e.a = recv
         e.b = fm.index
+        return body.exprs.count - 1
+    }
+
+    // The receiver of a reflective call on an enum value, checked to be
+    // of the enum the variant was listed from; -1 after an error.
+    internal fun enumReceiver(base: Int, owner: Type): Int {
+        let recv = expr(base, hintOf(owner))
+        let rt = ty(recv)
+        if rt.kind == TypeKind.Error {
+            return -1
+        }
+        if rt != owner {
+            error(body.exprs[recv].start, "this variant belongs to `${show(owner)}`, and this is ${articled("`${show(rt)}`")}")
+            return -1
+        }
+        return recv
+    }
+
+    // `x.isVariant(v)`: whether the enum value `x` is the variant `v`.
+    internal fun reflectIsVariant(base: Int, m: Meta, start: Int, end: Int): Int {
+        let recv = self.enumReceiver(base, m.owner)
+        if recv < 0 {
+            return errorExpr(start, end)
+        }
+        let p = allocPat(P_VARIANT, m.owner, start, end)
+        p.a = m.adt
+        p.b = m.index
+        let pat = patId()
+        let e = alloc(E_MATCHES, BOOL, start, end)
+        e.a = recv
+        e.b = pat
+        return body.exprs.count - 1
+    }
+
+    // `x.get(field)` for a field of a variant: the field of `x`, which
+    // must be that variant (ask first with `x.isVariant(v)`); it fails
+    // otherwise.
+    internal fun reflectVariantField(base: Int, m: Meta, start: Int, end: Int): Int {
+        let recv = self.enumReceiver(base, m.owner)
+        if recv < 0 {
+            return errorExpr(start, end)
+        }
+        let t = self.variantFieldTy(m.owner, m.adt, m.variant, m.index)
+        let local = temp(t)
+        let bp = allocPat(P_BIND, t, start, end)
+        bp.a = local
+        let bind = patId()
+        let vp = allocPat(P_VARIANT, m.owner, start, end)
+        vp.a = m.adt
+        vp.b = m.variant
+        vp.items = [bind]
+        vp.places = [m.index]
+        let pat = patId()
+        let read = localExpr(local, start, end)
+        var arms = [Arm(pat, -1, read)]
+        let variants = program.adts[m.adt].variants
+        if variants.count > 1 {
+            let msg = alloc(E_LIT, STR, start, end)
+            msg.lit = Lit(L_STR, 0, "the value is not the variant `${variants[m.variant].name}`")
+            let msgId = body.exprs.count - 1
+            let fail = alloc(E_BUILTIN, NEVER, start, end)
+            fail.a = BI_FAIL
+            fail.items = [msgId]
+            let failId = body.exprs.count - 1
+            allocPat(P_WILD, m.owner, start, end)
+            arms.add(Arm(patId(), -1, failId))
+        }
+        let e = alloc(E_MATCH, t, start, end)
+        e.a = recv
+        e.arms = arms
         return body.exprs.count - 1
     }
 
