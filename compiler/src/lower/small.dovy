@@ -67,10 +67,10 @@ extend FnLower {
     }
 
     // The plan for `while cond { body }`, when its integers stay small.
-    // `smallUnsure` is set when that cannot be told here: a function the
+    // `loopUnsure` is set when that cannot be told here: a function the
     // loop calls has a body this compiler could not check.
     internal fun smallLoop(cond: Int, loopBody0: Int): Small? {
-        smallUnsure = false
+        loopUnsure = false
         if wrap {
             return null
         }
@@ -290,7 +290,7 @@ extend FnLower {
         }
         let b = l.bodyOf(func)
         if b == null {
-            smallUnsure = true
+            loopUnsure = true
             return null
         }
         if b.params.count != def.params.count or b.root < 0 {
