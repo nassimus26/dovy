@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The functions lowered identically in the programs compared, at least.
-const FLOOR: usize = 1164;
+const FLOOR: usize = 1942;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -75,7 +75,15 @@ fn programs() -> Vec<String> {
         .map(|p| format!("tests/conformance/run/{}", p.file_name().unwrap().to_string_lossy()))
         .collect();
     run.sort();
-    run.into_iter().enumerate().filter(|(i, _)| all || i % 8 == 0).map(|(_, p)| p).collect()
+    // One program in eight, chosen by its name, so that adding a program
+    // does not change which of the others are compared.
+    run.into_iter().filter(|p| all || picked(p)).collect()
+}
+
+/// Whether the FNV-1a hash of `path` falls in the eighth compared.
+fn picked(path: &str) -> bool {
+    let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    hash % 8 == 0
 }
 
 /// A word written in hexadecimal after `x`, as text.
@@ -436,5 +444,84 @@ fn the_dovy_compiler_lowers_programs_with_what_they_import() {
         same + UNPORTED_WITH_IMPORTS >= total,
         "only {same} of {total} functions are lowered identically; at most {UNPORTED_WITH_IMPORTS} may be left unported"
     );
+    println!("{same} of {total} functions lowered identically");
+}
+
+/// Projects of the repository, lowered as `dovy build` takes them, with
+/// the projects and packages they depend on: a library with C calls, a
+/// model of Dovy-DB over two others, and the compiler written in Dovy
+/// itself. Every other project of the repository joins them with
+/// `DOVY_SELFHOST_ALL=1`.
+const PROJECTS: [&str; 3] = ["packages/kafka", "db/sql", "compiler"];
+
+/// The rest of the repository's projects that build.
+const MORE_PROJECTS: [&str; 20] = [
+    "packages/keystore-java",
+    "db-drivers/mongo",
+    "db-drivers/mysql",
+    "db-drivers/postgres",
+    "db-drivers/sqlite",
+    "db/core",
+    "db/documents",
+    "db/geo",
+    "db/graph",
+    "db/timeseries",
+    "db/vectors",
+    "db/s3",
+    "db/replica",
+    "db/cluster",
+    "db/server",
+    "db/bench",
+    "tests/features",
+    "tutorials/code/01-hello-dovy/hello",
+    "tutorials/code/09-projects-packages-and-tests/shop",
+    "tutorials/code/10-dependencies/app",
+];
+
+/// The name a project's `dovy.toml` gives it.
+fn project_name(project: &str) -> String {
+    let text = std::fs::read_to_string(root().join(project).join("dovy.toml")).unwrap();
+    let line = text.lines().find(|l| l.starts_with("name")).expect("a project has a name");
+    line.split('"').nth(1).expect("the name is a string").to_string()
+}
+
+#[test]
+fn the_dovy_compiler_lowers_the_projects_of_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let all = std::env::var_os("DOVY_SELFHOST_ALL").is_some_and(|v| v == "1");
+    let mut same = 0;
+    let mut total = 0;
+    let mut differences = Vec::new();
+    for (i, project) in PROJECTS.iter().chain(MORE_PROJECTS.iter().filter(|_| all)).enumerate() {
+        let want = dovy().arg("mir-text").arg(project).output().expect("runs dovy");
+        if !want.status.success() {
+            // A project this compiler rejects on this platform has no MIR.
+            continue;
+        }
+        // Without the project's tests and dev-dependencies, which a build
+        // does not read.
+        let unit = dir.path().join(format!("project{i}"));
+        let out = dovy().arg("unit").arg("--build").arg(project).arg(&unit).output().expect("runs dovy");
+        assert!(out.status.success(), "dovy unit failed on {project}:\n{}", String::from_utf8_lossy(&out.stderr));
+        let got = Command::new(&exe)
+            .current_dir(root())
+            .arg("unit-mir-lower")
+            .arg("crates/dovy_hir/src")
+            .arg(&unit)
+            .arg(project_name(project))
+            .output()
+            .expect("runs dovyc");
+        assert!(
+            got.status.success(),
+            "dovyc unit-mir-lower failed on {project}:\n{}",
+            String::from_utf8_lossy(&got.stderr)
+        );
+        let (s, t) = compared(project, &want.stdout, &got.stdout, &mut differences);
+        same += s;
+        total += t;
+    }
+    assert!(differences.is_empty(), "{} functions differ:\n{}", differences.len(), differences.join("\n"));
+    assert!(total > 0 && same == total, "only {same} of {total} functions are lowered identically");
     println!("{same} of {total} functions lowered identically");
 }

@@ -1,0 +1,284 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Definite assignment of the `let`s declared without a value (3.1): each
+// is assigned before every read, at most once on every path, and never
+// from a lambda or a task (`check/assigned.rs`).
+
+import types.{TypeKind}
+
+// What is known at a point of the body about the deferred `let`s, by
+// their index in `deferred`: whether the point can be reached, which are
+// assigned on every path to it, and which on some path.
+value Flow(internal live: Bool, internal surely: List<Bool>, internal maybe: List<Bool>)
+
+fun deadFlow(n: Int): Flow = Flow(false, filled(n, true), filled(n, false))
+
+fun filled(n: Int, b: Bool): List<Bool> {
+    var out: List<Bool> = []
+    var i = 0
+    while i < n {
+        out.add(b)
+        i += 1
+    }
+    return out
+}
+
+fun merge(a: Flow, b: Flow): Flow {
+    if not a.live {
+        return b
+    }
+    if not b.live {
+        return a
+    }
+    var surely: List<Bool> = []
+    var maybe: List<Bool> = []
+    var i = 0
+    while i < a.surely.count {
+        surely.add(a.surely[i] and b.surely[i])
+        maybe.add(a.maybe[i] or b.maybe[i])
+        i += 1
+    }
+    return Flow(true, surely, maybe)
+}
+
+// A loop being walked: the states at its `break`s and `continue`s, the
+// deferred `let`s declared before it, and its assignments of those.
+class LoopFlow(internal outer: List<Bool>) {
+    internal var breaks: Flow = Flow(false, [], [])
+    internal var continues: Flow = Flow(false, [], [])
+    internal var assigned: List<Int> = []
+    internal var assignedAt: List<Int> = []
+}
+
+class AssignWalk(internal n: Int) {
+    internal var depth: List<Int> = []
+    internal var declared: List<Bool> = []
+    internal var reported: List<Bool> = []
+    internal var lambdas = 0
+    internal var loops: List<LoopFlow> = []
+    internal var errorsAt: List<Int> = []
+    internal var errors: List<String> = []
+}
+
+extend BodyCk {
+    internal fun checkAssigned() {
+        let root = self.body.root
+        if root < 0 {
+            return
+        }
+        let n = self.deferred.count
+        let w = AssignWalk(n)
+        var i = 0
+        while i < n {
+            w.depth.add(0)
+            i += 1
+        }
+        w.declared = filled(n, false)
+        w.reported = filled(n, false)
+        self.flowExpr(w, root, Flow(true, filled(n, false), filled(n, false)))
+        i = 0
+        while i < w.errors.count {
+            self.error(self.body.exprs[w.errorsAt[i]].start, w.errors[i])
+            i += 1
+        }
+    }
+
+    internal fun deferredIndex(l: Int): Int {
+        var i = 0
+        while i < self.deferred.count {
+            if self.deferred[i] == l {
+                return i
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    internal fun flowExpr(w: AssignWalk, e: Int, st: Flow): Flow {
+        let x = self.body.exprs[e]
+        let k = x.kind
+        var out = st
+        if k == E_LOCAL {
+            let i = self.deferredIndex(x.a)
+            if i >= 0 and st.live and not st.surely[i] and not w.reported[i] {
+                w.reported[i] = true
+                let name = self.body.locals[x.a].name
+                w.errorsAt.add(e)
+                w.errors.add(if st.maybe[i] then "`$name` is read here, but it is not assigned on every path that leads here" else "`$name` is read before it is assigned")
+            }
+        } else if k == E_LAMBDA or k == E_ASYNC {
+            self.flowInside(w, x.a, st)
+        } else if k == E_BLOCK {
+            var s = st
+            for stmt in x.stmts {
+                s = self.flowStmt(w, stmt, s)
+            }
+            out = if x.a >= 0 then self.flowExpr(w, x.a, s) else s
+        } else if k == E_IF {
+            let s = self.flowExpr(w, x.a, st)
+            let a = self.flowExpr(w, x.b, s)
+            let b = if x.c >= 0 then self.flowExpr(w, x.c, s) else s
+            out = merge(a, b)
+        } else if k == E_LOGIC or k == E_ELVIS or k == E_SAFE_ACCESS {
+            let s = self.flowExpr(w, x.a, st)
+            let next = self.flowExpr(w, if k == E_SAFE_ACCESS then x.c else x.b, s)
+            out = merge(s, next)
+        } else if k == E_MATCH {
+            let s = if x.a >= 0 then self.flowExpr(w, x.a, st) else st
+            var all = deadFlow(w.n)
+            for arm in x.arms {
+                var at = s
+                if arm.guard >= 0 {
+                    at = self.flowExpr(w, arm.guard, at)
+                }
+                all = merge(all, self.flowExpr(w, arm.body, at))
+            }
+            out = if x.arms.count == 0 then s else all
+        } else if k == E_WHILE {
+            let c = self.body.exprs[x.a]
+            let forever = c.kind == E_LIT and c.lit.kind == L_BOOL and c.lit.int == 1
+            let s = self.flowExpr(w, x.a, st)
+            let breaks = self.flowTurns(w, x.b, st, s)
+            out = if forever then breaks else merge(s, breaks)
+        } else if k == E_FOR_EACH {
+            let s = self.flowExpr(w, x.a, st)
+            out = merge(s, self.flowTurns(w, x.b, s, s))
+        } else if k == E_FOR_RANGE {
+            let s = self.flowExpr(w, x.b, self.flowExpr(w, x.a, st))
+            out = merge(s, self.flowTurns(w, x.d, s, s))
+        } else if k == E_BREAK or k == E_CONTINUE {
+            let at = w.loops.count - 1 - (if x.a < 0 then 0 else x.a)
+            if at >= 0 {
+                let f = w.loops[at]
+                if k == E_BREAK {
+                    f.breaks = merge(f.breaks, st)
+                } else {
+                    f.continues = merge(f.continues, st)
+                }
+            }
+            out = deadFlow(w.n)
+        } else if k == E_RETURN {
+            if x.a >= 0 {
+                self.flowExpr(w, x.a, st)
+            }
+            out = deadFlow(w.n)
+        } else {
+            var s = st
+            for c in children(self.body, e) {
+                s = self.flowExpr(w, c, s)
+            }
+            out = s
+        }
+        if x.ty.kind == TypeKind.Never {
+            return deadFlow(w.n)
+        }
+        return out
+    }
+
+    // The body of a lambda or a task: it runs later, so what it reads
+    // must be assigned when it is made, and it cannot assign.
+    internal fun flowInside(w: AssignWalk, b: Int, st: Flow) {
+        w.lambdas += 1
+        let loops = w.loops
+        w.loops = []
+        self.flowExpr(w, b, st)
+        w.loops = loops
+        w.lambdas -= 1
+    }
+
+    // One turn of a loop's body from `st`, checked against the state at
+    // the loop's entry; gives the state at its `break`s.
+    internal fun flowTurns(w: AssignWalk, b: Int, entry: Flow, st: Flow): Flow {
+        let f = LoopFlow(w.declared)
+        f.breaks = deadFlow(w.n)
+        f.continues = deadFlow(w.n)
+        w.loops.add(f)
+        let end = self.flowExpr(w, b, st)
+        w.loops.removeLast()
+        let back = merge(end, f.continues)
+        var said = filled(w.n, false)
+        var j = 0
+        while j < f.assigned.count {
+            let i = f.assigned[j]
+            if back.live and back.maybe[i] and not entry.maybe[i] and not said[i] {
+                said[i] = true
+                let name = self.body.locals[self.deferred[i]].name
+                w.errorsAt.add(f.assignedAt[j])
+                w.errors.add("`$name` is assigned in a loop, so the next turn would assign it again")
+            }
+            j += 1
+        }
+        // The loop's own assignments are the outer loop's too.
+        if w.loops.count > 0 {
+            let o = w.loops[w.loops.count - 1]
+            j = 0
+            while j < f.assigned.count {
+                if o.outer[f.assigned[j]] {
+                    o.assigned.add(f.assigned[j])
+                    o.assignedAt.add(f.assignedAt[j])
+                }
+                j += 1
+            }
+        }
+        return f.breaks
+    }
+
+    internal fun flowStmt(w: AssignWalk, s: Stmt, st: Flow): Flow {
+        if s.kind == S_LET {
+            let after = if s.b >= 0 then self.flowExpr(w, s.b, st) else st
+            let i = self.deferredIndex(s.a)
+            if i < 0 {
+                return after
+            }
+            var surely = after.surely
+            var maybe = after.maybe
+            surely[i] = false
+            maybe[i] = false
+            w.depth[i] = w.lambdas
+            w.declared[i] = true
+            return Flow(after.live, surely, maybe)
+        }
+        if s.kind == S_USE {
+            return self.flowExpr(w, s.c, self.flowExpr(w, s.b, st))
+        }
+        if s.kind == S_EXPR {
+            return self.flowExpr(w, s.a, st)
+        }
+        if s.kind == S_ASSIGN {
+            let after = self.flowExpr(w, s.b, st)
+            let t = self.body.exprs[s.a]
+            let i = if t.kind == E_LOCAL then self.deferredIndex(t.a) else -1
+            if i < 0 {
+                return self.flowExpr(w, s.a, after)
+            }
+            let name = self.body.locals[t.a].name
+            if w.lambdas > w.depth[i] {
+                w.errorsAt.add(s.a)
+                w.errors.add("`$name` is assigned inside a lambda or a task, which may run any number of times, or never")
+                return after
+            }
+            if not after.live {
+                return after
+            }
+            if after.maybe[i] {
+                w.errorsAt.add(s.a)
+                w.errors.add("`$name` is a `let`, and it may already be assigned here")
+            }
+            var surely = after.surely
+            var maybe = after.maybe
+            surely[i] = true
+            maybe[i] = true
+            // A `let` declared in the loop is a new one each turn.
+            if w.loops.count > 0 {
+                let f = w.loops[w.loops.count - 1]
+                if f.outer[i] {
+                    f.assigned.add(i)
+                    f.assignedAt.add(s.a)
+                }
+            }
+            return Flow(true, surely, maybe)
+        }
+        return self.flowExpr(w, s.b, self.flowExpr(w, s.a, st))
+    }
+}

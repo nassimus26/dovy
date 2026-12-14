@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Compound assignment on fields with an operator trait, and `**=` on
+// floats in variables, fields and elements (7.13, 7.3).
+
+value V(pub a: f64, pub b: f64) : Add {
+    pub fun add(other: V): V = V(a + other.a, b + other.b)
+}
+
+value P(pub x: f64)
+
+class Body(pub var pos: V, pub var mass: f64)
+
+class World(pub var body: Body)
+
+fun main() {
+    let w = World(Body(V(1.0, 2.0), 3.0))
+    w.body.mass **= 2.0
+    w.body.pos += V(0.5, 0.5)
+    print(w.body.mass)
+    print("${w.body.pos.a} ${w.body.pos.b}")
+    var v = V(1.0, 1.0)
+    v += V(2.0, 3.0)
+    print("${v.a} ${v.b}")
+    var xs = [2.0, 3.0]
+    xs[1] **= 2.0
+    var ps = [P(3.0)]
+    ps[0].x **= 2.0
+    print("$xs ${ps[0].x}")
+}

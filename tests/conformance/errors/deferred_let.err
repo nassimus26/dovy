@@ -1,0 +1,57 @@
+error: `a` is read before it is assigned
+ --> deferred_let.dovy:8:11
+  |
+8 |     print(a)
+  |           ^
+  |
+help: assign it first: `a = ...`
+error: `b` is read here, but it is not assigned on every path that leads here
+  --> deferred_let.dovy:13:11
+   |
+13 |     print(b)
+   |           ^
+   |
+help: assign it on each branch before this
+error: `c` is a `let`, and it may already be assigned here
+  --> deferred_let.dovy:16:5
+   |
+16 |     c = 2
+   |     ^
+   |
+help: assign it once on each path, or declare it `var c`
+error: `d` is assigned in a loop, so the next turn would assign it again
+  --> deferred_let.dovy:19:9
+   |
+19 |         d = i
+   |         ^
+   |
+help: assign it before the loop, leave the loop with `break` right after assigning it, or declare it inside the loop
+error: `e` is assigned inside a lambda or a task, which may run any number of times, or never
+  --> deferred_let.dovy:22:18
+   |
+22 |     let g = { -> e = 1 }
+   |                  ^
+   |
+help: assign it outside, or declare it `var e` with a starting value
+error: the `var` `h` needs a starting value
+  --> deferred_let.dovy:23:9
+   |
+23 |     var h: Int
+   |         ^
+   |
+help: give it one: `var h = ...`, or declare it `let h: Type` and assign it once
+error: `k` has no value, so its type must be written
+  --> deferred_let.dovy:24:9
+   |
+24 |     let k
+   |         ^
+   |
+help: write it: `let k: Type`
+error: `m` is declared with `let`, so it is assigned once, with `=`
+  --> deferred_let.dovy:26:7
+   |
+26 |     m += 1
+   |       ^^
+   |
+help: declare it with `var m`
+error: could not compile `deferred_let`: 8 errors

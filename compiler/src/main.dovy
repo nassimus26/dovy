@@ -20,7 +20,7 @@ import check.bodies
 import check.{evaluated, unitBodies, Session, warnings, unitWarnings}
 import codegen.{buildObject, objectTraceTable, emitIr, emitPart, mixedFunctions, splitFunctions, BuildOptions, DotFeatures, SplitPart}
 import lower.{lowerProgram, lowerUnit}
-import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
+import mir.{cover, optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
 import syntax.{parse, parseSnippet, Tree, Kind}
 
 // The prelude every program sees, as the compiler written in Rust puts
@@ -354,6 +354,22 @@ fun main(args: List<String>): Int {
         show(writeMir(program))
         return 0
     }
+    if args.count == 3 and args[0] == "mir-covered" {
+        // The program with line coverage recorded in the files numbered
+        // in FILES (`dovy mir-text --cover FILES`).
+        let program = readMir(fs.readText(args[1]).ok() ?? "")
+        var measured: List<Bool> = []
+        for word in args[2].split(",") {
+            let file = word.toInt(10) ?? continue
+            while measured.count <= file {
+                measured.add(false)
+            }
+            measured[file] = true
+        }
+        cover(program, measured)
+        show(writeMir(program))
+        return 0
+    }
     if (args.count == 2 or args.count == 3) and args[0] == "mir-verify" {
         let program = readMir(fs.readText(args[1]).ok() ?? "")
         if args.count == 2 {
@@ -509,6 +525,7 @@ fun main(args: List<String>): Int {
     print("       dovyc incremental PRELUDE_DIR FILE [NEXT_VERSION...]")
     print("       dovyc mir MIR_TEXT")
     print("       dovyc mir-optimized MIR_TEXT")
+    print("       dovyc mir-covered MIR_TEXT FILES")
     print("       dovyc mir-verify MIR_TEXT [FUNCTION]")
     print("       dovyc llvm-ir MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT [PARTS]")
     print("       dovyc object MIR_TEXT TRIPLE VNNI512 VNNI256 SDOT OUT release|dev|mixed [PARTS] [--explain=FILE]")

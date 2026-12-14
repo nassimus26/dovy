@@ -50,6 +50,9 @@ internal fun hintOf(t: Type): Expect = Expect(X_HINT, t)
 internal fun fits(t: Type, w: Type): Bool =
     t == w or t.kind == TypeKind.Never or t.kind == TypeKind.Error or w.kind == TypeKind.Error
 
+// The built-in functions that a name alone can stand for (3.6).
+const VALUE_BUILTINS: List<String> = ["print", "require", "fail", "waitUntil"]
+
 const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
 
 // Something wrong in a body: its file, where it starts, and the message.
@@ -852,6 +855,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var metaTypes: List<MetaType> = []
     // The `lazy` parameters of the function: a read runs `Lazy.get`.
     internal var lazyLocals: List<Int> = []
+    // The `let`s declared without a value, with their written types.
+    internal var deferred: List<Int> = []
+    internal var deferredTys: List<Type> = []
     internal var loops: List<Loop> = []
     // The label of the loop about to be pushed.
     internal var loopLabel: String = ""
@@ -1184,6 +1190,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if source.kind == SOURCE_TEST {
             testBody(source.node)
         }
+        if deferred.count > 0 {
+            self.checkAssigned()
+        }
         var r = 0
         while r < inoutRoots.count {
             let local = body.locals[inoutRoots[r]]
@@ -1498,7 +1507,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             v.a = base
             v.b = i
             let vId = body.exprs.count - 1
-            let l = addLocal("<inherited>", t, false, false)
+            // The subclass's fields and `init` read an inherited field by
+            // its name, unless the superclass keeps it private or a header
+            // parameter has the name.
+            let field = program.adts[adt].fields[i]
+            let vis = ck.cx.memberVis(adt, field.name)
+            let private = vis != null and vis == Vis.Private
+            let named = not private and lookupLocal(field.name) < 0
+            let l = addLocal(if named then field.name else "<inherited>", t, named and field.mutable, false)
             stmts.add(Stmt(S_LET, l, vId, -1))
             out.add(l)
             i += 1
@@ -1620,6 +1636,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.USE_STMT {
             return useStmt(node)
         }
+        if k == Kind.FUN_DECL {
+            return self.localFunction(node)
+        }
         if k == Kind.WHILE_STMT {
             return exprStmt(whileLoop(node))
         }
@@ -1673,8 +1692,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let declared: Type? = if tn >= 0 then resolve(tn) else null
         let i = initializer(tree, node)
         if i < 0 {
-            notPorted("a binding without an initial value")
-            return null
+            return self.deferredLet(node, name, nameAt, declared, mutable)
         }
         let init = if declared != null then expr(i, want(declared)) else expr(i, INFER)
         var t = declared ?? ty(init)
@@ -1791,6 +1809,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             body.discarded.add(e)
             return exprStmt(e)
         }
+        if deferred.count > 0 and tree.kinds[lhs] == Kind.PATH_EXPR {
+            let l = lookupLocal(tree.textOf(lhs))
+            if l >= 0 and deferred.contains(l) {
+                return self.deferredAssign(lhs, op, rhs, l)
+            }
+        }
         if tree.kinds[lhs] == Kind.TUPLE_EXPR {
             if tree.kinds[op] != Kind.EQ {
                 error(tree.starts[op], "`${tree.textOf(op)}` does not take values apart; use `=`")
@@ -1888,19 +1912,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         // read once more: a local, so reading it again is free of effects.
         let o = if bin >= 0 then self.operatorImpl(bin, targetTy) else null
         if o != null {
-            let te = body.exprs[target]
-            if te.kind != E_LOCAL {
-                self.notYet(tree.starts[op], "`${tree.textOf(op)}` on a field or element with an operator trait")
+            let readId = self.reread(target)
+            if readId < 0 {
+                self.notYet(tree.starts[op], "`${tree.textOf(op)}` on an element with an operator trait")
                 return null
             }
-            let local = te.a
             let value = expr(rhs, want(o.rhs))
             if not ok {
                 return null
             }
-            let read = alloc(E_LOCAL, targetTy, te.start, te.end)
-            read.a = local
-            let readId = body.exprs.count - 1
             let call = self.operatorCall(o, readId, value, tree.starts[op], tree.ends[op])
             coerce(call, targetTy)
             return Stmt(S_ASSIGN, target, call, -1)
@@ -1915,14 +1935,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let rt = binaryResult(bin, tree.textOf(op), target, value, tree.starts[op])
         if bin == B_POW and rt.kind == TypeKind.Float {
             // `x **= y` is `x = x.pow(y)`, on a variable.
-            let te = body.exprs[target]
-            if te.kind != E_LOCAL {
-                self.notYet(tree.starts[op], "`**=` on a field or element")
+            let readId = self.reread(target)
+            if readId < 0 {
+                self.notYet(tree.starts[op], "`**=` on an element")
                 return null
             }
-            let read = alloc(E_LOCAL, rt, te.start, te.end)
-            read.a = te.a
-            let readId = body.exprs.count - 1
             return Stmt(S_ASSIGN, target, self.floatPow(readId, value, rt, tree.starts[op], tree.ends[op]), -1)
         }
         return Stmt(S_COMPOUND, target, value, bin)
@@ -2749,6 +2766,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun itemValue(found: ItemRef?, name: String, start: Int, end: Int, expect: Expect): Int {
         let item = found ?? {
+            if VALUE_BUILTINS.contains(name) or CONVERSIONS.contains(name) {
+                return self.builtinValue(name, start, end, expect)
+            }
             if scopes.behindBarrier(name) {
                 error(start, "`$name` is a variable of the running program, which a `comptime` block cannot read")
             } else {
@@ -2770,8 +2790,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if cb != -2 {
                 return cb
             }
-            self.notYet(start, "a function used as a value")
-            return errorExpr(start, end)
+            return self.functionValue(item.id, name, start, end)
         }
         if item.kind == ITEM_TRAIT {
             error(start, "`$name` is a trait")
@@ -2813,6 +2832,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if m.kind == MEMBER_FIELD {
             if inCtor {
+                // An inherited field is initialized already; when it is not a
+                // local here, it is private, which checkVis reported.
+                let owner = self.memberOwner(selfAdt, name)
+                if owner != selfAdt {
+                    return errorExpr(start, end)
+                }
                 error(start, "`$name` is used before it is initialized")
                 return errorExpr(start, end)
             }
@@ -3333,9 +3358,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // evaluated once.
     internal fun inRange(lhs: Int, rhs: Int, negated: Bool, start: Int, end: Int): Int {
         let ends = tree.nodes(rhs)
+        if tree.kinds[rhs] == Kind.RANGE_EXPR and ends.count == 1 {
+            return self.inOpenRange(lhs, rhs, ends[0], negated, start, end)
+        }
         if tree.kinds[rhs] != Kind.RANGE_EXPR or ends.count != 2 {
-            self.notYet(tree.starts[rhs], "`in` on anything but a range `a..b` or `a..<b`")
-            return errorExpr(start, end)
+            return self.inCollection(lhs, rhs, negated, start, end)
         }
         let inclusive = tree.token(rhs, Kind.DOT2) >= 0
         let both = operands(lhs, ends[0], INFER)
@@ -3374,6 +3401,82 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         both2.a = lowId
         both2.b = highId
         var test = body.exprs.count - 1
+        if negated {
+            let n = alloc(E_UNARY, BOOL, start, end)
+            n.a = test
+            n.b = U_NOT
+            test = body.exprs.count - 1
+        }
+        let blk = alloc(E_BLOCK, BOOL, start, end)
+        blk.stmts = stmts
+        blk.a = test
+        return body.exprs.count - 1
+    }
+
+    // `x in a..`, `x in ..<b` and `x in ..b` (7.8): one comparison.
+    internal fun inOpenRange(lhs: Int, rhs: Int, bound: Int, negated: Bool, start: Int, end: Int): Int {
+        let from = tree.starts[bound] == tree.starts[rhs]
+        let both = operands(lhs, bound, INFER)
+        let value = both[0]
+        let b = both[1]
+        let t = sameType(value, b, "in", start)
+        if t.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if t.kind != TypeKind.Int and t.kind != TypeKind.Float and t.kind != TypeKind.Char {
+            self.notYet(start, "`in` on a range of `${show(t)}`")
+            return errorExpr(start, end)
+        }
+        let cmp = alloc(E_BINARY, BOOL, start, end)
+        cmp.c = if from then B_GE else if tree.token(rhs, Kind.DOT2) >= 0 then B_LE else B_LT
+        cmp.a = value
+        cmp.b = b
+        var test = body.exprs.count - 1
+        if negated {
+            let n = alloc(E_UNARY, BOOL, start, end)
+            n.a = test
+            n.b = U_NOT
+            test = body.exprs.count - 1
+        }
+        return test
+    }
+
+    // `x in c` and `x not in c` on anything but a closed range (7.9):
+    // `c.contains(x)`, or `c.containsKey(x)` on a map, with `x` evaluated
+    // first.
+    internal fun inCollection(lhs: Int, rhs: Int, negated: Bool, start: Int, end: Int): Int {
+        let value = expr(lhs, INFER)
+        let coll = expr(rhs, INFER)
+        let vt = ty(value)
+        let ct = ty(coll)
+        if vt.kind == TypeKind.Error or ct.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let mapAdt = self.preludeAdt("Map")
+        let isMap = mapAdt >= 0 and types.adtOf(ct) == mapAdt
+        let name = if isMap then "containsKey" else "contains"
+        let has = self.hasIndexMethod(ct, name) or extensionsFor(ct, name).count > 0
+        if not has {
+            error(body.exprs[coll].start, "`in` asks a collection whether it holds a value, and ${articled(show(ct))} has no `contains`")
+            return errorExpr(start, end)
+        }
+        let tv = temp(vt)
+        let tc = temp(ct)
+        let stmts = [Stmt(S_LET, tv, value, -1), Stmt(S_LET, tc, coll, -1)]
+        let recv = localExpr(tc, body.exprs[coll].start, body.exprs[coll].end)
+        let mark = givenLocals.count
+        givenLocals.add(GivenLocal(tree.starts[lhs], tree.ends[lhs], tv))
+        extraArg = lhs
+        var test = methodOf(recv, name, tree.starts[rhs], [], start, end, INFER)
+        extraArg = -1
+        self.dropGivenLocals(mark)
+        let tt = ty(test)
+        if tt != BOOL {
+            if tt.kind != TypeKind.Error {
+                error(start, "`in` needs `$name` to give a `Bool`, and that of `${show(ct)}` gives `${show(tt)}`")
+            }
+            return errorExpr(start, end)
+        }
         if negated {
             let n = alloc(E_UNARY, BOOL, start, end)
             n.a = test
@@ -4210,6 +4313,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         var params: List<Int> = []
+        var takenApart: List<TakenApart> = []
         var ok = true
         let wp = wantParams
         if written.count == 0 and wp != null and wp.count == 1 {
@@ -4233,8 +4337,42 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let bp = tree.child(p, Kind.BIND_PAT)
                 let name = if bp >= 0 then nameOf(bp) else null
                 if name == null {
-                    scopes.pop()
-                    return notPorted("a pattern as a lambda parameter")
+                    // `{ (a, b) -> ... }`: a parameter of its own, taken
+                    // apart before the body (3.1).
+                    var pat = -1
+                    var patType = -1
+                    for c in tree.nodes(p) {
+                        if isTypeKind(tree.kinds[c]) {
+                            if patType < 0 {
+                                patType = c
+                            }
+                        } else if pat < 0 {
+                            pat = c
+                        }
+                    }
+                    if pat < 0 {
+                        ok = false
+                        continue
+                    }
+                    var pt = ERROR
+                    if patType >= 0 {
+                        pt = resolve(patType)
+                    } else {
+                        var given: Type? = null
+                        if wp != null and i - 1 < wp.count {
+                            given = wp[i - 1]
+                        }
+                        if given != null {
+                            pt = given ?? ERROR
+                        } else if ok {
+                            error(tree.starts[pat], "the type of this parameter is not known here")
+                            ok = false
+                        }
+                    }
+                    let l = addLocal("__arg${i - 1}", pt, false, false)
+                    params.add(l)
+                    takenApart.add(TakenApart(pat, pt, l))
+                    continue
                 }
                 let n = name
                 var t = ERROR
@@ -4268,6 +4406,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         loops = []
         lambdaStarts.add(first)
         lambdaCaptures.add([])
+        var parts: List<Stmt> = []
+        for ta in takenApart {
+            // With an unknown type the names are still bound, as errors.
+            for s in self.letPattern(ta.pat, ta.ty, ta.local, false) {
+                parts.add(s)
+            }
+        }
         let wr = wantRet
         var b = -1
         if wr != null and wr == UNIT {
@@ -4276,6 +4421,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             b = block(node, want(wr))
         } else {
             b = block(node, INFER)
+        }
+        if parts.count > 0 {
+            let whole = alloc(E_BLOCK, ty(b), start, end)
+            whole.stmts = parts
+            whole.a = b
+            b = body.exprs.count - 1
         }
         lambdaStarts.removeLast()
         let captures = lambdaCaptures.removeLast() ?? []
@@ -4299,6 +4450,70 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let e = alloc(E_LAMBDA, types.function(ptys, r, shared), start, end)
         e.items = params
         e.a = b
+        e.places = captures
+        e.b = first
+        e.c = body.locals.count
+        return body.exprs.count - 1
+    }
+
+    // A top-level function used as a value (3.6): the lambda that calls it
+    // with its parameters, `{ a, b -> f(a, b) }`.
+    internal fun functionValue(f: Int, name: String, start: Int, end: Int): Int {
+        let def = program.funcs[f]
+        if def.generics.count > 0 {
+            error(start, "`$name` is generic, so it is used as a value only through a lambda that says its types")
+            return errorExpr(start, end)
+        }
+        for p in def.params {
+            if p.isInout or p.isLazy or p.variadic {
+                let what = if p.isInout then "an `inout` parameter" else if p.isLazy then "a lazy parameter" else "a variadic parameter"
+                error(start, "`$name` takes $what, `${p.name}`, which a function value cannot pass")
+                return errorExpr(start, end)
+            }
+        }
+        var ptys: List<Type> = []
+        for p in def.params {
+            ptys.add(p.ty)
+        }
+        self.checkUnsafeCall(f, start)
+        let r = retOf(f, start) ?? ERROR
+        if r.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        for t in ptys {
+            if t.kind == TypeKind.Error {
+                return errorExpr(start, end)
+            }
+        }
+        let first = body.locals.count
+        scopes.push()
+        var locals: List<Int> = []
+        var i = 0
+        while i < def.params.count {
+            locals.add(addLocal(def.params[i].name, ptys[i], false, false))
+            i += 1
+        }
+        lambdaStarts.add(first)
+        lambdaCaptures.add([])
+        var args: List<Int> = []
+        var places: List<Int> = []
+        i = 0
+        while i < locals.count {
+            args.add(localExpr(locals[i], start, end))
+            places.add(i)
+            i += 1
+        }
+        let c = alloc(E_CALL, r, start, end)
+        c.a = f
+        c.items = args
+        c.places = places
+        let callId = body.exprs.count - 1
+        lambdaStarts.removeLast()
+        let captures = lambdaCaptures.removeLast() ?? []
+        scopes.pop()
+        let e = alloc(E_LAMBDA, types.function(ptys, r, false), start, end)
+        e.items = locals
+        e.a = callId
         e.places = captures
         e.b = first
         e.c = body.locals.count
@@ -4687,6 +4902,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
             let l = lookupLocal(name)
             if l >= 0 {
+                let di = if deferred.count > 0 then self.deferredIndex(l) else -1
+                if di >= 0 and isFn(deferredTys[di]) {
+                    // Read as its written type (3.1).
+                    let cal = expr(callee, INFER)
+                    return callValue(cal, args, start, end)
+                }
                 let lt = body.locals[l].ty
                 if not isFn(lt) {
                     let inner = types.inner(lt) ?? lt
@@ -4987,27 +5208,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             } else {
                 e = expr(exprs[0], INFER)
             }
-            let t = ty(e)
-            if (t.kind == TypeKind.Int or t == CHAR) and (target == CHAR or target.kind == TypeKind.Int) {
-                let b = alloc(E_BUILTIN, target, start, end)
-                b.a = BI_CONVERT
-                b.items = [e]
-                return body.exprs.count - 1
-            }
-            if (t.kind == TypeKind.Float or t == CHAR) and (target == CHAR or t == CHAR) {
-                error(start, "`$name` does not convert a `${show(t)}`")
-                return errorExpr(start, end)
-            }
-            if t.kind == TypeKind.Int or t.kind == TypeKind.Float {
-                let b = alloc(E_BUILTIN, target, start, end)
-                b.a = BI_CONVERT
-                b.items = [e]
-                return body.exprs.count - 1
-            }
-            if t.kind == TypeKind.Error or t == NEVER {
-                return errorExpr(start, end)
-            }
-            return notPorted("converting `${show(t)}` to `$name`")
+            return self.converted(name, target, e, start, end)
         }
         let generated = source.kind == SOURCE_GENERATED
         let inPrelude = ck.cx.isPrelude(file)
@@ -6415,7 +6616,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 continue
             }
             let ek = tree.kinds[e]
-            if (ek == Kind.LAMBDA or ek == Kind.BLOCK) and inf.open(types, pt) and isFn(pt) {
+            if (ek == Kind.LAMBDA or ek == Kind.BLOCK or self.isBuiltinValue(e)) and inf.open(types, pt) and isFn(pt) {
                 deferredIndex.add(index)
                 deferredExpr.add(e)
                 deferredNode.add(a)
@@ -6453,7 +6654,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let index = deferredIndex[d]
             let pt = inf.apply(types, params[index].ty)
             openInf = inf.copy()
-            let v = lambda(deferredExpr[d], want(pt))
+            let de = deferredExpr[d]
+            let dk = tree.kinds[de]
+            let v = if dk == Kind.LAMBDA or dk == Kind.BLOCK then lambda(de, want(pt)) else expr(de, hintOf(pt))
             openInf = null
             inf.unify(types, pt, ty(v))
             let pt2 = inf.apply(types, pt)
@@ -6792,6 +6995,355 @@ extend BodyCk {
         }
         let e = self.mk(if isBreak then E_BREAK else E_CONTINUE, NEVER, node)
         e.a = self.loops.count - 1 - at
+        return self.body.exprs.count - 1
+    }
+}
+
+// A lambda parameter written as a pattern, `{ (a, b) -> ... }`: the
+// pattern, its type and the hidden parameter it takes apart.
+internal value TakenApart(internal pat: Int, internal ty: Type, internal local: Int)
+
+extend BodyCk {
+    // `fun name(p: T): R { ... }` in a body: a `let` of a lambda with the
+    // written types, in scope from the next statement on (3.7).
+    internal fun localFunction(node: Int): Stmt? {
+        let name = self.nameOf(node) ?? return null
+        let nameAt = self.tree.starts[self.nameNode(node)]
+        let lambda = self.localLambda(node, name, nameAt)
+        if self.scopes.inLast(name) {
+            self.error(nameAt, "`$name` is already declared in this block")
+        }
+        // After an error the name is still bound, so its uses are not
+        // reported again.
+        let t = if lambda >= 0 then self.ty(lambda) else ERROR
+        let local = self.addLocal(name, t, false, false)
+        if lambda < 0 {
+            return null
+        }
+        return Stmt(S_LET, local, lambda, -1)
+    }
+
+    internal fun localLambda(node: Int, name: String, nameAt: Int): Int {
+        let tree = self.tree
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        for c in tree.nodes(node) {
+            let k = tree.kinds[c]
+            if k == Kind.NAME or k == Kind.PARAM_LIST or k == Kind.RET_TYPE or k == Kind.FUN_BODY {
+                continue
+            }
+            let what = if k == Kind.TYPE_PARAMS then "type parameters" else if k == Kind.RECEIVER then "a receiver" else "modifiers or annotations"
+            self.error(tree.starts[c], "a local function cannot have $what")
+            return -1
+        }
+        let fb = tree.child(node, Kind.FUN_BODY)
+        if fb < 0 {
+            self.error(nameAt, "the local function `$name` has no body")
+            return -1
+        }
+        // It is not in scope inside its own body: a lambda cannot hold
+        // itself without keeping itself alive.
+        var at = fb + 1
+        while at < tree.afters[fb] {
+            if tree.kinds[at] == Kind.PATH_EXPR and not tree.tokens[at] and tree.textOf(at) == name {
+                self.error(tree.starts[at], "the local function `$name` cannot call itself")
+                return -1
+            }
+            at += 1
+        }
+        var ok = true
+        var names: List<String> = []
+        var types: List<Type> = []
+        let pl = tree.child(node, Kind.PARAM_LIST)
+        if pl >= 0 {
+            for p in tree.nodes(pl) {
+                if tree.kinds[p] != Kind.PARAM {
+                    continue
+                }
+                let pname = self.nameOf(p) ?? {
+                    ok = false
+                    continue
+                }
+                if tree.token(p, Kind.INOUT_KW) >= 0 or tree.token(p, Kind.LAZY_KW) >= 0 or tree.token(p, Kind.DOT3) >= 0 {
+                    self.error(tree.starts[p], "the parameter `$pname` of a local function cannot be `inout`, lazy or variadic")
+                    ok = false
+                    names.add(pname)
+                    types.add(ERROR)
+                    continue
+                }
+                if initializer(tree, p) >= 0 {
+                    self.error(tree.starts[p], "the parameter `$pname` of a local function cannot have a default value")
+                    ok = false
+                    names.add(pname)
+                    types.add(ERROR)
+                    continue
+                }
+                let tn = self.ck.cx.writtenTypeOf(tree, p)
+                if tn < 0 {
+                    self.error(tree.starts[self.nameNode(p)], "the parameter `$pname` has no type")
+                    ok = false
+                    names.add(pname)
+                    types.add(ERROR)
+                    continue
+                }
+                let t = self.resolve(tn)
+                if t.kind == TypeKind.Error {
+                    ok = false
+                }
+                names.add(pname)
+                types.add(t)
+            }
+        }
+        var declared: Type? = null
+        let rt = tree.child(node, Kind.RET_TYPE)
+        if rt >= 0 {
+            for c in tree.nodes(rt) {
+                if self.isTypeKind(tree.kinds[c]) {
+                    declared = self.resolve(c)
+                    break
+                }
+            }
+        }
+        var blk = tree.child(fb, Kind.BLOCK)
+        if tree.token(fb, Kind.EQ) >= 0 {
+            blk = -1
+        }
+        // A block body without a written type returns `Unit`, as at the
+        // top level; `= expr` infers it.
+        var wantRet: Type? = declared
+        if declared == null and blk >= 0 {
+            wantRet = UNIT
+        }
+        let wr = wantRet
+        if wr != null and wr.kind == TypeKind.Error {
+            ok = false
+        }
+        let first = self.body.locals.count
+        self.scopes.push()
+        var params: List<Int> = []
+        var i = 0
+        while i < names.count {
+            params.add(self.addLocal(names[i], types[i], false, false))
+            i += 1
+        }
+        let outerRet = self.ret
+        self.ret = wr ?? ERROR
+        let outerLoops = self.loops
+        self.loops = []
+        self.lambdaStarts.add(first)
+        self.lambdaCaptures.add([])
+        var root = -1
+        if blk >= 0 {
+            root = if wr == null then self.block(blk, INFER) else if wr == UNIT then self.block(blk, DISCARD) else self.block(blk, want(wr))
+        } else {
+            let e = tree.firstNode(fb)
+            root = if e < 0 then self.errorExpr(start, end) else if wr == null then self.expr(e, INFER) else if wr == UNIT then self.expr(e, DISCARD) else self.expr(e, want(wr))
+        }
+        self.lambdaStarts.removeLast()
+        let captures = self.lambdaCaptures.removeLast() ?? []
+        self.loops = outerLoops
+        self.ret = outerRet
+        self.scopes.pop()
+        let r = wr ?? self.ty(root)
+        if not ok or r.kind == TypeKind.Error {
+            return -1
+        }
+        var ptys: List<Type> = []
+        for p in params {
+            ptys.add(self.body.locals[p].ty)
+        }
+        let e = self.alloc(E_LAMBDA, self.types.function(ptys, r, false), start, end)
+        e.items = params
+        e.a = root
+        e.places = captures
+        e.b = first
+        e.c = self.body.locals.count
+        return self.body.exprs.count - 1
+    }
+}
+
+extend BodyCk {
+    // `let x: T` with no value: assigned later, once on each path, before
+    // it is read (3.1). It is kept as a `T?` that starts as `null` and is
+    // read as `T`, which `checkAssigned` proves sound when the body is done.
+    internal fun deferredLet(node: Int, name: String?, nameAt: Int, declared: Type?, mutable: Bool): Stmt? {
+        let n = name ?? {
+            self.error(self.tree.starts[node], "`let _` needs a value")
+            return null
+        }
+        if mutable {
+            self.error(nameAt, "the `var` `$n` needs a starting value")
+            self.addLocal(n, ERROR, true, false)
+            return null
+        }
+        let t = declared ?? {
+            self.error(nameAt, "`$n` has no value, so its type must be written")
+            self.addLocal(n, ERROR, false, false)
+            return null
+        }
+        if self.scopes.inLast(n) {
+            self.error(nameAt, "`$n` is already declared in this block")
+        }
+        let nullable = t.kind == TypeKind.Error or self.types.inner(t) != null
+        let held = if nullable then t else self.types.nullable(t)
+        let local = self.addLocal(n, held, false, false)
+        self.deferred.add(local)
+        self.deferredTys.add(t)
+        if not nullable {
+            // Read as `T`: the check proves it is assigned by then.
+            self.narrow.add(Fact(local, t))
+        }
+        let none = self.alloc(E_LIT, held, self.tree.starts[node], self.tree.ends[node])
+        none.lit = NULL_LIT
+        return Stmt(S_LET, local, self.body.exprs.count - 1, -1)
+    }
+
+    // `x = value` on a `let x: T` declared without a value.
+    internal fun deferredAssign(lhs: Int, op: Int, rhs: Int, l: Int): Stmt? {
+        if rhs < 0 {
+            return null
+        }
+        var t = ERROR
+        var i = 0
+        while i < self.deferred.count {
+            if self.deferred[i] == l {
+                t = self.deferredTys[i]
+            }
+            i += 1
+        }
+        if self.tree.kinds[op] != Kind.EQ {
+            let name = self.body.locals[l].name
+            self.error(self.tree.starts[op], "`$name` is declared with `let`, so it is assigned once, with `=`")
+            self.expr(rhs, INFER)
+            return null
+        }
+        let value = self.expr(rhs, want(t))
+        let held = self.body.locals[l].ty
+        if held != t {
+            self.coerce(value, held)
+        }
+        let target = self.localExpr(l, self.tree.starts[lhs], self.tree.ends[lhs])
+        return Stmt(S_ASSIGN, target, value, -1)
+    }
+}
+
+extend BodyCk {
+    // The target of `a.b op= v` read once more, for `a.b = a.b.op(v)`:
+    // a local or fields of a local, so reading it again has no effect.
+    internal fun reread(target: Int): Int {
+        let te = self.body.exprs[target]
+        if te.kind == E_LOCAL {
+            let read = self.alloc(E_LOCAL, te.ty, te.start, te.end)
+            read.a = te.a
+            return self.body.exprs.count - 1
+        }
+        if te.kind == E_FIELD {
+            let base = self.reread(te.a)
+            if base < 0 {
+                return -1
+            }
+            let read = self.alloc(E_FIELD, te.ty, te.start, te.end)
+            read.a = base
+            read.b = te.b
+            return self.body.exprs.count - 1
+        }
+        return -1
+    }
+}
+
+extend BodyCk {
+    // The conversion `name` (to `target`) of the checked `e` (2.2).
+    internal fun converted(name: String, target: Type, e: Int, start: Int, end: Int): Int {
+        let t = self.ty(e)
+        if (t.kind == TypeKind.Int or t == CHAR) and (target == CHAR or target.kind == TypeKind.Int) {
+            let b = self.alloc(E_BUILTIN, target, start, end)
+            b.a = BI_CONVERT
+            b.items = [e]
+            return self.body.exprs.count - 1
+        }
+        if (t.kind == TypeKind.Float or t == CHAR) and (target == CHAR or t == CHAR) {
+            self.error(start, "`$name` does not convert a `${self.show(t)}`")
+            return self.errorExpr(start, end)
+        }
+        if t.kind == TypeKind.Int or t.kind == TypeKind.Float {
+            let b = self.alloc(E_BUILTIN, target, start, end)
+            b.a = BI_CONVERT
+            b.items = [e]
+            return self.body.exprs.count - 1
+        }
+        if t.kind == TypeKind.Error or t == NEVER {
+            return self.errorExpr(start, end)
+        }
+        return self.notPorted("converting `${self.show(t)}` to `$name`")
+    }
+
+    // `node` names `print` or a conversion, used as a function value.
+    internal fun isBuiltinValue(node: Int): Bool {
+        if self.tree.kinds[node] != Kind.PATH_EXPR {
+            return false
+        }
+        let name = self.tree.textOf(node)
+        return (VALUE_BUILTINS.contains(name) or CONVERSIONS.contains(name)) and self.lookupLocal(name) < 0 and self.ck.cx.lookup(self.file, name) == null
+    }
+
+    // `print` or a conversion such as `f64` used as a function value
+    // (3.6): the lambda `{ x -> print(x) }`, its parameter of the type the
+    // context expects.
+    internal fun builtinValue(name: String, start: Int, end: Int, expect: Expect): Int {
+        if name != "print" and not CONVERSIONS.contains(name) {
+            self.error(start, "`$name` is used only in a call")
+            return self.errorExpr(start, end)
+        }
+        let open = self.openInf
+        self.openInf = null
+        let h = expect.hint
+        var param: Type? = null
+        if h != null {
+            let w = self.types.inner(h) ?? h
+            if isFn(w) {
+                let ps = self.types.paramsOf(w)
+                if ps.count == 1 and not (open != null and open.open(self.types, ps[0])) {
+                    param = ps[0]
+                }
+            }
+        }
+        let p = param ?? {
+            self.error(start, "the type `$name` takes is not known here")
+            return self.errorExpr(start, end)
+        }
+        if p.kind == TypeKind.Error {
+            return self.errorExpr(start, end)
+        }
+        let first = self.body.locals.count
+        self.scopes.push()
+        let x = self.addLocal("x", p, false, false)
+        self.lambdaStarts.add(first)
+        self.lambdaCaptures.add([])
+        let read = self.localExpr(x, start, end)
+        var b = -1
+        if name == "print" {
+            self.checkShowable(read)
+            let pr = self.alloc(E_BUILTIN, UNIT, start, end)
+            pr.a = BI_PRINT
+            pr.items = [read]
+            b = self.body.exprs.count - 1
+        } else {
+            let target = if name == "Char" then CHAR else primitive(name) ?? FLOAT
+            b = self.converted(name, target, read, start, end)
+        }
+        self.lambdaStarts.removeLast()
+        let captures = self.lambdaCaptures.removeLast() ?? []
+        self.scopes.pop()
+        let r = self.ty(b)
+        if r.kind == TypeKind.Error {
+            return self.errorExpr(start, end)
+        }
+        let e = self.alloc(E_LAMBDA, self.types.function([p], r, false), start, end)
+        e.items = [x]
+        e.a = b
+        e.places = captures
+        e.b = first
+        e.c = self.body.locals.count
         return self.body.exprs.count - 1
     }
 }

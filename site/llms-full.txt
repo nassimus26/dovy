@@ -15,6 +15,7 @@ Dovy is a statically typed, compiled language with a Kotlin-like look and its ow
 
 ## The basics
 
+- Install the `dovy` command with `brew install nassimus26/dovy/dovy` (macOS, Linux), `curl -fsSL https://dovy.cc/install.sh | sh` (macOS, Linux), `curl -fsSL https://dovy.cc/apt.sh | sudo sh` then `sudo apt install dovy` (Debian, Ubuntu) or `irm https://dovy.cc/install.ps1 | iex` (Windows); dnf and Scoop are on https://dovy.cc/docs/24-tools-and-plugins.html.
 - Source files end in `.dovy`. `dovy run app.dovy` runs one file; `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
 - A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
 - No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
@@ -116,6 +117,8 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 
 - `T?` may be `null`. `a?.b` reads through it, `a ?? b` gives a fallback, `let x = a ?? return` leaves early, `a ?? fail("...")` stops on a bug.
 - `??` binds tighter than every other binary operator: `a ?? 0 + 1` is `(a ?? 0) + 1`. Using `??` on a type that cannot be null is an error.
+- `let x: T` without a value must be assigned once on every path before it is read (not from a lambda, not again in a loop turn); a `var` always needs a starting value.
+- Patterns take apart values (`Point(x, _)`), enum variants and classes (by the fields in the class header: `User(name, _)`), lists (`[first, ...rest]`) and tuples.
 - `if x != null` narrows a `let`, not a `var`: copy a `var` into a `let` first, or use `??`.
 - `map[key]` gives `V?`. `list[i]` out of range is a failure, not `null`: check `i < list.count` first.
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
@@ -172,6 +175,7 @@ Err(BadPort(text=http))
 - A lambda is `{ a, b -> ... }`, or `{ ... it ... }` with one parameter; a lambda last argument goes after the parentheses. In the head of `if`, `while`, `for` and `match` a lambda argument must be inside the parentheses.
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
+- A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
 - A line starting with `.`, `?.` or a binary operator such as `+` continues the previous line. A line starting with `(`, `[`, `{`, `?` or `-` starts a new statement, so a call's parentheses and a trailing lambda stay on the line of what they apply to.
 
 ```kotlin dovy
@@ -268,8 +272,29 @@ Ada visited 2 times, ratio true, 9000000000, 100
 3 bytes, upper ADA
 ```
 
+- A `let` may get its value later, once on each path, when that is clearer than a nested expression. The compiler checks that it is assigned before every read and never twice.
+
+```kotlin dovy
+fun main() {
+    let score = 72
+    let grade: String
+    if score >= 90 {
+        grade = "A"
+    } else if score >= 60 {
+        grade = "B"
+    } else {
+        grade = "C"
+    }
+    print(grade)
+}
+```
+
+```text
+B
+```
+
 - Integers are `Int` (64 bits), `i8` to `i64`, `u8` to `u64`; floats are `f64`, `f32`, `f16` and `bf16`.
-- Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU` and `E`.
+- Floats have the usual functions as methods, with no import: `x.sqrt()`, `x.exp()`, `x.log()`, `x.sin()`, `y.atan2(x)`, `x.floor()`, `x.round()`, `x.gamma()`, `x.erf()`, `x ** y` and the others of the C math library; `math` gives `PI`, `TAU`, `E` and the aliases `π` and `τ`.
 
 ```kotlin dovy
 import math.{PI}
@@ -398,6 +423,12 @@ fun main() {
     same.bump()
     print(c.count)
     print(area(Shape.Rect(2.0, 3.0)) + area(Shape.Circle(1.0)))
+    let Counter(n) = c
+    print(match a {
+        Point(0, y) -> "on the y axis at $y"
+        Point(x, _) -> "at x = $x"
+    })
+    print(n)
 }
 ```
 
@@ -405,9 +436,21 @@ fun main() {
 true
 1
 9
+at x = 1
+1
 ```
 
-Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`.
+Patterns take values and classes apart by their fields: `Point(x, _)`, and `Counter(n)` reads the fields a class declares in its header.
+
+Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`. A subclass's fields and `init` read the fields it inherits by name, once the parent part has run (a `private` field of the parent stays hidden):
+
+```dovy
+open class Shape(pub sides: Int)
+
+class Square(pub length: Int) : Shape(4) {
+    pub let perimeter = sides * length
+}
+```
 
 ## Nullable types and errors
 
@@ -499,7 +542,7 @@ a shape of area 3
 
 ## Closures and collections
 
-Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter.
+Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), a function's name alone is a function value (`prices.map(double)`, `names.forEach(print)`, `counts.map(f64)`), and a `fun` declared inside a body is a local function that sees the bindings around it.
 
 ```kotlin dovy
 fun main() {
@@ -516,7 +559,15 @@ fun main() {
     seen.add("a")
     seen.add("a")
     print(seen.count)
+    print("${8 in prices} ${"kiwis" in stock} ${"b" not in seen} ${"pp" in "apples"}")
+    print(prices.map(double))
+    print([("tea", 2), ("cake", 3)].map { (item, n) -> "$n $item" })
+    let rate = 3
+    fun scaled(p: Int): Int = p * rate
+    print(prices.map(scaled))
 }
+
+fun double(x: Int): Int = x * 2
 ```
 
 ```text
@@ -525,9 +576,13 @@ apples: 3
 pears: 0
 0
 1
+true false true true
+[24, 10, 60, 16]
+[2 tea, 3 cake]
+[36, 15, 90, 24]
 ```
 
-`List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](https://dovy.cc/docs/04-collections.md) lists the others.
+`x in c` asks a list, set, map (by key), string or range whether it holds `x`. `List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](https://dovy.cc/docs/04-collections.md) lists the others.
 
 ## Tuples, extensions and operators
 
@@ -1387,7 +1442,7 @@ Operator overloading is part of the language. A type gets an operator by impleme
 - **Several indices** form a tuple: `m[i, j]` calls `get((i, j))`. Ranges are valid indices, so `t[0..<3, .., 2]` is a slice.
 - There are no user-defined operator symbols, and precedence is fixed.
 
-**Status:** the operator traits `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Pow`, `Neg`, `BitAnd`, `BitOr`, `BitXor`, `BitNot`, `Shl` and `Shr` are in the prelude and implemented: on a type that implements one, and on a type parameter bounded by one, the operator calls its method, the right operand is checked against `Rhs`, and the result has the type `Out`. `a += b` on a local means `a = a + b`. The primitive types implement them built in wherever the operator applies, with `Rhs` and `Out` their own type: numbers have the arithmetic traits, integers also `Pow`, the bitwise traits and the shifts, `Bool` the bitwise traits, and `String` has `Add`. So `fun sum<T: Add>(xs: List<T>, zero: T)` runs on `Int`, `f16` or `String`, and in each specialization the operator is the machine instruction, with the same overflow checks as when written directly. Still to come: several implementations of one trait with different right operands (`Mul<Matrix>` beside `Mul<f64>`), the scalar on the left (`2.0 * m`), compound assignment to fields and elements and the `AddAssign` family, `MatMul`, and `Equal`, `Compare`, `Index`, `IndexSet` and `Contains`.
+**Status:** the operator traits `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Pow`, `Neg`, `BitAnd`, `BitOr`, `BitXor`, `BitNot`, `Shl` and `Shr` are in the prelude and implemented: on a type that implements one, and on a type parameter bounded by one, the operator calls its method, the right operand is checked against `Rhs`, and the result has the type `Out`. `a += b` on a local or a field of one means `a = a + b`. The primitive types implement them built in wherever the operator applies, with `Rhs` and `Out` their own type: numbers have the arithmetic traits and `Pow` (on floats the C library's `pow`), integers also the bitwise traits and the shifts, `Bool` the bitwise traits, and `String` has `Add`. So `fun sum<T: Add>(xs: List<T>, zero: T)` runs on `Int`, `f16` or `String`, and in each specialization the operator is the machine instruction, with the same overflow checks as when written directly. Still to come: several implementations of one trait with different right operands (`Mul<Matrix>` beside `Mul<f64>`), the scalar on the left (`2.0 * m`), compound assignment to elements and the `AddAssign` family, `MatMul`, and `Equal`, `Compare`, `Index`, `IndexSet` and `Contains`.
 
 [Chapter 14](https://dovy.cc/spec/14-numerics-and-ai.md) shows these in mathematical code.
 
@@ -1459,6 +1514,8 @@ let _ = compute()                // discard the result on purpose
 let label: String
 if score > 90 { label = "A" } else { label = "B" }
 ```
+
+- Such a `let` has a written type. Every read must follow an assignment on every path that reaches it, and no path may assign it twice: an assignment in a loop is allowed only when the loop is left (`break`, `return`) before its next turn, and a lambda or an `async` block cannot assign it, though it may read it once it is assigned. A path that leaves the scope without assigning it is fine. A `var` always has a starting value. Status: implemented (`run/deferred_let.dovy`).
 
 - Destructuring assignment works on existing variables: `(a, b) = (b, a + b)`.
 - A binding may shadow one from an outer scope. Declaring the same name twice in one scope is an error.
@@ -1643,7 +1700,8 @@ orders.fold(0) { total, o -> total + o.price }
 - A lambda is `{ parameters -> body }`. Parameter types are inferred when the expected type is known.
 - A lambda with one parameter may omit it and use `it`.
 - `{ ... }` without `->` is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding, a `return`. Anywhere else it is a block, evaluated on the spot ([7.1](https://dovy.cc/spec/07-expressions.md#71-everything-useful-is-an-expression)). `{ -> body }` is a lambda without parameters anywhere: `let tick = { -> count += 1 }`.
-- A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`.
+- A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`. The pattern must always match, as in a `let` (3.1), and its type comes from the function type expected there. Status: implemented (`run/function_values.dovy`).
+- A top-level function is a value where its name is used without a call: `xs.map(twice)`, `let f = add`. It is the lambda that calls it, `{ a, b -> add(a, b) }`, of the function's type. A generic function, or one with an `inout`, lazy or variadic parameter, is used through a lambda that says how to call it; using it as a value is a compile error that shows the lambda. Status: implemented. `print` and the conversions (`f64`, `Int`, `Char`, ...) are values too, where the context gives the parameter's type: `names.forEach(print)`, `counts.map(f64)`. `require`, `fail` and `waitUntil` are used only in calls. Status: implemented (`run/function_values.dovy`).
 - The value of a lambda is its last expression.
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - In the head of `if`, `while`, `for` and `match`, a trailing lambda must be inside the parentheses, so the parser can tell it from the body.
@@ -1651,6 +1709,21 @@ orders.fold(0) { total, o -> total + o.price }
 ## 3.7 Closures
 
 A lambda or local function may use bindings from the enclosing scope.
+
+```kotlin dovy
+fun report(prices: List<Int>, tax: Int) {
+    fun withTax(p: Int): Int = p + p * tax / 100
+    fun line(label: String, p: Int) {
+        print("$label: ${withTax(p)}")
+    }
+    line("first", prices[0])
+    print(prices.map(withTax))
+}
+```
+
+- A local function is declared with `fun` inside a body. It is a `let` of a lambda with the written parameter and return types: it is in scope from the next statement to the end of the block, it captures like a lambda, and its name alone is its function value. Without a return type, a block body returns `Unit` and an `= expr` body has the type of the expression, as at the top level (3.3).
+- A local function's parameters are plain and typed: no default value, `inout`, lazy or variadic parameter, and no type parameters, receiver, modifiers or annotations. Each is a compile error that says to declare the function at the top level.
+- A local function cannot call itself, since a closure that holds itself would keep itself alive: a recursive helper is declared at the top level of the file. Status: implemented (`run/local_functions.dovy`).
 
 - A captured `let` is captured by value: a copy for value types, the reference for classes.
 - A captured `var` is shared with the enclosing scope, so a `forEach { sum += it.price }` can add to a `var sum` declared before it ([Q18](https://dovy.cc/spec/decisions.md#q18)). The compiler places the variable on the heap only if the closure outlives the scope.
@@ -2322,7 +2395,7 @@ class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
 - **Overriding.** `override` must name an `open` member with the same signature, and keeps its visibility. Replacing a member without `override` is an error. In an `open` class an override stays open below. A method with type parameters of its own cannot be `open`. `super.fee()` calls the superclass's version directly; `super<Polite>.greet()` picks a trait's default when two parents supply one. `protected` members are visible in every descendant.
 - **Dispatch.** A call to an `open` method that something below overrides goes through the class's method table; every other call is direct. A subclass converts to its superclass implicitly, and an open class keeps its overrides when used as `any Trait`.
 - **Closing.** A `Closeable` line closes once: `close()` overridden below runs once even when it calls `super.close()`.
-- Status: implemented: open classes and members, inherited fields, parent construction, overrides, `super` and `super<T>` calls, virtual dispatch, upcasts and closing along a line. Not yet: reading an inherited field by name inside the subclass's `init`, and `show()` on a class names the static type, not the dynamic one.
+- Status: implemented: open classes and members, inherited fields, parent construction, overrides, `super` and `super<T>` calls, virtual dispatch, upcasts and closing along a line. The subclass's field initializers and `init` blocks read an inherited field that is not private by its name, and change it when it is a `var`; a header parameter of the same name wins (`run/inherited_fields.dovy`). Not yet: `show()` on a class names the static type, not the dynamic one.
 
 ## 5.7 Inheritance and composition
 
@@ -2550,7 +2623,7 @@ if varx ?? 5 > 3 {
 
 ## 7.3 Arithmetic
 
-`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](https://dovy.cc/spec/02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. On integers, `**` multiplies exactly and a negative exponent fails; on `f64` and `f32` it is the C library's `pow` (`x.pow(y)`), so `2.0 ** 0.5` is √2 and `x **= y` works on a variable (on a field or element, not yet). All of them can be given to user types through operator traits ([chapter 2](https://dovy.cc/spec/02-types.md#operator-traits)).
+`+ - * / %` work on numbers of the same type. Mixed types need a conversion: `f64(count) * rate`. Overflow, division and remainder are specified in [chapter 2](https://dovy.cc/spec/02-types.md#22-primitive-types). `+` also concatenates strings and lists. `**` is power and `@` is the matrix product. On integers, `**` multiplies exactly and a negative exponent fails; on `f64` and `f32` it is the C library's `pow` (`x.pow(y)`), so `2.0 ** 0.5` is √2 and `x **= y` works on a variable, a field and an element; the float types implement the `Pow` trait, so a generic `a ** b` with `T: Pow` works on them too. All of them can be given to user types through operator traits ([chapter 2](https://dovy.cc/spec/02-types.md#operator-traits)).
 
 ## 7.4 Comparison, equality and identity
 
@@ -2599,7 +2672,7 @@ A range is a value of type `Range<T>`. It is iterable when `T` is an integer or 
 
 ## 7.9 Membership
 
-`x in c` and `x not in c` work on any type implementing `Contains<T>`: ranges, lists, sets, map keys and strings.
+`x in c` and `x not in c` work on ranges, lists, sets, map keys, strings (`"at" in "cat"`) and any type with a `contains(x): Bool` method: `x in c` is `c.contains(x)`, and `c.containsKey(x)` on a map, with `x` evaluated first. On a range, closed or open (`x in 1..`, `x in ..<0`), it is one or two comparisons. A type without `contains`, or whose `contains` gives something other than a `Bool`, is a compile error. Status: implemented (`run/membership.dovy`).
 
 ## 7.10 Indexing and slicing
 
@@ -2653,6 +2726,8 @@ points[i].x = 3             // the element is taken out, changed and stored agai
 ```
 
 `c[i] op= v` reads the element with `get` and stores the result with `set`, so it works on any type that has both; on a `Map`, whose `get` gives `V?`, there is nothing to add to when the key is absent, so `counts[word] += 1` is refused with that advice: the program says what an absent key counts as, `counts[word] = (counts[word] ?? 0) + 1`, which finds the entry once ([27.4](https://dovy.cc/spec/27-performance.md)). An index that is more than names, literals and operators is computed once, before the element is read. A field of an element that is a value (`points[i].x = 3`, `lines[i].to.y += 1`) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.
+
+On a type with an operator trait, and for `**=` on floats, `a.b op= v` is `a.b = a.b.op(v)`: the field is read again, which has no effect since the left side is a variable and its fields. Status: implemented (`run/compound_fields.dovy`).
 
 The left side must be a `var`, a mutable field, an index expression or a property with a setter. There is no `++` or `--`.
 
@@ -2777,8 +2852,9 @@ match value {
 - **Case decides, never scope.** A name that starts with a lowercase letter or `_` always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a `const` or a type, and is a compile error otherwise. So a misspelt variant, `Circel`, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: `n if n == limit`.
 - A range pattern may be open at either end, and a bound is a literal or the name of a `const`: `..<0`, `1..`, `0..<LIMIT`. Ranges count toward exhaustiveness: `..<0`, `0` and `1..` cover every `Int`. Status: implemented, open ends and `const` bounds included, and ranges count toward exhaustiveness and unreachable arms.
 - A `const` used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so `match n { LIMIT -> ... }` behaves like `match n { 10 -> ... }`. Its value must be a number, character, `Bool` or string of the type matched; a constant of any other type is a compile error that suggests a guard (`p if p == ORIGIN`). An arm repeating a constant's value, written either way, is reported as never matching. Status: implemented.
+- A class is taken apart by the fields its constructor's header declares, in their order or by name: `User(name, 36)`, `Node(v, rest)`, `Pair(first = 1)`. A field the code here cannot see is a compile error unless the pattern is `_`. A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (`run/class_patterns.dovy`).
 - Patterns nest: `Ok(Point(x, 0))`, `[Circle(r), ...rest]`.
-- Status: literal, range, binding, variant, value, tuple, `null` and type-test (`is T`, `u is T`) and list patterns (`[]`, `[x]`, `[first, ...rest]`, `[..., last]`, `[a, ...middle, z]`) are implemented. List patterns count toward exhaustiveness by length, so `[]` and `[head, ...tail]` cover every list. A `...rest` binding used in a guard or inside `|` alternatives is not yet.
+- Status: literal, range, binding, variant, value, class, tuple, `null` and type-test (`is T`, `u is T`) and list patterns (`[]`, `[x]`, `[first, ...rest]`, `[..., last]`, `[a, ...middle, z]`) are implemented. List patterns count toward exhaustiveness by length, so `[]` and `[head, ...tail]` cover every list. A `...rest` binding may be read in the arm's guard, and bound in every alternative of `|` when each leaves out as many elements before and after it: `["a", ...rest] | ["b", ...rest]`.
 - All alternatives in `a | b` must bind the same names with the same types.
 - A guard `if cond` may use the names the pattern binds.
 
@@ -3743,6 +3819,7 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."
 - **`commit`** is the full commit hash, and **`checksum`** is a SHA-256 hash of the package's source files, normalized for line endings and independent of Git. Both are verified on every fetch.
 - **A moved tag is an error.** If a version tag now points to a different commit than the lock file records, the build stops and names the tag, the old and the new commit. Updating past it takes an explicit `dovy update <name>`.
 - The lock file is committed for applications and for libraries. A library's lock file is used for its own builds and tests, and ignored when it is a dependency.
+- The lock file holds the `[dev-dependencies]` too, whichever command writes it: `dovy build` and `dovy run` compile without them and leave their entries in place, so that building and testing in turn never changes the file.
 - Builds with the same sources, lock file, compiler, target and build options are reproducible ([chapter 23](https://dovy.cc/spec/23-targets-and-execution.md#234-cross-compilation)).
 
 ### Cache, offline builds and vendoring
@@ -4312,7 +4389,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
-| `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
+| `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |

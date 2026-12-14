@@ -1,0 +1,13 @@
+error: `in` asks a collection whether it holds a value, and an `Int` has no `contains`
+  --> membership.dovy:11:16
+   |
+11 |     print(5 in 3)
+   |                ^
+   |
+help: `in` works on ranges, lists, sets, map keys, strings and any type with `contains(x): Bool`
+error: `in` needs `contains` to give a `Bool`, and that of `Bag` gives `Int`
+  --> membership.dovy:12:11
+   |
+12 |     print(5 in Bag())
+   |           ^^^^^^^^^^
+error: could not compile `membership`: 2 errors

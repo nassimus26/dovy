@@ -11,6 +11,7 @@ Dovy is a statically typed, compiled language with a Kotlin-like look and its ow
 
 ## The basics
 
+- Install the `dovy` command with `brew install nassimus26/dovy/dovy` (macOS, Linux), `curl -fsSL https://dovy.cc/install.sh | sh` (macOS, Linux), `curl -fsSL https://dovy.cc/apt.sh | sudo sh` then `sudo apt install dovy` (Debian, Ubuntu) or `irm https://dovy.cc/install.ps1 | iex` (Windows); dnf and Scoop are on https://dovy.cc/docs/24-tools-and-plugins.html.
 - Source files end in `.dovy`. `dovy run app.dovy` runs one file; `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
 - A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
 - No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
@@ -112,6 +113,8 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 
 - `T?` may be `null`. `a?.b` reads through it, `a ?? b` gives a fallback, `let x = a ?? return` leaves early, `a ?? fail("...")` stops on a bug.
 - `??` binds tighter than every other binary operator: `a ?? 0 + 1` is `(a ?? 0) + 1`. Using `??` on a type that cannot be null is an error.
+- `let x: T` without a value must be assigned once on every path before it is read (not from a lambda, not again in a loop turn); a `var` always needs a starting value.
+- Patterns take apart values (`Point(x, _)`), enum variants and classes (by the fields in the class header: `User(name, _)`), lists (`[first, ...rest]`) and tuples.
 - `if x != null` narrows a `let`, not a `var`: copy a `var` into a `let` first, or use `??`.
 - `map[key]` gives `V?`. `list[i]` out of range is a failure, not `null`: check `i < list.count` first.
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
@@ -168,6 +171,7 @@ Err(BadPort(text=http))
 - A lambda is `{ a, b -> ... }`, or `{ ... it ... }` with one parameter; a lambda last argument goes after the parentheses. In the head of `if`, `while`, `for` and `match` a lambda argument must be inside the parentheses.
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
+- A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
 - A line starting with `.`, `?.` or a binary operator such as `+` continues the previous line. A line starting with `(`, `[`, `{`, `?` or `-` starts a new statement, so a call's parentheses and a trailing lambda stay on the line of what they apply to.
 
 ```kotlin dovy

@@ -241,7 +241,7 @@ class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
 - **Overriding.** `override` must name an `open` member with the same signature, and keeps its visibility. Replacing a member without `override` is an error. In an `open` class an override stays open below. A method with type parameters of its own cannot be `open`. `super.fee()` calls the superclass's version directly; `super<Polite>.greet()` picks a trait's default when two parents supply one. `protected` members are visible in every descendant.
 - **Dispatch.** A call to an `open` method that something below overrides goes through the class's method table; every other call is direct. A subclass converts to its superclass implicitly, and an open class keeps its overrides when used as `any Trait`.
 - **Closing.** A `Closeable` line closes once: `close()` overridden below runs once even when it calls `super.close()`.
-- Status: implemented: open classes and members, inherited fields, parent construction, overrides, `super` and `super<T>` calls, virtual dispatch, upcasts and closing along a line. Not yet: reading an inherited field by name inside the subclass's `init`, and `show()` on a class names the static type, not the dynamic one.
+- Status: implemented: open classes and members, inherited fields, parent construction, overrides, `super` and `super<T>` calls, virtual dispatch, upcasts and closing along a line. The subclass's field initializers and `init` blocks read an inherited field that is not private by its name, and change it when it is a `var`; a header parameter of the same name wins (`run/inherited_fields.dovy`). Not yet: `show()` on a class names the static type, not the dynamic one.
 
 ## 5.7 Inheritance and composition
 
