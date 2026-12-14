@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Labels on loops (8.3): a label names one loop in reach.
+
+fun main() {
+    outer: for i in 0..<3 {
+        outer: for j in 0..<3 {
+            print(j)
+        }
+        break inner
+    }
+    for k in 0..<2 {
+        continue missing
+    }
+    rows: for r in 0..<2 {
+        let f = { x: Int ->
+            for y in 0..<x {
+                break rows
+            }
+        }
+        f(r)
+    }
+}

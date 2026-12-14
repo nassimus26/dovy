@@ -2278,9 +2278,10 @@ impl<'l, 'a> FnLower<'l, 'a> {
                 self.term(Terminator::Return);
                 Val::None
             }
-            ExprKind::Break | ExprKind::Continue => {
-                let lp = *self.loops.last().expect("checked: inside a loop");
-                let target = if matches!(self.body.expr(e).kind, ExprKind::Break) { lp.brk } else { lp.cont };
+            ExprKind::Break(n) | ExprKind::Continue(n) => {
+                let at = self.loops.len().checked_sub(1 + *n as usize).expect("checked: inside the loop named");
+                let lp = self.loops[at];
+                let target = if matches!(self.body.expr(e).kind, ExprKind::Break(_)) { lp.brk } else { lp.cont };
                 self.unwind(lp.temps, lp.scopes);
                 self.term(Terminator::Goto(target));
                 Val::None

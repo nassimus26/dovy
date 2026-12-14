@@ -402,8 +402,10 @@ impl<'a> FnLower<'_, 'a> {
                 parts.named.push((*l, e));
                 true
             }
-            ExprKind::Lit(_) | ExprKind::Break => true,
-            ExprKind::Continue => {
+            ExprKind::Lit(_) | ExprKind::Break(0) => true,
+            // Out of a loop further out: not code a loop can hold twice.
+            ExprKind::Break(_) | ExprKind::Continue(1..) => false,
+            ExprKind::Continue(_) => {
                 parts.continues = true;
                 true
             }

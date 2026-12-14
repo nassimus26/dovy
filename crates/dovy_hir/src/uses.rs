@@ -22,7 +22,7 @@ pub fn only(
     let all = |ids: &[ExprId]| ids.iter().all(|a| only(hir, body, *a, x, reads, ok));
     match &body.expr(e).kind {
         ExprKind::Local(l) => reads || *l != x,
-        ExprKind::Lit(_) | ExprKind::SizeParam(_) | ExprKind::Break | ExprKind::Continue => true,
+        ExprKind::Lit(_) | ExprKind::SizeParam(_) | ExprKind::Break(_) | ExprKind::Continue(_) => true,
         ExprKind::Field { base, .. } => only(hir, body, *base, x, reads, ok),
         ExprKind::Call { func, receiver, args, .. } => {
             let def = &hir.funcs[func.0 as usize];

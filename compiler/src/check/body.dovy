@@ -493,10 +493,10 @@ pub class Dumper(pub program: Program, pub names: TypeNames) {
             return if e.a >= 0 then "Return ${e.a}" else "Return"
         }
         if k == E_BREAK {
-            return "Break"
+            return if e.a > 0 then "Break ${e.a}" else "Break"
         }
         if k == E_CONTINUE {
-            return "Continue"
+            return if e.a > 0 then "Continue ${e.a}" else "Continue"
         }
         if k == E_INTERP {
             var out = StringBuilder()
