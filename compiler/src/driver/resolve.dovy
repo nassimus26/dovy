@@ -723,7 +723,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
                     }
                     used[name] = true
                     let pkg = Package(name, c.root, c.manifest)
-                    pkg.locked = lockEntry(name, need.source, c)
+                    pkg.locked = lockEntry(name, need.source, c, rootDir)
                     packages.add(pkg)
                     i = packages.count - 1
                     index[node] = i
@@ -769,8 +769,9 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
 }
 
 // A package's entry in the lock file (`lock_entry`).
-fun lockEntry(name: String, source: Source, c: Choice): Locked = match source {
-    Source.Path(p) -> Locked(name, "path+$p")
+fun lockEntry(name: String, source: Source, c: Choice, root: String): Locked = match source {
+    // Relative to the project, so the lock file is the same on every machine.
+    Source.Path(p) -> Locked(name, "path+${relativePath(root, p)}")
     // Resolution turns registry packages into their repositories first.
     Source.Registry(package, _, _, _) -> Locked(name, "registry+$package")
     Source.Git(url, _, dir, _) -> {
