@@ -214,7 +214,9 @@ with zipfile.ZipFile(os.path.join(root, "greet", "greet-1.0-py3-none-any.whl"), 
     z.writestr("greet-1.0.dist-info/RECORD", "\n".join(rec) + "\n")
 "#;
 
-const PROGRAM: &str = "import python\n\nfun main(): Result<Unit> {\n    let greet = python.module(\"greet\")?\n    let hello = greet.attr(\"hello\")?\n    print(python.fromPython(hello.call(\"dovy\")?))\n    return Ok(())\n}\n";
+/// The module reached both ways: through the `python` package, and
+/// imported untyped with `import py`, as `dyn` (chapter 15.3).
+const PROGRAM: &str = "import py \"greet\"\nimport python\n\nfun main(): Result<Unit> {\n    let module = python.module(\"greet\")?\n    let hello = module.attr(\"hello\")?\n    print(python.fromPython(hello.call(\"dovy\")?))\n    print(greet.hello(\"again\"))\n    return Ok(())\n}\n";
 
 #[test]
 fn python_dependencies_make_the_same_environment() {
@@ -279,7 +281,7 @@ fn python_dependencies_make_the_same_environment() {
         }
         let ran = Command::new(&out).output().unwrap();
         assert!(ran.status.success(), "{}", text(&ran));
-        assert_eq!(String::from_utf8_lossy(&ran.stdout), "hello dovy\n");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "hello dovy\nhello again\n");
     }
     // The same failures: a package the index does not have, a target that
     // does not exist, and bad entries.
