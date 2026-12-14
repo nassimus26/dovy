@@ -292,7 +292,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
             cDeps.add(d)
         }
     }
-    unit.cLibs = cLibraries(cDeps)?
+    unit.cLibs = cLibraries(root, cDeps)?
     for p in graph.packages {
         if p.manifest.hasPythonDependencies {
             return Err("[python-dependencies] of `${p.manifest.name}` are installed with pip, which this compiler does not run yet; build the project with the compiler written in Rust")

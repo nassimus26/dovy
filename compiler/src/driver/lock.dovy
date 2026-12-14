@@ -3,8 +3,8 @@
 
 // `dovy.lock` (chapter 12.4, *The lock file*): every package of the
 // graph, pinned; read and written as crates/dovy_pkg/src/lock.rs does,
-// byte for byte. The `[[foreign]]` entries (C libraries and Python
-// packages the compiler written in Rust pins) are kept as they are.
+// byte for byte. The `[[foreign]]` entries are kept as they are, except
+// the C libraries' that cbuild.dovy writes.
 
 import json.{JsonValue}
 import toml
@@ -143,7 +143,7 @@ fun compareOptional(a: String?, b: String?): Int {
     return compareBytes(a, b)
 }
 
-fun field(out: StringBuilder, key: String, value: String?) {
+internal fun field(out: StringBuilder, key: String, value: String?) {
     if value != null {
         var padded = key
         while padded.byteCount < 8 {
