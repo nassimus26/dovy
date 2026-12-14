@@ -1379,3 +1379,58 @@ fn a_crashing_linker_is_run_again() {
         );
     }
 }
+
+/// The lock file pins the dev-dependencies too: building after testing
+/// leaves it as it is, and a dependency taken away leaves it.
+#[test]
+fn a_build_keeps_the_dev_dependencies_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = dir.path();
+    write_tree(
+        &t.join("util"),
+        &[("dovy.toml", "[package]\nname = \"util\"\n"), ("src/lib.dovy", "pub fun twice(n: Int): Int = n * 2\n")],
+    );
+    write_tree(
+        &t.join("checks"),
+        &[
+            ("dovy.toml", "[package]\nname = \"checks\"\n"),
+            ("src/lib.dovy", "pub fun even(n: Int): Bool = n % 2 == 0\n"),
+        ],
+    );
+    let app = t.join("app");
+    let manifest = "[package]\nname = \"app\"\n\n[dependencies]\nutil = { path = \"../util\" }\n\n[dev-dependencies]\nchecks = { path = \"../checks\" }\n";
+    write_tree(
+        &app,
+        &[
+            ("dovy.toml", manifest),
+            ("src/main.dovy", "import util.twice\n\nfun main() = print(twice(21))\n"),
+            (
+                "src/main_test.dovy",
+                "import util.twice\nimport checks.even\n\ntest \"twice is even\" {\n    assert(even(twice(3)))\n}\n",
+            ),
+        ],
+    );
+    // A build alone locks both.
+    let run = dovy(&app, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "42\n");
+    let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+    assert!(lock.contains("name     = \"util\"") && lock.contains("name     = \"checks\""), "{lock}");
+    // Testing and building in turn leave the file as it is.
+    let test = dovy(&app, &["test"]);
+    assert!(test.status.success(), "{}{}", stdout(&test), stderr(&test));
+    assert_eq!(std::fs::read_to_string(app.join("dovy.lock")).unwrap(), lock);
+    assert!(dovy(&app, &["build"]).status.success());
+    assert_eq!(std::fs::read_to_string(app.join("dovy.lock")).unwrap(), lock);
+    // A dev-dependency taken away leaves the lock at the next build.
+    write_tree(
+        &app,
+        &[
+            ("dovy.toml", "[package]\nname = \"app\"\n\n[dependencies]\nutil = { path = \"../util\" }\n"),
+            ("src/main_test.dovy", "test \"nothing\" {\n    assert(true)\n}\n"),
+        ],
+    );
+    assert!(dovy(&app, &["build"]).status.success());
+    let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+    assert!(lock.contains("name     = \"util\"") && !lock.contains("checks"), "{lock}");
+}

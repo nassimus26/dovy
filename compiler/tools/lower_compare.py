@@ -16,17 +16,25 @@ def rust(path):
     open(c, 'w').write(out)
     return out
 
-def dovyc(path):
-    name = os.path.basename(path)[:-5]
+def dovyc(path, want=''):
+    name = os.path.basename(path.rstrip('/'))
+    name = name[:-5] if name.endswith('.dovy') else name
     if name == 'main':
         name = os.path.basename(os.path.dirname(path))
+    # The program's name is the one the Rust compiler gave it, read from
+    # its first symbol (`_DV<length><name>...`).
+    m = re.search(r'^fn \S+ x((?:[0-9a-f]{2})+) ', want, re.M)
+    m = re.match(r'_DV(\d+)', bytes.fromhex(m.group(1)).decode(errors='replace')) if m else None
+    if m:
+        sym = bytes.fromhex(re.search(r'^fn \S+ x((?:[0-9a-f]{2})+) ', want, re.M).group(1)).decode(errors='replace')
+        name = sym[m.end():m.end() + int(m.group(1))]
     cmd = [DOVYC, 'mir-lower', 'crates/dovy_hir/src', path, name]
-    if re.search(r'^import ', open(os.path.join(ROOT, path)).read(), re.M):
+    if os.path.isdir(os.path.join(ROOT, path)) or re.search(r'^import ', open(os.path.join(ROOT, path)).read(), re.M):
         # With imports: the unit `dovy unit` writes, its dependencies included.
         out = '/tmp/lw/units/' + name
         if not (os.environ.get('KEEP') and os.path.exists(out + '/layout.txt')):
             subprocess.run(['rm', '-rf', out])
-            u = subprocess.run([DOVY, 'unit', path, out], capture_output=True, text=True, cwd=ROOT)
+            u = subprocess.run([DOVY, 'unit', '--build', path, out], capture_output=True, text=True, cwd=ROOT)
             if u.returncode:
                 return '', 'dovy unit: ' + (u.stderr.strip().splitlines() or [''])[-1]
         cmd = [DOVYC, 'unit-mir-lower', 'crates/dovy_hir/src', out, name]
@@ -144,7 +152,7 @@ def compare(path, verbose=False):
     want = rust(path)
     if not want:
         return None
-    got, err = dovyc(path)
+    got, err = dovyc(path, want)
     a, b = Prog(want), Prog(got)
     mine = {}
     def symbol(line):
