@@ -194,9 +194,7 @@ fn message(entries: &[(String, String, String)]) -> String {
 /// Run `--key-command` with the text to sign on its standard input.
 fn sign_with_command(command: &str, message: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
     use std::io::Write;
-    let (shell, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
-    let mut child = std::process::Command::new(shell)
-        .args([flag, command])
+    let mut child = crate::toolchain::shell(command)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()

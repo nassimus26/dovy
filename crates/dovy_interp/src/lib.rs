@@ -2281,6 +2281,39 @@ mod tests {
     }
 }
 
+/// Remove a file. On Windows, with POSIX semantics as the runtime does:
+/// the name goes at once, even while the file is open, so that its
+/// directory can be removed next.
+fn remove_file(path: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn SetFileInformationByHandle(file: *mut std::ffi::c_void, class: u32, info: *const u32, size: u32) -> i32;
+        }
+        const DELETE: u32 = 0x0001_0000;
+        const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        // FileDispositionInfoEx: delete, with POSIX semantics, ignoring the
+        // read-only attribute.
+        const DISPOSITION_EX: u32 = 21;
+        let flags: u32 = 1 | 2 | 0x10;
+        if !std::path::Path::new(path).is_dir()
+            && let Ok(f) = std::fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(7)
+                .custom_flags(OPEN_REPARSE_POINT)
+                .open(path)
+            // SAFETY: the handle is open; the information is one 32-bit word.
+            && unsafe { SetFileInformationByHandle(f.as_raw_handle(), DISPOSITION_EX, &flags, 4) } != 0
+        {
+            return Ok(());
+        }
+    }
+    std::fs::remove_file(path)
+}
+
 /// A file operation of the `fs` package, as the runtime's `dovy_rt_fs`
 /// does it: its status (`kind * 10000 + errno`) and its text result.
 fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
@@ -2306,12 +2339,20 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         0 => match std::fs::read(a) {
             Ok(t) if binary || std::str::from_utf8(&t).is_ok() => (0, t),
             Ok(_) => (7 * 10000, Vec::new()),
+            // Windows refuses to open a directory (access denied).
+            Err(_) if std::path::Path::new(a).is_dir() => (5 * 10000, Vec::new()),
             Err(e) => fail(e),
         },
         1 => done(std::fs::write(a, b)),
         2 => done(std::fs::OpenOptions::new().append(true).create(true).open(a).and_then(|mut f| f.write_all(b))),
         3 => done(std::fs::metadata(a).map(|_| ())),
-        4 => done(std::fs::remove_file(a)),
+        4 => done(remove_file(a)),
+        5 if b == b"p" => {
+            if let Some(parent) = std::path::Path::new(a).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            done(std::fs::create_dir(a))
+        }
         5 => done(std::fs::create_dir(a)),
         6 => match std::fs::read_dir(a) {
             Ok(entries) => {
@@ -2353,8 +2394,15 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                         use std::os::unix::fs::MetadataExt;
                         (m.dev(), m.ino())
                     };
+                    // Elsewhere what the path leads to, by its final path,
+                    // stands for the device and inode.
                     #[cfg(not(unix))]
-                    let (dev, ino) = (0u64, 0u64);
+                    let (dev, ino) = {
+                        use std::hash::{Hash, Hasher};
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        std::fs::canonicalize(a).unwrap_or_else(|_| a.into()).hash(&mut h);
+                        (0u64, h.finish())
+                    };
                     (0, format!("{kind} {dev} {ino} {}", m.len()).into_bytes())
                 }
                 Err(e) => fail(e),
@@ -2383,6 +2431,9 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                 Err(e) => fail(e),
             }
         }
+        // Windows has no directory to sync: its metadata is written
+        // through (as in the runtime, which checks the directory is there).
+        18 if cfg!(windows) => done(std::fs::metadata(a).map(|_| ())),
         18 => done(std::fs::File::open(a).and_then(|f| f.sync_all())),
         11..=19 | 22 => {
             use std::io::{Read, Seek, SeekFrom};
@@ -2586,6 +2637,9 @@ fn run_process(a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             let kind = match e.kind() {
                 std::io::ErrorKind::NotFound => 1,
                 std::io::ErrorKind::PermissionDenied => 2,
+                // A missing directory, as the runtime reads it on Windows
+                // (`ERROR_PATH_NOT_FOUND`, `ERROR_DIRECTORY`).
+                _ if cfg!(windows) && matches!(e.raw_os_error(), Some(3 | 267)) => 1,
                 _ => 9,
             };
             return (kind * 10000 + i64::from(e.raw_os_error().unwrap_or(0)), Vec::new());

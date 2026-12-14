@@ -123,7 +123,7 @@ class Resolver(pub rootDir: String, pub root: Manifest, pub lock: List<Locked>, 
             Source.Path(p) -> {
                 let dir = canonical(p)
                 if not fs.isDirectory(dir) {
-                    return Err("`$from` needs the path dependency $p: No such file or directory (os error 2)")
+                    return Err("`$from` needs the path dependency $p: ${notFound(dir)}")
                 }
                 let node = "path $dir"
                 if not choices.containsKey(node) {
@@ -318,7 +318,8 @@ class CycleSearch(pub packages: List<Package>) {
 // Read the manifest and resolve the graph against the lock file, writing
 // the lock file when it changes (`project::graph`). Warnings are printed.
 internal fun resolveGraph(root: String, dev: Bool): Result<Graph, String> {
-    let text = fs.readText(joinPath(root, "dovy.toml")).ok() ?? return Err("cannot read dovy.toml: No such file or directory (os error 2)")
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = fs.readText(tomlPath).ok() ?? return Err("cannot read dovy.toml: ${notFound(tomlPath)}")
     if isVirtual(root) {
         return Err("$root is a workspace without a package of its own; build its members with `dovy build`, `--group <name>` or `-p <member>` (chapter 12.6)")
     }

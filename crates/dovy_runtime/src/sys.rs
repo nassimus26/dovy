@@ -562,17 +562,15 @@ mod imp {
                 let report: fn(usize, usize) -> ! = unsafe { core::mem::transmute(report) };
                 report(pc, fp);
             }
-            // Any other fault ends the program as it would have without
-            // this handler: the instruction runs again and faults. A
-            // signal something sent (its code is not above 0) is sent
-            // again, and arrives when this handler returns.
-            // SAFETY: `DEFAULT` is the default action, and `info` holds
-            // the signal's code after its number and `errno`.
+            // Any other fault, or the signal sent by something else, ends
+            // the program as it would have without this handler: with the
+            // default action back, the signal is raised again, and it
+            // arrives when this handler returns. (The signal's code cannot
+            // tell the two apart on every system.)
+            // SAFETY: `DEFAULT` is the default action.
             unsafe {
                 sigaction(sig, &os::DEFAULT, core::ptr::null_mut());
-                if info.add(8).cast::<c_int>().read_unaligned() <= 0 {
-                    raise(sig);
-                }
+                raise(sig);
             }
         }
 
@@ -727,9 +725,93 @@ mod imp {
         exit(code)
     }
 
-    /// Stack overflows are not reported as failures on Windows yet: the
-    /// system ends the program.
-    pub fn fault_init(_report: fn(usize, usize) -> !) {}
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(ms: u32) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetUnhandledExceptionFilter(filter: Option<unsafe extern "system" fn(*const Exception) -> i32>) -> usize;
+        fn SetThreadStackGuarantee(size: *mut u32) -> i32;
+    }
+
+    /// `EXCEPTION_POINTERS`: the exception's record, whose first field is
+    /// its code, and the registers it interrupted.
+    #[repr(C)]
+    struct Exception {
+        record: *const u32,
+        context: *const u8,
+    }
+
+    const STACK_OVERFLOW: u32 = 0xC000_00FD;
+    /// The stack a thread keeps back for the handler of its overflow.
+    const GUARANTEE: u32 = 64 * 1024;
+
+    static REPORT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    /// The program counter and the frame the trace starts from, as the
+    /// trace walks them: the stack pointer on x64, whose unwinder finds
+    /// the frames, the frame pointer on ARM64.
+    ///
+    /// # Safety
+    /// `ctx` must be the `CONTEXT` of an exception on this architecture.
+    unsafe fn registers(ctx: *const u8) -> (usize, usize) {
+        // SAFETY: the offsets of `CONTEXT`'s fields in the system headers.
+        unsafe {
+            let at = |off: usize| ctx.add(off).cast::<usize>().read_unaligned();
+            #[cfg(target_arch = "x86_64")]
+            return (at(0xF8), at(0x98));
+            // ContextFlags, Cpsr, X0..X28, Fp, Lr, Sp, Pc.
+            #[cfg(target_arch = "aarch64")]
+            return (at(264), at(240));
+        }
+    }
+
+    /// A fault nothing handled: a stack overflow is the program's failure
+    /// (chapter 9.6); any other crash says what it was and where before
+    /// the system ends the program with the exception's code.
+    unsafe extern "system" fn unhandled(e: *const Exception) -> i32 {
+        // SAFETY: the system passes a valid record and context.
+        let (code, (pc, fp)) = unsafe { (*(*e).record, registers((*e).context)) };
+        if code == STACK_OVERFLOW {
+            let report = REPORT.load(core::sync::atomic::Ordering::Relaxed);
+            if report != 0 {
+                // SAFETY: `REPORT` holds the `fn` `fault_init` was given.
+                let report: fn(usize, usize) -> ! = unsafe { core::mem::transmute(report) };
+                report(pc, fp);
+            }
+        }
+        crate::crashed(code, pc, fp);
+        0 // EXCEPTION_CONTINUE_SEARCH: the system ends the program.
+    }
+
+    /// Keep stack back on this thread for the handler of its overflow.
+    fn fault_thread() {
+        let mut size = GUARANTEE;
+        // SAFETY: `size` is a valid in/out pointer.
+        unsafe { SetThreadStackGuarantee(&mut size) };
+    }
+
+    /// Report stack overflows as failures, and other crashes with what
+    /// they were and a trace, from this thread on (the program's first)
+    /// and on every thread `thread_spawn` starts. Fibers' stacks end in a
+    /// page that cannot be touched: an overflow there has no stack left
+    /// to report it on, and the system ends the program.
+    ///
+    /// At the start of the program, timers are made to fire to the
+    /// millisecond, not Windows' default 15.6 ms tick, so that `sleep`,
+    /// deadlines and timeouts keep the time they ask for, as elsewhere.
+    pub fn fault_init(report: fn(usize, usize) -> !) {
+        REPORT.store(report as usize, core::sync::atomic::Ordering::Relaxed);
+        fault_thread();
+        // SAFETY: `unhandled` lives as long as the program; no
+        // preconditions otherwise. The period lasts as long as the process.
+        unsafe {
+            SetUnhandledExceptionFilter(Some(unhandled));
+            timeBeginPeriod(1);
+        }
+    }
 
     pub fn alloc(size: usize) -> *mut u8 {
         // SAFETY: `malloc` accepts any size; its result is 16-byte aligned on
@@ -998,6 +1080,7 @@ mod imp {
             let pair = arg.cast::<(fn(*mut u8), *mut u8)>();
             let (f, a) = pair.read();
             dealloc(pair.cast());
+            fault_thread();
             f(a);
         }
         0

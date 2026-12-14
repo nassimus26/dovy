@@ -142,6 +142,25 @@ internal fun joinPath(first: String, second: String): String {
     if second == "" {
         return first
     }
+    // Onto a verbatim path (`\\?\C:\...`), which the system takes as it
+    // is, Rust's `PathBuf::push` drops `.`, lets `..` take off the last
+    // part, and separates the parts with `\`.
+    if WINDOWS and first.startsWith("\\\\?\\") {
+        var parts: List<String> = if isSep(second.__byte(0)) then [] else partsOf(first)
+        for part in partsOf(second) {
+            if part == "." {
+                continue
+            }
+            if part == ".." {
+                if parts.count > 0 {
+                    parts.removeLast()
+                }
+                continue
+            }
+            parts.add(part)
+        }
+        return "${headOf(first)}${parts.join(SEP)}"
+    }
     let last = first.__byte(first.byteCount - 1)
     return if isSep(last) or (WINDOWS and prefixLength(first) == first.byteCount and first.byteCount == 2) then "$first$second" else "$first$SEP$second"
 }
@@ -205,6 +224,19 @@ internal fun extensionOf(path: String): String {
         at -= 1
     }
     return if at > 0 then name.__slice(at + 1, name.byteCount) else ""
+}
+
+// What the system says of a missing `path`, as Rust's `io::Error` shows
+// it: Windows tells a missing file from a missing directory on the way.
+internal fun notFound(path: String): String {
+    if not WINDOWS {
+        return "No such file or directory (os error 2)"
+    }
+    let parent = parentOf(absolute(path))
+    if parent == null or fs.isDirectory(parent) {
+        return "The system cannot find the file specified. (os error 2)"
+    }
+    return "The system cannot find the path specified. (os error 3)"
 }
 
 internal fun isFile(path: String): Bool = fs.exists(path) and not fs.isDirectory(path)

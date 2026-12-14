@@ -43,6 +43,9 @@ pub fn link(
         if !triple.contains("apple") && !triple.contains("windows") {
             cmd.arg("-Wl,--gc-sections");
         }
+        if triple.contains("windows") && !triple.contains("msvc") {
+            cmd.arg(format!("-Wl,--stack,{MAIN_STACK}"));
+        }
         cmd.args(libs).args(tc.system_libs());
         cmd
     } else {
@@ -54,7 +57,28 @@ pub fn link(
         add_libs(&mut cmd, libs);
     }
     let shown = format!("{cmd:?}");
-    let result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
+    let mut result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
+    if let Some(signal) = crashed(&result)
+        && !crate::targets::cross()
+        && !triple.contains("apple")
+    {
+        // The system's linker died, not refused: GNU ld 2.42 has been
+        // seen to crash on large aarch64 programs. LLVM's lld links them,
+        // when it is installed; otherwise the same linker is tried again.
+        match lld() {
+            Some(lld) => {
+                eprintln!("warning: the linker crashed (signal {signal}); linking again with {}", lld.display());
+                // `-fuse-ld=lld` looks for `ld.lld` on PATH, in GCC as in clang.
+                let dir = lld.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                let path =
+                    std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path))).unwrap_or(path);
+                cmd.arg("-fuse-ld=lld").env("PATH", path);
+            }
+            None => eprintln!("warning: the linker crashed (signal {signal}); linking again"),
+        }
+        result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;
+    }
     if !result.status.success() {
         return Err(format!(
             "linking failed\n  command: {shown}\n{}{}",
@@ -63,6 +87,36 @@ pub fn link(
         ));
     }
     Ok(())
+}
+
+/// The signal that ended the linker, when one did: the program run, or
+/// the `ld` that GCC's driver ran (`collect2: fatal error: ld terminated
+/// with signal 11`, the driver itself exiting with 1).
+fn crashed(out: &std::process::Output) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(s) = out.status.signal() {
+            return Some(s);
+        }
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let (_, rest) = err.split_once("terminated with signal ")?;
+    rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// LLVM's `ld.lld`: on PATH, or beside the clang that builds release
+/// code (`/usr/lib/llvm-18/bin` for `/usr/bin/clang-18`).
+fn lld() -> Option<std::path::PathBuf> {
+    if let Some(l) = crate::toolchain::tool("ld.lld") {
+        return Some(l);
+    }
+    // A versioned `ld.lld-18` is not what `-fuse-ld=lld` finds; clang
+    // knows the unversioned one in LLVM's own directory.
+    let clang = dovy_codegen_llvm::find_clang().ok()?;
+    let out = Command::new(clang).arg("-print-prog-name=ld.lld").output().ok()?;
+    let p = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    (p.is_absolute() && p.is_file()).then_some(p)
 }
 
 #[cfg(not(windows))]
@@ -151,6 +205,11 @@ pub fn combine(objects: &[&Path], output: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The stack of the first thread, and of the threads the runtime starts,
+/// on Windows: 8 MiB as on Linux and macOS, not Windows' 1 MiB, so that
+/// a program recurses as deep on every system.
+const MAIN_STACK: u32 = 8 * 1024 * 1024;
+
 #[cfg(not(windows))]
 fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) -> Result<Command, String> {
     let linker = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());
@@ -174,8 +233,14 @@ fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) ->
     };
     let mut out = std::ffi::OsString::from("/OUT:");
     out.push(output);
+    // The map names the program's symbols for the size report, since
+    // the program itself keeps none (chapter 23.7).
+    let mut map = std::ffi::OsString::from("/MAP:");
+    map.push(output.with_extension("map"));
     // `/DEBUG` gathers the objects' CodeView into a PDB beside the program.
     cmd.arg("/NOLOGO")
+        .arg(map)
+        .arg(format!("/STACK:{MAIN_STACK}"))
         .arg("/SUBSYSTEM:CONSOLE")
         .arg("/DEBUG")
         .arg("/INCREMENTAL:NO")
@@ -183,6 +248,18 @@ fn linker_command(object: &Path, runtime: &Path, output: &Path, triple: &str) ->
         .arg(out)
         .arg(object)
         .arg(runtime)
-        .args(["kernel32.lib", "ws2_32.lib", "advapi32.lib", "bcrypt.lib", "msvcrt.lib", "ucrt.lib", "vcruntime.lib"]);
+        .args([
+            "kernel32.lib",
+            "ws2_32.lib",
+            "advapi32.lib",
+            "bcrypt.lib",
+            "winmm.lib",
+            "msvcrt.lib",
+            "ucrt.lib",
+            "vcruntime.lib",
+            // `printf` and the rest of stdio as functions, for C headers
+            // read without the CRT's inline definitions.
+            "legacy_stdio_definitions.lib",
+        ]);
     Ok(cmd)
 }

@@ -19,32 +19,38 @@ pub fun executablePath(): String? {
 
 /// The target the program was built for, as LLVM and Rust spell targets:
 /// `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,
-/// `x86_64-pc-windows-msvc`.
+/// `x86_64-pc-windows-msvc`. `Target.os()` and `Target.arch()` say the
+/// same at compile time.
 pub fun target(): String = __fs(29, "", "")
 
-/// The processor architecture the program was built for: `x86_64` or
-/// `aarch64` (the first part of `target`).
-pub fun arch(): String {
-    let t = target()
-    let dash = t.__find("-", 0)
-    return if dash < 0 { t } else { t.__slice(0, dash) }
+/// The directory for temporary files: `TMPDIR` on Unix and `TEMP` or
+/// `TMP` on Windows when set, else the system's own (`/tmp`, or the
+/// Windows directory's `Temp`). Without a separator at its end.
+pub fun tempDir(): String {
+    let names = if WINDOWS { ["TEMP", "TMP"] } else { ["TMPDIR"] }
+    for name in names {
+        let v = env(name)
+        if v != null and v != "" {
+            return trimSeparators(v)
+        }
+    }
+    if WINDOWS {
+        let root = env("SystemRoot") ?? "C:\\Windows"
+        return "$root\\Temp"
+    }
+    return "/tmp"
 }
 
-/// The operating system the program was built for: `linux`, `macos`,
-/// `windows` or `freebsd`.
-pub fun system(): String {
-    let t = target()
-    if t.contains("-apple-darwin") {
-        return "macos"
+const WINDOWS: Bool = Target.os() == "windows"
+
+/// `path` without the separators at its end, unless it is a root.
+fun trimSeparators(path: String): String {
+    var end = path.byteCount
+    while end > 1 and (path.__byte(end - 1) == 47 or path.__byte(end - 1) == 92) {
+        if end == 3 and path.__byte(1) == 58 {
+            break
+        }
+        end -= 1
     }
-    if t.contains("-windows") {
-        return "windows"
-    }
-    if t.contains("-linux") {
-        return "linux"
-    }
-    if t.contains("-freebsd") {
-        return "freebsd"
-    }
-    return "unknown"
+    return path.__slice(0, end)
 }

@@ -177,7 +177,7 @@ true
 <tr><td>Floats</td><td>IEEE 754, with the same rounding; printing gives the shortest text that reads back to the same number</td></tr>
 <tr><td>Text</td><td>UTF-8 everywhere; <code>byteCount</code> and <code>charCount()</code> mean the same thing on every system</td></tr>
 <tr><td>Time</td><td>The time-zone database is built into the program, so the same instant shows the same local time everywhere, whatever the system's database says</td></tr>
-<tr><td>Paths</td><td><code>fs.join</code> uses the system's separator; <code>fs.readLines</code> accepts <code>\n</code> and <code>\r\n</code></td></tr>
+<tr><td>Paths</td><td><code>fs.join</code> uses the system's separator; <code>fs.readLines</code> accepts <code>\n</code> and <code>\r\n</code>; <code>os.tempDir()</code> is the place for temporary files on every system, where <code>/tmp</code> is Unix only</td></tr>
 <tr><td>Sockets</td><td>One API over epoll, kqueue and Winsock</td></tr>
 <tr><td>Threads and fibers</td><td>The same scheduler on every system; <code>DOVY_THREADS</code> works everywhere</td></tr>
 <tr><td>Dependencies</td><td>C libraries, Python wheels and the Python interpreter are resolved and locked per target</td></tr>

@@ -32,6 +32,10 @@ import lower.lowerUnit
 import mir.{hexOf, optimize, readMir, SourceFile, textOf}
 import os
 
+// The system this compiler runs on, which it builds for.
+const WINDOWS: Bool = Target.os() == "windows"
+const LINUX: Bool = Target.os() == "linux"
+
 // What `dovyc build` was asked.
 class BuildRequest(pub path: String) {
     pub var output: String = ""
@@ -134,7 +138,7 @@ fun defaultOutput(path: String): String {
     if name.endsWith(".dovy") {
         name = name.__slice(0, name.byteCount - 5)
     }
-    return if os.system() == "windows" then "$name.exe" else name
+    return if WINDOWS then "$name.exe" else name
 }
 
 // `dovyc build ARGS`: the exit status.
@@ -170,7 +174,7 @@ fun buildProgram(request: BuildRequest): Result<Unit, String> {
     for f in unit.files {
         texts.add(f.text)
         // `tensor` calls the C math library, separate from libc on Linux.
-        if (f.package == "std.tensor" or f.package.startsWith("std.tensor.")) and os.system() == "linux" and not libs.contains("-lm") {
+        if (f.package == "std.tensor" or f.package.startsWith("std.tensor.")) and LINUX and not libs.contains("-lm") {
             libs.add("-lm")
         }
         for p in ["std.crypto", "std.net.tls"] {
@@ -194,7 +198,7 @@ fun buildProgram(request: BuildRequest): Result<Unit, String> {
     }
     optimize(program)
     let triple = os.target()
-    let windows = os.system() == "windows"
+    let windows = WINDOWS
     let ir = emitIr(program, triple, dotFeatures(null, triple))?
     var options = BuildOptions(unit.name)
     options.release = request.release

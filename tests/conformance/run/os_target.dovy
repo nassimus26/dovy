@@ -1,17 +1,20 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `os.target`, `os.arch` and `os.system` name the target the program was
-// built for (chapter 17.12); the text differs between machines, so the
-// test prints what holds on every one.
+// `os.target` names the target the program was built for (chapter
+// 17.12), which `Target` knows at compile time; the text differs between
+// machines, so the test prints what holds on every one.
 import os
+
+const ARCH: String = Target.arch()
+const SYSTEM: String = Target.os()
 
 fun main() {
     let t = os.target()
-    print(t.split("-").count >= 3)
-    print(t.startsWith(os.arch() + "-"))
-    print(["x86_64", "aarch64"].contains(os.arch()))
-    print(["linux", "macos", "windows", "freebsd"].contains(os.system()))
-    let windows = (os.env("OS") ?? "") == "Windows_NT"
-    print(windows == (os.system() == "windows"))
+    let parts = t.split("-")
+    print(parts.count >= 3)
+    let arch = if ARCH == "x64" then "x86_64" else if ARCH == "arm64" then "aarch64" else ARCH
+    print(parts[0] == arch)
+    let system = if t.contains("-apple-darwin") then "macos" else if t.contains("-windows") then "windows" else if t.contains("-linux") then "linux" else "other"
+    print(system == SYSTEM)
 }

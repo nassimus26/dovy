@@ -74,6 +74,8 @@ struct Range {
 pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
     let file = object::File::parse(bytes).map_err(err)?;
     let macho = file.format() == object::BinaryFormat::MachO;
+    // Neither Mach-O nor COFF symbols have a size.
+    let sizeless = macho || file.format() == object::BinaryFormat::Coff;
     let endian = if file.is_little_endian() { gimli::RunTimeEndian::Little } else { gimli::RunTimeEndian::Big };
     // The sections' bytes, which the readers borrow.
     let mut kept: HashMap<gimli::SectionId, (Vec<u8>, Relocs)> = HashMap::new();
@@ -214,8 +216,8 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
     }
     lines.sort_by_key(|l| l.0);
 
-    // The functions, with their rows. Mach-O symbols have no size: a
-    // function ends where the next one of its section starts. Assembler
+    // The functions, with their rows. Mach-O and COFF symbols have no
+    // size: a function ends where the next one of its section starts. Assembler
     // temporaries (`ltmp0`, which recent Apple assemblers put at the start
     // of each section, and other `l`/`L` labels) are not functions and do
     // not end one.
@@ -226,7 +228,7 @@ pub(crate) fn read(program: &Program, bytes: &[u8]) -> Result<Info, Error> {
         .map(|s| (s.section_index(), s.address()))
         .collect();
     let size_of = |s: &object::Symbol<'_, '_>| -> u64 {
-        if !macho || s.size() != 0 {
+        if !sizeless || s.size() != 0 {
             return s.size();
         }
         let section = s.section_index();
