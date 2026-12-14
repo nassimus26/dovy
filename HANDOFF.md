@@ -118,12 +118,27 @@ that compares their dumps.
    Blood, Zig, Mojo, Odin, Jai, Vale, Roc, Koka, Austral, Hylo, Pony, Nim and
    others, why Mk/Blood/Zig beat C on the Levenshtein chart, and 15 ranked
    proposals with gain and cost. The accepted ones are rows of
-   `spec/roadmap.md`, section "Ideas adopted from other languages". Being
-   built now (proposals 1 to 4): `min`/`max`/`clamp`, `String.byteAt`,
-   `String.editDistance` (bit-parallel), and `bench/general/levenshtein` in
-   nine languages. Next, in rank order: effect annotations on every target
-   (`@NoAlloc`, `@NoSuspend`, `dovy check --effects`), error return traces,
-   `@MustConsume` classes, `collections.Pool` with generational handles.
+   `spec/roadmap.md`, section "Ideas adopted from other languages".
+   Done and merged: `min`/`max`/`clamp`, `String.byteAt`,
+   `String.editDistance` (bit-parallel Myers/Hyyrö), conformance program
+   `run/min_max_edit_distance`; `bench/general/levenshtein` in the nine
+   languages plus Zig, and Zig is a column of `bench/compare.py` (zig 0.17.1
+   from the `ziglang` wheel on PyPI: `pip download ziglang`, unzip, put
+   `ziglang/zig` on PATH). Result 14 Dec: C 0.25 s, Rust 0.48, Go 0.63,
+   Dovy 0.63 (2.5x C), Zig 0.94; cause and compiler fix in
+   `bench/results/HISTORY.md` and a roadmap row.
+   Next, in order: (a) Zig programs for the other 25 benchmarks, then a full
+   `compare.py` run and README/site figures; (b) Mk and Blood columns: Mk
+   needs LLVM 21 (the container has clang 18) and its signed installer
+   script was refused by auto mode here, so build it on the owner's Mac or
+   get clang 21 another way; Blood is pre-release research on LLVM 18;
+   (c) the Levenshtein compiler fix (store-to-load forwarding across loop
+   turns, bounds proofs); (d) `wrappingAdd`/`checkedAdd`/`saturatingAdd`
+   are specified but "not compiled yet"; (e) the ranked proposals 5 to 13:
+   `@NoAlloc`/`@NoSuspend` everywhere with `dovy check --effects`, error
+   return traces, `@MustConsume`, `collections.Pool` with generational
+   handles, wavefront SIMD kernels, SwissTable maps, `@Soa`, fix classes,
+   build fingerprint.
 
 ## Deploying dovy.cc
 

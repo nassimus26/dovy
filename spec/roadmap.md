@@ -269,11 +269,14 @@ From the survey of newer languages of 14 December 2026 ([docs/research/language-
 
 | | Item | From | Phase | Done |
 |---|---|---|---|---|
-| 🔄 | `min`, `max` and `clamp` on any `Ord`; `String.byteAt`; `String.editDistance` (bit-parallel up to 64 bytes); the Levenshtein benchmark in nine languages | Zig, Rust, Mk | 2 | 0% |
+| ✅ | `min`, `max` and `clamp` on any `Ord`; `String.byteAt`; `String.editDistance` (bit-parallel up to 64 bytes); the Levenshtein benchmark in the nine languages and Zig, Zig a column of `compare.py` | Zig, Rust, Mk | 2 | 100% |
+| ⬜ | Zig programs for the other 25 benchmarks; Mk and Blood columns (Mk needs LLVM 21 and its signed installer; Blood is a pre-release research compiler on LLVM 18) | survey | 2 | 4% |
+| ⬜ | `wrappingAdd`, `checkedAdd` and `saturatingAdd` (2.4) compiled: specified but "not compiled yet"; `String.editDistance` adds 64-bit words from two halves meanwhile | Zig, Rust | 2 | 0% |
 | ⬜ | `@NoAlloc`, `@NoSuspend` and `@NoFail` on any function on every target, checked by the effects pass; `dovy check --effects NAME` | Mk, Nim, Koka | 9 | 0% |
 | ⬜ | Error return traces: an `Err` records the `?` sites it passed through in dev builds; printed by `main` and `dovy test` | Zig | 9 | 0% |
 | ⬜ | `@MustConsume` classes: every instance reaches a consuming method on every path | Austral, Swift, Blood | 9 | 0% |
 | ⬜ | `collections.Pool<T>` with generational `Handle<T>` | Vale, Blood, slotmap | 9 | 0% |
+| ⬜ | Levenshtein at C's speed (2.5x C on 14 December): forward a list element stored in one loop turn to the next turn's load, hoist the buffer of a list the loop does not resize, prove `j - 1` and `j` in range from `for j in 1..m` and a count of `m + 1` | bench | 2 | 0% |
 | ⬜ | Wavefront (anti-diagonal) `Simd` kernels for dynamic programming in `std.text` and the numeric package; the two-row Wagner-Fischer loop recognised by the compiler | Mk, parasail | 2 | 0% |
 | ⬜ | SwissTable control groups for `Map`/`Set`; `Simd` search in `String` and `Bytes` (`indexOf`, `indexOfAny`, `split`) | Mk, hashbrown, Go | 2 | 0% |
 | ⬜ | `@Soa` lists of values: one array per field | Jai, Odin, Zig | 9 | 0% |

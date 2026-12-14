@@ -151,11 +151,13 @@ Err(BadPort(text=http))
 - Overflow, division by zero and a conversion that would lose the value (`Int(3.7)`, `u8(300)`) are failures. There is no silent wrapping.
 - `7 / 2` is `3` on integers; `**` is the power operator. A whole `f64` prints without `.0` (`3.0` prints `3`).
 - Durations are literals: `250ms`, `5s`, `2min`, `1h + 30min`.
+- `min(a, b)`, `max(a, b)` and `clamp(x, low, high)` work on any `Ord` and compile to a branch-free select on numbers; three values are `min(a, min(b, c))`, a list's smallest is `list.min()` (which gives `T?`). There is no `minOf` or `Math.min`.
 
 ## Strings
 
 - `"$name"` and `"${expr}"` interpolate; `"""..."""` is multi-line with its indentation removed; `r"..."` is raw.
 - Strings are UTF-8 and have no integer index. Use `byteCount`, `charCount()`, `chars()`, `split`, `trim`, `upper`, `lower`, `contains`, `startsWith`, `replace`, `toInt()` (which gives `Int?`).
+- `s.byteAt(i)` reads one UTF-8 byte as a `u8` without copying (`s.bytes()` copies the whole string). `a.editDistance(b)` is the Levenshtein distance, bit-parallel on short ASCII strings.
 
 ## Control flow and lambdas
 
