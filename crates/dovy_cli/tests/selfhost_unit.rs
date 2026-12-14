@@ -75,7 +75,7 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
                 todo.push(path);
             } else if !matches!(
                 entry.file_name().to_str(),
-                Some("signatures.txt" | "problems.txt" | "bodies.txt" | "test-bodies.txt")
+                Some("signatures.txt" | "problems.txt" | "warnings.txt" | "bodies.txt" | "test-bodies.txt")
             ) {
                 // What the first pass and the checker collect is compared
                 // apart: signatures below, bodies by `selfhost.rs`.
