@@ -516,6 +516,7 @@ fun main() {
     seen.add("a")
     seen.add("a")
     print(seen.count)
+    print("${8 in prices} ${"kiwis" in stock} ${"b" not in seen} ${"pp" in "apples"}")
 }
 ```
 
@@ -525,9 +526,10 @@ apples: 3
 pears: 0
 0
 1
+true false true true
 ```
 
-`List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](https://dovy.cc/docs/04-collections.md) lists the others.
+`x in c` asks a list, set, map (by key), string or range whether it holds `x`. `List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](https://dovy.cc/docs/04-collections.md) lists the others.
 
 ## Tuples, extensions and operators
 
@@ -2599,7 +2601,7 @@ A range is a value of type `Range<T>`. It is iterable when `T` is an integer or 
 
 ## 7.9 Membership
 
-`x in c` and `x not in c` work on any type implementing `Contains<T>`: ranges, lists, sets, map keys and strings.
+`x in c` and `x not in c` work on ranges, lists, sets, map keys, strings (`"at" in "cat"`) and any type with a `contains(x): Bool` method: `x in c` is `c.contains(x)`, and `c.containsKey(x)` on a map, with `x` evaluated first. On a range, closed or open (`x in 1..`, `x in ..<0`), it is one or two comparisons. A type without `contains`, or whose `contains` gives something other than a `Bool`, is a compile error. Status: implemented (`run/membership.dovy`).
 
 ## 7.10 Indexing and slicing
 
@@ -4312,7 +4314,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
-| `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
+| `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |

@@ -101,7 +101,7 @@ A range is a value of type `Range<T>`. It is iterable when `T` is an integer or 
 
 ## 7.9 Membership
 
-`x in c` and `x not in c` work on any type implementing `Contains<T>`: ranges, lists, sets, map keys and strings.
+`x in c` and `x not in c` work on ranges, lists, sets, map keys, strings (`"at" in "cat"`) and any type with a `contains(x): Bool` method: `x in c` is `c.contains(x)`, and `c.containsKey(x)` on a map, with `x` evaluated first. On a range, closed or open (`x in 1..`, `x in ..<0`), it is one or two comparisons. A type without `contains`, or whose `contains` gives something other than a `Bool`, is a compile error. Status: implemented (`run/membership.dovy`).
 
 ## 7.10 Indexing and slicing
 

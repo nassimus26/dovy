@@ -3333,9 +3333,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // evaluated once.
     internal fun inRange(lhs: Int, rhs: Int, negated: Bool, start: Int, end: Int): Int {
         let ends = tree.nodes(rhs)
+        if tree.kinds[rhs] == Kind.RANGE_EXPR and ends.count == 1 {
+            return self.inOpenRange(lhs, rhs, ends[0], negated, start, end)
+        }
         if tree.kinds[rhs] != Kind.RANGE_EXPR or ends.count != 2 {
-            self.notYet(tree.starts[rhs], "`in` on anything but a range `a..b` or `a..<b`")
-            return errorExpr(start, end)
+            return self.inCollection(lhs, rhs, negated, start, end)
         }
         let inclusive = tree.token(rhs, Kind.DOT2) >= 0
         let both = operands(lhs, ends[0], INFER)
@@ -3374,6 +3376,82 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         both2.a = lowId
         both2.b = highId
         var test = body.exprs.count - 1
+        if negated {
+            let n = alloc(E_UNARY, BOOL, start, end)
+            n.a = test
+            n.b = U_NOT
+            test = body.exprs.count - 1
+        }
+        let blk = alloc(E_BLOCK, BOOL, start, end)
+        blk.stmts = stmts
+        blk.a = test
+        return body.exprs.count - 1
+    }
+
+    // `x in a..`, `x in ..<b` and `x in ..b` (7.8): one comparison.
+    internal fun inOpenRange(lhs: Int, rhs: Int, bound: Int, negated: Bool, start: Int, end: Int): Int {
+        let from = tree.starts[bound] == tree.starts[rhs]
+        let both = operands(lhs, bound, INFER)
+        let value = both[0]
+        let b = both[1]
+        let t = sameType(value, b, "in", start)
+        if t.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        if t.kind != TypeKind.Int and t.kind != TypeKind.Float and t.kind != TypeKind.Char {
+            self.notYet(start, "`in` on a range of `${show(t)}`")
+            return errorExpr(start, end)
+        }
+        let cmp = alloc(E_BINARY, BOOL, start, end)
+        cmp.c = if from then B_GE else if tree.token(rhs, Kind.DOT2) >= 0 then B_LE else B_LT
+        cmp.a = value
+        cmp.b = b
+        var test = body.exprs.count - 1
+        if negated {
+            let n = alloc(E_UNARY, BOOL, start, end)
+            n.a = test
+            n.b = U_NOT
+            test = body.exprs.count - 1
+        }
+        return test
+    }
+
+    // `x in c` and `x not in c` on anything but a closed range (7.9):
+    // `c.contains(x)`, or `c.containsKey(x)` on a map, with `x` evaluated
+    // first.
+    internal fun inCollection(lhs: Int, rhs: Int, negated: Bool, start: Int, end: Int): Int {
+        let value = expr(lhs, INFER)
+        let coll = expr(rhs, INFER)
+        let vt = ty(value)
+        let ct = ty(coll)
+        if vt.kind == TypeKind.Error or ct.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let mapAdt = self.preludeAdt("Map")
+        let isMap = mapAdt >= 0 and types.adtOf(ct) == mapAdt
+        let name = if isMap then "containsKey" else "contains"
+        let has = self.hasIndexMethod(ct, name) or extensionsFor(ct, name).count > 0
+        if not has {
+            error(body.exprs[coll].start, "`in` asks a collection whether it holds a value, and ${articled(show(ct))} has no `contains`")
+            return errorExpr(start, end)
+        }
+        let tv = temp(vt)
+        let tc = temp(ct)
+        let stmts = [Stmt(S_LET, tv, value, -1), Stmt(S_LET, tc, coll, -1)]
+        let recv = localExpr(tc, body.exprs[coll].start, body.exprs[coll].end)
+        let mark = givenLocals.count
+        givenLocals.add(GivenLocal(tree.starts[lhs], tree.ends[lhs], tv))
+        extraArg = lhs
+        var test = methodOf(recv, name, tree.starts[rhs], [], start, end, INFER)
+        extraArg = -1
+        self.dropGivenLocals(mark)
+        let tt = ty(test)
+        if tt != BOOL {
+            if tt.kind != TypeKind.Error {
+                error(start, "`in` needs `$name` to give a `Bool`, and that of `${show(ct)}` gives `${show(tt)}`")
+            }
+            return errorExpr(start, end)
+        }
         if negated {
             let n = alloc(E_UNARY, BOOL, start, end)
             n.a = test

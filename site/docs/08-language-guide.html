@@ -308,13 +308,15 @@ a shape of area 3
     seen.add("a")
     seen.add("a")
     print(seen.count)
+    print("${8 in prices} ${"kiwis" in stock} ${"b" not in seen} ${"pp" in "apples"}")
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [5, 8] [24, 10, 60, 16] 55
 apples: 3
 pears: 0
 0
-1</div></div>
-<p><code>List</code>, <code>Map</code> (in insertion order) and <code>Set</code> are values: copying one is cheap, and a change makes a private copy only when it is shared. The <a href="04-collections.html">collections guide</a> lists the others.</p>
+1
+true false true true</div></div>
+<p><code>x in c</code> asks a list, set, map (by key), string or range whether it holds <code>x</code>. <code>List</code>, <code>Map</code> (in insertion order) and <code>Set</code> are values: copying one is cheap, and a change makes a private copy only when it is shared. The <a href="04-collections.html">collections guide</a> lists the others.</p>
 <h2 id="tuples-extensions-and-operators">Tuples, extensions and operators</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value V(a: f64, b: f64) : Add {
     pub fun add(other: V): V = V(a + other.a, b + other.b)

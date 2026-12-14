@@ -4944,9 +4944,11 @@ impl<'a> BodyCk<'a> {
     /// `x in a..b` and `x not in a..<b`, with each operand evaluated once.
     fn in_range(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, negated: bool, range: TextRange) -> ExprId {
         let ends: Vec<SyntaxNode> = rhs.children().collect();
+        if rhs.kind() == RANGE_EXPR && ends.len() == 1 {
+            return self.in_open_range(lhs, rhs, &ends[0], negated, range);
+        }
         if rhs.kind() != RANGE_EXPR || ends.len() != 2 {
-            self.not_yet(rhs.text_range(), "`in` on anything but a range `a..b` or `a..<b`");
-            return self.error_expr(range);
+            return self.in_collection(lhs, rhs, negated, range);
         }
         let inclusive = token(rhs, DOT2).is_some();
         let (value, start) = self.operands(lhs, &ends[0], Expect::Infer);
@@ -4975,6 +4977,85 @@ impl<'a> BodyCk<'a> {
         let hi_op = if inclusive { BinOp::Le } else { BinOp::Lt };
         let hi = self.alloc(ExprKind::Binary(hi_op, v2, e), Ty::Bool, range);
         let mut test = self.alloc(ExprKind::Logic(Logic::And, lo, hi), Ty::Bool, range);
+        if negated {
+            test = self.alloc(ExprKind::Unary(UnOp::Not, test), Ty::Bool, range);
+        }
+        self.alloc(ExprKind::Block { stmts, tail: Some(test) }, Ty::Bool, range)
+    }
+
+    /// `x in a..`, `x in ..<b` and `x in ..b` (7.8): one comparison.
+    fn in_open_range(
+        &mut self,
+        lhs: &SyntaxNode,
+        rhs: &SyntaxNode,
+        bound: &SyntaxNode,
+        negated: bool,
+        range: TextRange,
+    ) -> ExprId {
+        let from = bound.text_range().start() == rhs.text_range().start();
+        let (value, b) = self.operands(lhs, bound, Expect::Infer);
+        let ty = self.same_type(value, b, "in", range);
+        if ty == Ty::Error {
+            return self.error_expr(range);
+        }
+        if !matches!(ty, Ty::Int(_) | Ty::Float(_) | Ty::Char) {
+            let t = self.show(ty);
+            self.not_yet(range, &format!("`in` on a range of `{t}`"));
+            return self.error_expr(range);
+        }
+        let op = if from {
+            BinOp::Ge
+        } else if token(rhs, DOT2).is_some() {
+            BinOp::Le
+        } else {
+            BinOp::Lt
+        };
+        let mut test = self.alloc(ExprKind::Binary(op, value, b), Ty::Bool, range);
+        if negated {
+            test = self.alloc(ExprKind::Unary(UnOp::Not, test), Ty::Bool, range);
+        }
+        test
+    }
+
+    /// `x in c` and `x not in c` on anything but a closed range (7.9):
+    /// `c.contains(x)`, or `c.containsKey(x)` on a map, with `x`
+    /// evaluated first.
+    fn in_collection(&mut self, lhs: &SyntaxNode, rhs: &SyntaxNode, negated: bool, range: TextRange) -> ExprId {
+        let value = self.expr(lhs, Expect::Infer);
+        let coll = self.expr(rhs, Expect::Infer);
+        let (vt, ct) = (self.ty(value), self.ty(coll));
+        if vt == Ty::Error || ct == Ty::Error {
+            return self.error_expr(range);
+        }
+        let is_map = self.cx.hir.map.is_some_and(|m| self.cx.hir.adt_of(ct).is_some_and(|(a, _)| a == m));
+        let name = if is_map { "containsKey" } else { "contains" };
+        let has = self.has_index_method(ct, name) || !self.extensions_for(ct, name).is_empty();
+        if !has {
+            let shown = self.show(ct);
+            self.error_help(
+                self.range(coll),
+                format!("`in` asks a collection whether it holds a value, and {} has no `contains`", a(&shown)),
+                "`in` works on ranges, lists, sets, map keys, strings and any type with `contains(x): Bool`",
+            );
+            return self.error_expr(range);
+        }
+        let (tv, tc) = (self.temp(vt), self.temp(ct));
+        let stmts = vec![Stmt::Let { local: tv, init: Some(value) }, Stmt::Let { local: tc, init: Some(coll) }];
+        let recv = self.alloc(ExprKind::Local(tc), ct, self.range(coll));
+        let mark = self.given_locals.len();
+        self.given_locals.push((lhs.text_range(), tv));
+        self.extra_arg = Some(lhs.clone());
+        let mut test = self.method_of(recv, name, rhs.text_range(), &[], range, Expect::Infer);
+        self.extra_arg = None;
+        self.given_locals.truncate(mark);
+        let tt = self.ty(test);
+        if tt != Ty::Bool {
+            if tt != Ty::Error {
+                let (shown, got) = (self.show(ct), self.show(tt));
+                self.error(range, format!("`in` needs `{name}` to give a `Bool`, and that of `{shown}` gives `{got}`"));
+            }
+            return self.error_expr(range);
+        }
         if negated {
             test = self.alloc(ExprKind::Unary(UnOp::Not, test), Ty::Bool, range);
         }
