@@ -175,6 +175,12 @@ fun main() {
     same.bump()
     print(c.count)
     print(area(Shape.Rect(2.0, 3.0)) + area(Shape.Circle(1.0)))
+    let Counter(n) = c
+    print(match a {
+        Point(0, y) -> "on the y axis at $y"
+        Point(x, _) -> "at x = $x"
+    })
+    print(n)
 }
 ```
 
@@ -182,7 +188,11 @@ fun main() {
 true
 1
 9
+at x = 1
+1
 ```
+
+Patterns take values and classes apart by their fields: `Point(x, _)`, and `Counter(n)` reads the fields a class declares in its header.
 
 Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`.
 

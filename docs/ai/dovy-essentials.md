@@ -106,6 +106,7 @@ A function that calls `add` on a plain `List` parameter does not compile ("chang
 - `T?` may be `null`. `a?.b` reads through it, `a ?? b` gives a fallback, `let x = a ?? return` leaves early, `a ?? fail("...")` stops on a bug.
 - `??` binds tighter than every other binary operator: `a ?? 0 + 1` is `(a ?? 0) + 1`. Using `??` on a type that cannot be null is an error.
 - `let x: T` without a value must be assigned once on every path before it is read (not from a lambda, not again in a loop turn); a `var` always needs a starting value.
+- Patterns take apart values (`Point(x, _)`), enum variants and classes (by the fields in the class header: `User(name, _)`), lists (`[first, ...rest]`) and tuples.
 - `if x != null` narrows a `let`, not a `var`: copy a `var` into a `let` first, or use `??`.
 - `map[key]` gives `V?`. `list[i]` out of range is a failure, not `null`: check `i < list.count` first.
 - An error type is a value implementing the `Error` trait, with a `message`. `Error` itself is a trait and cannot be constructed.
