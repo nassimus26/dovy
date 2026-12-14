@@ -143,9 +143,18 @@ that compares their dumps.
    difference: `c_import`, the help on an unbound C declaration). An error
    given only a start is underlined over the outermost syntax node there
    (`spanEnd` in `build.dovy`); pass the end at the error when it differs.
+   C dependencies built from source are ported for Git repositories and
+   source archives (`compiler/src/driver/cbuild.dovy`: CMake, Meson,
+   `configure`, Make, the sandbox, `[[foreign]]` lock entries, the same
+   `~/.dovy/cache/c/<hash>` directories as `dovy`, so each compiler reuses
+   the other's builds). Test: `selfhost_cbuild`. Not ported: vcpkg and
+   Conan (refused with a message), builds for another target, and
+   `--offline`/`dovy update`, which `dovyc` does not have. `BUILDER` in
+   cbuild.dovy carries the toolchain version: bump it with
+   `CARGO_PKG_VERSION`, or the cache keys differ.
    Left for Phase 3 step 5, in this order: pip environments and pinned
-   interpreters; C dependencies from source; queries after checking (MIR
-   and codegen per function).
+   interpreters; vcpkg and Conan; queries after checking (MIR and codegen
+   per function).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
