@@ -759,7 +759,8 @@ extend Collector {
             let annargs = argsText(s.file, u.args)
             let cname = "__dovy_entrycall$index"
             let ctext = "fun $cname() = $entryName<$atext>(${targetText(s)}$annargs)\n"
-            let spot = funcSpots[f] ?? continue
+            // At the annotation that asked for the entry.
+            let spot = useSpots[n - 1]
             let cf = generatedFun(s.file, spot.tree, spot.node, label, ctext)
             if cf < 0 {
                 continue

@@ -177,6 +177,29 @@ extend FnLower {
         push(Stmt.Call(dest, Callee.Runtime(runtimeSymbol(f)), args))
     }
 
+    // What tells a type from another of the same name, written as the
+    // compiler in Rust writes it.
+    fun typeKeyOf(t: Type): String {
+        let ints = ["I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64"]
+        let floats = ["F32", "F64", "F16", "BF16"]
+        if t.kind == TypeKind.Unit { return "Unit" }
+        if t.kind == TypeKind.Never { return "Never" }
+        if t.kind == TypeKind.Bool { return "Bool" }
+        if t.kind == TypeKind.Char { return "Char" }
+        if t.kind == TypeKind.Str { return "Str" }
+        if t.kind == TypeKind.Int { return "Int(${ints[t.id]})" }
+        if t.kind == TypeKind.Float { return "Float(${floats[t.id]})" }
+        if t.kind == TypeKind.Adt { return "Adt(AdtId(${t.id}))" }
+        if t.kind == TypeKind.Nullable { return "Nullable(TyId(${t.id}))" }
+        if t.kind == TypeKind.App { return "App(TyId(${t.id}))" }
+        if t.kind == TypeKind.Param { return "Param(ParamId(${t.id}))" }
+        if t.kind == TypeKind.Dyn { return "Dyn(TyId(${t.id}))" }
+        if t.kind == TypeKind.Fn { return "Fn(TyId(${t.id}))" }
+        if t.kind == TypeKind.Null { return "Null" }
+        if t.kind == TypeKind.Size { return "Size(${t.id})" }
+        return "Error"
+    }
+
     // The body of the function `def`, declared `= intrinsic()`. False
     // when it is one this file does not write.
     internal fun intrinsic(def: FuncDef): Bool {
@@ -291,6 +314,17 @@ extend FnLower {
             let r = func.retLocal
             if r != null {
                 assign(localPlace(r, MTy.I8), Rvalue.Use(intOp(if same then 1 else 0, MTy.I8)))
+            }
+            term(Terminator.Return)
+            return true
+        }
+        if free and name == "__typeKey" {
+            // A text naming the type argument of this instance, the same
+            // for one type and different for two.
+            let r = func.retLocal
+            if r != null and targs.count > 0 {
+                let s = strLit("${l.show(targs[0])}#${typeKeyOf(targs[0])}")
+                store(localPlace(r, func.locals[r]), at(s))
             }
             term(Terminator.Return)
             return true
