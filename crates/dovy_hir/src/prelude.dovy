@@ -5442,6 +5442,13 @@ pub annotation Suppress(lint: String)
 /// A method that may park holding its object's lock (chapter 11.6).
 pub annotation ParksLocked on Function
 
+/// A type whose instances must each reach one of its `@Consumes` methods
+/// on every path that leaves the local holding it normally (chapter 10.14).
+pub annotation MustConsume on Type
+
+/// A method that consumes an instance of a `@MustConsume` type.
+pub annotation Consumes on Function
+
 /// A function that never parks, through any call it may make: checked
 /// over the whole call graph, the error naming the path (chapter 11.6).
 pub annotation NoSuspend on Function

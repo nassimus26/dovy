@@ -338,7 +338,11 @@ pub(crate) fn check(hir: &Hir, incr: &mut Incr, diags: &mut Vec<Diagnostic>) -> 
             diags.push(Diagnostic {
                 file: def.span.file,
                 range: def.span.range,
-                message: format!("`{}` is `@NoSuspend`, but may park: {}", def.name, pass.park_path(Node::Func(f), false)),
+                message: format!(
+                    "`{}` is `@NoSuspend`, but may park: {}",
+                    def.name,
+                    pass.park_path(Node::Func(f), false)
+                ),
                 help: Some("move the call that parks out of it, or remove `@NoSuspend`".into()),
             });
         }
@@ -429,11 +433,8 @@ fn report(hir: &Hir, pass: &Pass<'_>, name: &str) -> String {
                 if lock_of(hir, f) == Some(*adt) {
                     continue;
                 }
-                out += &format!(
-                    "  takes the lock of `{}`: {}\n",
-                    hir.adts[adt.0 as usize].name,
-                    pass.take_path(n, *adt)
-                );
+                out +=
+                    &format!("  takes the lock of `{}`: {}\n", hir.adts[adt.0 as usize].name, pass.take_path(n, *adt));
             }
         }
     }

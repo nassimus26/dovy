@@ -17,6 +17,7 @@
 mod annotations;
 mod bodies;
 mod check;
+mod consume;
 mod collect;
 pub mod comptime;
 mod derive;
@@ -2137,6 +2138,7 @@ fn build_facts_at_compile_time(cx: &collect::Cx, diags: &mut Vec<Diagnostic>) {
 /// `project_bodies` share them, so the dumps compare what `dovy check` runs.
 fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: bool) {
     annotations::must_use(&cx.hir, diags);
+    consume::check(&cx.hir, diags);
     if needs_main && cx.hir.entry.is_none() && diags.is_empty() {
         diags.push(Diagnostic {
             file: 0,
