@@ -2552,6 +2552,10 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
             Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
             Err(e) => fail(e),
         },
+        30 => match std::env::current_dir() {
+            Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
+            Err(e) => fail(e),
+        },
         // Whether a standard stream is a terminal; its size is not known
         // here.
         27 => {

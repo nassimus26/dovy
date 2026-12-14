@@ -45,12 +45,41 @@ pub fun unitLayout(unit: BuildUnit): String {
 
 // How messages name the file at `path`: relative to the working
 // directory when it is inside it, as `display` of project.rs.
+// Inside it, or relative, its parts are joined by `/` on every system;
+// otherwise it is shown whole, without the `\\?\` of verbatim paths.
 internal fun shownPath(path: String): String {
     let cwd = workingDir()
-    if cwd != "" and cwd != "." and path.startsWith(cwd + "/") {
-        return path.__slice(cwd.byteCount + 1, path.byteCount)
+    if not isAbsolute(path) {
+        return partsOf(path).join("/")
     }
-    return path
+    if isAbsolute(cwd) and prefixOf(path) == prefixOf(cwd) {
+        let inside = partsOf(cwd)
+        let parts = partsOf(path)
+        var same = parts.count >= inside.count
+        var i = 0
+        while same and i < inside.count {
+            same = parts[i] == inside[i]
+            i += 1
+        }
+        if same {
+            var rest: List<String> = []
+            while i < parts.count {
+                rest.add(parts[i])
+                i += 1
+            }
+            return rest.join("/")
+        }
+    }
+    return if path.startsWith("\\\\?\\") then path.__slice(4, path.byteCount) else path
+}
+
+// The prefix of `path` (`C:`, `\\?\C:`, `\\server\share`) as Rust's
+// `Path::strip_prefix` compares it: the drive letter in either case, and
+// a verbatim prefix unlike a plain one.
+fun prefixOf(path: String): String {
+    let p = prefixLength(path)
+    let prefix = path.__slice(0, p)
+    return if p == 2 or p == 6 then prefix.upper() else prefix
 }
 
 // Whether `f` is test code of `unit`: a `*_test.dovy` file, or one under
