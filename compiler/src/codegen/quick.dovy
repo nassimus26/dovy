@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A quick dev build (chapter 21.8): the program split into parts that
+// clang compiles at once, one per core, without optimization, and one
+// more object holding every part's trace table. The functions to
+// optimize (`@Optimize`, the dependencies with `deps = "release"`) are a
+// part of their own, compiled as a release build's while the others are.
+//
+// A whole build compiles its module twice, once to read back what the
+// debug information says about the code and once more with the trace
+// table inside; here each part is compiled once. The table goes in an
+// object of its own, which can name every function because a part's
+// functions are seen by the other objects of the program (`hidden`).
+
+import fs
+import mir.{Program}
+import os
+
+// The objects of a quick build, in the directory it made for them.
+pub class QuickObjects(pub dir: String) {
+    pub var objects: List<String> = []
+
+    // Remove the objects and their directory, unless `DOVY_KEEP_LLVM`
+    // asks to keep them.
+    pub fun remove() {
+        if os.env("DOVY_KEEP_LLVM") != null {
+            return
+        }
+        for name in fs.list(dir).ok() ?? [] {
+            let _ = fs.remove(fs.join(dir, name))
+        }
+        let _ = fs.removeDir(dir)
+    }
+}
+
+// The objects of `program` for `triple`, compiled in `count` parts (at
+// least 1) at once, and the functions `optimized` marks optimized.
+pub fun buildQuick(program: Program, triple: String, dot: DotFeatures, moduleName: String, count: Int, optimized: List<Bool>): Result<QuickObjects, String> {
+    let clang = findClang()?
+    let made = QuickObjects(scratchDir(moduleName)?)
+    let result = buildQuickIn(program, triple, dot, moduleName, if count < 1 then 1 else count, optimized, clang, made)
+    if result.isErr() {
+        made.remove()
+    }
+    return result
+}
+
+fun buildQuickIn(program: Program, triple: String, dot: DotFeatures, moduleName: String, count: Int, optimized: List<Bool>, clang: String, made: QuickObjects): Result<QuickObjects, String> {
+    let dir = made.dir
+    let clean = cleaned(moduleName, true)
+    let cpu = cpuFlag(null, triple)
+    let coff = triple.__find("windows", 0) >= 0
+    let darwin = isDarwin(triple)
+    let suffix = if coff then "obj" else "o"
+    // The parts' IR, written one after another: the backend reads the
+    // program, which one task at a time may use.
+    var commands: List<List<String>> = []
+    var objects: List<String> = []
+    var fast = false
+    var rest: List<Bool> = []
+    for o in optimized {
+        fast = fast or o
+        rest.add(not o)
+    }
+    var index = 0
+    for functions in splitFunctions(program, count, rest) {
+        let ir = emitPart(program, triple, dot, SplitPart(index, functions, false), quick = true)?
+        let ll = fs.join(dir, "part$index.ll")
+        let obj = fs.join(dir, "part$index.$suffix")
+        write(ll, "source_filename = \"$clean.$index\"\n$ir")?
+        var args = ["-target", triple, "-x", "ir", "-c", "-O0"]
+        args.addAll(cpu)
+        // COFF objects carry the time they were written unless told not
+        // to: leave it out, so that a build gives the same bytes each time.
+        if coff {
+            args.add("-mno-incremental-linker-compatible")
+        }
+        args.addAll([ll, "-o", obj])
+        commands.add(args)
+        objects.add(obj)
+        index += 1
+    }
+    // clang runs once per part, all at once.
+    var tasks: List<Task<Result<String, String>>> = []
+    for args in commands {
+        tasks.add(async { runTool(clang, args) })
+    }
+    // The functions to optimize meanwhile, as the last part, whose object
+    // holds its own trace table.
+    var failure: String? = null
+    var optimizedObject: String? = null
+    if fast {
+        let at = fs.join(dir, "optimized.$suffix")
+        match buildOptimized(program, triple, dot, moduleName, index, optimized, at) {
+            Ok(_)  -> { optimizedObject = at }
+            Err(e) -> { failure = e }
+        }
+    }
+    match awaitAll(tasks) {
+        Ok(_)  -> {}
+        Err(e) -> if failure == null { failure = e }
+    }
+    let failed = failure
+    if failed != null {
+        return Err(failed)
+    }
+    // Every part's table, then the list of them the runtime reads, in
+    // one more object.
+    let parts = objects.count
+    var tables: List<String> = []
+    var k = 0
+    while k < parts + (if fast then 1 else 0) {
+        tables.add(tableSymbol(k))
+        k += 1
+    }
+    var text = StringBuilder()
+    k = 0
+    while k < parts {
+        let obj = readObject(readBytes(objects[k])?)?
+        var info = readDebugInfo(program, obj)?
+        // Code only its own object sees (none is expected) cannot be named
+        // from the table's object: a trace stops there.
+        var local: Set<String> = []
+        for s in obj.symbols {
+            if s.local and s.text {
+                local.add(s.name)
+            }
+        }
+        if not local.isEmpty {
+            var seen: List<Code> = []
+            for c in info.codes {
+                if not local.contains(c.symbol) {
+                    seen.add(c)
+                }
+            }
+            info.codes = seen
+        }
+        text.append(traceTable(program, info, darwin, coff, tableSymbol(k), if k == 0 then tables else null))
+        k += 1
+    }
+    let tableSource = fs.join(dir, "tables.s")
+    let tableObject = fs.join(dir, "tables.$suffix")
+    write(tableSource, text.build())?
+    var assemble = ["-target", triple, "-c"]
+    if coff {
+        assemble.add("-mno-incremental-linker-compatible")
+    }
+    assemble.addAll([tableSource, "-o", tableObject])
+    runTool(clang, assemble)?
+    made.objects = objects
+    made.objects.add(tableObject)
+    let o = optimizedObject
+    if o != null {
+        made.objects.add(o)
+    }
+    return Ok(made)
+}
+
+// The object of the functions `functions` marks, optimized as a release
+// build's part `index` (the last), written to `path`.
+fun buildOptimized(program: Program, triple: String, dot: DotFeatures, moduleName: String, index: Int, functions: List<Bool>, path: String): Result<Unit, String> {
+    let ir = emitPart(program, triple, dot, SplitPart(index, functions, false), quick = true)?
+    var options = BuildOptions(moduleName)
+    options.release = true
+    options.split = true
+    options.partIndex = index
+    options.partCount = index + 1
+    let bytes = buildObject(program, ir, triple, options)?
+    return match fs.writeBytes(path, bytes) {
+        Ok(_)  -> Ok(Unit)
+        Err(e) -> Err("cannot write $path: ${e.message}")
+    }
+}

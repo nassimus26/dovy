@@ -31,6 +31,15 @@ pub fun unitLayout(unit: BuildUnit): String {
         out.append("file $scope\t${f.package}\t${flag(isTestFile(unit, f))}\t${shownOf(f)}\t${flag(f.script)}\n")
         i += 1
     }
+    if unit.features.count > 0 {
+        out.append("features ${unit.features.join(",")}\n")
+    }
+    for line in embedLines(unit) {
+        out.append("embed $line\n")
+    }
+    for name in unit.migrationNames {
+        out.append("migration $name\n")
+    }
     return out.build()
 }
 
@@ -76,10 +85,90 @@ pub fun writeUnit(std: String, path: String, out: String): Result<Unit, String> 
         }
         i += 1
     }
+    if unit.migrationNames.count > 0 {
+        let dir = joinPath(out, "migrations")
+        match fs.createDir(dir, parents = true) {
+            Err(e) -> return Err("cannot create $dir: ${e.message}")
+            else -> {}
+        }
+        var m = 0
+        while m < unit.migrationTexts.count {
+            let at = joinPath(dir, "$m.sql")
+            match fs.writeText(at, unit.migrationTexts[m]) {
+                Err(e) -> return Err("cannot write $at: ${e.message}")
+                else -> {}
+            }
+            m += 1
+        }
+    }
     let layout = joinPath(out, "layout.txt")
     match fs.writeText(layout, unitLayout(unit)) {
         Err(e) -> return Err("cannot write $layout: ${e.message}")
         else -> {}
     }
     return Ok(Unit)
+}
+
+// What each file's `embed("path")` and `embedBytes("path")` read
+// (chapter 13.4), sorted by file and path, as `embeds` of project.rs:
+// `file<TAB>path<TAB>` then `+` and the bytes in hex, or `-` and why the
+// file could not be read. A file must be inside the project, or beside
+// the single file built.
+internal fun embedLines(unit: BuildUnit): List<String> {
+    var out: List<String> = []
+    let inside = if unit.root != "" then absolute(unit.root) else ""
+    var i = 0
+    while i < unit.files.count {
+        let f = unit.files[i]
+        if f.generated {
+            i += 1
+            continue
+        }
+        let base = parentOf(f.path) ?? "."
+        for path in embedPaths(f.text).sorted() {
+            let full = absolute(joinPath(base, path))
+            var read = ""
+            if not fs.exists(full) {
+                read = "-${notFound(full)}"
+            } else {
+                let limit = if inside != "" then inside else absolute(base)
+                if full != limit and not full.startsWith(limit + SEP) {
+                    read = "-it is outside the project"
+                } else {
+                    read = match fs.readBytes(full) {
+                        Ok(b) -> "+${b.hex()}"
+                        Err(e) -> "-${e.message}"
+                    }
+                }
+            }
+            out.add("$i\t$path\t$read")
+        }
+        i += 1
+    }
+    return out
+}
+
+// The paths a source text embeds: the string literals given to `embed(`
+// and `embedBytes(`, as written between the quotes (`embed_paths`).
+internal fun embedPaths(text: String): List<String> {
+    var out: List<String> = []
+    for word in ["embed(\"", "embedBytes(\""] {
+        var at = text.__find(word, 0)
+        while at >= 0 {
+            let after = at + word.byteCount
+            let before = if at > 0 then text.__byte(at - 1) else 0x20
+            let name = (before >= 0x30 and before <= 0x39) or (before >= 0x41 and before <= 0x5A) or (before >= 0x61 and before <= 0x7A) or before == 0x5F or before == 0x2E or before >= 0x80
+            if not name {
+                let end = text.__find("\"", after)
+                if end >= 0 {
+                    let path = text.__slice(after, end)
+                    if not path.contains("\\") and not path.contains("\$") and not out.contains(path) {
+                        out.add(path)
+                    }
+                }
+            }
+            at = text.__find(word, after)
+        }
+    }
+    return out
 }

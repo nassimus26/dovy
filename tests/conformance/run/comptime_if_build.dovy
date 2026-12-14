@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The condition of a `comptime if` runs at compile time, so it may read
+// the build (12.7): the features enabled and the target. The branch not
+// taken is not compiled at all.
+
+fun platform(): String {
+    comptime if Target.os() == "windows" {
+        return "windows"
+    } else if Target.os() == "linux" or Target.os() == "macos" {
+        return "unix"
+    } else {
+        return "other"
+    }
+}
+
+fun main() {
+    let p = platform()
+    print(p == "windows" or p == "unix" or p == "other")
+    comptime if Feature.enabled("search") {
+        print("search is on")
+    } else {
+        print("no features in a single file")
+    }
+}

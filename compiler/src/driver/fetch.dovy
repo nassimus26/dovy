@@ -6,9 +6,10 @@
 // fetched without history into the bare repository that caches `url`
 // (`~/.dovy/cache/git/<hash of the URL>`, the layout of the Rust
 // compiler's client), its files are checked against the lock file's
-// checksum, and kept in the cache under that checksum. This compiler
-// talks to the repository through the `git` program; resolving
-// requirements the lock file does not pin yet is left to `dovy fetch`.
+// checksum, and kept in the cache under that checksum. Tags and branches
+// are listed without fetching (`ls-remote`) for the resolver. This
+// compiler talks to the repository through the `git` program, where the
+// Rust one has a Git client built in.
 
 import fs
 import os
@@ -128,53 +129,171 @@ internal fun cacheRepo(url: String, cache: String): Result<String, String> {
     return Ok(dir)
 }
 
-// The source of the package `l` pins, from `url` (its directory `dir` in
-// the repository), fetched into the cache when it is not there: the
-// directory that holds it.
-internal fun fetchPinned(url: String, l: Locked, cache: String): Result<String, String> {
-    let commit = l.commit ?? return Err("dovy.lock pins `${l.name}` without a commit; run `dovy update ${l.name}`")
-    let tag = l.tag
-    let refname = if tag != null then "refs/tags/$tag" else commit
-    let repo = cacheRepo(url, cache)?
-    let gitDir = "--git-dir=$repo"
-    let what = "fetching ${tag ?? commit} of $url"
-    let have = os.run("git", [gitDir, "cat-file", "-e", "$commit^{commit}"]).ok()
-    if have == null or not have.success {
-        let spec = if tag != null then "+$refname:$refname" else commit
-        git([gitDir, "fetch", "-q", "--depth", "1", url, spec], "cannot fetch $refname from $url")?
-        if tag != null {
-            let got = (git([gitDir, "rev-parse", "$refname^{commit}"], "cannot read $refname")?).trim()
-            if got != commit {
-                return Err("the tag $tag of $url moved: it pointed to commit $commit when the lock file was written, and now points to $got; if that is expected, run `dovy update`")
-            }
+// A reference a repository advertises, with the commit it ends at
+// (`RemoteRef`): `refs/tags/v1.4.2`, `refs/heads/main`.
+internal value RemoteRef(name: String, commit: String)
+
+// Every tag and branch of the repository at `url`, without fetching any
+// object, annotated tags peeled to their commit, by name (`list_refs`).
+internal fun listRefs(url: String, cache: String): Result<List<RemoteRef>, String> {
+    cacheRepo(url, cache)?
+    let text = git(["ls-remote", "--tags", "--heads", url], "cannot list the tags of $url")?
+    var direct: Map<String, String> = [:]
+    var peeled: Map<String, String> = [:]
+    for line in text.split("\n") {
+        let parts = line.split("\t")
+        if parts.count != 2 {
+            continue
+        }
+        let name = parts[1].trim()
+        if name.endsWith("^{}") {
+            peeled[name.dropLast(3)] = parts[0]
+        } else {
+            direct[name] = parts[0]
         }
     }
-    // The commit's files under `dir`, through an archive.
-    let stamp = "${os.env("PPID") ?? ""}${hexDigest("$url $commit".bytes()).__slice(0, 12)}"
+    var out: List<RemoteRef> = []
+    for (name, commit) in direct {
+        out.add(RemoteRef(name, peeled[name] ?? commit))
+    }
+    return Ok(out.sortedWith { a, b -> compareBytes(a.name, b.name) })
+}
+
+fun isFullHash(s: String): Bool {
+    if s.byteCount != 40 {
+        return false
+    }
+    let b = s.bytes()
+    var i = 0
+    while i < b.count {
+        let c = Int(b[i])
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// Fetch the commit `refname` names (a tag or branch ref, or a commit
+// hash), without history, into the cache; the commit's hash (`fetch`).
+internal fun gitFetch(url: String, refname: String, cache: String): Result<String, String> {
+    let gitDir = "--git-dir=${cacheRepo(url, cache)?}"
+    let hash = isFullHash(refname)
+    if hash {
+        let have = os.run("git", [gitDir, "cat-file", "-e", "$refname^{commit}"]).ok()
+        if have != null and have.success {
+            return Ok(refname)
+        }
+    }
+    let spec = if hash then refname else "+$refname:$refname"
+    git([gitDir, "fetch", "-q", "--depth", "1", url, spec], "cannot fetch $refname from $url")?
+    if hash {
+        return Ok(refname)
+    }
+    let got = git([gitDir, "rev-parse", "--verify", "-q", "$refname^{commit}"], "$url has no $refname")?
+    return Ok(got.trim())
+}
+
+// The commit `refname` was at when last fetched from `url` into the
+// cache, without the network (`cached_ref`).
+internal fun cachedRef(url: String, refname: String, cache: String): String? {
+    let dir = joinPath(joinPath(cache, "git"), hexDigest(url.bytes()).__slice(0, 24))
+    if not isFile(joinPath(dir, "HEAD")) {
+        return null
+    }
+    let out = os.run("git", ["--git-dir=$dir", "rev-parse", "--verify", "-q", "$refname^{commit}"]).ok() ?? return null
+    return if out.success then out.stdout.trim() else null
+}
+
+// The full hash of the commit an abbreviated hash names, fetching the
+// repository's branches and tags with their history (`resolve_prefix`).
+internal fun resolvePrefix(url: String, prefix: String, cache: String): Result<String, String> {
+    let gitDir = "--git-dir=${cacheRepo(url, cache)?}"
+    git([gitDir, "fetch", "-q", url, "+refs/tags/*:refs/tags/*", "+refs/heads/*:refs/remotes/origin/*"], "cannot fetch from $url")?
+    let out = os.run("git", [gitDir, "rev-parse", "--verify", "-q", "$prefix^{commit}"]).ok()
+    if out == null or not out.success {
+        return Err("$url has no commit $prefix, or more than one starts with it")
+    }
+    return Ok(out.stdout.trim())
+}
+
+// A temporary directory in the cache, unique to this build and `what`.
+fun scratchDir(cache: String, what: String): Result<String, String> {
+    let stamp = "${os.env("PPID") ?? ""}${hexDigest(what.bytes()).__slice(0, 12)}"
     let tmp = joinPath(joinPath(cache, "src"), "fetch-$stamp")
     removeTree(tmp)
     match fs.createDir(tmp, parents = true) {
         Err(e) -> return Err("cannot write the cache: ${e.message}")
         else -> {}
     }
-    let tar = "$tmp.tar"
-    let treeish = if l.dir == "" then commit else "$commit:${l.dir}"
-    match git([gitDir, "archive", "--format=tar", "-o", tar, treeish], what) {
-        Err(e) -> {
-            removeTree(tmp)
-            return Err(if l.dir != "" then "commit $commit of $url has no directory ${l.dir}" else e)
+    return Ok(tmp)
+}
+
+// Unpack the files under `dir` of `commit` into `tmp`; false when the
+// commit has no directory `dir`.
+fun unpackInto(url: String, commit: String, dir: String, cache: String, tmp: String): Result<Bool, String> {
+    let gitDir = "--git-dir=${cacheRepo(url, cache)?}"
+    let treeish = if dir == "" then commit else "$commit:$dir"
+    let found = os.run("git", [gitDir, "cat-file", "-e", treeish]).ok()
+    if found == null or not found.success {
+        if dir == "" {
+            return Err("commit $commit is not fetched")
         }
-        else -> {}
+        return Ok(false)
     }
+    let tar = "$tmp.tar"
+    git([gitDir, "archive", "--format=tar", "-o", tar, treeish], "cannot read commit $commit of $url")?
     let untar = os.run("tar", ["-xf", tar, "-C", tmp]).ok()
     let _ = fs.remove(tar)
     if untar == null or not untar.success {
-        removeTree(tmp)
-        return Err("cannot unpack ${tag ?? commit} of $url: ${if untar != null then untar.stderr.trim() else "`tar` could not be run"}")
+        return Err("cannot unpack commit $commit of $url: ${if untar != null then untar.stderr.trim() else "`tar` could not be run"}")
     }
-    let files = filesUnder(tmp)?
+    return Ok(true)
+}
+
+// The files under `dir` (`""` for all) of `commit`, which must have been
+// fetched from `url`, in path order; null when it has no directory `dir`
+// (`files_if_any`).
+internal fun filesIfAny(url: String, commit: String, dir: String, cache: String): Result<List<PkgFile>?, String> {
+    let tmp = scratchDir(cache, "$url $commit $dir")?
+    let got = unpackInto(url, commit, dir, cache, tmp)
+    let files = match got {
+        Ok(true) -> filesUnder(tmp)
+        Ok(false) -> {
+            removeTree(tmp)
+            return Ok(null)
+        }
+        Err(e) -> Err(e)
+    }
+    removeTree(tmp)
+    return Ok(files?)
+}
+
+// The source of `commit` of `url` (its directory `dir`) kept in the
+// cache under its checksum, which must be `expect` when given: the
+// checksum and the directory (the second half of `materialize`).
+internal fun extractCommit(url: String, commit: String, dir: String, cache: String, expect: String?): Result<(String, String), String> {
+    let tmp = scratchDir(cache, "$url $commit")?
+    match unpackInto(url, commit, dir, cache, tmp) {
+        Ok(true) -> {}
+        Ok(false) -> {
+            removeTree(tmp)
+            return Err("commit $commit of $url has no directory $dir")
+        }
+        Err(e) -> {
+            removeTree(tmp)
+            return Err(e)
+        }
+    }
+    let files = match filesUnder(tmp) {
+        Ok(f) -> f
+        Err(e) -> {
+            removeTree(tmp)
+            return Err(e)
+        }
+    }
     let sum = packageChecksum(files)
-    let expect = l.checksum
     if expect != null and expect != sum {
         removeTree(tmp)
         return Err("the source of $url at commit $commit does not match the lock file's checksum ($expect, found $sum)")
@@ -182,15 +301,16 @@ internal fun fetchPinned(url: String, l: Locked, cache: String): Result<String, 
     let dest = srcDir(cache, sum)
     if isFile(joinPath(dest, "dovy.toml")) {
         removeTree(tmp)
-        return Ok(dest)
+        return Ok((sum, dest))
     }
+    let _ = fs.createDir(joinPath(cache, "src"), parents = true)
     match fs.rename(tmp, dest) {
-        Ok(_) -> return Ok(dest)
+        Ok(_) -> return Ok((sum, dest))
         Err(e) -> {
             removeTree(tmp)
             // Another build extracted it first.
             if isFile(joinPath(dest, "dovy.toml")) {
-                return Ok(dest)
+                return Ok((sum, dest))
             }
             return Err("cannot write the cache: ${e.message}")
         }

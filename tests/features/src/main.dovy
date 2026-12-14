@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+const JSON: Bool = Feature.enabled("json")
+const PRETTY: Bool = Feature.enabled("pretty")
+const SEARCH: Bool = Feature.enabled("search")
+const OS: String = Target.os()
+
+fun mode(): String {
+    comptime if Feature.enabled("search") {
+        return "search"
+    } else {
+        return if JSON and PRETTY then "pretty json" else "plain"
+    }
+}
+
+fun main() {
+    print("$JSON $PRETTY $SEARCH ${OS.byteCount > 0}")
+    print(mode())
+}

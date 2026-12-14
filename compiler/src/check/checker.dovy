@@ -5014,7 +5014,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return errorExpr(start, end)
         }
         if name == "embed" or name == "embedBytes" {
-            return notPorted("the built-in `$name`")
+            return self.embedCall(name, exprs, start, end)
         }
         error(nameAt, "cannot find `$name`")
         for e in exprs {
@@ -6586,4 +6586,56 @@ fun describeExpr(k: Kind): String = match k {
     Kind.SUPER_EXPR -> "`super`"
     Kind.GENERIC_EXPR -> "type arguments"
     _ -> "this expression"
+}
+
+extend BodyCk {
+    // `embed("path")`: the file's text; `embedBytes("path")`: its bytes
+    // (chapter 13.4). The command that builds the program read the file
+    // before the check.
+    internal fun embedCall(name: String, exprs: List<Int>, start: Int, end: Int): Int {
+        if exprs.count != 1 {
+            self.error(start, "`$name` takes the path of a file")
+            return self.errorExpr(start, end)
+        }
+        let arg = self.expr(exprs[0], want(STR))
+        let x = self.body.exprs[arg]
+        if x.kind != E_LIT or x.lit.kind != L_STR {
+            self.error(x.start, "`$name` needs the path written as a string literal")
+            return self.errorExpr(start, end)
+        }
+        let path = x.lit.text
+        let got = self.ck.cx.embedded(self.file, path)
+        if got == null {
+            self.error(x.start, "the file `$path` was not read")
+            return self.errorExpr(start, end)
+        }
+        if got.startsWith("-") {
+            self.error(x.start, "cannot embed `$path`: ${got.drop(1)}")
+            return self.errorExpr(start, end)
+        }
+        let hex = got.drop(1)
+        if name == "embed" {
+            let bytes = Bytes.fromHex(hex) ?? Bytes.of([])
+            let text = bytes.decodeUtf8()
+            if text == null {
+                self.error(x.start, "`$path` is not UTF-8 text")
+                return self.errorExpr(start, end)
+            }
+            let lit = self.alloc(E_LIT, STR, start, end)
+            lit.lit = strLit(text)
+            return self.body.exprs.count - 1
+        }
+        let make = self.preludeFunc("__embeddedBytes")
+        if make < 0 {
+            return self.errorExpr(start, end)
+        }
+        let lit = self.alloc(E_LIT, STR, start, end)
+        lit.lit = strLit(hex)
+        let litId = self.body.exprs.count - 1
+        let call = self.alloc(E_CALL, self.program.funcs[make].ret, start, end)
+        call.a = make
+        call.items = [litId]
+        call.places = [0]
+        return self.body.exprs.count - 1
+    }
 }
