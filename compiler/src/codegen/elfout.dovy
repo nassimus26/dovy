@@ -13,25 +13,48 @@ internal const RODATA_SYMBOL: String = ".rodata"
 // how long it is, and whether the program's other objects see it.
 internal value DefinedFunction(pub symbol: String, pub offset: Int, pub size: Int, pub global: Bool, pub hidden: Bool)
 
-internal fun writeElf(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>): Bytes {
-    // Section indices.
+internal fun writeElf(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeReloc>, functions: List<DefinedFunction>, extra: List<ExtraSection> = []): Bytes {
+    // Section indices: the code, its relocations, the read-only data, the
+    // stack note, then each extra section and its relocations, then the
+    // symbols and names.
     let TEXT = 1
     let RELA = 2
     let RO = 3
     let STACK = 4
-    let SYMTAB = 5
-    let STRTAB = 6
-    let SHSTRTAB = 7
+    var extraIndex: List<Int> = []
+    var extraRela: List<Int> = []
+    var next = 5
+    for e in extra {
+        extraIndex.add(next)
+        next += 1
+        if e.relocs.isEmpty {
+            extraRela.add(0)
+        } else {
+            extraRela.add(next)
+            next += 1
+        }
+    }
+    let SYMTAB = next
+    let STRTAB = next + 1
+    let SHSTRTAB = next + 2
     var strtab = StringTable()
-    // The symbols: the null one, the two section symbols, the local
+    // The symbols: the null one, the sections' symbols, the local
     // functions, then the global functions and what the object uses.
     var symtab = ByteBuffer()
     addSymbol(&symtab, 0, 0, 0, 0, 0, 0)
     // STT_SECTION, local.
     addSymbol(&symtab, 0, 3, 0, TEXT, 0, 0)
     addSymbol(&symtab, 0, 3, 0, RO, 0, 0)
-    var bySymbol: Map<String, Int> = [:]
+    var sectionSymbol: Map<String, Int> = [".text": 1, ".rodata": 2]
     var count = 3
+    var k = 0
+    for e in extra {
+        addSymbol(&symtab, 0, 3, 0, extraIndex[k], 0, 0)
+        sectionSymbol[e.name] = count
+        count += 1
+        k += 1
+    }
+    var bySymbol: Map<String, Int> = [:]
     for f in functions {
         if not f.global {
             // STT_FUNC, STB_LOCAL.
@@ -70,9 +93,29 @@ internal fun writeElf(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeR
     let nRela = shstrtab.add(".rela.text")
     let nRo = shstrtab.add(".rodata")
     let nStack = shstrtab.add(".note.GNU-stack")
+    var contents: List<(ByteBuffer, Int)> = [(text, 16), (rela, 8), (rodata, 16), (ByteBuffer(), 1)]
+    for e in extra {
+        contents.add((e.bytes, e.align))
+        if not e.relocs.isEmpty {
+            var er = ByteBuffer()
+            for r in e.relocs {
+                er.addI64(r.offset)
+                er.addI64((sectionSymbol[r.target] ?? 0) * 4294967296 + r.kind)
+                er.addI64(r.addend)
+            }
+            contents.add((er, 8))
+        }
+    }
     let nSymtab = shstrtab.add(".symtab")
     let nStrtab = shstrtab.add(".strtab")
     let nShstrtab = shstrtab.add(".shstrtab")
+    var extraNames: List<(Int, Int)> = []
+    for e in extra {
+        extraNames.add((shstrtab.add(e.name), if e.relocs.isEmpty then 0 else shstrtab.add(".rela${e.name}")))
+    }
+    contents.add((symtab, 8))
+    contents.add((strtab.bytes, 1))
+    contents.add((shstrtab.bytes, 1))
 
     var out = ByteBuffer()
     // The header, its section header table written at the end.
@@ -90,12 +133,12 @@ internal fun writeElf(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeR
     out.addU16(0)
     out.addU16(0)
     out.addU16(64)
-    out.addU16(8)
+    out.addU16(SHSTRTAB + 1)
     out.addU16(SHSTRTAB)
     // The sections' contents, each aligned.
     var offsets: List<Int> = [0]
     var sizes: List<Int> = [0]
-    for (bytes, align) in [(text, 16), (rela, 8), (rodata, 16), (ByteBuffer(), 1), (symtab, 8), (strtab.bytes, 1), (shstrtab.bytes, 1)] {
+    for (bytes, align) in contents {
         while out.count % align != 0 {
             out.add(u8(0))
         }
@@ -117,6 +160,17 @@ internal fun writeElf(text: ByteBuffer, rodata: ByteBuffer, relocs: List<NativeR
     // SHT_PROGBITS, SHF_ALLOC.
     sectionHeader(&out, nRo, 1, 2, offsets[RO], sizes[RO], 0, 0, 16, 0)
     sectionHeader(&out, nStack, 1, 0, offsets[STACK], 0, 0, 0, 1, 0)
+    k = 0
+    for e in extra {
+        let at = extraIndex[k]
+        let (name, relaName) = extraNames[k]
+        sectionHeader(&out, name, e.kind, e.flags, offsets[at], sizes[at], 0, 0, e.align, 0)
+        let ra = extraRela[k]
+        if ra != 0 {
+            sectionHeader(&out, relaName, 4, 64, offsets[ra], sizes[ra], SYMTAB, at, 8, 24)
+        }
+        k += 1
+    }
     // SHT_SYMTAB: its strings, and the first global symbol.
     sectionHeader(&out, nSymtab, 2, 0, offsets[SYMTAB], sizes[SYMTAB], STRTAB, firstGlobal, 8, 24)
     // SHT_STRTAB.

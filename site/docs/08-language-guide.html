@@ -121,6 +121,22 @@
 Ada visited 2 times, ratio true, 9000000000, 100
 3 bytes, upper ADA</div></div>
 <ul>
+<li>A <code>let</code> may get its value later, once on each path, when that is clearer than a nested expression. The compiler checks that it is assigned before every read and never twice.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let score = 72
+    let grade: String
+    if score &gt;= 90 {
+        grade = "A"
+    } else if score &gt;= 60 {
+        grade = "B"
+    } else {
+        grade = "C"
+    }
+    print(grade)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+B</div></div>
+<ul>
 <li>Integers are <code>Int</code> (64 bits), <code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>; floats are <code>f64</code>, <code>f32</code>, <code>f16</code> and <code>bf16</code>.</li>
 <li>Floats have the usual functions as methods, with no import: <code>x.sqrt()</code>, <code>x.exp()</code>, <code>x.log()</code>, <code>x.sin()</code>, <code>y.atan2(x)</code>, <code>x.floor()</code>, <code>x.round()</code>, <code>x ** y</code> and the others of the C math library; <code>math</code> gives <code>PI</code>, <code>TAU</code> and <code>E</code>.</li>
 </ul>
@@ -222,10 +238,19 @@ fun main() {
     same.bump()
     print(c.count)
     print(area(Shape.Rect(2.0, 3.0)) + area(Shape.Circle(1.0)))
+    let Counter(n) = c
+    print(match a {
+        Point(0, y) -&gt; "on the y axis at $y"
+        Point(x, _) -&gt; "at x = $x"
+    })
+    print(n)
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 true
 1
-9</div></div>
+9
+at x = 1
+1</div></div>
+<p>Patterns take values and classes apart by their fields: <code>Point(x, _)</code>, and <code>Counter(n)</code> reads the fields a class declares in its header.</p>
 <p>Fields are private unless marked <code>pub</code>; <code>internal</code> makes a member visible to its whole package. Classes can be <code>open</code> and extended, override members and call <code>super</code>.</p>
 <h2 id="nullable-types-and-errors">Nullable types and errors</h2>
 <p><code>T?</code> may be <code>null</code>. <code>?.</code> reads through it and <code>??</code> gives a fallback. Errors are values of <code>Result&lt;T, E&gt;</code>, and <code>?</code> returns the error to the caller.</p>
@@ -293,7 +318,7 @@ a shape of area 4
 a shape of area 3
 9</div></div>
 <h2 id="closures-and-collections">Closures and collections</h2>
-<p>Lambdas are written in braces, and a lambda that is the last argument goes after the call. <code>it</code> names a single parameter.</p>
+<p>Lambdas are written in braces, and a lambda that is the last argument goes after the call. <code>it</code> names a single parameter, a parameter can take a tuple apart (<code>{ (name, n) -&gt; ... }</code>), a function's name alone is a function value (<code>prices.map(double)</code>, <code>names.forEach(print)</code>, <code>counts.map(f64)</code>), and a <code>fun</code> declared inside a body is a local function that sees the bindings around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
     let prices = [12, 5, 30, 8]
     let cheap = prices.filter { it &lt; 10 }
@@ -308,13 +333,25 @@ a shape of area 3
     seen.add("a")
     seen.add("a")
     print(seen.count)
-}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+    print("${8 in prices} ${"kiwis" in stock} ${"b" not in seen} ${"pp" in "apples"}")
+    print(prices.map(double))
+    print([("tea", 2), ("cake", 3)].map { (item, n) -&gt; "$n $item" })
+    let rate = 3
+    fun scaled(p: Int): Int = p * rate
+    print(prices.map(scaled))
+}
+
+fun double(x: Int): Int = x * 2</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [5, 8] [24, 10, 60, 16] 55
 apples: 3
 pears: 0
 0
-1</div></div>
-<p><code>List</code>, <code>Map</code> (in insertion order) and <code>Set</code> are values: copying one is cheap, and a change makes a private copy only when it is shared. The <a href="04-collections.html">collections guide</a> lists the others.</p>
+1
+true false true true
+[24, 10, 60, 16]
+[2 tea, 3 cake]
+[36, 15, 90, 24]</div></div>
+<p><code>x in c</code> asks a list, set, map (by key), string or range whether it holds <code>x</code>. <code>List</code>, <code>Map</code> (in insertion order) and <code>Set</code> are values: copying one is cheap, and a change makes a private copy only when it is shared. The <a href="04-collections.html">collections guide</a> lists the others.</p>
 <h2 id="tuples-extensions-and-operators">Tuples, extensions and operators</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value V(a: f64, b: f64) : Add {
     pub fun add(other: V): V = V(a + other.a, b + other.b)
@@ -390,6 +427,8 @@ Customer: id name
       <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
       <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>

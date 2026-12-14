@@ -379,6 +379,19 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     // ------------------------------------------------------------ functions
 
     // The function for `f` with these type arguments, lowered later if new.
+    // The prelude's `pow` on the float type `ty`, which `a ** b` calls
+    // when `a` is a type parameter that is a float in this
+    // specialization (chapter 7.3); -1 if there is none.
+    internal fun floatPow(ty: Type): Int {
+        for i in 0..<hir.funcs.count {
+            let f = hir.funcs[i]
+            if f.kind == FuncKind.Extension and f.params.count == 1 and f.recv == ty and f.name.endsWith(".pow") {
+                return i
+            }
+        }
+        return -1
+    }
+
     internal fun funcId(f: Int, targs: List<Type>): Int {
         let key = fkey(f, targs)
         let known = funcs[key]

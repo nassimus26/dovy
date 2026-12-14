@@ -454,4 +454,74 @@ fn the_dovy_compiler_builds_programs_that_run() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(built >= 10, "only {built} programs built");
+    debugs_native_code(&exe, &runtime, dir.path());
+}
+
+/// The debug information of the compiler's own dev code generator (chapter
+/// 20.1): `gdb` stops on a source line, names the functions and shows
+/// arguments, locals, values and enums as written; the DWARF verifies.
+fn debugs_native_code(exe: &Path, runtime: &Path, dir: &Path) {
+    const PROGRAM: &str = r#"value Point(x: Int, y: Int)
+
+enum Shape {
+    Circle(r: Float)
+    Rect(w: Float, h: Float)
+}
+
+fun area(s: Shape): Float = match s {
+    Shape.Circle(r) -> 3.0 * r * r
+    Shape.Rect(w, h) -> w * h
+}
+
+fun add(a: Int, b: Int): Int {
+    let total = a + b
+    let p = Point(a, total)
+    return p.x + p.y
+}
+
+fun main() {
+    let n = add(3, 4)
+    print("$n ${area(Shape.Rect(2.0, 3.0))}")
+}
+"#;
+    let source = dir.join("debugged.dovy");
+    std::fs::write(&source, PROGRAM).unwrap();
+    let output = dir.join("debugged");
+    let b = Command::new(exe)
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&output)
+        .arg("--std")
+        .arg(root().join("std"))
+        .arg("--prelude")
+        .arg(root().join("crates/dovy_hir/src"))
+        .arg("--runtime")
+        .arg(runtime)
+        .output()
+        .expect("runs dovyc");
+    assert!(b.status.success(), "dovyc build failed:\n{}", String::from_utf8_lossy(&b.stderr));
+    if Command::new("gdb").arg("--version").output().is_err() {
+        eprintln!("native debug information: SKIPPED, gdb is missing");
+        return;
+    }
+    let script = dir.join("debugged.gdb");
+    std::fs::write(
+        &script,
+        "set pagination off\nbreak debugged.dovy:15\nbreak area\nrun\nbt 2\nprint total\nnext\nprint p\ncontinue\nprint s\n",
+    )
+    .unwrap();
+    let out = Command::new("gdb").arg("-q").arg("-batch").arg("-x").arg(&script).arg(&output).output().expect("runs gdb");
+    let shown = String::from_utf8_lossy(&out.stdout);
+    for expected in [
+        "add (a=3, b=4) at",
+        "debugged.dovy:15",
+        "in main () at",
+        "$1 = 7",
+        "$2 = {x = 3, y = 7}",
+        "area (s=...) at",
+        "{variant = Rect, Rect = {w = 2, h = 3}}",
+    ] {
+        assert!(shown.contains(expected), "gdb does not show `{expected}`:\n{shown}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
 }

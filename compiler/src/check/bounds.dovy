@@ -252,7 +252,7 @@ extend BodyCk {
         return match name {
             "Add" -> numeric or t == STR
             "Sub" | "Mul" | "Div" | "Rem" | "Neg" -> numeric
-            "Pow" -> int
+            "Pow" -> numeric
             "BitAnd" | "BitOr" | "BitXor" -> int or t.kind == TypeKind.Bool
             "Shl" | "Shr" | "BitNot" -> int
             else -> false

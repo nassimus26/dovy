@@ -30,13 +30,13 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_operators.dovy, errors/dyn.dovy |
 | 2.16 Type tests and casts | run/cast_failure.dovy, run/type_tests.dovy, errors/type_tests.dovy |
 | 2.17 Type inference | none |
-| 3.1 Local bindings | run/lazy_let.dovy, run/tuples.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
+| 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
 | 3.2 Constants and top-level bindings | none |
 | 3.3 Functions | none |
 | 3.4 Parameters and arguments | run/params.dovy, run/value_semantics.dovy, errors/inout.dovy, errors/params.dovy |
 | 3.5 Overloading | none |
-| 3.6 Lambdas | none |
-| 3.7 Closures | none |
+| 3.6 Lambdas | run/function_values.dovy |
+| 3.7 Closures | run/local_functions.dovy, errors/local_functions.dovy |
 | 3.8 Extension functions | run/extensions.dovy, errors/extensions.dovy |
 | 3.9 Program entry | run/main_args.dovy, run/main_status.dovy, errors/main.dovy |
 | 4.1 Fields | none |
@@ -65,21 +65,21 @@ with no program is a gap of the suite (chapter 25.10).
 | 6.4 Migration mapping | none |
 | 7.1 Everything useful is an expression | none |
 | 7.2 Precedence | none |
-| 7.3 Arithmetic | run/float_math.dovy |
+| 7.3 Arithmetic | run/compound_fields.dovy, run/float_math.dovy, run/generic_pow.dovy |
 | 7.4 Comparison, equality and identity | none |
 | 7.5 Logic | none |
 | 7.6 Bitwise | none |
 | 7.7 Null and error operators *(Locked)* | run/optional_index.dovy, errors/optional_index.dovy |
 | 7.8 Ranges | none |
-| 7.9 Membership | none |
+| 7.9 Membership | run/membership.dovy, errors/membership.dovy |
 | 7.10 Indexing and slicing | run/element_updates.dovy, run/optional_index.dovy |
 | 7.11 Calls and member access | none |
 | 7.12 Type tests and casts | none |
-| 7.13 Assignment | run/element_updates.dovy, run/tuples.dovy, errors/map_compound.dovy, errors/tuples.dovy |
+| 7.13 Assignment | run/compound_fields.dovy, run/element_updates.dovy, run/tuples.dovy, errors/map_compound.dovy, errors/tuples.dovy |
 | 7.14 String interpolation | run/format_specs.dovy, errors/format_specs.dovy |
 | 7.15 Evaluation order | none |
 | 8.1 `if` | none |
-| 8.2 `match` | run/const_patterns.dovy, run/type_tests.dovy, errors/const_patterns.dovy |
+| 8.2 `match` | run/class_patterns.dovy, run/const_patterns.dovy, run/type_tests.dovy, errors/class_patterns.dovy, errors/const_patterns.dovy |
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |
@@ -140,7 +140,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 14.1 Goals | none |
 | 14.2 Operator overloading | run/matmul_operator.dovy |
 | 14.3 Indexing and slicing | none |
-| 14.4 Numeric types | run/bigint_number_theory.dovy, run/float_math.dovy, run/sqrt.dovy |
+| 14.4 Numeric types | run/bigint_number_theory.dovy, run/float_math.dovy, run/generic_pow.dovy, run/sqrt.dovy |
 | 14.5 Fast loops | run/int_sum_blocks.dovy, run/list_in_place.dovy |
 | 14.6 Using NumPy and PyTorch | none |
 | 14.7 Native tensors | run/ml_files.dovy, run/ml_loader.dovy, run/ml_mixed.dovy, run/tensor.dovy, run/tensor_npy.dovy |
@@ -316,4 +316,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.8 Tooling | none |
 | 30.9 What it builds on | none |
 
-112 of 309 sections named; 86 programs name no section.
+115 of 309 sections named; 87 programs name no section.

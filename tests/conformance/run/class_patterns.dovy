@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Taking a class apart in `match` and `let` by its header fields (8.2).
+
+open class Shape(pub name: String) {
+    pub var hits = 0
+}
+
+class Circle(pub radius: f64) : Shape("circle")
+
+class Pair<A, B>(pub first: A, pub second: B)
+
+class Node(pub value: Int, pub next: Node?)
+
+fun describe(s: Shape): String = match s {
+    Shape("circle") -> "a circle"
+    Shape(n) -> "a $n"
+}
+
+fun sum(n: Node?): Int = match n {
+    null -> 0
+    Node(v, rest) -> v + sum(rest)
+}
+
+fun main() {
+    let c = Circle(2.0)
+    c.hits += 1
+    print(describe(c))
+    print(describe(Shape("square")))
+    let Circle(r) = c
+    print(r)
+    let Pair(a, b) = Pair("x", [1, 2])
+    print("$a $b")
+    print(sum(Node(1, Node(2, Node(3, null)))))
+    var words: List<String> = []
+    for p in [Pair("one", 1), Pair("two", 2)] {
+        let Pair(w, k) = p
+        words.add("$w=$k")
+    }
+    print(words)
+    match Pair(1, "a") {
+        Pair(first = 1, second = s) -> print("named $s")
+        _ -> print("no")
+    }
+}

@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `x in c` and `x not in c` (7.9): ranges, open ranges, lists, sets,
+// map keys, strings and any type with `contains`.
+
+value Point(x: Int, y: Int)
+
+class Evens() {
+    pub fun contains(n: Int): Bool = n % 2 == 0
+}
+
+fun next(log: List<String>, what: String, v: Int): Int {
+    print("evaluating $what")
+    return v
+}
+
+fun main() {
+    let xs = [1, 2, 3]
+    print(2 in xs)
+    print(5 not in xs)
+    print("at" in "cat")
+    print("dog" in "cat")
+    let tags: Set<String> = ["new", "sale"]
+    print("sale" in tags)
+    let stock = ["apples": 3]
+    print("apples" in stock)
+    print("kiwis" not in stock)
+    print(Point(1, 2) in [Point(1, 2)])
+    print(4 in Evens())
+    print(-1 in ..<0)
+    print(0 in ..<0)
+    print(3 in ..3)
+    print(2.5 in 1.0..)
+    print('q' in 'a'..'z')
+    print(next([], "the value", 2) in [next([], "the list", 2)])
+}
