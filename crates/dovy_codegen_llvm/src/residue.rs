@@ -126,6 +126,19 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A path as it is compared with another: on Windows without the `\\?\`
+/// of verbatim paths, with `/` for `\\`, in lower case, as the system
+/// takes them.
+pub(crate) fn path_key(path: &str) -> String {
+    if !cfg!(windows) {
+        return path.to_string();
+    }
+    let p = path
+        .strip_prefix(r"\\?\UNC\")
+        .map_or_else(|| path.strip_prefix(r"\\?\").unwrap_or(path).to_string(), |p| format!(r"\\{p}"));
+    p.replace('\\', "/").to_lowercase()
+}
+
 /// `!N` as a number.
 fn node_id(s: &str) -> Option<u32> {
     s.strip_prefix('!')?.parse().ok()
