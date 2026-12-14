@@ -124,8 +124,8 @@ that compares their dumps.
      release build. It did not reproduce in 600 local runs.
    - The cancellation check in `cancelled()` takes the scheduler's lock on
      every call. It could read a per-worker "next due" without the lock.
-5. **Packaging and releases**: see the next sections. Left: v0.1.1 with
-   `.deb` and `.rpm` packages, and the apt and dnf repositories.
+5. **Packaging and releases**: see "Releases and packages". Left: publish
+   v0.1.1 on the Mac, check that every channel serves it, submit winget.
 6. **Language survey** (branch `claude/project-thread-8lc4ay`). The report is
    [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
    Blood, Zig, Mojo, Odin, Jai, Vale, Roc, Koka, Austral, Hylo, Pony, Nim and
@@ -157,30 +157,88 @@ that compares their dumps.
 
 ## Releases and packages
 
-- GitHub Releases on this repository. Asset names carry no version
-  (`dovy-<target>.tar.gz|.zip`, `dovy.vsix`, `dovy-intellij.zip`,
-  `SHA256SUMS`, and from 0.1.1 the `.deb` and `.rpm`), so the links can use
-  `releases/latest/download/<name>`. A release must not be a prerelease.
-  `release.yml` builds them when a release is published. Cloud sessions
-  cannot create releases (the API refuses), so they are created on the Mac
-  with `gh release create`. The IntelliJ zip is built there too, with
-  `editors/release-intellij.sh TAG`.
-- The version is set in the workspace `Cargo.toml`,
-  `crates/dovy_runtime/Cargo.toml` (which has its own lock),
-  `editors/vscode/package*.json` and `editors/intellij/gradle.properties`.
-- Homebrew tap: `nassimus26/homebrew-dovy`
-  (`brew install nassimus26/dovy/dovy`). An hourly job renders the formula from
-  `SHA256SUMS`.
-- `nassimus26/dovy-packages` holds signed apt and dnf repositories on
-  GitHub Pages, a Scoop bucket and winget manifests, all published hourly.
-  Linux packages need glibc 2.35 or later.
-- Package signing key: "Nassim MOUALEK (Dovy package signing)", fingerprint
-  `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`. The private key is only on the
-  Mac (`~/.dovy-signing/`) and in the `GPG_PRIVATE_KEY` secret of
-  dovy-packages. Never copy it anywhere else.
-- Install script: `site/install.sh`, served at `dovy.cc/install.sh`.
-- homebrew-core (a plain `brew install dovy`) can be requested once the
-  repository is old and popular enough. Revisit from January 2027.
+State on 2026-12-14 16:40 UTC: **v0.1.0** is the latest release (binaries,
+vsix, IntelliJ zip, no `.deb`/`.rpm`). **v0.1.1** is prepared but not
+published: main has version 0.1.1, the notes are in
+`/mnt/project-files/release-v0.1.1/notes.md` (project files), the IntelliJ zip
+was built on the Mac, and `gh release create` there is waiting for the owner
+to allow it. Until v0.1.1 exists, the apt and dnf repositories serve nothing
+(their Publish job skips: no release carries Linux packages); Homebrew, Scoop
+and the install scripts serve 0.1.0.
+
+### Every way to install, and where it lives
+
+| Way | Command | Source of truth |
+|---|---|---|
+| Homebrew (macOS, Linux) | `brew install nassimus26/dovy/dovy` | repo `nassimus26/homebrew-dovy`: `Formula/dovy.rb`, written by `scripts/render-formula.sh TAG SHA256SUMS` |
+| Install script (macOS, Linux) | `curl -fsSL https://dovy.cc/install.sh \| sh` | `site/install.sh` (to `~/.dovy/bin`, checks `SHA256SUMS`; `--version`, `--dir`, `--modify-path`) |
+| Install script (Windows) | `irm https://dovy.cc/install.ps1 \| iex` | `site/install.ps1` (to `%USERPROFILE%\.dovy\bin`, user `Path`; `DOVY_VERSION`, `DOVY_INSTALL_DIR`, `DOVY_NO_MODIFY_PATH`) |
+| apt (Debian 12+, Ubuntu 22.04+) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` | `site/apt.sh` (checks the key fingerprint); repository built by `nassimus26/dovy-packages` |
+| dnf (Fedora 36+, RHEL 10+) | `/etc/yum.repos.d/dovy.repo` from `https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` | `nassimus26/dovy-packages` |
+| Scoop (Windows) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` | `bucket/dovy.json` in dovy-packages |
+| winget (Windows) | `winget install NassimMoualek.Dovy` | manifests in dovy-packages `winget/`; **not yet submitted** to microsoft/winget-pkgs (needs a PR from the owner's account, then the optional `WINGET_TOKEN` secret automates updates with komac) |
+| By hand | archives on the release page | `.github/workflows/release.yml` |
+
+All docs that list these: README Quick start, `docs/01-getting-started.md`
+section 1, `docs/24-tools-and-plugins.md` "Install the dovy command",
+`tutorials/01-hello-dovy.md`, the home page Get started tabs
+(`site/index.html`, tab script in `site/common.js`), and
+`docs/ai/dovy-essentials.md` (which feeds llms.txt and the skill). Change them
+together and re-bless the site pages.
+
+### How a release flows
+
+1. Bump the version in the workspace `Cargo.toml`,
+   `crates/dovy_runtime/Cargo.toml` (it has its own `Cargo.lock`),
+   `editors/vscode/package.json` and `package-lock.json`,
+   `editors/intellij/gradle.properties`; `cargo update -w`; merge to main.
+2. On the Mac (cloud sessions cannot create releases: the API refuses):
+   `gh release create vX.Y.Z --repo nassimus26/dovy --target <main sha> --title "Dovy X.Y.Z" --notes-file NOTES --latest`.
+   Never mark it as a pre-release: `releases/latest` skips those, and so does
+   every channel.
+3. `release.yml` (on publish) builds `dovy-<target>.tar.gz|.zip` for six
+   targets, `dovy_X.Y.Z_{amd64,arm64}.deb` and `dovy-X.Y.Z-1.{x86_64,aarch64}.rpm`
+   (`tools/packaging/build-deb.sh`, `build-rpm.sh`; the .deb is installed and
+   run on the runner), `dovy.vsix`, then `SHA256SUMS`, then the `channels` job.
+4. IntelliJ: on the Mac, from a worktree of the tag,
+   `editors/release-intellij.sh vX.Y.Z`; if it lands after the checksums job,
+   regenerate `SHA256SUMS` over all assets and re-upload it.
+5. Channels: `channels` dispatches `dovy-release` to homebrew-dovy and
+   dovy-packages if the `PACKAGES_TOKEN` secret exists (a fine-grained token
+   with Actions: write on both; **not set yet**). Without it, both repos poll
+   hourly (`bump.yml` at :23, `publish.yml` at :41).
+   - homebrew-dovy `bump.yml`: renders the formula, installs it, runs
+     `brew test` and `brew audit --strict` on Linux, pushes, then `test.yml`
+     installs it on macOS arm64, macOS x64 and Linux.
+   - dovy-packages `publish.yml`: `scripts/fetch-packages.sh` (3 newest
+     releases with Linux packages, checked against `SHA256SUMS`),
+     `scripts/build-repos.sh` (apt `InRelease`/`Release.gpg` and signed rpms
+     plus `repomd.xml.asc`), `scripts/render-manifests.py` (Scoop and winget),
+     deploys GitHub Pages, then installs from the live repos on Ubuntu
+     22.04/24.04 (x64 and Arm, one via `apt.sh`), Debian 12 and Fedora.
+   - Re-run either by hand from its Actions tab with a tag (and `force`).
+
+### Package signing key
+
+"Nassim MOUALEK (Dovy package signing) <nmoualek@dovy.cc>", RSA 4096,
+never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
+(also hard-coded in `site/apt.sh` and the download page).
+
+- Private key: only on the owner's Mac, keyring `~/.dovy-signing/gnupg/` and
+  `~/.dovy-signing/dovy-packages-secret.asc` (mode 600), and in the
+  `GPG_PRIVATE_KEY` Actions secret of `nassimus26/dovy-packages`. Never copy
+  it anywhere else: no repo, no project file, no cloud container.
+- Public key and revocation certificate: `~/dovy-keys/` on the Mac; the
+  public key is also served at `https://nassimus26.github.io/dovy-packages/dovy.gpg`
+  and `dovy.asc`.
+- Replacing the key means every apt and dnf user must fetch the new public
+  key, and `site/apt.sh` and the docs must get the new fingerprint.
+
+### homebrew-core
+
+`dovy` is free in homebrew-core, but Homebrew's audit rejects repositories
+under 30 days old (eligible from 2027-01-05) and, for a self-submitted
+project, under 90 forks, 90 watchers or 225 stars. Revisit then.
 
 ## Working tips that cost time to learn
 
