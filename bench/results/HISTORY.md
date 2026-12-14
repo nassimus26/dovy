@@ -210,3 +210,7 @@ Also since the last entry, in the compiler (no published figure changes: every p
 The same review measured the matrix product written as `while` loops, with an index helper and behind a value type at 2.5 to 5.4 times the plain loop, and a loop beside one `async` at 2.2 times. All four are fixed in the compiler (27.4: counted `while` loops, indices through helpers and value fields, preemption checks once every 1,024 turns), and each form is now a gate of its own in `bench/forms`, against the C reference of `matmul`, so that it cannot come back unseen. `dovy bench-gate --filter matmul`, size 800, on the shared cloud machine: plain 1.00x, `while` 0.98x, helper 0.95x, `Matrix` value 0.96x, with a fiber started 1.04x; suite mean 0.98x against a target of 1.10x.
 
 Also: a `for` in a function generic over `Iterable`, made for a list, is the list's own loop (summing a million `Int` 200 times: 306 ms to 94 ms, the time of the function written for `List<Int>`).
+
+## 2026-12-14, build times of the Dovy-written compiler
+
+`2026-12-14-build-times-linux-x64.md`: the compiler written in Dovy (`dovyc`, built by itself) builds itself in 7.4 s against 9 s for the Rust compiler from cold (3.3 s with the Rust compiler's build cache), and the 31 benchmark programs in 3.45 s against 4.16 s in dev builds and 10.6 s against 10.7 s in release builds.
