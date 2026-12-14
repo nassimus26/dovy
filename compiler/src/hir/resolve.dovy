@@ -204,6 +204,7 @@ extend Collector {
                 problem(file, tree, node, "a tuple has at most $MAX_TUPLE elements, and this one has ${types.count}")
                 return ERROR
             }
+            lintTuple(file, tree.starts[node], tree.ends[node], types.count)
             let tuple = preludeAdt("Tuple${types.count}")
             return if tuple >= 0 and not failed then program.types.app(tuple, types) else ERROR
         }

@@ -66,9 +66,42 @@ internal class Packages {
     internal var scopes: List<ProjectScope> = []
     // The packages of C bindings, and how each is shown.
     internal var foreignPkgs: List<Int> = []
+    // The imports something uses, by their place in `imports`.
+    internal var used: List<Int> = []
+    // The files that import a Python module.
+    internal var pythonFiles: List<Int> = []
+    // The packages whose use of `dyn` was warned about.
+    internal var dynWarned: List<Int> = []
     internal var foreignShown: List<String> = []
 
     internal fun pkgOf(file: Int): Int = filePkg[file]
+
+    // Whether `file` works with Python, whose values are `dyn` by design:
+    // it imports a Python module or the `python` package.
+    internal fun usesPython(file: Int): Bool {
+        if pythonFiles.contains(file) {
+            return true
+        }
+        for i in imports {
+            if i.file == file and i.pkg >= 0 and i.pkg < names.count and (names[i.pkg] == "std.python" or names[i.pkg].endsWith(".std.python")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether the project of `pkg` is marked as migrated (chapter 2.15).
+    internal fun migrated(pkg: Int): Bool {
+        var f = 0
+        while f < filePkg.count {
+            if filePkg[f] == pkg {
+                let s = if f < fileScope.count then fileScope[f] else -1
+                return s >= 0 and s < scopes.count and scopes[s].migrated
+            }
+            f += 1
+        }
+        return false
+    }
 
     internal fun find(name: String): Int {
         var i = 0
@@ -202,26 +235,35 @@ internal class Packages {
                 suffix = s
             }
         }
-        for i in imports {
+        var k = 0
+        while k < imports.count {
+            let i = imports[k]
+            k += 1
             if i.file != file or i.kind != IMPORT_NAME {
                 continue
             }
             if i.bind == name {
                 let r = exported(i.pkg, i.name)
                 if r != null {
+                    markUsed(k - 1)
                     return r
                 }
             } else if suffix != "" and i.bind == base {
                 let r = exported(i.pkg, "${i.name}$suffix")
                 if r != null {
+                    markUsed(k - 1)
                     return r
                 }
             }
         }
-        for i in imports {
+        k = 0
+        while k < imports.count {
+            let i = imports[k]
+            k += 1
             if i.file == file and i.kind == IMPORT_STAR {
                 let r = exported(i.pkg, name)
                 if r != null {
+                    markUsed(k - 1)
                     return r
                 }
             }
@@ -231,12 +273,23 @@ internal class Packages {
 
     // The package `file` imports under `name`, or -1.
     internal fun alias(file: Int, name: String): Int {
-        for i in imports {
+        var k = 0
+        while k < imports.count {
+            let i = imports[k]
             if i.file == file and i.kind == IMPORT_PACKAGE and i.bind == name {
+                markUsed(k)
                 return i.pkg
             }
+            k += 1
         }
         return -1
+    }
+
+    // Records that the import at `k` of `imports` is used.
+    internal fun markUsed(k: Int) {
+        if not used.contains(k) {
+            used.add(k)
+        }
     }
 }
 
@@ -447,6 +500,7 @@ extend Collector {
     // `import py "module" as name`: `name` is the module, as `dyn`,
     // imported when first used (chapter 15.3).
     fun pythonImport(file: Int, tree: Tree, decl: Int, target: String, lit: Int) {
+        pkgs.pythonFiles.add(file)
         let aliasAt = tree.child(decl, Kind.IMPORT_ALIAS)
         let aliasName = if aliasAt >= 0 then tree.child(aliasAt, Kind.NAME) else -1
         var bind = target

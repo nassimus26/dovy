@@ -240,6 +240,9 @@ enum Command {
     /// Print the problems the first pass records in a file.
     #[command(hide = true)]
     Problems { file: PathBuf },
+    /// Print the warnings a check of a file gives.
+    #[command(hide = true)]
+    Warnings { file: PathBuf },
     /// Print the MIR of a program.
     #[command(hide = true)]
     Mir { path: Option<PathBuf> },
@@ -532,6 +535,14 @@ fn command(cli: Cli) -> ExitCode {
             .map_err(Failure::from)
         }
         Command::Unit { path, out } => write_unit(&path, &out).map(|()| ExitCode::SUCCESS).map_err(Failure::from),
+        Command::Warnings { file } => {
+            let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
+            text.map(|text| {
+                print!("{}", dovy_hir::warnings(&[dovy_syntax::parse(&text)]));
+                ExitCode::SUCCESS
+            })
+            .map_err(Failure::from)
+        }
         Command::Problems { file } => {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {
@@ -876,6 +887,7 @@ fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
     )?;
     write("problems.txt", &dovy_hir::project_problems(&parses, &packages, &unit.file_scope, &unit.scopes, library))?;
     write("bodies.txt", &dovy_hir::project_bodies(&parses, &packages, &unit.file_scope, &unit.scopes, library, None))?;
+    write("warnings.txt", &dovy_hir::project_warnings(&parses, &packages, &unit.file_scope, &unit.scopes, library))?;
     // As `dovy test` checks it, without its generated runner.
     let test_files: Vec<bool> = unit.files.iter().map(|f| test::is_test_file(&unit, f)).collect();
     let view = dovy_hir::testing::TestView { test_files, runner: None };

@@ -526,9 +526,7 @@ pub class Checker(pub cx: Collected) {
         var out: List<Int> = []
         let list = extensions[name] ?? return out
         for e in list {
-            let same = cx.isPrelude(file) == cx.isPrelude(e.file)
-            let visible = if same then e.isPublic or e.file == file else e.exported
-            if visible {
+            if cx.extensionVisible(e.file, e.isPublic, e.exported, name, file) {
                 out.add(e.func)
             }
         }
@@ -1598,6 +1596,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 if checked >= 0 {
                     e = checked
                 }
+            }
+            // A task started in a loop's body and left there belongs to
+            // the turn (11.3): the tasks run one after another.
+            if body.exprs[e].kind == E_ASYNC and loops.count > 0 {
+                ck.cx.warn(file, body.exprs[e].start, body.exprs[e].end, "this task belongs to one turn of the loop, which waits for it before the next turn starts, so the tasks run one after another")
             }
             if isResult(ty(e)) {
                 error(body.exprs[e].start, "this `Result` is not used, so a failure would go unnoticed")
