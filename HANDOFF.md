@@ -66,28 +66,69 @@ that compares their dumps.
 
 1. **Self-hosting and code generation** (`compiler/src/codegen`, `compiler/src/build.dovy`).
    Done: `dovyc build` compiles itself to a fixed point (gen1 = gen2 = gen3,
-   about 9 s). It has a native x86-64 dev code generator with DWARF and
-   `.eh_frame`, and LLVM for release builds. Its own build passes 356/356 dev
-   conformance programs. Test: `selfhost_llvm`. Left: build speed (lowering takes 4.3 s
-   of the 9, objects 2.5 s on one thread); native Arm64 and Windows; LLVM
-   through its C API (it uses the `clang` program today); `dovyc build` still
-   lacks type-check diagnostics, Python, profiles, `--explain`, and Windows
-   outside a VS prompt.
+   in dev and release; 7.4 s for a dev build of the compiler by a
+   release-built dovyc, against 9 s for the Rust compiler cold, 3.3 s warm).
+   Dev builds on x86-64 Linux use the native generator only
+   (`native.dovy`, `x64.dovy`, `elfout.dovy`, `debugout.dovy`: DWARF +
+   `.eh_frame`, data, entry points, and trace tables as bytes) and run no
+   clang. Release builds write LLVM IR and run `clang`. The self-built compiler passes 365/365 dev
+   conformance programs. Build times are published in
+   `bench/results/2026-12-14-build-times-linux-x64.md`. Tests: `selfhost_llvm`
+   (the fixed point and gdb are checked at the end of
+   `the_dovy_compiler_builds_programs_that_run`). Manual checks: build with
+   `dovyc build PATH -o OUT` with `DOVY_STD`, `DOVY_PRELUDE` and
+   `DOVY_RUNTIME_DIR` set (that is a `.dovy-build` dir from `dovy build` of a
+   plain program and of a crypto one). `DOVY_TIMINGS=1` prints the steps.
+   Left: a build cache to beat the Rust compiler's warm builds (checking the
+   bodies takes 2.1 s of the 7.4, lowering 1.3 s, native code 1.1 s, all on
+   one thread); the whole suite in release builds, and the benchmark gates
+   on dovyc builds; native Arm64 and Windows; LLVM through its C API.
+   `dovyc build` still lacks type-check diagnostics: it stops with the names
+   of unported functions instead. It also lacks Python, profiles,
+   `--explain`, and Windows outside a VS prompt.
 2. **Type checking** (`compiler/src/check`, plus the language additions).
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
    problems. The language additions done on 2026-12-14 include labelled loops,
    constant patterns, `a?[i]`, float math and `**`, format specs `${x:spec}`,
-   `x in c`, local functions, deferred `let`, and class patterns. Left: smaller
-   gaps such as `show()` naming the dynamic class, `Mul<f64>.mul(v, 2.0)` call
-   forms, and wrapping `mut fun`s. When the Rust MIR lowering changes, mirror it in
+   `x in c`, local functions, deferred `let`, class patterns, `...rest` in
+   guards and `|` alternatives, gamma/erf and `π`/`τ`, inherited fields read by
+   name in a subclass's `init`, `seq { }` types inferred from its `yield`s and
+   `?`s (no final `Ok(())`), operators called by name (`v.mul<f64>(2.0)`,
+   `Mul<f64>.mul(v, 2.0)`), `T? == T`, and `x ??= v` (also `map[k] ??= v`).
+   Working branch: `claude/project-thread-4dhba9`. How gaps were found: compile
+   each `kotlin dovy` block of `spec/02`-`11` with `dovy check` and look for
+   "not compiled yet". Left, in that order: type aliases (in progress), ranges
+   as values (`Range<T>`, spec 7.8), setters and `lazy` fields (4), static
+   functions and fields in traits, delegation with `by` (5), nested types,
+   `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
+   Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy
+   `compiler/src/check/`), `dovy bodies|evaluated F` equal to `dovyc bodies|evaluated
+   crates/dovy_hir/src F`, a `tests/conformance/run/` program agreeing in `run`,
+   `run --release` and `interpret`, an `errors/` program, the spec status, the
+   guide and `docs/ai/dovy-essentials.md`. When the Rust MIR lowering changes, mirror it in
    `compiler/src/lower` and check with `compiler/tools/lower_compare.py`.
 3. **MIR, then driver and tools** (`compiler/src/mir`, `compiler/src/lower`,
    `compiler/src/driver`, `compiler/src/query`). MIR is complete: lowering is
    identical across the whole repository. `dovyc fmt` is done (test
-   `selfhost_fmt`). Left for Phase 3 step 5: `dovyc test` (port
-   `crates/dovy_cli/src/test.rs` and `coverage.rs`), `dovy lsp`
-   (`crates/dovy_cli/src/lsp`, 4.1k lines), pip environments and pinned
-   interpreters, C dependencies from source, and queries after checking
+   `selfhost_fmt`). `dovyc test` is done (`compiler/src/test.dovy`, test
+   `selfhost_test`): the generated runner, filters, tags, `--fail-fast`,
+   `--jobs`, `--race`, `--schedule`, `--coverage`, JUnit and TeamCity
+   reports, the same as `dovy test` on a project made for it and on
+   Dovy-DB's projects. It runs as `dovyc test` in a project with
+   `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
+   `--prelude`, `--runtime`). Its gaps: no workspaces (`--group`, `-p`),
+   and TeamCity results are printed when the run ends, because `os.run`
+   gives a program's output only once it has finished (std has no
+   streaming process API yet). Hidden helpers for comparing: `dovy unit
+   --build` (a unit without tests and dev-dependencies), `dovy mir-text
+   --tests` and `dovyc unit-test-mir-lower` (the test view),
+   `dovy mir-text --cover` and `dovyc mir-covered` (line coverage).
+   Left for Phase 3 step 5, in this order: the compiler's warnings and
+   errors printed by `dovyc build` and `dovyc test` (the checker reports
+   them, see `dovyc unit-warnings`; the rendering of
+   `crates/dovy_cli/src/diag.rs` is not ported); `dovy lsp`
+   (`crates/dovy_cli/src/lsp`, 4.1k lines); pip environments and pinned
+   interpreters; C dependencies from source; and queries after checking
    (MIR and codegen per function). Also noticed: path dependencies are
    locked with absolute paths, so a committed `dovy.lock` differs from one
    machine to another.
@@ -111,8 +152,8 @@ that compares their dumps.
      release build. It did not reproduce in 600 local runs.
    - The cancellation check in `cancelled()` takes the scheduler's lock on
      every call. It could read a per-worker "next due" without the lock.
-5. **Packaging and releases**: see the next sections. Left: v0.1.1 with
-   `.deb` and `.rpm` packages, and the apt and dnf repositories.
+5. **Packaging and releases**: see "Releases and packages". Left: publish
+   v0.1.1 on the Mac, check that every channel serves it, submit winget.
 6. **Language survey** (branch `claude/project-thread-8lc4ay`). The report is
    [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
    Blood, Zig, Mojo, Odin, Jai, Vale, Roc, Koka, Austral, Hylo, Pony, Nim and
@@ -159,30 +200,88 @@ that compares their dumps.
 
 ## Releases and packages
 
-- GitHub Releases on this repository. Asset names carry no version
-  (`dovy-<target>.tar.gz|.zip`, `dovy.vsix`, `dovy-intellij.zip`,
-  `SHA256SUMS`, and from 0.1.1 the `.deb` and `.rpm`), so the links can use
-  `releases/latest/download/<name>`. A release must not be a prerelease.
-  `release.yml` builds them when a release is published. Cloud sessions
-  cannot create releases (the API refuses), so they are created on the Mac
-  with `gh release create`. The IntelliJ zip is built there too, with
-  `editors/release-intellij.sh TAG`.
-- The version is set in the workspace `Cargo.toml`,
-  `crates/dovy_runtime/Cargo.toml` (which has its own lock),
-  `editors/vscode/package*.json` and `editors/intellij/gradle.properties`.
-- Homebrew tap: `nassimus26/homebrew-dovy`
-  (`brew install nassimus26/dovy/dovy`). An hourly job renders the formula from
-  `SHA256SUMS`.
-- `nassimus26/dovy-packages` holds signed apt and dnf repositories on
-  GitHub Pages, a Scoop bucket and winget manifests, all published hourly.
-  Linux packages need glibc 2.35 or later.
-- Package signing key: "Nassim MOUALEK (Dovy package signing)", fingerprint
-  `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`. The private key is only on the
-  Mac (`~/.dovy-signing/`) and in the `GPG_PRIVATE_KEY` secret of
-  dovy-packages. Never copy it anywhere else.
-- Install script: `site/install.sh`, served at `dovy.cc/install.sh`.
-- homebrew-core (a plain `brew install dovy`) can be requested once the
-  repository is old and popular enough. Revisit from January 2027.
+State on 2026-12-14 16:40 UTC: **v0.1.0** is the latest release (binaries,
+vsix, IntelliJ zip, no `.deb`/`.rpm`). **v0.1.1** is prepared but not
+published: main has version 0.1.1, the notes are in
+`/mnt/project-files/release-v0.1.1/notes.md` (project files), the IntelliJ zip
+was built on the Mac, and `gh release create` there is waiting for the owner
+to allow it. Until v0.1.1 exists, the apt and dnf repositories serve nothing
+(their Publish job skips: no release carries Linux packages); Homebrew, Scoop
+and the install scripts serve 0.1.0.
+
+### Every way to install, and where it lives
+
+| Way | Command | Source of truth |
+|---|---|---|
+| Homebrew (macOS, Linux) | `brew install nassimus26/dovy/dovy` | repo `nassimus26/homebrew-dovy`: `Formula/dovy.rb`, written by `scripts/render-formula.sh TAG SHA256SUMS` |
+| Install script (macOS, Linux) | `curl -fsSL https://dovy.cc/install.sh \| sh` | `site/install.sh` (to `~/.dovy/bin`, checks `SHA256SUMS`; `--version`, `--dir`, `--modify-path`) |
+| Install script (Windows) | `irm https://dovy.cc/install.ps1 \| iex` | `site/install.ps1` (to `%USERPROFILE%\.dovy\bin`, user `Path`; `DOVY_VERSION`, `DOVY_INSTALL_DIR`, `DOVY_NO_MODIFY_PATH`) |
+| apt (Debian 12+, Ubuntu 22.04+) | `curl -fsSL https://dovy.cc/apt.sh \| sudo sh` then `sudo apt install dovy` | `site/apt.sh` (checks the key fingerprint); repository built by `nassimus26/dovy-packages` |
+| dnf (Fedora 36+, RHEL 10+) | `/etc/yum.repos.d/dovy.repo` from `https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` | `nassimus26/dovy-packages` |
+| Scoop (Windows) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` | `bucket/dovy.json` in dovy-packages |
+| winget (Windows) | `winget install NassimMoualek.Dovy` | manifests in dovy-packages `winget/`; **not yet submitted** to microsoft/winget-pkgs (needs a PR from the owner's account, then the optional `WINGET_TOKEN` secret automates updates with komac) |
+| By hand | archives on the release page | `.github/workflows/release.yml` |
+
+All docs that list these: README Quick start, `docs/01-getting-started.md`
+section 1, `docs/24-tools-and-plugins.md` "Install the dovy command",
+`tutorials/01-hello-dovy.md`, the home page Get started tabs
+(`site/index.html`, tab script in `site/common.js`), and
+`docs/ai/dovy-essentials.md` (which feeds llms.txt and the skill). Change them
+together and re-bless the site pages.
+
+### How a release flows
+
+1. Bump the version in the workspace `Cargo.toml`,
+   `crates/dovy_runtime/Cargo.toml` (it has its own `Cargo.lock`),
+   `editors/vscode/package.json` and `package-lock.json`,
+   `editors/intellij/gradle.properties`; `cargo update -w`; merge to main.
+2. On the Mac (cloud sessions cannot create releases: the API refuses):
+   `gh release create vX.Y.Z --repo nassimus26/dovy --target <main sha> --title "Dovy X.Y.Z" --notes-file NOTES --latest`.
+   Never mark it as a pre-release: `releases/latest` skips those, and so does
+   every channel.
+3. `release.yml` (on publish) builds `dovy-<target>.tar.gz|.zip` for six
+   targets, `dovy_X.Y.Z_{amd64,arm64}.deb` and `dovy-X.Y.Z-1.{x86_64,aarch64}.rpm`
+   (`tools/packaging/build-deb.sh`, `build-rpm.sh`; the .deb is installed and
+   run on the runner), `dovy.vsix`, then `SHA256SUMS`, then the `channels` job.
+4. IntelliJ: on the Mac, from a worktree of the tag,
+   `editors/release-intellij.sh vX.Y.Z`; if it lands after the checksums job,
+   regenerate `SHA256SUMS` over all assets and re-upload it.
+5. Channels: `channels` dispatches `dovy-release` to homebrew-dovy and
+   dovy-packages if the `PACKAGES_TOKEN` secret exists (a fine-grained token
+   with Actions: write on both; **not set yet**). Without it, both repos poll
+   hourly (`bump.yml` at :23, `publish.yml` at :41).
+   - homebrew-dovy `bump.yml`: renders the formula, installs it, runs
+     `brew test` and `brew audit --strict` on Linux, pushes, then `test.yml`
+     installs it on macOS arm64, macOS x64 and Linux.
+   - dovy-packages `publish.yml`: `scripts/fetch-packages.sh` (3 newest
+     releases with Linux packages, checked against `SHA256SUMS`),
+     `scripts/build-repos.sh` (apt `InRelease`/`Release.gpg` and signed rpms
+     plus `repomd.xml.asc`), `scripts/render-manifests.py` (Scoop and winget),
+     deploys GitHub Pages, then installs from the live repos on Ubuntu
+     22.04/24.04 (x64 and Arm, one via `apt.sh`), Debian 12 and Fedora.
+   - Re-run either by hand from its Actions tab with a tag (and `force`).
+
+### Package signing key
+
+"Nassim MOUALEK (Dovy package signing) <nmoualek@dovy.cc>", RSA 4096,
+never expires, fingerprint `084C8F6E0AFD84AE9CBA90A17DEFE47F41917DD5`
+(also hard-coded in `site/apt.sh` and the download page).
+
+- Private key: only on the owner's Mac, keyring `~/.dovy-signing/gnupg/` and
+  `~/.dovy-signing/dovy-packages-secret.asc` (mode 600), and in the
+  `GPG_PRIVATE_KEY` Actions secret of `nassimus26/dovy-packages`. Never copy
+  it anywhere else: no repo, no project file, no cloud container.
+- Public key and revocation certificate: `~/dovy-keys/` on the Mac; the
+  public key is also served at `https://nassimus26.github.io/dovy-packages/dovy.gpg`
+  and `dovy.asc`.
+- Replacing the key means every apt and dnf user must fetch the new public
+  key, and `site/apt.sh` and the docs must get the new fingerprint.
+
+### homebrew-core
+
+`dovy` is free in homebrew-core, but Homebrew's audit rejects repositories
+under 30 days old (eligible from 2027-01-05) and, for a self-submitted
+project, under 90 forks, 90 watchers or 225 stars. Revisit then.
 
 ## Working tips that cost time to learn
 

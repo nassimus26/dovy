@@ -9,7 +9,7 @@
 // into a temporary.
 
 import syntax.{Kind}
-import types.{Type, TypeKind, Bind, INT, UNIT}
+import types.{Type, TypeKind, Bind, INT, UNIT, BOOL}
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 
 // An expression the checker already made for a node it reaches later.
@@ -268,6 +268,9 @@ extend BodyCk {
     // `xs[i] op= v`: `xs[i] = xs[i] op v`, with an index that is more than
     // names, literals and operators computed once.
     internal fun indexCompound(node: Int, lhs: Int, rhs: Int, op: Int): Stmt? {
+        if tree.kinds[op] == Kind.QUESTION2_EQ {
+            return self.indexNullAssign(node, lhs, rhs)
+        }
         let kind = compoundOp(tree.kinds[op])
         if kind < 0 {
             self.notYet(tree.starts[op], "`${tree.textOf(op)}`")
@@ -309,6 +312,51 @@ extend BodyCk {
             return exprStmt(store)
         }
         stmts.add(exprStmt(store))
+        return exprStmt(unitBlock(stmts, node))
+    }
+
+    // `m[k] ??= v` (7.6): `m[k] = v` when `m[k]` is null, a map's absent
+    // key or a null element; an index that is more than names, literals
+    // and operators is computed once.
+    internal fun indexNullAssign(node: Int, lhs: Int, rhs: Int): Stmt? {
+        if tree.token(lhs, Kind.QUESTION_BRACK) >= 0 {
+            self.optionalTarget(lhs)
+            return null
+        }
+        let kids = tree.nodes(lhs)
+        if kids.count == 0 {
+            return null
+        }
+        let base = kids[0]
+        if not quiet(base) {
+            self.notYet(tree.starts[base], "`??=` on an element of a computed collection")
+            return null
+        }
+        let start = ck.errors.count
+        let mark = givenLocals.count
+        var stmts = self.indexTemps(lhs, quiet(rhs))
+        let read = expr(lhs, INFER)
+        let rt = ty(read)
+        let inner = types.inner(rt) ?? {
+            if rt.kind != TypeKind.Error {
+                error(tree.starts[lhs], "`??=` sets what may be null, and this element is ${articled(show(rt))}, never null")
+            }
+            dropGivenLocals(mark)
+            return null
+        }
+        let value = expr(rhs, want(inner))
+        let store = self.storeElement(lhs, value, start)
+        dropGivenLocals(mark)
+        let cond = alloc(E_IS_NULL, BOOL, tree.starts[node], tree.ends[node])
+        cond.a = read
+        cond.flag = false
+        let condId = body.exprs.count - 1
+        let thenId = unitBlock([exprStmt(store)], node)
+        let e = alloc(E_IF, UNIT, tree.starts[node], tree.ends[node])
+        e.a = condId
+        e.b = thenId
+        e.c = -1
+        stmts.add(exprStmt(body.exprs.count - 1))
         return exprStmt(unitBlock(stmts, node))
     }
 

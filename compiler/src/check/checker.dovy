@@ -12,7 +12,7 @@ import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST}
-import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
+import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 
 // Where a body stands: not started, being checked, or done.
@@ -1905,6 +1905,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return null
         }
         let opKind = tree.kinds[op]
+        if opKind == Kind.QUESTION2_EQ {
+            return self.nullAssign(target, op, rhs, ok)
+        }
         var bin = -1
         if opKind == Kind.EQ {
             bin = -1
@@ -2826,6 +2829,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if item.kind == ITEM_ANNOTATION {
             error(start, "`$name` is an annotation")
+            return errorExpr(start, end)
+        }
+        if item.kind == ITEM_ALIAS {
+            error(start, "`$name` is a type")
             return errorExpr(start, end)
         }
         if program.adts[item.id].kind == AdtKind.Enum {
@@ -5081,8 +5088,34 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(nameAt, "`$name` is an annotation, not a function")
             return errorExpr(start, end)
         }
+        if item.kind == ITEM_ALIAS {
+            return self.aliasCall(item.id, name, nameAt, args, start, end, expect)
+        }
         error(nameAt, "`$name` is a trait, so it cannot be made")
         return errorExpr(start, end)
+    }
+
+    // `Headers()` with `type Headers = Map<String, String>` (2.12): the
+    // aliased type's constructor, with the alias's type arguments.
+    internal fun aliasCall(id: Int, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
+        let t = ck.cx.aliasType(id)
+        if t.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let adt = types.adtOf(t)
+        if adt < 0 or ck.cx.aliasIsGeneric(id) or program.adts[adt].kind == AdtKind.Enum {
+            error(nameAt, "`$name` names `${show(t)}`, which is not made by calling it")
+            return errorExpr(start, end)
+        }
+        if explicitTargs != null {
+            error(nameAt, "`$name` already gives the type arguments of `${show(t)}`")
+            return errorExpr(start, end)
+        }
+        let targs = types.argsOf(t)
+        if targs.count > 0 {
+            explicitTargs = targs
+        }
+        return finishCall(program.adts[adt].ctor, -1, args, start, end, expect)
     }
 
     // The expression of an argument.
@@ -7295,6 +7328,42 @@ extend BodyCk {
 extend BodyCk {
     // The target of `a.b op= v` read once more, for `a.b = a.b.op(v)`:
     // a local or fields of a local, so reading it again has no effect.
+    // `x ??= v` (7.6): `x = v` when `x` is null, `x` being a `T?`.
+    internal fun nullAssign(target: Int, op: Int, rhs: Int, ok: Bool): Stmt? {
+        let t = ty(target)
+        let at = tree.starts[op]
+        let to = tree.ends[op]
+        if t.kind == TypeKind.Error {
+            return null
+        }
+        if types.inner(t) == null {
+            error(at, "`??=` sets what may be null, and this is ${articled(show(t))}, never null")
+            return null
+        }
+        let value = expr(rhs, want(t))
+        let read = self.reread(target)
+        if read < 0 {
+            self.notYet(at, "`??=` on an element")
+            return null
+        }
+        if not ok {
+            return null
+        }
+        let cond = alloc(E_IS_NULL, BOOL, at, to)
+        cond.a = read
+        cond.flag = false
+        let condId = body.exprs.count - 1
+        let thenBlock = alloc(E_BLOCK, UNIT, at, to)
+        thenBlock.stmts = [Stmt(S_ASSIGN, target, value, -1)]
+        thenBlock.a = -1
+        let thenId = body.exprs.count - 1
+        let e = alloc(E_IF, UNIT, at, to)
+        e.a = condId
+        e.b = thenId
+        e.c = -1
+        return exprStmt(body.exprs.count - 1)
+    }
+
     internal fun reread(target: Int): Int {
         let te = self.body.exprs[target]
         if te.kind == E_LOCAL {

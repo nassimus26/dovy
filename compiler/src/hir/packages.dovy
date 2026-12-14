@@ -42,6 +42,9 @@ pub class Layout {
     // function, and the files of `testFiles` are test code.
     pub var tests: Bool = false
     pub var testFiles: List<Bool> = []
+    // The runner `dovy test` generates, by its file, or -1: test code that
+    // also names each `__test_K` and holds the entry, `__main`.
+    pub var runner: Int = -1
     // The project's `migrations/`, in the order they apply (chapter
     // 24.6): repositories are checked against the schema they build.
     pub var migrations: List<Migration> = []

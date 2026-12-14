@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `??=` needs a variable or field that may be null, and one that can be
+// assigned (7.6).
+
+fun main() {
+    var count = 3
+    count ??= 4
+    let name: String? = null
+    name ??= "x"
+    var label: String? = null
+    label ??= 5
+    var xs = [1, 2]
+    xs[0] ??= 3
+    print("$count $name $label $xs")
+}

@@ -266,6 +266,10 @@ type Headers = Map<String, List<String>>
 
 An alias is another name for the same type. For a distinct type, use a one-field `value`.
 
+- An alias may take type parameters, `type Pair<T> = (T, T)`, and is used with exactly that many arguments. Aliases may name one another in any order; one that names itself, directly or through another, is a compile error, since an alias is not a new type (a recursive type is an `enum` or a `class`).
+- Calling an alias of a type made by calling it makes that type: `Headers()` with `type Headers = Map<String, List<String>>` is an empty map.
+- Status: implemented (`run/type_aliases.dovy`, `errors/type_aliases.dovy`).
+
 ## 2.13 Generics
 
 ```kotlin dovy

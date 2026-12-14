@@ -189,7 +189,7 @@ internal fun addProtoBindings(unit: BuildUnit): Result<Unit, String> {
 }
 
 // How messages name a file of the unit.
-internal fun shownOf(f: SourceFile): String = if f.display != "" then f.display else shownPath(f.path)
+pub fun shownOf(f: SourceFile): String = if f.display != "" then f.display else shownPath(f.path)
 
 // Where a single file's build goes: the system's directory for
 // temporary files, as `dovy unit` gives it.
