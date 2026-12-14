@@ -15,9 +15,9 @@ internal const MAX_TUPLE: Int = 8
 
 // The bytes of the widest vector `Simd<T, auto>` counts on, and whether
 // C's `long` has 32 bits: those of the target, here the defaults of the
-// compiler written in Rust.
+// compiler written in Rust (`long` has 32 bits on Windows).
 const VECTOR_BYTES: Int = 16
-const LONG_IS_32: Bool = false
+const LONG_IS_32: Bool = Target.os() == "windows"
 
 // The type written after `:` among the children of `node`, or -1; none
 // once `=` is met.

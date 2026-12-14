@@ -236,13 +236,15 @@ def main():
         r = mine.get(code)
         if r is None:
             # Functions only (CO_OPTIMIZED), not module or class bodies,
-            # and files on disk under ROOT, not `<frozen ...>` modules.
+            # and files on disk under ROOT, not `<frozen ...>` modules, nor
+            # the `__annotate__` functions Python 3.14 makes of annotations.
             name = code.co_filename
             r = (
                 bool(code.co_flags & 0x1)
                 and not name.startswith("<")
                 and os.path.realpath(name).startswith(root + os.sep)
-                and code.co_name not in ("<genexpr>", "<listcomp>", "<dictcomp>", "<setcomp>", "<lambda>")
+                and code.co_name
+                not in ("<genexpr>", "<listcomp>", "<dictcomp>", "<setcomp>", "<lambda>", "__annotate__")
             )
             mine[code] = r
         return r

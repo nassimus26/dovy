@@ -104,6 +104,47 @@ fn field<'a>(node: &'a str, key: &str) -> Option<&'a str> {
     Some(rest[..end].trim())
 }
 
+/// A metadata string with LLVM's `\XX` escapes undone: a Windows path's
+/// backslashes are written `\5C`.
+fn unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        // LLVM 21 and later write a backslash as `\\`.
+        if b[i] == b'\\' && b.get(i + 1) == Some(&b'\\') {
+            out.push(b'\\');
+            i += 2;
+            continue;
+        }
+        if b[i] == b'\\'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A path as it is compared with another: on Windows without the `\\?\`
+/// of verbatim paths, with `/` for `\\`, in lower case, as the system
+/// takes them.
+pub(crate) fn path_key(path: &str) -> String {
+    if !cfg!(windows) {
+        return path.to_string();
+    }
+    let p = path
+        .strip_prefix(r"\\?\UNC\")
+        .map_or_else(|| path.strip_prefix(r"\\?\").unwrap_or(path).to_string(), |p| format!(r"\\{p}"));
+    p.replace('\\', "/").to_lowercase()
+}
+
 /// `!N` as a number.
 fn node_id(s: &str) -> Option<u32> {
     s.strip_prefix('!')?.parse().ok()
@@ -140,7 +181,7 @@ impl Debug {
                 let file = field(body, "file").and_then(node_id).unwrap_or(0);
                 d.subs.insert(id, (name, symbol, file));
             } else if body.starts_with("!DIFile(") {
-                d.files.insert(id, field(body, "filename").unwrap_or("").to_string());
+                d.files.insert(id, unescape(field(body, "filename").unwrap_or("")));
             }
         }
         // The profile summary: `!{!"DetailedSummary", !N}`, whose entries
@@ -395,6 +436,14 @@ pub(crate) fn find(ir: &str, program_file: &dyn Fn(&str) -> bool) -> Vec<Residue
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_paths_are_unescaped() {
+        assert_eq!(unescape(r"C:\5Cx\5Cmain.dovy"), r"C:\x\main.dovy");
+        assert_eq!(unescape(r"a\22b\"), "a\"b\\");
+        assert_eq!(unescape("plain/path"), "plain/path");
+        assert_eq!(unescape(r"C:\\Users\\a.dovy"), r"C:\Users\a.dovy");
+    }
 
     const IR: &str = r#"define void @"f"(ptr %p) !dbg !4 {
 entry:

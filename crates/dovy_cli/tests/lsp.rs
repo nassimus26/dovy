@@ -136,8 +136,11 @@ impl Client {
     }
 }
 
+/// The URI an editor gives `path`: `file:///C:/Users/..` on Windows.
 fn uri(path: &Path) -> String {
-    format!("file://{}", path.display())
+    let s = path.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s).replace('\\', "/");
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
 }
 
 fn pos(line: u32, character: u32) -> Value {

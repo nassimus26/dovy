@@ -16,3 +16,35 @@ pub fun executablePath(): String? {
     let v = __fs(26, "", "")
     return if __fsStatus() == 0 and v != "" { v } else { null }
 }
+
+/// The directory for temporary files: `TMPDIR` on Unix and `TEMP` or
+/// `TMP` on Windows when set, else the system's own (`/tmp`, or the
+/// Windows directory's `Temp`). Without a separator at its end.
+pub fun tempDir(): String {
+    let names = if WINDOWS { ["TEMP", "TMP"] } else { ["TMPDIR"] }
+    for name in names {
+        let v = env(name)
+        if v != null and v != "" {
+            return trimSeparators(v)
+        }
+    }
+    if WINDOWS {
+        let root = env("SystemRoot") ?? "C:\\Windows"
+        return "$root\\Temp"
+    }
+    return "/tmp"
+}
+
+const WINDOWS: Bool = Target.os() == "windows"
+
+/// `path` without the separators at its end, unless it is a root.
+fun trimSeparators(path: String): String {
+    var end = path.byteCount
+    while end > 1 and (path.__byte(end - 1) == 47 or path.__byte(end - 1) == 92) {
+        if end == 3 and path.__byte(1) == 58 {
+            break
+        }
+        end -= 1
+    }
+    return path.__slice(0, end)
+}
