@@ -73,7 +73,10 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
             let path = entry.path();
             if path.is_dir() {
                 todo.push(path);
-            } else if !matches!(entry.file_name().to_str(), Some("signatures.txt" | "bodies.txt" | "test-bodies.txt" | "warnings.txt")) {
+            } else if !matches!(
+                entry.file_name().to_str(),
+                Some("signatures.txt" | "bodies.txt" | "test-bodies.txt" | "warnings.txt")
+            ) {
                 // What the first pass and the checker collect is compared
                 // apart: signatures below, bodies by `selfhost.rs`.
                 let rel = path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");

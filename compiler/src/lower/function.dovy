@@ -1157,7 +1157,10 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return Val.None
         }
         if k == E_BREAK or k == E_CONTINUE {
-            let lp = loops[loops.count - 1]
+            // `x.a` counts the loops between this one and the loop named
+            // by a label; none when there is no label.
+            let out = if x.a > 0 then x.a else 0
+            let lp = loops[loops.count - 1 - out]
             unwind(lp.temps, lp.scopes)
             term(Terminator.Goto(if k == E_BREAK then lp.brk else lp.cont))
             return Val.None
