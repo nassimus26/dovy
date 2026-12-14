@@ -19,8 +19,9 @@ import hir.expanded
 import check.bodies
 import check.{evaluated, unitBodies, Session}
 import codegen.{buildObject, objectTraceTable, emitIr, emitPart, mixedFunctions, splitFunctions, BuildOptions, DotFeatures, SplitPart}
+import lower.{lowerProgram, lowerUnit}
 import mir.{optimize, readMir, Report, showReport, verify, verifyFunction, writeMir}
-import syntax.{parse, Tree, Kind}
+import syntax.{parse, parseSnippet, Tree, Kind}
 
 // The prelude every program sees, as the compiler written in Rust puts
 // it together from its three files.
@@ -53,11 +54,15 @@ fun unitSignatures(preludeDir: String, dir: String): String {
 
 // A project as `dovy unit` writes it out: its layout and files, the
 // prelude last.
-class SavedUnit(internal files: List<Tree>, internal layout: Layout)
+class SavedUnit(internal files: List<Tree>, internal layout: Layout) {
+    // How messages name each file.
+    internal var displays: List<String> = []
+}
 
 fun readUnit(preludeDir: String, dir: String): SavedUnit {
     let layout = Layout()
     var files: List<Tree> = []
+    var displays: List<String> = []
     let text = fs.readText("$dir/layout.txt").ok() ?? fail("no layout.txt in $dir")
     for line in text.split("\n") {
         if line.startsWith("library ") {
@@ -79,11 +84,17 @@ fun readUnit(preludeDir: String, dir: String): SavedUnit {
             layout.fileScope.add(parts[0].toInt(10) ?? 0)
             layout.packages.add(if parts.count > 1 then parts[1] else "")
             layout.testFiles.add(parts.count > 2 and parts[2] == "1")
-            files.add(parse(fs.readText("$dir/files/${files.count}.dovy").ok() ?? ""))
+            let text = fs.readText("$dir/files/${files.count}.dovy").ok() ?? ""
+            // A file outside any project may be a script (chapter 18.7).
+            let script = parts.count > 4 and parts[4] == "1"
+            displays.add(if parts.count > 3 then parts[3] else "")
+            files.add(if script then parseSnippet(text) else parse(text))
         }
     }
     files.add(parse(preludeText(preludeDir)))
-    return SavedUnit(files, layout)
+    let unit = SavedUnit(files, layout)
+    unit.displays = displays
+    return unit
 }
 
 // Edit `file` and check it after each edit, incrementally and from
@@ -228,6 +239,19 @@ fun main(args: List<String>): Int {
                 return 1
             }
         }
+    }
+    if args.count == 4 and args[0] == "mir-lower" {
+        // The MIR of FILE as lowering makes it, the program being NAME.
+        // A file outside any project may be a script (chapter 18.7).
+        let file = parseSnippet(fs.readText(args[2]).ok() ?? "")
+        show(lowerProgram([file, parse(preludeText(args[1]))], args[2], args[3]))
+        return 0
+    }
+    if args.count == 4 and args[0] == "unit-mir-lower" {
+        // The MIR of a unit `dovy unit` wrote, the program being NAME.
+        let unit = readUnit(args[1], args[2])
+        show(lowerUnit(unit.files, unit.layout, unit.displays, args[3]))
+        return 0
     }
     if args.count == 2 and args[0] == "mir" {
         show(writeMir(readMir(fs.readText(args[1]).ok() ?? "")))
@@ -385,6 +409,8 @@ fun main(args: List<String>): Int {
     print("       dovyc bodies PRELUDE_DIR FILE")
     print("       dovyc evaluated PRELUDE_DIR FILE")
     print("       dovyc unit-bodies PRELUDE_DIR UNIT_DIR")
+    print("       dovyc mir-lower PRELUDE_DIR FILE NAME")
+    print("       dovyc unit-mir-lower PRELUDE_DIR UNIT_DIR NAME")
     print("       dovyc unit-test-bodies PRELUDE_DIR UNIT_DIR")
     print("       dovyc incremental PRELUDE_DIR FILE [NEXT_VERSION...]")
     print("       dovyc mir MIR_TEXT")

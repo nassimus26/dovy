@@ -126,8 +126,16 @@ extend Collector {
                 problem(spot.file, spot.tree, at, "the parameter `${p.name}` is ${withArticle(program.types.show(p.ty, program.names()))}, which C cannot pass")
             }
         }
+        var ok = true
+        for p in def.params {
+            ok = ok and self.crossesC(p.ty)
+        }
         if def.ret.kind != TypeKind.Unit and not self.crossesC(def.ret) {
             problem(spot.file, spot.tree, at, "the result is ${withArticle(program.types.show(def.ret, program.names()))}, which cannot cross to C")
+            ok = false
+        }
+        if ok {
+            exports.add(f)
         }
     }
 }

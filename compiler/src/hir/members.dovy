@@ -909,6 +909,8 @@ extend Collector {
             }
             let body = tree.child(a.node, Kind.BODY)
             var arms = StringBuilder()
+            var reachedNames: List<String> = []
+            var reachedFuncs: List<Int> = []
             if body >= 0 {
                 for fun0 in tree.nodes(body) {
                     if tree.kinds[fun0] != Kind.FUN_DECL {
@@ -961,12 +963,15 @@ extend Collector {
                         lines.append("            Ok($bind.encodeArg($call))\n")
                     }
                     arms.append("        \"$name\" -> {\n${lines.build()}        }\n")
+                    reachedNames.add(name)
+                    reachedFuncs.add(f)
                 }
             }
             let text = "pub fun __remoteCall(name: String, args: List<Bytes>): Result<Bytes, String> = match name {\n${arms.build()}        else -> Err(\"gone:\$name\")\n    }\n"
             let func = addMember(a.id, a.file, "__remoteCall", text, false)
             if func >= 0 {
                 def.impls.add(Impl(TraitRef(published.id, []), [func]))
+                program.remoteClasses.add(RemoteClass(a.id, reachedNames, reachedFuncs))
             }
         }
     }

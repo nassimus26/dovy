@@ -1,0 +1,251 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The cluster manifest (chapter 29.8): what a build lets other nodes
+// call, and the shape of every value that crosses machines, one line
+// each, as crates/dovy_hir/src/manifest.rs writes it. And what the
+// compiler writes into `std.cluster` once every body is checked
+// (`remote_dispatch` in crates/dovy_hir/src/check/remote.rs): the
+// manifest into `buildManifest`, and an arm of `runTask` for each remote
+// task of the build.
+
+import types.{Type, TypeKind, Bind, STR}
+import hir.{AdtKind, ITEM_FUNC}
+
+const HEADER: String = "dovy-cluster-manifest 1"
+
+class Shapes(ck: Checker) {
+    internal var names: List<String> = []
+    internal var shapes: Map<String, String> = [:]
+
+    internal fun show(t: Type): String = ck.program.types.show(t, ck.names)
+
+    // The `@Id` written on field `index` of `adt`, as `#n`, or nothing.
+    fun fieldId(adt: Int, index: Int): String {
+        let f = ck.cx.fieldAnnotationArg(adt, index, "Id")
+        if f < 0 {
+            return ""
+        }
+        ck.ensure(f)
+        let body = ck.bodies[f] ?? return ""
+        if body.root < 0 {
+            return ""
+        }
+        let e = body.exprs[body.root]
+        return if e.kind == E_LIT and e.lit.kind == L_INT then "#${e.lit.int}" else ""
+    }
+
+    // The shapes of `ty` and of the types inside it, by name.
+    internal fun shapeOf(ty: Type) {
+        let types = ck.program.types
+        if ty.kind == TypeKind.Nullable {
+            let inner = types.inner(ty) ?? return
+            shapeOf(inner)
+            return
+        }
+        if ty.kind != TypeKind.Adt and ty.kind != TypeKind.App {
+            return
+        }
+        let name = show(ty)
+        if shapes.containsKey(name) {
+            return
+        }
+        let id = types.adtOf(ty)
+        if id < 0 {
+            return
+        }
+        let args = types.argsOf(ty)
+        if id == ck.cx.preludeAdt("List") or id == ck.cx.preludeAdt("Set") or id == ck.cx.preludeAdt("Map") {
+            for a in args {
+                shapeOf(a)
+            }
+            return
+        }
+        let def = ck.program.adts[id]
+        if def.name == "Bytes" or def.kind == AdtKind.Class {
+            return
+        }
+        var binds: List<Bind> = []
+        var g = 0
+        while g < def.generics.count and g < args.count {
+            binds.add(Bind(def.generics[g], args[g]))
+            g += 1
+        }
+        // Taken before the fields, so that a recursive type ends.
+        shapes[name] = ""
+        names.add(name)
+        var inner: List<Type> = []
+        var parts: List<String> = []
+        if def.kind == AdtKind.Enum {
+            for v in def.variants {
+                if v.fields.count == 0 {
+                    parts.add(v.name)
+                    continue
+                }
+                var fs: List<String> = []
+                for f in v.fields {
+                    let t = types.subst(f.ty, binds)
+                    inner.add(t)
+                    fs.add("${f.name}: ${show(t)}")
+                }
+                parts.add("${v.name}(${fs.join(", ")})")
+            }
+            shapes[name] = "enum(${parts.join(", ")})"
+        } else {
+            let ctor = if def.ctor >= 0 then ck.program.funcs[def.ctor].params else []
+            var i = 0
+            while i < def.fields.count {
+                let f = def.fields[i]
+                // The fields a build keeps without knowing them travel as
+                // the others' ids, not as a field of their own.
+                let fa = types.adtOf(f.ty)
+                if fa >= 0 and ck.program.adts[fa].name == "UnknownFields" {
+                    i += 1
+                    continue
+                }
+                let tag = fieldId(id, i)
+                var fallback = false
+                for p in ctor {
+                    if p.name == f.name and p.fallback >= 0 {
+                        fallback = true
+                    }
+                }
+                let t = types.subst(f.ty, binds)
+                inner.add(t)
+                let tail = if fallback then " = default" else ""
+                parts.add("${f.name}$tag: ${show(t)}$tail")
+                i += 1
+            }
+            shapes[name] = "value(${parts.join(", ")})"
+        }
+        for t in inner {
+            shapeOf(t)
+        }
+    }
+}
+
+// The manifest of a checked program: empty but for its header when
+// nothing in it crosses machines.
+pub fun clusterManifest(ck: Checker): String {
+    let program = ck.program
+    if program.remoteClasses.count == 0 and ck.remoteEntries.count == 0 {
+        return "$HEADER\n"
+    }
+    let sh = Shapes(ck)
+    var lines: List<String> = []
+    var sent: List<Type> = []
+    for rc in program.remoteClasses {
+        let cls = program.adts[rc.adt].name
+        var m = 0
+        while m < rc.funcs.count {
+            let def = program.funcs[rc.funcs[m]]
+            var params: List<String> = []
+            for p in def.params {
+                params.add("${p.name}: ${sh.show(p.ty)}")
+                sent.add(p.ty)
+            }
+            lines.add("method $cls.${rc.names[m]}(${params.join(", ")}) -> ${sh.show(def.ret)}")
+            sent.add(def.ret)
+            m += 1
+        }
+    }
+    for t in ck.remoteEntries {
+        var captures: List<String> = []
+        var c = 0
+        while c < t.names.count {
+            captures.add("${t.names[c]}: ${sh.show(t.tys[c])}")
+            sent.add(t.tys[c])
+            c += 1
+        }
+        lines.add("task ${t.key}(${captures.join(", ")}) -> ${sh.show(t.ret)}")
+        sent.add(t.ret)
+    }
+    for t in sent {
+        sh.shapeOf(t)
+    }
+    for name in sh.names {
+        let shape = sh.shapes[name] ?? ""
+        lines.add("type $name = $shape")
+    }
+    var out = StringBuilder()
+    out.append(HEADER)
+    out.append("\n")
+    var last = ""
+    var first = true
+    for l in lines.sorted() {
+        if first or l != last {
+            out.append(l)
+            out.append("\n")
+        }
+        first = false
+        last = l
+    }
+    return out.build()
+}
+
+// Writes the manifest into `cluster.buildManifest` and, into
+// `cluster.runTask`, an arm for each entry point made in the build,
+// before the arm that answers `gone`.
+pub fun remoteDispatch(ck: Checker) {
+    let m = ck.cx.pkgItem("std.cluster", "buildManifest")
+    if m != null and m.kind == ITEM_FUNC {
+        ck.ensure(m.id)
+        let body = ck.bodies[m.id]
+        if body != null {
+            let text = clusterManifest(ck)
+            for e in body.exprs {
+                if e.kind == E_LIT and e.lit.kind == L_STR and e.lit.text == "" {
+                    e.lit = strLit(text)
+                }
+            }
+        }
+    }
+    if ck.remoteEntries.count == 0 {
+        return
+    }
+    let run = ck.cx.pkgItem("std.cluster", "runTask") ?? return
+    if run.kind != ITEM_FUNC {
+        return
+    }
+    ck.ensure(run.id)
+    let body = ck.bodies[run.id] ?? return
+    if body.params.count < 2 or body.root < 0 {
+        return
+    }
+    let args = body.params[1]
+    let resultTy = ck.program.funcs[run.id].ret
+    // The `match id { ... }` the body ends with.
+    var at = body.root
+    while true {
+        let e = body.exprs[at]
+        if e.kind == E_MATCH {
+            break
+        }
+        if (e.kind == E_BLOCK or e.kind == E_RETURN) and e.a >= 0 {
+            at = e.a
+        } else {
+            return
+        }
+    }
+    let whole = body.exprs[at]
+    let argsTy = body.locals[args].ty
+    var arms: List<Arm> = []
+    for t in ck.remoteEntries {
+        let pat = Pat(P_LIT, STR, whole.start, whole.end)
+        pat.lit = strLit(t.key)
+        body.pats.add(pat)
+        let a = Expr(E_LOCAL, argsTy, whole.start, whole.end)
+        a.a = args
+        body.exprs.add(a)
+        let call = Expr(E_CALL, resultTy, whole.start, whole.end)
+        call.a = t.entry
+        call.items = [body.exprs.count - 1]
+        call.places = [0]
+        body.exprs.add(call)
+        arms.add(Arm(body.pats.count - 1, -1, body.exprs.count - 1))
+    }
+    for arm in whole.arms {
+        arms.add(arm)
+    }
+    whole.arms = arms
+}

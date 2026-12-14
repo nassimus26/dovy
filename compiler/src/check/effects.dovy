@@ -72,7 +72,7 @@ value Edge(internal from: Int, internal to: Int, internal file: Int, internal st
 value Held(internal adt: Int, internal recv: Int)
 
 // The expressions directly under `e`.
-internal fun children(body: Body, e: Int): List<Int> {
+pub fun children(body: Body, e: Int): List<Int> {
     var out: List<Int> = []
     let x = body.exprs[e]
     let k = x.kind

@@ -527,6 +527,7 @@ internal fun movedBody(body: Body, delta: Int): Body {
     out.root = body.root
     out.discarded = body.discarded
     out.direct = body.direct
+    out.liveLanes = body.liveLanes
     for l in body.locals {
         let c = LocalDef(l.name, l.ty, l.mutable, l.isSelf)
         c.boxed = l.boxed

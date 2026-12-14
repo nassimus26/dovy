@@ -1,0 +1,230 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `f16` and `bf16` (25.9): held as 16 bits, and computed in `f32` with
+// one rounding back, so results are the same on every target. No backend
+// sees `Num.Half`: every operation on it is written out here, as
+// conversions through the runtime around `f32` arithmetic
+// (crates/dovy_mir/src/lower/half.rs).
+
+import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind, UnOp}
+import mir.{runtimeSymbol}
+import types.{Type, BF16}
+
+// Whether a number is a half, and then whether it is a `bf16`: 0 when it
+// is not one, 1 for `f16`, 2 for `bf16`.
+fun halfOf(n: Num): Int = match n {
+    Num.Half(brain) -> if brain then 2 else 1
+    else -> 0
+}
+
+fun isF32(n: Num): Bool = match n {
+    Num.Float(bits) -> bits == 32
+    else -> false
+}
+
+fun isF64(n: Num): Bool = match n {
+    Num.Float(bits) -> bits == 64
+    else -> false
+}
+
+fun comparison(o: BinOp): Bool = o == BinOp.Eq or o == BinOp.Ne or o == BinOp.Lt or o == BinOp.Le or o == BinOp.Gt or o == BinOp.Ge
+
+// Whether `rv` computes on a half, and so needs `assignHalf`.
+internal fun onHalf(rv: Rvalue): Bool = match rv {
+    Rvalue.Bin(_, n, _, _, _) -> halfOf(n) > 0
+    Rvalue.Un(_, n, _, _) -> halfOf(n) > 0
+    Rvalue.Fma(n, _, _, _) -> halfOf(n) > 0
+    Rvalue.Cast(from, to, _, _) -> halfOf(from) > 0 or halfOf(to) > 0
+    else -> false
+}
+
+extend FnLower {
+    // Store `rv`, an operation on halves, into `dst`.
+    internal fun assignHalf(dst: Place, rv: Rvalue) {
+        let f32n = Num.Float(32)
+        let f64n = Num.Float(64)
+        let bits = Num.Int(16, false)
+        match rv {
+            Rvalue.Bin(o, n, a, b, s) -> {
+                let brain = halfOf(n) == 2
+                let wa = halfWiden(a, brain)
+                let wb = halfWiden(b, brain)
+                if comparison(o) {
+                    assign(dst, Rvalue.Bin(o, f32n, wa, wb, s))
+                    return
+                }
+                let r = temp(MTy.F32)
+                if o == BinOp.Rem {
+                    push(Stmt.Call(r, Callee.Runtime(runtimeSymbol(RuntimeFn.RemF32)), [wa, wb]))
+                } else {
+                    assign(r, Rvalue.Bin(o, f32n, wa, wb, s))
+                }
+                halfNarrow(dst, Operand.Copy(r), f32n, brain)
+            }
+            Rvalue.Un(o, n, a, s) -> {
+                if o == UnOp.Sqrt {
+                    // In `f32`, rounded once: the `f32` root of a half is
+                    // exact enough that rounding it gives the correctly
+                    // rounded half.
+                    let brain = halfOf(n) == 2
+                    let w = halfWiden(a, brain)
+                    let r = compute(MTy.F32, Rvalue.Un(UnOp.Sqrt, f32n, w, s))
+                    halfNarrow(dst, r, f32n, brain)
+                } else {
+                    // The sign bit alone, as IEEE 754 negation is.
+                    assign(dst, Rvalue.Bin(BinOp.Xor, bits, a, intOp(32768, MTy.I16), s))
+                }
+            }
+            Rvalue.Cast(from, to, value, s) -> {
+                if halfOf(from) > 0 {
+                    let w = halfWiden(value, halfOf(from) == 2)
+                    if isF32(to) {
+                        assign(dst, Rvalue.Use(w))
+                    } else if halfOf(to) > 0 {
+                        halfCast(dst, w, f32n, halfOf(to) == 2, s)
+                    } else {
+                        assign(dst, Rvalue.Cast(f32n, to, w, s))
+                    }
+                } else {
+                    // From a double, rounded once; integers and `f32`
+                    // become one exactly, but for integers beyond 2^53.
+                    let wide = if isF64(from) then value else compute(MTy.F64, Rvalue.Cast(from, f64n, value, s))
+                    halfCast(dst, wide, f64n, halfOf(to) == 2, s)
+                }
+            }
+            else -> unported("a fused multiplication of halves")
+        }
+    }
+
+    // The `f32` value of the half `h`.
+    fun halfWiden(h: Operand, brain: Bool): Operand {
+        let out = temp(MTy.F32)
+        push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(if brain then RuntimeFn.Bf16ToF32 else RuntimeFn.F16ToF32)), [h]))
+        return Operand.Copy(out)
+    }
+
+    // Round `x` (an `f32` or `f64`, as `num` says) to a half in `dst`.
+    fun halfNarrow(dst: Place, x: Operand, num: Num, brain: Bool) {
+        var f = RuntimeFn.F64ToF16
+        if isF32(num) {
+            f = if brain then RuntimeFn.F32ToBf16 else RuntimeFn.F32ToF16
+        } else if brain {
+            f = RuntimeFn.F64ToBf16
+        }
+        push(Stmt.Call(dst, Callee.Runtime(runtimeSymbol(f)), [x]))
+    }
+
+    // A conversion to a half: rounds to nearest even, and fails when a
+    // finite `x` is too large for it, as conversions to `f32` do.
+    fun halfCast(dst: Place, x: Operand, num: Num, brain: Bool, s: Int) {
+        let bits = Num.Int(16, false)
+        let h = temp(MTy.I16)
+        halfNarrow(h, x, num, brain)
+        let infinity = if brain then 32640 else 31744
+        let magnitude = compute(MTy.I16, Rvalue.Bin(BinOp.And, bits, Operand.Copy(h), intOp(32767, MTy.I16), s))
+        let isInf = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, bits, magnitude, intOp(infinity, MTy.I16), s))
+        let inf = if isF32(num) then Const.F32("2139095040") else Const.F64("9218868437227405312")
+        let ninf = if isF32(num) then Const.F32("4286578688") else Const.F64("18442240474082181120")
+        let below = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, x, Operand.Const(inf), s))
+        let above = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, x, Operand.Const(ninf), s))
+        let byte = Num.Int(8, false)
+        let finite = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, below, above, s))
+        let over = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, isInf, finite, s))
+        let bad = newBlock()
+        let ok = newBlock()
+        termTo(Terminator.Branch(over, bad, ok), bad)
+        termTo(Terminator.Trap(TrapKind.LossyConversion, s), ok)
+        assign(dst, Rvalue.Use(Operand.Copy(h)))
+    }
+}
+
+// The bits of the half nearest to `x`, ties to even: `f16`, or `bf16` when
+// `brain` is true. Overflow gives an infinity; NaN stays a quiet NaN with
+// its sign.
+internal fun halfRound(x: f64, brain: Bool): Int {
+    let ebits = if brain then 8 else 5
+    let fbits = if brain then 7 else 10
+    let bias = (1 << (ebits - 1)) - 1
+    let all = __f64Bits(x)
+    let sign = if all < 0 then 32768 else 0
+    let emax = ((1 << ebits) - 1) << fbits
+    let bits = all & 9223372036854775807
+    let rawE = (bits >> 52) & 2047
+    let fraction = bits & 4503599627370495
+    if rawE == 2047 {
+        return if fraction != 0 then sign | emax | (1 << (fbits - 1)) else sign | emax
+    }
+    // Zero, or a subnormal double: far below every half's range.
+    if rawE == 0 {
+        return sign
+    }
+    // |x| = m * 2^e with m in [1, 2).
+    var e = rawE - 1023
+    let m = fraction | 4503599627370496
+    // The number of fraction bits kept: fewer below the normal range.
+    let minE = 1 - bias
+    let keep = if e < minE then fbits - (minE - e) else fbits
+    if keep < -1 {
+        return sign
+    }
+    // Round m (53 significant bits) to keep + 1 significant bits.
+    let drop = 52 - keep
+    var q = m >> drop
+    let rem = m & ((1 << drop) - 1)
+    let half = 1 << (drop - 1)
+    if rem > half or (rem == half and q & 1 == 1) {
+        q += 1
+    }
+    if e < minE {
+        // Subnormal, or rounded up into the smallest normal, which the
+        // carry into the exponent field gives.
+        return sign | (q & 65535)
+    }
+    if q >> (keep + 1) != 0 {
+        // Rounding carried into a new power of two.
+        q = q >> 1
+        e += 1
+    }
+    if e > bias {
+        return sign | emax
+    }
+    return sign | ((e + bias) << fbits) | (q & ((1 << fbits) - 1))
+}
+
+// Bits as the unsigned number they are, in decimal.
+internal fun unsignedText(bits: Int): String {
+    if bits >= 0 {
+        return "$bits"
+    }
+    let hi = (bits >> 32) & 4294967295
+    let lo = bits & 4294967295
+    let rest = (hi % 1000000000) * 4294967296 + lo
+    let top = (hi / 1000000000) * 4294967296 + rest / 1000000000
+    var low = "${rest % 1000000000}"
+    while low.byteCount < 9 {
+        low = "0" + low
+    }
+    return "$top$low"
+}
+
+extend FnLower {
+    // A float literal, whose text the checker keeps: the constant of its
+    // type, a half as the bits it rounds to.
+    internal fun floatLit(text: String, t: Type, m: MTy): Val {
+        let v = text.replace("_", "").toFloat() ?? return unported("the float literal `$text`")
+        if m == MTy.F32 {
+            // As a conversion rounds, with an infinity past the range.
+            let big = 340282356779733661637539395458142568447.0
+            if v == v and (v > big or v < -big) and v - v == 0.0 {
+                return Val.Op(Operand.Const(Const.F32(if v > 0.0 then "2139095040" else "4286578688")))
+            }
+            return Val.Op(Operand.Const(Const.F32(unsignedText(__f32Bits(f32(v)) & 4294967295))))
+        }
+        if m == MTy.I16 {
+            let inner = l.tys.inner(t) ?? t
+            return Val.Op(intOp(halfRound(v, inner.id == BF16), MTy.I16))
+        }
+        return Val.Op(Operand.Const(Const.F64(unsignedText(__f64Bits(v)))))
+    }
+}

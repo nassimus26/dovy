@@ -1,0 +1,619 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Simd<T, N>` and `Mask<N>` (chapter 27.5; crates/dovy_mir/src/lower/
+// simd.rs).
+//
+// Both are laid out as an `Array`: `N` lanes stored inline, a mask's
+// lanes as `Bool`s. Each member whose body is `intrinsic()` is written
+// out here lane by lane, as straight-line code over fixed offsets with no
+// index checks, so the optimizer of a release build turns it into vector
+// instructions; each lane has the meaning of the scalar operation.
+
+import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_BIT_AND, B_BIT_OR, B_BIT_XOR, B_SHL, B_SHR, B_EQ, B_NE, B_LT, B_LE, B_GT, B_GE}
+import types.{Type}
+import mir.{BinOp, Lane, MTy, Num, Operand, Place, Rvalue, Terminator, TrapKind, UnOp}
+import mir.{localPlace, numTy}
+
+// The lanes of a vector or mask type.
+internal value Lanes(pub elem: Type, pub n: Int, pub mty: MTy, pub size: Int)
+
+fun laneAt(lanes: Lanes, p: Place, i: Int): Place = p.field(i * lanes.size, lanes.mty)
+
+fun laneOf(t: MTy): Lane? = match t {
+    MTy.I8 -> Lane.I8
+    MTy.I16 -> Lane.I16
+    MTy.I32 -> Lane.I32
+    MTy.I64 -> Lane.I64
+    MTy.F32 -> Lane.F32
+    MTy.F64 -> Lane.F64
+    else -> null
+}
+
+fun isHalf(n: Num): Bool = match n {
+    Num.Half(_) -> true
+    else -> false
+}
+
+fun isFloatNum(n: Num): Bool = match n {
+    Num.Float(_) -> true
+    else -> false
+}
+
+fun isIntNum(n: Num): Bool = match n {
+    Num.Int(_, _) -> true
+    else -> false
+}
+
+extend FnLower {
+    fun lanesOf(t: Type): Lanes? {
+        let n = l.arrayLen(t)
+        if n < 0 {
+            return null
+        }
+        let elem = l.arrayElem(t)
+        let m = l.mty(elem) ?? return null
+        return Lanes(elem, n, m, l.program.sizeOf(m))
+    }
+
+    // The vector a whole `Simd` is viewed as, for lanes a vector moves:
+    // every number but the halves, which are worked on as `f32`.
+    fun vecOf(lanes: Lanes): MTy? {
+        if isHalf(l.num(lanes.elem)) {
+            return null
+        }
+        let lane = laneOf(lanes.mty) ?? return null
+        if lanes.n < 2 or lanes.n > 255 {
+            return null
+        }
+        return MTy.Vec(lane, lanes.n)
+    }
+
+    // The vector for lanes a vector also computes on: floats, whose
+    // arithmetic cannot fail. Integer lanes are checked one by one.
+    fun arithVecOf(lanes: Lanes): MTy? {
+        if not isFloatNum(l.num(lanes.elem)) {
+            return null
+        }
+        return vecOf(lanes)
+    }
+
+    // A temporary of the return type.
+    fun outTemp(): Place {
+        let m = func.ret ?? MTy.I64
+        return temp(m)
+    }
+
+    // `op` on whole vectors: a new vector of the return type.
+    fun vecBin(v: MTy, o: BinOp, num: Num, a: Place, b: Place, s: Int): Val {
+        let out = outTemp()
+        assign(out.field(0, v), Rvalue.Bin(o, num, Operand.Copy(a.field(0, v)), Operand.Copy(b.field(0, v)), s))
+        return Val.Mem(out)
+    }
+
+    // The shift count `bits`, an `Int`, as a value of the lane type
+    // `elem`: converted, with the check that it fits, for narrower lanes.
+    fun narrowShift(bits: Place, elem: Type, s: Int): Val {
+        let num = l.num(elem)
+        if numTy(num) == MTy.I64 {
+            return at(bits)
+        }
+        return Val.Op(compute(numTy(num), Rvalue.Cast(Num.Int(64, true), num, Operand.Copy(bits), s)))
+    }
+
+    fun simdParam(i: Int): Place {
+        let id = locals[body.params[i]]
+        return localPlace(id, func.locals[id])
+    }
+
+    // The body of the member `name` of `Simd`, or of `Mask` with `mask`.
+    internal fun simdIntrinsic(name: String, mask: Bool) {
+        for p in body.params {
+            if locals[p] < 0 {
+                unported("an intrinsic of `Simd` with a parameter that takes no space")
+                return
+            }
+        }
+        let short = lastName(name)
+        var selfTy = retTy
+        var i = 0
+        while i < body.locals.count {
+            if body.locals[i].isSelf {
+                selfTy = localTys[i]
+                break
+            }
+            i += 1
+        }
+        let lanes = lanesOf(selfTy)
+        if lanes == null {
+            unported("an intrinsic of `Simd` on another type")
+            return
+        }
+        let s = self.siteHere()
+        let result = if mask then maskMember(short, lanes, s) else simdMember(short, lanes, s)
+        if why != "" {
+            return
+        }
+        let r = func.retLocal
+        let t = func.ret
+        if r != null and t != null {
+            store(localPlace(r, t), result)
+        }
+        term(Terminator.Return)
+    }
+
+    // `a op b` lane by lane, or on whole vectors of floats; `scalar` when
+    // `b` is one number for every lane.
+    fun simdBin(o: Int, lanes: Lanes, scalar: Bool, s: Int): Val {
+        let a = simdParam(0)
+        var b = simdParam(1)
+        if scalar {
+            let wide = outTemp()
+            let v = vecOf(lanes)
+            if v != null {
+                assign(wide.field(0, v), Rvalue.Splat(Operand.Copy(b)))
+            } else {
+                var i = 0
+                while i < lanes.n {
+                    store(laneAt(lanes, wide, i), at(b))
+                    i += 1
+                }
+            }
+            b = wide
+        }
+        let arith = arithVecOf(lanes)
+        if arith != null and (o == B_ADD or o == B_SUB or o == B_MUL or o == B_DIV) {
+            let m = if o == B_ADD then BinOp.Add else if o == B_SUB then BinOp.Sub else if o == B_MUL then BinOp.Mul else BinOp.Div
+            return vecBin(arith, m, l.num(lanes.elem), a, b, s)
+        }
+        let ol = lanesOf(retTy) ?? return unported("a vector result")
+        let out = outTemp()
+        var i = 0
+        while i < ol.n {
+            let v = binary(s, o, lanes.elem, at(laneAt(lanes, a, i)), at(laneAt(lanes, b, i)))
+            store(laneAt(ol, out, i), v)
+            i += 1
+        }
+        return Val.Mem(out)
+    }
+
+    fun simdMember(name0: String, lanes: Lanes, s: Int): Val {
+        let elem = lanes.elem
+        let arith = arithVecOf(lanes)
+        let num = l.num(elem)
+        // `v * k` with a scalar `k` (the methods named `mul$1`, ...): every
+        // lane with `k`, as `v * Simd.splat(k)`.
+        let scalar = name0.contains("\$")
+        let name = name0.split("\$")[0]
+        if name == "add" {
+            return simdBin(B_ADD, lanes, scalar, s)
+        }
+        if name == "sub" {
+            return simdBin(B_SUB, lanes, scalar, s)
+        }
+        if name == "mul" {
+            return simdBin(B_MUL, lanes, scalar, s)
+        }
+        if name == "div" {
+            return simdBin(B_DIV, lanes, scalar, s)
+        }
+        if name == "rem" {
+            return simdBin(B_REM, lanes, scalar, s)
+        }
+        if name == "bitAnd" or name == "bitOr" or name == "bitXor" {
+            let o = if name == "bitAnd" then B_BIT_AND else if name == "bitOr" then B_BIT_OR else B_BIT_XOR
+            let m = if name == "bitAnd" then BinOp.And else if name == "bitOr" then BinOp.Or else BinOp.Xor
+            let v = vecOf(lanes)
+            if v != null and isIntNum(num) {
+                return vecBin(v, m, num, simdParam(0), simdParam(1), s)
+            }
+            return simdBin(o, lanes, scalar, s)
+        }
+        if name == "load" or name == "loadPartial" {
+            return load(name == "loadPartial", lanes)
+        }
+        if name == "splat" {
+            let x = simdParam(0)
+            let v = vecOf(lanes)
+            if v != null {
+                let out = outTemp()
+                assign(out.field(0, v), Rvalue.Splat(Operand.Copy(x)))
+                return Val.Mem(out)
+            }
+        }
+        if name == "neg" and arith != null {
+            let a = simdParam(0)
+            let out = outTemp()
+            assign(out.field(0, arith), Rvalue.Un(UnOp.Neg, num, Operand.Copy(a.field(0, arith)), s))
+            return Val.Mem(out)
+        }
+        if name == "fma" and arith != null {
+            let out = outTemp()
+            assign(out.field(0, arith), Rvalue.Fma(num, Operand.Copy(simdParam(0).field(0, arith)), Operand.Copy(simdParam(1).field(0, arith)), Operand.Copy(simdParam(2).field(0, arith))))
+            return Val.Mem(out)
+        }
+        if name == "sum" or name == "product" {
+            let a = simdParam(0)
+            let acc = temp(lanes.mty)
+            store(acc, at(laneAt(lanes, a, 0)))
+            var i = 1
+            while i < lanes.n {
+                let v = binary(s, if name == "sum" then B_ADD else B_MUL, elem, at(acc), at(laneAt(lanes, a, i)))
+                store(acc, v)
+                i += 1
+            }
+            return at(acc)
+        }
+        if name == "reduceMin" or name == "reduceMax" {
+            let a = simdParam(0)
+            let acc = temp(lanes.mty)
+            store(acc, at(laneAt(lanes, a, 0)))
+            var i = 1
+            while i < lanes.n {
+                let v = pick(s, if name == "reduceMin" then B_LT else B_GT, elem, laneAt(lanes, a, i), acc)
+                store(acc, v)
+                i += 1
+            }
+            return at(acc)
+        }
+        if name == "get" {
+            let me = simdParam(0)
+            let index = Operand.Copy(simdParam(1))
+            laneBound(index, lanes.n)
+            return laneValue(Operand.Addr(me), index, lanes)
+        }
+        let unsigned = Num.Int(64, false)
+        let isize = l.program.sizeOf(MTy.I64)
+        if name == "gather" {
+            // Every index is checked before any lane is read.
+            let list = Operand.Copy(simdParam(0))
+            let indices = simdParam(1)
+            let len = self.listLen(list)
+            var i = 0
+            while i < lanes.n {
+                let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, unsigned, Operand.Copy(indices.field(i * isize, MTy.I64)), len, s))
+                trapUnless(ok)
+                i += 1
+            }
+        }
+        if name == "shuffle" {
+            let order = simdParam(1)
+            var i = 0
+            while i < lanes.n {
+                laneBound(Operand.Copy(order.field(i * isize, MTy.I64)), lanes.n)
+                i += 1
+            }
+        }
+        // The rest make a new vector of the return type, lane by lane.
+        let ol = lanesOf(retTy) ?? return unported("a vector result")
+        let to = l.num(ol.elem)
+        let out = outTemp()
+        var i = 0
+        while i < ol.n {
+            var v = Val.None
+            if name == "splat" {
+                v = at(simdParam(0))
+            } else if name == "of" or name == "toArray" {
+                v = at(laneAt(lanes, simdParam(0), i))
+            } else if name == "gather" {
+                let p = self.elemPlace(Operand.Copy(simdParam(0)), Operand.Copy(simdParam(1).field(i * isize, MTy.I64)), elem)
+                if p != null {
+                    v = at(p)
+                }
+            } else if name == "shuffle" {
+                v = laneValue(Operand.Addr(simdParam(0)), Operand.Copy(simdParam(1).field(i * isize, MTy.I64)), lanes)
+            } else if name == "convert" {
+                let x = Operand.Copy(laneAt(lanes, simdParam(0), i))
+                v = if to == num then Val.Op(x) else Val.Op(compute(numTy(to), Rvalue.Cast(num, to, x, s)))
+            } else if name == "bitNot" or name == "neg" {
+                let o = op(at(laneAt(lanes, simdParam(0), i)), numTy(num))
+                v = Val.Op(compute(numTy(num), Rvalue.Un(if name == "neg" then UnOp.Neg else UnOp.Not, num, o, s)))
+            } else if name == "shl" or name == "shr" {
+                // The count is an `Int`; a narrower lane shifts by it as
+                // a value of its own type, after the check that it fits.
+                let n = narrowShift(simdParam(1), elem, s)
+                v = binary(s, if name == "shl" then B_SHL else B_SHR, elem, at(laneAt(lanes, simdParam(0), i)), n)
+            } else if name == "fma" {
+                // Fused, rounded once (27.5). Integer lanes are exact
+                // either way, and checked for overflow.
+                if isFloatNum(num) {
+                    let a = op(at(laneAt(lanes, simdParam(0), i)), numTy(num))
+                    let b = op(at(laneAt(lanes, simdParam(1), i)), numTy(num))
+                    let c = op(at(laneAt(lanes, simdParam(2), i)), numTy(num))
+                    v = Val.Op(compute(numTy(num), Rvalue.Fma(num, a, b, c)))
+                } else {
+                    let p = binary(s, B_MUL, elem, at(laneAt(lanes, simdParam(0), i)), at(laneAt(lanes, simdParam(1), i)))
+                    v = binary(s, B_ADD, elem, p, at(laneAt(lanes, simdParam(2), i)))
+                }
+            } else if name == "min" or name == "max" {
+                v = pick(s, if name == "min" then B_LT else B_GT, elem, laneAt(lanes, simdParam(0), i), laneAt(lanes, simdParam(1), i))
+            } else if name == "abs" {
+                let x = laneAt(lanes, simdParam(0), i)
+                let zeroP = temp(lanes.mty)
+                zero(zeroP)
+                let neg = binary(s, B_LT, elem, at(x), at(zeroP))
+                let cond = op(neg, MTy.I8)
+                let o = temp(lanes.mty)
+                store(o, at(x))
+                let yes = newBlock()
+                let done = newBlock()
+                termTo(Terminator.Branch(cond, yes, done), yes)
+                let xo = op(at(x), numTy(num))
+                let n = compute(numTy(num), Rvalue.Un(UnOp.Neg, num, xo, s))
+                store(o, Val.Op(n))
+                termTo(Terminator.Goto(done), done)
+                v = at(o)
+            } else if name == "lt" or name == "le" or name == "gt" or name == "ge" or name == "eq" or name == "ne" {
+                let o = if name == "lt" then B_LT else if name == "le" then B_LE else if name == "gt" then B_GT else if name == "ge" then B_GE else if name == "eq" then B_EQ else B_NE
+                v = binary(s, o, elem, at(laneAt(lanes, simdParam(0), i)), at(laneAt(lanes, simdParam(1), i)))
+            } else {
+                return unported("the intrinsic `Simd.$name0`")
+            }
+            store(laneAt(ol, out, i), v)
+            i += 1
+        }
+        return Val.Mem(out)
+    }
+
+    // `a` when `a op b` holds, otherwise `b`.
+    fun pick(s: Int, o: Int, elem: Type, a: Place, b: Place): Val {
+        let test = binary(s, o, elem, at(a), at(b))
+        let cond = op(test, MTy.I8)
+        let out = temp(a.ty)
+        store(out, at(b))
+        let yes = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Branch(cond, yes, done), yes)
+        store(out, at(a))
+        termTo(Terminator.Goto(done), done)
+        return at(out)
+    }
+
+    // `Simd.load(list, start)` and `Simd.loadPartial(list, start)`.
+    //
+    // When every lane is inside the list, the lanes are read from
+    // consecutive elements at fixed offsets from the first one, with no
+    // check per lane, which a release build turns into one vector load.
+    // `loadPartial` reads lane by lane, zeros past the end, only when
+    // some lane is outside.
+    fun load(partial: Bool, lanes: Lanes): Val {
+        let list = Operand.Copy(simdParam(0))
+        let start = Operand.Copy(simdParam(1))
+        let len = self.listLen(list)
+        let s = l.noSite()
+        let signed = Num.Int(64, true)
+        let byte = Num.Int(8, false)
+        let ok = lanesInside(len, start, lanes.n)
+        let out = outTemp()
+        if not partial {
+            trapUnless(ok)
+            loadWhole(out, lanes, list, start)
+            return Val.Mem(out)
+        }
+        // The lanes inside the list go straight to the result, and the
+        // function returns there. Otherwise the lanes are read one by
+        // one, zeros past the end.
+        var res = out
+        let r = func.retLocal
+        let rt = func.ret
+        if r != null and rt != null {
+            res = localPlace(r, rt)
+        }
+        let whole = newBlock()
+        let part = newBlock()
+        termTo(Terminator.Branch(ok, whole, part), whole)
+        loadWhole(res, lanes, list, start)
+        termTo(Terminator.Return, part)
+        zero(out)
+        var i = 0
+        while i < lanes.n {
+            // `0 <= start + i < count`, computed so it cannot overflow:
+            // `-i <= start < count - i`.
+            let lo = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, start, intOp(0 - i, MTy.I64), s))
+            let ki = intOp(i, MTy.I64)
+            let hiBound = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, signed, len, ki, s))
+            let hi = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, signed, start, hiBound, s))
+            let inside = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, lo, hi, s))
+            let yes = newBlock()
+            let next = newBlock()
+            termTo(Terminator.Branch(inside, yes, next), yes)
+            let index = compute(MTy.I64, Rvalue.Bin(BinOp.Add, signed, start, ki, s))
+            let p = self.elemPlace(list, index, lanes.elem)
+            if p != null {
+                store(laneAt(lanes, out, i), at(p))
+            }
+            termTo(Terminator.Goto(next), next)
+            i += 1
+        }
+        return Val.Mem(out)
+    }
+
+    // Whether elements `start..start + n` are all inside a list of `len`:
+    // `0 <= start` and `start <= len - n` where `len >= n`, so nothing
+    // overflows.
+    fun lanesInside(len: Operand, start: Operand, n: Int): Operand {
+        let s = l.noSite()
+        let signed = Num.Int(64, true)
+        let byte = Num.Int(8, false)
+        let count = intOp(n, MTy.I64)
+        let ok0 = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, start, intOp(0, MTy.I64), s))
+        let ok1 = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, len, count, s))
+        let room = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, signed, len, count, s))
+        let ok2 = compute(MTy.I8, Rvalue.Bin(BinOp.Le, signed, start, room, s))
+        let ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok0, ok1, s))
+        return compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, ok, ok2, s))
+    }
+
+    // `list.store(start, v)` and `list.storePartial(start, v)`, as
+    // `load`: one check of the whole range, the list made unique once,
+    // and one vector store when every lane is inside; lane by lane,
+    // skipping the lanes outside, only for a partial store that needs it.
+    // `list` reads the list's block, again after it is made unique.
+    internal fun simdStore(partial: Bool, slot: Operand, lt: Type, v: Place, vty: Type, list: Operand, start: Operand) {
+        let lanes = lanesOf(vty)
+        if lanes == null {
+            unported("a store of what is not a vector")
+            return
+        }
+        let len = self.listLen(list)
+        let ok = lanesInside(len, start, lanes.n)
+        let none = intOp(0, MTy.Ptr)
+        if not partial {
+            trapUnless(ok)
+            self.reserveOp(slot, lt, none)
+            storeWhole(list, start, v, lanes)
+            return
+        }
+        let whole = newBlock()
+        let part = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Branch(ok, whole, part), whole)
+        self.reserveOp(slot, lt, none)
+        storeWhole(list, start, v, lanes)
+        termTo(Terminator.Goto(done), part)
+        self.reserveOp(slot, lt, none)
+        let s = l.noSite()
+        let signed = Num.Int(64, true)
+        let byte = Num.Int(8, false)
+        var i = 0
+        while i < lanes.n {
+            // `0 <= start + i < count`, as in `load`.
+            let lo = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, signed, start, intOp(0 - i, MTy.I64), s))
+            let ki = intOp(i, MTy.I64)
+            let hiBound = compute(MTy.I64, Rvalue.Bin(BinOp.Sub, signed, len, ki, s))
+            let hi = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, signed, start, hiBound, s))
+            let inside = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, lo, hi, s))
+            let yes = newBlock()
+            let next = newBlock()
+            termTo(Terminator.Branch(inside, yes, next), yes)
+            let index = compute(MTy.I64, Rvalue.Bin(BinOp.Add, signed, start, ki, s))
+            let p = self.elemPlace(list, index, lanes.elem)
+            if p != null {
+                store(p, at(laneAt(lanes, v, i)))
+            }
+            termTo(Terminator.Goto(next), next)
+            i += 1
+        }
+        termTo(Terminator.Goto(done), done)
+    }
+
+    // Elements `start..start + N` of `list` from the lanes of `v`, all of
+    // them inside the list, which is unique.
+    fun storeWhole(list: Operand, start: Operand, v: Place, lanes: Lanes) {
+        let vec = vecOf(lanes)
+        let first = self.elemPlace(list, start, lanes.elem) ?? return
+        if vec != null {
+            assign(Place(first.deref, first.local, first.offset, vec), Rvalue.Use(Operand.Copy(v.field(0, vec))))
+            return
+        }
+        var i = 0
+        while i < lanes.n {
+            store(Place(first.deref, first.local, first.offset + i * lanes.size, first.ty), at(laneAt(lanes, v, i)))
+            i += 1
+        }
+    }
+
+    // Lanes `0..N` of `out` from elements `start..start + N` of `list`,
+    // which the caller checked are all inside it.
+    fun loadWhole(out: Place, lanes: Lanes, list: Operand, start: Operand) {
+        let v = vecOf(lanes)
+        let first = self.elemPlace(list, start, lanes.elem) ?? return
+        if v != null {
+            assign(out.field(0, v), Rvalue.Use(Operand.Copy(Place(first.deref, first.local, first.offset, v))))
+            return
+        }
+        var i = 0
+        while i < lanes.n {
+            store(laneAt(lanes, out, i), at(Place(first.deref, first.local, first.offset + i * lanes.size, first.ty)))
+            i += 1
+        }
+    }
+
+    fun trapUnless(ok: Operand) {
+        let good = newBlock()
+        let bad = newBlock()
+        termTo(Terminator.Branch(ok, good, bad), bad)
+        termTo(Terminator.Trap(TrapKind.IndexOutOfRange, self.siteHere()), good)
+    }
+
+    // Fail unless `0 <= index < n`.
+    fun laneBound(index: Operand, n: Int) {
+        let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), index, intOp(n, MTy.I64), l.noSite()))
+        trapUnless(ok)
+    }
+
+    // Lane `index` of the vector or mask at `base`.
+    fun laneValue(base: Operand, index: Operand, lanes: Lanes): Val {
+        let num = l.ptrNum()
+        let s = l.noSite()
+        let off = compute(MTy.Ptr, Rvalue.Bin(BinOp.Mul, num, index, intOp(lanes.size, MTy.Ptr), s))
+        let addr = compute(MTy.Ptr, Rvalue.Bin(BinOp.Add, num, base, off, s))
+        let p = self.ptrLocal(addr)
+        return at(Place(true, p, 0, lanes.mty))
+    }
+
+    fun maskMember(name: String, lanes: Lanes, s: Int): Val {
+        let byte = Num.Int(8, false)
+        if name == "get" {
+            let me = simdParam(0)
+            let index = Operand.Copy(simdParam(1))
+            laneBound(index, lanes.n)
+            return laneValue(Operand.Addr(me), index, lanes)
+        }
+        if name == "any" or name == "all" {
+            let a = simdParam(0)
+            let acc = temp(MTy.I8)
+            assign(acc, Rvalue.Use(intOp(if name == "all" then 1 else 0, MTy.I8)))
+            var i = 0
+            while i < lanes.n {
+                assign(acc, Rvalue.Bin(if name == "any" then BinOp.Or else BinOp.And, byte, Operand.Copy(acc), Operand.Copy(laneAt(lanes, a, i)), s))
+                i += 1
+            }
+            return at(acc)
+        }
+        if name == "trueCount" {
+            let a = simdParam(0)
+            let acc = temp(MTy.I64)
+            assign(acc, Rvalue.Use(intOp(0, MTy.I64)))
+            let wide = Num.Int(64, true)
+            var i = 0
+            while i < lanes.n {
+                let w = compute(MTy.I64, Rvalue.Cast(byte, wide, Operand.Copy(laneAt(lanes, a, i)), s))
+                assign(acc, Rvalue.Bin(BinOp.Add, wide, Operand.Copy(acc), w, s))
+                i += 1
+            }
+            return at(acc)
+        }
+        let ol = lanesOf(retTy) ?? return unported("a vector result")
+        let out = outTemp()
+        var i = 0
+        while i < ol.n {
+            var v = Val.None
+            if name == "firstN" {
+                v = Val.Op(compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, true), intOp(i, MTy.I64), Operand.Copy(simdParam(0)), s)))
+            } else if name == "splat" {
+                v = at(simdParam(0))
+            } else if name == "select" {
+                let o = temp(ol.mty)
+                store(o, at(laneAt(ol, simdParam(2), i)))
+                let cond = Operand.Copy(laneAt(lanes, simdParam(0), i))
+                let yes = newBlock()
+                let done = newBlock()
+                termTo(Terminator.Branch(cond, yes, done), yes)
+                store(o, at(laneAt(ol, simdParam(1), i)))
+                termTo(Terminator.Goto(done), done)
+                v = at(o)
+            } else if name == "bitAnd" or name == "bitOr" or name == "bitXor" {
+                let o = if name == "bitAnd" then BinOp.And else if name == "bitOr" then BinOp.Or else BinOp.Xor
+                v = Val.Op(compute(MTy.I8, Rvalue.Bin(o, byte, Operand.Copy(laneAt(lanes, simdParam(0), i)), Operand.Copy(laneAt(lanes, simdParam(1), i)), s)))
+            } else if name == "bitNot" {
+                v = Val.Op(compute(MTy.I8, Rvalue.Bin(BinOp.Xor, byte, Operand.Copy(laneAt(lanes, simdParam(0), i)), intOp(1, MTy.I8), s)))
+            } else {
+                return unported("the intrinsic `Mask.$name`")
+            }
+            store(laneAt(ol, out, i), v)
+            i += 1
+        }
+        return Val.Mem(out)
+    }
+}
