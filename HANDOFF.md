@@ -123,8 +123,9 @@ that compares their dumps.
    reports, the same as `dovy test` on a project made for it and on
    Dovy-DB's projects. It runs as `dovyc test` in a project with
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
-   `--prelude`, `--runtime`). Its gaps: no workspaces (`--group`, `-p`),
-   and TeamCity results are printed when the run ends, because `os.run`
+   `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
+   root testing its members; `compiler/src/driver/workspace.dovy`, a port
+   of `dovy_pkg::workspace`). Its gap: TeamCity results are printed when the run ends, because `os.run`
    gives a program's output only once it has finished (std has no
    streaming process API yet). Hidden helpers for comparing: `dovy unit
    --build` (a unit without tests and dev-dependencies), `dovy mir-text
@@ -142,9 +143,7 @@ that compares their dumps.
    (`spanEnd` in `build.dovy`); pass the end at the error when it differs.
    Left for Phase 3 step 5, in this order: pip environments and pinned
    interpreters; C dependencies from source; queries after checking (MIR
-   and codegen per function); `dovyc test` workspaces (`--group`, `-p`);
-   path dependencies locked with relative paths (today absolute, so a
-   committed `dovy.lock` differs from one machine to another).
+   and codegen per function).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see
