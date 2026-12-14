@@ -61,6 +61,9 @@ internal class Wire(stream: Connection, internal limit: Int) {
     var at = 0
     var ended = false
 
+    // Whether bytes already read wait to be taken.
+    internal get hasBuffered: Bool = pending.count > at
+
     // Read more from the stream; false at its end.
     internal fun fill(): Result<Bool, HttpError> {
         if ended {
@@ -363,7 +366,9 @@ pub value Route(
     internal segments: List<String>,
     internal handler: shared (Request) -> Response,
     @Hidden internal socket: (shared (WebSocket) -> Unit)? = null,
-    @Hidden internal events: (shared (EventSink) -> Unit)? = null
+    @Hidden internal events: (shared (EventSink) -> Unit)? = null,
+    @Hidden internal streaming: (shared (Exchange) -> Unit)? = null,
+    @Hidden internal protocols: List<String> = []
 )
 
 // Requests sent to handlers by method and path. A pattern's `{name}`
@@ -397,10 +402,13 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
     pub fun patch(pattern: String, handler: shared (Request) -> Response): Router = route("PATCH", pattern, handler)
 
     // A WebSocket endpoint: a `GET` that upgrades runs `handler` with the
-    // socket, on the connection's fiber, until it returns.
-    pub fun websocket(pattern: String, handler: shared (WebSocket) -> Unit): Router {
+    // socket, on the connection's fiber, until it returns. With
+    // `protocols`, the endpoint speaks those subprotocols: it picks the
+    // first of them the client offers (`WebSocket.protocol`), and refuses a
+    // client that offers none of them.
+    pub fun websocket(pattern: String, handler: shared (WebSocket) -> Unit, protocols: List<String> = []): Router {
         var out = routes
-        out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("this endpoint takes a WebSocket upgrade", 426) }, handler))
+        out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("this endpoint takes a WebSocket upgrade", 426) }, handler, null, null, protocols))
         return Router(out, middleware)
     }
 
@@ -410,6 +418,34 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
         var out = routes
         out.add(Route("GET", pattern, segmentsOf(pattern), { req -> Response.text("", 200) }, null, handler))
         return Router(out, middleware)
+    }
+
+    // A route whose request body and response are streamed: `handler`
+    // runs on a fiber of its own, reads the body with `Exchange.receive`
+    // and sends its response in pieces with `Exchange.send`, each at once.
+    // Over HTTP/2 it starts as soon as the request's headers are in and
+    // reads the body as it arrives; over HTTP/1.1 it gets the body whole and
+    // its response goes out in chunks. Through `handle` its response is
+    // gathered whole. A server runs it without middleware.
+    pub fun stream(method: String, pattern: String, handler: shared (Exchange) -> Unit): Router {
+        var out = routes
+        out.add(Route(method, pattern, segmentsOf(pattern), { req -> answeredWhole(req, handler) }, null, null, handler))
+        return Router(out, middleware)
+    }
+
+    // The streamed handler for `request`, with its parameters.
+    internal fun streamFor(request: Request): (shared (Exchange) -> Unit, Map<String, String>)? {
+        let path = segmentsOf(request.path)
+        for r in routes {
+            let handler = r.streaming
+            if handler != null and (r.method == request.method or r.method == "*") {
+                let params = matchSegments(r.segments, path)
+                if params != null {
+                    return (handler, params)
+                }
+            }
+        }
+        return null
     }
 
     // The event handler for a `GET` of `request`, with its parameters.
@@ -432,7 +468,7 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
 
     // The WebSocket handler for `request`, with its parameters, if it is an
     // upgrade to a WebSocket route.
-    internal fun socketFor(request: Request): (shared (WebSocket) -> Unit, Map<String, String>)? {
+    internal fun socketFor(request: Request): (shared (WebSocket) -> Unit, Map<String, String>, List<String>)? {
         if request.method != "GET" or (request.header("Upgrade") ?? "").lower() != "websocket" {
             return null
         }
@@ -442,7 +478,7 @@ pub value Router(internal routes: List<Route> = [], internal middleware: List<sh
             if handler != null {
                 let params = matchSegments(r.segments, path)
                 if params != null {
-                    return (handler, params)
+                    return (handler, params, r.protocols)
                 }
             }
         }
@@ -680,16 +716,31 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
         let keepAlive = if request.version == "HTTP/1.0" { connection == "keep-alive" } else { connection != "close" }
         let upgrade = router.socketFor(request)
         if upgrade != null {
-            let (handler, params) = upgrade
+            let (handler, params, protocols) = upgrade
             let key = request.header("Sec-WebSocket-Key") ?? ""
             if key == "" or (request.header("Sec-WebSocket-Version") ?? "") != "13" {
                 _ = conn.write(encodeResponse(Response.badRequest("a WebSocket upgrade needs a key and version 13"), false, false))
                 break
             }
-            let accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n"
+            // The first subprotocol of the endpoint's that the client offers.
+            var picked: String? = null
+            let offered = (request.header("Sec-WebSocket-Protocol") ?? "").split(",").map { p -> p.trim() }.filter { p -> not p.isEmpty }
+            for p in protocols {
+                if picked == null and offered.contains(p) {
+                    picked = p
+                }
+            }
+            if picked == null and not protocols.isEmpty {
+                _ = conn.write(encodeResponse(Response.badRequest("this endpoint speaks ${protocols.join(", ")}"), false, false))
+                break
+            }
+            let chosen = if picked != null { "Sec-WebSocket-Protocol: $picked\r\n" } else { "" }
+            let accept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey(key)}\r\n$chosen\r\n"
             match conn.write(accept.bytes()) {
                 Ok(_) -> {
-                    inRequest { handler(WebSocket(conn, wire, false, request.withParams(params))) }
+                    let socket = WebSocket(conn, wire, false, request.withParams(params))
+                    socket.protocol = picked
+                    inRequest { handler(socket) }
                 }
                 Err(_) -> {}
             }
@@ -706,6 +757,14 @@ internal fun serveConnection(tcp: TcpStream, router: Router, limit: Int, secure:
                 Err(_) -> {}
             }
             break
+        }
+        let streamed = router.streamFor(request)
+        if streamed != null {
+            let (handler, params) = streamed
+            if not streamedOverHttp1(conn, request.withParams(params), handler, keepAlive) or not keepAlive {
+                break
+            }
+            continue
         }
         let response = router.handle(request)
         match conn.write(encodeResponse(response, keepAlive, request.method == "HEAD")) {
@@ -860,3 +919,79 @@ pub fun post(url: String, body: Bytes, contentType: String = "application/octet-
 
 pub fun postText(url: String, text: String, contentType: String = "text/plain; charset=utf-8"): Result<Response, HttpError> =
     send("POST", url, text.bytes(), Headers().with("Content-Type", contentType))
+
+// Run a streamed route over HTTP/1.1: its body whole, its response in
+// chunks as the handler sends them, with its trailers after the last.
+// False if the connection failed.
+internal fun streamedOverHttp1(conn: Connection, request: Request, handler: shared (Exchange) -> Unit, keepAlive: Bool): Bool {
+    let inbox = Channel<Bytes>(1)
+    if not request.body.isEmpty {
+        inbox.send(request.body)
+    }
+    inbox.close()
+    let out = Channel<H2Done>(64)
+    let state = ExchangeState()
+    let scope = TaskScope()
+    let req = request
+    scope.spawn {
+        runExchange(handler, Exchange(req, inbox, out, 0, state))
+    }
+    var ok = true
+    let bodiless = request.method == "HEAD"
+    while true {
+        let d = out.receive() ?? break
+        if ok {
+            let bytes = ByteBuffer()
+            if d.part == PART_HEAD {
+                bytes.addText("HTTP/1.1 ${d.response.status} ${reason(d.response.status)}\r\n")
+                for h in d.response.headers.entries {
+                    if not sameName(h.name, "Content-Length") and not sameName(h.name, "Connection") and not sameName(h.name, "Transfer-Encoding") {
+                        bytes.addText("${h.name}: ${h.value}\r\n")
+                    }
+                }
+                bytes.addText(if bodiless { "Content-Length: 0\r\n" } else { "Transfer-Encoding: chunked\r\n" })
+                bytes.addText(if keepAlive { "\r\n" } else { "Connection: close\r\n\r\n" })
+            } else if d.part == PART_DATA and not bodiless {
+                bytes.addText("${hexCount(d.response.body.count)}\r\n")
+                bytes.addBytes(d.response.body)
+                bytes.addText("\r\n")
+            } else if d.part == PART_END and not bodiless {
+                bytes.addText("0\r\n")
+                for h in d.response.trailers.entries {
+                    bytes.addText("${h.name}: ${h.value}\r\n")
+                }
+                bytes.addText("\r\n")
+            }
+            if bytes.count > 0 {
+                match conn.write(bytes.toBytes()) {
+                    Ok(_) -> {}
+                    Err(_) -> {
+                        // The client has gone: the handler is told, and
+                        // what it still sends is dropped.
+                        ok = false
+                        state.cancel()
+                    }
+                }
+            }
+        }
+        if d.part == PART_END {
+            break
+        }
+    }
+    scope.close()
+    return ok
+}
+
+internal fun hexCount(n: Int): String {
+    if n == 0 {
+        return "0"
+    }
+    let digits = "0123456789abcdef"
+    var out = ""
+    var v = n
+    while v > 0 {
+        out = digits.__slice(v & 15, (v & 15) + 1) + out
+        v = v >> 4
+    }
+    return out
+}

@@ -203,6 +203,21 @@ that compares their dumps.
    this is larger than the survey's S); build fingerprint (must cover
    embedded files and C sources, not only `.dovy` files).
 
+7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
+   against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3
+   installed in the cloud container; `packages/kafka` tests run against it
+   when `KAFKA_BOOTSTRAP` is set); streamed HTTP/2 bodies (`Router.stream`,
+   `Exchange`, `Client.stream`, `ClientStream` in `std/http/streams.dovy`,
+   chunked over HTTP/1.1); gRPC streaming calls as `Seq` in both directions
+   and server reflection v1/v1alpha (descriptors encoded by both compilers'
+   proto generators; checked with `grpcurl`); GraphQL `@Subscription`
+   (graphql-transport-ws and server-sent events). A subscription of a
+   class with a `var` field counts as `@ParksLocked`, as do the generated
+   members that serve it, because the parking proof sees `seq { }` start a
+   task. Left in Phase 2, in order: GraphQL interfaces and typed clients
+   (step 10); the JSON, runtime and collections benchmark suites and FFT
+   checks (step 2); `mir(instance)` (step 1, deferred by measurement).
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
