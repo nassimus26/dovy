@@ -88,6 +88,10 @@ enum Command {
         /// function bodies the change affects.
         #[arg(long)]
         watch: bool,
+        /// Print what the functions of this name may do and through which
+        /// call: park, take other objects' locks (chapter 18.2).
+        #[arg(long, value_name = "NAME")]
+        effects: Option<String>,
     },
     /// Format Dovy files in the one style (chapter 18.3).
     Fmt(fmt::FmtArgs),
@@ -453,9 +457,16 @@ fn command(cli: Cli) -> ExitCode {
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
-        Command::Check { path, watch: true } => watch(path.as_deref()),
-        Command::Check { path, watch: false } => {
-            frontend(path.as_deref(), &std::env::temp_dir()).map(|_| ExitCode::SUCCESS)
+        Command::Check { path, watch: true, .. } => watch(path.as_deref()),
+        Command::Check { path, watch: false, effects } => {
+            if let Some(name) = &effects {
+                dovy_hir::effects::request_report(name);
+            }
+            let checked = frontend(path.as_deref(), &std::env::temp_dir());
+            if let Some(text) = dovy_hir::effects::take_report() {
+                print!("{text}");
+            }
+            checked.map(|_| ExitCode::SUCCESS)
         }
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),

@@ -818,6 +818,10 @@ internal fun Collector.checkDyn() {
         let outer = def.generics.count + 1
         var why = ""
         for m in def.members {
+            if m.isStatic {
+                why = "its member `${m.name}` is a static function, called on a type"
+                break
+            }
             let f = program.funcs[m.func]
             if f.generics.count > outer {
                 why = "its member `${m.name}` has type parameters of its own"

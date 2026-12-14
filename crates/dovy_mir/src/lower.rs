@@ -1642,6 +1642,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     f.text_intrinsic(&def.name)
                 }
                 FuncKind::Extension { .. } if def.name.rsplit('.').next() == Some("sqrt") => f.sqrt_intrinsic(),
+                FuncKind::Extension { .. }
+                    if matches!(def.name.rsplit('.').next(), Some("wrappingAdd" | "wrappingSub" | "wrappingMul")) =>
+                {
+                    f.wrapping_intrinsic(&def.name)
+                }
                 FuncKind::Free
                     if matches!(def.name.as_str(), "__f64Bits" | "__f64FromBits" | "__f32Bits" | "__f32FromBits") =>
                 {
@@ -3705,6 +3710,28 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.term(Terminator::Return);
     }
 
+    /// `a.wrappingAdd(b)`, `wrappingSub` and `wrappingMul` on an integer
+    /// type (2.2): the operation that wraps around instead of failing.
+    fn wrapping_intrinsic(&mut self, name: &str) {
+        let a = self.locals[self.body.params[0].0 as usize].expect("an integer");
+        let b = self.locals[self.body.params[1].0 as usize].expect("an integer");
+        let ty = self.local_tys[self.body.params[0].0 as usize];
+        let num = self.l.num(ty);
+        let op = match name.rsplit('.').next() {
+            Some("wrappingAdd") => BinOp::AddWrap,
+            Some("wrappingSub") => BinOp::SubWrap,
+            _ => BinOp::MulWrap,
+        };
+        let x = Operand::Copy(Place::local(a, num.mty()));
+        let y = Operand::Copy(Place::local(b, num.mty()));
+        let site = self.l.program.add_data(Vec::new());
+        let r = self.compute(num.mty(), Rvalue::Bin(op, num, x, y, site));
+        if let Some(ret) = self.func.ret_local {
+            self.assign(Place::local(ret, num.mty()), Rvalue::Use(r));
+        }
+        self.term(Terminator::Return);
+    }
+
     fn sqrt_intrinsic(&mut self) {
         let l = self.locals[self.body.params[0].0 as usize].expect("a float");
         let ty = self.local_tys[self.body.params[0].0 as usize];
@@ -3971,16 +3998,17 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let last = self.temp(mty);
         self.assign(last, Rvalue::Use(e));
         let site = self.site(start);
-        let plan = if inclusive { Vec::new() } else { self.affine_plan(var, Some(start), end, body, false) };
+        let plan = self.affine_plan(var, Some(start), end, body, false, inclusive);
         if plan.is_empty() {
             self.range_loop(i, last, num, site, inclusive, body);
         } else {
             // The loop twice: without the index checks a test before it
             // proves, and as written for when the test does not hold.
-            let (ok, proven) = self.affine_begin(&plan, i, last);
+            let (ok, proven) = self.affine_begin(&plan, i, last, inclusive);
             let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
             self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
             let outer = std::mem::replace(&mut self.proven, proven);
+            self.carry_start();
             self.range_loop(i, last, num, site, inclusive, body);
             self.proven = outer;
             self.term_to(Terminator::Goto(done), slow);
@@ -4002,11 +4030,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let last = self.temp(MTy::I64);
         self.assign(last, Rvalue::Use(e));
         let site = self.site(cond);
-        let (ok, proven) = self.affine_begin(plan, i, last);
+        let (ok, proven) = self.affine_begin(plan, i, last, false);
         let (fast, slow, done) = (self.new_block(), self.new_block(), self.new_block());
         self.term_to(Terminator::Branch { cond: ok, then: fast, els: slow }, fast);
         let outer_skip = self.skip_last.replace(body);
         let outer = std::mem::replace(&mut self.proven, proven);
+        self.carry_start();
         self.range_loop(i, last, num, site, false, body);
         self.proven = outer;
         self.term_to(Terminator::Goto(done), slow);
@@ -4037,8 +4066,12 @@ impl<'l, 'a> FnLower<'l, 'a> {
             self.term_to(Terminator::Goto(step), step);
         }
         let one = self.int(1, mty);
-        self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
-        self.term_to(Terminator::Goto(cond), exit);
+        // Past the test above, `i < last` in an inclusive range, so the
+        // step cannot overflow (the loop's variable is a `let`).
+        let add = if inclusive { BinOp::AddWrap } else { BinOp::Add };
+        self.assign(i, Rvalue::Bin(add, num, Operand::Copy(i), one, site));
+        // And `i <= last` holds after it: the next turn needs no test.
+        self.term_to(Terminator::Goto(if inclusive { body_b } else { cond }), exit);
     }
 
     // ---------------------------------------------------------- statements

@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `String.editDistance` (17.4) on ASCII strings longer than 64 bytes runs
+// the bit-parallel algorithm a word per 64 bytes; every result here is
+// checked against the two-row Wagner-Fischer table.
+
+fun table(a: String, b: String): Int {
+    let m = a.byteCount
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    for i in 1..b.byteCount {
+        curr[0] = i
+        for j in 1..m {
+            let cost = if a.byteAt(j - 1) == b.byteAt(i - 1) { 0 } else { 1 }
+            curr[j] = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+        }
+        let swap = prev
+        prev = curr
+        curr = swap
+    }
+    return prev[m]
+}
+
+fun word(seed: inout Int, len: Int, letters: String): String {
+    var out = ""
+    for _ in 0..<len {
+        seed = seed * 48271 % 2147483647
+        out += letters.__slice(seed % letters.byteCount, seed % letters.byteCount + 1)
+    }
+    return out
+}
+
+fun main() {
+    var seed = 7
+    var checked = 0
+    var total = 0
+    for len in [63, 64, 65, 100, 127, 128, 129, 200, 300] {
+        for other in [0, 1, 50, 64, 65, 130, 310] {
+            for letters in ["ab", "acgt", "abcdefghijklmnopqrstuvwxyz"] {
+                let a = word(&seed, len, letters)
+                let b = word(&seed, other, letters)
+                let d = a.editDistance(b)
+                require(d == table(a, b), "editDistance of $len and $other bytes over $letters")
+                require(d == b.editDistance(a))
+                total += d
+                checked += 1
+            }
+        }
+    }
+    // A long string against itself with one change at each end.
+    let s = word(&seed, 500, "acgt")
+    print("${s.editDistance(s)} ${s.editDistance("x" + s.__slice(1, 500))} ${s.editDistance(s + "x")}")
+    print("$checked pairs, total $total")
+}

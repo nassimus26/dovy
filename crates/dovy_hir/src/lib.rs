@@ -23,7 +23,7 @@ mod derive;
 mod diff;
 mod docquery;
 mod docrepo;
-mod effects;
+pub mod effects;
 pub mod embed;
 mod exhaust;
 pub mod facts;
@@ -603,6 +603,8 @@ pub struct TraitMember {
     pub getter: bool,
     /// A `mut fun`: it may change the value it is called on.
     pub mutates: bool,
+    /// A `static fun`: called on a type, `T.parse(s)` (chapter 5.2).
+    pub is_static: bool,
 }
 
 /// A type's implementation of a trait.

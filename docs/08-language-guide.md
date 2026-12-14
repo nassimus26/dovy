@@ -65,7 +65,7 @@ fun main() {
 1
 ```
 
-- Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
+- Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too. When another behaviour is wanted, say so: `h.wrappingMul(p)` wraps around (hashes, checksums), `a.checkedAdd(b)` gives null when the sum does not fit, `level.saturatingSub(1)` stops at the end of the type; each also for `Add`, `Sub` and `Mul`, on every integer type.
 - `String` is UTF-8; `"$x"` and `"${expr}"` interpolate, and a format specification after a colon pads, aligns, rounds and groups: `"${price:.2}"`, `"${total:>12,.2}"`, `"${name:<10}"`, `"${n:08b}"`.
 
 ```kotlin dovy
@@ -362,6 +362,66 @@ fun main() {
 a shape of area 4
 a shape of area 3
 9
+```
+
+A trait may also require a `static fun`, called on the type rather than on a value: on the type itself, `Total.empty()`, or on a type parameter, `T.empty()`.
+
+```kotlin dovy
+trait Monoid {
+    static fun empty(): Self
+    fun combine(other: Self): Self
+}
+
+value Total(n: Int) : Monoid {
+    static fun empty() = Total(0)
+    fun combine(other: Total) = Total(n + other.n)
+}
+
+fun sum<T: Monoid>(items: List<T>): T {
+    var acc = T.empty()
+    for x in items {
+        acc = acc.combine(x)
+    }
+    return acc
+}
+
+fun main() {
+    print(sum([Total(2), Total(5)]).n)
+    print(sum<Total>([]).n)
+}
+```
+
+```text
+7
+0
+```
+
+A type can also implement a trait by handing it to a part it holds: `Drivable by engine` forwards every member of `Drivable` that the type does not write itself, and `override` replaces one.
+
+```kotlin dovy
+trait Drivable {
+    fun speed(): Int
+    fun status() = "moving at ${speed()}"
+}
+
+class Engine(var rpm: Int) : Drivable {
+    fun speed() = rpm / 40
+}
+
+class Car(engine: Engine, name: String) : Drivable by engine {
+    override fun status() = "$name: ${engine.status()}"
+}
+
+fun main() {
+    let car = Car(Engine(800), "red car")
+    print(car.speed())
+    print(car.status())
+}
+```
+
+```text
+20
+red car: moving at 20
 ```
 
 ## Closures and collections

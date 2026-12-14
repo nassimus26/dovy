@@ -10,6 +10,11 @@
 //! loop, and the loop is written twice: one copy without those index
 //! checks, which the optimizer can then vectorize, and the loop as written
 //! for when the test does not hold, which fails where the program says.
+//!
+//! In that copy, an element the loop wrote in one turn and reads back in
+//! the next (`curr[j] = .. curr[j - 1] ..`, a dynamic-programming row)
+//! is carried in a local from turn to turn instead of read from memory,
+//! so the loop does not wait on its own store (27.4).
 
 use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, FuncKind, Ty};
@@ -95,6 +100,10 @@ pub(super) struct Access {
     /// For `rows[e][index]`: `e`, which the loop does not change, and
     /// whether the loop writes rows of that list.
     row: Option<(ExprId, bool)>,
+    /// The element is carried from turn to turn in the local of this
+    /// number: the loop's one write of the list, or a read of what the
+    /// write stored in the turn before.
+    carry: Option<usize>,
 }
 
 /// What a loop's body is made of.
@@ -123,6 +132,9 @@ pub(super) struct Proven {
     /// A read whose call is not `list[index]` itself: nothing of the
     /// call is evaluated.
     helper: bool,
+    /// The local that carries the element from turn to turn, and whether
+    /// this is the write that stores it.
+    carry: Option<(Place, bool)>,
 }
 
 /// The list an access reads or writes.
@@ -144,7 +156,8 @@ impl<'a> FnLower<'_, 'a> {
     /// range before the loop; empty when the loop is not an innermost one
     /// of plain code. `counted`: the loop is `while var < end { ..;
     /// var += 1 }` (see [`Self::counted_while`]), whose `var` is a `var`
-    /// that only its last statement changes.
+    /// that only its last statement changes. `inclusive`: `end` is the
+    /// last value of `var`, not the first past it.
     pub(super) fn affine_plan(
         &mut self,
         var: hir::LocalId,
@@ -152,6 +165,7 @@ impl<'a> FnLower<'_, 'a> {
         end: ExprId,
         body: ExprId,
         counted: bool,
+        inclusive: bool,
     ) -> Vec<Access> {
         let def = self.body.local(var);
         if (def.mutable && !counted) || def.boxed || self.cells[var.0 as usize] || self.locals[var.0 as usize].is_none()
@@ -195,7 +209,7 @@ impl<'a> FnLower<'_, 'a> {
             let Some(shift) = self.shift(here, index, var, &parts.lets, 0) else { continue };
             let write = name == "set";
             if let ExprKind::Local(list) = self.body.expr(r).kind {
-                found.push(Access { call, list, receiver: r, shift, write, path: None, row: None });
+                found.push(Access { call, list, receiver: r, shift, write, path: None, row: None, carry: None });
                 continue;
             }
             // `m.cells[index]`, read.
@@ -203,7 +217,7 @@ impl<'a> FnLower<'_, 'a> {
                 && let Some((list, path, ty)) = self.value_path(here, r, var, &parts.lets)
                 && self.plain_list(ty)
             {
-                found.push(Access { call, list, receiver: r, shift, write, path: Some(path), row: None });
+                found.push(Access { call, list, receiver: r, shift, write, path: Some(path), row: None, carry: None });
                 continue;
             }
             // `rows[e][index]`, with `e` the same in every turn.
@@ -223,7 +237,16 @@ impl<'a> FnLower<'_, 'a> {
                 }
             };
             if let Some(written) = written {
-                found.push(Access { call, list, receiver: outer, shift, write, path: None, row: Some((e, written)) });
+                found.push(Access {
+                    call,
+                    list,
+                    receiver: outer,
+                    shift,
+                    write,
+                    path: None,
+                    row: Some((e, written)),
+                    carry: None,
+                });
             }
         }
         // Each list must be one the loop can only read and write through
@@ -254,7 +277,8 @@ impl<'a> FnLower<'_, 'a> {
         // sees that range itself.
         let counted = match &self.body.expr(end).kind {
             ExprKind::Call { func, receiver: Some(r), .. }
-                if self.l.hir.func(*func).name.rsplit('.').next() == Some("count")
+                if !inclusive
+                    && self.l.hir.func(*func).name.rsplit('.').next() == Some("count")
                     && start.is_some_and(
                         |s| matches!(self.body.expr(s).kind, ExprKind::Lit(hir::Lit::Int(from)) if from >= 0),
                     ) =>
@@ -275,7 +299,72 @@ impl<'a> FnLower<'_, 'a> {
         if found.len() > MOST {
             return Vec::new();
         }
+        if !parts.continues {
+            self.carry_plan(body, &mut found);
+        }
         found
+    }
+
+    /// Marks the accesses whose element can be carried from turn to turn
+    /// (see the module's comment): for a list variable that the body
+    /// writes once, in a statement of its own that every turn runs, the
+    /// reads of the element one before the one written (`curr[j - 1]`
+    /// against `curr[j]`) that come before that statement or in it. In a
+    /// turn such a read gives what the write stored in the turn before;
+    /// the first turn reads the list. The body has no `continue`.
+    fn carry_plan(&self, body: ExprId, found: &mut [Access]) {
+        let ExprKind::Block { ref stmts, .. } = self.body.expr(body).kind else { return };
+        let mut groups = 0;
+        for w in 0..found.len() {
+            let a = &found[w];
+            if !a.write || a.row.is_some() || a.path.is_some() {
+                continue;
+            }
+            let list = a.list;
+            if found.iter().filter(|b| b.list == list && b.write).count() != 1 {
+                continue;
+            }
+            let Some(want) = offset(&a.shift).and_then(|at| at.checked_sub(1)) else { continue };
+            let Some(k) = stmts.iter().position(|st| matches!(st, hir::Stmt::Expr(x) if *x == a.call)) else {
+                continue;
+            };
+            let before: Vec<ExprId> = stmts[..=k]
+                .iter()
+                .flat_map(|st| match st {
+                    hir::Stmt::Let { init, .. } => init.iter().copied().collect::<Vec<_>>(),
+                    hir::Stmt::Expr(x) => vec![*x],
+                    hir::Stmt::Assign { target, value } | hir::Stmt::CompoundAssign { target, value, .. } => {
+                        vec![*target, *value]
+                    }
+                    hir::Stmt::Use { .. } => Vec::new(),
+                })
+                .collect();
+            let same = |b: &Access| {
+                b.list == list && !b.write && b.row.is_none() && b.path.is_none() && offset(&b.shift) == Some(want)
+            };
+            let reads: Vec<usize> = (0..found.len())
+                .filter(|&r| {
+                    let b = &found[r];
+                    same(b) && b.receiver != b.call && before.iter().any(|&x| self.within(x, b.call))
+                })
+                .collect();
+            // Every read of that element must be one of them: a read
+            // after the write would want the element of the turn before.
+            let all = found.iter().filter(|b| same(b)).count();
+            if reads.is_empty() || reads.len() != all {
+                continue;
+            }
+            found[w].carry = Some(groups);
+            for r in reads {
+                found[r].carry = Some(groups);
+            }
+            groups += 1;
+        }
+    }
+
+    /// Whether `e` is `root` or under it.
+    fn within(&self, root: ExprId, e: ExprId) -> bool {
+        root == e || hir::expr_children(self.body, root).into_iter().any(|c| self.within(c, e))
     }
 
     /// The receiver and the name of the member `call` calls, when that is
@@ -506,7 +595,7 @@ impl<'a> FnLower<'_, 'a> {
             _ => return None,
         }
         self.skip_last = Some(body);
-        let plan = self.affine_plan(j, None, end, body, true);
+        let plan = self.affine_plan(j, None, end, body, true, false);
         self.skip_last = None;
         (!plan.is_empty()).then_some((j, end, plan))
     }
@@ -714,6 +803,7 @@ impl<'a> FnLower<'_, 'a> {
             write: false,
             path: Some(path),
             row: None,
+            carry: None,
         })
     }
 
@@ -758,8 +848,15 @@ impl<'a> FnLower<'_, 'a> {
     /// Before the loop over `lo..<hi` (`var` holds `lo`): whether every
     /// access of `plan` is in range in every turn, and what the loop
     /// without their checks reads them with.
-    pub(super) fn affine_begin(&mut self, plan: &[Access], var: Place, hi: Place) -> (Operand, Vec<Proven>) {
+    pub(super) fn affine_begin(
+        &mut self,
+        plan: &[Access],
+        var: Place,
+        hi: Place,
+        inclusive: bool,
+    ) -> (Operand, Vec<Proven>) {
         let int = Num::Int { bits: 64, signed: true };
+        let (below, within) = if inclusive { (BinOp::Le, BinOp::Lt) } else { (BinOp::Lt, BinOp::Le) };
         let byte = Num::Int { bits: 8, signed: false };
         let site = self.l.program.add_data(Vec::new());
         let mut ok = self.int(1, MTy::I8);
@@ -768,6 +865,7 @@ impl<'a> FnLower<'_, 'a> {
         let mut shifts: Vec<(Shift, Option<Operand>)> = Vec::new();
         let mut tested: Vec<(usize, usize)> = Vec::new();
         let mut proven = Vec::new();
+        let mut carries: Vec<Place> = Vec::new();
         // Rows first: each `rows[e]` is found once, before the loop. Its
         // index is tested without failing; only when every one is in
         // range, and the loop has a turn to run, are the rows read, and
@@ -776,7 +874,7 @@ impl<'a> FnLower<'_, 'a> {
         let mut rows: Vec<(hir::LocalId, ExprId, Operand, Operand)> = Vec::new();
         let mut staged = None;
         if plan.iter().any(|a| a.row.is_some()) {
-            let runs = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, int, Operand::Copy(var), Operand::Copy(hi), site));
+            let runs = self.compute(MTy::I8, Rvalue::Bin(below, int, Operand::Copy(var), Operand::Copy(hi), site));
             ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, runs, site));
             let mut sources: Vec<(hir::LocalId, ExprId, ExprId, bool, Operand)> = Vec::new();
             for a in plan {
@@ -902,7 +1000,7 @@ impl<'a> FnLower<'_, 'a> {
                 };
                 for test in [
                     Rvalue::Bin(BinOp::Ge, int, Operand::Copy(var), least, site),
-                    Rvalue::Bin(BinOp::Le, int, Operand::Copy(hi), most, site),
+                    Rvalue::Bin(within, int, Operand::Copy(hi), most, site),
                 ] {
                     let holds = self.compute(MTy::I8, test);
                     ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, holds, site));
@@ -914,7 +1012,21 @@ impl<'a> FnLower<'_, 'a> {
             };
             let elem = self.l.list_elem(list).expect("checked: a list");
             let elem = if a.row.is_some() { self.l.list_elem(elem).expect("checked: a list of lists") } else { elem };
-            proven.push(Proven { call: a.call, block, elem, base, var, helper: a.receiver == a.call });
+            let carry = a.carry.map(|g| {
+                while carries.len() <= g {
+                    let t = self.l.mty(elem).expect("checked: a list of plain elements");
+                    let place = self.temp(t);
+                    carries.push(place);
+                }
+                (carries[g], a.write)
+            });
+            proven.push(Proven { call: a.call, block, elem, base, var, helper: a.receiver == a.call, carry });
+        }
+        // A carried element is read before the first turn, which must
+        // then run for that read to be in range.
+        if !carries.is_empty() {
+            let runs = self.compute(MTy::I8, Rvalue::Bin(below, int, Operand::Copy(var), Operand::Copy(hi), site));
+            ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::And, byte, ok, runs, site));
         }
         if let Some((result, join)) = staged {
             self.assign(result, Rvalue::Use(ok));
@@ -970,7 +1082,13 @@ impl<'a> FnLower<'_, 'a> {
     /// proven in range before the loop: no check, and no overflow either.
     pub(super) fn proven_access(&mut self, e: ExprId) -> Option<Val> {
         let p = self.proven.iter().find(|p| p.call == e)?;
-        let (block, elem, base, var, helper) = (p.block, p.elem, p.base, p.var, p.helper);
+        let (block, elem, base, var, helper, carry) = (p.block, p.elem, p.base, p.var, p.helper, p.carry);
+        if let Some((c, false)) = carry {
+            // What the write stored in the turn before.
+            let t = self.temp(c.ty);
+            self.store(t, at(c));
+            return Some(at(t));
+        }
         let ExprKind::Call { ref args, .. } = self.body.expr(e).kind else { return None };
         let value = args.iter().find(|a| a.0 == 1 && !helper).map(|a| a.1);
         // The value first, as `set` takes its arguments.
@@ -984,7 +1102,13 @@ impl<'a> FnLower<'_, 'a> {
         let place = self.elem_place(block, index, elem)?;
         match value {
             Some(v) => {
-                self.store(place, v);
+                if let Some((c, _)) = carry {
+                    let v = self.op(v, c.ty);
+                    self.assign(place, Rvalue::Use(v));
+                    self.assign(c, Rvalue::Use(v));
+                } else {
+                    self.store(place, v);
+                }
                 Some(Val::None)
             }
             None => {
@@ -995,6 +1119,59 @@ impl<'a> FnLower<'_, 'a> {
                 Some(at(t))
             }
         }
+    }
+}
+
+impl FnLower<'_, '_> {
+    /// At the start of the loop without checks: each carried element as
+    /// the first turn reads it.
+    pub(super) fn carry_start(&mut self) {
+        let int = Num::Int { bits: 64, signed: true };
+        let mut done: Vec<Place> = Vec::new();
+        let reads: Vec<(Place, Operand, Ty, Option<Operand>, Place)> = self
+            .proven
+            .iter()
+            .filter_map(|p| match p.carry {
+                Some((c, false)) => Some((c, p.block, p.elem, p.base, p.var)),
+                _ => None,
+            })
+            .collect();
+        for (c, block, elem, base, var) in reads {
+            if done.contains(&c) {
+                continue;
+            }
+            done.push(c);
+            let site = self.l.program.add_data(Vec::new());
+            let index = match base {
+                Some(b) => self.compute(MTy::I64, Rvalue::Bin(BinOp::AddWrap, int, b, Operand::Copy(var), site)),
+                None => Operand::Copy(var),
+            };
+            if let Some(place) = self.elem_place(block, index, elem) {
+                self.store(c, at(place));
+            }
+        }
+    }
+}
+
+/// The literal value of a shift, when it is made of literals only.
+fn offset(shift: &Shift) -> Option<i64> {
+    fn value(s: &Steady) -> Option<i64> {
+        match s {
+            Steady::Lit(x) => Some(*x),
+            Steady::Var(..) => None,
+            Steady::Bin(op, a, b) => {
+                let (x, y) = (value(a)?, value(b)?);
+                match op {
+                    hir::BinOp::Add => x.checked_add(y),
+                    hir::BinOp::Sub => x.checked_sub(y),
+                    _ => x.checked_mul(y),
+                }
+            }
+        }
+    }
+    match shift {
+        Shift::None => Some(0),
+        Shift::Plus(s) => value(s),
     }
 }
 

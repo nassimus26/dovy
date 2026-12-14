@@ -81,6 +81,32 @@ pub class Client(
         }
     }
 
+    // Open a request whose body is sent in pieces and whose response is
+    // read in pieces, on an HTTP/2 stream (17.5): the connection is the
+    // stream's until it is closed. It needs an HTTP/2 connection: an
+    // `https` origin that picks `h2`, or `priorKnowledge`.
+    pub fun stream(method: String, url: String, headers: Headers = Headers()): Result<ClientStream, HttpError> {
+        let u = Url.parse(url)?
+        let origin = originOf(u)
+        var p = take(origin)
+        if p == null {
+            p = connect(u)?
+        }
+        let pooled = p ?? return Err(HttpError(HttpErrorKind.Network, "no connection to $origin"))
+        let h2 = pooled.h2
+        if h2 == null {
+            keep(pooled)
+            return Err(HttpError(HttpErrorKind.Malformed, "a streamed request needs HTTP/2, and $origin speaks HTTP/1.1"))
+        }
+        return match h2.startStream(method, u, u, headers) {
+            Ok(id) -> Ok(ClientStream(self, pooled, h2, id))
+            Err(e) -> {
+                pooled.conn.close()
+                Err(HttpError(HttpErrorKind.Network, "HTTP/2: ${e.message}"))
+            }
+        }
+    }
+
     // Close every kept connection.
     pub fun close() {
         for p in idle {
