@@ -39,6 +39,12 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
     if !cx.hir.adts[id.0 as usize].shared {
         return Err("a GraphQL class is a `shared class`, since every request's fiber uses it".into());
     }
+    // A class with a `var` field holds its lock in every method. A
+    // subscription only starts its sequence under it, and the router's
+    // handlers run later, in fibers of their own: so these may park
+    // holding the lock as far as the compiler sees (11.6).
+    let def = &cx.hir.adts[id.0 as usize];
+    let parks = if def.fields.iter().any(|f| f.mutable) { "@ParksLocked\n" } else { "" };
     let mut methods: Vec<(String, crate::FuncId)> = cx.members[id.0 as usize]
         .iter()
         .filter_map(|(n, m)| match m {
@@ -53,12 +59,20 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
     let mut extensions = Vec::new();
     let mut queries = Vec::new();
     let mut mutations = Vec::new();
+    let mut subscriptions = Vec::new();
+    let mut subscribe = Vec::new();
     for (name, f) in methods {
         if cx.hir.has_builtin(Annotated::Func(f), "Field") {
             let (text, test, ext) = computed_field(cx, &gql, &json, &name, f)?;
             computed.push(text);
             matches.push(test);
             extensions.push(ext);
+            continue;
+        }
+        if cx.hir.has_builtin(Annotated::Func(f), "Subscription") {
+            let (field, branch) = subscription(cx, id, file, at, &gql, &json, &name, f, parks)?;
+            subscriptions.push(field);
+            subscribe.push(branch);
             continue;
         }
         let kind = if cx.hir.has_builtin(Annotated::Func(f), "Mutation") {
@@ -133,15 +147,29 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
         "/// Runs a GraphQL request against this class's fields (24.5).\npub fun execute(query: String, variables: {json}.JsonValue = {json}.JsonValue.Null, operationName: String? = null, maxDepth: Int = 15, maxCost: Int = 1000): {json}.JsonValue {{\n    let op = match {gql}.prepare(query, variables, operationName, maxDepth, maxCost) {{\n        Ok(o) -> o\n        Err(e) -> return {gql}.result(null, [e])\n    }}\n    match {gql}.validate(op, graphqlSchema()) {{\n        Ok(_) -> {{}}\n        Err(e) -> return {gql}.result(null, [e])\n    }}\n    var data = List<{json}.JsonMember>()\n    let pending = {gql}.Pending()\n    for s in op.fields {{\n        match __gql_field(op.kind, s, s.alias, pending) {{\n            Ok(v) -> data.add({json}.JsonMember(s.alias, v))\n            Err(e) -> {{\n                data.add({json}.JsonMember(s.alias, {json}.JsonValue.Null))\n                pending.errors.add(e)\n            }}\n        }}\n    }}\n    var rounds = 0\n    while not pending.items.isEmpty and rounds < 32 {{\n        let level = pending.items\n        pending.items = List<{gql}.PendingField>()\n        data = __gql_computed(level, pending, data)\n        rounds += 1\n    }}\n    return {gql}.result(data, pending.errors)\n}}\n"
     );
     crate::derive::add_member(cx, id, file, at, "execute", &execute, false);
+    let event = format!(
+        "pub fun __gql_event(s: {gql}.GField, first: ({gql}.Pending) -> Result<{json}.JsonValue, {gql}.GraphQLFailure>): {json}.JsonValue {{\n    var data = List<{json}.JsonMember>()\n    let pending = {gql}.Pending()\n    match first(pending) {{\n        Ok(v) -> data.add({json}.JsonMember(s.alias, v))\n        Err(e) -> {{\n            data.add({json}.JsonMember(s.alias, {json}.JsonValue.Null))\n            pending.errors.add(e)\n        }}\n    }}\n    var rounds = 0\n    while not pending.items.isEmpty and rounds < 32 {{\n        let level = pending.items\n        pending.items = List<{gql}.PendingField>()\n        data = __gql_computed(level, pending, data)\n        rounds += 1\n    }}\n    return {gql}.result(data, pending.errors)\n}}\n"
+    );
+    crate::derive::add_member(cx, id, file, at, "__gql_event", &event, false);
+    let text = format!(
+        "{parks}pub fun __gql_subscription(s: {gql}.GField, path: String): Result<Seq<{json}.JsonValue>, {gql}.GraphQLFailure> {{\n{}    return Err({gql}.GraphQLFailure(\"`subscription` has no field `${{s.name}}`\", path))\n}}\n",
+        subscribe.concat()
+    );
+    crate::derive::add_member(cx, id, file, at, "__gql_subscription", &text, false);
+    let subscribe_text = format!(
+        "/// Runs a GraphQL operation and gives its responses as they come: one per event of a subscription, the one response of a query or mutation (24.5).\n{parks}pub fun subscribe(query: String, variables: {json}.JsonValue = {json}.JsonValue.Null, operationName: String? = null, maxDepth: Int = 15, maxCost: Int = 1000): Seq<{json}.JsonValue> {{\n    let op = match {gql}.prepare(query, variables, operationName, maxDepth, maxCost) {{\n        Ok(o) -> o\n        Err(e) -> return Seq.of([{gql}.result(null, [e])])\n    }}\n    if op.kind != \"subscription\" {{\n        return Seq.of([execute(query, variables, operationName, maxDepth, maxCost)])\n    }}\n    match {gql}.validate(op, graphqlSchema()) {{\n        Ok(_) -> {{}}\n        Err(e) -> return Seq.of([{gql}.result(null, [e])])\n    }}\n    let s = op.fields[0]\n    return match __gql_subscription(s, s.alias) {{\n        Ok(events) -> events\n        Err(e) -> Seq.of([{gql}.result(null, [e])])\n    }}\n}}\n"
+    );
+    crate::derive::add_member(cx, id, file, at, "subscribe", &subscribe_text, false);
     let sdl = format!(
-        "/// The schema of this class's fields, in SDL (24.5).\npub fun graphqlSchema(): String {{\n    let b = {gql}.SchemaBuilder()\n{}    b.root(\"Query\", [{}])\n    b.root(\"Mutation\", [{}])\n    return b.text()\n}}\n",
+        "/// The schema of this class's fields, in SDL (24.5).\npub fun graphqlSchema(): String {{\n    let b = {gql}.SchemaBuilder()\n{}    b.root(\"Query\", [{}])\n    b.root(\"Mutation\", [{}])\n    b.root(\"Subscription\", [{}])\n    return b.text()\n}}\n",
         extensions.concat(),
         queries.join(", "),
-        mutations.join(", ")
+        mutations.join(", "),
+        subscriptions.join(", ")
     );
     crate::derive::add_member(cx, id, file, at, "graphqlSchema", &sdl, true);
     let router = format!(
-        "/// Serves GraphQL requests at `path`, by POST and GET (24.5).\npub fun graphqlRouter(path: String = \"/graphql\", maxDepth: Int = 15, maxCost: Int = 1000): {http}.Router {{\n    return {http}.Router()\n        .route(\"POST\", path) {{ request -> __gql_serve(request, maxDepth, maxCost) }}\n        .route(\"GET\", path) {{ request -> __gql_serve(request, maxDepth, maxCost) }}\n}}\n"
+        "/// Serves GraphQL requests at `path`, by POST and GET, and subscriptions there over WebSocket (`graphql-transport-ws`) and at `path/stream` over server-sent events (24.5).\n{parks}pub fun graphqlRouter(path: String = \"/graphql\", maxDepth: Int = 15, maxCost: Int = 1000): {http}.Router {{\n    return {http}.Router()\n        .route(\"POST\", path) {{ request -> __gql_serve(request, maxDepth, maxCost) }}\n        .route(\"GET\", path) {{ request -> __gql_serve(request, maxDepth, maxCost) }}\n        .websocket(path, {{ socket -> {gql}.serveSocket(socket) {{ q -> subscribe(q.query, q.variables, q.operationName, maxDepth, maxCost) }} }}, [{gql}.TRANSPORT_WS])\n        .events(\"${{path}}/stream\") {{ sink -> {gql}.serveEvents(sink) {{ q -> subscribe(q.query, q.variables, q.operationName, maxDepth, maxCost) }} }}\n}}\n"
     );
     crate::derive::add_member(cx, id, file, at, "graphqlRouter", &router, false);
     let serve = format!(
@@ -149,6 +177,68 @@ fn schema(cx: &mut Cx, id: AdtId, file: usize, at: TextRange) -> Result<(), Stri
     );
     crate::derive::add_member(cx, id, file, at, "__gql_serve", &serve, false);
     Ok(())
+}
+
+/// A subscription field `name` (`@Subscription`): the member that starts
+/// it, giving its responses, and its line of the schema and branch of
+/// `__gql_subscription`.
+#[allow(clippy::too_many_arguments)]
+fn subscription(
+    cx: &mut Cx,
+    id: AdtId,
+    file: usize,
+    at: TextRange,
+    gql: &str,
+    json: &str,
+    name: &str,
+    f: crate::FuncId,
+    parks: &str,
+) -> Result<(String, String), String> {
+    if !parks.is_empty() && !cx.hir.parks_locked.contains(&f) {
+        cx.hir.parks_locked.push(f);
+    }
+    let def = cx.hir.funcs[f.0 as usize].clone();
+    let not_seq = || format!("the subscription `{name}` returns a `Seq` of its events");
+    let (seq, targs) = cx.hir.adt_of(def.ret).ok_or_else(not_seq)?;
+    if cx.hir.adts[seq.0 as usize].name != "Seq" || targs.len() != 2 {
+        return Err(not_seq());
+    }
+    let (event, error) = (targs[0], targs[1]);
+    let mut lines = vec!["    let args = s.args".to_string()];
+    let mut args = Vec::new();
+    let mut sdl_args = Vec::new();
+    for p in &def.params {
+        let ty = cx.hir.show(p.ty);
+        let local = format!("a_{}", p.name);
+        let read = format!("{gql}.argument<{ty}>(args, \"{}\", path)?", p.name);
+        let default = default_text(cx, p.default);
+        match &default {
+            Some(d) => lines.push(format!(
+                "    let {local}: {ty} = if {gql}.has(args, \"{}\") {{ {read} }} else {{ {d} }}",
+                p.name
+            )),
+            None => lines.push(format!("    let {local}: {ty} = {read}")),
+        }
+        let shown_default = default.map(|d| format!(" = {}", d.replace('"', "\\\""))).unwrap_or_default();
+        sdl_args.push(format!("{}: ${{{gql}.inputRef<{ty}>(b)}}{shown_default}", p.name));
+        args.push(local);
+    }
+    lines.push(format!("    let events = {name}({})", args.join(", ")));
+    let each = format!("{{ v -> __gql_event(s, {{ pending -> {gql}.select(v, s.fields, path, pending) }}) }}");
+    if error == Ty::Never {
+        lines.push(format!("    return Ok({gql}.responses(events, {each}))"));
+    } else {
+        lines.push(format!("    return Ok({gql}.responsesOr(events, {each}, {{ e -> {gql}.failureOf(e, path) }}))"));
+    }
+    let text = format!(
+        "{parks}pub fun __gql_sub_{name}(s: {gql}.GField, path: String): Result<Seq<{json}.JsonValue>, {gql}.GraphQLFailure> {{\n{}\n}}\n",
+        lines.join("\n")
+    );
+    crate::derive::add_member(cx, id, file, at, &format!("__gql_sub_{name}"), &text, false);
+    let params = if sdl_args.is_empty() { String::new() } else { format!("({})", sdl_args.join(", ")) };
+    let field = format!("\"{name}{params}: ${{{gql}.typeRef<{}>(b)}}\"", cx.hir.show(event));
+    let branch = format!("    if s.name == \"{name}\" {{\n        return __gql_sub_{name}(s, path)\n    }}\n");
+    Ok((field, branch))
 }
 
 /// The code that fills the computed field `name` (`@Field`) for every

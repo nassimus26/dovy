@@ -8,6 +8,7 @@
 
 import http
 import http.{Headers, Request, Response, HttpError}
+import time.{Instant}
 
 // The status codes of gRPC.
 pub const OK: Int = 0
@@ -318,4 +319,484 @@ pub fun health(request: Request): Response = answer(request) { body ->
     let w = ProtoWriter()
     w.int(1, 1)
     Ok(w.toBytes())
+}
+
+// Incremental streams (24.5): over HTTP/2 each message is sent as soon as
+// it is made and read as soon as it arrives, so a stream can be endless and
+// both sides of a call can talk at once. The routes `import proto`
+// generates for streaming calls serve them with `serveStream`, and its
+// clients call them with `streamOn`.
+
+// Serves a streaming call on `exchange`: the request messages are a
+// sequence read as they arrive, and every message of the sequence that
+// `handler` gives is sent as soon as it is pulled, then the status. With
+// `unary`, the call takes exactly one request message. gRPC-Web requests
+// get their status in a last frame of the body.
+pub fun serveStream(exchange: http.Exchange, unary: Bool = false, handler: (Seq<Bytes, any Error>) -> Seq<Bytes, any Error>) {
+    let kind = exchange.request.header("content-type") ?? ""
+    if not kind.startsWith("application/grpc") {
+        exchange.respond(415, Headers().with("content-type", "text/plain"))
+        exchange.send("not a gRPC request".bytes())
+        return
+    }
+    let web = kind.startsWith("application/grpc-web")
+    exchange.respond(200, Headers().with("content-type", if web { "application/grpc-web+proto" } else { "application/grpc" }))
+    let reader = MessageReader(exchange)
+    let requests = Seq<Bytes, any Error>.pulling({ -> reader.next(unary) })
+    let replies = handler(requests)
+    var status = GrpcStatus(OK)
+    while true {
+        match replies.next() {
+            Ok(m) -> {
+                let message = m ?? break
+                exchange.send(frame(message))
+                if exchange.isCancelled {
+                    status = GrpcStatus(CANCELLED, "the client cancelled the call")
+                    break
+                }
+            }
+            Err(e) -> {
+                status = statusOf(e)
+                break
+            }
+        }
+    }
+    replies.close()
+    requests.close()
+    if web {
+        var trailer = "grpc-status:${status.code}\r\n"
+        if not status.details.isEmpty {
+            trailer = trailer + "grpc-message:${percentEncoded(status.details)}\r\n"
+        }
+        let out = ByteBuffer()
+        out.add(u8(128))
+        out.addU32(trailer.byteCount, true)
+        out.addText(trailer)
+        exchange.send(out.toBytes())
+        exchange.finish()
+    } else {
+        var trailers = Headers().with("grpc-status", "${status.code}")
+        if not status.details.isEmpty {
+            trailers = trailers.with("grpc-message", percentEncoded(status.details))
+        }
+        exchange.finish(trailers)
+    }
+}
+
+// The request messages of a streamed call, cut out of the body's pieces
+// as they arrive.
+internal class MessageReader(internal exchange: http.Exchange) {
+    internal var buffered = ByteBuffer()
+    internal var count = 0
+
+    internal fun next(unary: Bool): Result<Bytes?, any Error> {
+        let m = nextMessage()?
+        if m == null {
+            if unary and count != 1 {
+                return Err(GrpcStatus(INTERNAL, "$count request messages to a unary call"))
+            }
+            return Ok(null)
+        }
+        count += 1
+        if unary and count > 1 {
+            return Err(GrpcStatus(INTERNAL, "more than one request message to a unary call"))
+        }
+        return Ok(m)
+    }
+
+    internal fun nextMessage(): Result<Bytes?, GrpcStatus> {
+        while true {
+            let cut = cutMessage(buffered)?
+            if cut != null {
+                let (message, rest) = cut
+                buffered = rest
+                return Ok(message)
+            }
+            let piece = exchange.receive()
+            if piece == null {
+                if buffered.count > 0 {
+                    return Err(GrpcStatus(INTERNAL, "a request message cut short"))
+                }
+                return Ok(null)
+            }
+            buffered.addBytes(piece)
+        }
+        return Ok(null)
+    }
+}
+
+// The first whole message of `buffered`, and what is left after it; null
+// if no message is whole yet.
+internal fun cutMessage(buffered: ByteBuffer): Result<(Bytes, ByteBuffer)?, GrpcStatus> {
+    if buffered.count < 5 {
+        return Ok(null)
+    }
+    let b = buffered.toBytes()
+    if Int(b[0]) != 0 {
+        return Err(GrpcStatus(UNIMPLEMENTED, "compressed messages are not read"))
+    }
+    let n = b.readU32(1, true)
+    if b.count < 5 + n {
+        return Ok(null)
+    }
+    let rest = ByteBuffer()
+    rest.addBytes(b.slice(5 + n, b.count))
+    return Ok((b.slice(5, 5 + n), rest))
+}
+
+// Calls the streaming call `path` on a kept connection of `client`: every
+// message of `requests` is sent as it is pulled, and the response messages
+// are a sequence read as they arrive, which ends with the call's status as
+// its error when it is not OK. The requests are pulled by a task of their
+// own, so they may wait for the call's responses. `deadline` bounds the
+// whole call.
+pub fun streamOn(client: http.Client, target: String, path: String, requests: Seq<Bytes, any Error>, metadata: Headers = Headers(), deadline: Duration? = null): Seq<Bytes, any Error> {
+    let base = if target.endsWith("/") { target.__slice(0, target.byteCount - 1) } else { target }
+    let call = StreamingCall(client, "$base$path", path, callHeaders(metadata, deadline), deadline)
+    call.start(requests)
+    return Seq<Bytes, any Error>.pulling({ -> call.next() }, { -> call.close() })
+}
+
+internal class StreamingCall(internal client: http.Client, internal url: String, internal path: String, internal headers: Headers, internal deadline: Duration?) {
+    internal var stream: http.ClientStream? = null
+    internal var opening: GrpcStatus? = null
+    // The requests, pulled by a task of their own up to 16 ahead.
+    internal var requests: Seq<Bytes, any Error>? = null
+    internal var sentEnd = false
+    internal var received = ByteBuffer()
+    internal var over = false
+    internal var started = Instant.now()
+
+    internal fun start(all: Seq<Bytes, any Error>) {
+        match client.stream("POST", url, headers) {
+            Ok(s) -> {
+                stream = s
+                requests = all.buffer(16)
+            }
+            Err(e) -> {
+                opening = statusOfHttp(e)
+                all.close()
+            }
+        }
+    }
+
+    // Send the requests that are ready, without waiting for more.
+    internal fun sendReady(s: http.ClientStream): Result<Unit, GrpcStatus> {
+        let all = requests ?? return Ok(Unit)
+        while not sentEnd {
+            let got = timeout(Duration(0)) { all.next() } ?? return Ok(Unit)
+            match got {
+                Ok(m) -> {
+                    let message = m
+                    if message == null {
+                        sentEnd = true
+                        httpStatus(s.finish())?
+                    } else {
+                        httpStatus(s.send(frame(message)))?
+                    }
+                }
+                Err(e) -> {
+                    return Err(GrpcStatus(CANCELLED, "the requests failed: ${e.message}"))
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    internal fun next(): Result<Bytes?, any Error> {
+        if over {
+            return Ok(null)
+        }
+        let failed = opening
+        if failed != null {
+            over = true
+            return Err(failed)
+        }
+        let s = stream ?? return Ok(null)
+        while true {
+            let cut = cutMessage(received)?
+            if cut != null {
+                let (message, rest) = cut
+                received = rest
+                return Ok(message)
+            }
+            // Send what the requests have made, then wait a moment for the
+            // responses, or for as long as they take once every request is out.
+            match sendReady(s) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    over = true
+                    return Err(e)
+                }
+            }
+            let left = remaining()
+            if left != null and left.nanos <= 0 {
+                over = true
+                return Err(GrpcStatus(DEADLINE_EXCEEDED, "no answer to $path within ${deadline ?? 0s}"))
+            }
+            let wait: Duration? = if sentEnd { left } else { 1ms }
+            let piece = if wait != null {
+                httpStatus(s.receive(wait))?
+            } else {
+                httpStatus(s.receive())?
+            }
+            if piece == null {
+                over = true
+                if received.count > 0 {
+                    return Err(GrpcStatus(INTERNAL, "a response message cut short"))
+                }
+                let head = s.response() ?? http.Response()
+                let status = endStatus(head, s.trailers())
+                if status.code != OK {
+                    return Err(status)
+                }
+                return Ok(null)
+            }
+            received.addBytes(piece)
+        }
+        return Ok(null)
+    }
+
+    // How long the deadline leaves, if there is one.
+    internal fun remaining(): Duration? {
+        let d = deadline ?? return null
+        return d - (Instant.now() - started)
+    }
+
+    internal fun close() {
+        over = true
+        let all = requests
+        if all != null {
+            all.close()
+        }
+        let s = stream
+        if s != null {
+            s.close()
+        }
+    }
+}
+
+internal fun httpStatus<T>(r: Result<T, http.HttpError>): Result<T, GrpcStatus> = match r {
+    Ok(v) -> Ok(v)
+    Err(e) -> Err(statusOfHttp(e))
+}
+
+// The status a streamed response ended with: its trailers', or its
+// headers' for a response of only a status, or one from its HTTP status.
+internal fun endStatus(head: http.Response, trailers: Headers): GrpcStatus {
+    let status = trailers.get("grpc-status") ?? head.headers.get("grpc-status")
+    if status == null {
+        if head.status != 200 {
+            let code = match head.status {
+                400 -> INTERNAL
+                401 -> UNAUTHENTICATED
+                403 -> PERMISSION_DENIED
+                404 -> UNIMPLEMENTED
+                429 | 502 | 503 | 504 -> UNAVAILABLE
+                else -> UNKNOWN
+            }
+            return GrpcStatus(code, "HTTP status ${head.status}")
+        }
+        return GrpcStatus(INTERNAL, "a response without grpc-status")
+    }
+    let code = status.toInt() ?? UNKNOWN
+    let details = trailers.get("grpc-message") ?? head.headers.get("grpc-message") ?? ""
+    return GrpcStatus(code, percentDecoded(details))
+}
+
+// The helpers the generated code of streaming calls uses.
+
+// The messages of `raw`, each decoded by `decode`; a message that does not
+// decode ends the sequence with its error.
+pub fun decodedAll<T>(raw: Seq<Bytes, any Error>, decode: (Bytes) -> Result<T, ProtoError>): Seq<T, any Error> {
+    let up = raw
+    return Seq<T, any Error>.pulling({ -> decodedNext(up, decode) }, { -> up.close() })
+}
+
+internal fun decodedNext<T>(raw: Seq<Bytes, any Error>, decode: (Bytes) -> Result<T, ProtoError>): Result<T?, any Error> {
+    let b = raw.next()? ?? return Ok(null)
+    return Ok(decode(b)?)
+}
+
+// The messages of `items`, each encoded by `encode`.
+pub fun encodedAll<T>(items: Seq<T, any Error>, encode: (T) -> Bytes): Seq<Bytes, any Error> = items.map(encode)
+
+// A sequence of the one message `message`.
+pub fun single(message: Bytes): Seq<Bytes, any Error> {
+    let cell = OneMessage(message)
+    return Seq<Bytes, any Error>.pulling({ -> cell.take() })
+}
+
+internal class OneMessage(internal message: Bytes) {
+    var taken = false
+
+    internal fun take(): Result<Bytes?, any Error> {
+        if taken {
+            return Ok(null)
+        }
+        taken = true
+        return Ok(message)
+    }
+}
+
+// A sequence of the one message `result` holds, or that ends with its error.
+pub fun singleOf(result: Result<Bytes, any Error>): Seq<Bytes, any Error> = match result {
+    Ok(b) -> single(b)
+    Err(e) -> failedSeq(e)
+}
+
+// A sequence of the one message `result` holds once encoded, or that ends
+// with its error.
+pub fun singleEncoded<T>(result: Result<T, any Error>, encode: (T) -> Bytes): Seq<Bytes, any Error> = match result {
+    Ok(v) -> single(encode(v))
+    Err(e) -> failedSeq(e)
+}
+
+// A sequence that ends at once with `error`.
+pub fun failedSeq(error: any Error): Seq<Bytes, any Error> {
+    let cell = FailedOnce(error)
+    return Seq<Bytes, any Error>.pulling({ -> cell.take() })
+}
+
+internal class FailedOnce(internal error: any Error) {
+    var taken = false
+
+    internal fun take(): Result<Bytes?, any Error> {
+        if taken {
+            return Ok(null)
+        }
+        taken = true
+        return Err(error)
+    }
+}
+
+// The one message of `raw`, decoded, for a call that answers once.
+pub fun onlyOf<T>(raw: Seq<Bytes, any Error>, decode: (Bytes) -> Result<T, ProtoError>): Result<T, any Error> {
+    let all = raw.tryToList()?
+    if all.count != 1 {
+        return Err(GrpcStatus(INTERNAL, "${all.count} response messages to a call that answers once"))
+    }
+    return Ok(decode(all[0])?)
+}
+
+// The sequence `then` gives for the first message of `requests`, decoded,
+// for a call that takes one request and streams its responses.
+pub fun withFirst<T>(requests: Seq<Bytes, any Error>, decode: (Bytes) -> Result<T, ProtoError>, serve: (T) -> Seq<Bytes, any Error>): Seq<Bytes, any Error> {
+    let first = match requests.next() {
+        Ok(b) -> b
+        Err(e) -> {
+            return failedSeq(e)
+        }
+    }
+    let message = first ?? return failedSeq(GrpcStatus(INTERNAL, "no request message to a call that takes one"))
+    return match decode(message) {
+        Ok(r) -> serve(r)
+        Err(e) -> failedSeq(e)
+    }
+}
+
+// Reflection (`grpc.reflection.v1.ServerReflection`, and its `v1alpha`
+// name, which older tools call): what a server serves, described so that
+// tools such as grpcurl call it without its `.proto` files. The routes
+// `import proto` generates answer it from the package's `descriptors()`.
+
+// One `.proto` file: its name, its `FileDescriptorProto` in the binary
+// format, and the full names it declares.
+pub value FileDescriptor(pub name: String, pub proto: Bytes, pub symbols: List<String>)
+
+// The files a server describes, and its services' full names.
+pub value Descriptors(pub files: List<FileDescriptor>, pub services: List<String>)
+
+// The answers to a stream of reflection requests, one per request.
+pub fun reflection(requests: Seq<Bytes, any Error>, set: Descriptors): Seq<Bytes, any Error> {
+    let up = requests
+    return Seq<Bytes, any Error>.pulling({ -> reflectionNext(up, set) }, { -> up.close() })
+}
+
+internal fun reflectionNext(requests: Seq<Bytes, any Error>, set: Descriptors): Result<Bytes?, any Error> {
+    let request = requests.next()? ?? return Ok(null)
+    return Ok(reflectionAnswer(request, set)?)
+}
+
+// `ServerReflectionResponse` to the `ServerReflectionRequest` `request`.
+pub fun reflectionAnswer(request: Bytes, set: Descriptors): Result<Bytes, ProtoError> {
+    var host = ""
+    var kind = 0
+    var text = ""
+    let r = ProtoReader(request)
+    while r.more() {
+        let tag = r.next()?
+        let field = tag >> 3
+        if field == 1 {
+            host = r.string(tag)?
+        } else if field == 3 or field == 4 or field == 6 or field == 7 {
+            kind = field
+            text = r.string(tag)?
+        } else if field == 5 {
+            kind = field
+            r.skip(tag)?
+        } else {
+            r.skip(tag)?
+        }
+    }
+    let w = ProtoWriter()
+    w.string(1, host)
+    w.message(2, request)
+    if kind == 7 {
+        let list = ProtoWriter()
+        for s in set.services {
+            let one = ProtoWriter()
+            one.string(1, s)
+            list.message(1, one.toBytes())
+        }
+        w.message(6, list.toBytes())
+    } else if kind == 3 or kind == 4 {
+        var at = -1
+        for i in 0..<set.files.count {
+            let f = set.files[i]
+            if (kind == 3 and f.name == text) or (kind == 4 and (f.symbols.contains(text) or f.symbols.contains(enclosing(text)))) {
+                at = i
+                break
+            }
+        }
+        if at < 0 {
+            w.message(7, reflectionError(NOT_FOUND, if kind == 3 { "no file named $text" } else { "no symbol named $text" }))
+        } else {
+            // The file, then the files it imports, which a client needs too.
+            let files = ProtoWriter()
+            files.bytes(1, set.files[at].proto, true)
+            for i in 0..<set.files.count {
+                if i != at {
+                    files.bytes(1, set.files[i].proto, true)
+                }
+            }
+            w.message(4, files.toBytes())
+        }
+    } else if kind == 6 {
+        // No extensions: proto3 has none, and they are not read.
+        let numbers = ProtoWriter()
+        numbers.string(1, text)
+        w.message(5, numbers.toBytes())
+    } else if kind == 5 {
+        w.message(7, reflectionError(NOT_FOUND, "extensions are not described"))
+    } else {
+        w.message(7, reflectionError(INVALID_ARGUMENT, "a reflection request without a question"))
+    }
+    return Ok(w.toBytes())
+}
+
+// A field's name (`pkg.Message.field`) is found by its message.
+internal fun enclosing(symbol: String): String {
+    let parts = symbol.split(".")
+    if parts.count < 2 {
+        return symbol
+    }
+    return parts.take(parts.count - 1).join(".")
+}
+
+internal fun reflectionError(code: Int, message: String): Bytes {
+    let e = ProtoWriter()
+    e.int(1, code)
+    e.string(2, message)
+    return e.toBytes()
 }
