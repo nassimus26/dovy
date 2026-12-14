@@ -824,19 +824,15 @@ impl FnLower<'_, '_> {
     /// End a block whose value is `v`: release its variables, after
     /// moving the value out if it may be one of them.
     pub(super) fn close_scope(&mut self, v: Val, ty: Ty) -> Val {
-        let vars = self.scopes.pop().expect("an open scope");
-        if vars.is_empty() {
+        if self.scopes.last().expect("an open scope").is_empty() {
+            self.scopes.pop();
             return v;
         }
-        let v = match (place_of(v), self.l.managed(ty)) {
-            (Some(p), true) => {
-                let v = self.take(v, ty);
-                let t = self.temp(p.ty);
-                self.store(t, v);
-                self.own(at(t), ty)
-            }
-            _ => v,
-        };
+        let v = self.keep(v, ty);
+        // A block that reaches its end waits for the tasks it started,
+        // and fails if one failed (chapter 11.3).
+        self.wait_tasks(self.scopes.len() - 1);
+        let vars = self.scopes.pop().expect("an open scope");
         for (l, lty) in vars.into_iter().rev() {
             self.release_var(l, lty);
         }
@@ -847,6 +843,47 @@ impl FnLower<'_, '_> {
     pub(super) fn add_var(&mut self, l: LocalId, ty: Ty) {
         if self.l.managed(ty) {
             self.scopes.last_mut().expect("an open scope").push((l, ty));
+        }
+    }
+
+    /// `v`, moved to a temporary of its own if it may be a variable's or
+    /// a block's, so that code may still fail before it is used.
+    pub(super) fn keep(&mut self, v: Val, ty: Ty) -> Val {
+        match (place_of(v), self.l.managed(ty)) {
+            (Some(p), true) => {
+                let v = self.take(v, ty);
+                let t = self.temp(p.ty);
+                self.store(t, v);
+                self.own(at(t), ty)
+            }
+            _ => v,
+        }
+    }
+
+    /// The variables of the scopes from `from` on that hold a task.
+    pub(super) fn task_vars(&self, from: usize) -> Vec<LocalId> {
+        self.scopes[from..]
+            .iter()
+            .flatten()
+            .filter(|(l, ty)| self.l.is_task(*ty) && !self.cell_locals.contains(l))
+            .map(|(l, _)| *l)
+            .collect()
+    }
+
+    /// Wait for the tasks held by variables of the scopes from `from` on:
+    /// a block's end, and leaving it by `return`, `break`, `continue` or
+    /// `?`, wait for the tasks it started (chapter 11.3).
+    pub(super) fn wait_tasks(&mut self, from: usize) {
+        if self.in_handler {
+            // A handler cancels each task as it releases it, and the drop
+            // waits (`release_var`).
+            return;
+        }
+        for l in self.task_vars(from).into_iter().rev() {
+            let p = Place::local(l, self.func.locals[l.0 as usize]);
+            let at = self.int(i64::from(super::task::TASK_FIBER), MTy::Ptr);
+            let args = vec![Operand::Copy(p), at];
+            self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::TaskWait), args });
         }
     }
 

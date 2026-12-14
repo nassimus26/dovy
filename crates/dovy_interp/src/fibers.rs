@@ -25,6 +25,10 @@ use crate::{Error, FAILURE_STATUS, Frame, Machine, Raise, fault};
 
 /// Why a fiber is cancelled: a timer's number, or this.
 pub(crate) const CANCELLED: u64 = u64::MAX;
+/// A task cancelled because a sibling failed (chapter 11.3).
+pub(crate) const SIBLING_FAILED: u64 = u64::MAX - 1;
+/// A fiber one of whose tasks failed: it fails with that failure.
+pub(crate) const TASK_FAILED: u64 = u64::MAX - 2;
 /// Fiber handles, as the program holds them: never dereferenced.
 const FIBER_BLOCKS: u64 = 0xE000_0000;
 /// The virtual nanoseconds one statement takes.
@@ -63,6 +67,16 @@ pub(crate) struct Fiber {
     pub context: u64,
     /// Its scope of `Fiber` components (chapter 24.4), or 0.
     pub scope: u64,
+    /// As in the runtime (chapter 11.3): the fiber whose call started it
+    /// as a task and that one's catch region then; its own catch region
+    /// and the count of them; the first failure of its tasks and that
+    /// task's region.
+    owner: Option<usize>,
+    owner_region: u64,
+    region: u64,
+    regions: u64,
+    pub task_failure: u64,
+    task_failure_region: u64,
 }
 
 #[derive(Default)]
@@ -297,7 +311,14 @@ impl Machine<'_> {
         if reason == 0 {
             return Ok(None);
         }
-        let message: &[u8] = if reason == CANCELLED { b"cancelled" } else { b"timed out" };
+        if reason == TASK_FAILED {
+            let f = self.sched.fibers[self.sched.cur].task_failure;
+            if f != 0 {
+                self.retain(f)?;
+                return Ok(Some(f));
+            }
+        }
+        let message: &[u8] = if reason >= TASK_FAILED { b"cancelled" } else { b"timed out" };
         let f = self.new_failure(message, None)?;
         self.store(f + 40, MTy::I64, reason)?;
         Ok(Some(f))
@@ -376,11 +397,13 @@ impl Machine<'_> {
 
     // ------------------------------------------------------- operations
 
-    pub(crate) fn fiber_start(&mut self, entry: u64, arg: u64) -> Result<u64, Raise> {
+    pub(crate) fn fiber_start(&mut self, entry: u64, arg: u64, owned: bool) -> Result<u64, Raise> {
         let id = self.sched.fibers.len();
-        let context = self.sched.fibers[self.sched.cur].context;
+        let me = self.sched.cur;
+        let context = self.sched.fibers[me].context;
         self.retain(context)?;
-        self.sched.fibers.push(Fiber { context, ..Fiber::default() });
+        let (owner, owner_region) = if owned { (Some(me), self.sched.fibers[me].region) } else { (None, 0) };
+        self.sched.fibers.push(Fiber { context, owner, owner_region, ..Fiber::default() });
         let shared = Shared((self as *mut Machine<'_>).cast::<Machine<'static>>());
         let thread = std::thread::Builder::new()
             .name(format!("dovy-fiber-{id}"))
@@ -467,6 +490,74 @@ impl Machine<'_> {
             let me = self.sched.cur;
             self.make_ready(me);
             self.park()?;
+        }
+        Ok(())
+    }
+
+    /// A task's function failed with `f` (borrowed): as in the runtime.
+    pub(crate) fn task_failed(&mut self, f: u64) -> Result<(), Raise> {
+        if self.load(f + 40, MTy::I64)? != 0 {
+            return Ok(());
+        }
+        let me = self.sched.cur;
+        let Some(o) = self.sched.fibers[me].owner else { return Ok(()) };
+        let first = self.sched.fibers[o].task_failure;
+        if first != 0 {
+            if first != f {
+                self.attach_failure(first, f)?;
+            }
+            return Ok(());
+        }
+        self.retain(f)?;
+        self.owned_failures.insert(f);
+        let region = self.sched.fibers[me].owner_region;
+        self.sched.fibers[o].task_failure = f;
+        self.sched.fibers[o].task_failure_region = region;
+        for t in 0..self.sched.fibers.len() {
+            let fb = &self.sched.fibers[t];
+            if t != me && fb.owner == Some(o) && !fb.done && fb.owner_region >= region {
+                self.cancel_fiber(t, SIBLING_FAILED);
+            }
+        }
+        self.cancel_fiber(o, TASK_FAILED);
+        Ok(())
+    }
+
+    /// What `await` gives for a task's failure `f` (owned): the first
+    /// failure of the current fiber's tasks if a sibling's failure
+    /// cancelled this one.
+    pub(crate) fn seen_by_owner(&mut self, f: u64) -> Result<u64, Raise> {
+        if f == 0 || self.load(f + 40, MTy::I64)? != SIBLING_FAILED {
+            return Ok(f);
+        }
+        let first = self.sched.fibers[self.sched.cur].task_failure;
+        if first == 0 {
+            return Ok(f);
+        }
+        self.retain(first)?;
+        self.release(f)?;
+        Ok(first)
+    }
+
+    pub(crate) fn catch_enter(&mut self) -> u64 {
+        let fb = &mut self.sched.fibers[self.sched.cur];
+        let outer = fb.region;
+        fb.regions += 1;
+        fb.region = fb.regions;
+        outer
+    }
+
+    pub(crate) fn catch_leave(&mut self, outer: u64) -> Result<(), Raise> {
+        let fb = &mut self.sched.fibers[self.sched.cur];
+        let inner = fb.region;
+        fb.region = outer;
+        let f = fb.task_failure;
+        if f != 0 && fb.task_failure_region >= inner {
+            fb.task_failure = 0;
+            if fb.cancel == TASK_FAILED {
+                fb.cancel = 0;
+            }
+            self.release(f)?;
         }
         Ok(())
     }

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Compare `dovyc mir-lower` with `DOVY_MIR_RAW=1 dovy mir-text`, function by function."""
 import os, re, subprocess, sys, hashlib, collections
-ROOT = '/home/user/dovy'
-DOVY = ROOT + '/target/release/dovy'
-DOVYC = ROOT + '/compiler/target/dev/dovyc'
+ROOT = os.environ.get('DOVY_ROOT', '/home/user/dovy')
+DOVY = os.environ.get('DOVY_BIN', ROOT + '/target/release/dovy')
+DOVYC = os.environ.get('DOVYC_BIN', ROOT + '/compiler/target/dev/dovyc')
 
 def rust(path):
     key = hashlib.sha1((os.path.abspath(path) + path + str(os.path.getmtime(path))).encode()).hexdigest()

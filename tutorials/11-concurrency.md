@@ -69,6 +69,51 @@ Tasks are *structured*: a task never outlives the block that started it. When a 
 
 `parMap` runs a function for each element at once and keeps the order of the results; `parMap(limit = 8) { ... }` bounds how many run together.
 
+`await` in a loop is still one thing at a time: each turn waits for its task before the next starts, and the line after the loop waits for every turn. To run the turns at once, start the tasks first and await them after. And when one of several tasks fails, the others are cancelled straight away, and awaiting any of them gives the failure that caused it:
+
+```kotlin dovy
+fun fetch(page: Int, ms: Int): String {
+    sleep(ms * 1ms)
+    if page == 4 {
+        fail("page 4 is broken")
+    }
+    return "page $page"
+}
+
+fun main() {
+    for i in 1..2 {
+        print(await async { fetch(i, 10) })    // one at a time
+    }
+    var tasks: List<Task<String>> = []
+    for i in 1..3 {
+        tasks.add(async { fetch(i, 10) })      // all three start now
+    }
+    for t in tasks {
+        print(await t)
+    }
+    let broken = catchFailure({
+        let slow = async { fetch(1, 500) }     // cancelled when page 4 fails
+        let bad = async { fetch(4, 10) }
+        await slow
+    })
+    match broken {
+        Ok(page) -> print(page)
+        Err(f) -> print("failed: ${f.message}")
+    }
+}
+```
+
+```text
+page 1
+page 2
+page 1
+page 2
+page 3
+failed: page 4 is broken
+```
+
+Every other case (leaving a block early, `task.cancel()`, limits, `Result` errors, timeouts and cleanups) has a runnable example in [every way a task can end](../docs/09-concurrency.md#every-way-a-task-can-end).
+
 ## Channels
 
 A `Channel<T>` carries values from one fiber to another. `send` waits while the channel is full (its `capacity`), `for x in channel` receives until the channel is closed and empty, and `close()` says no more values will come. A producer, a worker and the main fiber form a pipeline above, without a lock in sight.

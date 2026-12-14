@@ -55,6 +55,8 @@ extend Lower {
         // A failure of the task's function is kept in the block, for
         // `await` to raise again.
         let stored = Stmt.Assign(Place(true, 0, TASK_FAILURE, MTy.Ptr), Rvalue.Use(Operand.Copy(localPlace(1, MTy.Ptr))))
+        // The owner hears of it at once: its other tasks are cancelled.
+        let told = Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.TaskFailed)), [Operand.Copy(localPlace(1, MTy.Ptr))])
         let func = Function(hexOf("start ${show(ty)}"), hexOf(mangle(package, "task\$\$$id")))
         func.locals = [MTy.Ptr, MTy.Ptr]
         func.params = [0]
@@ -66,6 +68,7 @@ extend Lower {
         first.term = Terminator.Return
         let second = Block(null, pos)
         second.stmts.add(Statement(stored, pos, null))
+        second.stmts.add(Statement(told, pos, null))
         second.term = Terminator.Return
         func.blocks.add(first)
         func.blocks.add(second)
@@ -112,7 +115,10 @@ extend FnLower {
         store(obj.field(TASK_FN, MTy.Agg(l.fnLayout())), closure)
         let entry = l.taskEntryId(t)
         let fiber = obj.field(TASK_FIBER_AT, MTy.Ptr)
-        push(Stmt.Call(fiber, Callee.Runtime(runtimeSymbol(RuntimeFn.FiberStart)), [Operand.Const(Const.FuncAddr(entry)), Operand.Copy(ptr)]))
+        // A scope's task belongs to the scope, not to the call that
+        // started it: its failure cancels nothing (chapter 11.3).
+        let owned = if func.name == hexOf("TaskScope.spawn") then 0 else 1
+        push(Stmt.Call(fiber, Callee.Runtime(runtimeSymbol(RuntimeFn.FiberStart)), [Operand.Const(Const.FuncAddr(entry)), Operand.Copy(ptr), intOp(owned, MTy.Ptr)]))
         return own(Val.Op(Operand.Copy(ptr)), t)
     }
 

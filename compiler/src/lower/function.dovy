@@ -643,18 +643,19 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     // End a block whose value is `v`: release its variables, after
     // moving the value out if it may be one of them.
     internal fun closeScope(value: Val, t: Type): Val {
-        let start = scopeStarts.removeLast() ?? fail("lowering: no open scope")
+        if scopeStarts.count == 0 {
+            fail("lowering: no open scope")
+        }
+        let start = scopeStarts[scopeStarts.count - 1]
         if vars.count == start {
+            let _ = scopeStarts.removeLast()
             return value
         }
-        var v = value
-        let p = placeOf(v)
-        if p != null and l.managed(t) {
-            v = take(v, t)
-            let tmp = temp(p.ty)
-            store(tmp, v)
-            v = own(at(tmp), t)
-        }
+        let v = keep(value, t)
+        // A block that reaches its end waits for the tasks it started,
+        // and fails if one failed (chapter 11.3).
+        waitTasks(scopeStarts.count - 1)
+        let _ = scopeStarts.removeLast()
         var gone: List<ScopeVar> = []
         while vars.count > start {
             let x = vars.removeLast() ?? fail("lowering: no variable")
@@ -664,6 +665,51 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             releaseVar(x.local, x.ty)
         }
         return v
+    }
+
+    // `value`, moved to a temporary of its own if it may be a variable's
+    // or a block's, so that code may still fail before it is used.
+    internal fun keep(value: Val, t: Type): Val {
+        let p = placeOf(value)
+        if p != null and l.managed(t) {
+            let v = take(value, t)
+            let tmp = temp(p.ty)
+            store(tmp, v)
+            return own(at(tmp), t)
+        }
+        return value
+    }
+
+    // The variables of the scopes from `fromScopes` on that hold a task.
+    internal fun taskVars(fromScopes: Int): List<Int> {
+        let first = if fromScopes < scopeStarts.count then scopeStarts[fromScopes] else vars.count
+        var out: List<Int> = []
+        var i = first
+        while i < vars.count {
+            if l.isTask(vars[i].ty) and not (cellLocals[vars[i].local] ?? false) {
+                out.add(vars[i].local)
+            }
+            i += 1
+        }
+        return out
+    }
+
+    // Wait for the tasks held by variables of the scopes from `fromScopes`
+    // on: a block's end, and leaving it by `return`, `break`, `continue`
+    // or `?`, wait for the tasks it started (chapter 11.3).
+    internal fun waitTasks(fromScopes: Int) {
+        if inHandler {
+            // A handler cancels each task as it releases it, and the drop
+            // waits (`releaseVar`).
+            return
+        }
+        let tasks = taskVars(fromScopes)
+        var i = tasks.count - 1
+        while i >= 0 {
+            let p = localPlace(tasks[i], func.locals[tasks[i]])
+            push(Stmt.Call(null, rt(RuntimeFn.TaskWait), [Operand.Copy(p), intOp(TASK_FIBER_AT, MTy.Ptr)]))
+            i -= 1
+        }
     }
 
     // A `let` variable owns its value from here to the end of its block.
@@ -1144,13 +1190,25 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         if k == E_RETURN {
             if quiet {
+                waitTasks(0)
                 let r = func.retLocal
                 if r != null {
                     store(localPlace(r, MTy.Ptr), Val.Op(intOp(0, MTy.Ptr)))
                 }
             } else if x.a >= 0 {
+                let t = ty(x.a)
                 let v = expr(x.a)
-                storeRet(v)
+                if taskVars(0).count == 0 {
+                    storeRet(v)
+                } else {
+                    // The value waits in a temporary of its own, which a
+                    // failure found while waiting releases.
+                    let kept = keep(v, t)
+                    waitTasks(0)
+                    storeRet(kept)
+                }
+            } else {
+                waitTasks(0)
             }
             unwind(0, 0)
             term(Terminator.Return)
@@ -1161,6 +1219,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             // by a label; none when there is no label.
             let out = if x.a > 0 then x.a else 0
             let lp = loops[loops.count - 1 - out]
+            waitTasks(lp.scopes)
             unwind(lp.temps, lp.scopes)
             term(Terminator.Goto(if k == E_BREAK then lp.brk else lp.cont))
             return Val.None

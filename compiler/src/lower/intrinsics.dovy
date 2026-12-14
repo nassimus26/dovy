@@ -218,12 +218,18 @@ extend FnLower {
             let ret = retPlace() ?? return false
             let f = paramPlace(0)
             let ptr = l.program.ptrBytes
+            // A catch region: a failure of a task started inside fails
+            // the fiber only until the region ends (chapter 11.3).
+            let outer = localPlace(newLocal(MTy.I64), MTy.I64)
+            push(Stmt.Call(outer, Callee.Runtime(runtimeSymbol(RuntimeFn.CatchEnter)), []))
             let exn = exnLocal()
             let caught = newBlock()
             func.blocks[cur].stmts.add(Statement(Stmt.Call(null, Callee.Indirect(f.field(0, MTy.Ptr)), [Operand.Copy(f.field(ptr, MTy.Ptr))]), loc, caught))
             assign(ret, Rvalue.Use(intOp(0, MTy.Ptr)))
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CatchLeave)), [Operand.Copy(outer)]))
             termTo(Terminator.Return, caught)
             assign(ret, Rvalue.Use(Operand.Copy(localPlace(exn, MTy.Ptr))))
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CatchLeave)), [Operand.Copy(outer)]))
             term(Terminator.Return)
             return true
         }
