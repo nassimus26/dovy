@@ -30,6 +30,21 @@ internal fun operatorMethod(op: Int): String = match op {
     else -> ""
 }
 
+internal fun operatorSymbol(op: Int): String = match op {
+    0 -> "+"
+    1 -> "-"
+    2 -> "*"
+    3 -> "/"
+    4 -> "%"
+    5 -> "**"
+    6 -> "&"
+    7 -> "|"
+    8 -> "^"
+    9 -> "<<"
+    11 -> "@"
+    else -> ">>"
+}
+
 // The arithmetic operator whose trait's method is `name`, or -1.
 internal fun operatorOfMethod(name: String): Int {
     var op = 0
@@ -64,9 +79,13 @@ extend BodyCk {
         let choices = self.operatorChoices(op, rt)
         if not choices.contains(rhs) {
             if choices.count == 0 {
-                error(start, "`${show(rt)}` has no implementation of `$traitName<${show(rhs)}>` to call by name")
+                error(start, "`${show(rt)}` has no implementation of `$traitName<${show(rhs)}>` to call by name", end, "write the operator: `x ${operatorSymbol(op)} y`")
             } else {
-                error(start, "`${show(rt)}` does not implement `$traitName<${show(rhs)}>`")
+                var offered: List<String> = []
+                for c in choices {
+                    offered.add("`$traitName<${show(c)}>`")
+                }
+                error(start, "`${show(rt)}` does not implement `$traitName<${show(rhs)}>`", end, "`${show(rt)}` implements ${offered.join(" and ")}")
             }
             return errorExpr(start, end)
         }

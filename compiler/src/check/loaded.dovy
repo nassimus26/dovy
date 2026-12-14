@@ -122,7 +122,7 @@ extend BodyCk {
     internal fun unloadedRelation(base: Int): Bool {
         let name = unwrapped[base]
         if name != null {
-            error(body.exprs[base].start, "`$name` is loaded here, so this already is its rows")
+            error(body.exprs[base].start, "`$name` is loaded here, so this already is its rows", body.exprs[base].end, "drop `.value`")
             return true
         }
         let x = body.exprs[base]
@@ -138,7 +138,7 @@ extend BodyCk {
         if covers(paths, field) {
             return false
         }
-        error(x.start, "`$field` is not loaded here")
+        error(x.start, "`$field` is not loaded here", x.end, "add `@Load(\"$field\")` to the repository method that read it, call `repo.load(x, \"$field\")`, or mark the parameter `@Loaded(\"$field\")`")
         return true
     }
 

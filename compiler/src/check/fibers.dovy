@@ -97,13 +97,13 @@ extend BodyCk {
             for c in fx.places {
                 let l = body.locals[c]
                 if not trusted and not l.boxed and not self.shareable(l.ty, []) {
-                    self.error(start, "an `async` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`")
+                    self.error(start, "an `async` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", end, "make the class a `shared class`, or give the task a value with what it needs")
                 }
             }
             for c in fx.places {
                 let l = body.locals[c]
                 if l.boxed {
-                    self.error(start, "an `async` block cannot capture the `var` `${l.name}`: two fibers would change it at once")
+                    self.error(start, "an `async` block cannot capture the `var` `${l.name}`: two fibers would change it at once", end, "copy it into a `let` first: `let ${l.name}Now = ${l.name}`")
                 }
             }
         }
@@ -137,7 +137,7 @@ extend BodyCk {
             return body.exprs.count - 1
         }
         if t.kind != TypeKind.Error {
-            self.errorAt(inner, "`await` waits for a `Task`, not a value of type `${self.show(t)}`")
+            self.errorAt(inner, "`await` waits for a `Task`, not a value of type `${self.show(t)}`", "start one with `async { ... }`")
         }
         return self.errorExpr(start, end)
     }
@@ -157,9 +157,9 @@ extend BodyCk {
                 continue
             }
             if l.boxed {
-                self.error(at, "a `shared` function cannot capture the `var` `${l.name}`")
+                self.error(at, "a `shared` function cannot capture the `var` `${l.name}`", help = "copy it to a `let`, or keep it in a `shared class`")
             } else {
-                self.error(at, "a `shared` function can capture only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`")
+                self.error(at, "a `shared` function can capture only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", help = "make the class a `shared class`, or pass what it needs as a parameter")
             }
         }
     }
@@ -183,7 +183,7 @@ extend BodyCk {
             cond.add(self.expr(e, want(condTy)))
         }
         if me < 0 {
-            self.error(start, "`waitUntil` waits inside a method of a `shared class`, whose methods wake it")
+            self.error(start, "`waitUntil` waits inside a method of a `shared class`, whose methods wake it", end, "use a `Channel`, or move this into a method of a `shared class`")
             return self.errorExpr(start, end)
         }
         if exprs.count != 1 {
@@ -290,7 +290,7 @@ extend BodyCk {
         if not known {
             let probed = self.seqItem(blk, emitter)
             if probed.count == 0 {
-                self.error(start, "the type of the elements of this `seq` block is not known here")
+                self.error(start, "the type of the elements of this `seq` block is not known here", end, "yield a value in it, or write the type of the sequence: `let s: Seq<Int> = seq { ... }`")
                 return self.errorExpr(start, end)
             }
             item = probed[0]
@@ -316,9 +316,9 @@ extend BodyCk {
             for c in fx.places {
                 let l = self.body.locals[c]
                 if l.boxed {
-                    self.error(start, "a `seq` block cannot capture the `var` `${l.name}`: its producer runs beside the consumer")
+                    self.error(start, "a `seq` block cannot capture the `var` `${l.name}`: its producer runs beside the consumer", end, "copy it into a `let` first: `let ${l.name}Now = ${l.name}`")
                 } else if not self.shareable(l.ty, []) {
-                    self.error(start, "a `seq` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`")
+                    self.error(start, "a `seq` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", end, "make the class a `shared class`, or pass the block a value with what it needs")
                 }
             }
         }
