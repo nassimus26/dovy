@@ -232,6 +232,10 @@ fun main() {
     print(config())
     print(parsePort("http"))
     print(parsePort("99999").ok() ?? 80)
+    var cache = ["a": 1]
+    cache["b"] ??= 2
+    cache["a"] ??= 10
+    print(cache)
 }
 ```
 
@@ -240,7 +244,10 @@ no nickname
 Ok(8081)
 Err(BadPort(text=http))
 80
+[a: 1, b: 2]
 ```
+
+`x ??= v` sets `x` only when it is null, and on a map adds a key only when it is absent.
 
 A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler. When an index may be out of range on purpose, `?[` reads the element as a `T?` instead:
 

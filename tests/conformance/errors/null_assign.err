@@ -1,0 +1,27 @@
+error: `??=` sets what may be null, and this is an `Int`, never null
+ --> null_assign.dovy:9:11
+  |
+9 |     count ??= 4
+  |           ^^^
+  |
+help: assign it with `=`
+error: `name` is declared with `let`, so it cannot be assigned
+  --> null_assign.dovy:11:5
+   |
+11 |     name ??= "x"
+   |     ^^^^
+   |
+help: declare it with `var name`
+error: expected `String?`, found `Int`
+  --> null_assign.dovy:13:15
+   |
+13 |     label ??= 5
+   |               ^
+error: `??=` sets what may be null, and this element is an `Int`, never null
+  --> null_assign.dovy:15:5
+   |
+15 |     xs[0] ??= 3
+   |     ^^^^^
+   |
+help: assign it with `=`
+error: could not compile `null_assign`: 4 errors

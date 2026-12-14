@@ -176,6 +176,7 @@ Err(BadPort(text=http))
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
 - A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
+- `x ??= v` sets `x` only when it is null; `cache[key] ??= compute(key)` adds an absent map key.
 - `==` compares a `T?` with a `T` directly (`name == "Ada"` is false when `name` is null).
 - `seq { ... yield(x) ... }` is a lazy `Seq`; without a written type its elements have the type of the yielded values, and a `?` inside makes it a `Seq<T, E>` (no final `Ok(())` needed).
 - A line starting with `.`, `?.` or a binary operator such as `+` continues the previous line. A line starting with `(`, `[`, `{`, `?` or `-` starts a new statement, so a call's parentheses and a trailing lambda stay on the line of what they apply to.
@@ -482,6 +483,10 @@ fun main() {
     print(config())
     print(parsePort("http"))
     print(parsePort("99999").ok() ?? 80)
+    var cache = ["a": 1]
+    cache["b"] ??= 2
+    cache["a"] ??= 10
+    print(cache)
 }
 ```
 
@@ -490,7 +495,10 @@ no nickname
 Ok(8081)
 Err(BadPort(text=http))
 80
+[a: 1, b: 2]
 ```
+
+`x ??= v` sets `x` only when it is null, and on a map adds a key only when it is absent.
 
 A bug, such as an index out of range, is not an error to handle: it is a *failure*, which stops the program with a stack trace. `catchFailure` catches one at a boundary, such as a request handler. When an index may be out of range on purpose, `?[` reads the element as a `T?` instead:
 
@@ -2758,6 +2766,8 @@ points[i].x = 3             // the element is taken out, changed and stored agai
 ```
 
 `c[i] op= v` reads the element with `get` and stores the result with `set`, so it works on any type that has both; on a `Map`, whose `get` gives `V?`, there is nothing to add to when the key is absent, so `counts[word] += 1` is refused with that advice: the program says what an absent key counts as, `counts[word] = (counts[word] ?? 0) + 1`, which finds the entry once ([27.4](https://dovy.cc/spec/27-performance.md)). An index that is more than names, literals and operators is computed once, before the element is read. A field of an element that is a value (`points[i].x = 3`, `lines[i].to.y += 1`) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.
+
+`a ??= v` assigns `v` when `a` is null: a `T?` variable, field or element, `v` being a `T`. `v` is evaluated only then. On a map, `cache[key] ??= compute(key)` adds an absent key and leaves a present one, the key computed once; a target that is never null is a compile error. Status: implemented (`run/null_assign.dovy`, `errors/null_assign.dovy`).
 
 On a type with an operator trait, and for `**=` on floats, `a.b op= v` is `a.b = a.b.op(v)`: the field is read again, which has no effect since the left side is a variable and its fields. Status: implemented (`run/compound_fields.dovy`).
 
