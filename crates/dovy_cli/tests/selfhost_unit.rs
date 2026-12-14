@@ -18,6 +18,10 @@ fn root() -> PathBuf {
 
 /// Build `compiler/` with this compiler and give the executable.
 fn dovyc(dir: &Path) -> PathBuf {
+    // Tests run in parallel, and two builds of `compiler/` would share its
+    // build directory.
+    static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = BUILD.lock().unwrap_or_else(|e| e.into_inner());
     let exe = dir.join(if cfg!(windows) { "dovyc.exe" } else { "dovyc" });
     let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
         .arg("build")
@@ -63,8 +67,9 @@ fn locks(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Every file under `dir`, relative to it, with its text; the dumps of
-/// the checker (`signatures.txt`, `bodies.txt`, `test-bodies.txt`, `warnings.txt`) are
-/// compared by the `selfhost` test.
+/// the checker (`signatures.txt`, `problems.txt`, `warnings.txt`,
+/// `schema-diff.txt`, `bodies.txt`, `test-bodies.txt`) are compared by the
+/// `selfhost` test.
 fn tree(dir: &Path) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -73,7 +78,17 @@ fn tree(dir: &Path) -> Vec<(String, String)> {
             let path = entry.path();
             if path.is_dir() {
                 todo.push(path);
-            } else if !matches!(entry.file_name().to_str(), Some("signatures.txt" | "bodies.txt" | "test-bodies.txt" | "warnings.txt")) {
+            } else if !matches!(
+                entry.file_name().to_str(),
+                Some(
+                    "signatures.txt"
+                        | "problems.txt"
+                        | "warnings.txt"
+                        | "schema-diff.txt"
+                        | "bodies.txt"
+                        | "test-bodies.txt"
+                )
+            ) {
                 // What the first pass and the checker collect is compared
                 // apart: signatures below, bodies by `selfhost.rs`.
                 let rel = path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
@@ -767,4 +782,224 @@ fn dovyc_lists_the_standard_library_as_dovy_does() {
         rust_list, dovy_list,
         "compiler/src/driver/stdlib.dovy lists other files than crates/dovy_cli/src/stdlib.rs"
     );
+}
+
+/// Run `git` in `dir`, failing the test when it fails.
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", "-c", "tag.gpgSign=false"])
+        .args(["-c", "commit.gpgSign=false"])
+        .args(args)
+        .output()
+        .expect("runs git");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A repository at `dir` with one commit per `(manifest version, tag)`,
+/// each tag annotated, and `deps` in every manifest.
+fn tagged_repo(dir: &Path, name: &str, deps: &str, versions: &[(&str, &str)]) {
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    git_in(dir, &["init", "-q"]);
+    for (version, tag) in versions {
+        write(dir, "dovy.toml", &format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n{deps}"));
+        write(dir, "src/main.dovy", &format!("pub fun hello(): String = \"{name} {version}\"\n"));
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-q", "-m", version]);
+        git_in(dir, &["tag", "-a", tag, "-m", tag]);
+    }
+}
+
+/// What one run of `dovy unit` or `dovyc unit` gave: success, its error
+/// and warning lines, the lock file and the layout, with its home
+/// replaced by `HOME`.
+fn resolved(cmd: &mut Command, app: &Path, home: &Path, out: &Path) -> (bool, String, String, String) {
+    let run = cmd.current_dir(app).env("PWD", app).env("DOVY_HOME", home).output().expect("runs");
+    let text = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    let said: Vec<&str> = text.lines().filter(|l| l.starts_with("error: ") || l.starts_with("warning: ")).collect();
+    let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap_or_default();
+    let layout = std::fs::read_to_string(out.join("layout.txt")).unwrap_or_default();
+    let home = home.to_string_lossy().to_string();
+    (run.status.success(), said.join("\n"), lock, layout.replace(&home, "HOME"))
+}
+
+/// Requirements the lock file does not pin yet are resolved as `dovy`
+/// resolves them: version tags listed and the newest that fits taken,
+/// ranges, pre-releases, tags, branches and abbreviated commits, conflicts
+/// explained, earlier choices undone when a later package rejects them,
+/// packages in a directory of a repository, and the registry's index
+/// (published versions only, yanked ones left out, named registries);
+/// then the same projects again from the lock files written, with empty
+/// caches, and with a lock file whose tag moved or whose checksum is wrong.
+#[test]
+fn dovyc_resolves_git_and_registry_dependencies_as_dovy_does() {
+    if cfg!(windows) || Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let url = |name: &str| format!("file://{}", base.join(name).display());
+    let lib = base.join("lib");
+    tagged_repo(
+        &lib,
+        "lib",
+        "",
+        &[
+            ("0.1.0", "v0.1.0"),
+            ("0.2.0", "v0.2.0"),
+            ("0.2.1", "v0.2.1"),
+            ("0.2.9", "v0.3.0"),
+            ("1.0.0", "v1.0.0"),
+            ("1.1.0-beta.1", "v1.1.0-beta.1"),
+        ],
+    );
+    write(&lib, "src/main.dovy", "pub fun hello(): String = \"tip\"\n");
+    git_in(&lib, &["commit", "-q", "-am", "tip"]);
+    let commit_of = |tag: &str| git_in(&lib, &["rev-parse", &format!("{tag}^{{commit}}")]);
+    let older = git_in(&lib, &["rev-parse", "HEAD~3"]);
+    tagged_repo(
+        &base.join("pin"),
+        "pin",
+        &format!("[dependencies]\nlib = {{ git = \"{}\", version = \"=0.2.0\" }}\n", url("lib")),
+        &[("1.0.0", "v1.0.0")],
+    );
+    let mono = base.join("mono");
+    std::fs::create_dir_all(&mono).unwrap();
+    git_in(&mono, &["init", "-q"]);
+    write(&mono, "packages/core/dovy.toml", "[package]\nname = \"core\"\nversion = \"1.2.0\"\n");
+    write(&mono, "packages/core/src/main.dovy", "pub fun c(): Int = 1\n");
+    write(&mono, "README", "mono\n");
+    git_in(&mono, &["add", "-A"]);
+    git_in(&mono, &["commit", "-q", "-m", "core"]);
+    git_in(&mono, &["tag", "packages/core/v1.2.0"]);
+    // The registry's index: 0.2.0 and 0.2.1 published, 1.0.0 yanked.
+    let index = base.join("index");
+    std::fs::create_dir_all(&index).unwrap();
+    git_in(&index, &["init", "-q"]);
+    let scratch = base.join("sums");
+    for (version, yanked) in [("0.2.0", false), ("0.2.1", false), ("1.0.0", true)] {
+        // The checksum, as `dovy` computes it.
+        let app = scratch.join(version);
+        write(
+            &app,
+            "dovy.toml",
+            &format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nlib = {{ git = \"{}\", version = \"={version}\" }}\n",
+                url("lib")
+            ),
+        );
+        write(&app, "src/main.dovy", "fun main() {\n}\n");
+        let mut rust = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        rust.arg("unit").arg(&app).arg(app.join("out"));
+        resolved(&mut rust, &app, &scratch.join("home"), &app.join("out"));
+        let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+        let sum = lock.lines().find(|l| l.starts_with("checksum")).unwrap().split('"').nth(1).unwrap().to_string();
+        write(
+            &index,
+            &format!("packages/li/lib/{version}.toml"),
+            &format!(
+                "name = \"lib\"\nversion = \"{version}\"\nrepository = \"{}\"\ntag = \"v{version}\"\ncommit = \"{}\"\nchecksum = \"{sum}\"\n{}",
+                url("lib"),
+                commit_of(&format!("v{version}")),
+                if yanked { "yanked = true\n" } else { "" }
+            ),
+        );
+    }
+    git_in(&index, &["add", "-A"]);
+    git_in(&index, &["commit", "-q", "-m", "index"]);
+    let lib_url = url("lib");
+    let cases: Vec<(&str, String)> = vec![
+        ("minor", format!("lib = {{ git = \"{lib_url}\", version = \"0.2\" }}")),
+        ("newest", format!("lib = {{ git = \"{lib_url}\" }}")),
+        ("range", format!("lib = {{ git = \"{lib_url}\", version = \">=0.2.0, <1.0.0\" }}")),
+        ("major", format!("lib = {{ git = \"{lib_url}\", version = \"1\" }}")),
+        ("pre", format!("lib = {{ git = \"{lib_url}\", version = \"1.1.0-beta.1\" }}")),
+        ("wrong-manifest", format!("lib = {{ git = \"{lib_url}\", version = \"0.3\" }}")),
+        ("no-match", format!("lib = {{ git = \"{lib_url}\", version = \"5\" }}")),
+        ("tag", format!("lib = {{ git = \"{lib_url}\", tag = \"v0.1.0\" }}")),
+        ("branch", format!("lib = {{ git = \"{lib_url}\", branch = \"main\" }}")),
+        ("rev", format!("lib = {{ git = \"{lib_url}\", rev = \"{}\" }}", &older[..10])),
+        ("no-branch", format!("lib = {{ git = \"{lib_url}\", branch = \"gone\" }}")),
+        (
+            "conflict",
+            format!(
+                "pin = {{ git = \"{}\", version = \"1\" }}\nlib = {{ git = \"{lib_url}\", version = \"0.2.1\" }}",
+                url("pin")
+            ),
+        ),
+        (
+            "backtrack",
+            format!(
+                "pin = {{ git = \"{}\", version = \"1\" }}\nlib = {{ git = \"{lib_url}\", version = \">=0.1.0, <0.3.0\" }}",
+                url("pin")
+            ),
+        ),
+        ("dir", format!("core = {{ git = \"{}\", dir = \"packages/core\", version = \"1\" }}", url("mono"))),
+        ("registry", "lib = \"0.2\"".to_string()),
+        ("registry-yanked", "lib = \"1\"".to_string()),
+        ("registry-missing", "nothere = \"1\"".to_string()),
+        ("registry-named", "lib = { registry = \"acme\", version = \"0.2\" }".to_string()),
+        ("registry-unknown", "lib = { registry = \"zzz\", version = \"0.2\" }".to_string()),
+    ];
+    let mut failures = Vec::new();
+    let mut resolved_ok = 0;
+    let mut check = |name: &str, manifest: &str, lock: Option<&str>| {
+        let mut results = Vec::new();
+        for who in ["rust", "dovy"] {
+            let app = base.join("apps").join(format!("{name}-{who}"));
+            let _ = std::fs::remove_dir_all(&app);
+            write(&app, "dovy.toml", manifest);
+            write(&app, "src/main.dovy", "fun main() {\n    print(\"x\")\n}\n");
+            if let Some(l) = lock {
+                write(&app, "dovy.lock", l);
+            }
+            let home = base.join("homes").join(format!("{name}-{who}"));
+            let _ = std::fs::remove_dir_all(&home);
+            let out = app.join("out");
+            let mut cmd = if who == "rust" {
+                let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+                c.arg("unit").arg(&app).arg(&out);
+                c
+            } else {
+                let mut c = Command::new(&exe);
+                c.arg("unit").arg(root().join("std")).arg(&app).arg(&out);
+                c
+            };
+            cmd.env("DOVY_REGISTRY", url("index"));
+            results.push(resolved(&mut cmd, &app, &home, &out));
+        }
+        if results[0] != results[1] {
+            failures.push(format!("{name}:\n  rust: {:?}\n  dovy: {:?}", results[0], results[1]));
+        }
+        if results[0].0 && !results[0].2.is_empty() {
+            resolved_ok += 1;
+        }
+        results.swap_remove(0)
+    };
+    for (name, deps) in &cases {
+        let extra = if *name == "registry-named" {
+            format!("[registries]\nacme = \"{}\"\n", url("index"))
+        } else {
+            String::new()
+        };
+        let manifest = format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n{extra}[dependencies]\n{deps}\n");
+        let (ok, _, lock, _) = check(name, &manifest, None);
+        if ok && !lock.is_empty() {
+            // From the lock file just written, with an empty cache.
+            check(&format!("{name}-locked"), &manifest, Some(&lock));
+            if *name == "minor" {
+                let other = |hex: &str| format!("{}{}", if hex.starts_with('0') { '1' } else { '0' }, &hex[1..]);
+                let tag = commit_of("v0.2.1");
+                let moved = lock.replace(&tag, &other(&tag));
+                check("moved-tag", &manifest, Some(&moved));
+                let sum = lock.split("sha256:").nth(1).unwrap()[..64].to_string();
+                let bad = lock.replace(&sum, &other(&sum));
+                check("wrong-checksum", &manifest, Some(&bad));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} cases differ:\n{}", failures.len(), failures.join("\n"));
+    assert!(resolved_ok >= 20, "only {resolved_ok} cases resolved");
 }

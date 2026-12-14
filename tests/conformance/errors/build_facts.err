@@ -4,5 +4,5 @@ error: `Target.arch` describes the build, so it is known only at compile time
 12 |     print(Target.arch())
    |           ^^^^^^^^^^^^^
    |
-help: use it in a `const`, an annotation's argument such as `@Component(when = ...)`, or a `comptime` block
+help: use it in a `const`, an annotation's argument such as `@Component(when = ...)`, a `comptime` block or the condition of a `comptime if`
 error: could not compile `build_facts`: 1 error
