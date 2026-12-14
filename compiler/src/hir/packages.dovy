@@ -42,6 +42,16 @@ pub class Layout {
     // function, and the files of `testFiles` are test code.
     pub var tests: Bool = false
     pub var testFiles: List<Bool> = []
+    // The project's `migrations/`, in the order they apply (chapter
+    // 24.6): repositories are checked against the schema they build.
+    pub var migrations: List<Migration> = []
+    // The features the build enables (chapter 12.7), which compile-time
+    // code reads with `Feature.enabled(name)`.
+    pub var features: List<String> = []
+    // What each file's `embed("path")` and `embedBytes("path")` read
+    // (chapter 13.4), by `file<TAB>path`: `+` and the bytes in hex, or
+    // `-` and why the file could not be read.
+    pub var embeds: Map<String, String> = [:]
 }
 
 internal class Packages {

@@ -1955,6 +1955,31 @@ pub fn project_signatures(
 /// The problems the first pass records in the first of `files`, one per
 /// line as `start..end message`, in the order they are found. The compiler
 /// written in Dovy prints the same (`dovyc problems`).
+/// The problems the first pass finds in a whole project (generated code
+/// that cannot be written, repositories that do not fit the migrations'
+/// schema...), one per line, sorted: `file start..end message`.
+pub fn project_problems(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    library: bool,
+) -> String {
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
+    let cx = collect::collect_with(&all, &layout, TyTable::default());
+    let mut lines: Vec<(usize, u32, u32, &str)> = cx
+        .diags
+        .iter()
+        .map(|d| (d.file, u32::from(d.range.start()), u32::from(d.range.end()), d.message.as_str()))
+        .collect();
+    lines.sort();
+    lines.iter().map(|(f, a, b, m)| format!("{f} {a}..{b} {m}\n")).collect()
+}
+
 pub fn problems(files: &[Parse]) -> String {
     use std::fmt::Write;
     let mut all = files.to_vec();

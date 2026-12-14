@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+const GREETING: String = embed("../data/greeting.txt")
+
+fun logo(): Bytes = embedBytes("../data/logo.bin")
+
+fun wrong(name: String) {
+    // Not UTF-8 text.
+    print(embed("../data/logo.bin"))
+    // Missing.
+    print(embed("../data/missing.txt"))
+    // Outside the project.
+    print(embed("../../schema/dovy.toml"))
+    // A path the compiler cannot know.
+    print(embed("../data/$name"))
+    print(embed(name))
+    // Two paths.
+    print(embed("../data/greeting.txt", "../data/logo.bin"))
+}
+
+fun main() {
+    print(GREETING.byteCount)
+    print(logo().count)
+    wrong("greeting.txt")
+}
