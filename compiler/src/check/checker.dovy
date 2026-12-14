@@ -11,7 +11,7 @@
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeTable, TypeNames, TraitRef, Bind, primitive, paramType, adtType, intSigned, ERROR, UNIT, NEVER, BOOL, CHAR, STR, INT, FLOAT, NULL, F16, BF16, F32}
 import hir.{Program, FuncDef, FieldDef, Param, FuncKind, AdtKind, Collected, FuncSource, ItemRef, MemberRef, Vis, visOf, initializer}
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_TEST}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
 
@@ -62,6 +62,9 @@ internal fun isWordByte(b: Int): Bool =
 value Extension(func: Int, file: Int, isPublic: Bool, exported: Bool)
 
 // The bodies of a program, checked on demand.
+// A remote task: its key, its entry point, what it captures and gives.
+pub value RemoteTask(pub key: String, pub entry: Int, pub names: List<String>, pub tys: List<Type>, pub ret: Type)
+
 pub class Checker(pub cx: Collected) {
     pub var program: Program = cx.program
     pub var names: TypeNames = cx.program.names()
@@ -84,6 +87,9 @@ pub class Checker(pub cx: Collected) {
     internal var held: List<BodyError> = []
     // The entry points of remote tasks made so far, which number the next.
     internal var remoteTasks = 0
+    // The entry points of the remote tasks made, for the manifest and
+    // for `cluster.runTask` (`remoteDispatch`).
+    pub var remoteEntries: List<RemoteTask> = []
     // The incremental state, when a session checks (incremental.dovy).
     internal var incr: Incr? = null
     // The stages of distributed collections, as `distributedStage` made
@@ -1143,6 +1149,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if source.kind == SOURCE_FUN or source.kind == SOURCE_GENERATED {
             funBody(source.node)
+        } else if source.kind == SOURCE_SCRIPT {
+            scriptBody(source.node)
         } else if source.kind == SOURCE_CONST or source.kind == SOURCE_DEFAULT {
             let node = source.node
             let root = if ret != null then expr(node, want(ret ?? ERROR)) else expr(node, INFER)
@@ -1283,6 +1291,42 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if ret == null {
             def.ret = ty(root)
         }
+    }
+
+    // The `main` of a script (chapter 18.7): the statements at the top of
+    // the file, then the `Ok(Unit)` of its generated declaration.
+    internal fun scriptBody(decl: Int) {
+        for p in def.params {
+            body.params.add(addLocal(p.name, p.ty, false, false))
+        }
+        let written = tree
+        tree = ck.cx.files[file]
+        var first: List<Stmt> = []
+        for s in ck.cx.scriptStatements(file) {
+            let st = stmt(s)
+            if st != null {
+                first.add(st)
+                for p in pending {
+                    first.add(p)
+                }
+                pending = []
+            }
+        }
+        tree = written
+        let fb = tree.child(decl, Kind.FUN_BODY)
+        let blk = if fb >= 0 then tree.child(fb, Kind.BLOCK) else -1
+        if blk < 0 {
+            return
+        }
+        let root = block(blk, want(ret ?? ERROR))
+        let made = body.exprs[root]
+        if made.kind == E_BLOCK {
+            for st in made.stmts {
+                first.add(st)
+            }
+            made.stmts = first
+        }
+        body.root = root
     }
 
     internal fun funBody(decl: Int) {
@@ -3576,7 +3620,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun returnExpr(node: Int): Int {
-        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_TEST {
+        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_SCRIPT and source.kind != SOURCE_TEST {
             errorAt(node, "`return` is allowed only in functions")
             return errorAtNode(node)
         }
@@ -3940,7 +3984,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if vt.kind == TypeKind.Error or vt == NEVER {
             return errorAtNode(node)
         }
-        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_TEST {
+        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_SCRIPT and source.kind != SOURCE_TEST {
             errorAt(node, "`?` is allowed only in functions, since it returns from one")
             return errorAtNode(node)
         }
@@ -4441,6 +4485,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         written.a = loopedId
         let writtenId = body.exprs.count - 1
         let live = self.liveLanes(src, v, elem, b, start, end)
+        if live >= 0 {
+            // `liveLanes` checked the source: `list.lanes(..).indexed()`.
+            let list = body.exprs[body.exprs[body.exprs[src].b].b].a
+            body.liveLanes.add(LiveLanes(live, list, writtenId))
+        }
         return if live >= 0 then live else writtenId
     }
 

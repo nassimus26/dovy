@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The intrinsics of `Array<T, N>` (chapter 2.17; crates/dovy_mir/src/
+// lower/array.rs): a value of `N` elements, laid out as fields are.
+
+import types.{Type}
+import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator, TrapKind}
+import mir.{localPlace}
+
+extend FnLower {
+    // The body of the member `name` of `Array`.
+    internal fun arrayIntrinsic(name: String) {
+        var params: List<Int> = []
+        for p in body.params {
+            if locals[p] >= 0 {
+                params.add(locals[p])
+            }
+        }
+        var atTy = retTy
+        var i = 0
+        while i < body.locals.count {
+            if body.locals[i].isSelf {
+                atTy = localTys[i]
+                break
+            }
+            i += 1
+        }
+        let n = l.arrayLen(atTy)
+        if n < 0 {
+            unported("an intrinsic of `Array` on another type")
+            return
+        }
+        let elem = l.arrayElem(atTy)
+        let last = lastName(name)
+        var result = Val.None
+        if last == "filled" {
+            let m = func.ret ?? return
+            let out = temp(m)
+            let base = Operand.Addr(out)
+            // `body` for each index from 0 to `n - 1`.
+            let c = temp(MTy.I64)
+            assign(c, Rvalue.Use(intOp(0, MTy.I64)))
+            let cond = newBlock()
+            let bodyB = newBlock()
+            let exit = newBlock()
+            termTo(Terminator.Goto(cond), cond)
+            let st = l.noSite()
+            let num = Num.Int(64, false)
+            let go = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, num, Operand.Copy(c), intOp(n, MTy.I64), st))
+            termTo(Terminator.Branch(go, bodyB, exit), bodyB)
+            let place = elemAt(base, Operand.Copy(c), elem)
+            if place != null and params.count > 0 {
+                let v = take(at(localPlace(params[0], func.locals[params[0]])), elem)
+                store(place, v)
+            }
+            assign(c, Rvalue.Bin(BinOp.Add, num, Operand.Copy(c), intOp(1, MTy.I64), st))
+            termTo(Terminator.Goto(cond), exit)
+            result = own(Val.Mem(out), atTy)
+        } else if last == "get" and params.count >= 2 {
+            let me = params[0]
+            let index = Operand.Copy(localPlace(params[1], func.locals[params[1]]))
+            checkBound(index, n)
+            let place = elemAt(arrayBase(me), index, elem)
+            if place != null {
+                result = take(at(place), elem)
+            }
+        } else if last == "set" and params.count >= 2 {
+            let me = params[0]
+            let index = Operand.Copy(localPlace(params[1], func.locals[params[1]]))
+            checkBound(index, n)
+            let place = elemAt(arrayBase(me), index, elem)
+            if place != null and params.count >= 3 {
+                replace(place, at(localPlace(params[2], func.locals[params[2]])), elem)
+            }
+        } else {
+            unported("the intrinsic `$name`")
+            return
+        }
+        let r = func.retLocal
+        let t = func.ret
+        if r != null and t != null {
+            store(localPlace(r, t), result)
+        }
+        term(Terminator.Return)
+    }
+
+    // The address of the array `self`: the caller's in a `mut fun`.
+    fun arrayBase(me: Int): Operand =
+        if selfByRef then Operand.Copy(localPlace(me, MTy.Ptr)) else Operand.Addr(localPlace(me, func.locals[me]))
+
+    // Where element `index` of the array at `base` is; null when the
+    // elements take no space.
+    fun elemAt(base: Operand, index: Operand, elem: Type): Place? {
+        let emty = l.mty(elem) ?? return null
+        let num = l.ptrNum()
+        let st = l.noSite()
+        let off = compute(MTy.Ptr, Rvalue.Bin(BinOp.Mul, num, index, intOp(l.program.sizeOf(emty), MTy.Ptr), st))
+        let addr = compute(MTy.Ptr, Rvalue.Bin(BinOp.Add, num, base, off, st))
+        let p = self.ptrLocal(addr)
+        return Place(true, p, 0, emty)
+    }
+
+    // Fail unless `0 <= index < n`.
+    fun checkBound(index: Operand, n: Int) {
+        let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), index, intOp(n, MTy.I64), l.noSite()))
+        let good = newBlock()
+        let bad = newBlock()
+        termTo(Terminator.Branch(ok, good, bad), bad)
+        termTo(Terminator.Trap(TrapKind.IndexOutOfRange, self.siteHere()), good)
+    }
+}

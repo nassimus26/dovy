@@ -1,0 +1,730 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `for x in xs { sum += term }` over integers and `for i in a..<b { sum
+// += term }` over `xs[i]`, vectorized with their checks kept (chapters
+// 14.5 and 27.4; crates/dovy_mir/src/lower/reduce.rs).
+//
+// Each operation fails on overflow, at the element where a product or
+// the running sum leaves the range of its type, so the additions cannot
+// simply be reordered. The loop runs over blocks of 2^12 elements
+// instead. One pass computes a block's sum with wrapping operations and
+// whether all its elements are small enough that nothing in the block
+// could have left the range. When they are and the sum before the block
+// is at most a quarter of the type's range, the wrapped sum is exact.
+// Otherwise the block runs again element by element as written, which
+// fails at the same element and with the same message.
+
+import check.{E_LAMBDA, E_LOCAL, E_LIT, E_BLOCK, E_BINARY, E_BUILTIN, E_CALL, L_INT, B_ADD, B_SUB, B_MUL, BI_CONVERT, S_ASSIGN, S_COMPOUND}
+import hir.{FuncKind}
+import types.{Type, TypeKind, INT}
+import mir.{BinOp, MTy, Num, Operand, Place, Rvalue, Terminator}
+import mir.{localPlace, numTy}
+
+// Elements per block: 2^12.
+const BLOCK_BITS: Int = 12
+// The most nodes a term may have, and the most lists it may read.
+const TERM_SIZE: Int = 24
+const LISTS: Int = 4
+const MAX_INT: Int = 9223372036854775807
+const MIN_INT: Int = -9223372036854775807 - 1
+
+const TERM_ELEM: Int = 0
+const TERM_CONST: Int = 1
+const TERM_BIN: Int = 2
+
+// What is added at each step: the element of list `k`, converted to the
+// sum's type when it is narrower; a constant; or an operation on two.
+internal class Term(pub kind: Int, pub k: Int, pub c: Int) {
+    pub var op: BinOp = BinOp.AddWrap
+    pub var a: Term? = null
+    pub var b: Term? = null
+}
+
+// A range of values, both ends included.
+internal value Span(pub lo: Int, pub hi: Int)
+
+// A sum that can be computed by blocks: the term; with `test >= 0`, the
+// elements must be in [-2^test, 2^test), or [0, 2^test) when unsigned and
+// at least that wide, for a block's wrapped sum to be exact; the sum's
+// type; the element type of each list the term reads.
+internal class Plan(pub term: Term, pub test: Int, pub num: Num, pub elems: List<Type>)
+
+// The step of a sum: the accumulator and what is added.
+internal value SumStep(pub acc: Int, pub value: Int)
+
+// The term with `inner` in place of the element.
+fun termOf(t: Term, inner: Term): Term {
+    let a = t.a
+    let b = t.b
+    if t.kind == TERM_ELEM {
+        return inner
+    }
+    if t.kind == TERM_BIN and a != null and b != null {
+        let out = Term(TERM_BIN, 0, 0)
+        out.op = t.op
+        out.a = termOf(a, inner)
+        out.b = termOf(b, inner)
+        return out
+    }
+    return t
+}
+
+fun termSize(t: Term): Int {
+    let a = t.a
+    let b = t.b
+    if t.kind == TERM_BIN and a != null and b != null {
+        return 1 + termSize(a) + termSize(b)
+    }
+    return 1
+}
+
+fun addFits(a: Int, b: Int): Int? {
+    if b > 0 and a > MAX_INT - b {
+        return null
+    }
+    if b < 0 and a < MIN_INT - b {
+        return null
+    }
+    return a + b
+}
+
+fun subFits(a: Int, b: Int): Int? {
+    if b < 0 and a > MAX_INT + b {
+        return null
+    }
+    if b > 0 and a < MIN_INT + b {
+        return null
+    }
+    return a - b
+}
+
+fun mulFits(a: Int, b: Int): Int? {
+    if a == 0 or b == 0 {
+        return 0
+    }
+    if a == 1 {
+        return b
+    }
+    if b == 1 {
+        return a
+    }
+    if a == MIN_INT or b == MIN_INT {
+        return null
+    }
+    let aa = if a < 0 then 0 - a else a
+    let bb = if b < 0 then 0 - b else b
+    let positive = (a > 0) == (b > 0)
+    if aa <= MAX_INT / bb {
+        return a * b
+    }
+    // The least value of all, a negative product of that size.
+    if not positive and MAX_INT % bb == bb - 1 and aa == MAX_INT / bb + 1 {
+        return MIN_INT
+    }
+    return null
+}
+
+// The least and greatest value of the term when the element of list `k`
+// is in `elems[k]`, or null if it or a part of it can leave `[lo, hi]`,
+// the range of the sum's type. An element range of null is one no `Int`
+// holds.
+fun termRange(t: Term, elems: List<Span?>, lo: Int, hi: Int): Span? {
+    var r = Span(t.c, t.c)
+    if t.kind == TERM_ELEM {
+        r = elems[t.k] ?? return null
+    } else if t.kind == TERM_BIN {
+        let ta = t.a ?? return null
+        let tb = t.b ?? return null
+        let a = termRange(ta, elems, lo, hi) ?? return null
+        let b = termRange(tb, elems, lo, hi) ?? return null
+        if t.op == BinOp.AddWrap {
+            r = Span(addFits(a.lo, b.lo) ?? return null, addFits(a.hi, b.hi) ?? return null)
+        } else if t.op == BinOp.SubWrap {
+            r = Span(subFits(a.lo, b.hi) ?? return null, subFits(a.hi, b.lo) ?? return null)
+        } else {
+            let p0 = mulFits(a.lo, b.lo) ?? return null
+            let p1 = mulFits(a.lo, b.hi) ?? return null
+            let p2 = mulFits(a.hi, b.lo) ?? return null
+            let p3 = mulFits(a.hi, b.hi) ?? return null
+            var least = p0
+            var most = p0
+            for p in [p1, p2, p3] {
+                if p < least {
+                    least = p
+                }
+                if p > most {
+                    most = p
+                }
+            }
+            r = Span(least, most)
+        }
+    }
+    if r.lo >= lo and r.hi <= hi {
+        return r
+    }
+    return null
+}
+
+// Whether elements of `bits` bits are tested at all for `b`: when the
+// type holds values outside [-2^b, 2^b).
+fun tested(bits: Int, signed: Bool, b: Int): Bool = b + (if signed then 1 else 0) < bits
+
+fun intBitsOf(n: Num): Int = match n {
+    Num.Int(bits, _) -> bits
+    else -> 0
+}
+
+fun intSignedOf(n: Num): Bool = match n {
+    Num.Int(_, signed) -> signed
+    else -> false
+}
+
+fun isInt(n: Num): Bool = match n {
+    Num.Int(_, _) -> true
+    else -> false
+}
+
+extend FnLower {
+    fun localOf(e: Int): Int = if body.exprs[e].kind == E_LOCAL then body.exprs[e].a else -1
+
+    // `(acc, value)` when `body` is `acc += value` or `acc = acc + value`
+    // alone.
+    fun sumStepOf(e: Int): SumStep? {
+        let x = body.exprs[e]
+        if x.kind != E_BLOCK or x.a >= 0 or x.stmts.count != 1 {
+            return null
+        }
+        let s = x.stmts[0]
+        var target = -1
+        var value = -1
+        if s.kind == S_COMPOUND and s.c == B_ADD {
+            target = s.a
+            value = s.b
+        } else if s.kind == S_ASSIGN {
+            let v = body.exprs[s.b]
+            if v.kind == E_BINARY and v.c == B_ADD and localOf(v.a) == localOf(s.a) {
+                target = s.a
+                value = v.b
+            } else {
+                return null
+            }
+        } else {
+            return null
+        }
+        let acc = localOf(target)
+        if acc < 0 {
+            return null
+        }
+        return SumStep(acc, value)
+    }
+
+    // `e` as an element: which list's (and its type in `elemOut`), or -1.
+    // `v` is the variable of `for x in list` whose element has the type
+    // `elemTy`, or with `byIndex` the variable of `for i in a..<b`: the
+    // elements are `list[i]`.
+    fun sumElement(e: Int, v: Int, byIndex: Bool, elemTy: Type, lists: inout List<Int>, elemOut: inout List<Type>): Int {
+        if not byIndex {
+            if localOf(e) != v {
+                return -1
+            }
+            elemOut.add(elemTy)
+            return 0
+        }
+        // `list[var]`, the prelude's `List.get`.
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or x.items.count != 1 {
+            return -1
+        }
+        let def = l.hir.funcs[x.a]
+        if def.kind != FuncKind.Method and def.kind != FuncKind.MutMethod {
+            return -1
+        }
+        if def.owner != l.list or l.list < 0 or lastName(def.name) != "get" or x.more.count > 0 or localOf(x.items[0]) != v {
+            return -1
+        }
+        let list = localOf(x.b)
+        if list < 0 {
+            return -1
+        }
+        let d = body.locals[list]
+        if cells[list] or d.boxed or d.isInout or locals[list] < 0 {
+            return -1
+        }
+        let elem = l.listElem(localTys[list]) ?? return -1
+        var k = -1
+        var i = 0
+        while i < lists.count {
+            if lists[i] == list and k < 0 {
+                k = i
+            }
+            i += 1
+        }
+        if k < 0 {
+            if lists.count >= LISTS {
+                return -1
+            }
+            lists.add(list)
+            k = lists.count - 1
+        }
+        elemOut.add(elem)
+        return k
+    }
+
+    // `e` as a term, every part of it of type `acc`. `lists` gets the
+    // variables of the lists a term over indices reads.
+    fun sumTerm(e: Int, v: Int, byIndex: Bool, elemTy: Type, acc: Type, lists: inout List<Int>): Term? {
+        if not (ty(e) == acc) {
+            return null
+        }
+        let x = body.exprs[e]
+        var found: List<Type> = []
+        if x.kind == E_BUILTIN and x.a == BI_CONVERT and x.items.count == 1 {
+            // `Int(x)` of a narrower element, which holds every value of it.
+            let k = sumElement(x.items[0], v, byIndex, elemTy, &lists, &found)
+            if k < 0 {
+                return null
+            }
+            let to = l.num(acc)
+            let from = l.num(found[0])
+            if not isInt(to) or not isInt(from) {
+                return null
+            }
+            if found[0].kind == TypeKind.Int and intBitsOf(from) < intBitsOf(to) {
+                return Term(TERM_ELEM, k, 0)
+            }
+            return null
+        }
+        if x.kind == E_LIT and x.lit.kind == L_INT {
+            return Term(TERM_CONST, 0, x.lit.int)
+        }
+        if x.kind == E_BLOCK and x.stmts.count == 0 and x.a >= 0 {
+            // A lambda's body.
+            return sumTerm(x.a, v, byIndex, elemTy, acc, &lists)
+        }
+        if x.kind == E_BINARY {
+            if x.c != B_ADD and x.c != B_SUB and x.c != B_MUL {
+                return null
+            }
+            let a = sumTerm(x.a, v, byIndex, elemTy, acc, &lists) ?? return null
+            let b = sumTerm(x.b, v, byIndex, elemTy, acc, &lists) ?? return null
+            let t = Term(TERM_BIN, 0, 0)
+            t.op = if x.c == B_ADD then BinOp.AddWrap else if x.c == B_SUB then BinOp.SubWrap else BinOp.MulWrap
+            t.a = a
+            t.b = b
+            return t
+        }
+        let k = sumElement(e, v, byIndex, elemTy, &lists, &found)
+        if k < 0 or not (found[0] == acc) {
+            return null
+        }
+        return Term(TERM_ELEM, k, 0)
+    }
+
+    // Where the sum's variable is, when the loop may keep the sum in a
+    // temporary until it ends. An `inout` variable could be read by a
+    // caller that catches the failure, which must see every sum before
+    // it; a local cannot.
+    fun sumVariable(acc: Int, v: Int): Place? {
+        let d = body.locals[acc]
+        if cells[acc] or d.boxed or d.isInout or byRef(acc) or locals[acc] < 0 or acc == v {
+            return null
+        }
+        return varPlace(acc)
+    }
+
+    // The values each list's elements can have, and with `test >= 0` the
+    // values they have when they pass the test for it.
+    fun elemSpans(elems: List<Type>, test: Int): List<Span?> {
+        var out: List<Span?> = []
+        for t in elems {
+            let n = l.num(t)
+            let bits = intBitsOf(n)
+            let signed = intSignedOf(n)
+            if test >= 0 and tested(bits, signed, test) {
+                out.add(Span(if signed then 0 - (1 << test) else 0, (1 << test) - 1))
+            } else if signed {
+                out.add(if bits >= 64 then Span(MIN_INT, MAX_INT) else Span(0 - (1 << (bits - 1)), (1 << (bits - 1)) - 1))
+            } else if bits >= 63 {
+                out.add(if bits == 63 then Span(0, MAX_INT) else null)
+            } else {
+                out.add(Span(0, (1 << bits) - 1))
+            }
+        }
+        return out
+    }
+
+    // How the sum of `term` over elements of the types `elems` is
+    // computed by blocks in `accTy`, if it can be.
+    fun sumPlan(term: Term, accTy: Type, elems: List<Type>): Plan? {
+        if accTy.kind != TypeKind.Int {
+            return null
+        }
+        let num = l.num(accTy)
+        let bits = intBitsOf(num)
+        if not intSignedOf(num) or (bits != 32 and bits != 64) or termSize(term) > TERM_SIZE {
+            return null
+        }
+        for t in elems {
+            if t.kind != TypeKind.Int or not isInt(l.num(t)) {
+                return null
+            }
+        }
+        // The term of every step within 2^(bits - 14) and the sum before
+        // a block within 2^(bits - 2): every running sum in the block is
+        // inside the type. The elements are tested against the widest
+        // range that keeps the term there.
+        let lo = if bits == 64 then MIN_INT else 0 - (1 << (bits - 1))
+        let hi = if bits == 64 then MAX_INT else (1 << (bits - 1)) - 1
+        let limit = 1 << (bits - 2 - BLOCK_BITS)
+        var test = -1
+        let natural = termRange(term, elemSpans(elems, -1), lo, hi)
+        if natural == null or natural.lo < 0 - limit or natural.hi >= limit {
+            var b = 62
+            var found = false
+            while b >= 4 and not found {
+                let r = termRange(term, elemSpans(elems, b), lo, hi)
+                if r != null and r.lo >= 0 - limit and r.hi < limit {
+                    found = true
+                } else {
+                    b -= 1
+                }
+            }
+            if not found {
+                return null
+            }
+            test = b
+        }
+        return Plan(term, test, num, elems)
+    }
+
+    // The loop `for var in list { acc += term }` as blocks, when that is
+    // its whole body, `acc` is an `Int` or `i32` variable and the term is
+    // one this file computes. False otherwise, having emitted nothing.
+    internal fun intSumLoop(v: Int, list: Int, loopE: Int): Bool {
+        let step = sumStepOf(loopE) ?? return false
+        let accTy = body.locals[step.acc].ty
+        let elemTy = l.listElem(ty(list)) ?? return false
+        var lists: List<Int> = []
+        let term = sumTerm(step.value, v, false, elemTy, accTy, &lists) ?? return false
+        let plan = sumPlan(term, accTy, [elemTy]) ?? return false
+        let accPlace = sumVariable(step.acc, v) ?? return false
+        if locals[v] < 0 {
+            return false
+        }
+        let s = sumBlocks(list, intOp(0, MTy.I64), intOp(0, MTy.I64), [], plan, Operand.Copy(accPlace), 0, locals[v], elemTy, step.value)
+        store(accPlace, at(s))
+        return true
+    }
+
+    // The loop `for var in start..<end { acc += term }` as blocks, when
+    // that is its whole body and the term is made of `list[var]` for
+    // lists the function holds in variables. False otherwise, having
+    // emitted nothing.
+    internal fun intSumRange(v: Int, start: Int, end: Int, loopE: Int): Bool {
+        let step = sumStepOf(loopE) ?? return false
+        let accTy = body.locals[step.acc].ty
+        if not (ty(start) == INT) or not (localTys[v] == INT) {
+            return false
+        }
+        var lists: List<Int> = []
+        let term = sumTerm(step.value, v, true, INT, accTy, &lists) ?? return false
+        if lists.count == 0 {
+            return false
+        }
+        var elems: List<Type> = []
+        for list in lists {
+            let elem = l.listElem(localTys[list]) ?? return false
+            if list == step.acc or varPlace(list) == null {
+                return false
+            }
+            elems.add(elem)
+        }
+        let plan = sumPlan(term, accTy, elems) ?? return false
+        let accPlace = sumVariable(step.acc, v) ?? return false
+        if locals[v] < 0 {
+            return false
+        }
+        // The ends once, in order, as `for` evaluates them.
+        let vals = evalArgs([start, end], 0, false)
+        let first = compute(MTy.I64, Rvalue.Use(op(vals[0], MTy.I64)))
+        let last = compute(MTy.I64, Rvalue.Use(op(vals[1], MTy.I64)))
+        let s = sumBlocks(-1, first, last, lists, plan, Operand.Copy(accPlace), 1, locals[v], INT, step.value)
+        store(accPlace, at(s))
+        return true
+    }
+
+    // `source.map(f)...sum()` or `.sumOf(f)`, the call `e`, by blocks:
+    // the lambdas in the order they apply, each a term of its parameter.
+    // False, having emitted nothing, when it is not such a sum; the
+    // value is left in `fusedValue`.
+    internal fun sumChain(e: Int, source: Int, lambdas: List<Int>): Bool {
+        let accTy = ty(e)
+        let elemTy = l.listElem(ty(source)) ?? return false
+        var term = Term(TERM_ELEM, 0, 0)
+        var input = elemTy
+        var lists: List<Int> = []
+        for f in lambdas {
+            let x = body.exprs[f]
+            if x.kind != E_LAMBDA or x.items.count != 1 {
+                return false
+            }
+            let p = x.items[0]
+            if not (localTys[p] == input) or body.locals[p].boxed {
+                return false
+            }
+            let t = sumTerm(x.a, p, false, input, accTy, &lists) ?? return false
+            term = termOf(t, term)
+            input = accTy
+        }
+        if not (input == accTy) {
+            return false
+        }
+        let plan = sumPlan(term, accTy, [elemTy]) ?? return false
+        let t0 = numTy(plan.num)
+        var places: List<Place> = []
+        for f in lambdas {
+            self.giveLambdaLocals(f)
+            places.add(temp(t0))
+        }
+        let outerLambdas = chainLambdas
+        let outerPlaces = chainPlaces
+        let outerSite = chainSite
+        chainLambdas = lambdas
+        chainPlaces = places
+        chainSite = l.noSite()
+        let s = sumBlocks(source, intOp(0, MTy.I64), intOp(0, MTy.I64), [], plan, intOp(0, t0), 2, -1, elemTy, -1)
+        chainLambdas = outerLambdas
+        chainPlaces = outerPlaces
+        chainSite = outerSite
+        fusedValue = Val.Op(Operand.Copy(s))
+        return true
+    }
+
+    // The sum of the plan's term, starting at `from`: the temporary that
+    // holds it after the loop. Over every element of the list `listE`,
+    // or with `listE < 0` over the indices from `first0` up to `last0` in
+    // the lists the locals `ranged` hold. A block that takes the checked
+    // way runs the step as written: with `mode` 0 the loop's variable
+    // `varLocal` is the element, with 1 it is the index.
+    fun sumBlocks(listE: Int, first0: Operand, last0: Operand, ranged: List<Int>, plan: Plan, from: Operand, mode: Int, varLocal: Int, elemTy: Type, value: Int): Place {
+        let st = if mode == 2 then chainSite else site(value)
+        let term = plan.term
+        let test = plan.test
+        let num = plan.num
+        let elems = plan.elems
+        let bits = intBitsOf(num)
+        let t0 = numTy(num)
+        let index = Num.Int(64, true)
+        let offset = Num.Int(64, false)
+        let unsigned = Num.Int(bits, false)
+        let byte = Num.Int(8, false)
+        let plain = l.noSite()
+        // The lists, where the indices start, where they end, and for a
+        // range whether each index is in every list.
+        var lists: List<Operand> = []
+        var first = first0
+        var n = last0
+        let isRange = listE < 0
+        if not isRange {
+            // The list as `for` takes it: its own reference, unless it
+            // is a parameter the function never reassigns.
+            let lt = ty(listE)
+            let stable = self.stableList(listE)
+            let v = expr(listE)
+            let snap = temp(MTy.Ptr)
+            if stable {
+                store(snap, v)
+            } else {
+                let taken = take(v, lt)
+                store(snap, taken)
+                own(at(snap), lt)
+            }
+            lists.add(Operand.Copy(snap))
+            let count = self.listLen(Operand.Copy(snap))
+            first = intOp(0, MTy.I64)
+            n = compute(MTy.I64, Rvalue.Use(count))
+        } else {
+            // The variables keep the lists for the whole loop, which
+            // assigns to none of them.
+            for local in ranged {
+                let p = varPlace(local)
+                if p != null {
+                    let snap = temp(MTy.Ptr)
+                    assign(snap, Rvalue.Use(Operand.Copy(p)))
+                    lists.add(Operand.Copy(snap))
+                }
+            }
+        }
+        var counts: List<Operand> = []
+        if isRange {
+            for list in lists {
+                let count = self.listLen(list)
+                counts.add(compute(MTy.I64, Rvalue.Use(count)))
+            }
+        }
+        let s = temp(t0)
+        assign(s, Rvalue.Use(from))
+        let start = temp(MTy.I64)
+        assign(start, Rvalue.Use(first))
+        let head = newBlock()
+        let blockB = newBlock()
+        let exit = newBlock()
+        termTo(Terminator.Goto(head), head)
+        let more = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, index, Operand.Copy(start), n, plain))
+        termTo(Terminator.Branch(more, blockB, exit), blockB)
+        poll()
+        // end = start + min(BLOCK, n - start); the difference of two `Int`
+        // is taken as an unsigned number, which holds it.
+        let left = compute(MTy.I64, Rvalue.Bin(BinOp.SubWrap, offset, n, Operand.Copy(start), plain))
+        let size = temp(MTy.I64)
+        let b = intOp(1 << BLOCK_BITS, MTy.I64)
+        assign(size, Rvalue.Use(b))
+        let short = newBlock()
+        let sized = newBlock()
+        let fewer = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, offset, left, b, plain))
+        termTo(Terminator.Branch(fewer, short, sized), short)
+        assign(size, Rvalue.Use(left))
+        termTo(Terminator.Goto(sized), sized)
+        let end = compute(MTy.I64, Rvalue.Bin(BinOp.AddWrap, index, Operand.Copy(start), Operand.Copy(size), plain))
+        let t = temp(t0)
+        let j = temp(MTy.I64)
+        let slow = newBlock()
+        let next = newBlock()
+        if isRange {
+            // Every index of the block inside every list, or the block
+            // takes the checked way, which fails at the index that is not.
+            var inside = compute(MTy.I8, Rvalue.Bin(BinOp.Ge, index, Operand.Copy(start), intOp(0, MTy.I64), plain))
+            for count in counts {
+                let within = compute(MTy.I8, Rvalue.Bin(BinOp.Le, index, end, count, plain))
+                inside = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, inside, within, plain))
+            }
+            let scan0 = newBlock()
+            termTo(Terminator.Branch(inside, scan0, slow), scan0)
+        }
+        // One pass: the wrapped sum, and whether every element is in the
+        // tested range: every `x + 2^b` below 2^(b + 1), so their or is
+        // too (an unsigned `x` below 2^b itself).
+        assign(t, Rvalue.Use(intOp(0, t0)))
+        var wide: List<Place?> = []
+        for e in elems {
+            let en = l.num(e)
+            if test < 0 or not tested(intBitsOf(en), intSignedOf(en), test) {
+                wide.add(null)
+                continue
+            }
+            let w = temp(numTy(en))
+            assign(w, Rvalue.Use(intOp(0, w.ty)))
+            wide.add(w)
+        }
+        assign(j, Rvalue.Use(Operand.Copy(start)))
+        let scan = newBlock()
+        let scanB = newBlock()
+        let scanned = newBlock()
+        termTo(Terminator.Goto(scan), scan)
+        let go = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, index, Operand.Copy(j), end, plain))
+        termTo(Terminator.Branch(go, scanB, scanned), scanB)
+        var values: List<Operand> = []
+        var k = 0
+        while k < elems.count {
+            let e = elems[k]
+            let en = l.num(e)
+            let elemUnsigned = Num.Int(intBitsOf(en), false)
+            let p = self.elemPlace(lists[k], Operand.Copy(j), e)
+            if p == null {
+                unported("a sum of elements that take no space")
+                return s
+            }
+            let x = compute(p.ty, Rvalue.Use(Operand.Copy(p)))
+            let w = wide[k]
+            if w != null {
+                var seen = x
+                if intSignedOf(en) {
+                    seen = compute(p.ty, Rvalue.Bin(BinOp.AddWrap, elemUnsigned, x, intOp(1 << test, p.ty), plain))
+                }
+                assign(w, Rvalue.Bin(BinOp.Or, elemUnsigned, Operand.Copy(w), seen, plain))
+            }
+            // To a wider type: it cannot fail.
+            values.add(if en == num then x else compute(t0, Rvalue.Cast(en, num, x, plain)))
+            k += 1
+        }
+        let add = termValue(term, values, num, plain)
+        assign(t, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(t), add, plain))
+        assign(j, Rvalue.Bin(BinOp.AddWrap, index, Operand.Copy(j), intOp(1, MTy.I64), plain))
+        termTo(Terminator.Goto(scan), scanned)
+        // The sum before the block in [-2^(bits - 2), 2^(bits - 2)].
+        let quarter = 1 << (bits - 2)
+        let shifted = compute(t0, Rvalue.Bin(BinOp.AddWrap, unsigned, Operand.Copy(s), intOp(quarter, t0), plain))
+        var ok = compute(MTy.I8, Rvalue.Bin(BinOp.Le, unsigned, shifted, intOp(quarter << 1, t0), plain))
+        k = 0
+        while k < elems.count {
+            let w = wide[k]
+            let en = l.num(elems[k])
+            if w != null and test >= 0 {
+                let top = intOp(1 << (test + (if intSignedOf(en) then 1 else 0)), w.ty)
+                let narrow = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(intBitsOf(en), false), Operand.Copy(w), top, plain))
+                ok = compute(MTy.I8, Rvalue.Bin(BinOp.And, byte, narrow, ok, plain))
+            }
+            k += 1
+        }
+        let fast = newBlock()
+        termTo(Terminator.Branch(ok, fast, slow), fast)
+        assign(s, Rvalue.Bin(BinOp.AddWrap, num, Operand.Copy(s), Operand.Copy(t), plain))
+        termTo(Terminator.Goto(next), slow)
+        // The block again, a step at a time, as written.
+        assign(j, Rvalue.Use(Operand.Copy(start)))
+        let again = newBlock()
+        let againB = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Goto(again), again)
+        let go2 = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, index, Operand.Copy(j), end, plain))
+        termTo(Terminator.Branch(go2, againB, done), againB)
+        if mode == 0 {
+            let p = self.elemPlace(lists[0], Operand.Copy(j), elemTy)
+            if p != null {
+                store(localPlace(varLocal, func.locals[varLocal]), at(p))
+            }
+        } else if mode == 1 {
+            assign(localPlace(varLocal, MTy.I64), Rvalue.Use(Operand.Copy(j)))
+        }
+        var so = intOp(0, t0)
+        if mode == 2 {
+            var current = self.elemPlace(lists[0], Operand.Copy(j), elemTy) ?? s
+            var c = 0
+            while c < chainLambdas.count {
+                let made = self.apply(chainLambdas[c], [current])
+                let o = op(made, t0)
+                assign(chainPlaces[c], Rvalue.Use(o))
+                current = chainPlaces[c]
+                c += 1
+            }
+            so = Operand.Copy(current)
+        } else {
+            let sv = expr(value)
+            so = op(sv, t0)
+        }
+        assign(s, Rvalue.Bin(BinOp.Add, num, Operand.Copy(s), so, st))
+        assign(j, Rvalue.Bin(BinOp.AddWrap, index, Operand.Copy(j), intOp(1, MTy.I64), plain))
+        termTo(Terminator.Goto(again), done)
+        termTo(Terminator.Goto(next), next)
+        assign(start, Rvalue.Use(end))
+        termTo(Terminator.Goto(head), exit)
+        return s
+    }
+
+    // The term's value for the elements `xs`, already of the sum's type,
+    // with operations that wrap.
+    fun termValue(term: Term, xs: List<Operand>, num: Num, plain: Int): Operand {
+        if term.kind == TERM_ELEM {
+            return xs[term.k]
+        }
+        let ta = term.a
+        let tb = term.b
+        if term.kind == TERM_BIN and ta != null and tb != null {
+            let a = termValue(ta, xs, num, plain)
+            let b = termValue(tb, xs, num, plain)
+            return compute(numTy(num), Rvalue.Bin(term.op, num, a, b, plain))
+        }
+        return intOp(term.c, numTy(num))
+    }
+}

@@ -279,6 +279,8 @@ extend Collector {
         if f >= 0 {
             funcSpots.remove(f)
             generatedFile[f] = file
+            genAt[f] = tree.starts[node]
+            genEnd[f] = tree.ends[node]
         }
         return f
     }
@@ -301,7 +303,10 @@ extend Collector {
             return -1
         }
         program.generated.add(written)
-        return funSignature(file, written, decl, name, FuncKind.Free, -1)
+        let f = funSignature(file, written, decl, name, FuncKind.Free, -1)
+        placedTrees.add(written)
+        placedAt.add(tree.starts[node])
+        return f
     }
 
     // The name generated code reaches a function by.
@@ -643,6 +648,10 @@ extend Collector {
                     return
                 }
                 program.generated.add(written)
+                let asked = w.spots[level]
+                lazyFile[gname] = uf
+                lazyAt[gname] = asked.tree.starts[asked.node]
+                lazyEnd[gname] = asked.tree.ends[asked.node]
                 lazyLet(uf, written, decl)
                 states.append(", $gname")
                 j += 1
@@ -750,7 +759,8 @@ extend Collector {
             let annargs = argsText(s.file, u.args)
             let cname = "__dovy_entrycall$index"
             let ctext = "fun $cname() = $entryName<$atext>(${targetText(s)}$annargs)\n"
-            let spot = funcSpots[f] ?? continue
+            // At the annotation that asked for the entry.
+            let spot = useSpots[n - 1]
             let cf = generatedFun(s.file, spot.tree, spot.node, label, ctext)
             if cf < 0 {
                 continue
@@ -769,6 +779,9 @@ extend Collector {
         for d in written.nodes(0) {
             if written.kinds[d] == Kind.LET_DECL {
                 program.generated.add(written)
+                lazyFile[r.name] = r.file
+                lazyAt[r.name] = r.tree.starts[r.node]
+                lazyEnd[r.name] = r.tree.ends[r.node]
                 lazyLet(r.file, written, d)
                 return
             }

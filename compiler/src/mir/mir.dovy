@@ -234,7 +234,7 @@ pub enum Terminator {
     Unreachable
 }
 
-pub class Block(pub unwind: Int?, pub termLoc: Loc) {
+pub class Block(pub var unwind: Int?, pub termLoc: Loc) {
     pub var stmts: List<Statement> = []
     pub var term: Terminator = Terminator.Unreachable
 }

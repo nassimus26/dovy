@@ -1,0 +1,858 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// C calls (chapters 15.2 and 15.8), `Ptr<T>` and `c.Str`, as
+// crates/dovy_mir/src/lower/foreign.rs makes them.
+//
+// A fiber's stack is small, and C code may need a deep one, so a C call
+// does not run on it. The call site writes the arguments into a block of
+// slots on its own stack, then asks the runtime to run the call's thunk
+// on the carrier thread's stack. The thunk, a function of the C calling
+// convention, reads the arguments, calls the C function, and writes the
+// result into the last slot. Each slot takes 8 bytes, so the thunk needs
+// nothing but the C function's signature. A `@Layout(C)` value, which C
+// takes and gives by value, is in its slot by address: the backend passes
+// it as the platform's C convention says.
+
+import check.{Expr, E_LIT, L_STR}
+import hir.{AdtKind, FuncDef}
+import types.{Type, TypeKind, intBits, intSigned, STR, F32}
+import mir.{Abi, BinOp, Block, CEnum, CField, CPrototype, CStruct, CStructDecl, CType, Callee, Const, Export, Foreign, Function, Layout, Loc, MTy, Named, NamedValue, Num, Operand, Place, Rvalue, RuntimeFn, Statement, Stmt, Terminator}
+import mir.{localPlace, runtimeSymbol, hexOf, showTy, STRING_LAYOUT}
+
+internal const WORK_FFI_THUNK: Int = 12
+internal const WORK_CALLBACK: Int = 13
+internal const WORK_FFI_PTR_THUNK: Int = 14
+internal const WORK_FFI_VAR_THUNK: Int = 15
+internal const WORK_CALLBACK_ENTRY: Int = 16
+
+const SLOT: Int = 8
+
+// What a slot is given, and the type it is given as.
+value SlotArg(op: Operand, ty: MTy)
+
+// Whether C extends a narrow integer of `ty` as signed.
+fun signedInt(ty: Type): Bool = ty.kind == TypeKind.Int and intSigned(ty.id)
+
+// The argument a thunk passes for a slot: a scalar, or the `@Layout(C)`
+// value at the address the slot holds.
+fun bySlot(local: Int, ty: MTy): Operand = if isAgg(ty) then Operand.Addr(Place(true, local, 0, ty)) else Operand.Copy(localPlace(local, ty))
+
+fun shortName(name: String): String {
+    var from = 0
+    var i = 0
+    while i < name.byteCount {
+        if name.__byte(i) == 0x2e {
+            from = i + 1
+        }
+        i += 1
+    }
+    return name.__slice(from, name.byteCount)
+}
+
+extend Lower {
+    // The text of argument `index` of the built-in annotation `name` on
+    // the function `f`, when it is a string literal.
+    fun annotationText(f: Int, name: String, index: Int): String? {
+        let arg = cx.funcAnnotationArg(f, name, index)
+        if arg < 0 {
+            return null
+        }
+        ck.ensure(arg)
+        let body = ck.bodies[arg] ?? return null
+        if body.root < 0 {
+            return null
+        }
+        let e = body.exprs[body.root]
+        return if e.kind == E_LIT and e.lit.kind == L_STR then e.lit.text else null
+    }
+
+    fun slotsLayout(name: String, slots: Int): Int {
+        program.layouts.add(Layout(hexOf(name), slots * SLOT, SLOT, false))
+        return program.layouts.count - 1
+    }
+
+    // The machine type of `ty` in a C signature; the scalars of a
+    // `@Layout(C)` value are noted for the backend.
+    internal fun cMty(ty: Type): MTy? {
+        let m = mty(ty) ?? return null
+        match m {
+            MTy.Agg(lay) -> {
+                let a = adtOf(ty)
+                if a >= 0 and cx.cEnumInt(a) >= 0 {
+                    self.noteCEnum(CEnum(lay, tagMty(a), intSigned(cx.cEnumInt(a))))
+                    return m
+                }
+                for s in program.cStructs {
+                    if s.layout == lay {
+                        return m
+                    }
+                }
+                let s = CStruct(lay)
+                self.cLeaves(ty, 0, s)
+                // Kept in the order of their layouts.
+                var at = program.cStructs.count
+                while at > 0 and program.cStructs[at - 1].layout > lay {
+                    at -= 1
+                }
+                program.cStructs.insert(at, s)
+            }
+            else -> {}
+        }
+        return m
+    }
+
+    fun noteCEnum(e: CEnum) {
+        var at = 0
+        while at < program.cEnums.count and program.cEnums[at].layout < e.layout {
+            at += 1
+        }
+        if at < program.cEnums.count and program.cEnums[at].layout == e.layout {
+            program.cEnums[at] = e
+        } else {
+            program.cEnums.insert(at, e)
+        }
+    }
+
+    // Each scalar of the `@Layout(C)` value type `ty`, by its offset.
+    fun cLeaves(ty: Type, base: Int, into: CStruct) {
+        let offsets = adt(ty).offsets
+        var fi = 0
+        while fi < offsets.count {
+            let off = offsets[fi]
+            if off < 0 {
+                fi += 1
+                continue
+            }
+            let fty = fieldTy(ty, fi)
+            let fa = adtOf(fty)
+            if fa >= 0 and cx.cEnumInt(fa) >= 0 {
+                into.fields.add(CField(base + off, tagMty(fa)))
+                fi += 1
+                continue
+            }
+            let m = mty(fty)
+            if m != null {
+                if isAgg(m) {
+                    self.cLeaves(fty, base + off, into)
+                } else {
+                    into.fields.add(CField(base + off, m))
+                }
+            }
+            fi += 1
+        }
+    }
+
+    // The C function `f`, declared for its address.
+    internal fun foreignId(f: Int): Int = self.ffi(f).id
+
+    // The function of the C convention that calls the Dovy function `f`.
+    internal fun callback(f: Int): Int {
+        let known = callbacks[f]
+        if known != null {
+            return known
+        }
+        let id = newFunc(Work(WORK_CALLBACK, f, []))
+        callbacks[f] = id
+        return id
+    }
+
+    // The slots of a call from C on a thread Dovy did not start, and the
+    // function a temporary fiber runs for it.
+    fun callbackEntryId(f: Int): Ffi {
+        let known = callbackEntries[f]
+        if known != null {
+            return known
+        }
+        let def = hir.funcs[f]
+        let layout = self.slotsLayout("<arguments from C of ${def.name}>", def.params.count + 1)
+        let id = newFunc(Work(WORK_CALLBACK_ENTRY, f, []))
+        let made = Ffi(-1, id, layout)
+        callbackEntries[f] = made
+        return made
+    }
+
+    // The C symbol of the wrapper of `f`.
+    fun callbackSymbol(f: Int): String {
+        let def = hir.funcs[f]
+        if not cx.exports().contains(f) {
+            return mangle(package, "cb\$\$${def.name}")
+        }
+        let written = self.annotationText(f, "Export", 0)
+        if written != null and written != "" {
+            return written
+        }
+        var path = packagePath(funcFile(f))
+        path.add(shortName(def.name))
+        return path.join("_")
+    }
+
+    // What the work `WORK_CALLBACK` makes for `f`. On a thread of Dovy's,
+    // it calls `f` as the fiber that called C; on another thread, it
+    // writes the arguments into slots and has a temporary fiber run `f`
+    // while the thread waits. A failure of `f` cannot unwind through C
+    // frames, so it ends the program (chapter 15.9).
+    internal fun callbackWrapper(f: Int): Function {
+        let target = funcId(f, [])
+        let entry = self.callbackEntryId(f)
+        let def = hir.funcs[f]
+        let pos = loc(funcFile(f), funcStart(f))
+        let func = Function(hexOf("C calls ${def.name}"), hexOf(self.callbackSymbol(f)))
+        for p in def.params {
+            let m = self.cMty(p.ty)
+            if m != null {
+                func.params.add(func.locals.count)
+                func.locals.add(m)
+            }
+        }
+        let ret = self.cMty(def.ret)
+        var dest: Place? = null
+        if ret != null {
+            func.locals.add(ret)
+            func.ret = ret
+            func.retLocal = func.locals.count - 1
+            dest = localPlace(func.locals.count - 1, ret)
+        }
+        func.locals.add(MTy.Ptr)
+        let exn = func.locals.count - 1
+        func.locals.add(MTy.I8)
+        let on = func.locals.count - 1
+        func.locals.add(MTy.Agg(entry.layout))
+        let pack = localPlace(func.locals.count - 1, MTy.Agg(entry.layout))
+        // A `@Layout(C)` value goes by address, to Dovy and into a slot.
+        var args: List<Operand> = []
+        for p in func.params {
+            let ty = func.locals[p]
+            args.add(if isAgg(ty) then Operand.Addr(localPlace(p, ty)) else Operand.Copy(localPlace(p, ty)))
+        }
+        let first = Block(null, pos)
+        first.stmts.add(Statement(Stmt.Call(localPlace(on, MTy.I8), Callee.Runtime(runtimeSymbol(RuntimeFn.CallbackEnter)), []), pos, null))
+        first.term = Terminator.Branch(Operand.Copy(localPlace(on, MTy.I8)), 1, 3)
+        let direct = Block(null, pos)
+        direct.stmts.add(Statement(Stmt.Call(dest, Callee.Func(target), args), pos, 2))
+        direct.stmts.add(Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CallbackLeave)), []), pos, null))
+        direct.term = Terminator.Return
+        let failed = Block(null, pos)
+        failed.stmts.add(Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CallbackFailed)), [Operand.Copy(localPlace(exn, MTy.Ptr))]), pos, null))
+        failed.term = Terminator.Unreachable
+        // Another thread: the arguments go into slots, the result comes
+        // back in the last one.
+        let visit = Block(null, pos)
+        var i = 0
+        while i < args.count {
+            let ty = func.locals[func.params[i]]
+            visit.stmts.add(Statement(Stmt.Assign(pack.field(i * SLOT, if isAgg(ty) then MTy.Ptr else ty), Rvalue.Use(args[i])), pos, null))
+            i += 1
+        }
+        let last = func.params.count * SLOT
+        let given = dest
+        if given != null and isAgg(given.ty) {
+            visit.stmts.add(Statement(Stmt.Assign(pack.field(last, MTy.Ptr), Rvalue.Use(Operand.Addr(given))), pos, null))
+        }
+        visit.stmts.add(Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.RunForeign)), [Operand.Const(Const.FuncAddr(entry.thunk)), Operand.Addr(pack)]), pos, null))
+        if given != null and not isAgg(given.ty) {
+            visit.stmts.add(Statement(Stmt.Assign(given, Rvalue.Use(Operand.Copy(pack.field(last, given.ty)))), pos, null))
+        }
+        visit.term = Terminator.Return
+        func.blocks = [first, direct, failed, visit]
+        func.loc = pos
+        func.abi = Abi.C
+        func.exn = exn
+        return func
+    }
+
+    // What the work `WORK_CALLBACK_ENTRY` makes for `f`: `(slots: *u8)`,
+    // run by a temporary fiber; it calls `f` with the arguments in the
+    // slots and writes the result into the last one.
+    internal fun callbackEntry(f: Int): Function {
+        let target = funcId(f, [])
+        let def = hir.funcs[f]
+        let pos = loc(funcFile(f), funcStart(f))
+        let func = Function(hexOf("C calls ${def.name} from another thread"), hexOf(mangle(package, "visit\$\$${def.name}")))
+        func.locals = [MTy.Ptr]
+        let body = Block(null, pos)
+        var args: List<Operand> = []
+        var i = 0
+        while i < def.params.count {
+            let m = self.cMty(def.params[i].ty)
+            if m != null {
+                let local = func.locals.count
+                let lty = if isAgg(m) then MTy.Ptr else m
+                func.locals.add(lty)
+                body.stmts.add(Statement(Stmt.Assign(localPlace(local, lty), Rvalue.Use(Operand.Copy(Place(true, 0, i * SLOT, lty)))), pos, null))
+                args.add(bySlot(local, m))
+            }
+            i += 1
+        }
+        let last = def.params.count * SLOT
+        let rm = self.cMty(def.ret)
+        var ret: Place? = null
+        if rm != null {
+            let local = func.locals.count
+            if isAgg(rm) {
+                // The caller's result, by address in the last slot.
+                func.locals.add(MTy.Ptr)
+                body.stmts.add(Statement(Stmt.Assign(localPlace(local, MTy.Ptr), Rvalue.Use(Operand.Copy(Place(true, 0, last, MTy.Ptr)))), pos, null))
+                ret = Place(true, local, 0, rm)
+            } else {
+                func.locals.add(rm)
+                ret = localPlace(local, rm)
+            }
+        }
+        let exn = func.locals.count
+        func.locals.add(MTy.Ptr)
+        body.stmts.add(Statement(Stmt.Call(ret, Callee.Func(target), args), pos, 1))
+        let given = ret
+        if given != null and not isAgg(given.ty) {
+            body.stmts.add(Statement(Stmt.Assign(Place(true, 0, last, given.ty), Rvalue.Use(Operand.Copy(given))), pos, null))
+        }
+        body.term = Terminator.Return
+        let failed = Block(null, pos)
+        failed.stmts.add(Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CallbackFailed)), [Operand.Copy(localPlace(exn, MTy.Ptr))]), pos, null))
+        failed.term = Terminator.Unreachable
+        func.params = [0]
+        func.blocks = [body, failed]
+        func.loc = pos
+        func.abi = Abi.C
+        func.exn = exn
+        return func
+    }
+
+    fun cTypes(tys: List<Type>): List<CType> {
+        var out: List<CType> = []
+        for t in tys {
+            let m = self.cMty(t)
+            if m != null {
+                out.add(CType(m, signedInt(t)))
+            }
+        }
+        return out
+    }
+
+    // The C function `f`, its thunk and the layout of its slots.
+    internal fun ffi(f: Int): Ffi {
+        let known = ffis[f]
+        if known != null {
+            return known
+        }
+        let def = hir.funcs[f]
+        let written = self.annotationText(f, "Foreign", 0)
+        let symbol = if written != null and written != "" then written else shortName(def.name)
+        var tys: List<Type> = []
+        for p in def.params {
+            tys.add(p.ty)
+        }
+        let c = Foreign(hexOf(symbol))
+        c.params = self.cTypes(tys)
+        let rm = self.cMty(def.ret)
+        if rm != null {
+            c.ret = CType(rm, signedInt(def.ret))
+        }
+        if cx.cVariadic(f) {
+            c.variadic = c.params.count
+        }
+        let id = program.foreigns.count
+        program.foreigns.add(c)
+        foreignNames.add(symbol)
+        let layout = self.slotsLayout("<arguments of ${def.name}>", c.params.count + 1)
+        let thunk = newFunc(Work(WORK_FFI_THUNK, f, []))
+        let made = Ffi(id, thunk, layout)
+        ffis[f] = made
+        return made
+    }
+
+    // The thunk of the C function `f`: `(slots: *u8)`, of the C calling
+    // convention, which the runtime runs on the carrier's stack.
+    internal fun ffiThunk(f: Int): Function = self.thunk(self.ffi(f).id, false, loc(funcFile(f), funcStart(f)))
+
+    // The slots, signature and thunk of calls through C function pointers
+    // of the Dovy function type `fty`: the address comes first.
+    fun ffiPtr(fty: Type): Ffi {
+        let known = ffiPtrs[tkey(fty)]
+        if known != null {
+            return known
+        }
+        let c = Foreign(hexOf("<C function pointer ${program.foreigns.count}>"))
+        c.params = self.cTypes(tys.paramsOf(fty))
+        let ret = tys.resultOf(fty) ?? fail("lowering: a C function pointer of what is not a function type")
+        let rm = self.cMty(ret)
+        if rm != null {
+            c.ret = CType(rm, signedInt(ret))
+        }
+        let id = program.foreigns.count
+        foreignNames.add("<C function pointer $id>")
+        program.foreigns.add(c)
+        let layout = self.slotsLayout("<arguments of a C function pointer>", c.params.count + 2)
+        let w = Work(WORK_FFI_PTR_THUNK, id, [])
+        let made = Ffi(id, newFunc(w), layout)
+        ffiPtrs[tkey(fty)] = made
+        return made
+    }
+
+    // The slots and thunk of a call of the C variadic function `f` whose
+    // variable arguments have the C types `extra`.
+    fun ffiVar(f: Int, extra: List<CType>): Ffi {
+        var key = StringBuilder()
+        key.append("$f")
+        for e in extra {
+            key.append(" ${showTy(e.ty)}:${e.signed}")
+        }
+        let known = ffiVars[key.build()]
+        if known != null {
+            return known
+        }
+        let fixed = self.ffi(f)
+        let from = program.foreigns[fixed.id]
+        let c = Foreign(from.symbol)
+        c.ret = from.ret
+        c.variadic = from.variadic
+        for p in from.params {
+            c.params.add(p)
+        }
+        for e in extra {
+            c.params.add(e)
+        }
+        let id = program.foreigns.count
+        program.foreigns.add(c)
+        foreignNames.add(foreignNames[fixed.id])
+        let layout = self.slotsLayout("<arguments of ${hir.funcs[f].name}>", c.params.count + 1)
+        let made = Ffi(id, newFunc(Work(WORK_FFI_VAR_THUNK, id, [])), layout)
+        ffiVars[key.build()] = made
+        return made
+    }
+
+    internal fun ffiVarThunk(id: Int): Function = self.thunk(id, false, Loc(0, 1, 1))
+
+    internal fun ffiPtrThunk(id: Int): Function = self.thunk(id, true, Loc(0, 1, 1))
+
+    // A thunk: read the arguments from the slots, call the C function,
+    // or with `indirect` the one whose address is in the first slot, and
+    // write its result into the last slot.
+    fun thunk(id: Int, indirect: Bool, pos: Loc): Function {
+        let c = program.foreigns[id]
+        let name = foreignNames[id]
+        let symbol = if indirect then "ffi\$\$ptr$id" else if c.variadic != null then "ffi\$\$$name\$\$$id" else "ffi\$\$$name"
+        let func = Function(hexOf("C call $name"), hexOf(mangle(package, symbol)))
+        func.locals = [MTy.Ptr]
+        let body = Block(null, pos)
+        let first = if indirect then 1 else 0
+        var callee = Callee.Foreign(id)
+        if indirect {
+            func.locals.add(MTy.Ptr)
+            body.stmts.add(Statement(Stmt.Assign(localPlace(1, MTy.Ptr), Rvalue.Use(Operand.Copy(Place(true, 0, 0, MTy.Ptr)))), pos, null))
+            callee = Callee.ForeignPtr(id, localPlace(1, MTy.Ptr))
+        }
+        var args: List<Operand> = []
+        var i = 0
+        while i < c.params.count {
+            let ty = c.params[i].ty
+            let local = func.locals.count
+            let lty = if isAgg(ty) then MTy.Ptr else ty
+            func.locals.add(lty)
+            body.stmts.add(Statement(Stmt.Assign(localPlace(local, lty), Rvalue.Use(Operand.Copy(Place(true, 0, (first + i) * SLOT, lty)))), pos, null))
+            args.add(bySlot(local, ty))
+            i += 1
+        }
+        let last = (first + c.params.count) * SLOT
+        var ret: Place? = null
+        let cr = c.ret
+        if cr != null {
+            let local = func.locals.count
+            if isAgg(cr.ty) {
+                // The result goes where the address in the last slot says.
+                func.locals.add(MTy.Ptr)
+                body.stmts.add(Statement(Stmt.Assign(localPlace(local, MTy.Ptr), Rvalue.Use(Operand.Copy(Place(true, 0, last, MTy.Ptr)))), pos, null))
+                ret = Place(true, local, 0, cr.ty)
+            } else {
+                func.locals.add(cr.ty)
+                ret = localPlace(local, cr.ty)
+            }
+        }
+        body.stmts.add(Statement(Stmt.Call(ret, callee, args), pos, null))
+        let given = ret
+        if given != null and not isAgg(given.ty) {
+            body.stmts.add(Statement(Stmt.Assign(Place(true, 0, last, given.ty), Rvalue.Use(Operand.Copy(given))), pos, null))
+        }
+        body.term = Terminator.Return
+        func.params = [0]
+        func.blocks = [body]
+        func.loc = pos
+        func.abi = Abi.C
+        return func
+    }
+
+    // The `@Export` functions: C reaches each through its wrapper, and a
+    // library's header declares it.
+    internal fun exportAll() {
+        for f in cx.exports() {
+            let func = self.callback(f)
+            let def = hir.funcs[f]
+            var retSigned = -1
+            if def.ret.kind == TypeKind.Int and intBits(def.ret.id) < 32 {
+                retSigned = if intSigned(def.ret.id) then 1 else 0
+            } else if def.ret.kind == TypeKind.Bool {
+                retSigned = 0
+            }
+            program.exports.add(Export(func, retSigned))
+            let proto = CPrototype(hexOf(if def.ret.kind == TypeKind.Unit then "void" else self.cName(def.ret)))
+            for p in def.params {
+                proto.params.add(Named(hexOf(self.cName(p.ty)), hexOf(p.name)))
+            }
+            program.prototypes.add(proto)
+        }
+    }
+
+    fun declared(name: String): Bool {
+        for d in program.cStructDecls {
+            if d.name == hexOf(name) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // How a C header spells `ty`, a type that crosses to C (chapter
+    // 25.8). The `@Layout(C)` values it uses are declared.
+    fun cName(ty0: Type): String {
+        let ty = tys.inner(ty0) ?? ty0
+        let a = adtOf(ty)
+        if a >= 0 and cx.layoutC(a) and hir.adts[a].kind == AdtKind.Value {
+            let def = hir.adts[a]
+            let name = shortName(def.name)
+            if not self.declared(name) {
+                var fields: List<Named> = []
+                for f in def.fields {
+                    fields.add(Named(hexOf(self.cName(f.ty)), hexOf(f.name)))
+                }
+                let d = CStructDecl(hexOf(name), cx.adtFile(a))
+                d.fields = fields
+                program.cStructDecls.add(d)
+            }
+            return name
+        }
+        if a >= 0 and cx.cEnumInt(a) >= 0 {
+            let def = hir.adts[a]
+            let name = shortName(def.name)
+            if not self.declared(name) {
+                var values: List<NamedValue> = []
+                var i = 0
+                while i < def.variants.count {
+                    values.add(NamedValue(hexOf(def.variants[i].name), tagValue(a, i)))
+                    i += 1
+                }
+                let int = self.cName(Type(TypeKind.Int, cx.cEnumInt(a)))
+                let d = CStructDecl(hexOf(name), cx.adtFile(a))
+                d.valuesTy = hexOf(int)
+                d.values = values
+                program.cStructDecls.add(d)
+            }
+            return name
+        }
+        if ty.kind == TypeKind.Bool {
+            return "bool"
+        }
+        if ty.kind == TypeKind.Char {
+            return "uint32_t"
+        }
+        if ty.kind == TypeKind.Int {
+            return "${if intSigned(ty.id) then "" else "u"}int${intBits(ty.id)}_t"
+        }
+        if ty.kind == TypeKind.Float {
+            return if ty.id == F32 then "float" else "double"
+        }
+        if a >= 0 and a == cstr {
+            return "const char *"
+        }
+        if a >= 0 and a == ptr {
+            let args = tys.argsOf(ty)
+            if args.count > 0 {
+                let k = args[0].kind
+                let inner = adtOf(args[0])
+                let cStruct = inner >= 0 and cx.layoutC(inner) and hir.adts[inner].kind == AdtKind.Value
+                if k == TypeKind.Bool or k == TypeKind.Char or k == TypeKind.Int or k == TypeKind.Float or cStruct {
+                    return "${self.cName(args[0])} *"
+                }
+            }
+            return "void *"
+        }
+        if a >= 0 and a == cfn {
+            let args = tys.argsOf(ty)
+            let ret = if args.count > 0 then tys.resultOf(args[0]) else null
+            if ret == null {
+                return "void (*)(void)"
+            }
+            let shown = if ret.kind == TypeKind.Unit then "void" else self.cName(ret)
+            var params: List<String> = []
+            for p in tys.paramsOf(args[0]) {
+                params.add(self.cName(p))
+            }
+            return "$shown (*)(${if params.count == 0 then "void" else params.join(", ")})"
+        }
+        return "void *"
+    }
+}
+
+extend FnLower {
+    // A call through a C function pointer.
+    internal fun cPointerCall(callee: Int, args: List<Int>): Val {
+        let targs = l.tys.argsOf(ty(callee))
+        if targs.count == 0 {
+            fail("lowering: a call through what is not a C function pointer")
+        }
+        let made = l.ffiPtr(targs[0])
+        let c = l.program.foreigns[made.id]
+        let fv = expr(callee)
+        let f = op(fv, MTy.Ptr)
+        var ops: List<Operand> = []
+        var opTys: List<MTy> = []
+        var i = 0
+        while i < args.count and i < c.params.count {
+            let v = expr(args[i])
+            let s = self.slotArg(v, c.params[i].ty)
+            ops.add(s.op)
+            opTys.add(s.ty)
+            i += 1
+        }
+        let pack = temp(MTy.Agg(made.layout))
+        assign(pack.field(0, MTy.Ptr), Rvalue.Use(f))
+        i = 0
+        while i < ops.count {
+            assign(pack.field((i + 1) * SLOT, opTys[i]), Rvalue.Use(ops[i]))
+            i += 1
+        }
+        let offset = (c.params.count + 1) * SLOT
+        let cr = c.ret
+        let rm: MTy? = if cr != null then cr.ty else null
+        let ret = self.slotResult(pack, offset, rm)
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.FfiCall)), [Operand.Const(Const.FuncAddr(made.thunk)), Operand.Addr(pack)]))
+        return self.slotValue(pack, offset, rm, ret)
+    }
+
+    // An argument as its slot holds it: a `@Layout(C)` value by address.
+    fun slotArg(v: Val, m: MTy): SlotArg = if isAgg(m) then SlotArg(Operand.Addr(mem(v, m)), MTy.Ptr) else SlotArg(op(v, m), m)
+
+    // Before the call: where a `@Layout(C)` result goes, its address in
+    // the result slot.
+    fun slotResult(pack: Place, offset: Int, ret: MTy?): Place? {
+        if ret == null or not isAgg(ret) {
+            return null
+        }
+        let t = temp(ret)
+        assign(pack.field(offset, MTy.Ptr), Rvalue.Use(Operand.Addr(t)))
+        return t
+    }
+
+    // After the call: the result.
+    fun slotValue(pack: Place, offset: Int, ret: MTy?, agg: Place?): Val {
+        if agg != null {
+            return Val.Mem(agg)
+        }
+        if ret != null {
+            return Val.Op(compute(ret, Rvalue.Use(Operand.Copy(pack.field(offset, ret)))))
+        }
+        return Val.None
+    }
+
+    // A call of the C function `func`, through its thunk.
+    internal fun foreignCall(func0: Int, x: Expr): Val {
+        let fixed = l.hir.funcs[func0].params.count
+        var variable = false
+        for i in x.places {
+            variable = variable or i >= fixed
+        }
+        var made = l.ffi(func0)
+        if variable {
+            // The variable arguments, in the order of their places.
+            var order: List<Int> = []
+            var k = 0
+            while k < x.places.count {
+                if x.places[k] >= fixed {
+                    var at = order.count
+                    while at > 0 and x.places[order[at - 1]] > x.places[k] {
+                        at -= 1
+                    }
+                    order.insert(at, k)
+                }
+                k += 1
+            }
+            var extra: List<CType> = []
+            for k2 in order {
+                extra.add(self.cPromoted(ty(x.items[k2])))
+            }
+            made = l.ffiVar(func0, extra)
+        }
+        let c = l.program.foreigns[made.id]
+        var ops: List<Operand?> = []
+        var opTys: List<MTy> = []
+        var n = 0
+        while n < c.params.count {
+            ops.add(null)
+            opTys.add(MTy.Ptr)
+            n += 1
+        }
+        var k = 0
+        while k < x.items.count {
+            let i = x.places[k]
+            let v = expr(x.items[k])
+            if i < c.params.count {
+                let s = if i >= fixed then self.promote(v, ty(x.items[k]), c.params[i].ty) else self.slotArg(v, c.params[i].ty)
+                ops[i] = s.op
+                opTys[i] = s.ty
+            }
+            k += 1
+        }
+        let pack = temp(MTy.Agg(made.layout))
+        var i = 0
+        while i < ops.count {
+            let o = ops[i]
+            if o != null {
+                assign(pack.field(i * SLOT, opTys[i]), Rvalue.Use(o))
+            }
+            i += 1
+        }
+        let offset = c.params.count * SLOT
+        let cr = c.ret
+        let rm: MTy? = if cr != null then cr.ty else null
+        let ret = self.slotResult(pack, offset, rm)
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.FfiCall)), [Operand.Const(Const.FuncAddr(made.thunk)), Operand.Addr(pack)]))
+        return self.slotValue(pack, offset, rm, ret)
+    }
+
+    // The C type a variable argument of the type `t` is passed as, after
+    // C's promotions: integers narrower than `int`, `Bool` and enums of
+    // them become `int`, and `f32` becomes `double`.
+    fun cPromoted(t: Type): CType {
+        var m = MTy.Ptr
+        var s = false
+        let a = l.adtOf(t)
+        if t.kind == TypeKind.Bool {
+            m = MTy.I8
+        } else if t.kind == TypeKind.Float {
+            m = MTy.F64
+            s = true
+        } else if a >= 0 and l.cx.cEnumInt(a) >= 0 {
+            m = l.tagMty(a)
+            s = intSigned(l.cx.cEnumInt(a))
+        } else {
+            m = l.cMty(t) ?? MTy.Ptr
+            s = signedInt(t)
+        }
+        if m == MTy.I8 or m == MTy.I16 {
+            m = MTy.I32
+        }
+        return CType(m, s)
+    }
+
+    // A variable argument as C's promotions make it: `to`.
+    fun promote(v: Val, t: Type, to: MTy): SlotArg {
+        let a = l.adtOf(t)
+        let cEnum = a >= 0 and l.cx.cEnumInt(a) >= 0
+        var from = to
+        var signed = false
+        if t.kind == TypeKind.Bool {
+            from = MTy.I8
+        } else if cEnum {
+            from = l.tagMty(a)
+            signed = intSigned(l.cx.cEnumInt(a))
+        } else {
+            from = l.cMty(t) ?? to
+            signed = signedInt(t)
+        }
+        var x = intOp(0, from)
+        if cEnum {
+            // A `@Layout(C)` enum is its tag, which is its backing value.
+            let whole = l.mty(t) ?? fail("lowering: an enum without a layout")
+            let at0 = mem(v, whole)
+            x = Operand.Copy(Place(at0.deref, at0.local, at0.offset, from))
+        } else {
+            x = op(v, from)
+        }
+        if from == to {
+            return SlotArg(x, to)
+        }
+        let site = l.noSite()
+        return SlotArg(compute(to, Rvalue.Cast(numOf(from, signed), numOf(to, signed), x, site)), to)
+    }
+
+    // The members of `Ptr<T>` and `c.Str` declared `= intrinsic()`.
+    internal fun ptrIntrinsic(name: String) {
+        let me = locals[body.params[0]]
+        if me < 0 {
+            fail("lowering: a pointer that is not a local")
+        }
+        let ptr = Operand.Copy(localPlace(me, MTy.Ptr))
+        let short = shortName(name)
+        var result = Val.None
+        if short == "address" or short == "cast" or short == "bytes" {
+            let rt = func.ret ?? fail("lowering: `$short` gives a value")
+            result = Val.Op(compute(rt, Rvalue.Use(ptr)))
+        } else if short == "read" {
+            let rt = func.ret ?? fail("lowering: `read` gives a value")
+            let at0 = Place(true, me, 0, rt)
+            // A `@Layout(C)` value is copied out whole.
+            result = if isAgg(rt) then Val.Mem(at0) else Val.Op(compute(rt, Rvalue.Use(Operand.Copy(at0))))
+        } else if short == "write" {
+            let value = self.cParam(0)
+            let place = Place(true, me, 0, value.ty)
+            if isAgg(value.ty) {
+                push(Stmt.Copy(place, value))
+            } else {
+                assign(place, Rvalue.Use(Operand.Copy(value)))
+            }
+        } else if short == "offset" {
+            let args = l.tys.argsOf(localTys[body.params[0]])
+            var size = 1
+            if args.count > 0 {
+                let m = l.mty(args[0])
+                if m != null {
+                    size = l.program.sizeOf(m)
+                }
+            }
+            let count = Operand.Copy(self.cParam(0))
+            let site = l.noSite()
+            let bytes = compute(MTy.I64, Rvalue.Bin(BinOp.Mul, Num.Int(64, true), count, intOp(size, MTy.I64), site))
+            result = Val.Op(compute(MTy.Ptr, Rvalue.Bin(BinOp.Add, Num.Int(64, false), ptr, bytes, site)))
+        } else {
+            fail("lowering: no intrinsic `$short` on `Ptr`")
+        }
+        let r = func.retLocal
+        let rt = func.ret
+        if r != null and rt != null {
+            store(localPlace(r, rt), result)
+        }
+        term(Terminator.Return)
+    }
+
+    // The parameter after `self` numbered `i`.
+    fun cParam(i: Int): Place {
+        let id = locals[body.params[i + 1]]
+        if id < 0 {
+            fail("lowering: a parameter that takes no space")
+        }
+        return localPlace(id, func.locals[id])
+    }
+
+    // `s.toC()` and `String.fromC(p)`.
+    internal fun cString(toC: Bool, arg: Int): Val {
+        let v = expr(arg)
+        if toC {
+            let s = mem(v, MTy.Agg(STRING_LAYOUT))
+            let out = temp(MTy.Ptr)
+            push(Stmt.Call(out, Callee.Runtime(runtimeSymbol(RuntimeFn.ToC)), [Operand.Addr(s)]))
+            return at(out)
+        }
+        let p = op(v, MTy.Ptr)
+        let out = temp(MTy.Agg(STRING_LAYOUT))
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.FromC)), [Operand.Addr(out), p]))
+        return own(Val.Mem(out), STR)
+    }
+}
+
+fun numOf(m: MTy, signed: Bool): Num = match m {
+    MTy.F32 -> Num.Float(32)
+    MTy.F64 -> Num.Float(64)
+    MTy.I8 -> Num.Int(8, signed)
+    MTy.I16 -> Num.Int(16, signed)
+    MTy.I32 -> Num.Int(32, signed)
+    else -> Num.Int(64, signed)
+}

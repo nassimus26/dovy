@@ -1144,7 +1144,7 @@ extend Collector {
                         madeWith = generateWith(g, done.count, file, tree, call, ty, seeds, closing)
                     }
                     done.add(WireDone(file, ty, closing))
-                    program.wires.add(WireUse(file, ty, tree.starts[call], closing, madeWith))
+                    program.wires.add(WireUse(file, ty, tree.starts[call], closing, madeWith, tree.starts[call], tree.ends[call]))
                     call += 1
                     continue
                 }
@@ -1155,7 +1155,7 @@ extend Collector {
                 if not seen {
                     let made = generateWith(g, done.count, file, tree, call, ty, [], closing)
                     done.add(WireDone(file, ty, closing))
-                    program.wires.add(WireUse(file, ty, -1, closing, made))
+                    program.wires.add(WireUse(file, ty, -1, closing, made, tree.starts[call], tree.ends[call]))
                     if made >= 0 {
                         // Every other profile named is checked too, so a
                         // binding missing in one is an error before a build
