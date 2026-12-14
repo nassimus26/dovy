@@ -141,7 +141,36 @@ fun main() {
 3
 10
 Hi, Bob</div></div>
-<p><code>if</code> and <code>match</code> are expressions, <code>for</code> walks ranges and collections, and <code>while</code> loops.</p>
+<p><code>if</code> and <code>match</code> are expressions, <code>for</code> walks ranges and collections, and <code>while</code> loops. A <code>match</code> arm can name a <code>const</code>, alone or as a range bound, and a label on a loop lets <code>break</code> and <code>continue</code> leave or resume an outer one.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const PASS = 50
+const TOP = 90
+
+fun mark(score: Int): String = match score {
+    TOP.. -&gt; "excellent"
+    PASS..&lt;TOP -&gt; "pass"
+    else -&gt; "fail"
+}
+
+fun main() {
+    print(mark(95))
+    print(mark(PASS))
+    rows: for r in 0..&lt;3 {
+        for c in 0..&lt;3 {
+            if c &gt; r {
+                continue rows
+            }
+            if r == 2 {
+                break rows
+            }
+            print("$r,$c")
+        }
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+excellent
+pass
+0,0
+1,0
+1,1</div></div>
 <h2 id="classes-values-and-enums">Classes, values and enums</h2>
 <p>A <code>value</code> is copied like a number and compared by its fields. A <code>class</code> is shared by reference. An <code>enum</code> lists cases, which can carry data, and <code>match</code> must cover every case.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(pub x: Int, pub y: Int)

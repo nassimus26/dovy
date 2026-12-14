@@ -354,7 +354,11 @@ impl BodyCk<'_> {
                     },
                     None => {
                         match self.cx.lookup(self.file, &name) {
-                            Some(Item::Const(_)) => self.not_yet(nrange, "a constant in a pattern"),
+                            Some(Item::Const(f)) => {
+                                if let Some(lit) = self.const_pattern(f, &name, ty, nrange) {
+                                    return self.alloc_pat(PatKind::Lit(lit), ty, range);
+                                }
+                            }
                             Some(Item::Adt(id)) => {
                                 let to = self.named_type(id, nrange);
                                 if to != Ty::Error && self.testable(ty, to, nrange) {
@@ -394,10 +398,6 @@ impl BodyCk<'_> {
                 let at = op.text_range().start();
                 let lo_node = node.children().find(|c| c.text_range().end() <= at);
                 let hi_node = node.children().find(|c| c.text_range().start() >= at);
-                if let Some(c) = [&lo_node, &hi_node].into_iter().flatten().find(|c| c.kind() == PATH) {
-                    self.not_yet(c.text_range(), "a constant in a pattern");
-                    return self.alloc_pat(PatKind::Wild, Ty::Error, range);
-                }
                 // The ends of the type stand for a bound that is not written.
                 let (min, max) = match ty {
                     Ty::Int(t) => (Lit::Int(t.min()), Lit::Int(t.max())),
@@ -615,6 +615,16 @@ impl BodyCk<'_> {
 
     /// The value of a literal in a pattern, checked against the type matched.
     fn pattern_lit(&mut self, node: &SyntaxNode, ty: Ty) -> Option<Lit> {
+        // A constant, as the bound of a range: its value (8.2).
+        if node.kind() == PATH {
+            let segs: Vec<SyntaxNode> = node.children().filter(|n| n.kind() == NAME_REF).collect();
+            if let [seg] = segs.as_slice() {
+                let name = seg.text().to_string();
+                if let Some(Item::Const(f)) = self.cx.lookup(self.file, &name) {
+                    return self.const_pattern(f, &name, ty, seg.text_range());
+                }
+            }
+        }
         let e = self.expr(node, Expect::Hint(ty));
         let got = self.ty(e);
         let lit = match self.kind(e) {

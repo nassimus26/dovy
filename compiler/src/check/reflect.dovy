@@ -4,7 +4,7 @@
 // (check/reflect.rs of the compiler written in Rust).
 
 import syntax.{Kind}
-import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType}
+import types.{Type, TypeKind, Bind, TraitRef, BOOL, STR, INT, UNIT, NEVER, ERROR, adtType, paramType, U64}
 import hir.{FuncDef, FuncKind, FuncSource, Param, AdtKind, Vis, TraitMember, ITEM_TRAIT, ITEM_ANNOTATION, SOURCE_NONE, SOURCE_CONST}
 
 // Where an expansion was asked for: what reflection may see from there.
@@ -1570,5 +1570,80 @@ extend Checker {
             }
         }
         return false
+    }
+}
+
+extend BodyCk {
+    // The value of the constant `name` (its function `f`), computed now, as
+    // a pattern matching a `t` (8.2): a number, character, `Bool` or string
+    // of that type. Null after reporting why it cannot be one.
+    internal fun constPattern(f: Int, name: String, t: Type, at: Int): Lit? {
+        if f == func {
+            error(at, "the constant `$name` cannot be a pattern in its own value")
+            return null
+        }
+        // The constant and what it calls must be checked before it runs.
+        var seen: Set<Int> = []
+        var work: List<Int> = [f]
+        while work.count > 0 {
+            let g = work.removeLast() ?? break
+            if seen.contains(g) or g == func {
+                continue
+            }
+            seen.add(g)
+            ck.ensure(g)
+            let b = ck.bodies[g]
+            if b != null {
+                for h in self.callsIn(b) {
+                    work.add(h)
+                }
+            }
+        }
+        let cty = program.funcs[f].ret
+        if cty.kind == TypeKind.Error or t.kind == TypeKind.Error {
+            return null
+        }
+        if not fits(cty, t) {
+            error(at, "the constant `$name` is ${articled(show(cty))}, but the value matched is ${articled(show(t))}")
+            return null
+        }
+        let cb = ck.bodies[f] ?? return null
+        if cb.root < 0 {
+            return null
+        }
+        var isConst: Map<Int, Bool> = [:]
+        var i = 0
+        while i < program.funcs.count {
+            if ck.cx.source(i).kind == SOURCE_CONST {
+                isConst[i] = true
+            }
+            i += 1
+        }
+        let it = Interp(ck)
+        it.isConst = isConst
+        let why = it.evalIn(f, cb.root)
+        if why != null {
+            error(at, "the constant `$name` cannot be computed at compile time: ${why.message}")
+            return null
+        }
+        let v = it.returned
+        let k = v.kind
+        if k == V_INT {
+            return if v.num == U64 and v.int < 0 then Lit(L_INT, v.int, unsignedText(v.int)) else Lit(L_INT, v.int, "")
+        }
+        if k == V_FLOAT {
+            return Lit(L_FLOAT, 0, "${v.float}")
+        }
+        if k == V_BOOL {
+            return boolLit(v.int == 1)
+        }
+        if k == V_CHAR {
+            return Lit(L_CHAR, v.int, "")
+        }
+        if k == V_STR {
+            return strLit(v.text)
+        }
+        error(at, "the constant `$name` is not a number, character, `Bool` or string, so it cannot be a pattern")
+        return null
     }
 }

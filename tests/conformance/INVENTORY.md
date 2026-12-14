@@ -79,7 +79,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 7.14 String interpolation | none |
 | 7.15 Evaluation order | none |
 | 8.1 `if` | none |
-| 8.2 `match` | run/type_tests.dovy |
+| 8.2 `match` | run/const_patterns.dovy, run/type_tests.dovy, errors/const_patterns.dovy |
 | 8.3 Loops | run/labelled_loops.dovy, run/tuples.dovy, errors/labelled_loops.dovy |
 | 8.4 `return` | none |
 | 8.5 Scoped cleanup with `use` | none |

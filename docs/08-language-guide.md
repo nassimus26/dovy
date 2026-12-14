@@ -52,7 +52,42 @@ fun main() {
 Hi, Bob
 ```
 
-`if` and `match` are expressions, `for` walks ranges and collections, and `while` loops.
+`if` and `match` are expressions, `for` walks ranges and collections, and `while` loops. A `match` arm can name a `const`, alone or as a range bound, and a label on a loop lets `break` and `continue` leave or resume an outer one.
+
+```kotlin dovy
+const PASS = 50
+const TOP = 90
+
+fun mark(score: Int): String = match score {
+    TOP.. -> "excellent"
+    PASS..<TOP -> "pass"
+    else -> "fail"
+}
+
+fun main() {
+    print(mark(95))
+    print(mark(PASS))
+    rows: for r in 0..<3 {
+        for c in 0..<3 {
+            if c > r {
+                continue rows
+            }
+            if r == 2 {
+                break rows
+            }
+            print("$r,$c")
+        }
+    }
+}
+```
+
+```text
+excellent
+pass
+0,0
+1,0
+1,1
+```
 
 ## Classes, values and enums
 

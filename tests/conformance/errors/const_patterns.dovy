@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Constants as patterns (8.2): only numbers, characters, `Bool` and
+// strings of the type matched.
+
+value P(x: Int)
+const LIMIT: Int = 10
+const NAME = "bob"
+const ORIGIN = P(0)
+const WORDS = [1, 2]
+
+fun a(n: Int): String = match n {
+    LIMIT -> "a"
+    LIMIT -> "b"
+    else -> "c"
+}
+fun b(n: Int): String = match n {
+    NAME -> "a"
+    else -> "c"
+}
+fun c(p: P): String = match p {
+    ORIGIN -> "a"
+    else -> "c"
+}
+fun d(n: Int): String = match n {
+    0..<NAME -> "a"
+    else -> "c"
+}
+fun main() { print(a(1) + b(1) + c(P(1)) + d(1)) }
