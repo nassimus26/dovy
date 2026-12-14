@@ -47,22 +47,25 @@ pub fn problems(a: &Analysis) -> Vec<Problem> {
         if a.files.get(d.file).is_some_and(|f| f.user) {
             let unnecessary =
                 d.message.ends_with("is imported but never used") || d.message.starts_with("nothing from");
+            // The checker's whole-program lint of chapter 18.4: an open
+            // class without fields that no code constructs.
+            let code = d.message.ends_with("that is never constructed").then_some("open-class-could-be-trait");
             out.push(Problem {
                 file: d.file,
                 range: d.range,
                 message: d.message.clone(),
                 help: d.help.clone(),
                 severity,
-                code: None,
+                code,
                 unnecessary,
             });
         }
     }
     let mut lints = Vec::new();
+    let uses = ProgramUses::of(a);
     unused_bindings(a, &mut lints);
     large_tuples(a, &mut lints);
-    classes_that_could_be_values(a, &mut lints);
-    open_classes_that_could_be_traits(a, &mut lints);
+    classes_that_could_be_values(a, &uses, &mut lints);
     large_values_copied_in_loops(a, &mut lints);
     possible_cycles(a, &mut lints);
     lints.retain(|p| !suppressed(a, p));
@@ -158,13 +161,66 @@ fn large_tuples(a: &Analysis, out: &mut Vec<Problem>) {
     }
 }
 
+/// What the lint about a class's kind must know of the whole program, read
+/// from every body of the unit (its dependencies' too): the classes whose
+/// identity some code uses (`===`, `!==`, a `weak` field), so that only "a
+/// class that never uses identity" is offered as a `value` (chapter 2.3).
+/// The checker itself reports open classes no code constructs.
+struct ProgramUses {
+    identity: Vec<bool>,
+}
+
+impl ProgramUses {
+    fn of(a: &Analysis) -> ProgramUses {
+        let hir = &a.hir;
+        let n = hir.adts.len();
+        let mut uses = ProgramUses { identity: vec![false; n] };
+        let class_of = |ty: Ty| {
+            let ty = hir.inner(ty).unwrap_or(ty);
+            hir.adt_of(ty).map(|(d, _)| d.0 as usize).filter(|&d| hir.adts[d].kind == AdtKind::Class)
+        };
+        // A class and every class it extends: identity used on a subclass
+        // instance is identity of its parents' instances too.
+        let mark = |flags: &mut Vec<bool>, mut d: usize| {
+            for _ in 0..n {
+                flags[d] = true;
+                match hir.adts[d].parent.and_then(|p| hir.adt_of(p)) {
+                    Some((p, _)) => d = p.0 as usize,
+                    None => break,
+                }
+            }
+        };
+        for def in &hir.adts {
+            for f in def.fields.iter().filter(|f| f.weak) {
+                if let Some(d) = class_of(f.ty) {
+                    mark(&mut uses.identity, d);
+                }
+            }
+        }
+        for f in &hir.funcs {
+            let Some(body) = &f.body else { continue };
+            for e in &body.exprs {
+                if let ExprKind::Binary(dovy_hir::BinOp::Identical | dovy_hir::BinOp::NotIdentical, l, r) = &e.kind {
+                    for side in [*l, *r] {
+                        if let Some(d) = class_of(body.expr(side).ty) {
+                            mark(&mut uses.identity, d);
+                        }
+                    }
+                }
+            }
+        }
+        uses
+    }
+}
+
 /// A class that nothing could tell from a value: no `var` or `weak` field,
-/// not open, not extending another, not shared, not closed by `use`, and
-/// without annotations (chapter 18.4).
-fn classes_that_could_be_values(a: &Analysis, out: &mut Vec<Problem>) {
+/// not open, not extending another, not shared, not closed by `use`,
+/// without annotations, and whose identity no code of the program uses
+/// (`===`, `!==`, a `weak` reference to it) (chapter 18.4).
+fn classes_that_could_be_values(a: &Analysis, uses: &ProgramUses, out: &mut Vec<Problem>) {
     let hir = &a.hir;
     for (i, def) in hir.adts.iter().enumerate() {
-        if def.kind != AdtKind::Class || def.open || def.shared || def.parent.is_some() {
+        if def.kind != AdtKind::Class || def.open || def.shared || def.parent.is_some() || uses.identity[i] {
             continue;
         }
         if def.fields.iter().any(|f| f.mutable || f.weak) {
@@ -194,30 +250,6 @@ fn classes_that_could_be_values(a: &Analysis, out: &mut Vec<Problem>) {
             help: Some("a value is stored inline and copied; write `value` instead of `class`".into()),
             severity: 3,
             code: Some("class-could-be-value"),
-            unnecessary: false,
-        });
-    }
-}
-
-/// An `open class` with no fields holds no state: a trait says the same
-/// and lets any type implement it (chapter 18.4).
-fn open_classes_that_could_be_traits(a: &Analysis, out: &mut Vec<Problem>) {
-    let hir = &a.hir;
-    for (i, def) in hir.adts.iter().enumerate() {
-        if def.kind != AdtKind::Class || !def.open || def.parent.is_some() || !def.fields.is_empty() {
-            continue;
-        }
-        let Some((file, name)) = a.def_of(Target::Adt(dovy_hir::AdtId(i as u32))) else { continue };
-        if !a.files[file].user {
-            continue;
-        }
-        out.push(Problem {
-            file,
-            range: name,
-            message: format!("`{}` could be a trait: it is open and has no fields", short(&def.name)),
-            help: Some("a trait gives the same methods, and lets values and other classes implement it".into()),
-            severity: 3,
-            code: Some("open-class-could-be-trait"),
             unnecessary: false,
         });
     }
