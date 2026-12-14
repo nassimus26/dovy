@@ -14,7 +14,7 @@ import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, B
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
 import mir.{BinOp, Callee, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS}
+import mir.{localPlace, runtimeSymbol, hexOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS, OBJECT_HEADER}
 
 extend Lower {
     // Room for the digits of a number shown in a function's own memory.
@@ -461,6 +461,21 @@ extend FnLower {
                 let fty = l.variantFieldTy(t, pat.b, pat.places[i])
                 let f = l.variantField(t, pat.b, pat.places[i])
                 matchPat(pat.items[i], if f != null then at0.field(f.offset, f.ty) else null, fty, failB)
+                i += 1
+            }
+            return
+        }
+        if k == P_FIELDS and pat.a >= 0 and l.hir.adts[pat.a].kind == AdtKind.Class {
+            // The fields of a class are in its object, behind the pointer
+            // the place holds.
+            let at0 = place ?? return
+            let ptr = temp(MTy.Ptr)
+            assign(ptr, Rvalue.Use(Operand.Copy(at0)))
+            var i = 0
+            while i < pat.items.count {
+                let fty = l.fieldTy(t, pat.places[i])
+                let f = l.field(t, pat.places[i])
+                matchPat(pat.items[i], if f != null then Place(true, ptr.local, OBJECT_HEADER + f.offset, f.ty) else null, fty, failB)
                 i += 1
             }
             return
