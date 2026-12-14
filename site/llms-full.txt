@@ -296,7 +296,42 @@ fun main() {
 Hi, Bob
 ```
 
-`if` and `match` are expressions, `for` walks ranges and collections, and `while` loops.
+`if` and `match` are expressions, `for` walks ranges and collections, and `while` loops. A `match` arm can name a `const`, alone or as a range bound, and a label on a loop lets `break` and `continue` leave or resume an outer one.
+
+```kotlin dovy
+const PASS = 50
+const TOP = 90
+
+fun mark(score: Int): String = match score {
+    TOP.. -> "excellent"
+    PASS..<TOP -> "pass"
+    else -> "fail"
+}
+
+fun main() {
+    print(mark(95))
+    print(mark(PASS))
+    rows: for r in 0..<3 {
+        for c in 0..<3 {
+            if c > r {
+                continue rows
+            }
+            if r == 2 {
+                break rows
+            }
+            print("$r,$c")
+        }
+    }
+}
+```
+
+```text
+excellent
+pass
+0,0
+1,0
+1,1
+```
 
 ## Classes, values and enums
 
@@ -2681,7 +2716,8 @@ match value {
 ```
 
 - **Case decides, never scope.** A name that starts with a lowercase letter or `_` always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a `const` or a type, and is a compile error otherwise. So a misspelt variant, `Circel`, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: `n if n == limit`.
-- A range pattern may be open at either end, and a bound is a literal or the name of a `const`: `..<0`, `1..`, `0..<LIMIT`. Ranges count toward exhaustiveness: `..<0`, `0` and `1..` cover every `Int`. Status: implemented with literal bounds, open ends included, and ranges count toward exhaustiveness and unreachable arms; a `const` as a bound, like a `const` as a pattern, is not yet.
+- A range pattern may be open at either end, and a bound is a literal or the name of a `const`: `..<0`, `1..`, `0..<LIMIT`. Ranges count toward exhaustiveness: `..<0`, `0` and `1..` cover every `Int`. Status: implemented, open ends and `const` bounds included, and ranges count toward exhaustiveness and unreachable arms.
+- A `const` used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so `match n { LIMIT -> ... }` behaves like `match n { 10 -> ... }`. Its value must be a number, character, `Bool` or string of the type matched; a constant of any other type is a compile error that suggests a guard (`p if p == ORIGIN`). An arm repeating a constant's value, written either way, is reported as never matching. Status: implemented.
 - Patterns nest: `Ok(Point(x, 0))`, `[Circle(r), ...rest]`.
 - Status: literal, range, binding, variant, value, tuple, `null` and type-test (`is T`, `u is T`) and list patterns (`[]`, `[x]`, `[first, ...rest]`, `[..., last]`, `[a, ...middle, z]`) are implemented. List patterns count toward exhaustiveness by length, so `[]` and `[head, ...tail]` cover every list. A `...rest` binding used in a guard or inside `|` alternatives is not yet.
 - All alternatives in `a | b` must bind the same names with the same types.
@@ -2741,7 +2777,7 @@ search: for row in grid {
 }
 ```
 
-`break` and `continue` apply to the innermost loop, or to the loop whose label they name.
+`break` and `continue` apply to the innermost loop, or to the loop whose label they name. A label is written before `for` or `while` (`search: for ...`); a loop inside a loop with a label cannot reuse it, and naming a label no loop around the `break` or `continue` has is a compile error that lists the labels in reach. A label does not reach into a lambda: inside one, `break` and `continue` are about the lambda's own loops. Status: implemented (`run/labelled_loops.dovy`, `errors/labelled_loops.dovy`), compile-time code included.
 
 ## 8.4 `return`
 
@@ -3781,7 +3817,7 @@ fun pollEvents(): List<Event> = kqueueWait()
 
 `@When` includes a declaration only if its condition holds. Conditions test `os`, `arch`, `feature`, `profile` (`dev` or `release`) and `test`. They combine with `all(...)`, `any(...)` and `not(...)`. Code excluded by `@When` is still parsed, so it cannot rot unnoticed.
 
-A feature is enabled by `--features a,b` on the command line or by the `default` list of `[features]`, which `--no-default-features` leaves out; each feature enables the features it lists, and `dep/feature` names a feature of a dependency. Naming a feature that `[features]` does not declare is an error listing the declared ones. Compile-time code reads the build through the prelude: `Feature.enabled("search")`, `Target.os()` (`linux`, `macos`, `windows`, `wasi`, `web`) and `Target.arch()` (`x64`, `arm64`, `wasm32`), in a constant, an annotation's argument such as `@Component(when = ...)` (24.4), or a `comptime` block; they describe the build, so calling them from run-time code is a compile error.
+A feature is enabled by `--features a,b` on the command line or by the `default` list of `[features]`, which `--no-default-features` leaves out; each feature enables the features it lists, and `dep/feature` names a feature of a dependency. Naming a feature that `[features]` does not declare is an error listing the declared ones. Compile-time code reads the build through the prelude: `Feature.enabled("search")`, `Target.os()` (`linux`, `macos`, `windows`, `wasi`, `web`) and `Target.arch()` (`x64`, `arm64`, `wasm32`), in a constant, an annotation's argument such as `@Component(when = ...)` (24.4), a `comptime` block, or the condition of a `comptime if` (13.4), which compiles only the branch the build takes: `comptime if Target.os() == "windows" { ... } else { ... }`; they describe the build, so calling them from run-time code is a compile error.
 
 Status: `[features]`, `--features`, `--no-default-features`, `Feature.enabled`, `Target.os()` and `Target.arch()` are implemented, and used by `@Component(when = ...)`. Not yet: `@When` itself, and features of dependencies.
 
