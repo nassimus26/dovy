@@ -1,0 +1,258 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc build PATH -o OUT [--release]`: a program built from its sources
+// by this compiler alone, as `dovy build` builds it. The driver loads the
+// unit (the file or project and the standard library), lowering makes its
+// MIR, the passes of chapter 27 optimize it, the backend writes LLVM IR
+// and runs `clang` on it, and the object is linked with the runtime
+// library.
+//
+// Dev builds go through LLVM too, unoptimized (`-O1`, as the Rust
+// backend's dev path compiles), until this compiler has a quick code
+// generator of its own; the programs behave the same either way.
+//
+// Where things are found: the standard library's sources with `--std
+// DIR`, the prelude's with `--prelude DIR` (crates/dovy_hir/src), and the
+// runtime library with `--runtime DIR`, the directory holding
+// `libdovy_runtime.a` (`dovy_runtime.lib` on Windows), which `dovy build`
+// writes beside its objects. `DOVY_STD`, `DOVY_PRELUDE` and
+// `DOVY_RUNTIME_DIR` stand for the options, and the repository's layout
+// around the executable is the default.
+//
+// Not yet: type checking and its diagnostics before lowering (a program
+// is assumed to check), the C libraries and Python of a project, release
+// builds split across cores, profiles, `--explain`, and Windows outside a
+// Visual Studio developer prompt.
+
+import codegen.{buildObject, dotFeatures, emitIr, BuildOptions}
+import driver.{loadUnit, unitLayout}
+import fs
+import lower.lowerUnit
+import mir.{hexOf, optimize, readMir, SourceFile, textOf}
+import os
+
+// The system this compiler runs on, which it builds for.
+const WINDOWS: Bool = Target.os() == "windows"
+const LINUX: Bool = Target.os() == "linux"
+
+// What `dovyc build` was asked.
+class BuildRequest(pub path: String) {
+    pub var output: String = ""
+    pub var release = false
+    pub var std: String = ""
+    pub var prelude: String = ""
+    pub var runtime: String = ""
+}
+
+// The request of `dovyc build ARGS`, or why it is wrong.
+fun buildRequest(args: List<String>): Result<BuildRequest, String> {
+    var path: String? = null
+    var output = ""
+    var release = false
+    var std = os.env("DOVY_STD") ?? ""
+    var prelude = os.env("DOVY_PRELUDE") ?? ""
+    var runtime = os.env("DOVY_RUNTIME_DIR") ?? ""
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        let value = if i + 1 < args.count then args[i + 1] else ""
+        if a == "--release" {
+            release = true
+        } else if a == "-o" or a == "--std" or a == "--prelude" or a == "--runtime" {
+            if i + 1 >= args.count {
+                return Err("`$a` needs a value")
+            }
+            if a == "-o" {
+                output = value
+            } else if a == "--std" {
+                std = value
+            } else if a == "--prelude" {
+                prelude = value
+            } else {
+                runtime = value
+            }
+            i += 1
+        } else if a.startsWith("-") {
+            return Err("unknown option `$a`")
+        } else if path == null {
+            path = a
+        } else {
+            return Err("one program at a time: `$a`")
+        }
+        i += 1
+    }
+    let p = path
+    if p == null {
+        return Err("usage: dovyc build PATH -o OUT [--release] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    }
+    // The repository around the executable: compiler/... beside std/ and crates/.
+    let home = repositoryHome()
+    var r = BuildRequest(p)
+    r.output = if output != "" then output else defaultOutput(p)
+    r.release = release
+    r.std = if std != "" then std else fs.join(home, "std")
+    r.prelude = if prelude != "" then prelude else fs.join(home, "crates/dovy_hir/src")
+    r.runtime = runtime
+    return Ok(r)
+}
+
+// The directory above the executable's that holds `std/`, or the working
+// directory.
+fun repositoryHome(): String {
+    var dir = parentOf(os.executablePath() ?? "")
+    var depth = 0
+    while dir != "" and depth < 6 {
+        if fs.exists(fs.join(dir, "std")) and fs.exists(fs.join(dir, "crates/dovy_hir/src/prelude.dovy")) {
+            return dir
+        }
+        dir = parentOf(dir)
+        depth += 1
+    }
+    return "."
+}
+
+fun parentOf(path: String): String {
+    var i = path.byteCount - 1
+    while i > 0 {
+        let b = path.__byte(i)
+        if b == 47 or b == 92 {
+            return path.__slice(0, i)
+        }
+        i -= 1
+    }
+    return ""
+}
+
+// `hello.dovy` builds `hello` (`hello.exe` on Windows); a project, its
+// directory's name.
+fun defaultOutput(path: String): String {
+    var name = path
+    while name.endsWith("/") {
+        name = name.__slice(0, name.byteCount - 1)
+    }
+    let slash = parentOf(name)
+    if slash != "" {
+        name = name.__slice(slash.byteCount + 1, name.byteCount)
+    }
+    if name.endsWith(".dovy") {
+        name = name.__slice(0, name.byteCount - 5)
+    }
+    return if WINDOWS then "$name.exe" else name
+}
+
+// `dovyc build ARGS`: the exit status.
+internal fun buildCommand(args: List<String>): Int {
+    let request = match buildRequest(args) {
+        Ok(r) -> r
+        Err(e) -> {
+            printError("error: $e")
+            return 2
+        }
+    }
+    match buildProgram(request) {
+        Ok(_) -> return 0
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// Build the program `request` names.
+fun buildProgram(request: BuildRequest): Result<Unit, String> {
+    if not fs.exists(fs.join(request.prelude, "prelude.dovy")) {
+        return Err("no prelude.dovy in ${request.prelude}: give its directory with --prelude DIR or DOVY_PRELUDE")
+    }
+    if not fs.exists(request.std) {
+        return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
+    }
+    let unit = loadUnit(request.path, request.std, false)?
+    var texts: List<String> = []
+    var crypto = false
+    var libs: List<String> = []
+    for f in unit.files {
+        texts.add(f.text)
+        // `tensor` calls the C math library, separate from libc on Linux.
+        if (f.package == "std.tensor" or f.package.startsWith("std.tensor.")) and LINUX and not libs.contains("-lm") {
+            libs.add("-lm")
+        }
+        for p in ["std.crypto", "std.net.tls"] {
+            if f.package == p or f.package.startsWith("$p.") {
+                crypto = true
+            }
+        }
+    }
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts)
+    let program = readMir(lowerUnit(saved.files, saved.layout, saved.displays, unit.name))
+    // Lowering names each file as messages show it; the debug information
+    // names the program's own files by their full paths, as the compiler
+    // written in Rust does (the standard library's stay `<std>/...`).
+    var i = 0
+    while i < unit.files.count and i < program.files.count {
+        let display = textOf(program.files[i].display)
+        if not display.startsWith("<") {
+            program.files[i] = SourceFile(program.files[i].display, hexOf(unit.files[i].path))
+        }
+        i += 1
+    }
+    optimize(program)
+    let triple = os.target()
+    let windows = WINDOWS
+    let ir = emitIr(program, triple, dotFeatures(null, triple))?
+    var options = BuildOptions(unit.name)
+    options.release = request.release
+    let object = buildObject(program, ir, triple, options)?
+    let objectPath = request.output + (if windows then ".obj" else ".o")
+    if fs.writeBytes(objectPath, object).ok() == null {
+        return Err("cannot write $objectPath")
+    }
+    let runtime = runtimeLibrary(request, crypto, windows)?
+    let linked = link(objectPath, runtime, request.output, triple, libs)
+    if os.env("DOVY_KEEP_LLVM") == null {
+        let _ = fs.remove(objectPath)
+    }
+    return linked
+}
+
+// The runtime library to link: with AWS-LC for programs using `crypto`
+// or `net.tls`.
+fun runtimeLibrary(request: BuildRequest, crypto: Bool, windows: Bool): Result<String, String> {
+    let flavour = if crypto then "dovy_runtime_crypto" else "dovy_runtime"
+    let file = if windows then "$flavour.lib" else "lib$flavour.a"
+    if request.runtime == "" {
+        return Err("no runtime library: give the directory holding $file with --runtime DIR or DOVY_RUNTIME_DIR")
+    }
+    let path = fs.join(request.runtime, file)
+    if not fs.exists(path) {
+        return Err("no $file in ${request.runtime}")
+    }
+    return Ok(path)
+}
+
+// Link `object` with `runtime` into the executable `output`, as
+// crates/dovy_cli/src/link.rs does: `cc` with unreachable sections left
+// out, or MSVC's `link.exe` on Windows (`DOVY_LINKER` names another),
+// then the C libraries `libs`.
+fun link(object: String, runtime: String, output: String, triple: String, libs: List<String>): Result<Unit, String> {
+    let linker = os.env("DOVY_LINKER")
+    var program = ""
+    var args: List<String> = []
+    if triple.contains("-windows-msvc") {
+        program = linker ?? "link.exe"
+        args = ["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF", "/OUT:$output", object, runtime,
+            "kernel32.lib", "ws2_32.lib", "advapi32.lib", "bcrypt.lib", "msvcrt.lib", "ucrt.lib", "vcruntime.lib"]
+    } else {
+        program = linker ?? "cc"
+        args = [object, runtime, "-o", output, if triple.contains("-apple-") then "-Wl,-dead_strip" else "-Wl,--gc-sections"]
+    }
+    args.addAll(libs)
+    let out = match os.run(program, args) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $program: ${e.message}")
+    }
+    if not out.success {
+        return Err("linking failed\n  command: $program ${args.join(" ")}\n${out.stdout}${out.stderr}")
+    }
+    return Ok(Unit)
+}
