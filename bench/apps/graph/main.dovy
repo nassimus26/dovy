@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// graph: a directed graph of SIZE nodes with four weighted edges each,
+// generated from a seed and kept as a list of edge lists, then Dijkstra's
+// shortest paths from four sources with the collections package's
+// PriorityQueue, stale entries skipped. It prints, for each source, how
+// many nodes it reaches, the sum of their distances and the farthest.
+
+import collections.PriorityQueue
+
+const SIZE: Int = 1000
+
+value Edge(to: Int, weight: Int)
+
+value Item(dist: Int, node: Int)
+
+fun main() {
+    let n = SIZE
+    var adj: List<List<Edge>> = []
+    var x = 1
+    for _ in 0..<n {
+        var edges: List<Edge> = []
+        for _ in 0..<4 {
+            x = x * 48271 % 2147483647
+            edges.add(Edge(x % n, 1 + x / 7 % 100))
+        }
+        adj.add(edges)
+    }
+    var totalReached = 0
+    var dist: List<Int> = []
+    for _ in 0..<n {
+        dist.add(-1)
+    }
+    for k in 0..<4 {
+        let source = k * n / 4
+        for i in 0..<n {
+            dist[i] = -1
+        }
+        dist[source] = 0
+        var queue = PriorityQueue<Item>(order = { a, b -> a.dist - b.dist })
+        queue.push(Item(0, source))
+        while true {
+            let it = queue.pop() ?? break
+            if it.dist > dist[it.node] {
+                continue
+            }
+            for e in adj[it.node] {
+                let nd = it.dist + e.weight
+                if dist[e.to] < 0 or nd < dist[e.to] {
+                    dist[e.to] = nd
+                    queue.push(Item(nd, e.to))
+                }
+            }
+        }
+        var reached = 0
+        var total = 0
+        var far = 0
+        for d in dist {
+            if d >= 0 {
+                reached += 1
+                total += d
+                far = max(far, d)
+            }
+        }
+        totalReached += reached
+        print("$source $reached $total $far")
+    }
+    print(totalReached)
+}
