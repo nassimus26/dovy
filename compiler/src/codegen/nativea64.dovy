@@ -80,10 +80,69 @@ fun cGapA64(program: Program, params: List<MTy>, ret: MTy?, variadic: Bool): Str
         Ok(p)  -> p
         Err(e) -> return e
     }
-    if made.hasStructs() {
-        return "C struct"
+    if variadic and made.hasStructs() {
+        return "variadic with structs"
+    }
+    for pass in made.params {
+        match pass {
+            Pass.Ref      -> return "C struct by reference"
+            Pass.Stack(_) -> return "C struct on the stack"
+            else          -> {}
+        }
     }
     return null
+}
+
+// One scalar of a call as LLVM lowers the IR's signature: an operand
+// (`part` -1), or `bytes` bytes at `part` in the struct an operand is or
+// points to; `ext` 1 or 2 to zero- or sign-extend a narrow integer;
+// `skip` for a register left unused.
+value ArgItem(pub source: Operand, pub part: Int, pub bytes: Int, pub ty: MTy, pub ext: Int, pub skip: Bool)
+
+fun isFloatA64(t: MTy): Bool = match t {
+    MTy.F32 -> true
+    MTy.F64 -> true
+    else    -> false
+}
+
+fun sizeOfTy(t: MTy): Int = match t {
+    MTy.I8  -> 1
+    MTy.I16 -> 2
+    MTy.I32 -> 4
+    MTy.F32 -> 4
+    else    -> 8
+}
+
+// Where each scalar of types `types` goes, on Darwin: (0, n) in xN, (1,
+// n) in vN, (2, offset) on the stack, at its size; from `variadic` on,
+// on the stack in 8 bytes each. `ints` registers are taken already.
+fun assignA64(types: List<MTy>, variadic: Int?, ints0: Int): List<(Int, Int)> {
+    var out: List<(Int, Int)> = []
+    var ints = ints0
+    var floats = 0
+    var stack = 0
+    var i = 0
+    for t in types {
+        let size = sizeOfTy(t)
+        let v = variadic
+        if v != null and i >= v {
+            stack = (stack + 7) / 8 * 8
+            out.add((2, stack))
+            stack += 8
+        } else if isFloatA64(t) and floats < 8 {
+            out.add((1, floats))
+            floats += 1
+        } else if not isFloatA64(t) and ints < 8 {
+            out.add((0, ints))
+            ints += 1
+        } else {
+            stack = (stack + size - 1) / size * size
+            out.add((2, stack))
+            stack += size
+        }
+        i += 1
+    }
+    return out
 }
 
 fun foreignGapA64(program: Program, c: Foreign): String? {
@@ -299,6 +358,29 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
                 }
             }
         }
+        // C structs are gathered there too.
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Call(_, callee, _) -> {
+                        var c: Foreign? = null
+                        match callee {
+                            Callee.Foreign(id)       -> { c = program.foreigns[id] }
+                            Callee.ForeignPtr(id, _) -> { c = program.foreigns[id] }
+                            else                     -> {}
+                        }
+                        let f = c
+                        if f != null {
+                            let r = f.ret
+                            if r != null and program.sizeOf(r.ty) > widest {
+                                widest = program.sizeOf(r.ty)
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+            }
+        }
         cursor = align(cursor + align(widest, 8), 16)
         vecTemp = -cursor
         // The incoming aggregate pointers, and the arguments of the call
@@ -390,44 +472,90 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
     // frame pointer.
     fun sp(off: Int): Int = frame + off
 
+    // The C plan of a C-convention function with structs, or null.
+    fun cPlan(): Plan? {
+        if func.abi != Abi.C {
+            return null
+        }
+        let made = match plan(Arch.Aapcs64(true), program, funcParams(func), func.ret) {
+            Ok(p)  -> p
+            Err(_) -> return null    // nativeGapA64 keeps those out
+        }
+        return if made.hasStructs() then made else null
+    }
+
     // Take the arguments from their registers and the stack: integers in
     // x0..x7 (the result's address first), floats in v0..v7, the others on
-    // the stack above the frame record, each at its size.
+    // the stack above the frame record, each at its size. Each item is a
+    // parameter's local, the offset in it and the bytes stored there, and
+    // whether it is the address of an aggregate to copy.
     fun params() {
         var ints = 0
-        var floats = 0
-        var stack = 0
         let r = func.ret
+        let made = cPlan()
         if func.abi == Abi.Dovy and r != null and isAggTy(r) {
             asm.store(X0, XSP, sp(sretSlot), 8)
             ints = 1
         }
-        // Aggregates come as pointers, copied once every register is saved.
+        if made != null and isSret(made.ret) {
+            asm.store(X8, XSP, sp(sretSlot), 8)
+        }
+        var types: List<MTy> = []
+        // (slot offset, bytes) for each, or bytes 0 for a skipped one.
+        var dests: List<(Int, Int)> = []
         var copies: List<(Int, Int)> = []
         var k = 0
         for p in func.params {
             let t = func.locals[p]
-            let agg = isAggTy(t)
-            let slot = scratch + k * 8
-            let dst = if agg then slot else slots[p]
-            let size = if agg then 8 else bytesOf(t)
-            if isFloat(t) and floats < 8 {
-                asm.fromFp(RA, floats, size == 8)
-                asm.store(RA, XSP, sp(dst), size)
-                floats += 1
-            } else if not isFloat(t) and ints < 8 {
-                asm.store(ints, XSP, sp(dst), size)
-                ints += 1
-            } else {
-                stack = align(stack, size)
-                asm.load(RA, XFP, 16 + stack, size)
-                asm.store(RA, XSP, sp(dst), size)
-                stack += size
-            }
-            if agg {
-                copies.add((p, slot))
+            let pass = if made != null then made.params[k] else Pass.Scalar
+            match pass {
+                Pass.Parts(skip, parts) -> {
+                    for sk in skip {
+                        types.add(sk)
+                        dests.add((0, 0))
+                    }
+                    for part in parts {
+                        types.add(part.ty)
+                        dests.add((slots[p] + part.offset, sizeOfTy(part.ty)))
+                    }
+                }
+                Pass.Enum(et, _) -> {
+                    types.add(et)
+                    dests.add((slots[p], bytesOf(et)))
+                }
+                else -> {
+                    if isAggTy(t) {
+                        // A Dovy aggregate comes as a pointer, copied once
+                        // every register is saved.
+                        let slot = scratch + k * 8
+                        types.add(MTy.Ptr)
+                        dests.add((slot, 8))
+                        copies.add((p, slot))
+                    } else {
+                        types.add(t)
+                        dests.add((slots[p], bytesOf(t)))
+                    }
+                }
             }
             k += 1
+        }
+        let locs = assignA64(types, null, ints)
+        var i = 0
+        while i < types.count {
+            let (at, size) = dests[i]
+            let (kind, n) = locs[i]
+            if size > 0 {
+                if kind == 0 {
+                    asm.store(n, XSP, sp(at), size)
+                } else if kind == 1 {
+                    asm.fromFp(RA, n, sizeOfTy(types[i]) == 8)
+                    asm.store(RA, XSP, sp(at), size)
+                } else {
+                    asm.load(RA, XFP, 16 + n, sizeOfTy(types[i]))
+                    asm.store(RA, XSP, sp(at), size)
+                }
+            }
+            i += 1
         }
         for (p, slot) in copies {
             asm.lea(X0, XSP, sp(slots[p]))
@@ -652,77 +780,187 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
     }
 
     // Pass `args` (with `first`, the result's address, before them) by
-    // `types`: integers in x0..x7, floats in v0..v7, the others on the
-    // stack at their size; those from `variadic` on on the stack, 8 bytes
-    // each. Narrow integers `signs` marks are widened as C widens them.
+    // `types`; narrow integers `signs` marks are widened as C widens them.
     fun passArgs(first: Place?, args: List<Operand>, types: List<MTy>, signs: List<Bool>, variadic: Int?) {
-        var ints = 0
-        var floats = 0
-        var stack = 0
-        if first != null {
-            addrInto(X0, first)
-            ints = 1
-        }
+        var items: List<ArgItem> = []
         var i = 0
         for a in args {
-            let t = if i < types.count then types[i] else operandTy(a)
+            let t0 = if i < types.count then types[i] else operandTy(a)
+            let t = if isAggTy(t0) then MTy.Ptr else t0
             let size = bytesOf(t)
-            let wide = i < signs.count and size < 8 and not isFloat(t)
-            let v = variadic
-            if v != null and i >= v {
-                operand(RA, a)
-                if wide {
-                    asm.widen(RA, size * 8, signs[i])
-                }
-                stack = align(stack, 8)
-                asm.store(RA, XSP, stack, 8)
-                stack += 8
-            } else if isFloat(t) and floats < 8 {
-                operand(RA, a)
-                asm.toFp(floats, RA, size == 8)
-                floats += 1
-            } else if not isFloat(t) and ints < 8 {
-                operand(ints, a)
-                if wide {
-                    asm.widen(ints, size * 8, signs[i])
-                }
-                ints += 1
-            } else {
-                operand(RA, a)
-                stack = align(stack, size)
-                asm.store(RA, XSP, stack, size)
-                stack += size
-            }
+            let ext = if i < signs.count and size < 8 and not isFloat(t) then (if signs[i] then 2 else 1) else 0
+            items.add(ArgItem(a, -1, size, t, ext, false))
             i += 1
+        }
+        passItems(first, items, variadic)
+    }
+
+    // Pass `items` (with `first`, the result's address, before them):
+    // integers in x0..x7, floats in v0..v7, the others on the stack at
+    // their size; those from `variadic` on on the stack, 8 bytes each.
+    fun passItems(first: Place?, items: List<ArgItem>, variadic: Int?) {
+        var types: List<MTy> = []
+        for item in items {
+            types.add(item.ty)
+        }
+        let locs = assignA64(types, variadic, if first != null then 1 else 0)
+        if first != null {
+            addrInto(X0, first)
+        }
+        var i = 0
+        for item in items {
+            let (kind, n) = locs[i]
+            i += 1
+            if item.skip {
+                continue
+            }
+            if kind == 0 {
+                loadItem(n, item)
+            } else if kind == 1 {
+                loadItem(RA, item)
+                asm.toFp(n, RA, sizeOfTy(item.ty) == 8)
+            } else {
+                loadItem(RA, item)
+                let v = variadic
+                asm.store(RA, XSP, n, if v != null and i - 1 >= v then 8 else sizeOfTy(item.ty))
+            }
         }
     }
 
-    // A call of a C function with scalars, directly or through `through`.
-    fun cCall(c: Foreign, through: Place?, dest: Place?, args: List<Operand>) {
-        var types: List<MTy> = []
-        var signs: List<Bool> = []
-        for p in c.params {
-            types.add(p.ty)
-            signs.add(p.signed)
+    // The value of an item into `reg`, touching no other register but
+    // x16 and x17.
+    fun loadItem(reg: Int, item: ArgItem) {
+        if item.part < 0 {
+            operand(reg, item.source)
+        } else {
+            structAddr(reg, item.source)
+            loadPartial(reg, item.part, item.bytes)
         }
-        // The variable arguments of a variadic function are as the
-        // operands are, already promoted.
-        var i = types.count
-        while i < args.count {
-            let t = operandTy(args[i])
-            types.add(if isFloat(t) then MTy.F64 else MTy.I64)
-            signs.add(false)
+        if item.ext > 0 and item.bytes < 8 {
+            asm.widen(reg, item.bytes * 8, item.ext == 2)
+        }
+    }
+
+    // `bytes` bytes (1 to 8) at `[reg + off]` into `reg`, zero-extended.
+    fun loadPartial(reg: Int, off: Int, bytes: Int) {
+        if bytes == 1 or bytes == 2 or bytes == 4 or bytes == 8 {
+            asm.load(reg, reg, off, bytes)
+            return
+        }
+        // Piece by piece into x16, without reading past the struct.
+        var k = 0
+        var first = true
+        for piece in [4, 2, 1] {
+            if bytes - k >= piece {
+                asm.load(X17, reg, off + k, piece)
+                if first {
+                    asm.mov(X16, X17)
+                    first = false
+                } else {
+                    asm.orrLsl(X16, X16, X17, k * 8)
+                }
+                k += piece
+            }
+        }
+        asm.mov(reg, X16)
+    }
+
+    // The address of a struct operand: its place, or what it points to.
+    fun structAddr(reg: Int, o: Operand) {
+        match o {
+            Operand.Copy(p) -> if isAggTy(p.ty) then addrInto(reg, p) else loadPlace(reg, p)
+            else            -> operand(reg, o)
+        }
+    }
+
+    // A call of a C function, directly or through `through`: scalars, and
+    // structs and enums as the Arm64 plan passes them.
+    fun cCall(c: Foreign, through: Place?, dest: Place?, args: List<Operand>) {
+        let r = c.ret
+        let fixed = c.variadic ?? c.params.count
+        var ps: List<MTy> = []
+        var k = 0
+        while k < fixed and k < c.params.count {
+            ps.add(c.params[k].ty)
+            k += 1
+        }
+        let made = match plan(Arch.Aapcs64(true), program, ps, if r != null then r.ty else null) {
+            Ok(p)  -> p
+            Err(_) -> Plan([], Ret.None)    // nativeGapA64 keeps those out
+        }
+        var items: List<ArgItem> = []
+        var i = 0
+        for a in args {
+            let pass = if i < made.params.count then made.params[i] else Pass.Scalar
+            match pass {
+                Pass.Parts(skip, parts) -> {
+                    for sk in skip {
+                        items.add(ArgItem(a, -1, sizeOfTy(sk), sk, 0, true))
+                    }
+                    let size = if i < c.params.count then program.sizeOf(c.params[i].ty) else 8
+                    for part in parts {
+                        let left = size - part.offset
+                        let bytes = if isFloat(part.ty) then bytesOf(part.ty) else (if left < 8 then left else 8)
+                        items.add(ArgItem(a, part.offset, bytes, part.ty, 0, false))
+                    }
+                }
+                Pass.Enum(et, es) -> items.add(ArgItem(a, 0, bytesOf(et), et, if es then 2 else 1, false))
+                else -> {
+                    // A scalar; the variable arguments are as the operands
+                    // are, already promoted.
+                    if i < c.params.count {
+                        let t = c.params[i].ty
+                        let size = bytesOf(t)
+                        let ext = if size < 8 and not isFloat(t) then (if c.params[i].signed then 2 else 1) else 0
+                        items.add(ArgItem(a, -1, size, t, ext, false))
+                    } else {
+                        let t = if isFloat(operandTy(a)) then MTy.F64 else MTy.I64
+                        items.add(ArgItem(a, -1, 8, t, 0, false))
+                    }
+                }
+            }
             i += 1
         }
-        passArgs(null, args, types, signs, c.variadic)
+        passItems(null, items, c.variadic)
+        if isSret(made.ret) {
+            let d = dest
+            if d != null {
+                addrInto(X8, d)
+            } else {
+                asm.lea(X8, XSP, sp(vecTemp))
+            }
+        }
         if through != null {
             loadPlace(RB, through)
             asm.callReg(RB)
         } else {
             asm.call(textOf(c.symbol))
         }
-        let r = c.ret
-        cResult(dest, if r != null then r.ty else null)
+        let d = dest ?? return
+        match made.ret {
+            Ret.Enum(et, _) -> storePlace(X0, d.field(0, et))
+            Ret.Parts(parts) -> {
+                // The parts into the frame's struct slot, then the struct's
+                // bytes into the destination.
+                var nInt = 0
+                var nFp = 0
+                for part in parts {
+                    if isFloat(part.ty) {
+                        asm.fromFp(RA, nFp, bytesOf(part.ty) == 8)
+                        asm.store(RA, XSP, sp(vecTemp + part.offset), bytesOf(part.ty))
+                        nFp += 1
+                    } else {
+                        asm.store(nInt, XSP, sp(vecTemp + part.offset), 8)
+                        nInt += 1
+                    }
+                }
+                addrInto(X0, d)
+                asm.lea(X1, XSP, sp(vecTemp))
+                memmove(program.sizeOf(d.ty))
+            }
+            Ret.Sret -> {}
+            else -> cResult(dest, if r != null then r.ty else null)
+        }
     }
 
     // Store what a C call gave, of type `t`, into `dest`.
@@ -1206,7 +1444,37 @@ class A64Fn(program: Program, func: Function, index: Int, out: A64Output) {
         let rl = func.retLocal
         if func.abi == Abi.C {
             // The value alone, in x0 or v0, widened as the export says.
-            if r != null and rl != null {
+            let made = cPlan()
+            if r != null and rl != null and made != null {
+                match made.ret {
+                    Ret.Sret -> {
+                        asm.load(X0, XSP, sp(sretSlot), 8)
+                        asm.lea(X1, XSP, sp(slots[rl]))
+                        memmove(program.sizeOf(r))
+                    }
+                    Ret.Parts(parts) -> {
+                        var nInt = 0
+                        var nFp = 0
+                        for part in parts {
+                            if isFloat(part.ty) {
+                                asm.load(RA, XSP, sp(slots[rl] + part.offset), bytesOf(part.ty))
+                                asm.toFp(nFp, RA, bytesOf(part.ty) == 8)
+                                nFp += 1
+                            } else {
+                                asm.load(nInt, XSP, sp(slots[rl] + part.offset), 8)
+                                nInt += 1
+                            }
+                        }
+                    }
+                    Ret.Enum(et, es) -> {
+                        asm.load(X0, XSP, sp(slots[rl]), bytesOf(et))
+                        if bytesOf(et) < 8 {
+                            asm.widen(X0, bytesOf(et) * 8, es)
+                        }
+                    }
+                    else -> {}
+                }
+            } else if r != null and rl != null {
                 if isAggTy(r) {
                     asm.load(X0, XSP, sp(sretSlot), 8)
                     asm.lea(X1, XSP, sp(slots[rl]))
