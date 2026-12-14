@@ -89,10 +89,9 @@ that compares their dumps.
    `dovy_fi_<hex>` symbols in per-part table objects, so an edit recompiles
    one part; release parts and whole objects are keyed by their IR. The
    native generators do not use per-part keys yet (whole-unit stamp only).
-   Diagnostics: `CheckReport`/`reportCheck` (`check/warnings.dovy`) and
-   `shownProblem` in `build.dovy` print checker errors and warnings as
-   diag.rs does, without help lines; a body error has no end, so it is
-   marked over one word (lane 3 owns the full rendering port).
+   Diagnostics: `dovyc build` uses lane 3's `checkUnitProgram` and
+   `reported` (rendering as diag.rs); the warnings it shows are kept with
+   the cache's record and shown again on an unchanged relink.
    Native Arm64 macOS dev builds (`nativea64.dovy`, `a64.dovy`,
    `machoout.dovy`): every function of the compiler native, no clang,
    fixed point byte-identical; macOS links pass `-Wl,-S` so the debug map
@@ -103,8 +102,9 @@ that compares their dumps.
    Left: DWARF and compact unwind for the Arm64 generator; Arm64 Linux
    (ELF writer for a64); per-part cache keys for native objects; the bench
    gates' timings on dovyc builds on the reference machine; Windows outside
-   a VS prompt; LLVM through its C API; Python, profiles and `--explain` in
-   `dovyc build`.
+   a VS prompt; LLVM through its C API; profiles and `--explain` in `dovyc build`.
+   The Dovy checker lacks `T.construct` on a type parameter
+   (`run/reflection_construct` fails in dovyc builds: lane 2).
 2. **Type checking** (`compiler/src/check`, plus the language additions).
    The checker is ported; `selfhost` compares `bodies`, `evaluated` and
    problems. The language additions done on 2026-12-14 include labelled loops,
@@ -135,28 +135,56 @@ that compares their dumps.
 3. **MIR, then driver and tools** (`compiler/src/mir`, `compiler/src/lower`,
    `compiler/src/driver`, `compiler/src/query`). MIR is complete: lowering is
    identical across the whole repository. `dovyc fmt` is done (test
-   `selfhost_fmt`). `dovyc test` is done (`compiler/src/test.dovy`, test
+   `selfhost_fmt`). `dovyc lsp` is done (`compiler/src/lsp*.dovy`, test
+   `selfhost_lsp`: both servers over the sessions of `tests/lsp.rs`, same
+   answers; known differences are listed in the test with their reason).
+   It reads its input through `/dev/stdin`, so not on Windows yet. `dovyc test` is done (`compiler/src/test.dovy`, test
    `selfhost_test`): the generated runner, filters, tags, `--fail-fast`,
    `--jobs`, `--race`, `--schedule`, `--coverage`, JUnit and TeamCity
    reports, the same as `dovy test` on a project made for it and on
    Dovy-DB's projects. It runs as `dovyc test` in a project with
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
-   `--prelude`, `--runtime`). Its gaps: no workspaces (`--group`, `-p`),
-   and TeamCity results are printed when the run ends, because `os.run`
+   `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
+   root testing its members; `compiler/src/driver/workspace.dovy`, a port
+   of `dovy_pkg::workspace`). Its gap: TeamCity results are printed when the run ends, because `os.run`
    gives a program's output only once it has finished (std has no
    streaming process API yet). Hidden helpers for comparing: `dovy unit
    --build` (a unit without tests and dev-dependencies), `dovy mir-text
    --tests` and `dovyc unit-test-mir-lower` (the test view),
    `dovy mir-text --cover` and `dovyc mir-covered` (line coverage).
-   Left for Phase 3 step 5, in this order: the compiler's warnings and
-   errors printed by `dovyc build` and `dovyc test` (the checker reports
-   them, see `dovyc unit-warnings`; the rendering of
-   `crates/dovy_cli/src/diag.rs` is not ported); `dovy lsp`
-   (`crates/dovy_cli/src/lsp`, 4.1k lines); pip environments and pinned
-   interpreters; C dependencies from source; and queries after checking
-   (MIR and codegen per function). Also noticed: path dependencies are
-   locked with absolute paths, so a committed `dovy.lock` differs from one
-   machine to another.
+   `dovyc build` and `dovyc test` check first and print the compiler's
+   warnings and errors as `dovy` does (`compiler/src/driver/diag.dovy`;
+   errors carry their end and help: `BodyError(.., end, help)`,
+   `Problem(.., help)`); `dovyc test` checks the program without its tests
+   first, as `dovy test` does. Test: the last one of `selfhost_test`,
+   which compares `dovy build` and `dovyc build` on every program of
+   `tests/conformance/errors` and `crates/dovy_cli/tests/warnings` (one known
+   difference: `c_import`, the help on an unbound C declaration). An error
+   given only a start is underlined over the outermost syntax node there
+   (`spanEnd` in `build.dovy`); pass the end at the error when it differs.
+   C dependencies built from source are ported for Git repositories and
+   source archives (`compiler/src/driver/cbuild.dovy`: CMake, Meson,
+   `configure`, Make, the sandbox, `[[foreign]]` lock entries, the same
+   `~/.dovy/cache/c/<hash>` directories as `dovy`, so each compiler reuses
+   the other's builds). Test: `selfhost_cbuild`. Not ported: vcpkg and
+   Conan (refused with a message), builds for another target, and
+   `--offline`/`dovy update`, which `dovyc` does not have. `BUILDER` in
+   cbuild.dovy carries the toolchain version: bump it with
+   `CARGO_PKG_VERSION`, or the cache keys differ.
+   Pip environments and pinned interpreters are done
+   (`compiler/src/driver/pyenv.dovy`, test `selfhost_python`: same lock,
+   `target/python`, unpacked interpreter, generated `python` package and
+   messages as `dovy unit`; `dovyc build` links the interpreter and a
+   release ships `lib/python` and `lib/cpython`). Differences: downloads go
+   through `curl` and archives through `tar`; dovyc has no `--offline`,
+   `dovy update` or `fetch --target`, so only the host's environment is
+   made (the cross-target code is ported, untested); the Dovy checker does
+   not bind untyped `import py "m"` modules yet (use `python.module`).
+   Both share one `Foreign` with `parseForeign`/`writeForeign` (lock.dovy)
+   and `fetchArchive`/`unpackArchive` (pyenv.dovy); each reads the lock
+   file again before writing, so neither drops the other's entries.
+   Left for Phase 3 step 5, in this order: vcpkg and Conan C sources;
+   queries after checking (MIR and codegen per function).
 4. **CI and Windows** (this file's author). Done: CI is split. Pushes to lane
    branches run only linux-x64; main and manual runs run all 12 jobs. A manual run
    can take a `probe` input that runs one command on one runner (see

@@ -12,6 +12,7 @@
 // failure or by `?` with an error are exempt.
 
 import types.{Type, TypeKind}
+import hir.FuncKind
 
 // Every error of `@MustConsume` in the checked program.
 internal fun mustConsume(ck: Checker): List<BodyError> {
@@ -69,6 +70,32 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
         return ""
     }
 
+    // The `@Consumes` methods of `ty`, for the help (`consumers` of consume.rs).
+    fun consumers(ty: Type): String {
+        let program = ck.cx.program
+        let adt = program.types.adtOf(ty)
+        if adt < 0 {
+            return ""
+        }
+        var names: List<String> = []
+        var f = 0
+        while f < program.funcs.count {
+            let d = program.funcs[f]
+            if (d.kind == FuncKind.Method or d.kind == FuncKind.MutMethod) and d.owner == adt and ck.cx.funcHas(f, "Consumes") {
+                let dot = d.name.split(".")
+                names.add("`${dot[dot.count - 1]}`")
+            }
+            f += 1
+        }
+        if names.count == 0 {
+            return "it has no `@Consumes` method"
+        }
+        if names.count == 1 {
+            return "call ${names[0]}"
+        }
+        return "call ${names.take(names.count - 1).join(", ")} or ${names[names.count - 1]}"
+    }
+
     fun report(l: Int, how: String) {
         if reported.contains(l) {
             return
@@ -84,7 +111,7 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
             }
             i -= 1
         }
-        errors.add(BodyError(file, at, "`${local.name}` holds a `${must(local.ty)}`, which is `@MustConsume`, and $how without being consumed"))
+        errors.add(BodyError(file, at, "`${local.name}` holds a `${must(local.ty)}`, which is `@MustConsume`, and $how without being consumed", help = "${consumers(local.ty)} on every path, or hand it on"))
     }
 
     // Reports the locals of `scope` from `from` on still pending in `st`.
@@ -297,7 +324,7 @@ internal class ConsumeWalk(let ck: Checker, let body: Body, let file: Int) {
                 let consumed = ex.kind == E_CALL and ck.cx.funcHas(ex.a, "Consumes")
                 let name = must(ex.ty)
                 if not consumed and ex.kind != E_LOCAL and ex.kind != E_BLOCK and ex.kind != E_IF and ex.kind != E_MATCH and name != "" {
-                    errors.add(BodyError(file, ex.start, "this `$name` is `@MustConsume`, and is dropped here without being consumed"))
+                    errors.add(BodyError(file, ex.start, "this `$name` is `@MustConsume`, and is dropped here without being consumed", help = "keep it in a local and ${consumers(ex.ty)}"))
                 }
             } else {
                 let next = expr(s.b, cur)

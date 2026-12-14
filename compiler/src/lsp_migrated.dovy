@@ -1,0 +1,203 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The original beside a migrated declaration (chapters 16.8 and 18.5), as
+// crates/dovy_cli/src/lsp/migrated.rs finds it.
+//
+// `dovy migrate` starts each file it writes with
+// ``// Translated by `dovy migrate` from NAME`` and puts before each part
+// its source map, `// FILE:FIRST-LAST`: the original's path from the
+// project's directory and the lines the part translates. A marker governs
+// the lines after it, up to the next one.
+
+import fs
+
+const HEADER: String = "// Translated by `dovy migrate`"
+
+// Where a migrated part came from: the original file (as found on disk, or
+// as written when it is not there), whether it is there, its lines from 1
+// (both included), and the marker's line in the Dovy file, from 0.
+internal value Original(internal path: String, internal found: Bool, internal first: Int, internal last: Int, internal marker: Int)
+
+// The lines of `text`, as Rust's `str::lines` gives them.
+fun textLines(text: String): List<String> {
+    var out: List<String> = []
+    for l in text.split("\n") {
+        out.add(if l.endsWith("\r") then l.__slice(0, l.byteCount - 1) else l)
+    }
+    if out.count > 0 and text.endsWith("\n") {
+        out.removeLast()
+    }
+    return out
+}
+
+// A whole number written with digits only.
+fun digits(s: String): Int? {
+    if s == "" {
+        return null
+    }
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b < 48 or b > 57 {
+            return null
+        }
+        i += 1
+    }
+    return s.toInt()
+}
+
+// A source-map comment: the path and the lines.
+fun markerOf(line: String): (String, Int, Int)? {
+    let t = line.trim()
+    if not t.startsWith("// ") {
+        return null
+    }
+    let rest = t.__slice(3, t.byteCount)
+    var colon = rest.byteCount - 1
+    while colon >= 0 and rest.__byte(colon) != 58 {
+        colon -= 1
+    }
+    if colon < 0 {
+        return null
+    }
+    let path = rest.__slice(0, colon)
+    let range = rest.__slice(colon + 1, rest.byteCount)
+    let dash = range.__find("-", 0)
+    if dash < 0 {
+        return null
+    }
+    let first = digits(range.__slice(0, dash)) ?? return null
+    let last = digits(range.__slice(dash + 1, range.byteCount)) ?? return null
+    if path == "" or path.contains("  ") or first == 0 or last < first {
+        return null
+    }
+    return (path, first, last)
+}
+
+// The original of the part around `line` (from 0) of the Dovy file at
+// `path`, whose text is `text`; null outside a migrated file or before its
+// first part.
+internal fun originalAt(path: String, text: String, line: Int): Original? {
+    let lines = textLines(text)
+    var head: String? = null
+    for l in lines {
+        if l.trim() != "" {
+            head = l
+            break
+        }
+    }
+    let h = head ?? return null
+    if not h.startsWith(HEADER) or lines.count == 0 {
+        return null
+    }
+    var i = if line < lines.count - 1 then line else lines.count - 1
+    while i >= 0 {
+        let m = markerOf(lines[i])
+        if m != null {
+            let r = resolve(path, m.0)
+            return Original(r.0, r.1, m.1, m.2, i)
+        }
+        i -= 1
+    }
+    return null
+}
+
+fun isFile(path: String): Bool = fs.exists(path) and not fs.isDirectory(path)
+
+fun isAbsolute(path: String): Bool = path.startsWith("/") or path.startsWith("\\") or (path.byteCount > 2 and path.__byte(1) == 58)
+
+// `path` with its `.` and `..` parts taken out.
+fun normalized(path: String): String {
+    var parts: List<String> = []
+    for p in path.split("/") {
+        if p == "." or (p == "" and parts.count > 0) {
+            continue
+        }
+        if p == ".." and parts.count > 0 and parts[parts.count - 1] != ".." and parts[parts.count - 1] != "" {
+            parts.removeLast()
+            continue
+        }
+        parts.add(p)
+    }
+    return parts.join("/")
+}
+
+// The original's path, from the project's directory (the nearest with a
+// `dovy.toml`), then from the file's own directory.
+fun resolve(file: String, written: String): (String, Bool) {
+    if isAbsolute(written) {
+        return (written, isFile(written))
+    }
+    let dir = dirOf(file)
+    var root: String? = null
+    var d = dir
+    while true {
+        if isFile("$d/dovy.toml") {
+            root = d
+            break
+        }
+        let up = dirOf(d)
+        if up == d or up == "" {
+            break
+        }
+        d = up
+    }
+    var bases: List<String> = []
+    if root != null {
+        bases.add(root ?? "")
+    }
+    bases.add(dir)
+    for base in bases {
+        let candidate = "$base/$written"
+        if isFile(candidate) {
+            return (normalized(candidate), true)
+        }
+    }
+    return ("${root ?? dir}/$written", false)
+}
+
+// The language of an original, for a Markdown code block and editors.
+internal fun languageOf(path: String): String {
+    let slash = dirOf(path).byteCount
+    let name = if slash > 0 and slash < path.byteCount then path.__slice(slash + 1, path.byteCount) else path
+    var dot = name.byteCount - 1
+    while dot >= 0 and name.__byte(dot) != 46 {
+        dot -= 1
+    }
+    let ext = if dot > 0 then name.__slice(dot + 1, name.byteCount) else ""
+    return match ext {
+        "py" -> "python"
+        "pyi" -> "python"
+        "java" -> "java"
+        "kt" -> "kotlin"
+        "kts" -> "kotlin"
+        "php" -> "php"
+        "rs" -> "rust"
+        "ts" -> "typescript"
+        "js" -> "javascript"
+        "mjs" -> "javascript"
+        "go" -> "go"
+        "cs" -> "csharp"
+        else -> ""
+    }
+}
+
+// The original's lines `first..=last`, when the file can be read.
+internal fun codeOf(o: Original): String? {
+    let text = fs.readText(o.path).ok() ?? return null
+    let lines = textLines(text)
+    var out: List<String> = []
+    var i = o.first - 1
+    while i < lines.count and i < o.last {
+        out.add(lines[i])
+        i += 1
+    }
+    return out.join("\n")
+}
+
+// The file name at the end of `path`.
+internal fun fileNameOf(path: String): String {
+    let d = dirOf(path)
+    return if d.byteCount > 0 and d.byteCount < path.byteCount then path.__slice(d.byteCount + 1, path.byteCount) else path
+}

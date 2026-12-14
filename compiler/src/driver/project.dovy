@@ -58,6 +58,10 @@ pub class BuildUnit(pub name: String) {
     // What the C libraries of `[c-dependencies]` and the shims of
     // `import c` add to the compiler and the linker.
     pub var cLibs: CLibs = CLibs()
+    // The `site-packages` of `[python-dependencies]`, and the interpreter
+    // `[python] version` pins (chapter 12.11).
+    pub var pythonEnv: String? = null
+    pub var pythonHome: Pinned? = null
 }
 
 // A package name from a file or directory name: `hello-world` is
@@ -233,7 +237,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
         unit.files.add(file)
         foreignBindings(unit)?
         addStd(unit, std)?
-        addPythonEnvironment(unit)
+        addPythonEnvironment(unit, null)
         return Ok(unit)
     }
     let root = findRoot(path)?
@@ -292,21 +296,19 @@ pub fun loadUnit(path: String, std: String, dev: Bool): Result<BuildUnit, String
             cDeps.add(d)
         }
     }
-    unit.cLibs = cLibraries(cDeps)?
-    for p in graph.packages {
-        if p.manifest.hasPythonDependencies {
-            return Err("[python-dependencies] of `${p.manifest.name}` are installed with pip, which this compiler does not run yet; build the project with the compiler written in Rust")
-        }
-    }
-    if top.pythonVersion != null {
-        return Err("[python] version = \"${top.pythonVersion ?? ""}\" pins an interpreter that this compiler does not fetch yet; build the project with the compiler written in Rust")
-    }
+    unit.cLibs = cLibraries(root, cDeps)?
+    // The environment of `[python-dependencies]` and the pinned
+    // interpreter, for the machine this compiler runs on.
+    let host = hostTargetName()
+    let python = pyEnvironment(root, graph, false, null, host)?
+    unit.pythonHome = pinnedPython(root, graph, false, null, host)?
     if unit.pythonModule {
         addPythonExtension(unit)?
     }
     foreignBindings(unit)?
     addStd(unit, std)?
-    addPythonEnvironment(unit)
+    addPythonEnvironment(unit, python)
+    unit.pythonEnv = python
     return Ok(unit)
 }
 

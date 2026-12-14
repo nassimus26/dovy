@@ -21,17 +21,24 @@
 // `DOVY_RUNTIME_DIR` stand for the options, and the repository's layout
 // around the executable is the default.
 //
-// Not yet: type checking and its diagnostics before lowering (a program
-// is assumed to check), C libraries built from source and Python,
+// The program is checked first, and its warnings and errors are printed
+// as `dovy` prints them (driver/diag.dovy).
+//
+// A program using Python links the interpreter (`python3-config`, or the
+// one `[python] version` pins), and a release build ships its packages
+// and pinned interpreter beside the executable (driver/pyenv.dovy).
+//
+// Not yet: C libraries built from source, Python extension modules,
 // profiles, `--explain`, and Windows outside a Visual Studio developer
 // prompt.
 
 import codegen.{buildObject, buildParts, buildQuick, bytesKey, cacheKey, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{loadUnit, unitLayout, BuildUnit}
+import driver.{loadUnit, unitLayout, pythonLinkLibs, shipPython, BuildUnit}
 import fs
-import check.CheckReport
+import lower.{checkUnitProgram, Checked}
+import driver.{render, renderWarning, colored, Diagnostic}
 import hir.Problem
-import lower.lowerUnitProgram
+import syntax.Tree
 import mir.{cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
 import os
 
@@ -156,7 +163,10 @@ internal fun buildCommand(args: List<String>): Int {
     match buildProgram(request) {
         Ok(_) -> return 0
         Err(e) -> {
-            printError("error: $e")
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
             return 1
         }
     }
@@ -212,6 +222,10 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     for l in unit.cLibs.link {
         libs.add(l)
     }
+    // The Python interpreter, when the program uses it (chapter 15.3).
+    for l in pythonLinkLibs(unit)? {
+        libs.add(l)
+    }
     for f in unit.files {
         texts.add(f.text)
         // `tensor` calls the C math library, separate from libc on Linux.
@@ -254,39 +268,19 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         saved.layout.runner = tests.runner
         saved.layout.testFiles[tests.runner] = true
     }
-    // `DOVY_MIR_TEXT=1` goes through the MIR's text, as the tests compare it.
-    let report = CheckReport(not saved.layout.library)
-    var program = lowerUnitProgram(saved.files, saved.layout, saved.displays, unit.name, report)
-    times.mark("lower")
-    // What checking found: the errors stop the build; the warnings of the
-    // program's own files are shown and the build goes on.
-    var sources: List<(String, String)> = []
-    var k = 0
-    while k < unit.files.count {
-        sources.add((if k < saved.displays.count then saved.displays[k] else unit.files[k].path, unit.files[k].text))
-        k += 1
-    }
-    if not report.errors.isEmpty {
-        let prelude = preludeText(request.prelude)
-        sources.add(("<prelude>", prelude))
-        let shown = if report.errors.count > SHOWN_ERRORS then report.errors.take(SHOWN_ERRORS) else report.errors
-        for e in shown {
-            printErrorText(shownProblem(sources, e, false))
-        }
-        if report.errors.count > SHOWN_ERRORS {
-            printError("... and ${report.errors.count - SHOWN_ERRORS} more")
-        }
-        let n = report.errors.count
-        return Err("could not compile `${unit.name}`: $n error${if n == 1 then "" else "s"}")
-    }
+    // The program is checked, its warnings and errors printed as `dovy`
+    // prints them, and it is lowered when nothing is wrong.
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name)
+    times.mark("check and lower")
+    // The warnings shown are kept with the cache's record of the build,
+    // to be shown again when it is linked again unchanged.
     var warned = StringBuilder()
-    for w in report.warnings {
-        if w.file < unit.files.count and not unit.files[w.file].generated and not isLibrary(w.file, unit.files.count, unit.fileScope) and not unit.files[w.file].package.startsWith("std") {
-            warned.append(shownProblem(sources, w, true))
-        }
+    if not reported(checked, unit, saved.files, saved.displays, warned) {
+        return Err("")
     }
     let warnings = warned.build()
-    printErrorText(warnings)
+    // `DOVY_MIR_TEXT=1` goes through the MIR's text, as the tests compare it.
+    var program = checked.program ?? return Err("the program was not lowered")
     // What lowering could not do (a program with errors, or a part of the
     // language not lowered yet) stops the build, as the compiler written
     // in Rust reports it, instead of failing when it runs.
@@ -362,8 +356,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         let linked = link(paths, runtime, request.output, triple, libs)
         times.mark("link")
-        if linked.isOk() {
+        if linked.ok() != null {
             remember(cache, stampPath, fingerprint, paths, warnings)
+            shipPython(unit, request.output)?
         }
         if os.env("DOVY_KEEP_LLVM") == null {
             for path in paths {
@@ -393,8 +388,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let linked = link([objectPath], runtime, request.output, triple, libs)
     times.mark("link")
-    if linked.isOk() {
+    if linked.ok() != null {
         remember(cache, stampPath, fingerprint, [objectPath], warnings)
+        shipPython(unit, request.output)?
     }
     if os.env("DOVY_KEEP_LLVM") == null {
         let _ = fs.remove(objectPath)
@@ -571,9 +567,6 @@ fun absolutePath(path: String): String {
     return fs.join(os.currentDir() ?? ".", path)
 }
 
-// The most errors a build shows, as the compiler written in Rust.
-const SHOWN_ERRORS: Int = 200
-
 // `text` on standard error as it is, unless it is empty.
 fun printErrorText(text: String) {
     if text != "" {
@@ -581,62 +574,88 @@ fun printErrorText(text: String) {
     }
 }
 
-// A problem shown as chapter 18.2 shows diagnostics, as diag.rs of the
-// compiler written in Rust renders them: the message, the place, and the
-// source line with the span marked. A problem without an end is marked
-// over the word it starts. (The rendering of diag.rs, help lines
-// included, is being ported in its own right; this one has no help.)
-fun shownProblem(sources: List<(String, String)>, p: Problem, warning: Bool): String {
-    let (path, text) = if p.file < sources.count then sources[p.file] else ("<unknown>", "")
-    let start = if p.start > text.byteCount then text.byteCount else p.start
-    var lineStart = start
-    while lineStart > 0 and text.__byte(lineStart - 1) != 10 {
-        lineStart -= 1
+// Check `unit` without lowering it, printing what checking found, as
+// `dovy test` checks the program without its tests first.
+internal fun checkProgram(request: BuildRequest, unit: BuildUnit): Result<Unit, String> {
+    var texts: List<String> = []
+    for f in unit.files {
+        texts.add(f.text)
     }
-    var lineEnd = start
-    while lineEnd < text.byteCount and text.__byte(lineEnd) != 10 {
-        lineEnd += 1
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts)
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
+    // The warnings shown are kept with the cache's record of the build,
+    // to be shown again when it is linked again unchanged.
+    var warned = StringBuilder()
+    if not reported(checked, unit, saved.files, saved.displays, warned) {
+        return Err("")
     }
-    var line = 1
+    let warnings = warned.build()
+    return Ok(Unit)
+}
+
+// How many errors are shown; the others are counted.
+const SHOWN_ERRORS: Int = 200
+
+// How the prelude's file is named in messages.
+const PRELUDE_NAME: String = "<prelude>"
+
+// Print what checking found, as `check_and_lower` of
+// crates/dovy_cli/src/main.rs does: the warnings outside generated files
+// when there is no error, else the errors and how many there are.
+// Whether the unit has no error.
+internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, displays: List<String>, shown: StringBuilder = StringBuilder()): Bool {
+    let color = colored()
+    let diagnostic = { p: Problem ->
+        let path = if p.file < displays.count then displays[p.file] else PRELUDE_NAME
+        let tree = trees[if p.file < trees.count then p.file else trees.count - 1]
+        let end = if p.end >= 0 then p.end else spanEnd(tree, p.start)
+        Diagnostic(path, tree.text, p.start, end, p.message, p.help)
+    }
+    if checked.errors.isEmpty {
+        for w in checked.warnings {
+            if w.file < unit.files.count and unit.files[w.file].generated {
+                continue
+            }
+            let text = renderWarning(diagnostic(w), color)
+            shown.append(text)
+            printRendered(text)
+        }
+        return true
+    }
+    let errors = checked.errors.count
     var i = 0
-    while i < lineStart {
-        if text.__byte(i) == 10 {
-            line += 1
+    while i < errors and i < SHOWN_ERRORS {
+        printRendered(render(diagnostic(checked.errors[i]), color))
+        i += 1
+    }
+    if errors > SHOWN_ERRORS {
+        printError("... and ${errors - SHOWN_ERRORS} more")
+    }
+    printError("error: could not compile `${unit.name}`: $errors error${if errors == 1 then "" else "s"}")
+    return false
+}
+
+// Print a rendered diagnostic, which ends its last line, on standard error.
+fun printRendered(text: String) {
+    printError(if text.endsWith("\n") then text.__slice(0, text.byteCount - 1) else text)
+}
+
+// Where the span of an error that says only where it starts ends: the
+// syntax node starting there.
+fun spanEnd(tree: Tree, start: Int): Int {
+    var i = 1
+    while i < tree.count {
+        if tree.starts[i] == start and not tree.isToken(i) {
+            return tree.ends[i]
         }
         i += 1
     }
-    let col = text.__slice(lineStart, start).charCount() + 1
-    var end = if p.end > start then p.end else wordEnd(text, start)
-    if end > lineEnd {
-        end = lineEnd
-    }
-    var marks = text.__slice(start, end).charCount()
-    if marks < 1 {
-        marks = 1
-    }
-    let lineText = text.__slice(lineStart, lineEnd)
-    let gutter = " ".repeat("$line".byteCount)
-    let word = if warning then "warning" else "error"
-    return "$word: ${p.message}\n$gutter--> $path:$line:$col\n$gutter |\n$line | $lineText\n$gutter | ${" ".repeat(col - 1)}${"^".repeat(marks)}\n"
-}
-
-// The end of the word (letters, digits and `_`) at `start`, or of the
-// character there.
-fun wordEnd(text: String, start: Int): Int {
-    var end = start
-    while end < text.byteCount {
-        let b = text.__byte(end)
-        let word = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128
-        if not word {
-            break
+    i = 0
+    while i < tree.count {
+        if tree.starts[i] == start {
+            return tree.ends[i]
         }
-        end += 1
+        i += 1
     }
-    if end == start and start < text.byteCount {
-        end = start + 1
-        while end < text.byteCount and text.__byte(end) >= 128 and text.__byte(end) < 192 {
-            end += 1
-        }
-    }
-    return end
+    return start
 }
