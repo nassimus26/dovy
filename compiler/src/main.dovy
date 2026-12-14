@@ -60,10 +60,22 @@ class SavedUnit(internal files: List<Tree>, internal layout: Layout) {
 }
 
 fun readUnit(preludeDir: String, dir: String): SavedUnit {
+    let text = fs.readText("$dir/layout.txt").ok() ?? fail("no layout.txt in $dir")
+    var texts: List<String> = []
+    for line in text.split("\n") {
+        if line.startsWith("file ") {
+            texts.add(fs.readText("$dir/files/${texts.count}.dovy").ok() ?? "")
+        }
+    }
+    return savedUnit(preludeDir, text, texts)
+}
+
+// A unit from its layout, as `unitLayout` writes it, and the texts of its
+// files in order; the prelude is added last.
+internal fun savedUnit(preludeDir: String, text: String, texts: List<String>): SavedUnit {
     let layout = Layout()
     var files: List<Tree> = []
     var displays: List<String> = []
-    let text = fs.readText("$dir/layout.txt").ok() ?? fail("no layout.txt in $dir")
     for line in text.split("\n") {
         if line.startsWith("library ") {
             layout.library = line == "library 1"
@@ -84,11 +96,11 @@ fun readUnit(preludeDir: String, dir: String): SavedUnit {
             layout.fileScope.add(parts[0].toInt(10) ?? 0)
             layout.packages.add(if parts.count > 1 then parts[1] else "")
             layout.testFiles.add(parts.count > 2 and parts[2] == "1")
-            let text = fs.readText("$dir/files/${files.count}.dovy").ok() ?? ""
+            let source = if files.count < texts.count then texts[files.count] else ""
             // A file outside any project may be a script (chapter 18.7).
             let script = parts.count > 4 and parts[4] == "1"
             displays.add(if parts.count > 3 then parts[3] else "")
-            files.add(if script then parseSnippet(text) else parse(text))
+            files.add(if script then parseSnippet(source) else parse(source))
         }
     }
     files.add(parse(preludeText(preludeDir)))
@@ -161,6 +173,9 @@ fun incrementalCheck(preludeDir: String, paths: List<String>): Int {
 }
 
 fun main(args: List<String>): Int {
+    if args.count >= 1 and args[0] == "build" {
+        return buildCommand(args)
+    }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))
     }
@@ -400,7 +415,8 @@ fun main(args: List<String>): Int {
         show(out.build())
         return 0
     }
-    print("usage: dovyc parse FILE")
+    print("usage: dovyc build PATH -o OUT [--release] [--std DIR] [--prelude DIR] [--runtime DIR]")
+    print("       dovyc parse FILE")
     print("       dovyc declarations PRELUDE_DIR FILE...")
     print("       dovyc signatures PRELUDE_DIR FILE...")
     print("       dovyc generated PRELUDE_DIR FILE...")
