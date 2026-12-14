@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['site/**', 'assets/logo/**', 'bench/results/**', 'deploy.sh', '.github/workflows/deploy-site.yml']
+    paths: ['site/**', 'assets/logo/**', 'bench/results/**', 'deploy.sh', '.github/workflows/deploy-site.yml', 'docs/**', 'tutorials/*.md', 'spec/**', 'SPEC.md', '.claude/skills/**']
 permissions:
   contents: read
 # The newest push wins: a deploy still going for an older one is cancelled.
