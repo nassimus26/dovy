@@ -62,7 +62,7 @@ if varx ?? 5 > 3 {
 | `===` `!==` | Same object | A class type |
 | `<` `<=` `>` `>=` | Ordering | `Ord` |
 
-`==` between unrelated types is a compile error. Numeric array types may define these operators element-wise instead, through `Equal` and `Compare` ([chapter 14](14-numerics-and-ai.md)).
+`==` between unrelated types is a compile error. A `T?` compares with a `T`: the `T` is taken as a `T?`, so null is unequal to every value and `name == "Ada"` needs no null check first (`run/nullable_equality.dovy`). Numeric array types may define these operators element-wise instead, through `Equal` and `Compare` ([chapter 14](14-numerics-and-ai.md)).
 
 ## 7.5 Logic
 

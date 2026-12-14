@@ -191,7 +191,7 @@ pub fun parse(text: String): Tree = parseWith(text, false)
 // level, as the REPL and documentation examples do.
 pub fun parseSnippet(text: String): Tree = parseWith(text, true)
 
-fun parseWith(text: String, mixed: Bool): Tree {
+internal fun parseWith(text: String, mixed: Bool): Tree {
     let lexed = lex(text)
     let p = Parser(text, lexed)
     p.prepare()

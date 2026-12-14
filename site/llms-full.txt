@@ -176,6 +176,7 @@ Err(BadPort(text=http))
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
 - A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
+- `==` compares a `T?` with a `T` directly (`name == "Ada"` is false when `name` is null).
 - `seq { ... yield(x) ... }` is a lazy `Seq`; without a written type its elements have the type of the yielded values, and a `?` inside makes it a `Seq<T, E>` (no final `Ok(())` needed).
 - A line starting with `.`, `?.` or a binary operator such as `+` continues the previous line. A line starting with `(`, `[`, `{`, `?` or `-` starts a new statement, so a call's parentheses and a trailing lambda stay on the line of what they apply to.
 
@@ -641,7 +642,7 @@ V(a=4, b=6)
 ```
 
 - **Extensions** add functions and properties to any type, including built-in ones; `extend T : Trait { }` implements a trait for a type you did not write.
-- **Operators** come from traits: `Add`, `Mul` and the others, and one type can implement `Mul<f64, V>` beside `Mul` to take another right operand.
+- **Operators** come from traits: `Add`, `Mul` and the others, and one type can implement `Mul<f64, V>` beside `Mul` to take another right operand; called by name, the right operand's type picks it: `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`.
 
 ## Compile-time code
 
@@ -2039,7 +2040,7 @@ To keep behaviour predictable, a trait can be implemented for a type only in the
 
 **Several implementations of one operator trait** with different right operands are allowed, `Mul<Vector>` and `Mul<f64>` on one type, and do not break the rule that names are not overloaded ([3.5](https://dovy.cc/spec/03-bindings-and-functions.md#35-overloading)): an operator is dispatched on the static types of both operands, picking the one implementation whose arguments match exactly. Calling such a member by name needs the trait: `Mul<f64>.mul(v, 2.0)` or `v.mul<f64>(2.0)`; `v.mul(2.0)` alone is ambiguous and an error with both forms as fixes.
 
-**Status:** several implementations of one operator trait are implemented when they are listed in the type's own declaration, `value V(..) : Mul, Mul<f64, V>`, each with its own method (`run/operator_overloads.dovy`); the operator picks the one whose right operand matches exactly, a number literal taking the one number type offered. Calling such a method by name is an error that points to the operator; `Mul<f64>.mul(v, 2.0)` and `v.mul<f64>(2.0)` are not compiled yet. `extend` blocks compile methods and properties, on any type, built-in types and instantiations such as `List<Int>` included, and with type parameters, `extend<T> List<T>`: each is an extension of the type, so a member of the same name wins (`run/extend_blocks.dovy`). Traits implemented in an `extend` block are compiled on declared types, generic ones included (`extend<T> Box<T> : Area`), with the trait's defaults and as `any Trait`; on built-in types, the prelude's operator traits, so a scalar on the left is written `extend f64 : Mul<V, V>` and `2.0 * v` works, a number literal on the left of a `Simd` taking its lane type (`run/extend_traits.dovy`). Not yet: other traits on built-in types, methods beside the operator in such a block, and static members.
+**Status:** several implementations of one operator trait are implemented when they are listed in the type's own declaration, `value V(..) : Mul, Mul<f64, V>`, each with its own method (`run/operator_overloads.dovy`); the operator picks the one whose right operand matches exactly, a number literal taking the one number type offered. Calling such a method by name takes the trait's argument, `v.mul<f64>(2.0)` or `Mul<f64>.mul(v, 2.0)`, which works on a type with one implementation too; `v.mul(2.0)` alone is an error whose help gives both forms (`run/operator_overloads.dovy`, `errors/operator_overloads.dovy`). `extend` blocks compile methods and properties, on any type, built-in types and instantiations such as `List<Int>` included, and with type parameters, `extend<T> List<T>`: each is an extension of the type, so a member of the same name wins (`run/extend_blocks.dovy`). Traits implemented in an `extend` block are compiled on declared types, generic ones included (`extend<T> Box<T> : Area`), with the trait's defaults and as `any Trait`; on built-in types, the prelude's operator traits, so a scalar on the left is written `extend f64 : Mul<V, V>` and `2.0 * v` works, a number literal on the left of a `Simd` taking its lane type (`run/extend_traits.dovy`). Not yet: other traits on built-in types, methods beside the operator in such a block, and static members.
 
 ## 4.8 Generated members
 
@@ -2664,7 +2665,7 @@ if varx ?? 5 > 3 {
 | `===` `!==` | Same object | A class type |
 | `<` `<=` `>` `>=` | Ordering | `Ord` |
 
-`==` between unrelated types is a compile error. Numeric array types may define these operators element-wise instead, through `Equal` and `Compare` ([chapter 14](https://dovy.cc/spec/14-numerics-and-ai.md)).
+`==` between unrelated types is a compile error. A `T?` compares with a `T`: the `T` is taken as a `T?`, so null is unequal to every value and `name == "Ada"` needs no null check first (`run/nullable_equality.dovy`). Numeric array types may define these operators element-wise instead, through `Equal` and `Compare` ([chapter 14](https://dovy.cc/spec/14-numerics-and-ai.md)).
 
 ## 7.5 Logic
 

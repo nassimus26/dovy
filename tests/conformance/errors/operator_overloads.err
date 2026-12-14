@@ -1,29 +1,53 @@
 error: `V` has no `mul` taking `f64` for this `Mul`
- --> operator_overloads.dovy:8:24
+ --> operator_overloads.dovy:9:24
   |
-8 | value V(a: f64) : Mul, Mul<f64, V> {
+9 | value V(a: f64) : Mul, Mul<f64, V> {
   |                        ^^^^^^^^^^^
   |
 help: add `fun mul(other: f64)`
 error: `add` is declared twice in `W`
-  --> operator_overloads.dovy:15:13
+  --> operator_overloads.dovy:16:13
    |
-15 |     pub fun add(k: f64): W = W(a + k)
+16 |     pub fun add(k: f64): W = W(a + k)
    |             ^^^
    |
 help: two `add` methods implement `Add` for two right operands, both listed: `: Add, Add<f64>`
 error: `*` cannot combine `U` and `String`
-  --> operator_overloads.dovy:25:11
+  --> operator_overloads.dovy:26:11
    |
-25 |     print(U(1.0) * "x")
+26 |     print(U(1.0) * "x")
    |           ^^^^^^^^^^^^
    |
 help: `U` takes `U` or `f64` on the right
 error: `mul` has several implementations here, one for each right operand
-  --> operator_overloads.dovy:26:18
+  --> operator_overloads.dovy:27:18
    |
-26 |     print(U(1.0).mul(2.0))
+27 |     print(U(1.0).mul(2.0))
    |                  ^^^
    |
-help: write the operator, `x * y`, whose right operand picks one
-error: could not compile `operator_overloads`: 4 errors
+help: write the operator, `x * y`, whose right operand picks one, or name it: `x.mul<U>(y)` or `Mul<U>.mul(x, y)`
+error: `U` does not implement `Mul<Int>`
+  --> operator_overloads.dovy:28:11
+   |
+28 |     print(U(1.0).mul<Int>(2))
+   |           ^^^^^^^^^^^^^^^^^^
+   |
+help: `U` implements `Mul<U>` and `Mul<f64>`
+error: `Mul` has one method, `mul`
+  --> operator_overloads.dovy:29:20
+   |
+29 |     print(Mul<f64>.times(U(1.0), 2.0))
+   |                    ^^^^^
+error: `mul` takes one argument, the right operand
+  --> operator_overloads.dovy:30:11
+   |
+30 |     print(Mul<f64>.mul(U(1.0)))
+   |           ^^^^^^^^^^^^^^^^^^^^
+error: `Int` has no implementation of `Add<Int>` to call by name
+  --> operator_overloads.dovy:31:11
+   |
+31 |     print(Add<Int>.add(1, 2))
+   |           ^^^^^^^^^^^^^^^^^^
+   |
+help: write the operator: `x + y`
+error: could not compile `operator_overloads`: 8 errors
