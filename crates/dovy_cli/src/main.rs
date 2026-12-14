@@ -236,7 +236,14 @@ enum Command {
     /// pass collects from them (`signatures.txt`), for the compiler
     /// written in Dovy to compare.
     #[command(hide = true)]
-    Unit { path: PathBuf, out: PathBuf },
+    Unit {
+        path: PathBuf,
+        out: PathBuf,
+        /// The unit as a build takes it: without the project's tests and
+        /// its dev-dependencies.
+        #[arg(long)]
+        build: bool,
+    },
     /// Print the problems the first pass records in a file.
     #[command(hide = true)]
     Problems { file: PathBuf },
@@ -249,7 +256,13 @@ enum Command {
     /// Print the MIR of a program whole, in the form the compiler written
     /// in Dovy reads (`compiler/src/mir`).
     #[command(hide = true)]
-    MirText { path: Option<PathBuf> },
+    MirText {
+        path: Option<PathBuf>,
+        /// Record line coverage in the files of these numbers, as `dovy
+        /// test --coverage` does in the files it measures.
+        #[arg(long, value_delimiter = ',')]
+        cover: Vec<u32>,
+    },
     /// Print the MIR verifier's report on a program, or with `--mutant` on
     /// one function of it broken by the seed, the broken program written
     /// to `--out`.
@@ -534,7 +547,9 @@ fn command(cli: Cli) -> ExitCode {
             })
             .map_err(Failure::from)
         }
-        Command::Unit { path, out } => write_unit(&path, &out).map(|()| ExitCode::SUCCESS).map_err(Failure::from),
+        Command::Unit { path, out, build } => {
+            write_unit(&path, &out, build).map(|()| ExitCode::SUCCESS).map_err(Failure::from)
+        }
         Command::Warnings { file } => {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {
@@ -565,7 +580,10 @@ fn command(cli: Cli) -> ExitCode {
             print!("{program}");
             ExitCode::SUCCESS
         }),
-        Command::MirText { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
+        Command::MirText { path, cover } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, mut program)| {
+            if !cover.is_empty() {
+                dovy_mir::opt::cover(&mut program, &|file| cover.contains(&file));
+            }
             print!("{}", mirtext::write(&program));
             ExitCode::SUCCESS
         }),
@@ -815,10 +833,10 @@ fn native_avx512() -> bool {
 /// its dependencies as `key=prefix`, separated by tabs) and a `file` line
 /// per file (its project, its package, how messages name it and whether
 /// it may be a script), and `signatures.txt`.
-fn write_unit(path: &Path, out: &Path) -> Result<(), String> {
+fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     // With the dev-dependencies, as `dovy test` resolves them, so that the
-    // lockfile stays as it is.
-    let deps = project::DepOptions { dev: true, ..deps_options() };
+    // lockfile stays as it is; `--build` gives what `dovy build` compiles.
+    let deps = project::DepOptions { dev: !build, ..deps_options() };
     let unit = project::load(Some(path), targets::current(), &std::env::temp_dir(), &deps)?;
     let files = out.join("files");
     std::fs::create_dir_all(&files).map_err(|e| format!("cannot create {}: {e}", files.display()))?;
