@@ -36,7 +36,8 @@ internal class ObjSymbol(pub index: Int, pub name: String) {
     pub var section: Int? = null
     pub var text = false
     pub var definition = false
-    // Mach-O: not external (no `N_EXT`).
+    // Not seen outside the object: ELF `STB_LOCAL`, Mach-O without
+    // `N_EXT`.
     pub var local = false
 }
 
@@ -346,6 +347,7 @@ fun readElf(bytes: Bytes): Result<ObjFile, String> {
             // STT_FUNC and STT_GNU_IFUNC are code.
             s.text = typ == 2 or typ == 10
             s.definition = not special and (typ == 1 or typ == 2)
+            s.local = info >> 4 == 0
             f.byIndex[k] = s
             f.symbols.add(s)
             k += 1

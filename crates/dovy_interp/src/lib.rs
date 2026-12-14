@@ -2547,12 +2547,13 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         28 => run_process(a, b),
         // The target: the interpreter runs the program where it is.
         29 => (0, host_target().as_bytes().to_vec()),
+        30 => (0, std::thread::available_parallelism().map_or(1, |n| n.get()).to_string().into_bytes()),
         // The interpreter runs the program: its own path stands for it.
         26 => match std::env::current_exe() {
             Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
             Err(e) => fail(e),
         },
-        30 => match std::env::current_dir() {
+        31 => match std::env::current_dir() {
             Ok(p) => (0, p.to_string_lossy().into_owned().into_bytes()),
             Err(e) => fail(e),
         },

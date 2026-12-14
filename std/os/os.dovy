@@ -22,7 +22,7 @@ pub fun executablePath(): String? {
 /// it. On Unix the shell's `PWD` may name it through a link; this is the
 /// directory itself.
 pub fun currentDir(): String? {
-    let v = __fs(30, "", "")
+    let v = __fs(31, "", "")
     return if __fsStatus() == 0 and v != "" { v } else { null }
 }
 
@@ -31,6 +31,10 @@ pub fun currentDir(): String? {
 /// `x86_64-pc-windows-msvc`. `Target.os()` and `Target.arch()` say the
 /// same at compile time.
 pub fun target(): String = __fs(29, "", "")
+
+/// The number of processors the system has online, at least 1: how many
+/// tasks of computation can run at once.
+pub fun cpuCount(): Int = __fs(30, "", "").toInt(10) ?? 1
 
 /// The directory for temporary files: `TMPDIR` on Unix and `TEMP` or
 /// `TMP` on Windows when set, else the system's own (`/tmp`, or the
