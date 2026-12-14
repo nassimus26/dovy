@@ -2669,6 +2669,11 @@ static mut FDS_LEN: usize = 0;
 /// The poller's handle, once started; -1 before.
 static mut POLLER: i64 = -1;
 
+/// Whether the Windows poller was woken since it last listed the sockets
+/// fibers wait on. Set and cleared under `LOCK`.
+#[cfg(windows)]
+static POLL_ASKED: AtomicBool = AtomicBool::new(false);
+
 /// The state of `fd`, the table grown to hold it. `LOCK` held.
 fn fd_slot(fd: usize) -> *mut FdWait {
     // SAFETY: `LOCK` is held; the table is ours.
@@ -2795,9 +2800,14 @@ pub fn wait_fd(handle: i64, write: bool) -> FdReady {
         }
         (*me).parked = Park::Io(fd, write);
         FD_WAITING += 1;
-        // The Windows poller asks only about the sockets fibers wait on.
+        // The Windows poller asks only about the sockets fibers wait on:
+        // it looks again once a round, however many fibers start waiting
+        // in it. A wake for each was a system call under `LOCK` for every
+        // socket wait, which kept the other carriers waiting for `LOCK`.
         #[cfg(windows)]
-        crate::net::poll::wake(POLLER);
+        if !POLL_ASKED.swap(true, Ordering::AcqRel) {
+            crate::net::poll::wake(POLLER);
+        }
     }
     park_locked();
     lock();
@@ -2838,6 +2848,9 @@ fn poller_main(handle: *mut u8) {
     let mut cap = 0usize;
     loop {
         lock();
+        // Fibers that start waiting from here on are not in this round's
+        // list: the first of them wakes the poller.
+        POLL_ASKED.store(false, Ordering::Release);
         // SAFETY: `LOCK` is held; `wants` has room for `cap` entries.
         let count = unsafe {
             if cap < FDS_LEN {
