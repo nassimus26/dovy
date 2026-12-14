@@ -521,6 +521,125 @@ components:
     write(dir, "bind/badopenapi/dovy.toml", &manifest("badopenapi", ""));
     write(dir, "bind/badopenapi/api.yaml", "openapi: 3.1.0\ninfo:\n  title: x\n   bad: 1\n");
     write(dir, "bind/badopenapi/src/main.dovy", "import openapi \"api.yaml\"\nfun main() {}\n");
+    // Python: `import py` with stubs (functions, classes, overloads,
+    // tuples, a package and a stub-only package) and an extension module
+    // whose `@Export` functions and values get their glue.
+    write(
+        dir,
+        "bind/pyuse/dovy.toml",
+        r##"[package]
+name = "pyuse"
+version = "0.1.0"
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/stubs/m.pyi",
+        r##"import sys
+from typing import overload
+
+pi: float
+e: Final = 2.7
+names: list[str]
+table: dict[str, list[float]]
+
+def gcd(*integers: int) -> int: ...
+def sqrt(x: float, /) -> float: ...
+def isclose(
+    a: float,
+    b: float,
+    *,
+    rel_tol: float = 1e-09,
+) -> bool: ...
+@overload
+def f(x: int) -> int: ...
+@overload
+def f(x: str) -> str: ...
+def _hidden() -> None: ...
+async def fetch(url: str) -> bytes: ...
+def maybe(x: int | None = None, y: "str" = "a") -> Optional[int]: ...  # comment
+def match(__a: int, b: tuple[int, str] = (1, "a")) -> None: ...
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/stubs/geo/__init__.pyi",
+        r##"class Point:
+    x: float
+    y: float
+    def __init__(self, x: float, y: float = 0.0) -> None: ...
+    def norm(self) -> float: ...
+    def moved(self, dx: float, dy: float) -> Point: ...
+    @property
+    def label(self) -> str: ...
+    @staticmethod
+    def parse(text: str) -> Point: ...
+    @classmethod
+    def polar(cls, r: float, a: float) -> Point: ...
+    class Inner: ...
+
+class Empty: ...
+
+def origin() -> Point: ...
+def divmod_(a: int, b: int) -> tuple[int, int]: ...
+def pair() -> tuple[float, ...]: ...
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/stubs/numpy-stubs/linalg/__init__.pyi",
+        r##"def inv(a: list[list[float]]) -> list[list[float]]: ...
+"##,
+    );
+    write(
+        dir,
+        "bind/pyuse/src/main.dovy",
+        r##"import py "m"
+import py "geo" as g
+import py "numpy.linalg" as la
+import py "nostub"
+fun main() {}
+"##,
+    );
+    write(
+        dir,
+        "bind/pyext/dovy.toml",
+        r##"[package]
+name = "pyext"
+version = "0.1.0"
+
+[lib]
+type = "python"
+"##,
+    );
+    write(
+        dir,
+        "bind/pyext/src/lib.dovy",
+        r##"@Export
+pub value Point(x: f64, y: f64)
+
+@Export("make_tags")
+pub value Tags(names: List<String>, best: Point?)
+
+@Export
+pub fun add(a: Int, b: Int = 2, c: f64? = null): Int = a + b
+
+@Export("norm")
+pub fun normOf(p: Point): f64 = p.x
+
+@Export
+pub fun many(ps: List<Point>, scale: f64 = 1.0): List<Point> = ps
+
+@Export
+pub fun check(p: Point?): Result<Point?, String> = Ok(p)
+
+@Export
+pub fun nothing() {}
+
+@Export
+pub fun fails(): Result<Unit, String> = Ok(())
+"##,
+    );
     // C headers through clang, when it is installed: the system's, local
     // ones with enums, structs, macros and inline functions (whose shims
     // are compiled), and a missing one from a `[c-dependencies]` library
@@ -575,6 +694,8 @@ components:
         "bind/swagger",
         "bind/noopenapi",
         "bind/badopenapi",
+        "bind/pyuse",
+        "bind/pyext",
     ]
     .iter()
     .map(|s| s.to_string())
