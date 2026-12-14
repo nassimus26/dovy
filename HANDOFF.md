@@ -114,7 +114,10 @@ that compares their dumps.
 3. **MIR, then driver and tools** (`compiler/src/mir`, `compiler/src/lower`,
    `compiler/src/driver`, `compiler/src/query`). MIR is complete: lowering is
    identical across the whole repository. `dovyc fmt` is done (test
-   `selfhost_fmt`). `dovyc test` is done (`compiler/src/test.dovy`, test
+   `selfhost_fmt`). `dovyc lsp` is done (`compiler/src/lsp*.dovy`, test
+   `selfhost_lsp`: both servers over the sessions of `tests/lsp.rs`, same
+   answers; known differences are listed in the test with their reason).
+   It reads its input through `/dev/stdin`, so not on Windows yet. `dovyc test` is done (`compiler/src/test.dovy`, test
    `selfhost_test`): the generated runner, filters, tags, `--fail-fast`,
    `--jobs`, `--race`, `--schedule`, `--coverage`, JUnit and TeamCity
    reports, the same as `dovy test` on a project made for it and on
@@ -130,8 +133,7 @@ that compares their dumps.
    Left for Phase 3 step 5, in this order: the compiler's warnings and
    errors printed by `dovyc build` and `dovyc test` (the checker reports
    them, see `dovyc unit-warnings`; the rendering of
-   `crates/dovy_cli/src/diag.rs` is not ported); `dovy lsp`
-   (`crates/dovy_cli/src/lsp`, 4.1k lines); pip environments and pinned
+   `crates/dovy_cli/src/diag.rs` is not ported); pip environments and pinned
    interpreters; C dependencies from source; and queries after checking
    (MIR and codegen per function). Also noticed: path dependencies are
    locked with absolute paths, so a committed `dovy.lock` differs from one
