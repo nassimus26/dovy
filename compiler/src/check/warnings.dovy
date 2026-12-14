@@ -1,0 +1,228 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The warnings of a check, as `warnings` of lib.rs: those the first pass
+// and the body checker record, an `open class` that is a trait in
+// disguise (inherit.rs), unused imports (packages.rs) and, when the
+// program has no error, uses of `@Deprecated` declarations
+// (annotations.rs). `dovyc warnings PRELUDE_DIR FILE` prints those of
+// the file as `dovy warnings` does.
+
+import syntax.Tree
+import hir.{Collected, collected, collectedProject, Layout, Problem, AnnotationUse, FuncKind, ON_FUNC, ON_ADT, ON_FIELD, ON_VARIANT}
+
+// The warnings of the first of `files`, the prelude being the last, one
+// per line as `start..end message`.
+pub fun warnings(files: List<Tree>): String {
+    var out = StringBuilder()
+    for w in checkedWarnings(collected(files), false) {
+        if w.file == 0 {
+            out.append("${w.start}..${w.end} ${w.message}\n")
+        }
+    }
+    return out.build()
+}
+
+// The warnings of a project laid out by `layout`, `files` ending with the
+// prelude, in the files outside the standard library, as `warning FILE
+// START..END: message` (`dovyc unit-warnings`).
+pub fun unitWarnings(files: List<Tree>, layout: Layout): String {
+    var out = StringBuilder()
+    for w in checkedWarnings(collectedProject(files, layout), not layout.library) {
+        let p = if w.file < layout.packages.count then layout.packages[w.file] else "std"
+        if w.file < files.count - 1 and not p.startsWith("std.") and p != "std" {
+            out.append("warning ${w.file} ${w.start}..${w.end}: ${w.message}\n")
+        }
+    }
+    return out.build()
+}
+
+// Every warning of checking the program `cx` collected.
+fun checkedWarnings(cx: Collected, needsMain: Bool): List<Problem> {
+    let ck = Checker(cx)
+    ck.start()
+    let declared = cx.program.funcs.count
+    var f = 0
+    while f < declared {
+        if cx.source(f).kind != 0 {
+            ck.ensure(f)
+        }
+        f += 1
+    }
+    lintOpen(ck)
+    let known = cx.program.problems.count + ck.errors.count
+    let found = afterBodies(ck, known, needsMain)
+    for w in cx.unusedImports() {
+        cx.program.warnings.add(w)
+    }
+    if known + found.count == 0 {
+        for w in deprecations(ck) {
+            cx.program.warnings.add(w)
+        }
+    }
+    return cx.program.warnings
+}
+
+// An `open class` with no fields that nothing constructs is a trait in
+// disguise (chapter 5.11).
+fun lintOpen(ck: Checker) {
+    let cx = ck.cx
+    let program = cx.program
+    var candidates: List<Int> = []
+    var a = 0
+    while a < program.adts.count {
+        let d = program.adts[a]
+        if d.open and d.fields.count == 0 and cx.adtPkg(a) != cx.preludePkg() {
+            candidates.add(a)
+        }
+        a += 1
+    }
+    if candidates.count == 0 {
+        return
+    }
+    var ctors: List<Int> = []
+    for c in candidates {
+        ctors.add(program.adts[c].ctor)
+    }
+    var made: List<Int> = []
+    var f = 0
+    while f < program.funcs.count {
+        let body = ck.bodies[f]
+        f += 1
+        if body == null {
+            continue
+        }
+        for e in body.exprs {
+            if e.kind == E_CALL and ctors.contains(e.a) and not made.contains(e.a) {
+                made.add(e.a)
+            }
+        }
+    }
+    for c in candidates {
+        let d = program.adts[c]
+        if made.contains(d.ctor) {
+            continue
+        }
+        let span = cx.adtNameSpan(c)
+        if span.count == 3 {
+            cx.warn(span[0], span[1], span[2], "`${d.name}` is an `open class` with no fields that is never constructed")
+        }
+    }
+}
+
+// `@Deprecated`: a warning at every use in code, except inside the
+// deprecated declaration itself and where `@Suppress("deprecation")`
+// says otherwise.
+fun deprecations(ck: Checker): List<Problem> {
+    let cx = ck.cx
+    let program = cx.program
+    var out: List<Problem> = []
+    var any = false
+    for u in program.annotations {
+        let def = program.annotationDefs[u.ann]
+        any = any or (def.builtin and def.name == "Deprecated")
+    }
+    if not any {
+        return out
+    }
+    var f = 0
+    while f < program.funcs.count {
+        let here = f
+        f += 1
+        let body = ck.bodies[here] ?? continue
+        let def = program.funcs[here]
+        let home = funcAdt(ck, here)
+        if suppressed(cx, ON_FUNC, here, 0) or (home >= 0 and suppressed(cx, ON_ADT, home, 0)) {
+            continue
+        }
+        let file = cx.source(here).file
+        let w = DeprecationWriter(cx, here, home, file)
+        for e in body.exprs {
+            if e.kind == E_CALL {
+                let callee = program.funcs[e.a]
+                if callee.name.contains("\$") or callee.name.startsWith("@") {
+                    continue
+                }
+                w.warn(ON_FUNC, e.a, 0, "`${callee.name}`", e.start, e.end)
+                let adt = funcAdt(ck, e.a)
+                if adt >= 0 {
+                    w.warn(ON_ADT, adt, 0, "`${program.adts[adt].name}`", e.start, e.end)
+                }
+            } else if e.kind == E_VARIANT {
+                let d = program.adts[e.a]
+                w.warn(ON_ADT, e.a, 0, "`${d.name}`", e.start, e.end)
+                w.warn(ON_VARIANT, e.a, e.b, "`${d.name}.${d.variants[e.b].name}`", e.start, e.end)
+            } else if e.kind == E_FIELD {
+                let adt = program.types.adtOf(body.exprs[e.a].ty)
+                if adt >= 0 and e.b >= 0 and e.b < program.adts[adt].fields.count {
+                    let d = program.adts[adt]
+                    w.warn(ON_FIELD, adt, e.b, "`${d.name}.${d.fields[e.b].name}`", e.start, e.end)
+                }
+            }
+        }
+        for p in w.found {
+            out.add(p)
+        }
+    }
+    return sortedProblems(out)
+}
+
+// The warnings of one body about `@Deprecated` declarations.
+class DeprecationWriter(cx: Collected, here: Int, home: Int, file: Int) {
+    internal var found: List<Problem> = []
+
+    internal fun warn(on: Int, id: Int, index: Int, what: String, start: Int, end: Int) {
+        // Inside the deprecated declaration itself.
+        if on == ON_FUNC and id == here {
+            return
+        }
+        if on != ON_FUNC and home == id {
+            return
+        }
+        let u = cx.builtinUse(on, id, index, "Deprecated") ?? return
+        let m = cx.annotationText(u, 0) ?? ""
+        let message = if m != "" then "$what is deprecated: $m" else "$what is deprecated"
+        for p in found {
+            if p.file == file and p.start == start and p.end == end {
+                return
+            }
+        }
+        found.add(Problem(file, start, end, message))
+    }
+}
+
+// Whether `@Suppress("deprecation")` is written on a declaration.
+fun suppressed(cx: Collected, on: Int, id: Int, index: Int): Bool {
+    for u in cx.program.annotations {
+        if u.on != on or u.id != id or u.index != index {
+            continue
+        }
+        let def = cx.program.annotationDefs[u.ann]
+        if def.builtin and def.name == "Suppress" and (cx.annotationText(u, 0) ?? "") == "deprecation" {
+            return true
+        }
+    }
+    return false
+}
+
+// The type a method, a static function or a constructor belongs to, or -1.
+fun funcAdt(ck: Checker, f: Int): Int {
+    let def = ck.cx.program.funcs[f]
+    if def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod or def.kind == FuncKind.Static or def.kind == FuncKind.Ctor {
+        return def.owner
+    }
+    return -1
+}
+
+// `problems` by file, then by start, keeping the order of equal ones.
+fun sortedProblems(problems: List<Problem>): List<Problem> {
+    var out: List<Problem> = []
+    for p in problems {
+        var at = out.count
+        while at > 0 and (out[at - 1].file > p.file or (out[at - 1].file == p.file and out[at - 1].start > p.start)) {
+            at -= 1
+        }
+        out.insert(at, p)
+    }
+    return out
+}
