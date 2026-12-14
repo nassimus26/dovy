@@ -33,4 +33,18 @@ error: `Int` cannot be taken apart into 2 parts
    |                     ^^^^^^
    |
 help: a tuple pattern matches a tuple or a value, by position
-error: could not compile `function_values`: 5 errors
+error: the type `print` takes is not known here
+  --> function_values.dovy:16:13
+   |
+16 |     let p = print
+   |             ^^^^^
+   |
+help: write a lambda that says it: `{ x: Type -> print(x) }`
+error: `fail` is used only in a call
+  --> function_values.dovy:17:31
+   |
+17 |     let q: (String) -> Unit = fail
+   |                               ^^^^
+   |
+help: call it in a lambda: `{ x -> fail(x) }`
+error: could not compile `function_values`: 7 errors

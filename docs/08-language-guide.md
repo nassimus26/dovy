@@ -276,7 +276,7 @@ a shape of area 3
 
 ## Closures and collections
 
-Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), a function's name alone is a function value (`prices.map(double)`), and a `fun` declared inside a body is a local function that sees the bindings around it.
+Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), a function's name alone is a function value (`prices.map(double)`, `names.forEach(print)`, `counts.map(f64)`), and a `fun` declared inside a body is a local function that sees the bindings around it.
 
 ```kotlin dovy
 fun main() {

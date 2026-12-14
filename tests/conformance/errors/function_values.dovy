@@ -13,4 +13,6 @@ fun main() {
     let g = bump
     let h = { (a, b) -> a }
     print([1].map { (a, b) -> a })
+    let p = print
+    let q: (String) -> Unit = fail
 }

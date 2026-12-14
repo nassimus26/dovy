@@ -50,6 +50,9 @@ internal fun hintOf(t: Type): Expect = Expect(X_HINT, t)
 internal fun fits(t: Type, w: Type): Bool =
     t == w or t.kind == TypeKind.Never or t.kind == TypeKind.Error or w.kind == TypeKind.Error
 
+// The built-in functions that a name alone can stand for (3.6).
+const VALUE_BUILTINS: List<String> = ["print", "require", "fail", "waitUntil"]
+
 const CONVERSIONS: List<String> = ["Int", "Float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "f16", "bf16", "Char"]
 
 // Something wrong in a body: its file, where it starts, and the message.
@@ -2756,6 +2759,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     internal fun itemValue(found: ItemRef?, name: String, start: Int, end: Int, expect: Expect): Int {
         let item = found ?? {
+            if VALUE_BUILTINS.contains(name) or CONVERSIONS.contains(name) {
+                return self.builtinValue(name, start, end, expect)
+            }
             if scopes.behindBarrier(name) {
                 error(start, "`$name` is a variable of the running program, which a `comptime` block cannot read")
             } else {
@@ -5189,27 +5195,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             } else {
                 e = expr(exprs[0], INFER)
             }
-            let t = ty(e)
-            if (t.kind == TypeKind.Int or t == CHAR) and (target == CHAR or target.kind == TypeKind.Int) {
-                let b = alloc(E_BUILTIN, target, start, end)
-                b.a = BI_CONVERT
-                b.items = [e]
-                return body.exprs.count - 1
-            }
-            if (t.kind == TypeKind.Float or t == CHAR) and (target == CHAR or t == CHAR) {
-                error(start, "`$name` does not convert a `${show(t)}`")
-                return errorExpr(start, end)
-            }
-            if t.kind == TypeKind.Int or t.kind == TypeKind.Float {
-                let b = alloc(E_BUILTIN, target, start, end)
-                b.a = BI_CONVERT
-                b.items = [e]
-                return body.exprs.count - 1
-            }
-            if t.kind == TypeKind.Error or t == NEVER {
-                return errorExpr(start, end)
-            }
-            return notPorted("converting `${show(t)}` to `$name`")
+            return self.converted(name, target, e, start, end)
         }
         let generated = source.kind == SOURCE_GENERATED
         let inPrelude = ck.cx.isPrelude(file)
@@ -6617,7 +6603,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 continue
             }
             let ek = tree.kinds[e]
-            if (ek == Kind.LAMBDA or ek == Kind.BLOCK) and inf.open(types, pt) and isFn(pt) {
+            if (ek == Kind.LAMBDA or ek == Kind.BLOCK or self.isBuiltinValue(e)) and inf.open(types, pt) and isFn(pt) {
                 deferredIndex.add(index)
                 deferredExpr.add(e)
                 deferredNode.add(a)
@@ -6655,7 +6641,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             let index = deferredIndex[d]
             let pt = inf.apply(types, params[index].ty)
             openInf = inf.copy()
-            let v = lambda(deferredExpr[d], want(pt))
+            let de = deferredExpr[d]
+            let dk = tree.kinds[de]
+            let v = if dk == Kind.LAMBDA or dk == Kind.BLOCK then lambda(de, want(pt)) else expr(de, hintOf(pt))
             openInf = null
             inf.unify(types, pt, ty(v))
             let pt2 = inf.apply(types, pt)
@@ -7247,5 +7235,102 @@ extend BodyCk {
             return self.body.exprs.count - 1
         }
         return -1
+    }
+}
+
+extend BodyCk {
+    // The conversion `name` (to `target`) of the checked `e` (2.2).
+    internal fun converted(name: String, target: Type, e: Int, start: Int, end: Int): Int {
+        let t = self.ty(e)
+        if (t.kind == TypeKind.Int or t == CHAR) and (target == CHAR or target.kind == TypeKind.Int) {
+            let b = self.alloc(E_BUILTIN, target, start, end)
+            b.a = BI_CONVERT
+            b.items = [e]
+            return self.body.exprs.count - 1
+        }
+        if (t.kind == TypeKind.Float or t == CHAR) and (target == CHAR or t == CHAR) {
+            self.error(start, "`$name` does not convert a `${self.show(t)}`")
+            return self.errorExpr(start, end)
+        }
+        if t.kind == TypeKind.Int or t.kind == TypeKind.Float {
+            let b = self.alloc(E_BUILTIN, target, start, end)
+            b.a = BI_CONVERT
+            b.items = [e]
+            return self.body.exprs.count - 1
+        }
+        if t.kind == TypeKind.Error or t == NEVER {
+            return self.errorExpr(start, end)
+        }
+        return self.notPorted("converting `${self.show(t)}` to `$name`")
+    }
+
+    // `node` names `print` or a conversion, used as a function value.
+    internal fun isBuiltinValue(node: Int): Bool {
+        if self.tree.kinds[node] != Kind.PATH_EXPR {
+            return false
+        }
+        let name = self.tree.textOf(node)
+        return (VALUE_BUILTINS.contains(name) or CONVERSIONS.contains(name)) and self.lookupLocal(name) < 0 and self.ck.cx.lookup(self.file, name) == null
+    }
+
+    // `print` or a conversion such as `f64` used as a function value
+    // (3.6): the lambda `{ x -> print(x) }`, its parameter of the type the
+    // context expects.
+    internal fun builtinValue(name: String, start: Int, end: Int, expect: Expect): Int {
+        if name != "print" and not CONVERSIONS.contains(name) {
+            self.error(start, "`$name` is used only in a call")
+            return self.errorExpr(start, end)
+        }
+        let open = self.openInf
+        self.openInf = null
+        let h = expect.hint
+        var param: Type? = null
+        if h != null {
+            let w = self.types.inner(h) ?? h
+            if isFn(w) {
+                let ps = self.types.paramsOf(w)
+                if ps.count == 1 and not (open != null and open.open(self.types, ps[0])) {
+                    param = ps[0]
+                }
+            }
+        }
+        let p = param ?? {
+            self.error(start, "the type `$name` takes is not known here")
+            return self.errorExpr(start, end)
+        }
+        if p.kind == TypeKind.Error {
+            return self.errorExpr(start, end)
+        }
+        let first = self.body.locals.count
+        self.scopes.push()
+        let x = self.addLocal("x", p, false, false)
+        self.lambdaStarts.add(first)
+        self.lambdaCaptures.add([])
+        let read = self.localExpr(x, start, end)
+        var b = -1
+        if name == "print" {
+            self.checkShowable(read)
+            let pr = self.alloc(E_BUILTIN, UNIT, start, end)
+            pr.a = BI_PRINT
+            pr.items = [read]
+            b = self.body.exprs.count - 1
+        } else {
+            let target = if name == "Char" then CHAR else primitive(name) ?? FLOAT
+            b = self.converted(name, target, read, start, end)
+        }
+        self.lambdaStarts.removeLast()
+        let captures = self.lambdaCaptures.removeLast() ?? []
+        self.scopes.pop()
+        let r = self.ty(b)
+        if r.kind == TypeKind.Error {
+            return self.errorExpr(start, end)
+        }
+        let e = self.alloc(E_LAMBDA, self.types.function([p], r, false), start, end)
+        e.items = [x]
+        e.a = b
+        e.places = captures
+        e.b = first
+        e.c = self.body.locals.count
+        return self.body.exprs.count - 1
     }
 }
