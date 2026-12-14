@@ -157,6 +157,37 @@ test "a failure in a test" {
     ),
 ];
 
+/// A workspace without a package of its own (chapter 12.6): two members
+/// under `libs/`, one of them with a failing test, an application, and
+/// groups that name them.
+const WORKSPACE: &[(&str, &str)] = &[
+    (
+        "dovy.toml",
+        r#"[workspace]
+members = ["libs/*", "app"]
+
+[workspace.groups]
+libs = ["libs/*"]
+apps = ["app"]
+everything = ["libs", "apps"]
+"#,
+    ),
+    ("libs/alpha/dovy.toml", "[package]\nname = \"alpha\"\n"),
+    (
+        "libs/alpha/src/main.dovy",
+        "fun main() {\n    print(\"alpha\")\n}\n\nfun twice(n: Int): Int = n * 2\n\ntest \"twice doubles\" {\n    assert twice(2) == 4\n}\n",
+    ),
+    ("libs/beta/dovy.toml", "[package]\nname = \"beta-lib\"\n"),
+    (
+        "libs/beta/src/main.dovy",
+        "fun main() {\n    print(\"beta\")\n}\n\ntest \"beta passes\" {\n    assert 1 + 1 == 2\n}\n\ntest \"beta fails\" {\n    assert 1 + 1 == 3\n}\n",
+    ),
+    ("app/dovy.toml", "[package]\nname = \"app\"\n"),
+    ("app/src/main.dovy", "fun main() {\n    print(\"app\")\n}\n\ntest \"the app runs\" {\n    assert \"app\".byteCount == 3\n}\n"),
+    // Not a member: no dovy.toml.
+    ("libs/notes/README.md", "notes\n"),
+];
+
 fn copy_tree(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap().flatten() {
@@ -264,6 +295,11 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, text).unwrap();
         }
+        for (name, text) in WORKSPACE {
+            let at = side.join("ws").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
         // Projects of the repository: a tutorial's, and Dovy-DB's core.
         copy_tree(&root().join("tutorials/code/09-projects-packages-and-tests/shop"), &side.join("shop"));
         copy_tree(&root().join("db/core"), &side.join("core"));
@@ -307,6 +343,33 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let core = sides.same("core", &[]);
     assert!(core.contains(" passed, 0 failed;"), "{core}");
     sides.same("core", &["--coverage", "wal"]);
+
+    // A workspace: its members, by group and one by one (chapter 12.6).
+    let all = sides.same("ws", &[]);
+    for expected in ["Testing SIDE/ws/libs/alpha", "Testing SIDE/ws/libs/beta", "Testing SIDE/ws/app", "FAIL test \"beta fails\""]
+    {
+        assert!(plain(all.as_bytes(), &sides.rust).contains(expected), "`{expected}` is not in the report:\n{all}");
+    }
+    let workspace: &[&[&str]] = &[
+        &["--group", "libs"],
+        &["--group", "apps"],
+        &["--group", "apps,libs"],
+        &["--group", "everything", "twice"],
+        &["--group", "all"],
+        &["-p", "alpha"],
+        &["-p", "beta-lib"],
+        &["--package", "libs/beta"],
+        &["--group", "nope"],
+        &["-p", "nope"],
+        &["--group", "apps", "--release"],
+    ];
+    for args in workspace {
+        sides.same("ws", args);
+    }
+    // In a member, without an option: that member alone.
+    sides.same("ws/app", &[]);
+    // In a member, `-p` picks another one.
+    sides.same("ws/app", &["-p", "alpha"]);
 }
 
 /// Programs `dovy` stops on, or warns about, are reported the same by
