@@ -2,7 +2,15 @@
 
 [[package]]
 name     = "dovydb"
+source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/bench/../core"
+
+[[package]]
+name     = "dovydb"
 source   = "path+/home/user/dovy/db/bench/../core"
+
+[[package]]
+name     = "dovydb_cluster"
+source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/bench/../cluster"
 
 [[package]]
 name     = "dovydb_cluster"
@@ -10,11 +18,23 @@ source   = "path+/home/user/dovy/db/bench/../cluster"
 
 [[package]]
 name     = "dovydb_documents"
+source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/sql/../documents"
+
+[[package]]
+name     = "dovydb_documents"
 source   = "path+/home/user/dovy/db/sql/../documents"
 
 [[package]]
 name     = "dovydb_sql"
+source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/bench/../sql"
+
+[[package]]
+name     = "dovydb_sql"
 source   = "path+/home/user/dovy/db/bench/../sql"
+
+[[package]]
+name     = "sqlite"
+source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/bench/../../db-drivers/sqlite"
 
 [[package]]
 name     = "sqlite"

@@ -215,6 +215,8 @@ extend BodyCk {
     // it goes over.
     internal fun loopVar(name: String, t: Type): Int {
         let l = addLocal(name, t, false, false)
+        defineAt(l, forName)
+        forName = -1
         let paths = forLoaded
         forLoaded = null
         if paths != null {

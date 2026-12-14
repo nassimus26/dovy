@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Setters of properties and guards of stored fields (4.4), and `lazy let`
+// fields computed on first access (4.1).
+
+class Thermostat(pub var celsius: f64) {
+    pub get fahrenheit: f64 = celsius * 9.0 / 5.0 + 32.0
+    set fahrenheit(f) {
+        celsius = (f - 32.0) * 5.0 / 9.0
+    }
+}
+
+class Person(pub name: String, pub var age: Int) {
+    pub var writes: Int = 0
+    set age(v) {
+        require(v >= 0 and v <= 150, "age out of range: $v")
+        writes += 1
+        field = v
+    }
+
+    pub fun birthday() {
+        age += 1
+    }
+}
+
+// A guard in a superclass runs for its subclasses too, and may change
+// the value it stores.
+open class Gauge(pub var level: Int) {
+    set level(v) {
+        field = if v > 10 then 10 else v
+    }
+}
+
+class Labelled(level: Int, pub tag: String) : Gauge(level)
+
+class Box<T>(var item: T) {
+    pub var changes: Int = 0
+    pub get value: T = item
+    set value(v) {
+        changes += 1
+        item = v
+    }
+}
+
+class Cache(pub seed: Int) {
+    pub var computed: Int = 0
+    lazy let square = compute()
+    pub lazy let label: String = "seed $seed, square $square"
+
+    fun compute(): Int {
+        computed += 1
+        return seed * seed
+    }
+
+    pub fun total(): Int = square + square
+}
+
+fun main() {
+    let t = Thermostat(20.0)
+    t.fahrenheit = 86.0
+    print(t.celsius)
+    t.fahrenheit += 9.0
+    print(t.celsius)
+
+    let p = Person("Ada", 36)
+    print(p.writes)
+    p.age = 37
+    p.birthday()
+    print("${p.age} ${p.writes}")
+
+    let g = Labelled(42, "x")
+    print(g.level)
+    g.level = 7
+    print(g.level)
+    g.level *= 3
+    print(g.level)
+
+    let b = Box("a")
+    b.value = "b"
+    b.value += "c"
+    print("${b.value} ${b.changes}")
+
+    let c = Cache(7)
+    print(c.computed)
+    print(c.total())
+    print(c.label)
+    print(c.computed)
+
+    let q = Person("Bob", 200)
+    print(q.age)
+}

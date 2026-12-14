@@ -819,6 +819,9 @@ pub class Checked {
     pub var errors: List<Problem> = []
     pub var warnings: List<Problem> = []
     pub var program: Program? = null
+    // The checker, with every body it checked: what the language server
+    // reads names and types from.
+    pub var checker: Checker? = null
 }
 
 // A unit checked, then lowered when nothing is wrong with it and `lower`,
@@ -868,6 +871,7 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     // so far, as in the compiler written in Rust.
     var computed = false
     let report = Checked()
+    report.checker = ck
     if stop {
         // Every error, as `check_parses` collects them: the first pass's
         // (with the syntax errors), the bodies', then those of the checks

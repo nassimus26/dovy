@@ -134,6 +134,15 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // Where each function the program writes is declared; the ones the
     // compiler wrote have none.
     internal var funcSpots: Map<Int, Spot> = [:]
+    // Setters (chapter 4.4): where each is declared, the field it guards
+    // (-1 for a property's), and each type's by the name they set.
+    internal var setterSpots: Map<Int, Spot> = [:]
+    internal var setterGuards: Map<Int, Int> = [:]
+    internal var setters: Map<Int, Map<String, Int>> = [:]
+    // The getter of each `lazy let` field of a class (chapter 4.1): where
+    // it is declared, and its hidden field.
+    internal var lazyFieldSpots: Map<Int, Spot> = [:]
+    internal var lazyFieldSlots: Map<Int, Int> = [:]
     // The length of each file as written: what lies after it was
     // generated.
     internal var written: List<Int> = []
@@ -2052,10 +2061,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     }
                     let name = tree.textOf(at)
                     let mods = tree.child(m, Kind.MODIFIERS)
-                    if mods >= 0 and hasOtherToken(tree, mods, Kind.WEAK_KW) {
+                    if mods >= 0 and hasOtherToken2(tree, mods, Kind.WEAK_KW, Kind.LAZY_KW) {
                         continue
                     }
                     if taken(names, file, tree, at, name, def.name) {
+                        continue
+                    }
+                    if mods >= 0 and tree.token(mods, Kind.LAZY_KW) >= 0 {
+                        let getter = self.lazyField(file, tree, m, id, def.name, name, at, tree.token(mods, Kind.WEAK_KW) >= 0, &fields)
+                        restrict(&vis, name, tree, m)
+                        names[name] = Member(GETTER, getter)
                         continue
                     }
                     let written = writtenType(tree, m)
@@ -2067,6 +2082,14 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     self.note(file, tree, m, ON_FIELD, id, fields.count, "Field")
                     names[name] = Member(FIELD, fields.count)
                     fields.add(FieldDef(name, ty, tree.token(m, Kind.VAR_KW) >= 0, isWeak))
+                }
+            }
+        }
+        // Setters last: they find the property or field they set.
+        if body >= 0 {
+            for m in tree.nodes(body) {
+                if tree.kinds[m] == Kind.SETTER {
+                    self.setter(file, tree, m, id, kind, def.name, names, fields)
                 }
             }
         }
@@ -2128,6 +2151,115 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             def.ctor = addFunc(ctor)
         }
         scope = []
+    }
+
+    // `lazy let name: T = init` in a class body (chapter 4.1): a hidden
+    // field `name$lazy`, a `List<T>` empty until the first read, and the
+    // getter `name` that fills it, whose number this gives.
+    fun lazyField(file: Int, tree: Tree, m: Int, id: Int, adtName: String, name: String, at: Int, isWeak: Bool, fields: inout List<FieldDef>): Int {
+        if isWeak {
+            problem(file, tree, at, "`$name` is `lazy`, so it cannot be `weak` too")
+        }
+        if tree.token(m, Kind.VAR_KW) >= 0 {
+            problem(file, tree, at, "a `lazy` field is computed once, so it is declared `lazy let $name`")
+        }
+        if initializer(tree, m) < 0 {
+            problem(file, tree, at, "the field `$name` needs an initial value")
+        }
+        let written = writtenType(tree, m)
+        var ret = ERROR
+        if written >= 0 {
+            ret = self.resolveType(file, tree, written, id)
+        } else {
+            let v = visOf(tree, m)
+            if v == Vis.Pub or v == Vis.PubRead {
+                problem(file, tree, at, "`$name` is `pub`, so it spells out its type")
+            }
+        }
+        let list = preludeAdt("List")
+        let slot = if ret.kind == TypeKind.Error or list < 0 then ERROR else program.types.app(list, [ret])
+        let field = fields.count
+        fields.add(FieldDef("$name\$lazy", slot, true, false))
+        let def = FuncDef("$adtName.$name", FuncKind.Method, [], ret, scope)
+        def.owner = id
+        def.known = written >= 0
+        let getter = addFunc(def)
+        lazyFieldSpots[getter] = Spot(file, tree, m)
+        lazyFieldSlots[getter] = field
+        return getter
+    }
+
+    // `set name(v) { ... }` in a type body (chapter 4.4): the setter of
+    // the property `name`, or the guard of the stored field `name`, a
+    // method `Type.name$set` taking the new value.
+    fun setter(file: Int, tree: Tree, m: Int, id: Int, kind: AdtKind, adtName: String, names: Map<String, Member>, fields: List<FieldDef>) {
+        let at = tree.child(m, Kind.NAME)
+        if at < 0 {
+            return
+        }
+        let name = tree.textOf(at)
+        let mods = tree.child(m, Kind.MODIFIERS)
+        if mods >= 0 {
+            var t = tree.first(mods)
+            while t >= 0 {
+                if tree.isToken(t) and not isTrivia(tree.kinds[t]) {
+                    problem(file, tree, t, "`${tree.textOf(t)}` on a setter is not compiled yet")
+                    return
+                }
+                t = tree.next(t)
+            }
+        }
+        let list = tree.child(m, Kind.PARAM_LIST)
+        let param = if list >= 0 then tree.child(list, Kind.PARAM) else -1
+        let pname = if param >= 0 then tree.child(param, Kind.NAME) else -1
+        if pname < 0 {
+            return
+        }
+        if kind != AdtKind.Class {
+            problem(file, tree, at, "only a class has setters")
+            return
+        }
+        let member = names[name]
+        var ty = ERROR
+        var guard = -1
+        if member != null and member.kind == GETTER {
+            if not program.funcs[member.id].known {
+                problem(file, tree, at, "`$name` has a setter, so it spells out its type")
+                return
+            }
+            if lazyFieldSpots.containsKey(member.id) {
+                problem(file, tree, at, "`$name` is `lazy`, so it is computed once and never set")
+                return
+            }
+            ty = program.funcs[member.id].ret
+        } else if member != null and member.kind == FIELD {
+            let f = fields[member.id]
+            if not f.mutable {
+                problem(file, tree, at, "`$name` is not a `var` field, so nothing writes it after construction")
+                return
+            }
+            if f.ty.kind == TypeKind.Error {
+                problem(file, tree, at, "`$name` has a setter, so it spells out its type")
+                return
+            }
+            ty = f.ty
+            guard = member.id
+        } else {
+            problem(file, tree, at, "`$name` is not a field or a property of `$adtName`")
+            return
+        }
+        var own = setters[id] ?? [:]
+        if own.containsKey(name) {
+            problem(file, tree, at, "`$name` has two setters")
+            return
+        }
+        let def = FuncDef("$adtName.$name\$set", FuncKind.Method, [Param(tree.textOf(pname), ty, -1, false, false, false)], UNIT, scope)
+        def.owner = id
+        let f = addFunc(def)
+        setterSpots[f] = Spot(file, tree, m)
+        setterGuards[f] = guard
+        own[name] = f
+        setters[id] = own
     }
 
     // A member that is not public: how far it is seen.
