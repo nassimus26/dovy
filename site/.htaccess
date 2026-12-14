@@ -14,3 +14,10 @@
 <IfModule mod_headers.c>
   Header always set Strict-Transport-Security "max-age=31536000" env=HTTPS
 </IfModule>
+
+# llms.txt, llms-full.txt and the Markdown of every page are UTF-8 text.
+<IfModule mod_mime.c>
+  AddType text/markdown .md
+  AddType text/plain .txt
+  AddCharset utf-8 .md .txt
+</IfModule>

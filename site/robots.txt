@@ -1,3 +1,6 @@
+# Every crawler is welcome, search engines and AI crawlers alike
+# (GPTBot, ClaudeBot, Google-Extended, PerplexityBot, CCBot...).
+# For language models: https://dovy.cc/llms.txt and https://dovy.cc/llms-full.txt
 User-agent: *
 Allow: /
 

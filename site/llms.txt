@@ -1,0 +1,99 @@
+# Dovy
+
+> Dovy is a statically typed, compiled, general-purpose programming language with a Kotlin-like syntax: native code with no virtual machine, reference counting with no garbage-collector pauses and no borrow checker, fibers instead of async functions, values and classes, `T?` and `Result` instead of null and exceptions, and a large standard library for web services, data, AI and distributed systems.
+
+Dovy is not Kotlin: logic is written `and`, `or`, `not`; there is no `when`, `loop`, `if let`, `!!`, `try`/`catch` or `new`; top-level declarations are private to their file unless marked `internal` or `pub`; a literal `$` in a string is written `\$`; numbers never convert implicitly. The essentials page lists these rules with tested examples; llms-full.txt has it all in one file.
+
+Every page below is Markdown. The HTML pages of the site are at the same address with `.html`.
+
+## Start here
+
+- [Dovy essentials for AI assistants](https://dovy.cc/docs/ai/dovy-essentials.md): the syntax, the rules models get wrong, with tested examples
+- [Everything in one file](https://dovy.cc/llms-full.txt): the essentials, the language guide, the core of the specification and the standard library
+- [Agent skill](https://dovy.cc/skills/dovy/SKILL.md): the essentials as a skill for coding agents
+
+## Documentation
+
+- [Getting started](https://dovy.cc/docs/01-getting-started.md): This guide shows how to build the dovy tool from source, create a project, and build, run, test and debug a program.
+- [Tools and plugins](https://dovy.cc/docs/24-tools-and-plugins.md): Download the dovy command and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA.
+- [Native cross-platform: write it once, run everywhere](https://dovy.cc/docs/20-cross-platform.md): Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor.
+- [Language guide](https://dovy.cc/docs/08-language-guide.md): This guide is a compact tour of the whole language, for readers who already program.
+- [The dovy command](https://dovy.cc/docs/06-the-dovy-command.md): One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager.
+- [The standard library](https://dovy.cc/docs/07-standard-library.md): Dovy ships with a large standard library, so a service, a command-line tool or a model needs few dependencies.
+- [Collections](https://dovy.cc/docs/04-collections.md): This guide is for choosing and using Dovy's collections.
+- [Concurrency: fibers, threads and shared state](https://dovy.cc/docs/09-concurrency.md): Dovy programs do many things at once with fibers: light tasks that cost a few kilobytes, so a program can run hundreds of thousands of them.
+- [Producers and consumers](https://dovy.cc/docs/21-producer-consumer.md): A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed.
+- [Thread-safe collections](https://dovy.cc/docs/22-thread-safe-collections.md): The plain collections (List, Map, Set and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot.
+- [Web services and HTTP](https://dovy.cc/docs/10-web-services.md): The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, OpenAPI, gRPC and GraphQL.
+- [Application services](https://dovy.cc/docs/11-application-services.md): Services need the same things again and again: configuration, wiring, validation, serialization, logs and metrics, retries, scheduled jobs, events and caches.
+- [Data: repositories, SQL and Dovy-DB](https://dovy.cc/docs/12-data-and-repositories.md): Dovy talks to databases through the sql package and repositories that the compiler writes from your types.
+- [AI and numerical computing](https://dovy.cc/docs/13-ai-and-numbers.md): Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime.
+- [Testing](https://dovy.cc/docs/14-testing.md): Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel.
+- [Interoperability: Python and C](https://dovy.cc/docs/15-interoperability.md): Dovy works with the code that already exists.
+- [Data science libraries](https://dovy.cc/docs/23-data-science-libraries.md): Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV.
+- [Distributed systems](https://dovy.cc/docs/16-distributed-systems.md): A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine.
+- [Security and cryptography](https://dovy.cc/docs/17-security.md): Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked @Hidden never appear in logs, print or error mess…
+- [Performance](https://dovy.cc/docs/18-performance.md): Dovy is compiled ahead of time to machine code, and its performance is checked continuously: every change to the compiler runs a benchmark suite against the same programs in other languages, C first, and a release is blocked by a missed target or a regression of more than 2%.
+- [User interfaces: Dovy-UI](https://dovy.cc/docs/19-user-interfaces.md): Dovy-UI is the ui package: one toolkit for macOS, Windows, Linux, the web, iOS and Android.
+- [Memory without a garbage collector](https://dovy.cc/docs/02-memory-model.md): This document explains how Dovy manages memory without a tracing garbage collector, and compares each technique with the ownership patterns that Rust made popular.
+- [Dovy for Python developers](https://dovy.cc/docs/05-dovy-for-python-developers.md): This guide is for people who write Python and want to read or write Dovy.
+- [Building by module](https://dovy.cc/docs/03-building-by-module.md): Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI).
+
+## Tutorials
+
+- [Hello, Dovy](https://dovy.cc/tutorials/01-hello-dovy.md): You install the dovy tool, create a project, run your first program, and learn how a Dovy program starts.
+- [Values and types](https://dovy.cc/tutorials/02-values-and-types.md): Numbers, text, truth values, conversions, and values that may be missing.
+- [Functions and control flow](https://dovy.cc/tutorials/03-functions-and-control-flow.md): Functions with default and named arguments, if as a value, loops, and match.
+- [Collections](https://dovy.cc/tutorials/04-collections.md): Lists, maps and sets, and the operations that make loops shorter.
+- [Your own types](https://dovy.cc/tutorials/05-your-own-types.md): Values, classes and enums: the three ways to define a type, and when to use each.
+- [Traits and generics](https://dovy.cc/tutorials/06-traits-and-generics.md): Sharing behaviour between types with traits, writing code once for many types with generics, operators, and extensions.
+- [Errors and resources](https://dovy.cc/tutorials/07-errors-and-resources.md): Errors you expect, as values; bugs, as failures; and resources that close themselves.
+- [Closures and pipelines](https://dovy.cc/tutorials/08-closures-and-pipelines.md): Functions as values, closures that remember their variables, and data processed in readable chains.
+- [Projects, packages and tests](https://dovy.cc/tutorials/09-projects-packages-and-tests.md): Splitting a program into packages, making names public, and testing it with dovy test.
+- [Dependencies](https://dovy.cc/tutorials/10-dependencies.md): Using other people's packages, and your own, with the package manager built into dovy.
+- [Concurrency](https://dovy.cc/tutorials/11-concurrency.md): Doing several things at once with tasks, channels, timeouts and select.
+- [Multithreading](https://dovy.cc/tutorials/12-multithreading.md): Using every core: parallel work, shared state that cannot race, and fast builds.
+- [Artificial intelligence](https://dovy.cc/tutorials/13-artificial-intelligence.md): Tensors, gradients the compiler writes, and training a network.
+- [User interfaces with Dovy-UI](https://dovy.cc/tutorials/14-user-interfaces.md): One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.
+
+## Specification
+
+- [The specification's index](https://dovy.cc/SPEC.md): how to read it, its goals and its rules
+- [A tour of Dovy](https://dovy.cc/spec/00-tour.md): The language in fifteen minutes
+- [Lexical structure](https://dovy.cc/spec/01-lexical.md): Source text, comments, identifiers, keywords, literals, statement termination
+- [Types](https://dovy.cc/spec/02-types.md): Primitives, strings, values, classes, enums, tuples, nullable types, generics, traits, any and some, dyn, inference
+- [Bindings and functions](https://dovy.cc/spec/03-bindings-and-functions.md): let, var, const, parameters, named and default arguments, lambdas, closures, extensions, main
+- [Type members](https://dovy.cc/spec/04-type-members.md): Fields, construction, methods, properties, static members, nested types, extend, operators
+- [Traits and inheritance](https://dovy.cc/spec/05-traits-and-inheritance.md): Traits as interfaces and abstract classes, state, delegation, class inheritance, closed hierarchies
+- [Visibility](https://dovy.cc/spec/06-visibility.md): Private by default, internal, protected, pub, pub(read), re-exports
+- [Expressions and operators](https://dovy.cc/spec/07-expressions.md): Precedence, arithmetic, comparison, null operators, ranges, indexing, assignment
+- [Control flow and pattern matching](https://dovy.cc/spec/08-control-flow.md): if, match, patterns, loops, labels, use, sequences
+- [Null, errors and cleanup](https://dovy.cc/spec/09-errors.md): T?, Result, postfix ?, error types, fail, use
+- [Memory model](https://dovy.cc/spec/10-memory.md): Layout, reference counting, cycles, safety guarantees, unsafe
+- [Concurrency](https://dovy.cc/spec/11-concurrency.md): Fibers, async/await, structured concurrency, shared class, channels
+- [Modules, packages and projects](https://dovy.cc/spec/12-modules-and-packages.md): Packages, imports, dovy.toml, dependencies from GitHub and Git tags, lock file, vendoring, C, C++, Python, Java, Rust and npm dependencies from their own ecosystems, features, editions, profiles
+- [Annotations and compile-time code](https://dovy.cc/spec/13-annotations-and-comptime.md): Annotations, const, compile-time reflection, @Derive
+- [Numerics, mathematics and AI](https://dovy.cc/spec/14-numerics-and-ai.md): Operator overloading, slicing, numeric types, SIMD, NumPy and PyTorch, tensors, GPU kernels, automatic differentiation
+- [Distributed execution](https://dovy.cc/spec/29-distributed-execution.md): One program over many machines: nodes and clusters, remote tasks, objects and channels, what may cross machines, failure as Result, supervision, rolling upgrades, consensus, distributed pipelines and training, simulated clusters in tests
+- [User interfaces: Dovy-UI](https://dovy.cc/spec/30-user-interfaces.md): The ui package: one declarative toolkit drawing the same interface on macOS, Windows, Linux, iOS, Android and the web; reactive state, responsive layouts by size class and container, its own GPU renderer, accessibility everywhere, WebAssembly with a semantic DOM layer on the web, live reload, pre…
+- [Interoperability](https://dovy.cc/spec/15-interop.md): C, Python, Rust, Java, C++, WebAssembly
+- [Migration](https://dovy.cc/spec/16-migration.md): dovy migrate: model translation and its verification, analyses, compatibility libraries, mappings, porting kit, report
+- [Standard library](https://dovy.cc/spec/17-standard-library.md): Modules, collections, strings, web, SQL, time, logging
+- [Tooling](https://dovy.cc/spec/18-tooling.md): The dovy command, diagnostics, formatter, lints, editor support, documentation
+- [Testing](https://dovy.cc/spec/19-testing.md): test, assert, mocks, property tests, benchmarks, coverage
+- [Debugging and observability](https://dovy.cc/spec/20-debugging.md): Debugger, fibers, stack traces, runtime inspection, profiling and the flight recorder
+- [Built-in conveniences](https://dovy.cc/spec/24-conveniences.md): Validation, serialization, configuration, dependency injection, HTTP controllers and clients, checked SQL, caching, scheduling, resilience, events
+- [Collections and streams](https://dovy.cc/spec/28-collections-and-streams.md): Collection types and their costs, copy-on-write, persistent and thread-safe collections, fused pipelines, lazy, concurrent, push-based, parallel and I/O streams
+- [Implementation architecture](https://dovy.cc/spec/21-implementation.md): Compiler pipeline, crates, representation, runtime, the three backends (Cranelift, LLVM, MLIR) and their shared interface
+- [Grammar](https://dovy.cc/spec/22-grammar.md): EBNF summary and disambiguation rules
+- [Targets and execution model](https://dovy.cc/spec/23-targets-and-execution.md): Ahead-of-time native code with no virtual machine, native platforms, cross-compilation, WebAssembly
+- [Semantic rules and conformance](https://dovy.cc/spec/25-semantics.md): Name resolution, subtyping, inference, evaluation and initialization order, concurrent memory model, undefined behaviour in unsafe, C layout, floating point, the conformance suite
+- [Versions, evolution and governance](https://dovy.cc/spec/26-evolution.md): Release cadence, stability guarantee, deprecation, design proposals, security process, licence
+- [Performance goals and benchmark gates](https://dovy.cc/spec/27-performance.md): Normative targets for AI, mathematics and web, the release backend, SIMD, tensors, GPU, automatic differentiation, zero-copy I/O, benchmark gates on every release
+
+## Optional
+
+- [Design foundations](https://dovy.cc/spec/design-foundations.md): The 42 decisions that shape everything else, each with its alternatives and reasons: no virtual machine, memory management, type system, concurrency, targets
+- [Roadmap](https://dovy.cc/spec/roadmap.md): Phases, effort estimates, deliverables, risks
+- [Decision log](https://dovy.cc/spec/decisions.md): What was decided, and when, and the settled questions with the options that were weighed
+- [Source code](https://github.com/nassimus26/dovy/blob/main/README.md): the compiler, the standard library (`std/`) and the conformance programs (`tests/conformance/`)

@@ -1869,6 +1869,53 @@ pub fn project_bodies(
     out
 }
 
+/// The warnings of a project with its dependencies, as [`warnings`], in
+/// the files outside the standard library, as `warning FILE
+/// START..END: message` (`warnings.txt` of `dovy unit`).
+pub fn project_warnings(
+    files: &[Parse],
+    packages: &[&str],
+    file_scope: &[usize],
+    scopes: &[ProjectScope],
+    library: bool,
+) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let mut pkgs = packages.to_vec();
+    pkgs.push("");
+    let layout = Layout { packages: &pkgs, file_scope, scopes, tests: None, library };
+    let warnings = checked_warnings(&all, &layout);
+    let shown = |file: usize| file < packages.len() && !packages[file].starts_with("std.") && packages[file] != "std";
+    let mut out = String::new();
+    for d in warnings.iter().filter(|d| shown(d.file)) {
+        let _ = writeln!(
+            out,
+            "warning {} {}..{}: {}",
+            d.file,
+            u32::from(d.range.start()),
+            u32::from(d.range.end()),
+            d.message
+        );
+    }
+    out
+}
+
+/// Every warning of checking `all` as `check_parses` does.
+fn checked_warnings(all: &[Parse], layout: &Layout<'_>) -> Vec<Diagnostic> {
+    let mut cx = collect::collect_with(all, layout, TyTable::default());
+    check::check_bodies(&mut cx);
+    check::remote_dispatch(&mut cx);
+    let mut diags = std::mem::take(&mut cx.diags);
+    after_bodies(&mut cx, &mut diags, !layout.library);
+    let unused = packages::unused_imports(&cx);
+    cx.hir.warnings.extend(unused);
+    if diags.is_empty() {
+        cx.hir.warnings.extend(annotations::deprecations(&cx.hir));
+    }
+    cx.hir.warnings
+}
+
 /// [`signatures`] of a project with its dependencies, laid out as
 /// [`check_view`] takes it: the package of each file, its project in
 /// `scopes`, and whether it is a library.
@@ -1964,6 +2011,23 @@ pub fn problems(files: &[Parse]) -> String {
     let cx = collect::collect_with(&all, &layout, TyTable::default());
     let mut out = String::new();
     for d in cx.diags.iter().filter(|d| d.file == 0) {
+        let _ = writeln!(out, "{}..{} {}", u32::from(d.range.start()), u32::from(d.range.end()), d.message);
+    }
+    out
+}
+
+/// The warnings a check of the first of `files` gives, one per line as
+/// `start..end message`, in the order they are found (`dovy warnings`).
+/// The compiler written in Dovy prints the same (`dovyc
+/// warnings`).
+pub fn warnings(files: &[Parse]) -> String {
+    use std::fmt::Write;
+    let mut all = files.to_vec();
+    all.push(dovy_syntax::parse(PRELUDE));
+    let pkgs = vec![""; all.len()];
+    let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: true };
+    let mut out = String::new();
+    for d in checked_warnings(&all, &layout).iter().filter(|d| d.file == 0) {
         let _ = writeln!(out, "{}..{} {}", u32::from(d.range.start()), u32::from(d.range.end()), d.message);
     }
     out
