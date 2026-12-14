@@ -152,7 +152,7 @@ fun main() {
 1
 1</div></div>
 <ul>
-<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.</li>
+<li>Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too. When another behaviour is wanted, say so: <code>h.wrappingMul(p)</code> wraps around (hashes, checksums), <code>a.checkedAdd(b)</code> gives null when the sum does not fit, <code>level.saturatingSub(1)</code> stops at the end of the type; each also for <code>Add</code>, <code>Sub</code> and <code>Mul</code>, on every integer type.</li>
 <li><code>String</code> is UTF-8; <code>"$x"</code> and <code>"${expr}"</code> interpolate, and a format specification after a colon pads, aligns, rounds and groups: <code>"${price:.2}"</code>, <code>"${total:&gt;12,.2}"</code>, <code>"${name:&lt;10}"</code>, <code>"${n:08b}"</code>.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
@@ -372,6 +372,52 @@ fun main() {
 a shape of area 4
 a shape of area 3
 9</div></div>
+<p>A trait may also require a <code>static fun</code>, called on the type rather than on a value: on the type itself, <code>Total.empty()</code>, or on a type parameter, <code>T.empty()</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Monoid {
+    static fun empty(): Self
+    fun combine(other: Self): Self
+}
+
+value Total(n: Int) : Monoid {
+    static fun empty() = Total(0)
+    fun combine(other: Total) = Total(n + other.n)
+}
+
+fun sum&lt;T: Monoid&gt;(items: List&lt;T&gt;): T {
+    var acc = T.empty()
+    for x in items {
+        acc = acc.combine(x)
+    }
+    return acc
+}
+
+fun main() {
+    print(sum([Total(2), Total(5)]).n)
+    print(sum&lt;Total&gt;([]).n)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+7
+0</div></div>
+<p>A type can also implement a trait by handing it to a part it holds: <code>Drivable by engine</code> forwards every member of <code>Drivable</code> that the type does not write itself, and <code>override</code> replaces one.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Drivable {
+    fun speed(): Int
+    fun status() = "moving at ${speed()}"
+}
+
+class Engine(var rpm: Int) : Drivable {
+    fun speed() = rpm / 40
+}
+
+class Car(engine: Engine, name: String) : Drivable by engine {
+    override fun status() = "$name: ${engine.status()}"
+}
+
+fun main() {
+    let car = Car(Engine(800), "red car")
+    print(car.speed())
+    print(car.status())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+20
+red car: moving at 20</div></div>
 <h2 id="closures-and-collections">Closures and collections</h2>
 <p>Lambdas are written in braces, and a lambda that is the last argument goes after the call. <code>it</code> names a single parameter, a parameter can take a tuple apart (<code>{ (name, n) -&gt; ... }</code>), a function's name alone is a function value (<code>prices.map(double)</code>, <code>names.forEach(print)</code>, <code>counts.map(f64)</code>), and a <code>fun</code> declared inside a body is a local function that sees the bindings around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {

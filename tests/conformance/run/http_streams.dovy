@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Streamed bodies (chapter 17.5): a route that reads its request body as it
+// arrives and answers each piece at once, over HTTP/2, and a client stream
+// that talks with it piece by piece; over HTTP/1.1 the same route is
+// answered whole.
+
+import http
+import http.{Server, Headers}
+
+fun main(): Result<Unit, http.HttpError> {
+    let router = http.Router()
+        .stream("POST", "/echo") { ex ->
+            ex.respond(200, Headers().with("x-kind", "echo"))
+            while true {
+                let piece = ex.receive() ?? break
+                ex.send("got ${piece.count};".bytes())
+            }
+            ex.finish(Headers().with("x-done", "yes"))
+        }
+    let server = Server(host = "127.0.0.1", port = 0, workers = 2).bind()?
+    let serving = async { server.serve(router, connections = 2) }
+    let client = http.Client(priorKnowledge = true)
+    let s = client.stream("POST", "http://127.0.0.1:${server.port}/echo")?
+    s.send("abc".bytes())?
+    let first = s.receive()? ?? Bytes.empty()
+    print(first.decodeUtf8() ?? "")
+    print(s.response()?.status ?? 0)
+    s.send("hello".bytes())?
+    print((s.receive()? ?? Bytes.empty()).decodeUtf8() ?? "")
+    s.finish()?
+    while true {
+        let p = s.receive()? ?? break
+        print("more ${p.count}")
+    }
+    print(s.trailers().get("x-done") ?? "none")
+    s.close()
+    // The same route answered whole over HTTP/1.1.
+    let whole = http.send("POST", "http://127.0.0.1:${server.port}/echo", "xyz".bytes())?
+    print("${whole.status} ${whole.bodyText()?}")
+    client.close()
+    let _ = await serving
+    return Ok(())
+}
