@@ -31,6 +31,11 @@ value Linked(@Id id: Int, title: String, @ManyToMany(through = "todo_links", by 
 @Table("todos")
 value BadLink(@Id id: Int, title: String, @ManyToMany(through = "todo_tags", by = "todo", to = "tag_id") tags: Rel<List<Label>>)
 
+// No repository: only `dovy db diff` reads it (a renamed column, a new
+// one, and `name` no longer mapped).
+@Table("people")
+value PersonV2(@Id id: Int, fullname: String, @Renamed("age") years: Int, email: String?)
+
 @Repository
 trait TodoRepo : Crud<Todo, Int> {
     fun findByDoneFalse(): Result<List<Todo>>
