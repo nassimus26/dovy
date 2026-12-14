@@ -47,7 +47,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261214v">
+<link rel="stylesheet" href="style.css?v=20261214i">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -532,14 +532,43 @@ fun main() {
     <div class="wrap two">
       <div>
         <h2>Get started</h2>
-        <p>Install the <code>dovy</code> command with Homebrew or the install script; <code>apt</code>, <code>dnf</code>, Scoop, winget, the editor plugins and direct downloads are on the <a href="docs/24-tools-and-plugins.html">download page</a>. Releases are pre-1.0 (0.x).</p>
-        <div class="code-card small">
-<pre><code class="sh">brew install nassimus26/dovy/dovy            # macOS, Linux
-curl -fsSL https://dovy.cc/install.sh | sh   # or: the install script
-
-dovy new hello &amp;&amp; cd hello
-dovy run                      # Hello, Dovy</code></pre>
+        <p>Install the <code>dovy</code> command for your system. Releases are pre-1.0 (0.x); each way below installs the same binaries and updates them with each release.</p>
+        <div class="seg install-tabs" role="tablist" aria-label="Your system">
+          <button type="button" role="tab" id="os-macos" aria-controls="install-macos" aria-selected="true" aria-pressed="true">macOS</button>
+          <button type="button" role="tab" id="os-linux" aria-controls="install-linux" aria-selected="false" aria-pressed="false">Linux</button>
+          <button type="button" role="tab" id="os-windows" aria-controls="install-windows" aria-selected="false" aria-pressed="false">Windows</button>
         </div>
+        <div class="install" id="install-macos" role="tabpanel" aria-labelledby="os-macos">
+          <p class="how"><strong>Homebrew</strong><span>macOS 13+, Apple silicon and Intel</span></p>
+          <div class="code-card small"><pre><code class="sh">brew install nassimus26/dovy/dovy</code></pre></div>
+          <p class="how"><strong>Install script</strong><span>into ~/.dovy/bin, checksum verified</span></p>
+          <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
+          <p class="how-note">Then install Xcode's command line tools, which <code>dovy</code> uses to link programs: <code>xcode-select --install</code>.</p>
+        </div>
+        <div class="install" id="install-linux" role="tabpanel" aria-labelledby="os-linux" hidden>
+          <p class="how"><strong>Debian, Ubuntu</strong><span>apt, signed repository</span></p>
+          <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/apt.sh | sudo sh
+sudo apt install dovy</code></pre></div>
+          <p class="how"><strong>Fedora, RHEL</strong><span>dnf, signed repository</span></p>
+          <div class="code-card small"><pre><code class="sh">sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo
+sudo dnf install dovy</code></pre></div>
+          <p class="how"><strong>Any distribution</strong><span>install script, or Homebrew</span></p>
+          <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
+          <p class="how-note">x86-64 and Arm, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10). <code>dovy</code> links programs with <code>gcc</code> or <code>clang</code>.</p>
+        </div>
+        <div class="install" id="install-windows" role="tabpanel" aria-labelledby="os-windows" hidden>
+          <p class="how"><strong>PowerShell</strong><span>install script, into %USERPROFILE%\.dovy\bin</span></p>
+          <div class="code-card small"><pre><code class="sh">irm https://dovy.cc/install.ps1 | iex</code></pre></div>
+          <p class="how"><strong>Scoop</strong><span>Windows 10+, x64 and Arm64</span></p>
+          <div class="code-card small"><pre><code class="sh">scoop bucket add dovy https://github.com/nassimus26/dovy-packages
+scoop install dovy</code></pre></div>
+          <p class="how-note"><code>dovy</code> links programs with the Visual Studio Build Tools ("Desktop development with C++") or LLVM.</p>
+        </div>
+        <p class="how"><strong>Then</strong><span>on any system</span></p>
+        <div class="code-card small"><pre><code class="sh">dovy new hello
+cd hello
+dovy run</code></pre></div>
+        <p>Every way to install, the editor plugins and direct downloads are on the <a href="docs/24-tools-and-plugins.html">download page</a>.</p>
         <p>The <a href="tutorials/index.html">tutorials</a> take you from your first program to concurrency, AI and user interfaces in fourteen short lessons, and the <a href="docs/index.html">documentation</a> covers the tools, the build and the guides.</p>
         <p><a href="https://github.com/nassimus26/dovy/blob/main/docs/01-getting-started.md">Getting started</a> covers building from source (Rust 1.97 or newer), checking, cross-platform targets and the debugger.</p>
       </div>
@@ -593,7 +622,7 @@ dovy run                      # Hello, Dovy</code></pre>
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261212t" defer></script>
+<script src="common.js?v=20261214i" defer></script>
 <script src="app.js?v=20261214v" defer></script>
 </body>
 </html>
