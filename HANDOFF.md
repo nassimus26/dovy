@@ -113,9 +113,17 @@ that compares their dumps.
      every call. It could read a per-worker "next due" without the lock.
 5. **Packaging and releases**: see the next sections. Left: v0.1.1 with
    `.deb` and `.rpm` packages, and the apt and dnf repositories.
-6. **Language survey**: comparing Dovy with other languages to find missing
-   features, which then go through the "add what the language is missing"
-   rule above.
+6. **Language survey** (branch `claude/project-thread-8lc4ay`). The report is
+   [docs/research/language-survey.md](docs/research/language-survey.md): Mk,
+   Blood, Zig, Mojo, Odin, Jai, Vale, Roc, Koka, Austral, Hylo, Pony, Nim and
+   others, why Mk/Blood/Zig beat C on the Levenshtein chart, and 15 ranked
+   proposals with gain and cost. The accepted ones are rows of
+   `spec/roadmap.md`, section "Ideas adopted from other languages". Being
+   built now (proposals 1 to 4): `min`/`max`/`clamp`, `String.byteAt`,
+   `String.editDistance` (bit-parallel), and `bench/general/levenshtein` in
+   nine languages. Next, in rank order: effect annotations on every target
+   (`@NoAlloc`, `@NoSuspend`, `dovy check --effects`), error return traces,
+   `@MustConsume` classes, `collections.Pool` with generational handles.
 
 ## Deploying dovy.cc
 
