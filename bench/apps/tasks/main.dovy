@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// tasks: SIZE lightweight tasks, one per job, each computing the Collatz
+// length of its number and sending it on a channel of 1024, while the
+// main fiber receives every result. A spawner task starts the jobs, which
+// run on fibers over every core. It prints the sum of the lengths and the
+// longest.
+
+const SIZE: Int = 1000
+
+fun collatz(start: Int): Int {
+    var n = start
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    return steps
+}
+
+fun spawn(results: Channel<Int>, size: Int) {
+    var jobs: List<Task<Unit>> = []
+    for i in 0..<size {
+        let n = i + 1
+        jobs.add(async { results.send(collatz(n)) })
+    }
+    for job in jobs {
+        await job
+    }
+}
+
+fun main() {
+    let results = Channel<Int>(capacity = 1024)
+    let spawner = async { spawn(results, SIZE) }
+    var total = 0
+    var longest = 0
+    for _ in 0..<SIZE {
+        let steps = results.receive() ?? break
+        total += steps
+        longest = max(longest, steps)
+    }
+    await spawner
+    print("$total $longest")
+}
