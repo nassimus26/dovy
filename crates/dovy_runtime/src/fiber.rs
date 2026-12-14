@@ -1550,14 +1550,17 @@ fn idler(w: *mut Worker) -> *mut Fiber {
     // `dovy_rt_fiber_start`.
     unsafe {
         if (*w).idler.is_null() {
-            let stack = sys::stack_alloc(IDLE_STACK);
+            // Laid out for the check where there is one: what a fiber
+            // leaves behind may be released from here.
+            let stack = if CHECKED { stack_forever() } else { sys::stack_alloc(IDLE_STACK) };
             if stack.is_null() {
                 crate::fail_plain(b"no memory for another fiber's stack (each takes a mapping of its own, and the system limits how many a process has)");
             }
             let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
             f.write(Fiber { stack, entry: idle_main, worker: w, ..thread_fiber() });
-            (*f).sp = initial_frame(stack, stack.add(IDLE_STACK), f);
-            valgrind_stack(stack, stack.add(IDLE_STACK));
+            let size = if CHECKED { STACK_SIZE } else { IDLE_STACK };
+            (*f).sp = initial_frame(stack, stack.add(size), f);
+            valgrind_stack(stack, stack.add(size));
             (*w).idler = f;
         }
         (*w).idler
