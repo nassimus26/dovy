@@ -1642,6 +1642,11 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     f.text_intrinsic(&def.name)
                 }
                 FuncKind::Extension { .. } if def.name.rsplit('.').next() == Some("sqrt") => f.sqrt_intrinsic(),
+                FuncKind::Extension { .. }
+                    if matches!(def.name.rsplit('.').next(), Some("wrappingAdd" | "wrappingSub" | "wrappingMul")) =>
+                {
+                    f.wrapping_intrinsic(&def.name)
+                }
                 FuncKind::Free
                     if matches!(def.name.as_str(), "__f64Bits" | "__f64FromBits" | "__f32Bits" | "__f32FromBits") =>
                 {
@@ -3696,6 +3701,28 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let r = self.compute(to, Rvalue::Use(Operand::Copy(t.field(0, to))));
         if let Some(ret) = self.func.ret_local {
             self.assign(Place::local(ret, to), Rvalue::Use(r));
+        }
+        self.term(Terminator::Return);
+    }
+
+    /// `a.wrappingAdd(b)`, `wrappingSub` and `wrappingMul` on an integer
+    /// type (2.4): the operation that wraps around instead of failing.
+    fn wrapping_intrinsic(&mut self, name: &str) {
+        let a = self.locals[self.body.params[0].0 as usize].expect("an integer");
+        let b = self.locals[self.body.params[1].0 as usize].expect("an integer");
+        let ty = self.local_tys[self.body.params[0].0 as usize];
+        let num = self.l.num(ty);
+        let op = match name.rsplit('.').next() {
+            Some("wrappingAdd") => BinOp::AddWrap,
+            Some("wrappingSub") => BinOp::SubWrap,
+            _ => BinOp::MulWrap,
+        };
+        let x = Operand::Copy(Place::local(a, num.mty()));
+        let y = Operand::Copy(Place::local(b, num.mty()));
+        let site = self.l.program.add_data(Vec::new());
+        let r = self.compute(num.mty(), Rvalue::Bin(op, num, x, y, site));
+        if let Some(ret) = self.func.ret_local {
+            self.assign(Place::local(ret, num.mty()), Rvalue::Use(r));
         }
         self.term(Terminator::Return);
     }
