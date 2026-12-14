@@ -939,6 +939,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var pending: List<Stmt> = []
     // The pattern of the `for` being checked, when it takes its elements apart, or -1.
     internal var forPat: Int = -1
+    // The name a `for` loop binds, until its variable is declared.
+    internal var forName: Int = -1
     // The first construct met that is not ported yet, or "".
     pub var unported: String = ""
     // The lambdas being checked: the first local of each, and the locals
@@ -1006,6 +1008,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             scopes.add(name, id)
         }
         return id
+    }
+
+    // The local `l` is declared by the name at node `name` of the tree.
+    internal fun defineAt(l: Int, name: Int) {
+        if name >= 0 {
+            body.locals[l].defStart = tree.starts[name]
+            body.locals[l].defEnd = tree.ends[name]
+        }
     }
 
     internal fun temp(ty: Type): Int {
@@ -2044,6 +2054,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(nameAt, "`$n` is already declared in this block", help = "give it another name, or assign to the existing binding")
         }
         let local = addLocal(n, t, mutable, false)
+        defineAt(local, nameNode(pat))
         if not mutable {
             let paths = self.loadedOf(init)
             if paths != null {
@@ -2093,6 +2104,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let recv = body.exprs.count - 1
                 let entered = memberOf(recv, "entered", nameAt, nameAt, nameEnd)
                 let local = addLocal(name, t, false, false)
+                defineAt(local, nn)
                 pending.add(Stmt(S_LET, local, entered, -1))
                 alloc(E_LOCAL, scopeTy, nameAt, nameEnd).a = hidden
                 let recv2 = body.exprs.count - 1
@@ -2112,6 +2124,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             error(nameAt, "`$name` is already declared in this block", nameEnd, "give it another name")
         }
         let local = addLocal(name, t, false, false)
+        defineAt(local, nn)
         let recv = alloc(E_LOCAL, t, nameAt, nameEnd)
         recv.a = local
         let recvId = body.exprs.count - 1
@@ -2437,8 +2450,10 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let pat = parts[0]
         let head = parts[1]
         var name: String? = null
+        forName = -1
         if tree.kinds[pat] == Kind.BIND_PAT and tree.token(pat, Kind.IS_KW) < 0 {
             name = nameOf(pat)
+            forName = nameNode(pat)
         } else if tree.kinds[pat] != Kind.WILDCARD_PAT {
             if tree.kinds[head] == Kind.RANGE_EXPR {
                 errorAt(pat, "a range gives integers, which cannot be taken apart", "name the integer: `for i in a..b`")
@@ -4843,6 +4858,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                 }
                 params.add(addLocal(n, t, false, false))
+                defineAt(params[params.count - 1], nameNode(bp))
             }
         }
         let outerRet = ret
@@ -7575,6 +7591,7 @@ extend BodyCk {
         // reported again.
         let t = if lambda >= 0 then self.ty(lambda) else ERROR
         let local = self.addLocal(name, t, false, false)
+        self.defineAt(local, self.nameNode(node))
         if lambda < 0 {
             return null
         }
@@ -7612,6 +7629,7 @@ extend BodyCk {
         var ok = true
         var names: List<String> = []
         var types: List<Type> = []
+        var nameNodes: List<Int> = []
         let pl = tree.child(node, Kind.PARAM_LIST)
         if pl >= 0 {
             for p in tree.nodes(pl) {
@@ -7622,6 +7640,7 @@ extend BodyCk {
                     ok = false
                     continue
                 }
+                nameNodes.add(self.nameNode(p))
                 if tree.token(p, Kind.INOUT_KW) >= 0 or tree.token(p, Kind.LAZY_KW) >= 0 or tree.token(p, Kind.DOT3) >= 0 {
                     self.errorAt(p, "the parameter `$pname` of a local function cannot be `inout`, lazy or variadic", "declare the function at the top level of the file")
                     ok = false
@@ -7682,6 +7701,7 @@ extend BodyCk {
         var i = 0
         while i < names.count {
             params.add(self.addLocal(names[i], types[i], false, false))
+            self.defineAt(params[i], nameNodes[i])
             i += 1
         }
         let outerRet = self.ret
@@ -7745,6 +7765,10 @@ extend BodyCk {
         let nullable = t.kind == TypeKind.Error or self.types.inner(t) != null
         let held = if nullable then t else self.types.nullable(t)
         let local = self.addLocal(n, held, false, false)
+        let pat = self.tree.firstNode(node)
+        if pat >= 0 {
+            self.defineAt(local, self.nameNode(pat))
+        }
         self.deferred.add(local)
         self.deferredTys.add(t)
         if not nullable {

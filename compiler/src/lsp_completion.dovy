@@ -1,0 +1,454 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Completion (chapter 18.5), as crates/dovy_cli/src/lsp/completion.rs
+// offers it: members after `.`, names in scope, and what the place calls
+// for: packages and their declarations in an `import`, named arguments in a
+// call, the arms a `match` is missing, annotations and their arguments.
+
+import driver.stdModuleNames
+import hir.{FuncKind, AdtKind}
+import syntax.{Tree, Kind}
+import types.{Type, BOOL}
+
+// One completion: what is shown, what it is, its type or signature, and
+// the text inserted when it differs from the label.
+internal class Item(internal label: String, internal kind: Int, internal detail: String) {
+    internal var insert: String? = null
+}
+
+fun item(label: String, kind: Int, detail: String): Item = Item(label, kind, detail)
+
+fun inserting(label: String, kind: Int, detail: String, text: String): Item {
+    let i = Item(label, kind, detail)
+    i.insert = text
+    return i
+}
+
+const KEYWORDS: List<String> = ["fun", "let", "var", "if", "else", "match", "for", "in", "while", "return", "break", "continue", "value", "class", "enum", "trait", "import", "pub", "true", "false", "null", "self", "async", "await", "is", "as", "use"]
+
+// Whether byte `b` may be part of a name: ASCII letters and digits, `_`,
+// and every byte of a character past ASCII.
+fun namePart(b: Int): Bool = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128
+
+// Where the name ending at `end` of `text` starts.
+fun nameStartBefore(text: String, end: Int): Int {
+    var i = end
+    while i > 0 and namePart(text.__byte(i - 1)) {
+        i -= 1
+    }
+    return i
+}
+
+fun trimSpacesEnd(text: String): String {
+    var end = text.byteCount
+    while end > 0 and (text.__byte(end - 1) == 32 or text.__byte(end - 1) == 9) {
+        end -= 1
+    }
+    return text.__slice(0, end)
+}
+
+// The completions at `offset` of `file`.
+internal fun complete(a: Analysis, file: Int, offset: Int): List<Item> {
+    let text = a.files[file].text
+    // The name being typed, and what comes before it.
+    let start = nameStartBefore(text, offset)
+    var lineStart = start
+    while lineStart > 0 and text.__byte(lineStart - 1) != 10 {
+        lineStart -= 1
+    }
+    let line = text.__slice(lineStart, start)
+    let before = trimSpacesEnd(text.__slice(0, start))
+    let trimmed = line.trimStart()
+    if trimmed.startsWith("import ") {
+        return imports(a, trimmed.drop(7))
+    }
+    if trimmed.startsWith("pub import ") {
+        return imports(a, trimmed.drop(11))
+    }
+    if before.endsWith("@") {
+        return annotations(a)
+    }
+    if before.endsWith(".") {
+        var receiver = before.__slice(0, before.byteCount - 1)
+        if receiver.endsWith("?") {
+            receiver = receiver.__slice(0, receiver.byteCount - 1)
+        }
+        var ty = a.receiverType(file, receiver.byteCount)
+        let ns = nameStartBefore(receiver, receiver.byteCount)
+        let name = receiver.__slice(ns, receiver.byteCount)
+        if ty == null {
+            // In code that does not check yet: a local by its name.
+            let f = a.funcAt(file, offset)
+            if f >= 0 {
+                let bd = a.body(f)
+                if bd != null {
+                    let b = bd
+                    var k = b.locals.count - 1
+                    while k >= 0 {
+                        if b.locals[k].name == name {
+                            ty = b.locals[k].ty
+                            break
+                        }
+                        k -= 1
+                    }
+                }
+            }
+        }
+        if ty != null {
+            var out: List<Item> = []
+            for m in a.members(ty ?? fail("")) {
+                out.add(item(m.name, m.kind, m.detail))
+            }
+            return out
+        }
+        // `Color.` names a type: its variants and static functions.
+        return statics(a, name)
+    }
+    var out: List<Item> = []
+    for x in annotationArgs(a, file, offset) {
+        out.add(x)
+    }
+    for x in matchArms(a, file, start) {
+        out.add(x)
+    }
+    let call = callAt(a, file, offset)
+    if call != null {
+        let c = call
+        let tree = a.files[file].tree
+        let given = namedIn(tree, c.1)
+        // Arguments given by position fill the first parameters.
+        var positional = 0
+        for arg in tree.nodes(c.1) {
+            if tree.kinds[arg] == Kind.ARG and tree.ends[arg] <= offset and tree.child(arg, Kind.NAME) < 0 {
+                positional += 1
+            }
+        }
+        var skipped = 0
+        for p in a.program.funcs[c.2].params {
+            if p.name == "self" {
+                continue
+            }
+            if skipped < positional {
+                skipped += 1
+                continue
+            }
+            if not given.contains(p.name) {
+                out.add(inserting("${p.name} =", M_LOCAL, a.show(p.ty), "${p.name} = "))
+            }
+        }
+    }
+    for n in a.namesAt(file, offset) {
+        out.add(item(n.name, n.kind, n.detail))
+    }
+    for k in KEYWORDS {
+        out.add(item(k, M_KEYWORD, ""))
+    }
+    return out
+}
+
+// The names given to arguments already in a call's list.
+fun namedIn(tree: Tree, args: Int): List<String> {
+    var out: List<String> = []
+    for c in tree.nodes(args) {
+        if tree.kinds[c] == Kind.ARG {
+            let n = tree.child(c, Kind.NAME)
+            if n >= 0 {
+                out.add(tree.textOf(n))
+            }
+        }
+    }
+    return out
+}
+
+// The innermost call whose argument list holds `offset`: the call, its
+// argument list, and the function it calls.
+internal fun callAt(a: Analysis, file: Int, offset: Int): (Int, Int, Int)? {
+    let tree = a.files[file].tree
+    let token = tokenAt(tree, offset, true)
+    if token < 0 {
+        return null
+    }
+    var n = tree.parents[token]
+    while n >= 0 {
+        if tree.kinds[n] == Kind.CALL_EXPR {
+            let args = tree.child(n, Kind.ARG_LIST)
+            if args >= 0 {
+                let last = lastToken(tree, args)
+                let closed = last >= 0 and tree.kinds[last] == Kind.R_PAREN
+                let s = tree.starts[args]
+                let e = tree.ends[args]
+                if s < offset and (offset < e or (not closed and offset <= e)) {
+                    // The callee's name: the last identifier of what comes
+                    // before the arguments.
+                    var ns = -1
+                    var ne = -1
+                    let first = tree.firstNode(n)
+                    if first >= 0 {
+                        var i = first
+                        while i < tree.afters[first] {
+                            if tree.isToken(i) and tree.kinds[i] == Kind.IDENT {
+                                ns = tree.starts[i]
+                                ne = tree.ends[i]
+                            }
+                            i += 1
+                        }
+                    }
+                    let func = a.callee(file, tree.starts[n], tree.ends[n], ns, ne)
+                    if func < 0 {
+                        return null
+                    }
+                    return (n, args, func)
+                }
+            }
+        }
+        n = tree.parents[n]
+    }
+    return null
+}
+
+// How the program names a package: `time` for `std.time`.
+fun packageNamed(p: String): String = if p.startsWith("std.") then p.drop(4) else p
+
+// In an `import`: the packages, or after `pkg.` the declarations of the
+// package.
+fun imports(a: Analysis, rest: String): List<Item> {
+    var path = rest.trim()
+    while path.endsWith("{") or path.endsWith(" ") {
+        path = path.__slice(0, path.byteCount - 1)
+    }
+    while path.endsWith(".") {
+        path = path.__slice(0, path.byteCount - 1)
+    }
+    path = path.split(",")[0].trim()
+    var packages: List<String> = []
+    for p in a.packages {
+        if p != "" and not packages.contains(p) {
+            packages.add(p)
+        }
+    }
+    packages = packages.sortedWith { x, y -> if x < y then -1 else if x > y then 1 else 0 }
+    if rest.contains(".") {
+        var out: List<Item> = []
+        var seen: Map<String, Bool> = [:]
+        var f = 0
+        while f < a.files.count {
+            let p = if f < a.packages.count then a.packages[f] else ""
+            if p != "" and packageNamed(p) == path {
+                for d in a.decls[f] {
+                    if d.parent >= 0 {
+                        continue
+                    }
+                    let kind = if d.kind == Kind.FUN_DECL then M_FUNCTION else if d.kind == Kind.TRAIT_DECL then M_TRAIT else if d.kind == Kind.CONST_DECL or d.kind == Kind.LET_DECL then M_LOCAL else M_TYPE
+                    if not d.name.startsWith("test ") and not d.name.startsWith("extend ") and not seen.containsKey(d.name) {
+                        seen[d.name] = true
+                        out.add(item(d.name, kind, ""))
+                    }
+                }
+            }
+            f += 1
+        }
+        // Subpackages: `orders.` offers `orders.pricing`'s last part.
+        for p in packages {
+            let named = packageNamed(p)
+            if named.startsWith("$path.") {
+                let sub = named.__slice(path.byteCount + 1, named.byteCount)
+                if not seen.containsKey(sub) {
+                    seen[sub] = true
+                    out.add(item(sub.split(".")[0], M_MODULE, ""))
+                }
+            }
+        }
+        return out
+    }
+    var names: List<String> = []
+    for p in packages {
+        let n = packageNamed(p)
+        if not names.contains(n) {
+            names.add(n)
+        }
+    }
+    for m in stdModuleNames() {
+        if not names.contains(m) {
+            names.add(m)
+        }
+    }
+    names = names.sortedWith { x, y -> if x < y then -1 else if x > y then 1 else 0 }
+    var out: List<Item> = []
+    for n in names {
+        out.add(item(n, M_MODULE, ""))
+    }
+    return out
+}
+
+// After `Type.`: its variants and static functions.
+fun statics(a: Analysis, name: String): List<Item> {
+    var out: List<Item> = []
+    var i = 0
+    while i < a.program.adts.count {
+        let def = a.program.adts[i]
+        if short(def.name) == name {
+            for v in def.variants {
+                out.add(item(v.name, M_VARIANT, "$name.${v.name}"))
+            }
+            var k = 0
+            while k < a.program.funcs.count {
+                let f = a.program.funcs[k]
+                if f.kind == FuncKind.Static and f.owner == i and not short(f.name).startsWith("__") {
+                    out.add(item(short(f.name), M_METHOD, a.signature(k)))
+                }
+                k += 1
+            }
+        }
+        i += 1
+    }
+    return out
+}
+
+// After `@`: the annotations declared, the built-in ones included.
+fun annotations(a: Analysis): List<Item> {
+    var out: List<Item> = []
+    for d in a.program.annotationDefs {
+        if d.name.startsWith("__") {
+            continue
+        }
+        var params: List<String> = []
+        for p in d.params {
+            params.add("${p.name}: ${a.show(p.ty)}")
+        }
+        let detail = if params.count == 0 then "@${d.name}" else "@${d.name}(${params.join(", ")})"
+        out.add(item(d.name, M_TYPE, detail))
+    }
+    return out
+}
+
+// Inside `@Name(...)`: the annotation's parameters not given yet.
+fun annotationArgs(a: Analysis, file: Int, offset: Int): List<Item> {
+    let tree = a.files[file].tree
+    let token = tokenAt(tree, offset, true)
+    if token < 0 {
+        return []
+    }
+    let ann = ancestorOf(tree, token, [Kind.ANNOTATION])
+    if ann < 0 {
+        return []
+    }
+    let args = tree.child(ann, Kind.ARG_LIST)
+    if args < 0 or tree.starts[args] >= offset {
+        return []
+    }
+    var name = ""
+    var i = ann
+    while i < tree.afters[ann] {
+        if tree.isToken(i) {
+            if tree.kinds[i] == Kind.L_PAREN {
+                break
+            }
+            if tree.kinds[i] == Kind.IDENT {
+                name = tree.textOf(i)
+            }
+        }
+        i += 1
+    }
+    if name == "" {
+        return []
+    }
+    let given = namedIn(tree, args)
+    for d in a.program.annotationDefs {
+        if d.name == name {
+            var out: List<Item> = []
+            for p in d.params {
+                if not given.contains(p.name) {
+                    out.add(inserting("${p.name} =", M_LOCAL, a.show(p.ty), "${p.name} = "))
+                }
+            }
+            return out
+        }
+    }
+    return []
+}
+
+// At the start of an arm: the cases the `match` does not handle yet.
+fun matchArms(a: Analysis, file: Int, start: Int): List<Item> {
+    let tree = a.files[file].tree
+    let token = tokenAt(tree, start, true)
+    if token < 0 {
+        return []
+    }
+    let list = ancestorOf(tree, token, [Kind.MATCH_ARM_LIST])
+    if list < 0 {
+        return []
+    }
+    // Only where an arm begins: nothing but blanks before it on its line.
+    let text = a.files[file].text
+    var lineStart = start
+    while lineStart > 0 and text.__byte(lineStart - 1) != 10 {
+        lineStart -= 1
+    }
+    if text.__slice(lineStart, start).trim() != "" {
+        return []
+    }
+    let m = tree.parents[list]
+    if m < 0 {
+        return []
+    }
+    var subject = -1
+    for c in tree.nodes(m) {
+        if tree.kinds[c] != Kind.MATCH_ARM_LIST {
+            subject = c
+            break
+        }
+    }
+    if subject < 0 {
+        return []
+    }
+    let found = a.exprWithRange(file, tree.starts[subject], tree.ends[subject]) ?? return []
+    let ty = a.innerOf(found)
+    var given: List<String> = []
+    for arm in tree.nodes(list) {
+        if tree.kinds[arm] != Kind.MATCH_ARM {
+            continue
+        }
+        let p = tree.firstNode(arm)
+        if p < 0 {
+            continue
+        }
+        var i = p
+        while i < tree.afters[p] {
+            if not tree.isToken(i) and tree.kinds[i] == Kind.PATH {
+                let parts = tree.textOf(i).split(".")
+                given.add(parts[parts.count - 1].trim())
+            }
+            i += 1
+        }
+    }
+    var out: List<Item> = []
+    let adt = a.types.adtOf(ty)
+    if adt >= 0 and a.program.adts[adt].kind == AdtKind.Enum {
+        let def = a.program.adts[adt]
+        let enumName = short(def.name)
+        for v in def.variants {
+            if given.contains(v.name) {
+                continue
+            }
+            var fields = ""
+            if v.fields.count > 0 {
+                var parts: List<String> = []
+                for f in v.fields {
+                    parts.add(if v.named then f.name else "_")
+                }
+                fields = "(${parts.join(", ")})"
+            }
+            let pattern = "$enumName.${v.name}$fields"
+            out.add(inserting(pattern, M_VARIANT, "", "$pattern -> "))
+        }
+    } else if ty == BOOL {
+        for b in ["true", "false"] {
+            if not given.contains(b) {
+                out.add(inserting(b, M_VARIANT, "", "$b -> "))
+            }
+        }
+    }
+    out.add(inserting("else", M_KEYWORD, "", "else -> "))
+    return out
+}
