@@ -487,6 +487,8 @@ fn fits(t: Ty, want: Ty) -> bool {
 
 struct Loop {
     has_break: bool,
+    /// Its label: `outer` of `outer: for ...`.
+    label: Option<String>,
 }
 
 /// An argument of a call, for the exclusivity check: its position, the
@@ -573,6 +575,8 @@ struct BodyCk<'a> {
     /// The `lazy` parameters of the function: a read runs `Lazy.get`.
     lazy_locals: Vec<LocalId>,
     loops: Vec<Loop>,
+    /// The label of the loop about to be pushed.
+    loop_label: Option<String>,
     /// Checking the `next()` a `for` loop calls on its own fresh
     /// iterator, which nothing else holds.
     own_iterator: bool,
@@ -673,6 +677,7 @@ impl<'a> BodyCk<'a> {
             arg_modes: Vec::new(),
             lazy_locals: Vec::new(),
             loops: Vec::new(),
+            loop_label: None,
             own_iterator: false,
             lambdas: Vec::new(),
             open_inf: None,
@@ -2774,16 +2779,36 @@ impl<'a> BodyCk<'a> {
 
     // --------------------------------------------------------------- loops
 
-    fn while_loop(&mut self, node: &SyntaxNode) -> ExprId {
-        if child(node, LABEL).is_some() {
-            self.not_yet(node.text_range(), "a labelled loop");
+    /// A loop begins: it takes the label just read, if any.
+    fn push_loop(&mut self) {
+        let label = self.loop_label.take();
+        self.loops.push(Loop { has_break: false, label });
+    }
+
+    /// The label of a loop about to be checked (`outer` of `outer: for`),
+    /// after checking that no enclosing loop has it too.
+    fn read_label(&mut self, node: &SyntaxNode) {
+        self.loop_label = None;
+        let Some(label) = child(node, LABEL) else { return };
+        let Some((name, range)) = name_of(&label) else { return };
+        if self.loops.iter().any(|l| l.label.as_deref() == Some(name.as_str())) {
+            self.error_help(
+                range,
+                format!("a loop inside the loop `{name}` cannot be labelled `{name}` too"),
+                "give it another label".to_string(),
+            );
         }
+        self.loop_label = Some(name);
+    }
+
+    fn while_loop(&mut self, node: &SyntaxNode) -> ExprId {
+        self.read_label(node);
         let mut parts = node.children().filter(|n| n.kind() != LABEL);
         let cond = match parts.next() {
             Some(c) if c.kind() != BLOCK => self.expr(&c, Expect::Ty(Ty::Bool)),
             _ => self.error_expr(node.text_range()),
         };
-        self.loops.push(Loop { has_break: false });
+        self.push_loop();
         let body = match child(node, BLOCK) {
             Some(b) => self.block(&b, Expect::Discard),
             None => self.error_expr(node.text_range()),
@@ -2797,9 +2822,7 @@ impl<'a> BodyCk<'a> {
     fn for_loop(&mut self, node: &SyntaxNode) -> ExprId {
         self.for_pat = None;
         self.for_loaded = None;
-        if child(node, LABEL).is_some() {
-            self.not_yet(node.text_range(), "a labelled loop");
-        }
+        self.read_label(node);
         let parts: Vec<SyntaxNode> = node.children().filter(|n| n.kind() != LABEL).collect();
         let (Some(pat), Some(head)) = (parts.first(), parts.get(1)) else {
             return self.error_expr(node.text_range());
@@ -2840,7 +2863,7 @@ impl<'a> BodyCk<'a> {
             Some(n) => self.loop_var(n, ty),
             None => self.temp(ty),
         };
-        self.loops.push(Loop { has_break: false });
+        self.push_loop();
         let body = match parts.iter().find(|n| n.kind() == BLOCK) {
             Some(b) => self.block(b, Expect::Discard),
             None => self.error_expr(node.text_range()),
@@ -2888,9 +2911,9 @@ impl<'a> BodyCk<'a> {
             Some(n) => self.loop_var(n, elem),
             None => self.temp(elem),
         };
-        let stop = self.alloc(ExprKind::Break, Ty::Never, range);
+        let stop = self.alloc(ExprKind::Break(0), Ty::Never, range);
         let value = self.alloc(ExprKind::Elvis { value: next, default: stop }, elem, range);
-        self.loops.push(Loop { has_break: false });
+        self.push_loop();
         let body = self.for_body(var, elem, parts, range);
         self.loops.pop();
         self.scopes.pop();
@@ -2949,7 +2972,7 @@ impl<'a> BodyCk<'a> {
             }
             _ => self.error_expr(range),
         };
-        self.loops.push(Loop { has_break: false });
+        self.push_loop();
         let body = self.for_body(var, elem, parts, range);
         self.loops.pop();
         self.scopes.pop();
@@ -3041,7 +3064,7 @@ impl<'a> BodyCk<'a> {
             Some(n) => self.loop_var(n, elem),
             None => self.temp(elem),
         };
-        self.loops.push(Loop { has_break: false });
+        self.push_loop();
         let body = self.for_body(var, elem, parts, node.text_range());
         self.loops.pop();
         self.scopes.pop();
@@ -3605,10 +3628,36 @@ impl<'a> BodyCk<'a> {
             IF_EXPR => self.if_expr(node, expect),
             RETURN_EXPR => self.return_expr(node),
             BREAK_EXPR | CONTINUE_EXPR => {
-                if child(node, NAME_REF).is_some() {
-                    self.not_yet(range, "a labelled `break` or `continue`");
-                }
                 let is_break = node.kind() == BREAK_EXPR;
+                if let Some(label) = child(node, NAME_REF) {
+                    let name = label.text().to_string();
+                    let word = if is_break { "break" } else { "continue" };
+                    if self.jump_out_of_unrolled() {
+                        self.not_yet(range, "`break` or `continue` in `comptime for`");
+                        return self.error_expr(range);
+                    }
+                    let Some(at) = self.loops.iter().rposition(|l| l.label.as_deref() == Some(name.as_str())) else {
+                        let known: Vec<String> = self.loops.iter().filter_map(|l| l.label.clone()).collect();
+                        let help = if known.is_empty() {
+                            format!("label the loop to leave: `{name}: for x in xs {{ ... }}`")
+                        } else {
+                            format!(
+                                "the loops around it are labelled {}",
+                                known.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ")
+                            )
+                        };
+                        self.error_help(
+                            label.text_range(),
+                            format!("`{word} {name}`: no loop around it is labelled `{name}`"),
+                            help,
+                        );
+                        return self.error_expr(range);
+                    };
+                    self.loops[at].has_break |= is_break;
+                    let depth = (self.loops.len() - 1 - at) as u32;
+                    let kind = if is_break { ExprKind::Break(depth) } else { ExprKind::Continue(depth) };
+                    return self.alloc(kind, Ty::Never, range);
+                }
                 if self.jump_out_of_unrolled() {
                     self.not_yet(range, "`break` or `continue` in `comptime for`");
                     return self.error_expr(range);
@@ -3616,7 +3665,7 @@ impl<'a> BodyCk<'a> {
                 match self.loops.last_mut() {
                     Some(l) => {
                         l.has_break |= is_break;
-                        let kind = if is_break { ExprKind::Break } else { ExprKind::Continue };
+                        let kind = if is_break { ExprKind::Break(0) } else { ExprKind::Continue(0) };
                         self.alloc(kind, Ty::Never, range)
                     }
                     None => {
