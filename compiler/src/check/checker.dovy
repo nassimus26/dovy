@@ -2770,8 +2770,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if cb != -2 {
                 return cb
             }
-            self.notYet(start, "a function used as a value")
-            return errorExpr(start, end)
+            return self.functionValue(item.id, name, start, end)
         }
         if item.kind == ITEM_TRAIT {
             error(start, "`$name` is a trait")
@@ -4288,6 +4287,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             }
         }
         var params: List<Int> = []
+        var takenApart: List<TakenApart> = []
         var ok = true
         let wp = wantParams
         if written.count == 0 and wp != null and wp.count == 1 {
@@ -4311,8 +4311,42 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 let bp = tree.child(p, Kind.BIND_PAT)
                 let name = if bp >= 0 then nameOf(bp) else null
                 if name == null {
-                    scopes.pop()
-                    return notPorted("a pattern as a lambda parameter")
+                    // `{ (a, b) -> ... }`: a parameter of its own, taken
+                    // apart before the body (3.1).
+                    var pat = -1
+                    var patType = -1
+                    for c in tree.nodes(p) {
+                        if isTypeKind(tree.kinds[c]) {
+                            if patType < 0 {
+                                patType = c
+                            }
+                        } else if pat < 0 {
+                            pat = c
+                        }
+                    }
+                    if pat < 0 {
+                        ok = false
+                        continue
+                    }
+                    var pt = ERROR
+                    if patType >= 0 {
+                        pt = resolve(patType)
+                    } else {
+                        var given: Type? = null
+                        if wp != null and i - 1 < wp.count {
+                            given = wp[i - 1]
+                        }
+                        if given != null {
+                            pt = given ?? ERROR
+                        } else if ok {
+                            error(tree.starts[pat], "the type of this parameter is not known here")
+                            ok = false
+                        }
+                    }
+                    let l = addLocal("__arg${i - 1}", pt, false, false)
+                    params.add(l)
+                    takenApart.add(TakenApart(pat, pt, l))
+                    continue
                 }
                 let n = name
                 var t = ERROR
@@ -4346,6 +4380,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         loops = []
         lambdaStarts.add(first)
         lambdaCaptures.add([])
+        var parts: List<Stmt> = []
+        for ta in takenApart {
+            // With an unknown type the names are still bound, as errors.
+            for s in self.letPattern(ta.pat, ta.ty, ta.local, false) {
+                parts.add(s)
+            }
+        }
         let wr = wantRet
         var b = -1
         if wr != null and wr == UNIT {
@@ -4354,6 +4395,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             b = block(node, want(wr))
         } else {
             b = block(node, INFER)
+        }
+        if parts.count > 0 {
+            let whole = alloc(E_BLOCK, ty(b), start, end)
+            whole.stmts = parts
+            whole.a = b
+            b = body.exprs.count - 1
         }
         lambdaStarts.removeLast()
         let captures = lambdaCaptures.removeLast() ?? []
@@ -4377,6 +4424,70 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         let e = alloc(E_LAMBDA, types.function(ptys, r, shared), start, end)
         e.items = params
         e.a = b
+        e.places = captures
+        e.b = first
+        e.c = body.locals.count
+        return body.exprs.count - 1
+    }
+
+    // A top-level function used as a value (3.6): the lambda that calls it
+    // with its parameters, `{ a, b -> f(a, b) }`.
+    internal fun functionValue(f: Int, name: String, start: Int, end: Int): Int {
+        let def = program.funcs[f]
+        if def.generics.count > 0 {
+            error(start, "`$name` is generic, so it is used as a value only through a lambda that says its types")
+            return errorExpr(start, end)
+        }
+        for p in def.params {
+            if p.isInout or p.isLazy or p.variadic {
+                let what = if p.isInout then "an `inout` parameter" else if p.isLazy then "a lazy parameter" else "a variadic parameter"
+                error(start, "`$name` takes $what, `${p.name}`, which a function value cannot pass")
+                return errorExpr(start, end)
+            }
+        }
+        var ptys: List<Type> = []
+        for p in def.params {
+            ptys.add(p.ty)
+        }
+        self.checkUnsafeCall(f, start)
+        let r = retOf(f, start) ?? ERROR
+        if r.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        for t in ptys {
+            if t.kind == TypeKind.Error {
+                return errorExpr(start, end)
+            }
+        }
+        let first = body.locals.count
+        scopes.push()
+        var locals: List<Int> = []
+        var i = 0
+        while i < def.params.count {
+            locals.add(addLocal(def.params[i].name, ptys[i], false, false))
+            i += 1
+        }
+        lambdaStarts.add(first)
+        lambdaCaptures.add([])
+        var args: List<Int> = []
+        var places: List<Int> = []
+        i = 0
+        while i < locals.count {
+            args.add(localExpr(locals[i], start, end))
+            places.add(i)
+            i += 1
+        }
+        let c = alloc(E_CALL, r, start, end)
+        c.a = f
+        c.items = args
+        c.places = places
+        let callId = body.exprs.count - 1
+        lambdaStarts.removeLast()
+        let captures = lambdaCaptures.removeLast() ?? []
+        scopes.pop()
+        let e = alloc(E_LAMBDA, types.function(ptys, r, false), start, end)
+        e.items = locals
+        e.a = callId
         e.places = captures
         e.b = first
         e.c = body.locals.count
@@ -6873,3 +6984,7 @@ extend BodyCk {
         return self.body.exprs.count - 1
     }
 }
+
+// A lambda parameter written as a pattern, `{ (a, b) -> ... }`: the
+// pattern, its type and the hidden parameter it takes apart.
+internal value TakenApart(internal pat: Int, internal ty: Type, internal local: Int)

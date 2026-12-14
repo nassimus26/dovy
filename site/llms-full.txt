@@ -499,7 +499,7 @@ a shape of area 3
 
 ## Closures and collections
 
-Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter.
+Lambdas are written in braces, and a lambda that is the last argument goes after the call. `it` names a single parameter, a parameter can take a tuple apart (`{ (name, n) -> ... }`), and a function's name alone is a function value (`prices.map(double)`).
 
 ```kotlin dovy
 fun main() {
@@ -517,7 +517,11 @@ fun main() {
     seen.add("a")
     print(seen.count)
     print("${8 in prices} ${"kiwis" in stock} ${"b" not in seen} ${"pp" in "apples"}")
+    print(prices.map(double))
+    print([("tea", 2), ("cake", 3)].map { (item, n) -> "$n $item" })
 }
+
+fun double(x: Int): Int = x * 2
 ```
 
 ```text
@@ -527,6 +531,8 @@ pears: 0
 0
 1
 true false true true
+[24, 10, 60, 16]
+[2 tea, 3 cake]
 ```
 
 `x in c` asks a list, set, map (by key), string or range whether it holds `x`. `List`, `Map` (in insertion order) and `Set` are values: copying one is cheap, and a change makes a private copy only when it is shared. The [collections guide](https://dovy.cc/docs/04-collections.md) lists the others.
@@ -1645,7 +1651,8 @@ orders.fold(0) { total, o -> total + o.price }
 - A lambda is `{ parameters -> body }`. Parameter types are inferred when the expected type is known.
 - A lambda with one parameter may omit it and use `it`.
 - `{ ... }` without `->` is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding, a `return`. Anywhere else it is a block, evaluated on the spot ([7.1](https://dovy.cc/spec/07-expressions.md#71-everything-useful-is-an-expression)). `{ -> body }` is a lambda without parameters anywhere: `let tick = { -> count += 1 }`.
-- A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`.
+- A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`. The pattern must always match, as in a `let` (3.1), and its type comes from the function type expected there. Status: implemented (`run/function_values.dovy`).
+- A top-level function is a value where its name is used without a call: `xs.map(twice)`, `let f = add`. It is the lambda that calls it, `{ a, b -> add(a, b) }`, of the function's type. A generic function, or one with an `inout`, lazy or variadic parameter, is used through a lambda that says how to call it; using it as a value is a compile error that shows the lambda. Status: implemented.
 - The value of a lambda is its last expression.
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - In the head of `if`, `while`, `for` and `match`, a trailing lambda must be inside the parentheses, so the parser can tell it from the body.

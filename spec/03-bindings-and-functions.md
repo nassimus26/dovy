@@ -206,7 +206,8 @@ orders.fold(0) { total, o -> total + o.price }
 - A lambda is `{ parameters -> body }`. Parameter types are inferred when the expected type is known.
 - A lambda with one parameter may omit it and use `it`.
 - `{ ... }` without `->` is a lambda where a function type is expected: an argument, a trailing lambda, a typed binding, a `return`. Anywhere else it is a block, evaluated on the spot ([7.1](07-expressions.md#71-everything-useful-is-an-expression)). `{ -> body }` is a lambda without parameters anywhere: `let tick = { -> count += 1 }`.
-- A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`.
+- A parameter may be a pattern: `map.forEach { (key, value) -> ... }`, `points.map { Point(x, y) -> x + y }`. The pattern must always match, as in a `let` (3.1), and its type comes from the function type expected there. Status: implemented (`run/function_values.dovy`).
+- A top-level function is a value where its name is used without a call: `xs.map(twice)`, `let f = add`. It is the lambda that calls it, `{ a, b -> add(a, b) }`, of the function's type. A generic function, or one with an `inout`, lazy or variadic parameter, is used through a lambda that says how to call it; using it as a value is a compile error that shows the lambda. Status: implemented.
 - The value of a lambda is its last expression.
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - In the head of `if`, `while`, `for` and `match`, a trailing lambda must be inside the parentheses, so the parser can tell it from the body.
