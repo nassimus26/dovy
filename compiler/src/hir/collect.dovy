@@ -102,6 +102,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // Each `test` block's function: where the block is (testing.dovy).
     internal var testExprs: Map<Int, Spot> = [:]
     internal var tests: List<TestFn> = []
+    // Each `__test_K`, which only the runner names.
+    internal var testItems: Map<String, Item> = [:]
     // The file each function generated for an annotation is written for.
     internal var generatedFile: Map<Int, Int> = [:]
     // Where the code a generated function was made from is written.
@@ -256,7 +258,13 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         if mine != null {
             return mine
         }
-        return pkgs.imported(file, name) ?? pkgs.exported(pkgs.prelude, name)
+        let seen = pkgs.imported(file, name) ?? pkgs.exported(pkgs.prelude, name)
+        if seen == null and layout.runner >= 0 and file == layout.runner {
+            // The runner `dovy test` generates names the tests and what
+            // the prelude keeps to itself.
+            return testItems[name] ?? prelude.items[name]
+        }
+        return seen
     }
 
     // The prelude's trait of that name, or -1.
@@ -889,7 +897,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         self.note(file, tree, decl, ON_FUNC, id, 0, "Function")
         namesOf(file).items[name] = Item(FUNC, id)
         // The program starts at `main` of the root package.
-        if name == "main" and pkgs.names[pkgs.pkgOf(file)] == "" {
+        // With the runner of `dovy test`, at its `__main`.
+        let entry = if layout.runner >= 0 then file == layout.runner and name == "__main" else name == "main" and pkgs.names[pkgs.pkgOf(file)] == ""
+        if entry {
             program.entry = entryOf(file, id)
         }
     }

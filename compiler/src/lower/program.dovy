@@ -12,7 +12,7 @@ import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND, L_INT, B_ADD}
 import check.children
 import hir.{Collected, AdtKind, FuncKind, FieldDef, Layout, collected, collectedProject, MEMBER_METHOD}
 import hir.Program as Hir
-import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
+import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_TEST, SOURCE_LAZY_GETTER, SOURCE_PARENT_INIT, SOURCE_GENERATED, SOURCE_FIELD_GETTER, SOURCE_CONST}
 import syntax.Tree
 import types.{Type, TypeKind, Bind, UNIT, ERROR, adtType, intBits, intSigned}
 import mir.{Block, Function, Inline, Loc, LocalFlag, LocalKind, LocalNumber, MTy, Operand, Place, Program, RcKind, RuntimeFn, SourceFile, Stmt, Terminator, Var, ByRef}
@@ -311,6 +311,14 @@ extend Lower {
         }
         var name = def.name
         var symbol = mangle(path, base)
+        if cx.source(f).kind == SOURCE_TEST {
+            // A test is shown by what it is called.
+            for t in cx.tests() {
+                if t.func == f {
+                    name = "test \"${t.name}\""
+                }
+            }
+        }
         if targs.count > 0 {
             var shown = StringBuilder()
             var plain = StringBuilder()
