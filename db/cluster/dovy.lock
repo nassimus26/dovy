@@ -2,11 +2,19 @@
 
 [[package]]
 name     = "dovydb"
+source   = "path+../core"
+
+[[package]]
+name     = "dovydb"
 source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/cluster/../core"
 
 [[package]]
 name     = "dovydb"
 source   = "path+/home/user/dovy/db/cluster/../core"
+
+[[package]]
+name     = "dovydb_documents"
+source   = "path+../documents"
 
 [[package]]
 name     = "dovydb_documents"
@@ -18,6 +26,10 @@ source   = "path+/home/user/dovy/db/cluster/../documents"
 
 [[package]]
 name     = "dovydb_server"
+source   = "path+../server"
+
+[[package]]
+name     = "dovydb_server"
 source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/cluster/../server"
 
 [[package]]
@@ -26,11 +38,19 @@ source   = "path+/home/user/dovy/db/cluster/../server"
 
 [[package]]
 name     = "dovydb_sql"
+source   = "path+../sql"
+
+[[package]]
+name     = "dovydb_sql"
 source   = "path+/Users/mk/StudioProjects/dovy/.claude/worktrees/agent-a285543f401d0c243/db/cluster/../sql"
 
 [[package]]
 name     = "dovydb_sql"
 source   = "path+/home/user/dovy/db/cluster/../sql"
+
+[[package]]
+name     = "postgres"
+source   = "path+../../db-drivers/postgres"
 
 [[package]]
 name     = "postgres"
