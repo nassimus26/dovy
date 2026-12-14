@@ -17,6 +17,15 @@ pub fun executablePath(): String? {
     return if __fsStatus() == 0 and v != "" { v } else { null }
 }
 
+/// The absolute path of the process's working directory, which relative
+/// paths start from; null when it was removed or the system does not tell
+/// it. On Unix the shell's `PWD` may name it through a link; this is the
+/// directory itself.
+pub fun currentDir(): String? {
+    let v = __fs(30, "", "")
+    return if __fsStatus() == 0 and v != "" { v } else { null }
+}
+
 /// The target the program was built for, as LLVM and Rust spell targets:
 /// `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,
 /// `x86_64-pc-windows-msvc`. `Target.os()` and `Target.arch()` say the

@@ -20,13 +20,27 @@ on:
       - 'deploy.sh'
       - '.github/workflows/deploy-site.yml'
   workflow_dispatch:
+    inputs:
+      probe:
+        description: >-
+          A command to run on one runner instead of the suite (bash, from the
+          repository's root, after `cargo build -p dovy_cli`), to look into
+          a failure seen on that system only. Empty runs everything.
+        default: ''
+      target:
+        description: The runner for `probe`
+        default: windows-x64
+        type: choice
+        options: [windows-x64, windows-arm64, macos-arm64, macos-x64, linux-x64, linux-arm64]
 
 # A newer push to a branch, main included, cancels the run still going
 # for an older one: only the newest commit's result matters, and a free
 # account runs 20 jobs at once (5 on macOS), which superseded runs would
 # otherwise hold while the site deploy and other branches wait.
+# A probe has a group of its own, so it neither cancels nor waits for the
+# suite.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.probe && '-probe' || '' }}
   cancel-in-progress: true
 
 env:
@@ -45,7 +59,8 @@ jobs:
       matrix:
         # The native tier-1 targets of chapter 23.2. WebAssembly joins when
         # the LLVM backend exists (Phase 2).
-        include: ${{ fromJSON((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '[{"target":"macos-arm64","os":"macos-latest"},{"target":"macos-x64","os":"macos-15-intel"},{"target":"linux-x64","os":"ubuntu-latest"},{"target":"linux-arm64","os":"ubuntu-24.04-arm"},{"target":"windows-x64","os":"windows-latest"},{"target":"windows-arm64","os":"windows-11-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-latest"}]') }}
+        # A probe runs on the one runner it names.
+        include: ${{ fromJSON(inputs.probe != '' && format('[{{"target":"{0}","os":"{1}"}}]', inputs.target, fromJSON('{"macos-arm64":"macos-latest","macos-x64":"macos-15-intel","linux-x64":"ubuntu-latest","linux-arm64":"ubuntu-24.04-arm","windows-x64":"windows-latest","windows-arm64":"windows-11-arm"}')[inputs.target]) || (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '[{"target":"macos-arm64","os":"macos-latest"},{"target":"macos-x64","os":"macos-15-intel"},{"target":"linux-x64","os":"ubuntu-latest"},{"target":"linux-arm64","os":"ubuntu-24.04-arm"},{"target":"windows-x64","os":"windows-latest"},{"target":"windows-arm64","os":"windows-11-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-latest"}]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -58,11 +73,13 @@ jobs:
         if: matrix.target == 'linux-arm64'
         run: sudo apt-get install -y lld
       - name: Format
-        if: matrix.target == 'linux-x64'
+        if: matrix.target == 'linux-x64' && !inputs.probe
         run: cargo fmt --all --check
       - name: Lint
+        if: ${{ !inputs.probe }}
         run: cargo clippy --workspace --all-targets
       - name: Test
+        if: ${{ !inputs.probe }}
         # Every failing test binary in one run, not only the first.
         run: cargo test --workspace --no-fail-fast
         # Where clang is known to be installed, a missing clang fails the
@@ -80,14 +97,26 @@ jobs:
           DOVY_VERIFY_MIR: "0"
           DOVY_CONFORMANCE_SHARD: 0/6
       - name: Verify MIR
-        if: matrix.target == 'linux-x64' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        if: matrix.target == 'linux-x64' && !inputs.probe && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         timeout-minutes: 90
         run: cargo test -p dovy_cli --test conformance programs_run_as_specified
         env:
           DOVY_CONFORMANCE_SHARD: 0/6
       # The Phase 0 milestone: a native binary produced by `dovy build`
       # prints a line.
+      - name: Probe
+        if: ${{ inputs.probe }}
+        shell: bash
+        # The command comes through the environment, never pasted into the
+        # script, so that its text is not read as workflow syntax.
+        env:
+          PROBE: ${{ inputs.probe }}
+        run: |
+          cargo build -p dovy_cli
+          export PATH="$PWD/target/debug:$PATH"
+          bash -c "$PROBE"
       - name: Hello world
+        if: ${{ !inputs.probe }}
         shell: bash
         run: |
           cargo build -p dovy_cli
@@ -103,7 +132,7 @@ jobs:
   # in a job of its own, with the MIR of its programs verified.
   conformance:
     name: conformance ${{ matrix.shard }} of 6 on linux-x64
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !inputs.probe
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -130,7 +159,7 @@ jobs:
   # for them, run under qemu and Wine.
   cross:
     name: cross builds from linux-x64
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !inputs.probe
     runs-on: ubuntu-24.04
     env:
       DOVY_RUNTIME_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu
