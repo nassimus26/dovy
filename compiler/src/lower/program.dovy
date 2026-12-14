@@ -771,7 +771,7 @@ fun settle(hir: Hir, id: Int) {
     }
 }
 
-pub fun lowerProgram(files: List<Tree>, display: String, name: String): String = lowerCollected(textsOf(files), collected(files), [display], name)
+pub fun lowerProgram(files: List<Tree>, display: String, name: String): String = writeMir(lowerCollected(textsOf(files), collected(files), [display], name))
 
 fun textsOf(files: List<Tree>): List<String> {
     var out: List<String> = []
@@ -783,9 +783,12 @@ fun textsOf(files: List<Tree>): List<String> {
 
 // The MIR of a unit: a program's files with those of its dependencies,
 // the prelude last; `displays` is how messages name each.
-pub fun lowerUnit(files: List<Tree>, layout: Layout, displays: List<String>, name: String): String = lowerCollected(textsOf(files), collectedProject(files, layout), displays, name)
+pub fun lowerUnit(files: List<Tree>, layout: Layout, displays: List<String>, name: String): String = writeMir(lowerUnitProgram(files, layout, displays, name))
 
-fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String): String {
+// The MIR of a unit, without going through its text (`dovyc build`).
+pub fun lowerUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String): Program = lowerCollected(textsOf(files), collectedProject(files, layout), displays, name)
+
+fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String): Program {
     let ck = Checker(cx)
     ck.start()
     // Every body, in the order the compiler written in Rust checks them:
@@ -921,5 +924,5 @@ fun lowerCollected(texts: List<String>, cx: Collected, shown: List<String>, name
     if l.hir.entry >= 0 {
         l.program.entry = l.funcs[fkey(l.hir.entry, [])]
     }
-    return writeMir(l.program)
+    return l.program
 }
