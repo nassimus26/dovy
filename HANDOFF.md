@@ -94,11 +94,13 @@ that compares their dumps.
    guards and `|` alternatives, gamma/erf and `π`/`τ`, inherited fields read by
    name in a subclass's `init`, `seq { }` types inferred from its `yield`s and
    `?`s (no final `Ok(())`), operators called by name (`v.mul<f64>(2.0)`,
-   `Mul<f64>.mul(v, 2.0)`), `T? == T`, and `x ??= v` (also `map[k] ??= v`).
+   `Mul<f64>.mul(v, 2.0)`), `T? == T`, `x ??= v` (also `map[k] ??= v`), type aliases (generic too),
+   ranges as values (`Range<T>`, `step`, `for c in 'a'..'e'`), and annotations
+   with names of their own (kept as `@Name` in the package tables, so `@Range`
+   and `Range` coexist).
    Working branch: `claude/project-thread-4dhba9`. How gaps were found: compile
    each `kotlin dovy` block of `spec/02`-`11` with `dovy check` and look for
-   "not compiled yet". Left, in that order: type aliases (in progress), ranges
-   as values (`Range<T>`, spec 7.8), setters and `lazy` fields (4), static
+   "not compiled yet". Left, in that order: setters and `lazy` fields (4), static
    functions and fields in traits, delegation with `by` (5), nested types,
    `show()` naming the dynamic class (MIR/runtime), wrapping `mut fun`s (13).
    Each addition: both checkers (Rust `crates/dovy_hir/src/check.rs`, Dovy

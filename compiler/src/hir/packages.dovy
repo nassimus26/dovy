@@ -213,6 +213,11 @@ internal class Packages {
                 if r != null {
                     return r
                 }
+            } else if i.kind == IMPORT_NAME and name == "@${i.bind}" {
+                let r = exportedAt(i.pkg, "@${i.name}", depth + 1)
+                if r != null {
+                    return r
+                }
             } else if i.kind == IMPORT_STAR {
                 let r = exportedAt(i.pkg, name, depth + 1)
                 if r != null {
@@ -247,6 +252,13 @@ internal class Packages {
             }
             if i.bind == name {
                 let r = exported(i.pkg, i.name)
+                if r != null {
+                    markUsed(k - 1)
+                    return r
+                }
+            } else if name == "@${i.bind}" {
+                // `import web.{Get}` imports the annotation `@Get` too.
+                let r = exported(i.pkg, "@${i.name}")
                 if r != null {
                     markUsed(k - 1)
                     return r

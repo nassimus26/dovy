@@ -3487,6 +3487,8 @@ impl<'a> BodyCk<'a> {
             t @ Ty::Dyn(_) => self.dyn_member(t, "iterator").is_some(),
             _ => false,
         };
+        // An `iterator()` added by `extend`, as on `Range<Int>`.
+        let extended = lt != Ty::Error && !self.extensions_for(lt, "iterator").is_empty();
         let elem = match self.cx.hir.adt_of(lt) {
             Some((a, args)) if Some(a) == self.cx.hir.list => args[0],
             Some((a, args)) if Some(a) == self.cx.hir.array => {
@@ -3498,6 +3500,9 @@ impl<'a> BodyCk<'a> {
                 return self.for_iterator(node, name, list, parts);
             }
             None if iterable => return self.for_iterator(node, name, list, parts),
+            _ if extended => {
+                return self.for_iterator(node, name, list, parts);
+            }
             _ => {
                 let t = self.show(lt);
                 self.error_help(
@@ -4118,6 +4123,7 @@ impl<'a> BodyCk<'a> {
             BIN_EXPR => self.binary(node, expect),
             CALL_EXPR => self.call(node, expect),
             LIST_EXPR => self.list_lit(node, expect),
+            RANGE_EXPR => self.range_value(node, expect),
             MAP_EXPR => self.map_lit(node, expect),
             TUPLE_EXPR => self.tuple_lit(node, expect),
             INDEX_EXPR => match &self.update_subst {
@@ -4850,6 +4856,8 @@ impl<'a> BodyCk<'a> {
         qualified: bool,
     ) -> ExprId {
         let name = name.to_string();
+        // An annotation's name, used without `@`.
+        let found = if found.is_none() && !qualified { self.cx.lookup(self.file, &format!("@{name}")) } else { found };
         match found {
             Some(Item::Variant(adt, v)) => self.variant_value(adt, v, range, expect),
             Some(Item::Const(f)) => {
@@ -6144,6 +6152,8 @@ impl<'a> BodyCk<'a> {
         qualified: bool,
     ) -> ExprId {
         let name = name.to_string();
+        // An annotation's name, used without `@`.
+        let found = if found.is_none() && !qualified { self.cx.lookup(self.file, &format!("@{name}")) } else { found };
         match found {
             Some(Item::Variant(adt, v)) => self.variant_call(adt, v, args, range, expect),
             Some(Item::Func(f)) => self.finish_call(f, None, args, range, expect),
@@ -7352,6 +7362,60 @@ impl<'a> BodyCk<'a> {
             ty,
             range,
         )
+    }
+
+    /// `a..b`, `a..<b`, `a..`, `..<b`, `..b` and `..` as a value (7.8): the
+    /// prelude's `Range<T>`, a bound left out being null.
+    fn range_value(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        let range = node.text_range();
+        let Some(Item::Adt(adt)) = self.cx.prelude_item("Range") else { return self.error_expr(range) };
+        let ends: Vec<SyntaxNode> = node.children().collect();
+        let lower = ends.first().filter(|e| e.text_range().start() == range.start()).cloned();
+        let upper = ends.iter().find(|e| lower.as_ref() != Some(*e)).cloned();
+        let hint = expect.hint().and_then(|t| match self.cx.hir.adt_of(t) {
+            Some((a, args)) if a == adt && args.len() == 1 => Some(args[0]),
+            _ => None,
+        });
+        let as_hint = |t: Option<Ty>| t.map_or(Expect::Infer, Expect::Hint);
+        let lo = lower.map(|n| self.expr(&n, as_hint(hint)));
+        let next = hint.or(lo.map(|e| self.ty(e)));
+        let hi = upper.map(|n| self.expr(&n, as_hint(next)));
+        let ty = match (lo, hi) {
+            (Some(a), Some(b)) => self.same_type(a, b, "..", range),
+            (Some(a), None) => self.ty(a),
+            (None, Some(b)) => self.ty(b),
+            (None, None) => match hint {
+                Some(t) => t,
+                None => {
+                    self.error_help(
+                        range,
+                        "the type of the values of `..` is not known here",
+                        "write the type: `let all: Range<Int> = ..`, or use `..` as an index",
+                    );
+                    return self.error_expr(range);
+                }
+            },
+        };
+        if ty == Ty::Error {
+            return self.error_expr(range);
+        }
+        let bound = self.cx.hir.nullable(ty);
+        let mut bounds = Vec::new();
+        for e in [lo, hi] {
+            bounds.push(match e {
+                Some(e) => {
+                    self.coerce(e, bound);
+                    e
+                }
+                None => self.alloc(ExprKind::Lit(Lit::Null), bound, range),
+            });
+        }
+        let inclusive = token(node, DOT2).is_some() || hi.is_none();
+        let flag = self.alloc(ExprKind::Lit(Lit::Bool(inclusive)), Ty::Bool, range);
+        let ctor = self.cx.hir.adts[adt.0 as usize].ctor;
+        let t = self.cx.hir.app(adt, vec![ty]);
+        let args = vec![(0, bounds[0]), (1, bounds[1]), (2, flag)];
+        self.alloc(ExprKind::Call { func: ctor, receiver: None, args, defaults: Vec::new(), targs: vec![ty] }, t, range)
     }
 
     /// A read of a `lazy` parameter: `Lazy.get`, which computes the
