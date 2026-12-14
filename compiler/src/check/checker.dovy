@@ -1507,7 +1507,14 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             v.a = base
             v.b = i
             let vId = body.exprs.count - 1
-            let l = addLocal("<inherited>", t, false, false)
+            // The subclass's fields and `init` read an inherited field by
+            // its name, unless the superclass keeps it private or a header
+            // parameter has the name.
+            let field = program.adts[adt].fields[i]
+            let vis = ck.cx.memberVis(adt, field.name)
+            let private = vis != null and vis == Vis.Private
+            let named = not private and lookupLocal(field.name) < 0
+            let l = addLocal(if named then field.name else "<inherited>", t, named and field.mutable, false)
             stmts.add(Stmt(S_LET, l, vId, -1))
             out.add(l)
             i += 1
@@ -2825,6 +2832,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         if m.kind == MEMBER_FIELD {
             if inCtor {
+                // An inherited field is initialized already; when it is not a
+                // local here, it is private, which checkVis reported.
+                let owner = self.memberOwner(selfAdt, name)
+                if owner != selfAdt {
+                    return errorExpr(start, end)
+                }
                 error(start, "`$name` is used before it is initialized")
                 return errorExpr(start, end)
             }

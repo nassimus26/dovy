@@ -2138,7 +2138,15 @@ impl<'a> BodyCk<'a> {
             let ty = self.field_ty(adt, i);
             let base = self.alloc(ExprKind::Local(tmp), sty, at);
             let value = self.alloc(ExprKind::Field { base, index: i }, ty, at);
-            let l = self.add_local("<inherited>".into(), ty, false, false);
+            // The subclass's fields and `init` read an inherited field by
+            // its name, unless the superclass keeps it private or a header
+            // parameter has the name.
+            let field = &self.cx.hir.adts[adt.0 as usize].fields[i];
+            let (name, mutable) = (field.name.clone(), field.mutable);
+            let private = matches!(self.cx.member_vis[adt.0 as usize].get(&name), Some(Vis::Private));
+            let named = !private && self.lookup_local(&name).is_none();
+            let shown = if named { name } else { "<inherited>".into() };
+            let l = self.add_local(shown, ty, named && mutable, false);
             stmts.push(Stmt::Let { local: l, init: Some(value) });
             out.push(l);
         }
@@ -4642,6 +4650,12 @@ impl<'a> BodyCk<'a> {
         match m {
             Member::Field(index) => {
                 if self.in_ctor {
+                    // An inherited field is initialized already; when it is not
+                    // a local here, it is private, which check_vis reported.
+                    let adt = self.self_adt.unwrap();
+                    if self.cx.member_owner[adt.0 as usize].get(name).is_some_and(|&o| o != adt) {
+                        return self.error_expr(range);
+                    }
                     self.error_help(
                         range,
                         format!("`{name}` is used before it is initialized"),

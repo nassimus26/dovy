@@ -53,7 +53,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.3 Traits with state | none |
 | 5.4 Implementing and overriding | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 Delegation | none |
-| 5.6 Class inheritance | run/inheritance.dovy |
+| 5.6 Class inheritance | run/inheritance.dovy, run/inherited_fields.dovy, errors/inherited_fields.dovy |
 | 5.7 Inheritance and composition | errors/inheritance.dovy |
 | 5.8 Closed hierarchies | run/trait_types.dovy |
 | 5.9 Using a trait as a type: `any` | none |
