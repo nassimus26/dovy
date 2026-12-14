@@ -525,3 +525,49 @@ fn the_dovy_compiler_lowers_the_projects_of_the_repository() {
     assert!(total > 0 && same == total, "only {same} of {total} functions are lowered identically");
     println!("{same} of {total} functions lowered identically");
 }
+
+/// Projects as `dovy test` lowers them, without the runner it generates:
+/// with their test code and dev-dependencies, each `test` block a
+/// function named by what the test is called.
+#[test]
+fn the_dovy_compiler_lowers_the_tests_of_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dovyc(dir.path());
+    let mut same = 0;
+    let mut total = 0;
+    let mut differences = Vec::new();
+    for (i, project) in ["tutorials/code/09-projects-packages-and-tests/shop", "db/sql"].iter().enumerate() {
+        let want = dovy().arg("mir-text").arg("--tests").arg(project).output().expect("runs dovy");
+        if !want.status.success() {
+            continue;
+        }
+        let unit = dir.path().join(format!("tests{i}"));
+        let out = dovy().arg("unit").arg(project).arg(&unit).output().expect("runs dovy");
+        assert!(out.status.success(), "dovy unit failed on {project}:\n{}", String::from_utf8_lossy(&out.stderr));
+        let got = Command::new(&exe)
+            .current_dir(root())
+            .arg("unit-test-mir-lower")
+            .arg("crates/dovy_hir/src")
+            .arg(&unit)
+            .arg(project_name(project))
+            .output()
+            .expect("runs dovyc");
+        assert!(
+            got.status.success(),
+            "dovyc unit-test-mir-lower failed on {project}:\n{}",
+            String::from_utf8_lossy(&got.stderr)
+        );
+        assert!(String::from_utf8_lossy(&want.stdout).contains(&hex("test \"")), "{project} has no test");
+        let (s, t) = compared(project, &want.stdout, &got.stdout, &mut differences);
+        same += s;
+        total += t;
+    }
+    assert!(differences.is_empty(), "{} functions differ:\n{}", differences.len(), differences.join("\n"));
+    assert!(total > 0 && same == total, "only {same} of {total} functions are lowered identically");
+    println!("{same} of {total} functions lowered identically");
+}
+
+/// `text` as the MIR's text writes it, in hexadecimal.
+fn hex(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
