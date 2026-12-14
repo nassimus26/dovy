@@ -15,6 +15,9 @@ import hir.{FuncKind, Collected, SOURCE_CONST, SOURCE_DEFAULT}
 pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
     let cx = ck.cx
     var found = mustUse(ck)
+    for e in mustConsume(ck) {
+        found.add(e)
+    }
     if needsMain and cx.program.entry < 0 and known == 0 and found.count == 0 {
         found.add(BodyError(0, 0, "this program has no `fun main`"))
     }

@@ -211,7 +211,8 @@ that compares their dumps.
    Levenshtein 1.75 G cycles to 1.38 G on the Mac, C 0.99 G);
    `collections.Pool` with generational `Handle` (`run/collections_pool`);
    `@NoSuspend` in both checkers and `dovy check --effects NAME`
-   (`errors/no_suspend`); `editDistance` of ASCII strings above 64 bytes
+   (`errors/no_suspend`); `@MustConsume`/`@Consumes` in both checkers
+   (10.14, `errors/must_consume`); `editDistance` of ASCII strings above 64 bytes
    bit-parallel a word per 64 bytes (`run/edit_distance_blocks`, 23x fewer
    cycles at 1000 bytes). A Mk column in `compare.py` with `main.mk` for
    Levenshtein, n-body and spectral norm (outputs checked, not timed);
@@ -233,7 +234,11 @@ that compares their dumps.
    that does not read its input): a runtime bug for the platform lane.
    Left, in order: Mk programs for more benchmarks (build and output only); `@NoAlloc`
    and `@NoFail` (need allocation and failure inference); error return
-   traces; `@MustConsume`; wavefront SIMD kernels; SwissTable maps; `@Soa`;
+   traces (designed, see spec/decisions.md 2026-12-14: always on, a fiber-local
+   trace started by `Err` construction and appended by each propagating `?`;
+   needs a runtime function in dovy_runtime, both backends, the
+   interpreter and the Dovy compiler's MIR, and the generated `main`
+   wrapper in collect.rs and collect.dovy to print it); wavefront SIMD kernels; SwissTable maps; `@Soa`;
    fix classes (diagnostics have no structured fixes or JSON output yet, so
    this is larger than the survey's S); build fingerprint (must cover
    embedded files and C sources, not only `.dovy` files).
