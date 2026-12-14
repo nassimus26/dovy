@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc fmt` (chapter 18.3): one style, no options, as `dovy fmt`
+// (crates/dovy_cli/src/fmt.rs). `dovyc fmt [--check] [PATH...]` formats
+// the files and directories named, or the `src/` and `tests/` of the
+// project around the current directory; `--check` changes nothing, lists
+// the files that are not formatted and fails if there are any.
+
+import driver.{findRoot, notFound}
+import fs
+import syntax.format
+
+fun under(dir: String, name: String): String = if dir.endsWith("/") then dir + name else "$dir/$name"
+
+// Whether the path `a` comes before `b`, part by part.
+fun pathBefore(a: String, b: String): Bool {
+    let x = a.split("/")
+    let y = b.split("/")
+    var i = 0
+    while i < x.count and i < y.count {
+        if x[i] != y[i] {
+            return partBefore(x[i], y[i])
+        }
+        i += 1
+    }
+    return x.count < y.count
+}
+
+fun partBefore(a: String, b: String): Bool {
+    var i = 0
+    while i < a.byteCount and i < b.byteCount {
+        if a.__byte(i) != b.__byte(i) {
+            return a.__byte(i) < b.__byte(i)
+        }
+        i += 1
+    }
+    return a.byteCount < b.byteCount
+}
+
+// The Dovy files under `dir`, hidden directories left out.
+fun dovyFilesIn(dir: String, out: inout List<String>): Result<Unit, String> {
+    let names = match fs.list(dir) {
+        Ok(n) -> n
+        Err(e) -> return Err("cannot read $dir: ${why(dir, e.message)}")
+    }
+    for name in names {
+        let p = under(dir, name)
+        if fs.isDirectory(p) and not name.startsWith(".") {
+            dovyFilesIn(p, &out)?
+        } else if name.endsWith(".dovy") and name.byteCount > 5 {
+            out.add(p)
+        }
+    }
+    return Ok(())
+}
+
+// Why a file could not be read, as the compiler written in Rust says it.
+fun why(path: String, message: String): String = if fs.exists(path) then message else notFound(path)
+
+fun plural(n: Int): String = if n == 1 then "" else "s"
+
+fun formatFiles(paths: List<String>, check: Bool): Result<Int, String> {
+    var roots = paths
+    if paths.count == 0 {
+        let root = findRoot(".")?
+        roots = [under(root, "src"), under(root, "tests")]
+    }
+    var files: List<String> = []
+    for r in roots {
+        if fs.isDirectory(r) {
+            dovyFilesIn(r, &files)?
+        } else if fs.exists(r) or paths.count > 0 {
+            files.add(r)
+        }
+    }
+    files = files.sortedWith({ a, b -> if pathBefore(a, b) then -1 else if pathBefore(b, a) then 1 else 0 })
+    var unformatted: List<String> = []
+    var errors = 0
+    for f in files {
+        let text = match fs.readText(f) {
+            Ok(t) -> t
+            Err(e) -> return Err("cannot read $f: ${why(f, e.message)}")
+        }
+        match format(text) {
+            Ok(out) -> {
+                if out != text {
+                    unformatted.add(f)
+                    if not check {
+                        match fs.writeText(f, out) {
+                            Err(e) -> return Err("cannot write $f: ${e.message}")
+                            else -> {}
+                        }
+                    }
+                }
+            }
+            Err(e) -> {
+                printError("error: $f: $e")
+                errors += 1
+            }
+        }
+    }
+    let n = unformatted.count
+    if check {
+        for f in unformatted {
+            print(f)
+        }
+        if n > 0 {
+            printError("$n file${plural(n)} not formatted; run `dovy fmt`")
+        }
+    } else if n > 0 {
+        printError("Formatted $n file${plural(n)}")
+    }
+    return Ok(if errors > 0 or (check and n > 0) then 1 else 0)
+}
+
+internal fun fmtCommand(args: List<String>): Int {
+    var paths: List<String> = []
+    var check = false
+    var i = 1
+    while i < args.count {
+        if args[i] == "--check" {
+            check = true
+        } else {
+            paths.add(args[i])
+        }
+        i += 1
+    }
+    match formatFiles(paths, check) {
+        Ok(status) -> return status
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
