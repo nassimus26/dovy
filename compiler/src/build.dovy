@@ -21,7 +21,7 @@
 // around the executable is the default.
 //
 // Not yet: type checking and its diagnostics before lowering (a program
-// is assumed to check), the C libraries and Python of a project, release
+// is assumed to check), C libraries built from source and Python, release
 // builds split across cores, profiles, `--explain`, and Windows outside a
 // Visual Studio developer prompt.
 
@@ -170,7 +170,11 @@ fun buildProgram(request: BuildRequest): Result<Unit, String> {
     let unit = loadUnit(request.path, request.std, false)?
     var texts: List<String> = []
     var crypto = false
+    // The libraries of `[c-dependencies]` and the shims of `import c`.
     var libs: List<String> = []
+    for l in unit.cLibs.link {
+        libs.add(l)
+    }
     for f in unit.files {
         texts.add(f.text)
         // `tensor` calls the C math library, separate from libc on Linux.
