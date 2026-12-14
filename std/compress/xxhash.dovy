@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // XXH64, the 64-bit xxHash that Zstandard frames end with. Arithmetic on
-// `u64` fails past 2^64, so the wrapping sums and products the hash is
-// made of are done here on halves of 32 bits.
+// `u64` fails past 2^64, so the hash's sums and products are written with
+// `wrappingAdd` and `wrappingMul`.
 
 // The XXH64 hash of `data` with `seed`.
 pub fun xxh64(data: Bytes, seed: u64 = 0): u64 {
@@ -58,8 +58,6 @@ const P2: u64 = 0xC2B2AE3D27D4EB4F
 const P3: u64 = 0x165667B19E3779F9
 const P4: u64 = 0x85EBCA77C2B2AE63
 const P5: u64 = 0x27D4EB2F165667C5
-const LOW: u64 = 0xFFFFFFFF
-const ALL: u64 = 0xFFFFFFFFFFFFFFFF
 
 fun lane(data: Bytes, at: Int): u64 = u64(data.readU32(at)) | (u64(data.readU32(at + 4)) << 32)
 
@@ -69,20 +67,9 @@ fun merge(acc: u64, v: u64): u64 = add(mul(acc ^ round(0, v), P1), P4)
 
 fun rotl(x: u64, r: u64): u64 = (x << r) | (x >> (64 - r))
 
-// `a + b` modulo 2^64.
-fun add(a: u64, b: u64): u64 {
-    let low = (a & LOW) + (b & LOW)
-    let high = (a >> 32) + (b >> 32) + (low >> 32)
-    return (high << 32) | (low & LOW)
-}
+// `a + b`, `-a` and `a * b` modulo 2^64 (2.4).
+fun add(a: u64, b: u64): u64 = a.wrappingAdd(b)
 
-// `-a` modulo 2^64.
-fun neg(a: u64): u64 = add(a ^ ALL, 1)
+fun neg(a: u64): u64 = u64(0).wrappingSub(a)
 
-// `a * b` modulo 2^64.
-fun mul(a: u64, b: u64): u64 {
-    let al = a & LOW
-    let bl = b & LOW
-    let cross = (((a >> 32) * bl) & LOW) + ((al * (b >> 32)) & LOW)
-    return add(al * bl, cross << 32)
-}
+fun mul(a: u64, b: u64): u64 = a.wrappingMul(b)
