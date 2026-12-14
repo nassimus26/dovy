@@ -253,7 +253,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     // of a run goes on a slow machine.
     if let Some(n) = std::env::var("DOVY_TEST_SLOWEST").ok().and_then(|v| v.parse::<usize>().ok()) {
         let mut by_time: Vec<_> = results.iter().collect();
-        by_time.sort_by(|a, b| b.ms.cmp(&a.ms));
+        by_time.sort_by_key(|r| std::cmp::Reverse(r.ms));
         for r in by_time.into_iter().take(n) {
             let t = &tests[r.k];
             eprintln!("slow: {} ms  \"{}\" ({})", r.ms, t.name, unit.files[t.file].display);
