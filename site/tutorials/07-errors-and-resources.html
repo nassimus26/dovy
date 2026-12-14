@@ -157,6 +157,12 @@ Err(NotANumber(text=oops))
 <li>A <code>match</code> on a <code>Result</code> handles both cases explicitly.</li>
 </ul>
 <p>There are no exceptions: a function that can fail says so in its type, and the compiler makes sure every error is handled or passed on.</p>
+<p>When <code>main</code> itself returns <code>Result&lt;Unit&gt;</code> and ends with an <code>Err</code>, the program prints the error and the way it came, from where the <code>Err</code> was made through each <code>?</code> that passed it on, then exits with status 1:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: 'oops' is not a number
+  at parsePercent  main.dovy:20
+  at average       main.dovy:30
+  at main          main.dovy:45</code></pre></div>
+<p>This error return trace is the same in dev and release builds, and a failing <code>test</code> prints it too.</p>
 <h2 id="failures-and-resources">Failures and resources</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Connection(pub let name: String) : Closeable {
     pub fun send(text: String) {

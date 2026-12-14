@@ -2503,7 +2503,7 @@ fn entry_of(cx: &mut Cx, file: usize, decl: &SyntaxNode, id: FuncId) -> FuncId {
         format!("__setExitStatus(main({args}))")
     } else if cx.hir.result_of(ret).is_some_and(|(ok, _)| ok == Ty::Unit) {
         format!(
-            "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{e.message}}\")\n            __setExitStatus(1)\n        }}\n    }}"
+            "match main({args}) {{\n        Ok(_) -> {{}}\n        Err(e) -> {{\n            __printError(\"error: ${{e.message}}${{__errorTrace()}}\")\n            __setExitStatus(1)\n        }}\n    }}"
         )
     } else {
         let shown = cx.hir.show(ret);

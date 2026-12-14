@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Error return traces (chapter 9.3): making an `Err` starts the fiber's
+// trace, each `?` that passes it on adds its site, and `main`'s error
+// exit prints it under the message, innermost first, in every build.
+
+class ParseError(pub message: String) : Error
+
+fun digit(c: String): Result<Int> {
+    if c == "x" {
+        return Err(ParseError("not a digit: $c"))
+    }
+    return Ok(1)
+}
+
+fun total(cs: List<String>): Result<Int> {
+    var n = 0
+    for c in cs {
+        n += digit(c)?
+    }
+    return Ok(n)
+}
+
+// Deeper than the sites a trace keeps: the rest are counted.
+fun deep(n: Int): Result<Int> {
+    if n == 0 {
+        return total(["1", "x"])
+    }
+    return Ok(deep(n - 1)? + 1)
+}
+
+fun parse(text: String): Result<Int> {
+    let n = total(text.split(","))?
+    return Ok(n)
+}
+
+fun main(): Result<Unit> {
+    // An error handled where it is made is forgotten by the next one.
+    let handled = match digit("x") {
+        Ok(_) -> "ok"
+        Err(e) -> e.message
+    }
+    print("handled: $handled")
+    print(parse("1,1,1")?)
+    let shallow = match deep(3) {
+        Ok(_) -> "ok"
+        Err(e) -> e.message
+    }
+    print("deep(3): $shallow")
+    print(deep(20)?)
+    return Ok(Unit)
+}

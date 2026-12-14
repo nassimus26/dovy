@@ -1452,7 +1452,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         } else if ret == INT {
             body = "__setExitStatus(main($args))"
         } else if program.types.adtOf(ret) == program.result and program.types.argsOf(ret).count == 2 and program.types.argsOf(ret)[0].kind == TypeKind.Unit {
-            body = "match main($args) {\n        Ok(_) -> {}\n        Err(e) -> {\n            __printError(\"error: \${e.message}\")\n            __setExitStatus(1)\n        }\n    }"
+            body = "match main($args) {\n        Ok(_) -> {}\n        Err(e) -> {\n            __printError(\"error: \${e.message}\${__errorTrace()}\")\n            __setExitStatus(1)\n        }\n    }"
         } else {
             reportMain(id, "`main` returns `Unit`, `Int` or `Result<Unit>`, and this one returns `${program.types.show(ret, program.names())}`")
             return id

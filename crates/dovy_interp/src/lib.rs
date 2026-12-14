@@ -165,6 +165,8 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
 const FAILURE_STATUS: i32 = 70;
 const PRELUDE: &str = "<prelude>";
 const MAX_FRAMES: usize = 64;
+/// How many sites an error return trace keeps, as in the runtime.
+const ERR_SITES: usize = 16;
 const THRESHOLD: usize = 10_000;
 
 // The count word of a block, as the runtime lays it out.
@@ -1672,6 +1674,55 @@ impl<'p> Machine<'p> {
                 None
             }
             R::ArgCount => Some(self.args.len() as u64),
+            R::ErrStart | R::ErrPass => {
+                let site = arg(0)?;
+                let f = &mut self.sched.fibers[self.sched.cur];
+                if r == R::ErrStart {
+                    f.err_sites.clear();
+                    f.err_count = 0;
+                }
+                if f.err_sites.len() < ERR_SITES {
+                    f.err_sites.push(site);
+                }
+                f.err_count += 1;
+                None
+            }
+            R::ErrTrace => {
+                let out = arg(0)?;
+                let f = &self.sched.fibers[self.sched.cur];
+                let (sites, count) = (f.err_sites.clone(), f.err_count);
+                let mut shown = Vec::new();
+                for site in sites {
+                    let mut text = Vec::new();
+                    let mut at = site;
+                    loop {
+                        let b = self.load(at, MTy::I8)? as u8;
+                        if b == 0 {
+                            break;
+                        }
+                        text.push(b);
+                        at += 1;
+                    }
+                    let tab = text.iter().position(|&b| b == b'\t').unwrap_or(0);
+                    let (name, place) = (text[..tab].to_vec(), text[(tab + 1).min(text.len())..].to_vec());
+                    if !place.starts_with(b"<prelude>") {
+                        shown.push((name, place));
+                    }
+                }
+                let width = shown.iter().map(|(n, _)| n.len()).max().unwrap_or(0);
+                let mut t = Vec::new();
+                for (name, place) in &shown {
+                    t.extend_from_slice(b"\n  at ");
+                    t.extend_from_slice(name);
+                    t.resize(t.len() + width + 2 - name.len(), b' ');
+                    t.extend_from_slice(place);
+                }
+                if count > ERR_SITES {
+                    t.extend_from_slice(format!("\n  ... {} more", count - ERR_SITES).as_bytes());
+                }
+                self.new_str(out, &t)?;
+                None
+            }
             R::ArgAt => {
                 let (out, i) = (arg(0)?, arg(1)? as usize);
                 let text = self.args.get(i).map(|s| s.as_bytes().to_vec()).unwrap_or_default();

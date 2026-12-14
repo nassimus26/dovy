@@ -2518,6 +2518,10 @@ fun __setExitStatus(code: Int): Unit = intrinsic()
 
 fun __printError(text: String): Unit = intrinsic()
 
+// The current fiber's error return trace (chapter 9.3): a line
+// `\n  at name  file:line` for each site, innermost first, or "".
+fun __errorTrace(): String = intrinsic()
+
 /// Print `text` and a line break on standard error, where warnings and
 /// diagnostics go, as `print` does on standard output.
 pub fun printError(text: String) {

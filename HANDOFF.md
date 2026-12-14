@@ -176,7 +176,12 @@ that compares their dumps.
    `collections.Pool` with generational `Handle` (`run/collections_pool`);
    `@NoSuspend` in both checkers and `dovy check --effects NAME`
    (`errors/no_suspend`); `@MustConsume`/`@Consumes` in both checkers
-   (10.14, `errors/must_consume`); `editDistance` of ASCII strings above 64 bytes
+   (10.14, `errors/must_consume`); error return traces (9.4, both compilers,
+   runtime `dovy_rt_err_start`/`_pass`/`_trace`, interpreter,
+   `run/error_traces`, `main_args.stderr` and `script.stderr` now show them;
+   `dovy test` prints them under a failing test's error);
+   `errors/reflection_construct` fixed (de721e9d left `construct` out of
+   the reflection calls); `editDistance` of ASCII strings above 64 bytes
    bit-parallel a word per 64 bytes (`run/edit_distance_blocks`, 23x fewer
    cycles at 1000 bytes). A Mk column in `compare.py` with `main.mk` for
    Levenshtein, n-body and spectral norm (outputs checked, not timed);
@@ -196,16 +201,14 @@ that compares their dumps.
    binary, it needs LLVM 18 and has no release tag. On macOS `run/os_run`
    fails before and after this lane's changes (SIGPIPE writing to a child
    that does not read its input): a runtime bug for the platform lane.
-   Left, in order: Mk programs for more benchmarks (build and output only); `@NoAlloc`
-   and `@NoFail` (need allocation and failure inference); error return
-   traces (designed, see spec/decisions.md 2026-12-14: always on, a fiber-local
-   trace started by `Err` construction and appended by each propagating `?`;
-   needs a runtime function in dovy_runtime, both backends, the
-   interpreter and the Dovy compiler's MIR, and the generated `main`
-   wrapper in collect.rs and collect.dovy to print it); wavefront SIMD kernels; SwissTable maps; `@Soa`;
-   fix classes (diagnostics have no structured fixes or JSON output yet, so
-   this is larger than the survey's S); build fingerprint (must cover
-   embedded files and C sources, not only `.dovy` files).
+   Left, in order: SwissTable maps (measured on the hashmap benchmark
+   alone); `@Soa`; wavefront SIMD kernels and the recognised two-row
+   edit-distance loop; build fingerprint (must cover embedded files and C
+   sources, not only `.dovy` files); `@NoAlloc` and `@NoFail` (need
+   allocation and failure inference, extending the effects pass of
+   `@NoSuspend`); fix classes (diagnostics have no structured fixes or JSON
+   output yet, so this is larger than the survey's S). Mk benchmark
+   programs exist on main; the cloud thread runs the comparisons.
 
 7. **Phase 2, services** (cloud thread, 14 Dec). Done: Kafka admin checked
    against a real broker (Apache Kafka 4.4 in KRaft mode with librdkafka 2.3
