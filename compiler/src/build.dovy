@@ -211,6 +211,21 @@ fun buildProgram(request: BuildRequest): Result<Unit, String> {
     // `DOVY_MIR_TEXT=1` goes through the MIR's text, as the tests compare it.
     var program = lowerUnitProgram(saved.files, saved.layout, saved.displays, unit.name)
     times.mark("lower")
+    // What lowering could not do (a program with errors, or a part of the
+    // language not lowered yet) stops the build, as the compiler written
+    // in Rust reports it, instead of failing when it runs.
+    var gaps: List<String> = []
+    for f in program.functions {
+        let name = textOf(f.name)
+        if name.startsWith("!unported ") {
+            gaps.add(name.drop(10))
+        }
+    }
+    if not gaps.isEmpty {
+        let shown = if gaps.count > 20 then gaps.take(20) else gaps
+        let more = if gaps.count > 20 then "\n... and ${gaps.count - 20} more" else ""
+        return Err("the program cannot be compiled:\n${shown.join("\n")}$more")
+    }
     if os.env("DOVY_MIR_TEXT") != null {
         program = readMir(writeMir(program))
         times.mark("MIR text")

@@ -14,6 +14,7 @@
 // the build compiles the others with clang. The two kinds of objects call
 // each other by name, as the parts of a split build do.
 
+import os
 import mir.{TableEntry, GLOBAL_BYTES, Abi, BinOp, CType, Export, Foreign, Lane, Callee, Const, Function, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, numTy, runtimeRaises, runtimeSignature, textOf}
 
 // The registers integer arguments go in, in order (System V).
@@ -255,6 +256,7 @@ internal class NativeOutput {
 // The object of the functions `chosen` marks, and the trace information
 // of each, for an x86-64 Linux target.
 internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = false): Result<(Bytes, DebugInfo), String> {
+    let t0 = __monotonicNanos()
     var out = NativeOutput()
     var i = 0
     while i < program.functions.count {
@@ -262,7 +264,14 @@ internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = 
             let f = program.functions[i]
             let start = out.asm.size
             var g = NativeFn(program, f, i, out)
-            g.compile()?
+            // A failure here is the code generator's own: name the function.
+            var made: Result<Unit, String> = Ok(())
+            let failed = catchFailure { made = g.compile() }
+            match failed {
+                Ok(_)  -> {}
+                Err(e) -> return Err("the native code generator failed on `${textOf(f.name)}`: ${e.message}")
+            }
+            made?
             let symbol = textOf(f.symbol)
             out.functions.add(DefinedFunction(symbol, start, out.asm.size - start, true, exportOf(program, i) == null))
             var code = Code(symbol, out.asm.size - start)
@@ -287,6 +296,7 @@ internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = 
         }
         i += 1
     }
+    lapNative("native code", t0)
     var more: List<(Int, Int)> = []
     var extra: List<ExtraSection> = []
     if primary {
@@ -295,8 +305,12 @@ internal fun nativeObject(program: Program, chosen: List<Bool>, primary: Bool = 
     }
     var info = DebugInfo()
     info.codes = out.codes
+    var t = __monotonicNanos()
     extra.addAll(nativeDebugSections(program, out.debug, out.asm.size, more))
+    lapNative("debug information", t)
+    t = __monotonicNanos()
     let bytes = writeElf(out.asm.code, out.rodata, out.asm.relocs, out.functions, extra)
+    lapNative("ELF", t)
     return Ok((bytes, info))
 }
 
@@ -420,6 +434,13 @@ fun programData(program: Program): List<ExtraSection> {
     }
     out.add(tables)
     return out
+}
+
+// With `DOVY_TIMINGS`, how long a step of the native object took.
+internal fun lapNative(step: String, start: Int) {
+    if os.env("DOVY_TIMINGS") != null {
+        printError("  ${step}: ${(__monotonicNanos() - start) / 1000000} ms")
+    }
 }
 
 // How function `index` is exported to C, if it is.
