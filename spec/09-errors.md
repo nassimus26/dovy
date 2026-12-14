@@ -111,6 +111,22 @@ fun loadUser(id: Int): Result<User> {
 
 Nothing that was built is leaked, and nothing that was not built is released. The same order applies to `return`, `break`, a failure and cancellation.
 
+### Error return traces
+
+An error says what went wrong; its **error return trace** says which way it came. Making an `Err` starts the current fiber's trace with the site where it was made, and each `?` that passes an `Err` on adds its own site. When `main` ends with an `Err`, and when a `test` body does, the trace is printed under the message, innermost site first, each with its function:
+
+```text
+error: not a digit: x
+  at digit  parse.dovy:12
+  at total  parse.dovy:20
+  at main   parse.dovy:45
+```
+
+- The trace is recorded in every build mode, so dev and release builds print the same output. It costs nothing while no error happens: only the code that makes an `Err` and the branch of `?` that passes one on touch it.
+- It belongs to the fiber, beside its failure state, so concurrent fibers never mix their traces. An error handled without being passed on is forgotten: the next `Err` made starts a new trace.
+- An `Err` returned as a value (`return r`, `return other()`) adds no site: only `?` does. An `Err` made again from another (`mapErr`, a `match` that wraps it) starts a new trace where it is made.
+- Sites in the prelude are left out, as in failure traces ([20.4](20-debugging.md#204-stack-traces)). A trace keeps its first 16 sites and counts the rest: `... 7 more`.
+
 ## 9.5 Error types
 
 ```kotlin dovy
@@ -160,7 +176,7 @@ A failure is not a return value. It:
 2. marks the fiber's task as failed, with the message and stack trace;
 3. cancels the other tasks started by the same call, and fails the owning fiber at its next cancellation point, with any later sibling failure attached ([11.3](11-concurrency.md#113-structured-concurrency)).
 
-In `main`, an unhandled failure prints `failure: ` with the message, then the stack trace ([20.4](20-debugging.md#204-stack-traces)), and exits with status 70. An `Err` returned from `main` is not a failure: it prints `error: ` with the error's message and exits with status 1 ([3.9](03-bindings-and-functions.md#39-program-entry)). Failures that are always bugs include an index out of range, an integer overflow, a failed `as`, and division by zero.
+In `main`, an unhandled failure prints `failure: ` with the message, then the stack trace ([20.4](20-debugging.md#204-stack-traces)), and exits with status 70. An `Err` returned from `main` is not a failure: it prints `error: ` with the error's message and its error return trace ([9.4](#error-return-traces)) and exits with status 1 ([3.9](03-bindings-and-functions.md#39-program-entry)). Failures that are always bugs include an index out of range, an integer overflow, a failed `as`, and division by zero.
 
 A boundary that must survive a bug in the code it runs, such as a server handling one request, isolates it:
 

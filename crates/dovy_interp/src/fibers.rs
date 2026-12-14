@@ -79,6 +79,10 @@ pub(crate) struct Fiber {
     regions: u64,
     pub task_failure: u64,
     task_failure_region: u64,
+    /// Its error return trace (chapter 9.3), as in the runtime: the
+    /// addresses of the sites kept, and how many there were.
+    pub err_sites: Vec<u64>,
+    pub err_count: usize,
 }
 
 #[derive(Default)]

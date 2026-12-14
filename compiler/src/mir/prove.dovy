@@ -1935,7 +1935,7 @@ class Prover(program: Program, func: Function, pass: String) {
             }
         } else if rt == RuntimeFn.FailureText {
             stringOut(st, vals[2], born)
-        } else if rt == RuntimeFn.FromC or rt == RuntimeFn.ArgAt or rt == RuntimeFn.Fs {
+        } else if rt == RuntimeFn.FromC or rt == RuntimeFn.ArgAt or rt == RuntimeFn.Fs or rt == RuntimeFn.ErrTrace {
             stringOut(st, vals[0], born)
         } else if rt == RuntimeFn.ReadLine {
             let d = dest ?? fail("`ReadLine` gives whether there was a line")

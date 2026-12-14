@@ -13,8 +13,8 @@ import check.{B_EQ, B_GE, B_LE, B_LT}
 import check.{BI_REQUIRE, BI_ASSERT, BI_CONVERT, BI_BYTE_COUNT, BI_CHAR_COUNT, BI_IDENTITY, BI_ADDRESS, BI_TAG, BI_WAIT_UNTIL, BI_TO_C, BI_FROM_C}
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 import types.{Type, TypeKind, STR, CHAR, intBits, intSigned}
-import mir.{BinOp, Callee, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
-import mir.{localPlace, runtimeSymbol, hexOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS, OBJECT_HEADER}
+import mir.{BinOp, Callee, Const, DbgTy, Layout, LayoutField, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator, TrapKind}
+import mir.{localPlace, runtimeSymbol, hexOf, textOf, numTy, STRING_LAYOUT, VTABLE_HEADER_WORDS, OBJECT_HEADER}
 
 extend Lower {
     // Room for the digits of a number shown in a function's own memory.
@@ -249,6 +249,9 @@ extend FnLower {
         let failB = newBlock()
         let cont = newBlock()
         termTo(Terminator.Branch(ok, cont, failB), failB)
+        if l.tys.inner(vt) == null {
+            errTrace(RuntimeFn.ErrPass, x)
+        }
         waitTasks(0)
         if func.retLocal != null {
             var out = Val.None
@@ -302,9 +305,21 @@ extend FnLower {
 
     // -------------------------------------------------------------- enums
 
-    internal fun variant(x: Expr, t: Type): Val {
+    internal fun variant(e: Int, x: Expr, t: Type): Val {
         let vals = evalArgs(x.items, 0, false)
-        return makeVariant(x.a, t, x.b, x.places, vals)
+        let v = makeVariant(x.a, t, x.b, x.places, vals)
+        if x.b == 1 and l.hir.result >= 0 and x.a == l.hir.result {
+            errTrace(RuntimeFn.ErrStart, e)
+        }
+        return v
+    }
+
+    // Error return traces (chapter 9.3): an `Err` made, or passed on by
+    // `?`, at `e`, as the name of the function, a tab and `file:line`.
+    internal fun errTrace(f: RuntimeFn, e: Int) {
+        let at = locOf(e)
+        let site = l.addData(hexOf("${textOf(func.name)}\t${l.displays[at.file]}:${at.line}") + "00")
+        push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(f)), [Operand.Const(Const.Data(site))]))
     }
 
     internal fun makeVariant(adt: Int, t: Type, variant: Int, fields: List<Int>, vals: List<Val>): Val {
