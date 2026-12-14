@@ -2501,9 +2501,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             if i > 0 {
                 let interp = interps[k]
                 k += 1
-                if tree.child(interp, Kind.FORMAT) >= 0 {
-                    notPorted("a format specification")
-                }
+                let fmt = tree.child(interp, Kind.FORMAT)
                 var en = -1
                 for n in tree.nodes(interp) {
                     if tree.kinds[n] != Kind.FORMAT {
@@ -2512,8 +2510,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     }
                 }
                 if en >= 0 {
-                    let e = expr(en, INFER)
+                    var e = expr(en, INFER)
                     checkShowable(e)
+                    let spec = if fmt >= 0 then tree.token(fmt, Kind.FORMAT_SPEC) else -1
+                    if spec >= 0 {
+                        e = self.formatted(e, tree.textOf(spec), tree.starts[interp], tree.ends[interp])
+                    }
                     items.add(e)
                     texts.add("")
                 }

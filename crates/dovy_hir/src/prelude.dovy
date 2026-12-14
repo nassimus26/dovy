@@ -1211,6 +1211,199 @@ pub fun List<T>.min<T: Ord>(): T? = minBy { it }
 /// The largest element, the first of them; null when the list is empty.
 pub fun List<T>.max<T: Ord>(): T? = maxBy { it }
 
+/// `"${x:.N}"` (7.14), as the checker calls it: `x` with `digits`
+/// decimals, rounded from its exact binary value, ties to even, so
+/// `"${2.675:.2}"` is `2.67`. NaN and the infinities are shown as `show()`
+/// shows them.
+pub fun __fmtFixed(x: f64, digits: Int): String {
+    if x != x or x - x != x - x {
+        return "$x"
+    }
+    let bits = __f64Bits(x)
+    let field = (bits >> 52) & 0x7ff
+    var mantissa = bits & 0xfffffffffffff
+    var e2 = -1074
+    if field != 0 {
+        mantissa = mantissa | (1 << 52)
+        e2 = field - 1075
+    }
+    // `x * 10^digits` is `mantissa * 10^digits * 2^e2`, in limbs of 10^9.
+    var big: List<Int> = [mantissa % 1000000000, mantissa / 1000000000]
+    var i = 0
+    while i < digits {
+        big = __bigTimes(big, 10)
+        i += 1
+    }
+    var k = e2
+    while k > 0 {
+        let s = if k > 29 then 29 else k
+        big = __bigTimes(big, 1 << s)
+        k -= s
+    }
+    var sticky = false
+    k = -e2
+    while k > 0 {
+        let s = if k > 29 then 29 else k
+        let (q, r) = __bigDivided(big, 1 << s)
+        big = q
+        k -= s
+        if k > 0 {
+            sticky = sticky or r != 0
+        } else {
+            let half = 1 << (s - 1)
+            if r > half or (r == half and (sticky or big[0] % 2 == 1)) {
+                big = __bigPlusOne(big)
+            }
+        }
+    }
+    var top = big.count - 1
+    while top > 0 and big[top] == 0 {
+        top -= 1
+    }
+    let out = StringBuilder()
+    out.append("${big[top]}")
+    var j = top - 1
+    while j >= 0 {
+        out.append("${big[j]}".padStart(9, '0'))
+        j -= 1
+    }
+    var text = out.build()
+    let sign = if bits < 0 then "-" else ""
+    if digits == 0 {
+        return sign + text
+    }
+    text = text.padStart(digits + 1, '0')
+    let cut = text.byteCount - digits
+    return sign + text.__slice(0, cut) + "." + text.__slice(cut, text.byteCount)
+}
+
+fun __bigTimes(big: List<Int>, by: Int): List<Int> {
+    var out: List<Int> = []
+    var carry = 0
+    for limb in big {
+        let v = limb * by + carry
+        out.add(v % 1000000000)
+        carry = v / 1000000000
+    }
+    while carry > 0 {
+        out.add(carry % 1000000000)
+        carry = carry / 1000000000
+    }
+    return out
+}
+
+fun __bigDivided(big: List<Int>, by: Int): (List<Int>, Int) {
+    var out = big
+    var rest = 0
+    var i = big.count - 1
+    while i >= 0 {
+        let v = rest * 1000000000 + big[i]
+        out[i] = v / by
+        rest = v % by
+        i -= 1
+    }
+    return (out, rest)
+}
+
+fun __bigPlusOne(big: List<Int>): List<Int> {
+    var out = big
+    var i = 0
+    while i < out.count {
+        if out[i] < 999999999 {
+            out[i] += 1
+            return out
+        }
+        out[i] = 0
+        i += 1
+    }
+    out.add(1)
+    return out
+}
+
+/// `"${n:x}"`, `"${n:X}"`, `"${n:b}"` and `"${n:o}"` (7.14), as the
+/// checker calls it: `n` in base `radix`, with a `-` when negative.
+pub fun __fmtRadix(n: Int, radix: Int, upper: Bool): String {
+    if n < 0 {
+        return "-" + __fmtRadixU64(u64(-(n + 1)) + u64(1), radix, upper)
+    }
+    return __fmtRadixU64(u64(n), radix, upper)
+}
+
+pub fun __fmtRadixU64(n: u64, radix: Int, upper: Bool): String {
+    let digits = if upper then "0123456789ABCDEF" else "0123456789abcdef"
+    let base = u64(radix)
+    var left = n
+    var at: List<Int> = []
+    while true {
+        at.add(Int(left % base))
+        left = left / base
+        if left == u64(0) {
+            break
+        }
+    }
+    let out = StringBuilder(at.count)
+    var i = at.count - 1
+    while i >= 0 {
+        out.append(digits.__slice(at[i], at[i] + 1))
+        i -= 1
+    }
+    return out.build()
+}
+
+/// The rest of a format specification (7.14), as the checker calls it:
+/// `text`, with commas between thousands in its integer part when
+/// `group`, padded to `width` characters with `fill`, aligned left (1),
+/// right (2) or in the centre (3), or by default right for a number and
+/// left otherwise; with `zero`, zeros go after the sign instead.
+pub fun __fmtPad(text: String, number: Bool, group: Bool, zero: Bool, width: Int, align: Int, fill: Char): String {
+    var t = text
+    if group {
+        var start = 0
+        if t.byteCount > 0 and (t.__byte(0) == 0x2d or t.__byte(0) == 0x2b) {
+            start = 1
+        }
+        var end = start
+        while end < t.byteCount and t.__byte(end) >= 0x30 and t.__byte(end) <= 0x39 {
+            end += 1
+        }
+        let run = end - start
+        if run > 3 {
+            let out = StringBuilder(t.byteCount + run / 3)
+            out.append(t.__slice(0, start))
+            var i = start
+            while i < end {
+                if i > start and (end - i) % 3 == 0 {
+                    out.append(",")
+                }
+                out.append(t.__slice(i, i + 1))
+                i += 1
+            }
+            out.append(t.__slice(end, t.byteCount))
+            t = out.build()
+        }
+    }
+    let missing = width - t.charCount()
+    if missing <= 0 {
+        return t
+    }
+    if zero {
+        var signed = 0
+        if t.byteCount > 0 and (t.__byte(0) == 0x2d or t.__byte(0) == 0x2b) {
+            signed = 1
+        }
+        return t.__slice(0, signed) + "0".repeat(missing) + t.__slice(signed, t.byteCount)
+    }
+    let pad = "$fill"
+    let side = if align == 0 then (if number then 2 else 1) else align
+    if side == 1 {
+        return t + pad.repeat(missing)
+    }
+    if side == 2 {
+        return pad.repeat(missing) + t
+    }
+    return pad.repeat(missing / 2) + t + pad.repeat(missing - missing / 2)
+}
+
 /// `a == b` on maps (the checker calls it): the same keys with equal
 /// values, in any order.
 pub fun __mapEquals<K: Hash, V: Eq>(a: Map<K, V>, b: Map<K, V>): Bool {

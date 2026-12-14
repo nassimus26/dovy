@@ -289,7 +289,22 @@ fun main() {
 ```
 
 - Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
-- `String` is UTF-8; `"$x"` and `"${expr}"` interpolate.
+- `String` is UTF-8; `"$x"` and `"${expr}"` interpolate, and a format specification after a colon pads, aligns, rounds and groups: `"${price:.2}"`, `"${total:>12,.2}"`, `"${name:<10}"`, `"${n:08b}"`.
+
+```kotlin dovy
+fun main() {
+    for (item, price) in [("tea", 3.5), ("cake", 12.25)] {
+        print("${item:<6}${price:>8.2}")
+    }
+    print("${1234567:,} ${255:x} ${7:03}")
+}
+```
+
+```text
+tea       3.50
+cake     12.25
+1,234,567 ff 007
+```
 
 ## Functions
 
@@ -2652,6 +2667,16 @@ The left side must be a `var`, a mutable field, an index expression or a propert
 | `>N` `<N` `^N` | `"${name:>10}"` | Right, left, centre aligned in 10 columns |
 | `x` `b` `o` | `"${255:x}"` | `ff` |
 | `,` | `"${1234567:,}"` | `1,234,567` |
+
+A specification is `[[fill]align][0][width][,][.decimals][x|X|b|o]`, its parts in that order, each optional:
+
+- **Width and alignment.** The text is padded to `width` characters with `fill` (a space unless given before the alignment), on the left for `>`, the right for `<`, both sides for `^` (the extra one on the right); without an alignment, numbers go right and everything else left. Text longer than the width is kept whole. A width is at most 10,000.
+- **`0`** pads a number with zeros after its sign (`"${-7:05}"` is `-0007`); it needs a width and takes no alignment, since `0>5` already says "zeros on the left".
+- **`,`** puts a comma between each three digits of a number's integer part, for integers and floats.
+- **`.N`** gives a float `N` decimals (0 to 100), rounded from its exact binary value with ties to even, so `"${2.675:.2}"` is `2.67` and `"${0.125:.2}"` is `0.12`, on every platform; NaN and the infinities are written as `show()` writes them. An `f32` is formatted from its own value (`"${f32(0.1):.10}"` is `0.1000000015`).
+- **`x`, `X`, `b`, `o`** write an integer in base 16 (lowercase or uppercase), 2 or 8, with a `-` before a negative one; a `u64` keeps its full range.
+
+Everything else is a compile error that names the part: `.N` on an integer (convert it first: `${f64(n):.2}`), a base on a float, `0` or `,` on text, `,` with a base, or a text that is not a specification. The value is formatted by functions of the prelude the compiler calls, so the result is the same compiled, interpreted and at compile time. Status: implemented.
 
 ## 7.15 Evaluation order
 
