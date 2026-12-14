@@ -191,3 +191,75 @@ fn fibers_go_deep_and_are_many() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "100000\n1249975000\n", "release {release}: {stderr}");
     }
 }
+
+/// A header for [`c_calls_from_main_run_on_the_threads_own_stack`].
+#[cfg(unix)]
+const OWN_STACK_H: &str = r#"#include <pthread.h>
+#include <stddef.h>
+#ifndef __APPLE__
+extern int pthread_getattr_np(pthread_t, pthread_attr_t *);
+#endif
+/* Whether this call runs on the stack the system gave its thread. */
+static inline int onOwnStack(void) {
+    char here;
+    char *at = &here;
+#ifdef __APPLE__
+    pthread_t t = pthread_self();
+    char *top = (char *)pthread_get_stackaddr_np(t);
+    size_t n = pthread_get_stacksize_np(t);
+    return at < top && at >= top - n;
+#else
+    pthread_attr_t a;
+    void *low;
+    size_t n;
+    if (pthread_getattr_np(pthread_self(), &a) != 0) return -1;
+    pthread_attr_getstack(&a, &low, &n);
+    pthread_attr_destroy(&a);
+    return at >= (char *)low && at < (char *)low + n;
+#endif
+}
+"#;
+
+#[cfg(unix)]
+const OWN_STACK: &str = r#"import c "own.h" as own
+
+fun depth(n: Int): Int {
+    if n == 0 { return 0 }
+    return 1 + depth(n - 1)
+}
+
+fun main() {
+    print(unsafe { own.onOwnStack() })
+    print(depth(100000))
+    print(unsafe { own.onOwnStack() })
+}
+"#;
+
+/// `main` runs on a stack of the runtime's where stacks are checked, as
+/// deep as before; the C calls it makes still run on the stack the system
+/// gave the first thread, which a C library may measure its depth against
+/// (CPython 3.14 puts off freeing objects when it runs outside it).
+#[cfg(unix)]
+#[test]
+fn c_calls_from_main_run_on_the_threads_own_stack() {
+    for release in modes() {
+        let dir = std::env::temp_dir().join(format!("dovy-overflow-{}-own-{release}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("own.h"), OWN_STACK_H).unwrap();
+        std::fs::write(dir.join("t.dovy"), OWN_STACK).unwrap();
+        let mut build = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        build.args(["build", "t.dovy"]);
+        if release {
+            build.arg("--release");
+        }
+        let out = build.current_dir(&dir).env("NO_COLOR", "1").env("DOVY_MIXED", "0").output().expect("dovy runs");
+        assert!(out.status.success(), "release {release}: {}", String::from_utf8_lossy(&out.stderr));
+        let exe = if release { dir.join("release").join("t") } else { dir.join("t") };
+        let out = Command::new(exe).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "release {release}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n100000\n1\n", "release {release}: {stderr}");
+    }
+}
