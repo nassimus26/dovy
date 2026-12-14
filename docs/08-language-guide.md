@@ -65,7 +65,7 @@ fun main() {
 1
 ```
 
-- Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too.
+- Integer overflow and division by zero stop the program with a clear failure, and conversions that would lose the value fail too. When another behaviour is wanted, say so: `h.wrappingMul(p)` wraps around (hashes, checksums), `a.checkedAdd(b)` gives null when the sum does not fit, `level.saturatingSub(1)` stops at the end of the type; each also for `Add`, `Sub` and `Mul`, on every integer type.
 - `String` is UTF-8; `"$x"` and `"${expr}"` interpolate, and a format specification after a colon pads, aligns, rounds and groups: `"${price:.2}"`, `"${total:>12,.2}"`, `"${name:<10}"`, `"${n:08b}"`.
 
 ```kotlin dovy
