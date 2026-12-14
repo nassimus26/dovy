@@ -207,6 +207,30 @@ pub fn c_arch(triple: &Triple) -> cabi::Arch {
     }
 }
 
+/// The bytes of a stack that compiled code checks (chapter 9.6): a power
+/// of two, and every such stack starts at a multiple of it, so the low
+/// bits of an address in a stack are the bytes left under it. The runtime
+/// has the same numbers (`fiber.rs`).
+pub const STACK_SIZE: u64 = 8 * 1024 * 1024;
+
+/// The bytes a function leaves free under its frame: for the runtime's
+/// functions, which check nothing.
+pub const STACK_ROOM: u64 = 64 * 1024;
+
+/// A frame of at least this many bytes is counted in what its function
+/// asks for; a smaller one fits in [`STACK_ROOM`] with room to spare.
+pub const STACK_FRAME: u64 = 4 * 1024;
+
+/// Whether functions compiled for `triple` check their stack: where the
+/// runtime lays stacks out for it.
+pub fn stack_checked(triple: &Triple) -> bool {
+    triple.operating_system != target_lexicon::OperatingSystem::Windows
+        && matches!(
+            triple.architecture,
+            target_lexicon::Architecture::X86_64 | target_lexicon::Architecture::Aarch64(_)
+        )
+}
+
 /// The function the runtime's `main` calls, which runs `fun main`.
 pub const ENTRY_SYMBOL: &str = "dovy_entry";
 
