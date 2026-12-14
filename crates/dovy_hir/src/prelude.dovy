@@ -4135,7 +4135,7 @@ unsafe fun __f32Atan2(x: f32, y: f32): f32
 unsafe fun __f32Hypot(x: f32, y: f32): f32
 
 // Integer arithmetic that says what happens past the ends of the type
-// (2.4): the operators fail on overflow; these wrap around, give null or
+// (2.2): the operators fail on overflow; these wrap around, give null or
 // hold at the nearest end. `wrapping*` are intrinsics of the compiler (one
 // machine instruction); the others are written from them.
 extend i8 {
@@ -5441,6 +5441,10 @@ pub annotation Suppress(lint: String)
 
 /// A method that may park holding its object's lock (chapter 11.6).
 pub annotation ParksLocked on Function
+
+/// A function that never parks, through any call it may make: checked
+/// over the whole call graph, the error naming the path (chapter 11.6).
+pub annotation NoSuspend on Function
 
 // `dyn` (chapter 2.15): a value of any type, with its fields and elements
 // reached by name at run time. Every type implements `Anything`, so any

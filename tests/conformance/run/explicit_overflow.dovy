@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Integer arithmetic that says what happens past the ends of the type
-// (2.4): wrappingAdd, wrappingSub and wrappingMul wrap around, checkedAdd,
+// (2.2): wrappingAdd, wrappingSub and wrappingMul wrap around, checkedAdd,
 // checkedSub and checkedMul give null, saturatingAdd, saturatingSub and
 // saturatingMul hold at the nearest end; every integer type. The plain
 // operators still fail.
