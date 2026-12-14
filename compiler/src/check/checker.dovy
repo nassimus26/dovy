@@ -2233,6 +2233,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == Kind.LIST_EXPR {
             return listLit(node, expect)
         }
+        if k == Kind.RANGE_EXPR {
+            return self.rangeValue(node, expect)
+        }
         if k == Kind.LAMBDA {
             return lambda(node, expect)
         }
@@ -2796,7 +2799,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun itemValue(found: ItemRef?, name: String, start: Int, end: Int, expect: Expect): Int {
-        let item = found ?? {
+        // An annotation's name, used without `@`.
+        let item = found ?? ck.cx.lookup(file, "@$name") ?? {
             if VALUE_BUILTINS.contains(name) or CONVERSIONS.contains(name) {
                 return self.builtinValue(name, start, end, expect)
             }
@@ -4698,6 +4702,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if lt.kind == TypeKind.Dyn {
             iterable = dynMember(lt, "iterator") >= 0
         }
+        // An `iterator()` added by `extend`, as on `Range<Int>`.
+        let extended = lt.kind != TypeKind.Error and extensionsFor(lt, "iterator").count > 0
         let adt = types.adtOf(lt)
         var elem = ERROR
         if adt >= 0 and adt == preludeAdt("List") {
@@ -4707,6 +4713,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if lt.kind == TypeKind.Error {
             elem = ERROR
         } else if (adt >= 0 and ck.cx.member(adt, "iterator") != null) or (adt < 0 and iterable) {
+            return forIterator(node, name, list, parts)
+        } else if extended {
             return forIterator(node, name, list, parts)
         } else {
             error(tree.starts[parts[1]], "`for` goes over a range, a list, or something with an `iterator()`, and this is a `${show(lt)}`")
@@ -5062,7 +5070,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun itemCall(found: ItemRef?, name: String, nameAt: Int, args: List<Int>, start: Int, end: Int, expect: Expect): Int {
-        let item = found ?? return builtinCall(name, nameAt, args, start, end)
+        // An annotation's name, used without `@`.
+        let item = found ?? ck.cx.lookup(file, "@$name") ?? return builtinCall(name, nameAt, args, start, end)
         if item.kind == ITEM_FUNC {
             return finishCall(item.id, -1, args, start, end, expect)
         }

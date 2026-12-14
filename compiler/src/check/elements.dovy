@@ -9,7 +9,7 @@
 // into a temporary.
 
 import syntax.{Kind}
-import types.{Type, TypeKind, Bind, INT, UNIT, BOOL}
+import types.{Type, TypeKind, Bind, INT, UNIT, BOOL, ERROR}
 import hir.{AdtKind, FuncKind, MEMBER_METHOD}
 
 // An expression the checker already made for a node it reaches later.
@@ -358,6 +358,80 @@ extend BodyCk {
         e.c = -1
         stmts.add(exprStmt(body.exprs.count - 1))
         return exprStmt(unitBlock(stmts, node))
+    }
+
+    // `a..b`, `a..<b`, `a..`, `..<b`, `..b` and `..` as a value (7.8): the
+    // prelude's `Range<T>`, a bound left out being null.
+    internal fun rangeValue(node: Int, expect: Expect): Int {
+        let start = tree.starts[node]
+        let end = tree.ends[node]
+        let adt = preludeAdt("Range")
+        if adt < 0 {
+            return errorExpr(start, end)
+        }
+        let ends = tree.nodes(node)
+        var lower = -1
+        var upper = -1
+        for e in ends {
+            if lower < 0 and upper < 0 and tree.starts[e] == start {
+                lower = e
+            } else if upper < 0 {
+                upper = e
+            }
+        }
+        var hint: Type? = null
+        let h = expect.hint
+        if h != null and types.adtOf(h) == adt and types.argsOf(h).count == 1 {
+            hint = types.argsOf(h)[0]
+        }
+        let first = hint
+        let lo = if lower >= 0 then expr(lower, if first != null then hintOf(first) else INFER) else -1
+        var next = hint
+        if next == null and lo >= 0 {
+            next = ty(lo)
+        }
+        let second = next
+        let hi = if upper >= 0 then expr(upper, if second != null then hintOf(second) else INFER) else -1
+        var t = ERROR
+        if lo >= 0 and hi >= 0 {
+            t = sameType(lo, hi, "..", start)
+        } else if lo >= 0 {
+            t = ty(lo)
+        } else if hi >= 0 {
+            t = ty(hi)
+        } else {
+            let known = hint ?? {
+                error(start, "the type of the values of `..` is not known here")
+                return errorExpr(start, end)
+            }
+            t = known
+        }
+        if t.kind == TypeKind.Error {
+            return errorExpr(start, end)
+        }
+        let bound = types.nullable(t)
+        var bounds: List<Int> = []
+        for e in [lo, hi] {
+            if e >= 0 {
+                coerce(e, bound)
+                bounds.add(e)
+            } else {
+                let n = alloc(E_LIT, bound, start, end)
+                n.lit = NULL_LIT
+                bounds.add(body.exprs.count - 1)
+            }
+        }
+        let inclusive = tree.token(node, Kind.DOT2) >= 0 or hi < 0
+        let flag = alloc(E_LIT, BOOL, start, end)
+        flag.lit = boolLit(inclusive)
+        let flagId = body.exprs.count - 1
+        let c = alloc(E_CALL, types.app(adt, [t]), start, end)
+        c.a = program.adts[adt].ctor
+        c.b = -1
+        c.items = [bounds[0], bounds[1], flagId]
+        c.places = [0, 1, 2]
+        c.tys = [t]
+        return body.exprs.count - 1
     }
 
     // The receiver of `func`, seen as the class that declares it.

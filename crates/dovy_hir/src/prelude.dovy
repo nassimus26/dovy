@@ -8883,3 +8883,155 @@ pub fun __wordRetire(word: Int): Unit = intrinsic()
 pub fun __epochEnter(): Unit = intrinsic()
 pub fun __epochLeave(): Unit = intrinsic()
 pub fun __stripe(): Int = intrinsic()
+
+/// A range of values (7.8), made by `a..b` (with `b`), `a..<b` (without
+/// it), `a..`, `..<b`, `..b` and `..`: a bound left out is null. Ranges of
+/// integers and characters with a lower bound are iterated in order.
+pub value Range<T>(pub lower: T?, pub upper: T?, pub inclusive: Bool) {
+    pub fun show(): String {
+        let l = lower
+        let u = upper
+        let from = if l == null { "" } else { "$l" }
+        let to = if u == null { "" } else { "$u" }
+        let op = if inclusive or u == null { ".." } else { "..<" }
+        return "$from$op$to"
+    }
+}
+
+extend Range<Int> {
+    /// Whether `x` is inside the range: one or two comparisons.
+    pub fun contains(x: Int): Bool {
+        let l = self.lower
+        let u = self.upper
+        if l != null and x < l {
+            return false
+        }
+        if u == null {
+            return true
+        }
+        return if self.inclusive { x <= u } else { x < u }
+    }
+
+    /// The integers of the range, from its lower bound.
+    pub fun iterator(): RangeIterator = RangeIterator(self.first(), self.last(), 1)
+
+    /// Every `by`-th integer of the range from its lower bound:
+    /// `(0..<100).step(10)` is 0, 10, ..., 90.
+    pub fun step(by: Int): RangeIterator {
+        if by <= 0 {
+            fail("a range's step is positive, and it is $by")
+        }
+        return RangeIterator(self.first(), self.last(), by)
+    }
+
+    /// How many integers the range holds; it needs both bounds.
+    pub fun size(): Int = if self.last() < self.first() { 0 } else { self.last() - self.first() + 1 }
+
+    /// Whether the range holds no integer.
+    pub fun isEmpty(): Bool = self.size() == 0
+
+    /// The integers of the range, in a list.
+    pub fun toList(): List<Int> {
+        var out = List<Int>()
+        for x in self {
+            out.add(x)
+        }
+        return out
+    }
+
+    fun first(): Int {
+        let l = self.lower
+        if l == null {
+            fail("the range ${self} has no lower bound, so it has no first element")
+        }
+        return l
+    }
+
+    fun last(): Int {
+        let u = self.upper
+        if u == null {
+            return 9223372036854775807
+        }
+        return if self.inclusive { u } else { u - 1 }
+    }
+}
+
+extend Range<Char> {
+    /// Whether `c` is inside the range.
+    pub fun contains(c: Char): Bool {
+        let l = self.lower
+        let u = self.upper
+        if l != null and c < l {
+            return false
+        }
+        if u == null {
+            return true
+        }
+        return if self.inclusive { c <= u } else { c < u }
+    }
+
+    /// The characters of the range, from its lower bound.
+    pub fun iterator(): CharRangeIterator {
+        let l = self.lower
+        if l == null {
+            fail("the range ${self} has no lower bound, so it has no first element")
+        }
+        let u = self.upper
+        let last = if u == null { 0x10FFFF } else if self.inclusive { Int(u) } else { Int(u) - 1 }
+        return CharRangeIterator(RangeIterator(Int(l), last, 1))
+    }
+
+    /// The characters of the range, in a list.
+    pub fun toList(): List<Char> {
+        var out = List<Char>()
+        for c in self {
+            out.add(c)
+        }
+        return out
+    }
+}
+
+/// The integers of a range, `step` apart, up to `last`.
+pub class RangeIterator(var at: Int, last: Int, step: Int) {
+    var done = false
+
+    pub fun iterator(): RangeIterator = self
+
+    pub fun next(): Int? {
+        if done or at > last {
+            return null
+        }
+        let v = at
+        // Stepping past `last` ends the iteration, even at the largest Int.
+        if at > last - step {
+            done = true
+        } else {
+            at += step
+        }
+        return v
+    }
+
+    /// The integers left, in a list.
+    pub fun toList(): List<Int> {
+        var out = List<Int>()
+        for x in self {
+            out.add(x)
+        }
+        return out
+    }
+}
+
+/// The characters of a range, skipping the surrogate code points.
+pub class CharRangeIterator(codes: RangeIterator) {
+    pub fun iterator(): CharRangeIterator = self
+
+    pub fun next(): Char? {
+        while true {
+            let c = codes.next() ?? return null
+            if c < 0xD800 or c > 0xDFFF {
+                return Char(c)
+            }
+        }
+        return null
+    }
+}

@@ -224,6 +224,16 @@ pass
 0,0
 1,0
 1,1</div></div>
+<p>A range is also a value, <code>Range&lt;Int&gt;</code> or <code>Range&lt;Char&gt;</code>, to keep, pass and step through:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun main() {
+    let hours = 9..&lt;17
+    print("$hours ${12 in hours} ${hours.size()}")
+    print((0..&lt;100).step(25).toList())
+    print(('a'..'e').toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+9..&lt;17 true 8
+[0, 25, 50, 75]
+[a, b, c, d, e]</div></div>
 <h2 id="classes-values-and-enums">Classes, values and enums</h2>
 <p>A <code>value</code> is copied like a number and compared by its fields. A <code>class</code> is shared by reference. An <code>enum</code> lists cases, which can carry data, and <code>match</code> must cover every case.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(pub x: Int, pub y: Int)

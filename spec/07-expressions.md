@@ -99,6 +99,8 @@ x in 1..10
 
 A range is a value of type `Range<T>`. It is iterable when `T` is an integer or a `Char` and it has a lower bound. Open-ended ranges are used for slicing and in patterns, where the arms `..<0`, `0` and `1..` cover every `Int`. In a pattern, each bound is a literal or the name of a `const` ([8.2](08-control-flow.md#82-match)).
 
+`Range<T>` is a prelude `value` with `lower: T?`, `upper: T?` and `inclusive: Bool`, a bound left out being null; it shows as written (`1..5`, `0..<n`, `2..`, `..`). On integers and characters it has `contains`, `iterator()` (so `for x in r` works on a range held in a variable) and `toList()`; on integers also `step(n)`, which iterates every `n`-th value from the lower bound, `size()` and `isEmpty()`. Iterating a range without a lower bound fails. `..` alone has no type of its own, so it needs one written where it is used as a value: `let all: Range<Int> = ..`. In `for`, `in`, slicing and patterns, a range written out is compiled to comparisons and a counting loop, with no `Range` made. Status: implemented (`run/range_values.dovy`, `errors/range_values.dovy`).
+
 ## 7.9 Membership
 
 `x in c` and `x not in c` work on ranges, lists, sets, map keys, strings (`"at" in "cat"`) and any type with a `contains(x): Bool` method: `x in c` is `c.contains(x)`, and `c.containsKey(x)` on a map, with `x` evaluated first. On a range, closed or open (`x in 1..`, `x in ..<0`), it is one or two comparisons. A type without `contains`, or whose `contains` gives something other than a `Bool`, is a compile error. Status: implemented (`run/membership.dovy`).
